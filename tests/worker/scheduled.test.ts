@@ -63,3 +63,17 @@ it('drains fifteen storage deletions per five-minute run with bounded concurrenc
  });
  expect(acknowledged).toBe(15);expect(peak).toBeLessThanOrEqual(3);
 });
+
+it('paces successive messages to the configured chat',async()=>{
+ const starts:number[]=[];
+ await runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1',TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async(input,options)=>{
+  const url=String(input);
+  if(url.endsWith('claim_notification_attempts')){
+   expect(JSON.parse(String(options?.body)).p_limit).toBe(5);
+   return Response.json([1,2].map(i=>({id:String(i),attempts:1,owner_id:'owner-a',message:'fixture',severity:'warning',event:'opened'})));
+  }
+  if(url.startsWith('https://api.telegram.org')){starts.push(Date.now());return Response.json({ok:true});}
+  return Response.json(url.endsWith('claim_storage_deletions')?[]:{});
+ });
+ expect(starts).toHaveLength(2);expect(starts[1]-starts[0]).toBeGreaterThanOrEqual(1000);
+});

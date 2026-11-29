@@ -101,3 +101,7 @@ Migration007 replaces alert evaluation to honor bounded effective cadence and gu
 The current billing ledger stores 15-minute UTC per-interface deltas for 400 days, independent of raw sample expiry. The daily and billing-cycle RPCs use the same ledger and configured timezone and billing day (1–31, clamped to month end). A counter interval crossing a bucket is apportioned, not measured independently on either side; resets or missing counters produce incomplete observations. No reconstruction from the legacy UTC daily aggregates is attempted. The existing legacy table is not deleted by the upgrade.
 
 Live history windows over three hours and up to 30 days use incremental overlap replacement with a full reconciliation every five minutes and on explicit refresh. Short raw windows and longer windows retain the full query path.
+
+### Quota alert evidence
+
+The monthly quota is evaluated against observed traffic, not the ISP's authoritative meter. A breach persists when the current ledger becomes incomplete. A small private table stores one known peak and breach threshold per device when a breach has been established; unchanged evidence does not trigger another write. Explicitly raising the quota above both the retained peak and current observed usage clears that old breach. Raising it below the retained peak does not. An older breach without recoverable evidence remains conservative until the cycle ends, quota is disabled, or a new observation establishes evidence. No missing traffic is invented.

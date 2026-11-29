@@ -10,22 +10,30 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
   let notificationError:unknown;
   // Do not lease messages when no delivery destination is configured.
   if(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID && env.TELEGRAM_OWNER_ID){
-    let rows:Notification[]=[];
-    try{
-      rows=await db.rpc<Notification[]>('claim_notification_attempts',{p_limit:15});
-    }catch(error){notificationError=error;}
-    for(let offset=0;offset<rows.length;offset+=3){
-     const results=await Promise.allSettled(rows.slice(offset,offset+3).map(async row=>{
-      let ok=false,error='notification_destination_not_configured_for_owner';
-      if(row.owner_id===env.TELEGRAM_OWNER_ID){
-        try{
-          const r=await fetcher('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID,text:redact(`Nicx Router Monitor · ${row.severity} · ${row.event}\n${row.device_id}\n${row.message}`).slice(0,3000),disable_web_page_preview:true}),signal:AbortSignal.timeout(8000),redirect:'manual'});
-          const body=await r.json() as {ok?:boolean};ok=r.ok&&body.ok===true;error=ok?'':'provider_rejected';
-        }catch{error='provider_unavailable';}
+    // Lease short batches so paced delivery plus request deadlines fit the
+    // two-minute lease. Never start two messages to the same chat together.
+    let previousSend:number|null=null;
+    for(let batch=0;batch<3;batch++){
+      let rows:Notification[];
+      try{rows=await db.rpc<Notification[]>('claim_notification_attempts',{p_limit:5});}
+      catch(error){notificationError=error;break;}
+      for(const row of rows){
+        let ok=false,error='notification_destination_not_configured_for_owner';
+        if(row.owner_id===env.TELEGRAM_OWNER_ID){
+          if(previousSend!==null){
+            const wait=Math.max(0,1100-(Date.now()-previousSend));
+            if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
+          }
+          previousSend=Date.now();
+          try{
+            const r=await fetcher('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID,text:redact(`Nicx Router Monitor · ${row.severity} · ${row.event}\n${row.device_id}\n${row.message}`).slice(0,3000),disable_web_page_preview:true}),signal:AbortSignal.timeout(5000),redirect:'manual'});
+            const body=await r.json() as {ok?:boolean};ok=r.ok&&body.ok===true;error=ok?'':'provider_rejected';
+          }catch{error='provider_unavailable';}
+        }
+        try{await db.rpc('finish_notification',{p_id:row.id,p_attempt:row.attempts,p_ok:ok,p_error:ok?null:error});}
+        catch(failure){notificationError=failure;}
       }
-      await db.rpc('finish_notification',{p_id:row.id,p_attempt:row.attempts,p_ok:ok,p_error:ok?null:error});
-     }));
-     for(const result of results)if(result.status==='rejected')notificationError=result.reason;
+      if(rows.length<5||notificationError)break;
     }
   }
   const deletions=await db.rpc<{id:string;object_path:string}[]>('claim_storage_deletions',{p_limit:15});

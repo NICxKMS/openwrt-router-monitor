@@ -172,6 +172,13 @@ describe('structured telemetry views', () => {
     expect(screen.getByText('↓ 2 Mbps')).toBeInTheDocument();
   });
 
+  it('shows unknown alert state even without a cached list',()=>{
+    fixture.monitor.openAlerts=[];fixture.monitor.alertsAvailable=false;
+    render(<ActionProvider><Overview/></ActionProvider>);
+    expect(screen.getByText(/Alert status unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/0 open alerts/)).toBeNull();
+  });
+
   it('extracts associated Wi-Fi stations from radio clients and joins friendly names', async () => {
     render(<WiFi />);
     expect(screen.getAllByText('5 GHz').length).toBeGreaterThan(0);
@@ -378,6 +385,7 @@ describe('deep system telemetry', () => {
     expect(screen.getByRole('row', { name: 'Unattributed / counter difference 2 MiB' })).toBeInTheDocument();
     expect(screen.getAllByText('q6-region')).toHaveLength(2);
     expect(screen.getByRole('row', { name: /ppe\.c:123 4 KiB 2/ })).toBeInTheDocument();
+    expect(screen.getByText(/Not reported:.*Per-CPU memory/)).toBeInTheDocument();
   });
 
   it('shows per-core CPU states and task CPU independently of resident RAM', () => {

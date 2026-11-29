@@ -45,6 +45,7 @@ export function Overview() {
 
   return (
     <>
+      {alertsAvailable===false&&openAlerts.length===0&&<div className="notice warn" role="status">Alert status unavailable. The current open-alert count has not been confirmed. <a href="#Alerts">View alerts</a></div>}
       {openAlerts.length > 0 && (
         <div className={`alert-strip ${criticalAlerts ? '' : 'warn'}`} role="region" aria-label="Active alerts">
           <div className="alert-strip-head">

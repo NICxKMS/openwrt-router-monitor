@@ -91,12 +91,16 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_','L',source
   elements.find(node=>node.contents==='Enroll router').attrs.click();
   const origin=elements.find(node=>node.attrs.type==='url');
   origin.value='https://before.workers.dev';
-  const enrollment=elements.find(node=>node.contents==='Enroll').attrs.click();
+  const submit=elements.find(node=>node.contents==='Enroll');
+  await submit.attrs.click();
+  if(sent||!elements.some(node=>node.textContent==='Enter a device name before enrolling.'))throw Error('empty name submitted or feedback absent');
+  elements.find(node=>node.attrs['aria-label']==='Device name').value='Fixture router';
+  const enrollment=submit.attrs.click();
   await Promise.resolve();
   origin.value='https://edited.workers.dev';
   respond({ok:true,device_id:'device'});
   await enrollment;
-  if(sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
+  if(sent[2]!=='Fixture router'||sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
     throw Error('submitted, staged and displayed origins differ');
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''

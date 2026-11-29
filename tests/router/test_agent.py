@@ -103,7 +103,7 @@ cat "$STATE/pending"
 
     def test_overbroad_credentials_rejected(self):
         with tempfile.TemporaryDirectory() as d:
-            cred=pathlib.Path(d,'credential');cred.write_text('b'*64+'\n');cred.chmod(0o644)
+            cred=pathlib.Path(d,'credential');cred.write_text('b'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o644)
             r=self.shell('init_state; endpoint=https://fixture.workers.dev; device_id=11111111-1111-4111-8111-111111111111; credential="$STATE/credential"; make_curl_config "$STATE/auth"',d)
             self.assertNotEqual(r.returncode,0)
 

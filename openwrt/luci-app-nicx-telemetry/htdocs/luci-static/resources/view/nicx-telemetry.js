@@ -199,6 +199,11 @@ return view.extend({
             }},_('Cancel'));
             var submit = E('button', {'type':'button','class':'cbi-button cbi-button-positive','click':function() {
                 var submittedOrigin = endpointInput.value, submittedName = nameInput.value;
+                if (!submittedName.trim()) {
+                    setActionFeedback(modalFeedback,_('Enter a device name before enrolling.'),'error');
+                    if (nameInput.focus) nameInput.focus();
+                    return Promise.resolve();
+                }
                 var token = tokenInput.value;tokenInput.value='';cancel.disabled=true;enrollButton.disabled=true;
                 return runAction(submit,[modalFeedback,enrollFeedback],function() {
                     return enroll(submittedOrigin,token,submittedName).finally(function(){token='';});

@@ -20,7 +20,7 @@ with normalized as (
      else k.fallback end
    when k.key='billing_timezone' then case when jsonb_typeof(d.config->k.key)='string'
      and length(d.config->>k.key)<=80 and (d.config->>k.key)~'^[A-Za-z0-9_+/-]+$'
-     and ((d.config->>k.key)='router' or exists(select 1 from pg_timezone_names z where z.name=d.config->>k.key))
+     and ((d.config->>k.key)='router' or exists(select 1 from pg_timezone_names z where lower(z.name)=lower(d.config->>k.key)))
      then d.config->k.key else k.fallback end
    when jsonb_typeof(d.config->k.key)='boolean' then d.config->k.key else k.fallback end) as config
  from public.devices d cross join migration_defaults k group by d.id
