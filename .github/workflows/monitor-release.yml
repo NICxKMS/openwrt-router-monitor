@@ -117,6 +117,8 @@ jobs:
           origin=https://router.nicx.me
           if [[ "$CHANNEL" = beta ]]; then
             origin=$(python3 -B scripts/preview-config.py --bundle "$RUNNER_TEMP/bundle" --output "$scratch/wrangler.json")
+            pnpm --filter @nicx/worker exec wrangler deploy --config "$scratch/wrangler.json" --dry-run --outdir "$scratch/dryrun"
+            cmp "$RUNNER_TEMP/bundle/worker.js" "$scratch/dryrun/worker.js"
             pnpm --filter @nicx/worker exec wrangler preview --config "$scratch/wrangler.json" --name beta --ignore-base-config --secrets-file "$scratch/secrets.json" --tag "$RELEASE_TAG" --message "Release $RELEASE_TAG"
           else
             cd apps/worker
@@ -124,13 +126,21 @@ jobs:
             pnpm exec wrangler deploy "$RUNNER_TEMP/bundle/worker.js" --config wrangler.jsonc --no-bundle --assets "$RUNNER_TEMP/bundle/dashboard" --secrets-file "$scratch/secrets.json" --message "Release $RELEASE_TAG"
             cd ../..
           fi
-          # A new Preview URL may need DNS/certificate propagation.
-          for attempt in {1..12}; do
-            if MONITOR_URL="$origin" node scripts/cloud-smoke.mjs; then
-              break
-            fi
-            if [[ "$attempt" = 12 ]]; then exit 1; fi
-            sleep 10
+          # Wait for the initial Preview DNS and certificate provisioning.
+          # The fallback URL is also checked, so a routing error cannot be hidden.
+          urls=("$origin")
+          if [[ "$CHANNEL" = beta ]]; then
+            urls=("https://beta-nicx-router-monitor.nicx.workers.dev" "$origin")
+          fi
+          for url in "${urls[@]}"; do
+            for attempt in {1..12}; do
+              if MONITOR_URL="$url" node scripts/cloud-smoke.mjs; then
+                break
+              fi
+              if [[ "$attempt" = 12 ]]; then exit 1; fi
+              sleep 10
+            done
+            curl --fail --silent --show-error --max-time 15 -H "Origin: $url" "$url/api/v1/health" >/dev/null
           done
           curl --fail --silent --show-error --retry 4 --max-time 15 --compressed "$origin/?release=$RELEASE_TAG" -o "$scratch/index.html"
           cmp "$scratch/index.html" "$RUNNER_TEMP/bundle/dashboard/index.html"

@@ -46,4 +46,14 @@ jobs:
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_SUPABASE_ANON_KEY: local-test-public-key
       - name: Check native Preview isolation
-        run: python3 -B scripts/preview-config.py --check
+        run: |
+          set -euo pipefail
+          python3 -B scripts/preview-config.py --check
+          pnpm --filter @nicx/worker exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/preview-source"
+          mkdir "$RUNNER_TEMP/preview-bundle"
+          cp "$RUNNER_TEMP/preview-source/index.js" "$RUNNER_TEMP/preview-bundle/worker.js"
+          cp -a apps/dashboard/dist "$RUNNER_TEMP/preview-bundle/dashboard"
+          python3 -B scripts/preview-config.py --bundle "$RUNNER_TEMP/preview-bundle" --output "$RUNNER_TEMP/preview-wrangler.json"
+          pnpm --filter @nicx/worker exec wrangler deploy --config "$RUNNER_TEMP/preview-wrangler.json" --dry-run --outdir "$RUNNER_TEMP/preview-worker"
+        env:
+          WRANGLER_SEND_METRICS: 'false'

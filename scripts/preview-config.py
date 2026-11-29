@@ -5,7 +5,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PREVIEW_ORIGIN = "https://beta-nicx-router-monitor.nicx.workers.dev"
+PREVIEW_ORIGIN = "https://beta.router.nicx.me"
+FALLBACK_ORIGIN = "https://beta-nicx-router-monitor.nicx.workers.dev"
 
 
 def validate(config):
@@ -18,10 +19,17 @@ def validate(config):
     for target in (production, preview):
         if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", target["SUPABASE_URL"]):
             raise ValueError("Invalid Supabase target")
-        if set(target) != {"SUPABASE_URL", "APP_ORIGIN", "DATABASE_CRON_OWNS_MAINTENANCE"}:
+        expected = {"SUPABASE_URL", "APP_ORIGIN", "DATABASE_CRON_OWNS_MAINTENANCE"}
+        if target is preview:
+            expected.add("PREVIEW_FALLBACK_ORIGIN")
+        if set(target) != expected:
             raise ValueError("Unexpected environment variables")
     if production["SUPABASE_URL"] == preview["SUPABASE_URL"] or preview["APP_ORIGIN"] != PREVIEW_ORIGIN:
         raise ValueError("Preview must use its own database and origin")
+    if preview["PREVIEW_FALLBACK_ORIGIN"] != FALLBACK_ORIGIN:
+        raise ValueError("Unexpected Preview fallback origin")
+    if config["routes"] != [{"pattern": "router.nicx.me", "custom_domain": True, "previews_enabled": True}]:
+        raise ValueError("Expected the production custom domain with Preview routing enabled")
     prod_ids = {r["namespace_id"] for r in config["ratelimits"]}
     preview_ids = {r["namespace_id"] for r in config["previews"]["ratelimits"]}
     if prod_ids & preview_ids or not preview_ids:
@@ -37,9 +45,14 @@ def bundle_config(config, bundle):
     worker, dashboard = bundle / "worker.js", bundle / "dashboard"
     if not worker.is_file() or not (dashboard / "index.html").is_file():
         raise ValueError("Missing verified release bundle")
-    # Wrangler preview uses the top-level entry point, assets and no_bundle.
+    # Also replace the top-level binding values in this temporary config.
+    # Even accidental inheritance cannot reach production resources.
+    # Never carry production routes or cron triggers into a Preview command.
     result = dict(config)
-    result.pop("$schema", None)
+    for key in ("$schema", "routes", "triggers"):
+        result.pop(key, None)
+    result["vars"] = dict(config["previews"]["vars"])
+    result["ratelimits"] = config["previews"]["ratelimits"]
     result["main"] = str(worker)
     result["assets"] = dict(config["assets"], directory=str(dashboard))
     result["no_bundle"] = True

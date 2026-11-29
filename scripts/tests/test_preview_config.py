@@ -38,7 +38,10 @@ class PreviewConfigTest(unittest.TestCase):
             self.assertEqual(result["main"], str(root / "worker.js"))
             self.assertEqual(result["assets"]["directory"], str(root / "dashboard"))
             self.assertEqual(result["previews"], self.config["previews"])
-            self.assertEqual(result["vars"], self.config["vars"])
+            self.assertEqual(result["vars"], self.config["previews"]["vars"])
+            self.assertEqual(result["ratelimits"], self.config["previews"]["ratelimits"])
+            self.assertNotIn("routes", result)
+            self.assertNotIn("triggers", result)
             self.assertNotIn("env", result)
             self.assertEqual(self.config["main"], "src/index.ts")
 

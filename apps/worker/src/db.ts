@@ -5,6 +5,7 @@ export interface Env {
   SUPABASE_SECRET_KEY?:string;
   SUPABASE_SERVICE_ROLE_KEY?:string;
   APP_ORIGIN:string;
+  PREVIEW_FALLBACK_ORIGIN?:string;
   DEV_LOOPBACK_SUPABASE?:string;
   ADMIN_USER_ID?:string;
   DATABASE_CRON_OWNS_MAINTENANCE?:string;

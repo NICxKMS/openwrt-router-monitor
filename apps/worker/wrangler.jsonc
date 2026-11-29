@@ -8,7 +8,8 @@
   "routes": [
     {
       "pattern": "router.nicx.me",
-      "custom_domain": true
+      "custom_domain": true,
+      "previews_enabled": true
     }
   ],
   "assets": {
@@ -55,8 +56,9 @@
     },
     "vars": {
       "DATABASE_CRON_OWNS_MAINTENANCE": "1",
-      "APP_ORIGIN": "https://beta-nicx-router-monitor.nicx.workers.dev",
-      "SUPABASE_URL": "https://bjpyiselwmzxfdnnubgo.supabase.co"
+      "APP_ORIGIN": "https://beta.router.nicx.me",
+      "SUPABASE_URL": "https://bjpyiselwmzxfdnnubgo.supabase.co",
+      "PREVIEW_FALLBACK_ORIGIN": "https://beta-nicx-router-monitor.nicx.workers.dev"
     }
   },
   "observability": {

@@ -49,6 +49,18 @@ describe('private API',()=>{
   });
   it('keeps public health minimal',async()=>{const fetcher=vi.fn();const r=await createApp(fetcher).fetch(new Request('https://router.nicx.me/api/v1/health'),env);expect(r.status).toBe(200);expect(await r.json()).toEqual({ok:true,schema_version:1});expect(fetcher).not.toHaveBeenCalled();});
   it('does not send secrets to invalid or foreign requests',async()=>{const fetcher=vi.fn();const app=createApp(fetcher);expect((await app.fetch(request('/api/v1/telemetry',batch,'bad'),env)).status).toBe(401);expect((await app.fetch(request('/api/v1/telemetry',batch,token,'https://evil.test'),env)).status).toBe(403);expect(fetcher).not.toHaveBeenCalled();});
+  it('accepts only explicit Preview origins, never Production or arbitrary origins in Preview',async()=>{
+    const app=createApp(vi.fn());
+    const beta={...env,APP_ORIGIN:'https://beta.router.nicx.me',PREVIEW_FALLBACK_ORIGIN:'https://beta-nicx-router-monitor.nicx.workers.dev'};
+    for(const origin of [beta.APP_ORIGIN,beta.PREVIEW_FALLBACK_ORIGIN]){
+      const response=await app.fetch(new Request(origin+'/api/v1/health',{headers:{Origin:origin}}),beta);
+      expect(response.status).toBe(200);expect(response.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+    }
+    for(const origin of [env.APP_ORIGIN,'https://other.router.nicx.me','https://evil.test']){
+      expect((await app.fetch(new Request(beta.APP_ORIGIN+'/api/v1/health',{headers:{Origin:origin}}),beta)).status).toBe(403);
+    }
+    expect((await app.fetch(new Request(env.APP_ORIGIN+'/api/v1/health',{headers:{Origin:beta.APP_ORIGIN}}),env)).status).toBe(403);
+  });
   it('hashes credentials and uses one transactional ingestion call',async()=>{let sent:any;const fetcher=vi.fn(async (_url:any,options:any)=>{sent=JSON.parse(options.body);return Response.json({accepted:true,duplicate:false,config:{sample_interval:10}});});const r=await createApp(fetcher).fetch(request('/api/v1/telemetry',batch),env);expect(r.status).toBe(200);expect(sent.p_token_hash).toBe(await sha256(token));expect(JSON.stringify(sent)).not.toContain(token);expect(fetcher).toHaveBeenCalledTimes(1);expect(r.headers.get('Cache-Control')).toBe('no-store');});
   it('rejects oversized streaming bodies without trusting content length',async()=>{const r=await createApp(vi.fn()).fetch(request('/api/v1/telemetry',{...batch,extra:'x'.repeat(100000)}),env);expect(r.status).toBe(413);});
   it('sanitizes logs and rejects arbitrary remote commands',async()=>{let sent:any;const fetcher=vi.fn(async(_u:any,o:any)=>{sent=JSON.parse(o.body);return Response.json({accepted:true,duplicate:false,config:{}});});const log={seq:1,uptime_s:1,observed_at:null,severity:3,service:'test',message:'password=secret 192.168.1.1',count:1};expect((await createApp(fetcher).fetch(request('/api/v1/telemetry',{...batch,logs:[log]}),env)).status).toBe(200);expect(sent.p_batch.logs[0].message).not.toContain('secret');expect(sent.p_batch.logs[0].message).not.toContain('192.168');});
