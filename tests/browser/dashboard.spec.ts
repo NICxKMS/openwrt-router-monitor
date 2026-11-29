@@ -112,7 +112,7 @@ test('owner can log in, inspect real-query pages and use mobile navigation', asy
   await navigate(page, 'Overview', mobile);
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
-  await expectChart(page, /^Processor utilization history/);
+  await expectChart(page, /^Internet speed history/);
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: `test-results/${testInfo.project.name}-simulated-fixture.png`, fullPage: true });
@@ -307,7 +307,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
 
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Active alerts' })).toBeVisible();
-  await expectChart(page, /^Processor utilization history/);
+  await expectChart(page, /^Internet speed history/);
   await expect(page.getByRole('heading',{name:'Network health',exact:true})).toBeVisible();
   const billingPreview=page.locator('section').filter({has:page.getByRole('heading',{name:'Internet usage this cycle',exact:true})});
   await expect(billingPreview).toContainText('70 GB');
@@ -335,6 +335,11 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await page.getByRole('button',{name:'Restore previous view'}).click();
   await expect(page.getByRole('heading',{name:'Overview',level:1,exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Restore previous view'})).toHaveCount(0);
+  const trends=page.getByRole('group',{name:'Overview performance metric'});
+  await expect(page.locator('.chart')).toHaveCount(1);
+  await trends.getByRole('button',{name:'Processor',exact:true}).click();
+  await expectChart(page,/^Processor utilization history/);
+  await expect(page.locator('.chart')).toHaveCount(1);
   const processorCard=page.locator('section').filter({has:page.getByRole('heading',{name:'Processor utilization',exact:true})});
   await processorCard.getByText('Chart navigation',{exact:true}).click();
   await processorCard.getByRole('button',{name:'Processor utilization zoom in'}).focus();
@@ -343,6 +348,11 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await processorCard.getByRole('button',{name:'Processor utilization reset zoom'}).click();
   await expect(processorCard.getByRole('button',{name:'Processor utilization zoom out'})).toBeDisabled();
   await processorCard.getByText('Chart navigation',{exact:true}).click();
+  await trends.getByRole('button',{name:'All trends'}).click();
+  await expectChart(page,/^Available memory history/);
+  await expect(page.locator('.chart')).toHaveCount(4);
+  await trends.getByRole('button',{name:'Internet speed'}).click();
+  await expect(page.locator('.chart')).toHaveCount(1);
   if(mobile){
     await page.setViewportSize({width:320,height:720});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -456,14 +466,20 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
 
     await page.getByRole('button', { name: 'Switch to light theme' }).click();
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.getByRole('navigation',{name:'Settings categories'}).getByRole('button',{name:/^Client names/}).click();
     await expect(page.getByLabel('Name for c_living_laptop')).toHaveValue('Living Room Laptop');
     await expect(page.getByRole('button',{name:'Previous time window'})).toHaveCount(0);
+    await page.getByRole('navigation',{name:'Settings categories'}).getByRole('button',{name:/^Collection & billing/}).click();
     await page.getByRole('button', { name: 'Read measured project usage' }).click();
     await expect(page.getByText('Database size bytes')).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-light-settings.png`, fullPage: true });
     await audit(page, `test-results/desktop-light-settings.png`);
 
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
+    await page.getByRole('navigation',{name:'Settings categories'}).getByRole('button',{name:/^Security/}).click();
+    await page.getByRole('button',{name:'Rotate device credential'}).click();
+    await expect(page.getByRole('button',{name:'Confirm rotation'})).toBeVisible();
+    await page.getByRole('button',{name:'Cancel rotation'}).click();
     await page.getByRole('button', { name: 'Revoke / delete' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Revoke uploads' })).toBeDisabled();
@@ -525,6 +541,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await audit(page, `test-results/mobile-rich-alerts.png`);
 
     await navigate(page, 'Settings', mobile);
+    await page.getByRole('navigation',{name:'Settings categories'}).getByRole('button',{name:/^Collection & billing/}).click();
     await page.getByRole('button', { name: 'Read measured project usage' }).click();
     await expect(page.getByText('Database size bytes')).toBeVisible();
     await page.screenshot({ path: `test-results/mobile-rich-settings.png`, fullPage: true });

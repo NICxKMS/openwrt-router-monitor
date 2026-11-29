@@ -10,13 +10,14 @@ interface ActionHub {states:Record<string,ActionState>;run:<T>(key:string,labels
 const Context=createContext<ActionHub|null>(null);
 // Bound completed feedback across long-lived route changes. Never evict work in progress.
 export function retainActionState(states:Record<string,ActionState>,key:string,state:ActionState){
-  const next={...states,[key]:state};
-  const completed=Object.entries(next).filter(([,v])=>v.status!=='pending').sort((a,b)=>b[1].updatedAt-a[1].updatedAt);
+  const next={...states};delete next[key];next[key]=state;
+  const completed=Object.entries(next).reverse().filter(([,v])=>v.status!=='pending').sort((a,b)=>b[1].updatedAt-a[1].updatedAt);
   for(const [oldKey] of completed.slice(40))delete next[oldKey];
   return next;
 }
 export function ActionProvider({children}:{children:ReactNode}) {
   const [states,setStates]=useState<Record<string,ActionState>>({});
+  const [expanded,setExpanded]=useState(false);
   const locked=useRef(new Set<string>());
   const run=useCallback(async<T,>(key:string,labels:ActionLabels,work:(context:ActionContext)=>PromiseLike<T>|T):Promise<Outcome<T>|null>=>{
     if(locked.current.has(key))return null;
@@ -33,8 +34,15 @@ export function ActionProvider({children}:{children:ReactNode}) {
     } finally {locked.current.delete(key);}
   },[]);
   const dismiss=useCallback((key:string)=>setStates(old=>{if(old[key]?.status==='pending')return old;const next={...old};delete next[key];return next;}),[]);
-  const active=Object.entries(states).sort((a,b)=>({pending:2,error:1,success:0}[b[1].status]-{pending:2,error:1,success:0}[a[1].status])||b[1].updatedAt-a[1].updatedAt).slice(0,3);
-  return <Context.Provider value={{states,run,dismiss}}>{children}<aside className="action-activity" aria-label="Action activity" aria-live="polite" aria-relevant="additions text">{active.map(([key,state])=><div key={key} className={`action-toast ${state.status}`} data-action-state={state.status} role={state.status==='error'?'alert':'status'}><ActionIcon state={state}/><div><strong>{state.status==='pending'?'Working…':state.status==='error'?'Action needs attention':'Completed'}</strong><p>{state.message}{state.status==='pending'&&state.previousError&&<small>Previous attempt: {state.previousError}</small>}</p></div>{state.status!=='pending'&&<button aria-label="Dismiss action message" onClick={()=>dismiss(key)}><X size={15}/></button>}</div>)}</aside></Context.Provider>;
+  const ordered=Object.entries(states).reverse().sort((a,b)=>({pending:2,error:1,success:0}[b[1].status]-{pending:2,error:1,success:0}[a[1].status])||b[1].updatedAt-a[1].updatedAt);
+  const important=ordered.filter(([,state])=>state.status!=='success');
+  const latestSuccess=ordered.find(([,state])=>state.status==='success');
+  // Keep at most two notices floating in the compact state: pending/error first, then newest success.
+  const compact=important.length>=2?important.slice(0,2):[...important,...(latestSuccess?[latestSuccess]:[])];
+  const active=expanded?ordered:compact;
+  const hiddenCount=ordered.length-compact.length;
+  const hiddenImportant=Math.max(0,important.length-2);
+  return <Context.Provider value={{states,run,dismiss}}>{children}<aside className="action-activity" aria-label="Action activity" aria-live="polite" aria-relevant="additions text">{hiddenCount>0&&<Button className="activity-expand sm" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?"Compact activity":`Show ${hiddenCount} more ${hiddenCount===1?"update":"updates"}${hiddenImportant?` · ${hiddenImportant} need attention`:""}`}</Button>}{active.map(([key,state])=><div key={key} className={`action-toast ${state.status}`} data-action-state={state.status} role={state.status==='error'?'alert':'status'}><ActionIcon state={state}/><div><strong>{state.status==='pending'?'Working…':state.status==='error'?'Action needs attention':'Completed'}</strong><p>{state.message}{state.status==='pending'&&state.previousError&&<small>Previous attempt: {state.previousError}</small>}</p></div>{state.status!=='pending'&&<button aria-label="Dismiss action message" onClick={()=>dismiss(key)}><X size={15}/></button>}</div>)}</aside></Context.Provider>;
 }
 export function useAction(key?:string) {
   const id=useId();const hub=useContext(Context);const actionKey=key||id;

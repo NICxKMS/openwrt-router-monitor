@@ -5,7 +5,7 @@ import { copyText } from '../lib/async';
 import { useMonitor, useQuery } from '../lib/data';
 import { bytes, cloudConfig, date, fmt, retainedSampleEstimate, sentenceCase, timezoneOptions, type Row } from '../lib/model';
 import { Button, Card, Dialog, Input, Notice, QueryState } from '../components/ui/primitives';
-import { ActionButton, ActionForm, ActionSubmit } from '../components/Actions';
+import { ActionButton, ActionForm, ActionSubmit, useAction } from '../components/Actions';
 import { DataTable, Fields } from '../components/Shared';
 
 const cadenceFields = [
@@ -25,6 +25,14 @@ const retentionFields = [
 
 export { Enrollment } from '../components/Enrollment';
 
+const settingGroups=[
+  ['general','General','Display preferences and router identity'],
+  ['collection','Collection & billing','Intervals, retention, quota and permissions'],
+  ['clients','Client names','Manage friendly Wi-Fi device names'],
+  ['security','Security','Device credentials and removal'],
+] as const;
+type SettingGroup=typeof settingGroups[number][0];
+
 export function Settings() {
   const { device, zone, zoneSelection, routerZone, setZone, theme, setTheme, refresh, refreshSeconds, setRefreshSeconds } = useMonitor();
   const deviceId = device!.id;
@@ -35,8 +43,13 @@ export function Settings() {
     return () => { context.current.generation++; };
   }, [deviceId]);
 
+  const [group,setGroup]=useState<SettingGroup>('general');
+  const [clientsVisited,setClientsVisited]=useState(false);
+  const rotation=useAction(`rotate:${deviceId}`);
+  const [confirmRotation,setConfirmRotation]=useState(false);
   const [name, setName] = useState(device?.name || '');
   const [config, setConfig] = useState<Row>({});
+  const [,setSavedRevision]=useState(0);
   const [credential, setCredential] = useState<{ deviceId: string; token: string } | null>(null);
   const [confirmation, setConfirmation] = useState('');
   const [clientRevision, setClientRevision] = useState(0);
@@ -51,17 +64,18 @@ export function Settings() {
     setConfig(savedConfig);
     setToken('');
     setConfirmation('');
+    setConfirmRotation(false);
   }, [device?.id]);
 
   const clients = useQuery(
     () =>
-      db!
+      !clientsVisited?Promise.resolve({data:[],error:null}):db!
         .from('client_names')
         .select('device_id,client_id,name')
         .eq('device_id', device!.id)
         .order('client_id')
         .limit(200),
-    [device?.id],
+    [device?.id,clientsVisited],
     [clientRevision],
   );
 
@@ -77,6 +91,11 @@ export function Settings() {
 
   return (
     <>
+      <nav className="settings-categories" aria-label="Settings categories">
+        {settingGroups.map(([key,label,description])=><button key={key} type="button" aria-current={group===key?'page':undefined} onClick={()=>{setGroup(key);if(key==='clients')setClientsVisited(true);}}><strong>{label}{key==='collection'&&changed?' · Unsaved':''}{key==='security'&&token?' · New credential':''}</strong><small>{description}</small></button>)}
+      </nav>
+      {token&&group!=='security'&&<div className="notice warn">A new credential is waiting in Security. Install it on the router before leaving Settings. <Button className="sm" onClick={()=>setGroup('security')}>Show credential</Button></div>}
+      <div hidden={group!=='general'} className="settings-panel" aria-label="General settings">
       <div className="two-col">
         <Card title="Display preferences" description="Saved immediately in this browser. All timestamps are stored in UTC.">
           <div className="stack">
@@ -145,7 +164,9 @@ export function Settings() {
           </div>
         </Card>
       </div>
+      </div>
 
+      <div hidden={group!=='collection'} className="settings-panel" aria-label="Collection and billing settings">
       <Card
         title="Agent collection and retention"
         description="Defaults are shown for unconfigured cloud values. The router applies the slower of its local and cloud collection intervals."
@@ -158,7 +179,7 @@ export function Settings() {
             const generation = context.current.generation;
             const changes = Object.fromEntries(Object.entries(cloudConfig(config)).filter(([key, value]) => !Object.is(value, appliedConfig.current[key])));
             await mutate(path + '/config', changes, 'POST', action.signal);
-            if (context.current.generation === generation) appliedConfig.current = { ...appliedConfig.current, ...changes };
+            if (context.current.generation === generation) {appliedConfig.current = { ...appliedConfig.current, ...changes };setSavedRevision(v=>v+1);}
           }}
         >
           <p className="form-section-title">Collection cadence</p>
@@ -224,7 +245,7 @@ export function Settings() {
             Cloud permission can stop logs or diagnostics. Enabling either here also requires permission in the router's local setup. Faster sampling
             than the local limits is not enabled remotely.
           </Notice>
-          <div className="settings-save"><span className="small muted">{changed?'Unsaved collection settings':'No unsaved changes'}</span><ActionSubmit pendingLabel="Saving settings…">Save collection settings</ActionSubmit></div>
+          <div className="settings-save"><span className="small muted">{changed?'Unsaved collection settings':'No unsaved changes'}</span><div className="button-group"><Button disabled={!changed} onClick={()=>setConfig({...appliedConfig.current})}>Discard changes</Button><ActionSubmit variant="default" disabled={!changed} pendingLabel="Saving settings…">Save collection settings</ActionSubmit></div></div>
         </ActionForm>
       </Card>
 
@@ -246,7 +267,8 @@ export function Settings() {
       </Card>
 
       <Usage config={config} zone={zone} />
-
+      </div>
+      <div hidden={group!=='clients'} className="settings-panel" aria-label="Client name settings">
       <Card
         title="Client names"
         description="Friendly names refer only to the local anonymized client identifier seen on the Wi-Fi page. Up to 200 names shown."
@@ -304,12 +326,17 @@ export function Settings() {
         </QueryState>
       </Card>
 
+      </div>
+      <div hidden={group!=='security'} className="settings-panel" aria-label="Security settings">
       <Card
         title="Credentials and removal"
         description="Rotating immediately invalidates the old credential. Update the agent afterward to resume uploads. Credentials are never stored in dashboard preferences."
       >
+        <p className="notice warn">Credential rotation interrupts telemetry until the new credential is installed on the router. Only rotate when you can update the router immediately.</p>
         <div className="action-row">
-          <ActionButton
+          {!confirmRotation&&<Button disabled={rotation.pending} onClick={()=>setConfirmRotation(true)}><KeyRound size={15}/> Rotate device credential</Button>}
+          {confirmRotation&&<ActionButton
+            variant="destructive"
             actionKey={`rotate:${device!.id}`}
             pendingLabel="Rotating credential…"
             successMessage={`Credential rotated for ${device!.name}. Replace it on that router before uploads can resume.`}
@@ -322,10 +349,12 @@ export function Settings() {
                 throw new Error('The previous router credential was rotated after you changed routers. Switch back and rotate again to obtain a fresh credential.');
               }
               setToken(result.token);
+              setConfirmRotation(false);
             }}
           >
-            <KeyRound size={15} /> Rotate device credential
-          </ActionButton>
+            <KeyRound size={15} /> Confirm rotation
+          </ActionButton>}
+          {confirmRotation&&<Button disabled={rotation.pending} onClick={()=>setConfirmRotation(false)}>Cancel rotation</Button>}
           <Dialog
             title="Revoke or remove this router"
             description="Revocation stops new uploads immediately. Deletion also removes the router and its stored history. This cannot be undone."
@@ -377,6 +406,7 @@ export function Settings() {
           </div>
         )}
       </Card>
+      </div>
     </>
   );
 }

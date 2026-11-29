@@ -4,7 +4,7 @@ import { useMonitor, useQuery } from '../lib/data';
 import { useBillingSummary } from '../lib/billing';
 import { db, ownerApi } from '../lib/client';
 import { bytes, date, fmt, formatMbps, mib, num, object, rate, relativeAge, rows, ruleCategoryLabel, sentenceCase, sumWindowTraffic, uptime } from '../lib/model';
-import { Card, Empty, QueryState } from '../components/ui/primitives';
+import { Button, Card, Empty, QueryState } from '../components/ui/primitives';
 import { Fields, HistoryChart, Interfaces, ProgressBar } from '../components/Shared';
 import { ActionButton } from '../components/Actions';
 import { IncidentEvidence } from '../components/IncidentEvidence';
@@ -34,6 +34,7 @@ function tempTone(t: number | null): 'default' | 'warn' | 'bad' {
 export function Overview() {
   const { latest, device, history, openAlerts, refreshAlerts, zone, alertsAvailable, range } = useMonitor();
   const [detailsOpen,setDetailsOpen]=useState(false);
+  const [trend,setTrend]=useState<"speed"|"cpu"|"memory"|"thermal"|"all">("speed");
   const memTotal = num(latest?.mem_total_kb);
   const memAvail = num(latest?.mem_available_kb);
   const memPct = memTotal && memAvail !== null ? ((memTotal - memAvail) / memTotal) * 100 : null;
@@ -46,14 +47,16 @@ export function Overview() {
   const retainedTemp = useMemo(()=>history.some(s=>num(s.temp_c)!==null),[history]);
   const hasTempHistory=tempC!==null||retainedTemp;
   const criticalAlerts = openAlerts.some((a) => a.severity === 'critical');
-  const priorityAlerts=useMemo(()=>[...openAlerts].sort((a,b)=>Number(a.severity!=='critical')-Number(b.severity!=='critical')||Number(!!a.acknowledged_at)-Number(!!b.acknowledged_at)||Date.parse(b.opened_at)-Date.parse(a.opened_at)),[openAlerts]);
+  const warningAlerts=openAlerts.some(a=>a.severity==='warning');
+  const [showAllAlerts,setShowAllAlerts]=useState(false);
+  const priorityAlerts=useMemo(()=>[...openAlerts].sort((a,b)=>({critical:0,warning:1,info:2}[a.severity as 'critical'|'warning'|'info']??3)-({critical:0,warning:1,info:2}[b.severity as 'critical'|'warning'|'info']??3)||Number(!!a.acknowledged_at)-Number(!!b.acknowledged_at)||Date.parse(b.opened_at)-Date.parse(a.opened_at)),[openAlerts]);
   const windowTraffic = useMemo(()=>sumWindowTraffic(history),[history]);
 
   return (
     <>
       {alertsAvailable===false&&openAlerts.length===0&&<div className="notice warn" role="status">Alert status unavailable. The current open-alert count has not been confirmed. <a href="#Alerts">View alerts</a></div>}
       {openAlerts.length > 0 && (
-        <div className={`alert-strip ${criticalAlerts ? '' : 'warn'}`} role="region" aria-label="Active alerts">
+        <div className={`alert-strip ${criticalAlerts?'':warningAlerts?'warn':'informational'}`} role="region" aria-label="Active alerts">
           <div className="alert-strip-head">
             <span className="alert-strip-title">
               <ShieldAlert size={16} />
@@ -64,7 +67,7 @@ export function Overview() {
             </a>
           </div>
           <div className="alert-strip-items">
-            {priorityAlerts.slice(0, 3).map((a) => (
+            {priorityAlerts.slice(0,showAllAlerts?3:1).map((a) => (
               <div className="alert-strip-item" key={a.id}>
                 <div>
                   <span className={`badge ${a.severity === 'critical' ? 'bad' : a.severity === 'warning' ? 'warn' : 'info'}`}>
@@ -95,7 +98,7 @@ export function Overview() {
               </div>
             ))}
           </div>
-          {openAlerts.length>3&&<a className="health-link" href="#Alerts">View all {openAlerts.length} open alerts <ArrowUpRight size={15}/></a>}
+          {openAlerts.length>1&&<div className="alert-extra"><Button className="sm" variant="ghost" onClick={()=>setShowAllAlerts(v=>!v)} aria-expanded={showAllAlerts}>{showAllAlerts?"Show only highest priority":`Show ${Math.min(2,openAlerts.length-1)} more alerts`}</Button>{openAlerts.length>3&&<a className="health-link" href="#Alerts">View all {openAlerts.length} open alerts <ArrowUpRight size={15}/></a>}</div>}
         </div>
       )}
 
@@ -119,31 +122,28 @@ export function Overview() {
         <MetricTile icon={Timer} label="Uptime" value={uptime(latest?.uptime_s)} detail={tempC!==null?`${fmt(tempC,' °C')} · Thermal sensor`:'Temperature not reported'}
           tone={tempTone(tempC)==='default'?'neutral':tempTone(tempC) as 'warn'|'bad'} destination="CPU & system" linkLabel="Inspect system" />
       </div>
+      <div className="overview-tasks">
+        <BillingPreview />
+        <HealthPanel />
+      </div>
       <nav className="overview-actions" aria-label="Common router tasks">
         <a href={sectionHref('Network','Daily internet usage')}><CalendarDays size={18} aria-hidden="true"/><span>Daily usage</span><ArrowUpRight size={14} aria-hidden="true"/></a>
         <a href={sectionHref('Memory',Object.keys(object(detail.process_accounting)).length?'Service and process memory':'Top processes (RSS)')}><Database size={18} aria-hidden="true"/><span>Memory & processes</span><ArrowUpRight size={14} aria-hidden="true"/></a>
         <a href={sectionHref('Internet & ISP','Internet reachability')}><Globe size={18} aria-hidden="true"/><span>Connection problems</span><ArrowUpRight size={14} aria-hidden="true"/></a>
         <a href="#Logs"><CircleAlert size={18} aria-hidden="true"/><span>System logs</span><ArrowUpRight size={14} aria-hidden="true"/></a>
       </nav>
-      <div className="overview-tasks">
-        <BillingPreview />
-        <HealthPanel />
+      <SectionHeading title="Performance history" description="Choose the measurement to inspect, or compare all synchronized trends." />
+      <div className="trend-controls" role="group" aria-label="Overview performance metric">
+        {([['speed','Internet speed'],['cpu','Processor'],['memory','Memory'],['thermal','Temperature'],['all','All trends']] as const).map(([key,label])=>
+          <Button key={key} variant={trend===key?'default':'outline'} aria-pressed={trend===key} onClick={()=>setTrend(key)}>{label}</Button>)}
       </div>
-      <HistoryChart metric="network_mbps" title="Internet speed" unit=" Mbps" height={280} />
-      <SectionHeading title="System performance" description="Processor, available memory and temperature within the selected window." />
-      <div className="two-col">
-        <HistoryChart metric="cpu_pct" title="Processor utilization" height={240} />
-        <HistoryChart metric="mem_available_mib" title="Available memory" unit=" MiB" height={240} allowMemoryToggle />
+      <div className={trend==='all'?'trend-grid':'trend-single'}>
+        {(trend==='speed'||trend==='all')&&<HistoryChart metric="network_mbps" title="Internet speed" unit=" Mbps" height={280} />}
+        {(trend==='cpu'||trend==='all')&&<HistoryChart metric="cpu_pct" title="Processor utilization" height={280} />}
+        {(trend==='memory'||trend==='all')&&<HistoryChart metric="mem_available_mib" title="Available memory" unit=" MiB" height={280} allowMemoryToggle />}
+        {(trend==='thermal'||trend==='all')&&(hasTempHistory?<HistoryChart metric="temp_c" title="Thermal sensor" unit=" °C" height={280}/>:<Card title="Thermal sensor" description="Primary thermal zone reported by the router."><Empty title="No thermal readings">This device or snapshot did not report a valid temperature sensor.</Empty></Card>)}
       </div>
-
-      <div className="two-col">
-        {hasTempHistory ? (
-          <HistoryChart metric="temp_c" title="Thermal sensor" unit=" °C" height={220} />
-        ) : (
-          <Card title="Thermal sensor" description="Primary thermal zone reported by the router.">
-            <Empty title="No thermal readings">This device or snapshot did not report a valid temperature sensor.</Empty>
-          </Card>
-        )}
+      <div>
         <Card title="Window traffic" description="Observed Internet traffic for the selected chart window.">
           <div className="window-usage-main"><span className="eyebrow">Combined observed traffic</span><strong>{bytes(windowTraffic?.total)}</strong><p className="muted small">{windowTraffic?.partial?'Incomplete historical data':windowTraffic?.approximate?'Approximate observed volume':'Selected window only'}</p></div>
           <div className="billing-breakdown"><div><span>Downloaded</span><strong>{bytes(windowTraffic?.rx)}</strong></div><div><span>Uploaded</span><strong>{bytes(windowTraffic?.tx)}</strong></div></div>

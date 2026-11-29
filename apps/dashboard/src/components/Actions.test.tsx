@@ -23,3 +23,22 @@ it('bounds completed action feedback without evicting pending operations',()=>{
  expect(states.a100.message).toBe('Done');
  expect(states.a1).toBeUndefined();
 });
+
+it('compacts completed notifications without discarding older messages',async()=>{
+ render(<ActionProvider>
+  <ActionButton onAction={()=>undefined} successMessage="First saved" actionKey="first">First</ActionButton>
+  <ActionButton onAction={()=>undefined} successMessage="Second saved" actionKey="second">Second</ActionButton>
+  <ActionButton onAction={()=>undefined} successMessage="Third saved" actionKey="third">Third</ActionButton>
+ </ActionProvider>);
+ const activity=within(screen.getByLabelText('Action activity'));
+ for(const [name,message] of [['First','First saved'],['Second','Second saved'],['Third','Third saved']]){
+  fireEvent.click(screen.getByRole('button',{name}));
+  await waitFor(()=>expect(activity.getByText(message)).toBeTruthy());
+ }
+ expect(activity.getAllByRole('status')).toHaveLength(1);
+ fireEvent.click(activity.getByRole('button',{name:'Show 2 more updates'}));
+ expect(activity.getAllByRole('status')).toHaveLength(3);
+ expect(activity.getByText('First saved')).toBeTruthy();
+ fireEvent.click(activity.getByRole('button',{name:'Compact activity'}));
+ expect(activity.getAllByRole('status')).toHaveLength(1);
+});

@@ -61,7 +61,7 @@ export function MetricTile({ icon: Icon, label, value, detail, tone = 'neutral',
     <div className="metric-number">{value}</div>
     {progress != null && Number.isFinite(progress) && <div className="metric-track" aria-hidden="true"><div style={{ width: Math.max(0, Math.min(100, progress)) + '%' }} /></div>}
     <div className="metric-detail">{detail}</div>
-    <a className="metric-link" href={'#' + encodeURIComponent(destination)}>{linkLabel}<ArrowUpRight size={14} aria-hidden="true" /></a>
+    <a className="metric-link" href={'#' + encodeURIComponent(destination)}><span>{linkLabel}</span><ArrowUpRight size={14} aria-hidden="true" /></a>
   </article>;
 }
 

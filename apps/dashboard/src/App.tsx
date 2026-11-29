@@ -82,7 +82,6 @@ const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (rea
   'Internet & ISP': [['Reachability','Internet reachability'],['Speed','WAN link speed (Rx & Tx)']],
   'DNS & adblock': [['Resolver','DNS resolver health'],['Ad blocking','Ad blocking (AdBlock Fast)'],['Services','All monitored router services']],
   Alerts: [['Incidents','Alerts'],['Rules','Threshold rules']],
-  Settings: [['Appearance','Display preferences'],['Router','Router identity'],['Collection & billing','Agent collection and retention'],['Cloud budget','Monitoring budget'],['Client names','Client names'],['Security','Credentials and removal']],
 };
 class PageBoundary extends Component<{children:ReactNode},{failed:boolean}>{
   state={failed:false};
