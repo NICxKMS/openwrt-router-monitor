@@ -40,7 +40,7 @@ import { ObservationTime } from './components/Shared';
 import { SectionIndex, useNavigationDrawer } from './components/Workspace';
 import { ActionButton, ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
 import { assertResult, withTimeout } from './lib/async';
-import { Overview } from './pages/Overview';
+const Overview=lazy(()=>import('./pages/Overview').then(m=>({default:m.Overview})));
 import { Enrollment } from './components/Enrollment';
 
 // Load detailed route groups only when the user visits them; chart rendering
@@ -159,11 +159,11 @@ function Brand() {
   return (
     <div className="brand">
       <div className="brand-icon">
-        <Router size={18} />
+        <Activity size={23} strokeWidth={2.6} />
       </div>
       <div>
         <strong>Nicx<span> Monitor</span></strong>
-        <small>Network workspace</small>
+        <small>Network operations</small>
       </div>
     </div>
   );
@@ -448,7 +448,7 @@ function Shell() {
               <div className="device-strip">
                 <span className={`badge ${device.revoked_at ? 'bad' : online ? 'good' : 'warn'}`}>
                   <span className="status-dot" />
-                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : `Offline (${relativeAge(seenAt)})`}
+                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
                 </span>
                 <strong>{device.name}</strong>
                 <span className="muted small device-model">{device.model || 'Model not reported'}</span>
@@ -637,6 +637,12 @@ function Shell() {
             <span>UTC storage, {zone} display, missing metrics stay unknown</span>
           </footer>
         </main>
+        <nav className="mobile-shortcuts" aria-label="Quick navigation">
+          {(['Overview','Network','Wi-Fi','Alerts'] as const).map(name=>{
+            const item=pages.find(p=>p.name===name)!;
+            return <button key={name} type="button" aria-label={'Quick access: '+name} aria-current={page===name?'page':undefined} onClick={()=>{setPage(name);location.hash=encodeURIComponent(name);}}><item.icon size={19} aria-hidden="true"/><span>{name}</span></button>;
+          })}
+        </nav>
       </div>
     </div>
   );

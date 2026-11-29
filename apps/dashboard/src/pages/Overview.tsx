@@ -1,4 +1,5 @@
-import { ShieldAlert, Cpu, Database, ArrowDownUp, Timer, ArrowUpRight, Wifi as WifiIcon, Globe } from 'lucide-react';
+import { ShieldAlert, Cpu, Database, ArrowDownUp, Timer, ArrowUpRight, Wifi as WifiIcon, Globe, ChevronDown, Activity, ShieldCheck, Server } from 'lucide-react';
+import { useState } from 'react';
 import { useMonitor, useQuery } from '../lib/data';
 import { db, ownerApi } from '../lib/client';
 import { bytes, date, fmt, formatMbps, mib, num, object, rate, relativeAge, rows, ruleCategoryLabel, sentenceCase, sumWindowTraffic, uptime } from '../lib/model';
@@ -29,7 +30,8 @@ function tempTone(t: number | null): 'default' | 'warn' | 'bad' {
 }
 
 export function Overview() {
-  const { latest, device, history, openAlerts, refreshAlerts, zone, alertsAvailable } = useMonitor();
+  const { latest, device, history, openAlerts, refreshAlerts, zone, alertsAvailable, range } = useMonitor();
+  const [detailsOpen,setDetailsOpen]=useState(false);
   const memTotal = num(latest?.mem_total_kb);
   const memAvail = num(latest?.mem_available_kb);
   const memPct = memTotal && memAvail !== null ? ((memTotal - memAvail) / memTotal) * 100 : null;
@@ -99,7 +101,7 @@ export function Overview() {
         </div>
       )}
 
-      <SectionHeading title="At a glance" description="The selected router's latest observation, with direct access to detailed diagnostics." />
+      <SectionHeading title={range.live?"Router vitals":"Historical vitals"} description={range.live?"Latest reported measurements. Open any metric to investigate.":"Last retained observation in the selected window."} />
       <div className="metric-grid">
         <MetricTile icon={Cpu} label="Processor" value={fmt(cpuPct, '%')} detail={`Load 1m: ${fmt(latest?.load1, '', 2)}${coreCount ? ` · ${coreCount} cores` : ''}`}
           tone={cpuTone(cpuPct)} progress={cpuPct} destination="CPU & system" linkLabel="Inspect processor" />
@@ -110,31 +112,35 @@ export function Overview() {
         <MetricTile icon={Timer} label="Uptime" value={uptime(latest?.uptime_s)} detail={tempC!==null?`${fmt(tempC,' °C')} · Thermal sensor`:'Temperature not reported'}
           tone={tempTone(tempC)==='default'?'neutral':tempTone(tempC) as 'warn'|'bad'} destination="CPU & system" linkLabel="Inspect system" />
       </div>
-      <div className="overview-context">
-        <div><span className="eyebrow">Selected window traffic</span><strong>{windowTraffic ? bytes(windowTraffic.total) : '—'}</strong><p>{windowTraffic?.approximate?'Approximate observed volume':'Observed uplink volume'}</p></div>
-        <a href="#Network"><ArrowDownUp size={18}/><span><strong>Monthly billing</strong><small>Current and previous cycles</small></span><ArrowUpRight size={15}/></a>
-        <a href="#Wi-Fi"><WifiIcon size={18}/><span><strong>Connected devices</strong><small>Wireless stations and signals</small></span><ArrowUpRight size={15}/></a>
-        <a href="#Internet%20%26%20ISP"><Globe size={18}/><span><strong>Internet health</strong><small>DNS and reachability</small></span><ArrowUpRight size={15}/></a>
+      <div className="overview-focus">
+        <HistoryChart metric="network_mbps" title="Internet speed" unit=" Mbps" height={280} />
+        <HealthPanel />
       </div>
-      <SectionHeading title="Performance trends" description="History for the shared time window. Gaps represent unavailable observations." />
+      <SectionHeading title="System performance" description="Processor, available memory and temperature within the selected window." />
       <div className="two-col">
         <HistoryChart metric="cpu_pct" title="Processor utilization" height={240} />
         <HistoryChart metric="mem_available_mib" title="Available memory" unit=" MiB" height={240} allowMemoryToggle />
       </div>
 
       <div className="two-col">
-        <HistoryChart metric="network_mbps" title="Internet speed" unit=" Mbps" height={240} />
         {hasTempHistory ? (
-          <HistoryChart metric="temp_c" title="Thermal sensor" unit=" °C" height={240} />
+          <HistoryChart metric="temp_c" title="Thermal sensor" unit=" °C" height={220} />
         ) : (
           <Card title="Thermal sensor" description="Primary thermal zone reported by the router.">
             <Empty title="No thermal readings">This device or snapshot did not report a valid temperature sensor.</Empty>
           </Card>
         )}
+        <Card title="Window traffic" description="Observed Internet traffic for the selected chart window.">
+          <div className="window-usage-main"><span className="eyebrow">Combined observed traffic</span><strong>{bytes(windowTraffic?.total)}</strong><p className="muted small">{windowTraffic?.partial?'Incomplete historical data':windowTraffic?.approximate?'Approximate observed volume':'Selected window only'}</p></div>
+          <div className="billing-breakdown"><div><span>Downloaded</span><strong>{bytes(windowTraffic?.rx)}</strong></div><div><span>Uploaded</span><strong>{bytes(windowTraffic?.tx)}</strong></div></div>
+          <a className="health-link" href="#Network">Inspect billing and daily usage <ArrowUpRight size={15}/></a>
+        </Card>
       </div>
 
-      <QuickHealthSummary />
-
+      <details className="overview-details" open={detailsOpen} onToggle={e=>setDetailsOpen(e.currentTarget.open)}>
+        <summary><Server size={17} aria-hidden="true"/> Extended router information <ChevronDown size={16} aria-hidden="true"/></summary>
+        {detailsOpen&&<div className="overview-details-body">
+          <QuickHealthSummary />
       <div className="two-col">
         <Card title="Observation quality" description="Clock source, sample interval, and boot session metadata.">
           <dl className="fields">
@@ -175,8 +181,40 @@ export function Overview() {
       </div>
 
       <Interfaces />
+        </div>}
+      </details>
     </>
   );
+}
+
+function HealthPanel() {
+  const {latest,openAlerts,alertsAvailable}=useMonitor();
+  const detail=object(latest?.detail);
+  const connectivity=object(detail.connectivity);
+  const radios=rows(object(detail.wifi).radios);
+  const stations=radios.length&&radios.every(r=>num(r.stations)!==null)?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const services=Object.values(object(detail.services)).filter(v=>typeof v==='boolean');
+  const stopped=services.filter(v=>v===false).length;
+  const healthRows=[
+    {label:'IPv4 connectivity',icon:Globe,probe:object(connectivity.ipv4)},
+    {label:'IPv6 connectivity',icon:Globe,probe:object(connectivity.ipv6)},
+    {label:'DNS resolver',icon:ShieldCheck,probe:object(connectivity.dns)},
+    {label:'Gateway',icon:Activity,probe:object(connectivity.gateway)},
+  ];
+  return <Card className="overview-health" title="Network health" description="Router-originated checks from the selected observation">
+    <div className="health-list">
+      {healthRows.map(({label,icon:Icon,probe})=><div className="health-row" key={label}>
+        <span className="health-symbol"><Icon size={16} aria-hidden="true"/></span>
+        <span><strong>{label}</strong><small>{probe.reachable===true?'Reachable':probe.reachable===false?'Unreachable':'Not reported'}</small></span>
+        <span className={probe.reachable===false?'bad':probe.reachable===true?'good':'unknown'}>{fmt(probe.latency_ms,' ms')}</span>
+      </div>)}
+      <div className="health-row"><span className="health-symbol"><WifiIcon size={16} aria-hidden="true"/></span><span><strong>Wireless clients</strong><small>{radios.length?radios.length+' reported radios':'Radio data unavailable'}</small></span><span>{stations??'—'}</span></div>
+      <div className="health-row"><span className="health-symbol"><Server size={16} aria-hidden="true"/></span><span><strong>Service checks</strong><small>{services.length?services.length+' reported checks':'Not reported'}</small></span><span className={stopped?'bad':services.length?'good':'unknown'}>{services.length?stopped?stopped+' stopped':'All running':'—'}</span></div>
+      <div className="health-row"><span className="health-symbol"><ShieldAlert size={16} aria-hidden="true"/></span><span><strong>Open alerts</strong><small>{alertsAvailable?'Current alert state':'State unavailable'}</small></span><span className={openAlerts.length?'bad':alertsAvailable?'good':'unknown'}>{alertsAvailable?openAlerts.length:'—'}</span></div>
+    </div>
+    <a className="health-link" href="#Internet%20%26%20ISP">Explore connectivity <ArrowUpRight size={15}/></a>
+    <a className="health-link" href="#Wi-Fi">Explore wireless <ArrowUpRight size={15}/></a>
+  </Card>;
 }
 
 function QuickHealthSummary() {
@@ -254,12 +292,13 @@ function Identity() {
         .from('boot_sessions')
         .select('inventory,boot_id,first_seen_at')
         .eq('device_id', device!.id)
+        .eq('boot_id', latest?.boot_id??'00000000-0000-0000-0000-000000000000')
         .order('first_seen_at', { ascending: false })
         .limit(1),
     [device?.id, latest?.boot_id],
   );
   return (
-    <Card title="System identity" description="Reported hardware and firmware inventory from the most recent boot.">
+    <Card title="System identity" description="Reported hardware and firmware inventory from the selected observation’s boot.">
       <QueryState {...q} empty={!q.data?.length}>
         <Fields value={q.data?.[0]?.inventory} />
       </QueryState>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Info } from 'lucide-react';
 import { useMonitor, useQuery } from '../lib/data';
 import { db } from '../lib/client';
@@ -63,8 +63,6 @@ function tempTone(t: number | null): 'default' | 'warn' | 'bad' {
   if (t >= 75) return 'warn';
   return 'default';
 }
-
-export { Overview } from './Overview';
 
 export function CPU() {
   const { latest } = useMonitor();
@@ -405,8 +403,9 @@ export function Network() {
   const { device, range, latest, history, liveLatest, refreshAt } = useMonitor();
   const [dailyScope,setDailyScope]=useState("30");
   const billingTimezone = resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
+  const dayFormatter=useMemo(()=>new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}),[billingTimezone]);
   const localDay=(value:string|number)=> {
-    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(value));
+    const parts=dayFormatter.formatToParts(new Date(value));
     return ['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
   };
   const asOfDay=localDay(refreshAt);
@@ -532,12 +531,6 @@ export function Network() {
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
-      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
-        {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
-          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
-          {key:'packets',label:'Packets'},{key:'drops',label:'Drops'},{key:'overlimits',label:'Overlimits'},{key:'requeues',label:'Requeues'},
-        ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
-      </Card>
       <Card
         title="Daily internet usage"
         description={`Local calendar days in ${billingTimezone}. Independent of the short live chart range; only observed quarter-hour data is included. Missing coverage can understate totals.`}
@@ -603,6 +596,12 @@ export function Network() {
           ]}/>
         </QueryState>
       </Card>}
+      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
+        {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
+          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
+          {key:'packets',label:'Packets'},{key:'drops',label:'Drops'},{key:'overlimits',label:'Overlimits'},{key:'requeues',label:'Requeues'},
+        ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
+      </Card>
       <Interfaces />
     </>
   );

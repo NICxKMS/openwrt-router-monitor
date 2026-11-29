@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import { useMonitor } from '../lib/data';
 import {
@@ -54,13 +54,9 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
 }
 
 function summarizeValues(values: (number | null)[]) {
-  const valid = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-  if (!valid.length) return null;
-  const min = Math.min(...valid);
-  const max = Math.max(...valid);
-  const avg = valid.reduce((a, b) => a + b, 0) / valid.length;
-  const latest = valid.at(-1) ?? null;
-  return { min, max, avg, latest, count: valid.length };
+  let min=Infinity,max=-Infinity,sum=0,count=0,latest:number|null=null;
+  for(const v of values){if(typeof v!=='number'||!Number.isFinite(v))continue;min=Math.min(min,v);max=Math.max(max,v);sum+=v;count++;latest=v;}
+  return count?{min,max,avg:sum/count,latest,count}:null;
 }
 
 export function HistoryChart({
@@ -94,9 +90,10 @@ export function HistoryChart({
     setZoomScope(zoomed ? scopeKey : null);
   }, []);
 
-  const cadence = bucketCadenceLabel(history);
-  const trafficTotals = activeMetric === 'network_mbps' || activeMetric === 'network_mib' ? sumWindowTraffic(history) : null;
+  const cadence = useMemo(()=>bucketCadenceLabel(history),[history]);
+  const trafficTotals = useMemo(()=>activeMetric === 'network_mbps' || activeMetric === 'network_mib' ? sumWindowTraffic(history) : null,[history,activeMetric]);
 
+  const summaryContent=useMemo(()=>{
   let summaryContent: ReactNode = null;
   if (history.length) {
     if (activeMetric === 'cpu_pct') {
@@ -188,13 +185,16 @@ export function HistoryChart({
     }
   }
 
-  const hasValues = history.some(d => {
+  return summaryContent;
+  },[history,activeMetric,memTotalKb,trafficTotals,cadence]);
+
+  const hasValues = useMemo(()=>history.some(d => {
     if (activeMetric === 'network_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null || rate(trafficDelta(d,'tx'),d.elapsed_s)!==null;
     if (activeMetric === 'network_mib') return observedTrafficDelta(d,'rx')!==null || observedTrafficDelta(d,'tx')!==null;
     if (activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct') return num(d.mem_available_kb)!==null;
     if (activeMetric==='rx_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null;
     return num(d[activeMetric as keyof Sample])!==null;
-  });
+  }),[history,activeMetric]);
   const controls = (
     <div className="chart-actions">
       {hasValues && zoomScope === `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:telemetry` && (

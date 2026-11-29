@@ -63,7 +63,7 @@ test('a rejected lazy page keeps the workspace available',async({page},info)=>{
  await expect(page.getByRole('button',{name:'Reload application'})).toBeVisible();
  if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
  await page.getByRole('link',{name:'Overview',exact:true}).click();
- await expect(page.getByRole('heading',{name:'At a glance',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Router vitals',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Section could not load'})).toHaveCount(0);
 });
 

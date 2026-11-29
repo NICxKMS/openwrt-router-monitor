@@ -1,0 +1,28 @@
+# Dashboard UX and performance audit
+
+## Problems and decisions
+- The previous overview treated nearly all measurements as equal-priority cards. Put router vitals, WAN throughput and connectivity first; group related values; keep detailed observations available behind an expandable section.
+- Replace the blue-grey palette with dark charcoal/jade and light porcelain/jade. Use semantic warning and error colors and shared chart tokens; preserve explicit status labels rather than relying on color alone.
+- Keep the navigation recognizable on desktop. On phones, offer a four-destination shortcut bar, compact time controls and a full navigation drawer. Modal navigation takes priority over persistent action notifications.
+- Separate selected-window traffic from billing-cycle totals. Put daily and archived usage before SQM details on Network. Do not imply missing observations are zero or that historical snapshots describe current health.
+- Keep authentication, error recovery, permissions, manual refresh, exports and historical ranges intact. No backend, schema, agent or device configuration changes.
+
+## Performance
+- Lazy-load the overview instead of including its code in the main entry.
+- Mount extended overview details and query inventory only when expanded; select the boot associated with the observation.
+- Memoize history summaries, reuse empty history, avoid unnecessary point sorting, reuse date formatting, coalesce canvas resizes and bound remembered zoom ranges to 64.
+- Keep existing chart rendering and query infrastructure rather than introduce a second library.
+
+Comparable local production builds (fixture environment, Python gzip with mtime=0) measured before the final small drawer CSS correction:
+
+| Asset | Before (bytes, gzip) | After (bytes, gzip) |
+| --- | ---: | ---: |
+| Main entry JS | 38,980 | 36,741 |
+| Shared stylesheet | 10,977 | 12,837 |
+| Overview route | included in entry | 4,478 |
+| Chart route | 193,280 | 193,466 |
+
+The main entry JS is 5.7% smaller compressed; CSS grows for the responsive design. Shared React and Supabase chunks are unchanged. Total distributed assets grow. This is a bundle comparison, not measured page-load latency or router resource savings. The existing lazy chart chunk still exceeds the build's 500 kB uncompressed warning threshold.
+
+## Validation and limits
+Exercise both desktop and mobile authenticated fixture sessions, light/dark themes, route recovery, historical windows, action feedback, account controls, expandable information and keyboard/accessibility checks. These tests are not a manual assistive-technology audit or live production session. The redesign is intentionally frontend-only and requires no additional runtime dependencies.

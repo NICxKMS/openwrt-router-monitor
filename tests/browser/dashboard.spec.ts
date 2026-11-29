@@ -308,7 +308,23 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Active alerts' })).toBeVisible();
   await expectChart(page, /^Processor utilization history/);
+  await expect(page.getByRole('heading',{name:'Network health',exact:true})).toBeVisible();
+  await expect(page.getByText('Extended router information',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'System identity',exact:true})).toHaveCount(0);
+  await page.getByText('Extended router information',{exact:true}).click();
+  await expect(page.getByRole('heading',{name:'System identity',exact:true})).toBeVisible();
+  await page.getByText('Extended router information',{exact:true}).click();
+  await expect(page.getByRole('heading',{name:'System identity',exact:true})).toHaveCount(0);
+  if(mobile){
+    await expect(page.getByRole('navigation',{name:'Quick navigation'})).toBeVisible();
+    await page.getByRole('button',{name:'Quick access: Network'}).click();
+    await expect(page.getByRole('heading',{name:'Network',exact:true,level:1})).toBeVisible();
+    await page.getByRole('button',{name:'Quick access: Overview'}).click();
+    await expect(page.getByRole('heading',{name:'Overview',exact:true,level:1})).toBeVisible();
+  }
+  await page.evaluate(()=>scrollTo(0,0));
   await page.screenshot({ path: `test-results/${testInfo.project.name}-rich-overview.png`, fullPage: true });
+  await page.screenshot({ path: `test-results/${testInfo.project.name}-redesign-first-screen.png`, fullPage: false });
     await audit(page, `test-results/${testInfo.project.name}-rich-overview.png`);
 
   // Visit Wi-Fi and verify friendly client label join + station table

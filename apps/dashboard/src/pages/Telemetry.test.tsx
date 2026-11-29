@@ -70,7 +70,8 @@ vi.mock('../lib/data', async (importOriginal) => ({
 // Page tests verify telemetry around the chart. Canvas rendering runs in Playwright.
 vi.mock('../components/Chart', () => ({ default: () => null }));
 
-import { CPU, DNS, Memory, Network, Overview, WiFi } from './Telemetry';
+import { CPU, DNS, Memory, Network, WiFi } from './Telemetry';
+import { Overview } from './Overview';
 import { ActionProvider } from '../components/Actions';
 import { Interfaces } from '../components/Shared';
 

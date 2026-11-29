@@ -56,8 +56,8 @@ function seriesPoints(
         elapsedS: num(d.elapsed_s),
       };
     })
-    .filter((v) => Number.isFinite(v.x))
-    .sort((a, b) => a.x - b.x);
+    .filter((v) => Number.isFinite(v.x));
+  if(sorted.some((p,i)=>i>0&&p.x<sorted[i-1].x))sorted.sort((a,b)=>a.x-b.x);
 
   const intervals = sorted
     .slice(1)
@@ -130,6 +130,8 @@ export default function Chart({
     const host = element.current;
     if (!host) return;
     let observer: ResizeObserver | undefined;
+    let resizeFrame=0;
+    let lastWidth=0,lastHeight=0;
     try {
       const chart = echarts.init(host, undefined, { renderer: 'canvas' });
       instance.current = chart;
@@ -152,7 +154,16 @@ export default function Chart({
           });
         }
       });
-      observer = new ResizeObserver(() => chart.resize());
+      observer = new ResizeObserver(() => {
+        if(resizeFrame)return;
+        resizeFrame=requestAnimationFrame(()=>{
+          resizeFrame=0;
+          const width=host.clientWidth,height=host.clientHeight;
+          if(width>0&&height>0&&(width!==lastWidth||height!==lastHeight)){
+            lastWidth=width;lastHeight=height;chart.resize();
+          }
+        });
+      });
       observer.observe(host);
     } catch {
       setError('Chart could not load. Refresh to retry.');
@@ -176,6 +187,7 @@ export default function Chart({
     return () => {
       unsubscribeReset();
       observer?.disconnect();
+      if(resizeFrame)cancelAnimationFrame(resizeFrame);
       instance.current?.dispose();
       instance.current = null;
     };
@@ -184,19 +196,21 @@ export default function Chart({
   useEffect(() => {
     const chart = instance.current;
     if (!chart) return;
-    const dark = theme === 'dark';
-    const palette = {
-      text: dark ? '#a2afc1' : '#53657c',
-      split: dark ? '#2c394b' : '#dce5f0',
-      axisLine: dark ? '#41536a' : '#bbc9db',
-      tooltipBg: dark ? '#141c29' : '#ffffff',
-      tooltipBorder: dark ? '#2c394b' : '#d5dee9',
-      tooltipText: dark ? '#edf2f9' : '#192638',
-      primary: dark ? '#78b5ff' : '#155db5',
-      secondary: dark ? '#f6c56f' : '#945107',
-      tertiary: dark ? '#5bddae' : '#08694b',
-      mutedLine: dark ? '#6e7681' : '#7b818c',
-      areaFill: dark ? 'rgba(120, 181, 255, 0.12)' : 'rgba(21, 93, 181, 0.10)',
+    const styles=getComputedStyle(document.documentElement);
+    const token=(key:string,fallback:string)=>styles.getPropertyValue(key).trim()||fallback;
+    const dark=theme==='dark';
+    const palette={
+      text:token('--muted',dark?'#a8bbb3':'#52665d'),
+      split:token('--border',dark?'#354640':'#cbd3c8'),
+      axisLine:token('--chart-axis',dark?'#52665e':'#99aaa1'),
+      tooltipBg:token('--surface',dark?'#192220':'#fffefa'),
+      tooltipBorder:token('--border',dark?'#354640':'#cbd3c8'),
+      tooltipText:token('--text',dark?'#ecf4ef':'#20332d'),
+      primary:token('--chart-primary',dark?'#74dfc2':'#006954'),
+      secondary:token('--chart-secondary',dark?'#f3b27c':'#a34d18'),
+      tertiary:token('--chart-tertiary',dark?'#aab5ff':'#5259ac'),
+      mutedLine:token('--chart-muted',dark?'#9bada5':'#64776d'),
+      areaFill:token('--chart-fill',dark?'rgba(116,223,194,.10)':'rgba(0,105,84,.09)'),
     };
 
     try {

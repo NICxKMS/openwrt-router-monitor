@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
@@ -42,6 +42,7 @@ interface Registry {
   track: (id: string, promise: Promise<void>) => void;
 }
 
+const EMPTY_HISTORY:Sample[]=[];
 const Context = createContext<Store | null>(null);
 const QueryContext = createContext<Registry | null>(null);
 
@@ -168,7 +169,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const metricRetry = range.live ? 0 : historyRetry;
   const deviceReadBucket=range.live?summaryRefreshBucket(refreshAt,60):0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     writePreference('theme', theme);
   }, [theme]);
@@ -422,7 +423,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const routerZone = routerTimezone(scopedLiveLatest);
   const zone = resolveTimezone(zoneSelection,routerZone);
   const scopedLatest = latestDevice === device?.id ? (range.live ? latest : dataRange === rangeKey ? snapshot : null) : null;
-  const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : [];
+  const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : EMPTY_HISTORY;
   const scopedAlerts = useMemo(() => device ? openAlerts.filter(alert=>alert.device_id===device.id) : [], [device?.id,openAlerts]);
   const alertsAvailable=Boolean(device&&alertsDevice===device.id);
 
