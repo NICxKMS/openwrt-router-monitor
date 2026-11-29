@@ -59,13 +59,27 @@ export const nowRange = (hours = 6): TimeRange => {
   return {from:new Date(now-hours*3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours};
 };
 
+/** Match the server's whole-window rollup selection, not the range preset label. */
+export function historyResolution(from:number,to:number,now:number):number{
+  const day=86400000,span=to-from;
+  return from>=now-30*day&&span<=2*day?60:
+    from>=now-180*day&&span<=14*day?900:
+    from>=now-365*day?3600:86400;
+}
+
+/** Slower-changing summaries need not be recomputed on every telemetry tick.
+ * The manual refresh epoch remains independently tracked by useQuery. */
+export function summaryRefreshBucket(now:number,periodSeconds=120):number{
+  return Math.floor(now/(periodSeconds*1000));
+}
+
 /** The server rounds a tail request down to its bucket boundary. Replace from
  * the earliest returned bucket as well as the requested boundary. */
 export function mergeHistoryTail(cached:Sample[],incoming:Sample[],from:number,tail:number):Sample[]{
-  const start=incoming.reduce((min,row)=>Math.min(min,Date.parse(String(row.bucket))),tail);
-  const byBucket=new Map<string,Sample>();
-  for(const row of cached){const t=Date.parse(String(row.bucket));if(t>=from&&t<start)byBucket.set(String(row.bucket),row);}
-  for(const row of incoming){const t=Date.parse(String(row.bucket));if(t>=from)byBucket.set(String(row.bucket),row);}
+  const start=incoming.reduce((min,row)=>{const t=Date.parse(String(row.bucket));return Number.isFinite(t)?Math.min(min,t):min;},tail);
+  const byBucket=new Map<number,Sample>();
+  for(const row of cached){const t=Date.parse(String(row.bucket));if(t>=from&&t<start)byBucket.set(t,row);}
+  for(const row of incoming){const t=Date.parse(String(row.bucket));if(t>=from)byBucket.set(t,row);}
   return [...byBucket.values()].sort((a,b)=>Date.parse(String(a.bucket))-Date.parse(String(b.bucket)));
 }
 

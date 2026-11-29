@@ -86,3 +86,23 @@ test('failed replacement enrollment keeps the first valid code visible',async({p
  await expect(code).toHaveValue('nxe_'+('f'.repeat(64)));
  expect(writes).toBe(2);
 });
+
+
+test('section shortcuts mount only after the deferred page is available',async({page},info)=>{
+ await signInFixture(page);
+ let release!:()=>void;
+ const barrier=new Promise<void>(resolve=>{release=resolve;});
+ await page.route('**/src/pages/Telemetry.tsx*',async route=>{await barrier;await route.continue();});
+ try {
+   if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
+   await page.getByRole('link',{name:'Network',exact:true}).click();
+   await expect(page.getByText('Loading Network…',{exact:true})).toBeVisible();
+   await expect(page.locator('.section-index')).toHaveCount(0);
+ }finally{release();}
+ await expect(page.locator('#section-billing-cycle')).toBeVisible();
+ if(info.project.name==='mobile'){
+   const jump=page.getByLabel('Jump to section');
+   await jump.selectOption('Billing cycle');
+ }else await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
+ await expect(page.locator('#section-billing-cycle')).toBeFocused();
+});

@@ -11,6 +11,8 @@ import {
   formatMbps,
   freshnessCadence,
   mergeHistoryTail,
+  historyResolution,
+  summaryRefreshBucket,
   nowRange,
   routerTimezone,
   resolveTimezone,
@@ -215,4 +217,20 @@ it('keeps exactly a 48-hour window and replaces overlapping server-rounded tail 
  const a=row('2026-11-29T00:00:00Z',1),b=row('2026-11-29T00:15:00Z',2),c=row('2026-11-29T00:15:00Z',3);
  const merged=mergeHistoryTail([a,b],[c,c],Date.parse(a.bucket),Date.parse('2026-11-29T00:17:00Z'));
  expect(merged).toEqual([a,c]);
+});
+
+
+it('matches history resolution at exact calendar-span boundaries',()=>{
+ const now=Date.parse('2026-11-29T12:00:00Z'),day=86400000;
+ expect(historyResolution(now-2*day,now,now)).toBe(60);
+ expect(historyResolution(now-2*day-1,now,now)).toBe(900);
+ expect(historyResolution(now-14*day,now,now)).toBe(900);
+ expect(historyResolution(now-14*day-1,now,now)).toBe(3600);
+ expect(historyResolution(now-366*day,now,now)).toBe(86400);
+});
+
+it('does not advance summary refresh buckets on each ordinary telemetry tick',()=>{
+ expect(summaryRefreshBucket(120000)).toBe(summaryRefreshBucket(150000));
+ expect(summaryRefreshBucket(120000)).toBe(summaryRefreshBucket(239999));
+ expect(summaryRefreshBucket(240000)).not.toBe(summaryRefreshBucket(120000));
 });

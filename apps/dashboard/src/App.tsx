@@ -588,7 +588,6 @@ function Shell() {
             </div>
           )}
 
-          {device && sectionLinks[page] && <SectionIndex sections={sectionLinks[page]!}/>}
           <div className="page-content">
             {loading ? (
               <div role="status" className="loading">
@@ -626,7 +625,7 @@ function Shell() {
                       : 'No raw snapshot remains in this historical window. Aggregated charts can remain available after raw detail expires.'}
                   </Notice>
                 )}
-                <PageBoundary key={page+':'+device.id}><Suspense fallback={<div className="loading" role="status">Loading {current.name}…</div>}><Page key={device.id} /></Suspense></PageBoundary>
+                <PageBoundary key={page+':'+device.id}><Suspense fallback={<div className="loading" role="status">Loading {current.name}…</div>}>{sectionLinks[page] && <SectionIndex sections={sectionLinks[page]!}/>}<Page key={device.id} /></Suspense></PageBoundary>
               </>
             )}
           </div>

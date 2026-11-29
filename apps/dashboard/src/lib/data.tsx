@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
-import { nowRange, mergeHistoryTail, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
+import { nowRange, historyResolution, mergeHistoryTail, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
 
 interface Store {
   session: Session;
@@ -240,7 +240,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
         const current = range.live ? nowRange(range.hours) : range;
         const fromMs=Date.parse(current.from),toMs=Date.parse(current.to);
         const cache=historyCache.current;
-        const resolution=range.hours<=48?60:range.hours<=336?900:range.hours<365*24?3600:86400;
+        const resolution=historyResolution(fromMs,toMs,Date.now());
         const tailStart=cache?Math.max(fromMs,Math.floor((cache.to-2*resolution*1000)/(resolution*1000))*resolution*1000):fromMs;
         // Reconcile the whole window every five minutes, on explicit refresh,
         // or on a device/window switch, to recover delayed observations.

@@ -14,6 +14,7 @@ import {
   object,
   rate,
   resolveTimezone,
+  summaryRefreshBucket,
   routerTimezone,
   rows,
   serviceCheckLabel,
@@ -399,7 +400,7 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 }
 
 export function Network() {
-  const { device, tick, range, latest, history, liveLatest } = useMonitor();
+  const { device, range, latest, history, liveLatest } = useMonitor();
   const rangeIdentity = timeRangeKey(range);
   const billingTimezone = resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
   const localDay=(value:string|number)=> {
@@ -408,10 +409,11 @@ export function Network() {
   };
   const fromDay = localDay(range.from);
   const throughDay = localDay(Date.parse(range.to) - 1);
+  const summaryBucket=summaryRefreshBucket(Date.now());
   const q = useQuery(
     (signal) => readDailyTraffic(device!.id, fromDay, throughDay,signal),
     [device?.id, rangeIdentity,billingTimezone],
-    [range.live ? tick : 0, fromDay, throughDay],
+    [range.live ? summaryBucket : 0, fromDay, throughDay],
   );
 
   const rxMbps = rate(latest?.rx_bytes_delta, latest?.elapsed_s);
@@ -427,7 +429,7 @@ export function Network() {
   const cycleQuery = useQuery(
     () => db!.rpc('billing_usage', {p_device_id:device!.id}),
     [device?.id,billingDay,billingTimezone],
-    [tick],
+    [summaryBucket,asOfDay],
   );
   const cycleReady = cycleQuery.isCurrent && !cycleQuery.loading && !cycleQuery.error;
   const billing = cycleReady ? object(cycleQuery.data) : {};
@@ -480,7 +482,7 @@ export function Network() {
         description={`Billing cycle ${cycleStartStr} → ${cycleEndStr} (end exclusive), ${billingTimezone}. Decimal GB matches ISP quota units.`}>
         <div className="billing-total">
           <strong>{fmt(cycleBytes === null ? null : cycleBytes / 1e9, ' GB', 2)}{quotaGb > 0 ? ` used of ${quotaGb} GB` : ' observed in this cycle'}</strong>
-          <span className="small muted">Current billing cycle, independent of history selection · observed counters, not ISP billing meter</span>
+          <span className="small muted">Current billing cycle, independent of history selection · refreshes about every two minutes in live view; observed counters, not ISP billing meter</span>
         </div>
         {cycleQuery.refreshError && <p className="notice danger" role="alert">{cycleQuery.refreshError}</p>}
         {cycleQuery.loading ? <p className="small muted" role="status">Loading billing-cycle quota usage…</p>

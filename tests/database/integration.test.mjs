@@ -540,11 +540,17 @@ test('incremental history retains the selected full-window resolution and owner 
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });
 
-test('quota breach survives an incomplete new ledger and clears when quota is disabled',async()=>{
+test('quota breach survives an incomplete ledger, closes at a new cycle, and clears when disabled',async()=>{
  const id=(await q(`insert into public.devices(owner_id,name,config) values($1,'PARTIAL QUOTA','{"monthly_quota_gb":1}') returning id`,[owner]))[0].id;
  try{
   await q("select private.set_alert($1,'monthly_quota',true,'Existing quota breach')",[id]);
   await rpc('maintenance_tick',[]);
+  assert.equal((await q("select count(*)::int n from public.alerts where device_id=$1 and rule_key='monthly_quota' and resolved_at is null",[id]))[0].n,1);
+  // A previous cycle is unambiguously over even when the replacement ledger is empty.
+  await q("update public.alerts set opened_at=now()-interval '40 days' where device_id=$1 and rule_key='monthly_quota' and resolved_at is null",[id]);
+  await rpc('maintenance_tick',[]);
+  assert.equal((await q("select count(*)::int n from public.alerts where device_id=$1 and rule_key='monthly_quota' and resolved_at is null",[id]))[0].n,0);
+  await q("select private.set_alert($1,'monthly_quota',true,'New cycle breach')",[id]);
   assert.equal((await q("select count(*)::int n from public.alerts where device_id=$1 and rule_key='monthly_quota' and resolved_at is null",[id]))[0].n,1);
   await q(`update public.devices set config=config||'{"monthly_quota_gb":0}' where id=$1`,[id]);
   await rpc('maintenance_tick',[]);

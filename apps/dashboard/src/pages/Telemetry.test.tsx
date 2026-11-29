@@ -269,6 +269,10 @@ describe('structured telemetry views', () => {
     fixture.bandwidthDaily[0].rx_bytes = 1_900_000_000;
     fixture.monitor.tick = 1;
     rerender(<Network />);
+    expect(screen.getByText('124 GB used of 200 GB')).toBeInTheDocument();
+    vi.setSystemTime(new Date('2026-01-31T12:02:00Z'));
+    fixture.monitor.tick = 2;
+    rerender(<Network />);
     expect(await screen.findByText('125 GB used of 200 GB')).toBeInTheDocument();
   });
 
