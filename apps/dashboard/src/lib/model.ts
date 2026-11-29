@@ -54,12 +54,20 @@ export interface Sample {
 }
 export interface TimeRange { from: string; to: string; live: boolean; hours: number }
 
-export const nowRange = (hours = 6): TimeRange => ({
-  from: new Date(Date.now() - hours * 3600000).toISOString(),
-  to: new Date().toISOString(),
-  live: true,
-  hours,
-});
+export const nowRange = (hours = 6): TimeRange => {
+  const now=Date.now();
+  return {from:new Date(now-hours*3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours};
+};
+
+/** The server rounds a tail request down to its bucket boundary. Replace from
+ * the earliest returned bucket as well as the requested boundary. */
+export function mergeHistoryTail(cached:Sample[],incoming:Sample[],from:number,tail:number):Sample[]{
+  const start=incoming.reduce((min,row)=>Math.min(min,Date.parse(String(row.bucket))),tail);
+  const byBucket=new Map<string,Sample>();
+  for(const row of cached){const t=Date.parse(String(row.bucket));if(t>=from&&t<start)byBucket.set(String(row.bucket),row);}
+  for(const row of incoming){const t=Date.parse(String(row.bucket));if(t>=from)byBucket.set(String(row.bucket),row);}
+  return [...byBucket.values()].sort((a,b)=>Date.parse(String(a.bucket))-Date.parse(String(b.bucket)));
+}
 
 export const num = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v)

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Component, type ReactNode, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
@@ -83,6 +83,12 @@ const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (rea
   Alerts: [['Incidents','Alerts'],['Rules','Threshold rules']],
   Settings: [['Appearance','Display preferences'],['Router','Router identity'],['Collection & billing','Agent collection and retention'],['Cloud budget','Monitoring budget'],['Client names','Client names'],['Security','Credentials and removal']],
 };
+class PageBoundary extends Component<{children:ReactNode},{failed:boolean}>{
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true};}
+  render(){return this.state.failed?<Card title="Section could not load"><p role="alert">This page failed to load. You can continue using the workspace or reload to get the latest application files.</p><Button onClick={()=>window.location.reload()}>Reload application</Button></Card>:this.props.children;}
+}
+
 function readPage() {
   try { return pages.find(p=>p.name===decodeURIComponent(location.hash.slice(1)))?.name || 'Overview'; }
   catch { return 'Overview'; }
@@ -620,7 +626,7 @@ function Shell() {
                       : 'No raw snapshot remains in this historical window. Aggregated charts can remain available after raw detail expires.'}
                   </Notice>
                 )}
-                <Suspense fallback={<div className="loading" role="status">Loading {current.name}…</div>}><Page key={device.id} /></Suspense>
+                <PageBoundary key={page+':'+device.id}><Suspense fallback={<div className="loading" role="status">Loading {current.name}…</div>}><Page key={device.id} /></Suspense></PageBoundary>
               </>
             )}
           </div>

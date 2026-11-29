@@ -15,14 +15,14 @@ describe('cloud notification delivery',()=>{
   await runScheduled(env,async(input)=>{const u=String(input);calls.push(u);return Response.json(u.endsWith('claim_storage_deletions')?[]:{});});
   expect(calls.some(x=>x.endsWith('maintenance'))).toBe(true);expect(calls.some(x=>x.endsWith('claim_notification_attempts'))).toBe(false);
  });
- it('keeps storage cleanup active against a database without scoped notification leases',async()=>{
+ it('reports missing current notification RPC and still cleans storage',async()=>{
   const calls:string[]=[];
-  await runScheduled({...env,TELEGRAM_BOT_TOKEN:'bot-secret',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async input=>{
+  await expect(runScheduled({...env,TELEGRAM_BOT_TOKEN:'bot-secret',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async input=>{
    const url=new URL(String(input));
    calls.push(url.pathname);
    if(url.pathname.endsWith('claim_notification_attempts'))return Response.json({code:'PGRST202'},{status:404});
    return Response.json(url.pathname.endsWith('claim_storage_deletions')?[]:{});
-  });
+  })).rejects.toThrow();
   expect(calls).toEqual(['/rest/v1/rpc/maintenance','/rest/v1/rpc/claim_notification_attempts','/rest/v1/rpc/claim_storage_deletions']);
  });
  it('never sends another owners private alert to the configured recipient',async()=>{
@@ -46,4 +46,20 @@ describe('cloud notification delivery',()=>{
    return Response.json(u.endsWith('claim_storage_deletions')?[]:{});
   });expect(finish.p_ok).toBe(false);
  });
+});
+
+it('drains fifteen storage deletions per five-minute run with bounded concurrency',async()=>{
+ const rows=Array.from({length:15},(_,i)=>({id:String(i),object_path:'00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-'+String(i).padStart(12,'0')+'.json.gz'}));
+ let acknowledged=0,inFlight=0,peak=0;
+ await runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1'},async(input,options)=>{
+   const path=new URL(String(input)).pathname;
+   if(path.endsWith('claim_storage_deletions')){expect(JSON.parse(String(options?.body)).p_limit).toBe(15);return Response.json(rows);}
+   if(path.endsWith('finish_storage_deletion')){
+     inFlight++;peak=Math.max(peak,inFlight);
+     await new Promise(resolve=>setTimeout(resolve,1));inFlight--;acknowledged++;
+     expect(JSON.parse(String(options?.body))).toMatchObject({p_ok:true,p_error:null});
+   }
+   return Response.json({});
+ });
+ expect(acknowledged).toBe(15);expect(peak).toBeLessThanOrEqual(3);
 });

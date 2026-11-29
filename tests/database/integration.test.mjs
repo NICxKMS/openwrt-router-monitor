@@ -553,7 +553,7 @@ test('quota breach survives an incomplete new ledger and clears when quota is di
 });
 
 test('adaptive sampling and legacy configured upload both avoid false offline alerts',async()=>{
- const id=(await q(`insert into public.devices(owner_id,name,last_seen_at,config) values($1,'FRESHNESS',now()-interval '4 minutes','{"sample_interval":100,"upload_interval":60}') returning id`,[owner]))[0].id;
+ const id=(await q(`insert into public.devices(owner_id,name,last_seen_at,config) values($1,'FRESHNESS',now()-interval '4 minutes','{"sample_interval":10,"upload_interval":60}') returning id`,[owner]))[0].id;
  try{
   await q(`insert into public.device_latest(device_id,boot_id,seq,received_at,uptime_s,detail) values($1,$2,1,now(),10,'{"cadence":{"sample_s":300,"upload_s":60}}')`,[id,boot]);
   const opened=async()=>Number((await q("select count(*) n from public.alerts where device_id=$1 and rule_key='offline' and resolved_at is null",[id]))[0].n);

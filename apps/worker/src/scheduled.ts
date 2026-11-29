@@ -1,5 +1,4 @@
 import { Database, type Env, type Fetcher } from './db';
-import { ApiError } from './security';
 import { redact } from '@nicx/shared';
 
 interface Notification {id:string;attempts:number;device_id:string;owner_id:string;message:string;severity:string;event:string}
@@ -8,16 +7,15 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
   // Hosted production runs this independently via pg_cron. Other environments
   // retain the existing fallback unless their own scheduler is verified.
   if(env.DATABASE_CRON_OWNS_MAINTENANCE!=='1')await db.rpc('maintenance');
+  let notificationError:unknown;
   // Do not lease messages when no delivery destination is configured.
   if(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID && env.TELEGRAM_OWNER_ID){
     let rows:Notification[]=[];
     try{
-      rows=await db.rpc<Notification[]>('claim_notification_attempts',{p_limit:3});
-    }catch(error){
-      // Older database migrations cannot safely acknowledge individual attempts.
-      if(!(error instanceof ApiError)||error.code!=='backend_rpc_unavailable')throw error;
-    }
-    for(const row of rows){
+      rows=await db.rpc<Notification[]>('claim_notification_attempts',{p_limit:15});
+    }catch(error){notificationError=error;}
+    for(let offset=0;offset<rows.length;offset+=3){
+     const results=await Promise.allSettled(rows.slice(offset,offset+3).map(async row=>{
       let ok=false,error='notification_destination_not_configured_for_owner';
       if(row.owner_id===env.TELEGRAM_OWNER_ID){
         try{
@@ -26,14 +24,22 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
         }catch{error='provider_unavailable';}
       }
       await db.rpc('finish_notification',{p_id:row.id,p_attempt:row.attempts,p_ok:ok,p_error:ok?null:error});
+     }));
+     for(const result of results)if(result.status==='rejected')notificationError=result.reason;
     }
   }
-  const deletions=await db.rpc<{id:string;object_path:string}[]>('claim_storage_deletions',{p_limit:3});
+  const deletions=await db.rpc<{id:string;object_path:string}[]>('claim_storage_deletions',{p_limit:15});
   if(deletions.length){
     // Paths come from the diagnostic deletion trigger, still validate before Storage API.
     const safe=deletions.filter(x=>/^[a-f0-9-]{36}\/[a-f0-9-]{36}\.json\.gz$/i.test(x.object_path));
     let ok=false;
     if(safe.length){try{await db.call('/storage/v1/object/router-diagnostics',{method:'DELETE',body:JSON.stringify({prefixes:safe.map(x=>x.object_path)})});ok=true;}catch{}}
-    for(const row of deletions)await db.rpc('finish_storage_deletion',{p_id:row.id,p_ok:ok&&safe.includes(row),p_error:ok?null:'storage_delete_failed'});
+    let cleanupError:unknown;
+    for(let offset=0;offset<deletions.length;offset+=3){
+      const results=await Promise.allSettled(deletions.slice(offset,offset+3).map(row=>db.rpc('finish_storage_deletion',{p_id:row.id,p_ok:ok&&safe.includes(row),p_error:ok&&safe.includes(row)?null:'storage_delete_failed'})));
+      for(const result of results)if(result.status==='rejected')cleanupError=result.reason;
+    }
+    if(cleanupError)throw cleanupError;
   }
+  if(notificationError)throw notificationError;
 }

@@ -481,7 +481,7 @@ function PreparedArchiveLink({ id, link, zone }: { id: string; link: { url: stri
 }
 
 export function Alerts() {
-  const { device, tick, refreshAlerts, zone, openAlerts } = useMonitor();
+  const { device, tick, refreshAlerts, zone, openAlerts, alertsAvailable } = useMonitor();
   const [status, setStatus] = useState('open');
   const [page, setPage] = useState(0);
 
@@ -505,9 +505,9 @@ export function Alerts() {
   return (
     <>
     <div className="record-overview incident-overview">
-      <div><span>Open incidents (recent)</span><strong>{openAlerts?.length ?? '—'}</strong></div>
-      <div><span>Critical in recent list</span><strong className="critical-number">{openAlerts?.filter(a=>a.severity==='critical').length ?? '—'}</strong></div>
-      <div><span>Awaiting acknowledgment</span><strong>{openAlerts?.filter(a=>!a.acknowledged_at).length ?? '—'}</strong></div>
+      <div><span>Open incidents (recent)</span><strong>{alertsAvailable?openAlerts.length:'—'}</strong></div>
+      <div><span>Critical in recent list</span><strong className="critical-number">{alertsAvailable?openAlerts.filter(a=>a.severity==='critical').length:'—'}</strong></div>
+      <div><span>Awaiting acknowledgment</span><strong>{alertsAvailable?openAlerts.filter(a=>!a.acknowledged_at).length:'—'}</strong></div>
     </div>
     <Card
       title="Alerts"

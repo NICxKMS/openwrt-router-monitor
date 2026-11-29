@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
-import { nowRange, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
+import { nowRange, mergeHistoryTail, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
 
 interface Store {
   session: Session;
@@ -32,6 +32,7 @@ interface Store {
   transport: string;
   history: Sample[];
   openAlerts: AlertRecord[];
+  alertsAvailable: boolean;
   loading: boolean;
 }
 
@@ -77,6 +78,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const [dataRange, setDataRange] = useState('');
   const [history, setHistory] = useState<Sample[]>([]);
   const [openAlerts, setOpenAlerts] = useState<AlertRecord[]>([]);
+  const [alertsDevice,setAlertsDevice]=useState('');
   const [range, setRange] = useState<TimeRange>(() => {
     const stored = readPreference<TimeRange | null>('range', null);
     return stored && typeof stored.hours === 'number' && Number.isFinite(Date.parse(stored.from)) && Number.isFinite(Date.parse(stored.to))
@@ -226,6 +228,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       setLatest(null);
       setHistory([]);
       setOpenAlerts([]);
+      setAlertsDevice('');
       loadedWindowRef.current = '';
       historyCache.current=null;
       return;
@@ -278,6 +281,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
               .limit(25),
           ]),
         );
+        if(active&&alertsResult.error)setAlertsDevice('');
         const error = latestResult.error || historyResult.error || snapshotResult.error || alertsResult.error;
         if (error) throw new Error(error.message);
         if (!active) throw new Error('Refresh superseded by a newer request.');
@@ -292,17 +296,19 @@ export function MonitorProvider({ session, children }: { session: Session; child
         setLatest((prev) => (sameSnapshot(prev, nextLatest) ? prev : nextLatest));
         const receivedHistory=(historyResult.data||[]) as Sample[];
         const nextHistory=incremental&&cache
-          ?[...cache.rows.filter(row=>{const t=Date.parse(String(row.bucket));return t>=fromMs&&t<tailStart}),...receivedHistory]
+          ?mergeHistoryTail(cache.rows,receivedHistory,fromMs,tailStart)
           :receivedHistory;
         historyCache.current={key:windowKey,rows:nextHistory,to:toMs,fullAt:incremental&&cache?cache.fullAt:Date.now(),manualEpoch};
         setHistory((prev) => (sameSnapshot(prev, nextHistory) ? prev : nextHistory));
         const alertRows = Array.isArray(alertsResult.data) ? (alertsResult.data as AlertRecord[]) : [];
         const nextAlerts = alertRows.filter((a) => a && typeof a.id === 'string' && !a.resolved_at);
+        setAlertsDevice(device.id);
         setOpenAlerts((prev) => (sameSnapshot(prev, nextAlerts) ? prev : nextAlerts));
         setLastRefreshAt(new Date().toISOString());
       } catch (error) {
         if (active) {
           retryHistoryRead.current = !range.live && loadedWindowRef.current !== windowKey;
+          setAlertsDevice('');
           setMetricError(actionError(error));
         }
         throw error;
@@ -385,6 +391,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const scopedLatest = latestDevice === device?.id ? (range.live ? latest : dataRange === rangeKey ? snapshot : null) : null;
   const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : [];
   const scopedAlerts = latestDevice === device?.id ? openAlerts : [];
+  const alertsAvailable=Boolean(device&&alertsDevice===device.id);
 
   const value: Store = useMemo(
     () => ({
@@ -396,6 +403,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       liveLatest: scopedLiveLatest,
       history: scopedHistory,
       openAlerts: scopedAlerts,
+      alertsAvailable,
       range: activeRange,
       setRange,
       paused,
@@ -426,6 +434,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       scopedLiveLatest,
       scopedHistory,
       scopedAlerts,
+      alertsAvailable,
       activeRange,
       paused,
       refreshSeconds,
@@ -459,7 +468,7 @@ function sameDeps(a: unknown[], b: unknown[]): boolean {
 }
 
 export function useQuery<T>(
-  query: () => PromiseLike<{ data: T | null; error: { message: string } | null }>,
+  query: (signal:AbortSignal) => PromiseLike<{ data: T | null; error: { message: string } | null }>,
   scopeDeps: unknown[],
   refreshDeps: unknown[] = [],
 ) {
@@ -486,7 +495,8 @@ export function useQuery<T>(
       setRefreshing(false);
     }
     const scopeSnapshot = [...scopeDeps];
-    const work = withTimeout(Promise.resolve().then(query))
+    const controller=new AbortController();
+    const work = withTimeout(Promise.resolve().then(()=>query(controller.signal)))
       .then((response) => {
         if (response.error) throw new Error(response.error.message);
         if (active) {
@@ -504,12 +514,14 @@ export function useQuery<T>(
         throw err;
       })
       .finally(() => {
+        controller.abort();
         if (active) setRefreshing(false);
       });
     registry?.track(id, work);
     void work.catch(() => {});
     return () => {
       active = false;
+      controller.abort();
     };
   }, allDeps);
 

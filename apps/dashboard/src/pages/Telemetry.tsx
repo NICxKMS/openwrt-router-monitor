@@ -376,20 +376,26 @@ export function Memory() {
   );
 }
 
-async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: string) {
-  const pageSize = 1000;
-  const daily: Row[] = [];
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await db!
-      .rpc('billing_daily',{p_device_id:deviceId,p_from:fromDay,p_through:throughDay})
-      .order('day', { ascending: false })
-      .order('interface_name')
-      .order('role')
-      .range(offset, offset + pageSize - 1);
-    if (error) return { data: null, error };
-    daily.push(...data);
-    if (data.length < pageSize) return { data: daily, error: null };
+async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: string, signal:AbortSignal) {
+  const pageSize=1000,daily:Row[]=[];
+  // Bound calendar windows independently of the exact instant range.
+  const dayMs=86400000;
+  const first=Date.parse(fromDay+'T00:00:00Z');
+  for(let end=Date.parse(throughDay+'T00:00:00Z');end>=first;){
+    const start=Math.max(first,end-199*dayMs);
+    for(let offset=0;;offset+=pageSize){
+      signal.throwIfAborted();
+      const request=db!.rpc('billing_daily',{p_device_id:deviceId,p_from:new Date(start).toISOString().slice(0,10),p_through:new Date(end).toISOString().slice(0,10)})
+        .order('day',{ascending:false}).order('interface_name').order('role').range(offset,offset+pageSize-1);
+      const {data,error}=await (typeof request.abortSignal==='function'?request.abortSignal(signal):request);
+      signal.throwIfAborted();
+      if(error)return {data:null,error};
+      daily.push(...data);
+      if(data.length<pageSize)break;
+    }
+    end=start-dayMs;
   }
+  return {data:daily,error:null};
 }
 
 export function Network() {
@@ -403,7 +409,7 @@ export function Network() {
   const fromDay = localDay(range.from);
   const throughDay = localDay(Date.parse(range.to) - 1);
   const q = useQuery(
-    () => readDailyTraffic(device!.id, fromDay, throughDay),
+    (signal) => readDailyTraffic(device!.id, fromDay, throughDay,signal),
     [device?.id, rangeIdentity,billingTimezone],
     [range.live ? tick : 0, fromDay, throughDay],
   );
@@ -429,9 +435,9 @@ export function Network() {
   const previousBilling = rows(billing.previous);
   const billingTotals = (values: Row[]) => {
     if(!values.length)return null;
-    const observed=(field:string)=>values.some(r=>num(r[field])!==null)?values.reduce((sum,r)=>sum+(num(r[field])??0),0):null;
+    const observed=(field:string)=>values.every(r=>num(r[field])!==null)?values.reduce((sum,r)=>sum+(num(r[field])??0),0):null;
     const rx=observed('rx_bytes'),tx=observed('tx_bytes');
-    return {rx,tx,total:rx===null&&tx===null?null:(rx??0)+(tx??0),uncertain:values.reduce((sum,r)=>sum+(num(r.uncertain_intervals)??0),0)};
+    return {rx,tx,total:rx===null||tx===null?null:rx+tx,uncertain:values.reduce((sum,r)=>sum+(num(r.uncertain_intervals)??0),0)};
   };
   const currentTotals=billingTotals(currentBilling);
   const previousTotals=billingTotals(previousBilling);
@@ -492,7 +498,7 @@ export function Network() {
               {key:'coverage_s',label:'Observed hours',render:v=>fmt(num(v)===null?null:Number(v)/3600,' h',1)},
               {key:'first_bucket',label:'First observed bucket',render:v=>date(v,billingTimezone,true)},
             ]}/>
-            <p className="small muted">Missing observations, counter resets, delayed clocks, or proportional allocation across bucket boundaries may understate or approximate totals. {currentTotals.uncertain} uncertain bucket contributions. Old UTC-only history is not included in the new billing ledger.</p>
+            <p className="small muted">Missing observations, counter resets, delayed clocks, or proportional allocation across bucket boundaries may understate or approximate totals. {currentTotals.uncertain} uncertain bucket contributions. Recovered historical buckets and other incomplete observations are marked uncertain.</p>
           </> : <Empty title="No billing-cycle observations">Totals begin when the new bandwidth ledger receives telemetry.</Empty>}
         {previousTotals && <div className="previous-billing"><div><span>Previous billing cycle</span><strong>{fmt(previousTotals.total===null?null:previousTotals.total/1e9,' GB',2)}</strong></div><span className="small muted">{String(billing.previous_start??'—')} → {cycleStartStr} (end exclusive)</span></div>}
       </Card>
@@ -593,7 +599,7 @@ export function WiFi() {
   const [stationSearch,setStationSearch]=useState('');
   const [stationSort,setStationSort]=useState<'signal'|'name'>('signal');
   const stationName=(r:Row)=>nameByClientId.get(String(r.client_id))??String(r.client_id??'');
-  const filteredStations=allStations.filter(r=>[stationName(r),r.radio,r.band].some(v=>String(v??'').toLowerCase().includes(stationSearch.trim().toLowerCase())))
+  const filteredStations=allStations.filter(r=>[stationName(r),r.client_id,r.radio,r.band].some(v=>String(v??'').toLowerCase().includes(stationSearch.trim().toLowerCase())))
     .sort((a,b)=>stationSort==='name'?stationName(a).localeCompare(stationName(b)):(num(b.signal_dbm)??-Infinity)-(num(a.signal_dbm)??-Infinity));
   const stationCounts = radios.map((radio) => num(radio.stations));
   const totalStations = stationCounts.length && stationCounts.every((count): count is number => count !== null && Number.isSafeInteger(count) && count >= 0)

@@ -26,7 +26,7 @@ vi.mock('../lib/client', () => ({
       const start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCDate()>=day?now.getUTCMonth():now.getUTCMonth()-1,day)).toISOString().slice(0,10);
       const end=now.toISOString().slice(0,10);
       const rows=fixture.bandwidthDaily.filter(r=>r.device_id===args.p_device_id&&String(r.day)>=start&&String(r.day)<=end);
-      const totals=rows.length?[{role:'wan',rx_bytes:rows.reduce((n,r)=>n+Number(r.rx_bytes??0),0),tx_bytes:rows.reduce((n,r)=>n+Number(r.tx_bytes??0),0),uncertain_intervals:0}]:[];
+      const totals=rows.length?[{role:'wan',rx_bytes:rows.every(r=>r.rx_bytes!=null)?rows.reduce((n,r)=>n+Number(r.rx_bytes),0):null,tx_bytes:rows.every(r=>r.tx_bytes!=null)?rows.reduce((n,r)=>n+Number(r.tx_bytes),0):null,uncertain_intervals:0}]:[];
       return Promise.resolve({data:{cycle_start:start,cycle_end:end,current:totals,previous:[]},error:null});
     },
     from: (table: string) => {
@@ -318,13 +318,23 @@ describe('structured telemetry views', () => {
     expect(screen.getByText('↓ 1 KiB · ↑ — · incomplete data')).toBeInTheDocument();
   });
 
+  it('does not calculate a remaining allowance from one missing traffic direction',async()=>{
+    vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.device={id:'dev-1',name:'JIDU6111',config:{monthly_quota_gb:200}};
+    fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-25',rx_bytes:2_000_000_000,tx_bytes:null}];
+    render(<Network/>);
+    await screen.findByText('Remaining allowance');
+    expect(screen.getByText('Remaining allowance').parentElement?.textContent).toBe('Remaining allowance—');
+    expect(screen.getByText('— used of 200 GB')).toBeInTheDocument();
+  });
+
   it('hides the previous quota usage from the first render for another router', async () => {
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
     const router = { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: { monthly_quota_gb: 200 } };
     fixture.monitor.device = router;
     fixture.bandwidthDaily = [
-      { device_id: 'dev-1', day: '2026-11-25', rx_bytes: 2_000_000_000 },
-      { device_id: 'dev-2', day: '2026-11-25', rx_bytes: 1_000_000_000 },
+      { device_id: 'dev-1', day: '2026-11-25', rx_bytes: 2_000_000_000, tx_bytes:0 },
+      { device_id: 'dev-2', day: '2026-11-25', rx_bytes: 1_000_000_000, tx_bytes:0 },
     ];
     const commits: string[] = [];
 

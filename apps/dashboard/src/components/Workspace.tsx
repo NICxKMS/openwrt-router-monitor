@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronDown, Search, type LucideIcon } from 'lucide-react';
 
 export const sectionId = (title: string) => 'section-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
@@ -6,6 +6,14 @@ export const sectionId = (title: string) => 'section-' + title.toLowerCase().rep
 /** In-page navigation does not change the router, time range, or browser route. */
 export function SectionIndex({ sections }: { sections: readonly (readonly [string, string])[] }) {
   const id = useId();
+  const [available,setAvailable]=useState<string[]>([]);
+  useEffect(()=>{
+    const update=()=>{const next=sections.filter(([,title])=>document.getElementById(sectionId(title))).map(([,title])=>title);setAvailable(old=>old.join('|')===next.join('|')?old:next);};
+    update();
+    const observer=new MutationObserver(update);
+    observer.observe(document.querySelector('.page-content')??document.body,{childList:true,subtree:true});
+    return ()=>observer.disconnect();
+  },[sections]);
   const jump = (title: string) => {
     const target = document.getElementById(sectionId(title));
     if (!target) return;
@@ -15,13 +23,13 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
   return <div className="section-index">
     <span className="section-index-label">On this page</span>
     <div className="section-index-links">
-      {sections.map(([label, title]) => <button key={title} type="button" onClick={() => jump(title)}>{label}</button>)}
+      {sections.map(([label, title]) => <button key={title} type="button" disabled={!available.includes(title)} onClick={() => jump(title)}>{label}</button>)}
     </div>
     <div className="section-index-select">
       <label htmlFor={id}>Jump to section</label>
       <select id={id} value="" onChange={e => jump(e.target.value)}>
         <option value="" disabled>Choose section</option>
-        {sections.map(([label, title]) => <option value={title} key={title}>{label}</option>)}
+        {sections.map(([label, title]) => <option value={title} key={title} disabled={!available.includes(title)}>{label}</option>)}
       </select>
     </div>
   </div>;

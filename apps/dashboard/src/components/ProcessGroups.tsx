@@ -50,7 +50,7 @@ export function ProcessGroups({ detail }: { detail: Row }) {
         </details>;
       })}
       {(num(detail.process_group_omitted_count) ?? 0) > 0 && <p className="small muted">{String(detail.process_group_omitted_count)} other processes included in scanned totals; {mib(num(detail.process_group_omitted_rss_kb))} RSS, {mib(num(detail.process_group_omitted_pss_kb))} measured PSS.</p>}
-    </div> : <Empty title={search?"No matching services":"No service memory snapshot"}>{search?"Try a different search or clear the filter.":undefined}</Empty>}
+    </div> : <Empty title={groups.length&&search?"No matching services":"No service memory snapshot"}>{groups.length&&search?"Try a different search or clear the filter.":undefined}</Empty>}
     <p className="small muted">PSS apportions shared libraries and mappings across their users. Kernel, firmware and unmapped cache are not included. Independently running package dependencies are shown separately; they must not be charged twice.</p>
   </Card>;
 }

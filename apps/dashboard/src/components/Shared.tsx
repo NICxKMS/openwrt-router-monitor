@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import { useMonitor } from '../lib/data';
 import {
@@ -17,6 +17,7 @@ import {
   sentenceCase,
   sumWindowTraffic,
   trafficDelta,
+  timeRangeKey,
   type Row,
   type Sample,
 } from '../lib/model';
@@ -75,7 +76,7 @@ export function HistoryChart({
   height?: number;
   allowMemoryToggle?: boolean;
 }) {
-  const { history, latest } = useMonitor();
+  const { history, latest, device, range } = useMonitor();
   const [memMode, setMemMode] = useState<'mem_available_mib' | 'mem_used_pct'>('mem_available_mib');
   const [zoomScope, setZoomScope] = useState<string | null>(null);
   const memTotalKb = num(latest?.mem_total_kb);
@@ -194,7 +195,7 @@ export function HistoryChart({
   });
   const controls = (
     <div className="chart-actions">
-      {zoomScope && (
+      {hasValues && zoomScope === `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:telemetry` && (
         <Button type="button" variant="ghost" className="sm" onClick={() => resetChartZoom(zoomScope)}>
           <RotateCcw size={13} /> Reset zoom
         </Button>
@@ -359,10 +360,21 @@ export function DataTable({
   mobileCards?: boolean;
   columns: { key: string; label: string; render?: (value: unknown, row: Row) => ReactNode }[];
 }) {
+  const wrapper=useRef<HTMLDivElement>(null);
+  const [scrollable,setScrollable]=useState(false);
+  const [regionName,setRegionName]=useState('Observations');
+  useEffect(()=>{
+    const node=wrapper.current;if(!node)return;
+    const update=()=>{setScrollable(node.scrollWidth>node.clientWidth+1);setRegionName(node.closest('section')?.querySelector('h2')?.textContent||'Observations');};
+    update();
+    const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(update);
+    observer?.observe(node);if(node.firstElementChild)observer?.observe(node.firstElementChild);
+    return ()=>observer?.disconnect();
+  },[data,columns,mobileCards]);
   const seen = new Map<string,number>();
   const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??row.name??index);const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
   return (
-    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} tabIndex={0} role="region" aria-label="Observations table">
+    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table":undefined}>
       <table role="table">
         <thead role="rowgroup">
           <tr role="row">

@@ -29,7 +29,7 @@ function tempTone(t: number | null): 'default' | 'warn' | 'bad' {
 }
 
 export function Overview() {
-  const { latest, device, history, openAlerts, refreshAlerts, zone } = useMonitor();
+  const { latest, device, history, openAlerts, refreshAlerts, zone, alertsAvailable } = useMonitor();
   const memTotal = num(latest?.mem_total_kb);
   const memAvail = num(latest?.mem_available_kb);
   const memPct = memTotal && memAvail !== null ? ((memTotal - memAvail) / memTotal) * 100 : null;
@@ -50,7 +50,7 @@ export function Overview() {
           <div className="alert-strip-head">
             <span className="alert-strip-title">
               <ShieldAlert size={16} />
-              {openAlerts.length} open {openAlerts.length === 1 ? 'alert' : 'alerts'} on this router
+              {openAlerts.length} open {openAlerts.length === 1 ? 'alert' : 'alerts'} on this router{alertsAvailable===false?' · last known list':''}
             </span>
             <a className="button sm" href="#Alerts">
               Manage alerts

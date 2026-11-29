@@ -10,6 +10,8 @@ import {
   fmt,
   formatMbps,
   freshnessCadence,
+  mergeHistoryTail,
+  nowRange,
   routerTimezone,
   resolveTimezone,
   timezoneOptions,
@@ -204,4 +206,13 @@ it('converts the chosen timezone wall time to UTC and rejects DST gaps/overlaps'
  expect(fromLocalDateTimeInput('2026-03-08T02:30','America/New_York')).toBeNull();
  expect(fromLocalDateTimeInput('2026-11-01T01:30','America/New_York')).toBeNull();
  expect(fromLocalDateTimeInput('2026-11-01T03:30','America/New_York')).toBe('2026-11-01T08:30:00.000Z');
+});
+
+it('keeps exactly a 48-hour window and replaces overlapping server-rounded tail buckets',()=>{
+ const range=nowRange(48);
+ expect(Date.parse(range.to)-Date.parse(range.from)).toBe(48*3600000);
+ const row=(bucket:string,cpu_pct:number)=>({bucket,cpu_pct,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null});
+ const a=row('2026-11-29T00:00:00Z',1),b=row('2026-11-29T00:15:00Z',2),c=row('2026-11-29T00:15:00Z',3);
+ const merged=mergeHistoryTail([a,b],[c,c],Date.parse(a.bucket),Date.parse('2026-11-29T00:17:00Z'));
+ expect(merged).toEqual([a,c]);
 });

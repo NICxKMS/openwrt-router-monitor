@@ -47,7 +47,6 @@ export function Enrollment() {
         success="Enrollment code created. Copy it into the router's local setup before it expires."
         onSubmit={async (_form, action) => {
           const generation = dialogVersion.current;
-          setToken('');
           const result = await ownerApi('/api/v1/enrollment', { name }, 'POST', action.signal);
           action.signal.throwIfAborted();
           if (!dialogOpen.current || dialogVersion.current !== generation) {
