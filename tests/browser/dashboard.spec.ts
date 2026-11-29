@@ -309,6 +309,20 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expect(page.getByRole('region', { name: 'Active alerts' })).toBeVisible();
   await expectChart(page, /^Processor utilization history/);
   await expect(page.getByRole('heading',{name:'Network health',exact:true})).toBeVisible();
+  const processorCard=page.locator('section').filter({has:page.getByRole('heading',{name:'Processor utilization',exact:true})});
+  await processorCard.getByText('Chart navigation',{exact:true}).click();
+  await processorCard.getByRole('button',{name:'Processor utilization zoom in'}).focus();
+  await page.keyboard.press('Enter');
+  await expect(processorCard.getByRole('button',{name:'Processor utilization reset zoom'})).toBeEnabled();
+  await processorCard.getByRole('button',{name:'Processor utilization reset zoom'}).click();
+  await expect(processorCard.getByRole('button',{name:'Processor utilization zoom out'})).toBeDisabled();
+  await processorCard.getByText('Chart navigation',{exact:true}).click();
+  if(mobile){
+    await page.setViewportSize({width:320,height:720});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.setViewportSize({width:390,height:844});
+  }
+
   await expect(page.getByText('Extended router information',{exact:true})).toBeVisible();
   await expect(page.getByRole('heading',{name:'System identity',exact:true})).toHaveCount(0);
   await page.getByText('Extended router information',{exact:true}).click();

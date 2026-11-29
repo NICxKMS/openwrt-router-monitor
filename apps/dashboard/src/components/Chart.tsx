@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Button } from './ui/primitives';
 import * as echarts from 'echarts/core';
 import { BarChart, LineChart } from 'echarts/charts';
 import { DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
 import { useMonitor } from '../lib/data';
-import { getSavedZoom, setSavedZoom, subscribeZoomReset } from '../lib/chartZoom';
+import { getSavedZoom, setSavedZoom, subscribeZoomReset, resetChartZoom } from '../lib/chartZoom';
 import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample } from '../lib/model';
 
 echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
@@ -120,6 +122,8 @@ export default function Chart({
   const { zone, theme, device, range:monitorRange } = useMonitor();
   const range=metric==='daily_traffic'?undefined:monitorRange;
   const [error, setError] = useState('');
+  const [retryVersion,setRetryVersion]=useState(0);
+  const [zoomWindow,setZoomWindow]=useState({start:0,end:100});
   const chartGroup = group || (compare ? 'compare' : metric === 'daily_traffic' ? 'daily' : 'telemetry');
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
   const fullSpanRef = useRef<number>(6 * 3600000);
@@ -141,6 +145,7 @@ export default function Chart({
         const currentOption = chart.getOption?.() as { dataZoom?: Array<{ start?: number; end?: number }> } | undefined;
         const zoom = currentOption?.dataZoom?.[0];
         if (zoom && typeof zoom.start === 'number' && typeof zoom.end === 'number') {
+          setZoomWindow({start:zoom.start,end:zoom.end});
           const isZoomed = zoom.start > 0.5 || zoom.end < 99.5;
           setSavedZoom(zoomScopeKey, isZoomed ? { start: zoom.start, end: zoom.end } : undefined);
           onZoomStateChange?.(isZoomed, zoomScopeKey);
@@ -166,11 +171,12 @@ export default function Chart({
       });
       observer.observe(host);
     } catch {
-      setError('Chart could not load. Refresh to retry.');
+      setError('Chart could not load. Retry this chart.');
     }
     const unsubscribeReset = subscribeZoomReset(zoomScopeKey, () => {
       const chart = instance.current;
       if (!chart) return;
+      setZoomWindow({start:0,end:100});
       onZoomStateChange?.(false, zoomScopeKey);
       chart.setOption({
         dataZoom: [
@@ -191,7 +197,7 @@ export default function Chart({
       instance.current?.dispose();
       instance.current = null;
     };
-  }, [chartGroup, zoomScopeKey, !!compare, onZoomStateChange]);
+  }, [chartGroup, zoomScopeKey, !!compare, onZoomStateChange,retryVersion]);
 
   useEffect(() => {
     const chart = instance.current;
@@ -215,6 +221,7 @@ export default function Chart({
 
     try {
       const savedZoom = getSavedZoom(zoomScopeKey);
+      setZoomWindow(old=>{const start=savedZoom?.start??0,end=savedZoom?.end??100;return old.start===start&&old.end===end?old:{start,end};});
       onZoomStateChange?.(Boolean(savedZoom && ((savedZoom.start ?? 0) > 0.5 || (savedZoom.end ?? 100) < 99.5)), zoomScopeKey);
       const isCompare = Boolean(compare);
       const isDaily = metric === 'daily_traffic';
@@ -512,7 +519,7 @@ export default function Chart({
             ? {
                 type: 'category',
                 data: categories,
-                axisLabel: { color: palette.text, fontFamily: 'JetBrains Mono, ui-monospace, monospace', fontSize: 11 },
+                axisLabel: { color: palette.text, hideOverlap:true, fontSize: 11, formatter:(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)?value.slice(8)+'/'+value.slice(5,7):value },
                 axisLine: { lineStyle: { color: palette.axisLine } },
               }
             : isCompare
@@ -585,8 +592,8 @@ export default function Chart({
                 {
                   id: 'x-zoom-slider',
                   type: 'slider',
-                  height: 12,
-                  bottom: 6,
+                  height: 16,
+                  bottom: 5,
                   ...(savedZoom?.start !== undefined ? { start: savedZoom.start } : {}),
                   ...(savedZoom?.end !== undefined ? { end: savedZoom.end } : {}),
                   backgroundColor: 'transparent',
@@ -612,20 +619,41 @@ export default function Chart({
       );
       setError('');
     } catch {
-      setError('Chart could not load. Refresh to retry.');
+      setError('Chart could not load. Retry this chart.');
     }
-  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
+  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey,retryVersion]);
+
+  const changeWindow=(action:'in'|'out'|'earlier'|'later')=>{
+    const chart=instance.current;
+    if(!chart||error)return;
+    const zoom=chart.getOption()?.dataZoom as Array<{start?:number;end?:number}>|undefined;
+    const start=zoom?.[0]?.start??zoomWindow.start,end=zoom?.[0]?.end??zoomWindow.end;
+    const span=end-start;
+    const width=action==='in'?Math.max(1,span/2):action==='out'?Math.min(100,span*2):span;
+    const midpoint=(start+end)/2+(action==='earlier'?-span/2:action==='later'?span/2:0);
+    const nextStart=Math.max(0,Math.min(100-width,midpoint-width/2));
+    chart.dispatchAction({type:'dataZoom',dataZoomId:'x-zoom-inside',start:nextStart,end:nextStart+width});
+  };
 
   return (
     <>
       <div
         role="img"
-        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by observed volume. Blank dates have no observations.' : 'Use the range slider to zoom; Control + wheel also zooms.'}`}
+        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by observed volume. Blank dates have no observations.' : 'Use the range slider or chart navigation controls to zoom; Control + wheel also zooms.'}`}
         className="chart"
         style={height ? { height } : undefined}
         ref={element}
       />
-      {error && <p role="alert">{error}</p>}
+      {error ? <div className="notice danger chart-recovery" role="alert"><span>{error}</span><Button onClick={()=>setRetryVersion(n=>n+1)}>Retry chart</Button></div> : metric!=='daily_traffic'&&<details className="chart-navigation">
+        <summary>Chart navigation</summary>
+        <div className="chart-navigation-body" role="group" aria-label={label+' chart navigation'}>
+          <Button className="sm" aria-label={label+' zoom in'} disabled={zoomWindow.end-zoomWindow.start<=1} onClick={()=>changeWindow('in')}><Plus size={15} aria-hidden="true"/> Zoom in</Button>
+          <Button className="sm" aria-label={label+' zoom out'} disabled={zoomWindow.end-zoomWindow.start>=99.5} onClick={()=>changeWindow('out')}><Minus size={15} aria-hidden="true"/> Zoom out</Button>
+          <Button className="sm" aria-label={label+' earlier data'} disabled={zoomWindow.start<=0.5} onClick={()=>changeWindow('earlier')}><ChevronLeft size={15} aria-hidden="true"/> Earlier</Button>
+          <Button className="sm" aria-label={label+' later data'} disabled={zoomWindow.end>=99.5} onClick={()=>changeWindow('later')}><ChevronRight size={15} aria-hidden="true"/> Later</Button>
+          <Button className="sm" aria-label={label+' reset zoom'} disabled={zoomWindow.start<=0.5&&zoomWindow.end>=99.5} onClick={()=>resetChartZoom(zoomScopeKey)}><RotateCcw size={15} aria-hidden="true"/> Reset zoom</Button>
+        </div>
+      </details>}
       <span className="sr-only">
         {metric === 'daily_traffic' ? `${dailyRows?.length || 0} daily rows.` : `${data.length} recorded observations.`} Use CSV export for accessible values.
       </span>

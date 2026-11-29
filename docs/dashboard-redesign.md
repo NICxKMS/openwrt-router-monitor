@@ -35,3 +35,11 @@ Exercise both desktop and mobile authenticated fixture sessions, light/dark them
 - Unknown service checks remain explicitly unknown, rather than treating a partially reported service inventory as fully healthy.
 - Enlarge small touch controls and improve overflow, focus indicators and notification dismissal. Batch section-index DOM scanning and memoize overview history calculations.
 - Verification: 152 application/Worker tests and 16 desktop/mobile browser tests passed. New tests cover local retry, retained background results and bounded action feedback. Full manual assistive-technology testing and live authenticated production review remain outstanding.
+
+## Chart and narrow-screen refinement
+- Add optional keyboard/touch-operated zoom, pan and reset controls using the existing linked ECharts zoom actions. Collapsed by default to reduce visual clutter. Reset continues to apply to the synchronized chart group.
+- Give failed charts a local retry which recreates the chart instance, rather than suggesting an unrelated data refresh.
+- Shorten daily axis date labels while retaining full dates and billing timezone in tooltips; increase slider height and avoid overlapping labels.
+- Keep table resize observers connected across ordinary data refreshes; label horizontally scrollable table regions explicitly.
+- Regression tests cover zoom/pan bounds, local chart initialization recovery, keyboard operation in real Chromium and overview reflow at 320 CSS pixels.
+- 154 application/Worker tests and 16 desktop/mobile browser tests passed. No new dependencies, backend/schema changes, or runtime performance claims.

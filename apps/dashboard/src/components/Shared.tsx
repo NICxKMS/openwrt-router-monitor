@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Download, RotateCcw } from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Download } from 'lucide-react';
 import { useMonitor } from '../lib/data';
 import {
   bucketCadenceLabel,
@@ -18,13 +18,11 @@ import {
   sumWindowTraffic,
   trafficDelta,
   observedTrafficDelta,
-  timeRangeKey,
   type Row,
   type Sample,
 } from '../lib/model';
 import { Button, Card, Empty } from './ui/primitives';
 import { ActionButton } from './Actions';
-import { resetChartZoom } from '../lib/chartZoom';
 import type { ChartMode, CompareData } from './Chart';
 
 const Chart = lazy(() => import('./Chart'));
@@ -76,9 +74,8 @@ export function HistoryChart({
   height?: number;
   allowMemoryToggle?: boolean;
 }) {
-  const { history, latest, device, range } = useMonitor();
+  const { history, latest } = useMonitor();
   const [memMode, setMemMode] = useState<'mem_available_mib' | 'mem_used_pct'>('mem_available_mib');
-  const [zoomScope, setZoomScope] = useState<string | null>(null);
   const memTotalKb = num(latest?.mem_total_kb);
 
   const activeMetric: ChartMode | keyof Sample =
@@ -87,10 +84,6 @@ export function HistoryChart({
       : metric === 'mem_available_kb'
         ? 'mem_available_mib'
         : metric;
-
-  const handleZoomChange = useCallback((zoomed: boolean, scopeKey: string) => {
-    setZoomScope(zoomed ? scopeKey : null);
-  }, []);
 
   const cadence = useMemo(()=>bucketCadenceLabel(history),[history]);
   const trafficTotals = useMemo(()=>activeMetric === 'network_mbps' || activeMetric === 'network_mib' ? sumWindowTraffic(history) : null,[history,activeMetric]);
@@ -200,11 +193,6 @@ export function HistoryChart({
   }),[history,activeMetric]);
   const controls = (
     <div className="chart-actions">
-      {hasValues && zoomScope === `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:telemetry` && (
-        <Button type="button" variant="ghost" className="sm" onClick={() => resetChartZoom(zoomScope)}>
-          <RotateCcw size={13} /> Reset zoom
-        </Button>
-      )}
       {allowMemoryToggle && memTotalKb && memTotalKb > 0 ? (
         <div className="segmented compact-seg" role="group" aria-label="Memory unit">
           <button type="button" aria-pressed={memMode === 'mem_available_mib'} onClick={() => setMemMode('mem_available_mib')}>
@@ -242,7 +230,6 @@ export function HistoryChart({
             unit={unit}
             memTotalKb={memTotalKb}
             height={height}
-            onZoomStateChange={handleZoomChange}
           />
         </Suspense>
       ) : (
@@ -375,11 +362,11 @@ export function DataTable({
     const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(update);
     observer?.observe(node);if(node.firstElementChild)observer?.observe(node.firstElementChild);
     return ()=>observer?.disconnect();
-  },[data,columns,mobileCards]);
+  },[mobileCards]);
   const seen = new Map<string,number>();
   const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??(row.day!=null?JSON.stringify([row.day,row.interface_name,row.role]):row.bucket!=null?JSON.stringify([row.bucket,row.boot_id,row.seq]):row.name??index));const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
   return (
-    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table":undefined}>
+    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table, scroll horizontally for more columns":undefined}>
       <table role="table" aria-label={regionName}>
         <thead role="rowgroup">
           <tr role="row">
