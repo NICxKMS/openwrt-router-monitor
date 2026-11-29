@@ -56,6 +56,13 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
           ]} columns={[{ key: 'label', label: 'Counter' }, { key: 'count', label: 'Count' }]} />
         </Card>
       </div>
+      {rows(object(detail.hardware).irq_rows).length>0 && <Card title="Network interrupt distribution" description="Counts since boot and per-core changes between diagnostic snapshots. Qualcomm/network IRQ actions only." action={<CollectorLag uptimeKey="hardware_uptime_s" label="IRQ" />}>
+        <DataTable data={rows(object(detail.hardware).irq_rows).map(r=>({...r,id:String(r.irq)}))} columns={[
+          {key:'irq',label:'IRQ'},{key:'action',label:'Action'},
+          {key:'counts',label:'Per-core counts',render:v=>Array.isArray(v)?v.join(' / '):'—'},
+          {key:'delta',label:'Per-core interval changes',render:v=>Array.isArray(v)?v.map(n=>n??'—').join(' / '):'—'},
+        ]}/>
+      </Card>}
       {frequencies.length > 0 && <Card title="CPU frequency" action={<CollectorLag uptimeKey="detail_uptime_s" label="Frequency" />}>
         <DataTable data={frequencies} columns={[
           { key: 'policy', label: 'Policy' },
@@ -72,6 +79,7 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
 const accountingLabels: Record<string, string> = {
   total: 'Linux-managed RAM',
   free: 'Free pages',
+  available: 'Available (overlapping estimate)',
   anonymous: 'Anonymous process pages',
   shared_and_tmpfs: 'Shared memory and tmpfs',
   file_cache: 'File cache excluding shared memory',
@@ -85,7 +93,7 @@ const accountingLabels: Record<string, string> = {
   per_cpu: 'Per-CPU memory',
   hugetlb: 'Reserved huge pages',
   measured_categories: 'Sum of measured categories',
-  counter_difference: 'Counter difference',
+  counter_difference: 'Unattributed / counter difference',
 };
 
 export function MemoryBreakdown({ memory }: { memory: Row }) {
@@ -107,20 +115,37 @@ export function MemoryBreakdown({ memory }: { memory: Row }) {
   ));
   if (socketTotal !== null) socketRows.unshift({ name: 'All sockets', used: socketTotal });
 
-  if (!Object.keys(accounting).length) return null;
+  if (!Object.keys(accounting).length) return <Card title="Linux RAM accounting"><Empty title="Detailed accounting not reported">Wait for the detailed memory collector, or update the router agent to a supported release.</Empty></Card>;
+  const measured=num(accounting.measured_categories), difference=num(accounting.counter_difference);
+  const categoryKeys=['free','anonymous','shared_and_tmpfs','file_cache','block_buffers','slab','other_reclaimable_kernel','kernel_stacks','shadow_call_stacks','page_tables','secondary_page_tables','per_cpu','hugetlb'];
+  const missingCategories=categoryKeys.filter(k=>num(accounting[k])===null);
+  const groups=[
+    {label:'Free pages',keys:['free'],color:'free'},
+    {label:'Anonymous userspace',keys:['anonymous'],color:'anonymous'},
+    {label:'Shared memory & tmpfs',keys:['shared_and_tmpfs'],color:'shared'},
+    {label:'File cache & buffers',keys:['file_cache','block_buffers'],color:'cache'},
+    {label:'Kernel & slab',keys:categoryKeys.slice(5),color:'kernel'},
+  ].map(g=>({...g,value:g.keys.reduce((sum,k)=>sum+(num(accounting[k])??0),0)}));
+  const partition=managed!==null&&managed>0&&measured!==null&&difference!==null&&difference>=0&&
+    categoryKeys.every(k=>num(accounting[k])===null||Number(accounting[k])>=0)&&Math.abs(groups.reduce((n,g)=>n+g.value,0)-measured)<1&&Math.abs(measured+difference-managed)<1;
+  const segments=[...groups,{label:'Unattributed',value:difference??0,color:'unattributed'}];
   return (
     <>
       <div className="two-col">
-        <Card title="Linux RAM accounting" description="The counter difference shows RAM that these sampled categories cannot reconcile. A negative value can occur while the counters change." action={<CollectorLag uptimeKey="detail_uptime_s" label="RAM accounting" />}>
-          <DataTable data={Object.entries(accountingLabels).flatMap(([key, label]) => (
-            accounting[key] == null ? [] : [{ label, value: accounting[key] }]
-          ))} columns={[{ key: 'label', label: 'Category' }, { key: 'value', label: 'Memory', render: (v) => { const kb = num(v); return bytes(kb === null ? null : kb * 1024); } }]} />
+        <Card title="Linux RAM accounting" description="The counter difference is unattributed Linux-managed RAM, not automatically driver memory. Available is an overlapping reclaimability estimate; do not add it to measured categories. Negative differences can occur from overlapping or changing counters." action={<CollectorLag uptimeKey="detail_uptime_s" label="RAM accounting" />}>
+          <div className="accounting-totals"><div><span>Linux-managed</span><strong>{mib(managed)}</strong></div><div><span>Accounted categories</span><strong>{mib(measured)}</strong></div><div><span>Unattributed difference</span><strong>{mib(difference)}</strong></div></div>
+          {partition ? <div className="ram-composition">
+            <div className="ram-stack" role="img" aria-label="Linux-managed memory accounting categories">{segments.filter(g=>g.value>0).map(g=><div key={g.color} className={'ram-segment '+g.color} style={{width:(g.value/managed!*100)+'%'}} title={g.label+': '+mib(g.value)}/>)}</div>
+            <div className="ram-legend">{segments.filter(g=>g.value>0).map(g=><div key={g.color}><i className={'ram-segment '+g.color} aria-hidden="true"/><span>{g.label}</span><strong>{mib(g.value)}</strong></div>)}</div>
+          </div> : <p className="notice warn">A complete nonnegative partition is not available. Individual reported counters remain below; no proportional allocation is invented.</p>}
+          {missingCategories.length>0&&<p className="small muted">Not reported: {missingCategories.map(k=>accountingLabels[k]).join(', ')}. These counters are not assumed to be zero; unmeasured RAM may also appear in the counter difference when that difference is reported.</p>}
+          <DataTable data={Object.entries(accountingLabels).map(([key,label])=>({label,value:accounting[key]}))} columns={[{ key: 'label', label: 'Category' }, { key: 'value', label: 'Memory', render: (v) => { const kb = num(v); return kb===null?'Not reported':bytes(kb*1024); } }]} />
         </Card>
         <Card title="Firmware memory reservations" description="Regions declared in the running device tree. Reusable regions can also appear in Linux RAM counters.">
           {dtRam !== null && (
-            <p>Device tree RAM {bytes(dtRam)}. {managed !== null && <>Difference from Linux-managed RAM {bytes(dtRam - managed * 1024)}.</>}</p>
+            <div className="physical-summary"><div><span>Device-tree RAM</span><strong>{bytes(dtRam)}</strong></div>{managed!==null&&<div><span>Difference from Linux-managed</span><strong>{bytes(dtRam-managed*1024)}</strong></div>}</div>
           )}
-          {reservations.length ? <DataTable data={reservations.map((region, index) => ({ ...region, id: region.id ?? `legacy-reservation-${index}` }))} columns={[
+          {reservations.length ? <DataTable data={reservations.map((region, index) => ({ ...region, id: region.id ?? `reservation-${index}` }))} columns={[
             { key: 'name', label: 'Region' },
             { key: 'bytes', label: 'Size', render: bytes },
             { key: 'no_map', label: 'Mapping', render: (value, row) => row.reusable ? 'Reusable' : value ? 'Excluded from linear map' : 'Reserved' },

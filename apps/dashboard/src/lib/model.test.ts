@@ -3,12 +3,22 @@ import {
   ALERT_METRICS,
   axisTimeLabel,
   bytes,
+  dailyCalendarDays,
   cloudConfig,
   compactAxisTime,
   date,
   durationShort,
   fmt,
   formatMbps,
+  freshnessCadence,
+  latestSeen,
+  mergeHistoryTail,
+  historyResolution,
+  summaryRefreshBucket,
+  nowRange,
+  routerTimezone,
+  resolveTimezone,
+  timezoneOptions,
   matchUptimeWindows,
   memoryCategories,
   mib,
@@ -22,6 +32,7 @@ import {
   sumTrafficBytes,
   sumWindowTraffic,
   toLocalDateTimeInput,
+  fromLocalDateTimeInput,
   uptime,
   vmstatLabel,
   wifiBand,
@@ -148,7 +159,7 @@ describe('telemetry presentation helpers', () => {
     expect(ruleCategoryLabel('oom:boot-1')).toBe('Kernel OOM');
     expect(ruleCategoryLabel('reachability:ipv4')).toBe('Reachability');
     expect(ALERT_METRICS.mem_available_kb.defaultOperator).toBe('lt');
-    expect(toLocalDateTimeInput('2026-11-25T00:00:00Z')).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(toLocalDateTimeInput('2026-11-25T00:00:00Z','UTC')).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     expect(sentenceCase('sample_interval')).toBe('Sample interval');
     expect(vmstatLabel('pgmajfault')).toBe('Major page faults');
     expect(vmstatLabel('oom_kill')).toBe('OOM kills');
@@ -166,4 +177,84 @@ it('labels boundary-inclusive and legacy window volumes approximate', () => {
 it('distinguishes positive sub-kilobit speeds from zero', () => {
   expect(formatMbps(0)).toBe('0 Mbps');
   expect(formatMbps(0.0003)).toBe('<1 Kbps');
+});
+
+
+describe('router freshness across adaptive sampling and configured uploads',()=>{
+  const reading=(cadence:Record<string,unknown>)=>({detail:{cadence},cpu_pct:null,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null});
+  it('never flags a quiet adaptive agent before its reported sample cadence',()=>{
+    expect(freshnessCadence({upload_interval:60,sample_interval:100},reading({upload_s:60,sample_s:300}))).toEqual({upload:60,sampleSeconds:300,deadlineMs:900000,reported:true});
+  });
+  it('uses configured upload conservatively when no report exists',()=>{
+    expect(freshnessCadence({upload_interval:900,sample_interval:10},null).deadlineMs).toBe(2700000);
+  });
+  it('ignores malformed reports and uses the last real cadence rather than a selected historical value',()=>{
+    expect(freshnessCadence({upload_interval:15,sample_interval:10},reading({upload_s:100,sample_s:10})).deadlineMs).toBe(300000);
+    expect(freshnessCadence({upload_interval:60,sample_interval:100},reading({upload_s:'1',sample_s:-1})).deadlineMs).toBe(900000);
+  });
+});
+
+it('follows the router timezone by default and permits an independent override',()=>{
+  const sample={detail:{router_timezone:'Asia/Kolkata'}};
+  expect(routerTimezone(sample)).toBe('Asia/Kolkata');
+  expect(resolveTimezone('router',routerTimezone(sample))).toBe('Asia/Kolkata');
+  expect(resolveTimezone('America/New_York',routerTimezone(sample))).toBe('America/New_York');
+  expect(resolveTimezone('router',routerTimezone({detail:{router_timezone:'bad zone'}}))).toBe('UTC');
+  expect(timezoneOptions('Asia/Kolkata')).toContain('Asia/Kolkata');
+});
+
+
+it('converts the chosen timezone wall time to UTC and rejects DST gaps/overlaps',()=>{
+ expect(toLocalDateTimeInput('2026-11-25T00:00:00Z','Asia/Kolkata')).toBe('2026-11-25T05:30');
+ expect(fromLocalDateTimeInput('2026-11-25T05:30','Asia/Kolkata')).toBe('2026-11-25T00:00:00.000Z');
+ expect(fromLocalDateTimeInput('2026-03-08T02:30','America/New_York')).toBeNull();
+ expect(fromLocalDateTimeInput('2026-11-01T01:30','America/New_York')).toBeNull();
+ expect(fromLocalDateTimeInput('2026-11-01T03:30','America/New_York')).toBe('2026-11-01T08:30:00.000Z');
+});
+
+it('keeps exactly a 48-hour window and replaces overlapping server-rounded tail buckets',()=>{
+ const range=nowRange(48);
+ expect(Date.parse(range.to)-Date.parse(range.from)).toBe(48*3600000);
+ const row=(bucket:string,cpu_pct:number)=>({bucket,cpu_pct,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null});
+ const a=row('2026-11-29T00:00:00Z',1),b=row('2026-11-29T00:15:00Z',2),c=row('2026-11-29T00:15:00Z',3);
+ const merged=mergeHistoryTail([a,b],[c,c],Date.parse(a.bucket),Date.parse('2026-11-29T00:17:00Z'));
+ expect(merged).toEqual([a,c]);
+});
+
+
+it('matches history resolution at exact calendar-span boundaries',()=>{
+ const now=Date.parse('2026-11-29T12:00:00Z'),day=86400000;
+ expect(historyResolution(now-2*day,now,now)).toBe(60);
+ expect(historyResolution(now-2*day-1,now,now)).toBe(900);
+ expect(historyResolution(now-14*day,now,now)).toBe(900);
+ expect(historyResolution(now-14*day-1,now,now)).toBe(3600);
+ expect(historyResolution(now-366*day,now,now)).toBe(86400);
+});
+
+it('does not advance summary refresh buckets on each ordinary telemetry tick',()=>{
+ expect(summaryRefreshBucket(120000)).toBe(summaryRefreshBucket(150000));
+ expect(summaryRefreshBucket(120000)).toBe(summaryRefreshBucket(239999));
+ expect(summaryRefreshBucket(240000)).not.toBe(summaryRefreshBucket(120000));
+});
+
+it('uses newer valid live sample timestamps without hiding a later heartbeat',()=>{
+ const device={id:'a',name:'Router',model:null,config:{},revoked_at:null,last_seen_at:'2026-11-29T12:00:00Z'};
+ const sample={received_at:'2026-11-29T12:00:30Z',cpu_pct:null,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null};
+ expect(latestSeen(device,sample)).toBe(sample.received_at);
+ expect(latestSeen({...device,last_seen_at:'2026-11-29T12:01:00Z'},sample)).toBe('2026-11-29T12:01:00Z');
+ expect(latestSeen(device,{...sample,received_at:'bad'})).toBe(device.last_seen_at);
+ expect(latestSeen(null,null)).toBeNull();
+});
+
+it('retains observed historical volume with unknown counts without inventing missing traffic',()=>{
+ const row={sample_count:10,rx_delta_count:null,tx_delta_count:null,rx_bytes_delta:1234,tx_bytes_delta:null,traffic_window_exact:false} as Sample;
+ expect(sumWindowTraffic([row])).toEqual({rx:1234,tx:null,total:null,approximate:true,partial:true});
+});
+
+it('keeps missing dates in a calendar across month and daylight-saving boundaries',()=>{
+ expect(dailyCalendarDays('2026-10-31','2026-11-03')).toEqual(['2026-10-31','2026-11-01','2026-11-02','2026-11-03']);
+ expect(dailyCalendarDays('2026-11-03','2026-11-03')).toEqual(['2026-11-03']);
+ expect(dailyCalendarDays('bad','2026-11-03')).toEqual([]);
+ expect(dailyCalendarDays('2026-11-03','2026-10-31')).toEqual([]);
+ expect(dailyCalendarDays('2024-01-01','2026-11-03')).toEqual([]);
 });

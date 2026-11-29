@@ -40,3 +40,9 @@ describe('telemetry semantics', () => {
   it('escapes spreadsheet formulas and quotes', () => expect(csv([['=1+1','a"b']])).toBe('"\'=1+1","a""b"\r\n'));
   it('chooses age-aware bounded history like the database and labels cost estimates', () => {expect(selectResolution(30*86400)).toBe(3600);expect(selectResolution(1800,60*86400)).toBe(900);expect(selectResolution(3600)).toBe(10);expect(estimateUsage({routers:1,sampleInterval:10,uploadInterval:30,rawDays:3,rowBytes:600,viewers:1}).requestsPerDay).toBe(2880);});
 });
+
+it('accepts automatic and IANA billing timezones, not malformed zones',()=>{
+ expect(configSchema.safeParse({billing_timezone:'router'}).success).toBe(true);
+ expect(configSchema.safeParse({billing_timezone:'Asia/Kolkata'}).success).toBe(true);
+ expect(configSchema.safeParse({billing_timezone:'not/a/zone'}).success).toBe(false);
+});

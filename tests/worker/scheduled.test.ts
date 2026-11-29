@@ -1,20 +1,28 @@
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import {runScheduled} from '../../apps/worker/src/scheduled';
 const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'private',APP_ORIGIN:'https://router.nicx.me'};
 describe('cloud notification delivery',()=>{
+ it('does not duplicate verified database cron maintenance but still cleans storage',async()=>{
+  const calls:string[]=[];
+  await runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1'},async input=>{
+   calls.push(new URL(String(input)).pathname);
+   return Response.json([]);
+  });
+  expect(calls).toEqual(['/rest/v1/rpc/claim_storage_deletions']);
+ });
  it('runs maintenance and storage cleanup without leasing undeliverable notifications',async()=>{
   const calls:string[]=[];
   await runScheduled(env,async(input)=>{const u=String(input);calls.push(u);return Response.json(u.endsWith('claim_storage_deletions')?[]:{});});
   expect(calls.some(x=>x.endsWith('maintenance'))).toBe(true);expect(calls.some(x=>x.endsWith('claim_notification_attempts'))).toBe(false);
  });
- it('keeps storage cleanup active against a database without scoped notification leases',async()=>{
+ it('reports missing current notification RPC and still cleans storage',async()=>{
   const calls:string[]=[];
-  await runScheduled({...env,TELEGRAM_BOT_TOKEN:'bot-secret',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async input=>{
+  await expect(runScheduled({...env,TELEGRAM_BOT_TOKEN:'bot-secret',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async input=>{
    const url=new URL(String(input));
    calls.push(url.pathname);
    if(url.pathname.endsWith('claim_notification_attempts'))return Response.json({code:'PGRST202'},{status:404});
    return Response.json(url.pathname.endsWith('claim_storage_deletions')?[]:{});
-  });
+  })).rejects.toThrow();
   expect(calls).toEqual(['/rest/v1/rpc/maintenance','/rest/v1/rpc/claim_notification_attempts','/rest/v1/rpc/claim_storage_deletions']);
  });
  it('never sends another owners private alert to the configured recipient',async()=>{
@@ -38,4 +46,54 @@ describe('cloud notification delivery',()=>{
    return Response.json(u.endsWith('claim_storage_deletions')?[]:{});
   });expect(finish.p_ok).toBe(false);
  });
+});
+
+it('drains fifteen storage deletions per five-minute run with bounded concurrency',async()=>{
+ const rows=Array.from({length:15},(_,i)=>({id:String(i),object_path:'00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-'+String(i).padStart(12,'0')+'.json.gz'}));
+ let acknowledged=0,inFlight=0,peak=0;
+ await runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1'},async(input,options)=>{
+   const path=new URL(String(input)).pathname;
+   if(path.endsWith('claim_storage_deletions')){expect(JSON.parse(String(options?.body)).p_limit).toBe(15);return Response.json(rows);}
+   if(path.endsWith('finish_storage_deletion')){
+     inFlight++;peak=Math.max(peak,inFlight);
+     await new Promise(resolve=>setTimeout(resolve,1));inFlight--;acknowledged++;
+     expect(JSON.parse(String(options?.body))).toMatchObject({p_ok:true,p_error:null});
+   }
+   return Response.json({});
+ });
+ expect(acknowledged).toBe(15);expect(peak).toBeLessThanOrEqual(3);
+});
+
+it('paces successive messages to the configured chat',async()=>{
+ const starts:number[]=[];
+ await runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1',TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async(input,options)=>{
+  const url=String(input);
+  if(url.endsWith('claim_notification_attempts')){
+   expect(JSON.parse(String(options?.body)).p_limit).toBe(5);
+   return Response.json([1,2].map(i=>({id:String(i),attempts:1,owner_id:'owner-a',message:'fixture',severity:'warning',event:'opened'})));
+  }
+  if(url.startsWith('https://api.telegram.org')){starts.push(Date.now());return Response.json({ok:true});}
+  return Response.json(url.endsWith('claim_storage_deletions')?[]:{});
+ });
+ expect(starts).toHaveLength(2);expect(starts[1]-starts[0]).toBeGreaterThanOrEqual(1000);
+});
+
+
+it('keeps a fully populated scheduled invocation below the Free external subrequest limit',async()=>{
+ vi.useFakeTimers();
+ try{
+  let requests=0,claims=0,sends=0,finished=0,deletions=0;
+  const work=runScheduled({...env,TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async input=>{
+   requests++;
+   const path=new URL(String(input)).pathname;
+   if(path.endsWith('claim_notification_attempts')){claims++;return Response.json(Array.from({length:5},(_,i)=>({id:String(claims*5+i),attempts:1,owner_id:'owner-a',message:'fixture'})));}
+   if(path.endsWith('/sendMessage')){sends++;return Response.json({ok:true});}
+   if(path.endsWith('finish_notification'))finished++;
+   if(path.endsWith('claim_storage_deletions'))return Response.json(Array.from({length:15},(_,i)=>({id:String(i),object_path:'00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-'+String(i).padStart(12,'0')+'.json.gz'})));
+   if(path.endsWith('finish_storage_deletion'))deletions++;
+   return Response.json({});
+  });
+  await vi.runAllTimersAsync();await work;
+  expect({claims,sends,finished,deletions,requests}).toEqual({claims:2,sends:10,finished:10,deletions:15,requests:40});
+ }finally{vi.useRealTimers();}
 });

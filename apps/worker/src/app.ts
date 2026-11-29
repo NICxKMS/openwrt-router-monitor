@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { batchSchema, configSchema, defaultConfig, jsonStorageBytes, MAX_BODY_BYTES, redact, sanitizeJson, SCHEMA_VERSION, storedConfigSchema } from '@nicx/shared';
+import { batchSchema, configSchema, defaultConfig, jsonStorageBytes, MAX_BODY_BYTES, redact, sanitizeJson, SCHEMA_VERSION } from '@nicx/shared';
 import { applySupabaseAuth, Database, type Env, type Fetcher } from './db';
 import { ApiError, bearer, deviceToken, issueToken, readJson, sha256 } from './security';
 
@@ -45,14 +45,14 @@ export function createApp(fetcher:Fetcher=fetch){
     const result=await new Database(c.env,fetcher).rpc<{accepted:boolean;duplicate:boolean;config:unknown;reason?:string;diagnostics_accepted?:boolean|null;diagnostics_reason?:string;diagnostics_request_id?:string|null}>('ingest_batch',{p_token_hash:await sha256(token),p_batch:body});
     if(typeof result?.accepted!=='boolean')throw new ApiError(503,'invalid_backend_response');
     if(!result.accepted)throw new ApiError(503,result.reason==='storage_budget'?'storage_budget_exceeded':'batch_not_accepted');
-    const config=storedConfigSchema.safeParse(result.config);
+    const config=configSchema.safeParse(result.config);
     return c.json({accepted:result.accepted,duplicate:result.duplicate??false,diagnostics_accepted:typeof result.diagnostics_accepted==='boolean'?result.diagnostics_accepted:null,diagnostics_reason:['storage_budget','cloud_diagnostics_disabled','stored','no_diagnostics','historical_unknown'].includes(result.diagnostics_reason??'')?result.diagnostics_reason:undefined,diagnostics_request_id:typeof result.diagnostics_request_id==='string'&&idSchema.safeParse(result.diagnostics_request_id).success?result.diagnostics_request_id:null,config:config.success?config.data:{},server_time:new Date().toISOString()});
   };
-  for(const path of ['/api/v1/telemetry','/api/v1/logs','/api/v1/diagnostics','/api/v1/heartbeat'])app.post(path,ingest);
+  app.post('/api/v1/telemetry',ingest);
   app.get('/api/v1/device/config',async c=>{
     const token=deviceToken(c.req.header('Authorization'));
     const result=await new Database(c.env,fetcher).rpc<{device_id:string;config:unknown}>('device_config',{p_token_hash:await sha256(token)});
-    return c.json({device_id:result.device_id,config:parse(storedConfigSchema,result.config)});
+    return c.json({device_id:result.device_id,config:parse(configSchema,result.config)});
   });
 
   app.post('/api/v1/enrollment',async c=>{
@@ -75,7 +75,7 @@ export function createApp(fetcher:Fetcher=fetch){
       const previous=device.config??{};
       const updated=await db.call<{id:string}[]>(
         '/rest/v1/devices?id=eq.'+id+'&owner_id=eq.'+user.id+'&config=eq.'+encodeURIComponent(JSON.stringify(previous))+'&select=id',
-        {method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({config:{...parse(storedConfigSchema,previous),...config}})},
+        {method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({config:{...parse(configSchema,previous),...config}})},
       );
       if(!Array.isArray(updated))throw new ApiError(503,'invalid_backend_response');
       if(updated.length===1)return c.json({ok:true});

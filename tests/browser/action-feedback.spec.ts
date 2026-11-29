@@ -53,3 +53,56 @@ test('enrollment shows creation and clipboard rejection honestly',async({page})=
  await page.getByRole('button',{name:'Add router'}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Router name').fill('SYNTHETIC ENROLLMENT');await dialog.getByRole('button',{name:'Create enrollment code'}).click();
  await expect(dialog.getByLabel('One-use enrollment code')).toBeVisible();await expect(page.getByLabel('Action activity')).toContainText('Enrollment code created.');await dialog.getByRole('button',{name:'Copy code'}).click();await expect(page.getByLabel('Action activity').getByRole('alert')).toContainText('Select the text and copy it manually.');await visibleActivity(page);
 });
+
+test('a rejected lazy page keeps the workspace available',async({page},info)=>{
+ await signInFixture(page);
+ await page.route('**/src/pages/Telemetry.tsx*',route=>route.abort('failed'));
+ if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
+ await page.getByRole('link',{name:'Memory',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Section could not load'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Reload application'})).toBeVisible();
+ if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
+ await page.getByRole('link',{name:'Overview',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'At a glance',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Section could not load'})).toHaveCount(0);
+});
+
+test('failed replacement enrollment keeps the first valid code visible',async({page})=>{
+ await signInFixture(page);
+ let writes=0;
+ await page.route('**/api/v1/enrollment',async route=>{
+   writes++;
+   await route.fulfill({status:writes===1?201:503,contentType:'application/json',
+     headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(writes===1?{token:'nxe_'+('f'.repeat(64)),expires_at:new Date(Date.now()+600000).toISOString()}:{error:'backend_unavailable'})});
+ });
+ await page.getByRole('button',{name:'Add router'}).click();
+ const dialog=page.getByRole('dialog');
+ await dialog.getByLabel('Router name').fill('SYNTHETIC ENROLLMENT');
+ await dialog.getByRole('button',{name:'Create enrollment code'}).click();
+ const code=dialog.getByLabel('One-use enrollment code');
+ await expect(code).toHaveValue('nxe_'+('f'.repeat(64)));
+ await dialog.getByRole('button',{name:'Create enrollment code'}).click();
+ await expect(page.getByLabel('Action activity').getByRole('alert')).toBeVisible();
+ await expect(code).toHaveValue('nxe_'+('f'.repeat(64)));
+ expect(writes).toBe(2);
+});
+
+
+test('section shortcuts mount only after the deferred page is available',async({page},info)=>{
+ await signInFixture(page);
+ let release!:()=>void;
+ const barrier=new Promise<void>(resolve=>{release=resolve;});
+ await page.route('**/src/pages/Telemetry.tsx*',async route=>{await barrier;await route.continue();});
+ try {
+   if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
+   await page.getByRole('link',{name:'Network',exact:true}).click();
+   await expect(page.getByText('Loading Network…',{exact:true})).toBeVisible();
+   await expect(page.locator('.section-index')).toHaveCount(0);
+ }finally{release();}
+ await expect(page.locator('#section-billing-cycle')).toBeVisible();
+ if(info.project.name==='mobile'){
+   const jump=page.getByLabel('Jump to section');
+   await jump.selectOption('Billing cycle');
+ }else await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
+ await expect(page.locator('#section-billing-cycle')).toBeFocused();
+});

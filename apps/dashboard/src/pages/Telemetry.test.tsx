@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Row } from '../lib/model';
 
@@ -9,13 +9,29 @@ const fixture = vi.hoisted(() => ({
   monitor: {} as Record<string, unknown>,
   clientNames: [] as { device_id: string; client_id: string; name: string }[],
   bandwidthDaily: [] as Row[],
+  importedDays: [] as Row[],
 }));
 
 vi.mock('../lib/client', () => ({
   ownerApi: vi.fn(),
   db: {
+    rpc: (name:string,args:{p_device_id:string;p_from?:string;p_through?:string}) => {
+      if(name==='billing_daily'){
+        let data=fixture.bandwidthDaily.filter(r=>r.device_id===args.p_device_id&&String(r.day)>=String(args.p_from)&&String(r.day)<=String(args.p_through));
+        const builder={order:()=>builder,range:(from:number,to:number)=>{data=data.slice(from,to+1);return builder;},then:(resolve:(v:unknown)=>unknown)=>Promise.resolve({data,error:null}).then(resolve)};
+        return builder;
+      }
+      if(name!=='billing_usage')return Promise.resolve({data:null,error:null});
+      const now=new Date(),config=(fixture.monitor.device as {config?:Row})?.config??{};
+      const day=Number(config.billing_day??1);
+      const start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCDate()>=day?now.getUTCMonth():now.getUTCMonth()-1,day)).toISOString().slice(0,10);
+      const end=now.toISOString().slice(0,10);
+      const rows=fixture.bandwidthDaily.filter(r=>r.device_id===args.p_device_id&&String(r.day)>=start&&String(r.day)<=end);
+      const totals=rows.length?[{role:'wan',rx_bytes:rows.every(r=>r.rx_bytes!=null)?rows.reduce((n,r)=>n+Number(r.rx_bytes),0):null,tx_bytes:rows.every(r=>r.tx_bytes!=null)?rows.reduce((n,r)=>n+Number(r.tx_bytes),0):null,uncertain_intervals:0}]:[];
+      return Promise.resolve({data:{cycle_start:start,cycle_end:end,current:totals,previous:[]},error:null});
+    },
     from: (table: string) => {
-      let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_daily' ? fixture.bandwidthDaily : [];
+      let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_history_days' ? fixture.importedDays : [];
       const builder = {
         select: () => builder,
         eq: (column: string, value: string) => {
@@ -115,6 +131,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixture.clientNames = [{ device_id: 'dev-1', client_id: 'salt_client_abc', name: 'Workstation' }];
   fixture.bandwidthDaily = [];
+  fixture.importedDays = [];
   fixture.monitor = {
     device: { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: {} },
     latest: sample,
@@ -135,6 +152,7 @@ beforeEach(() => {
     zone: 'Asia/Kolkata',
     theme: 'dark',
     tick: 0,
+    refreshAt: Date.now(),
     refresh: vi.fn(),
   };
 });
@@ -155,6 +173,13 @@ describe('structured telemetry views', () => {
     expect(screen.getAllByText('42.5%').length).toBeGreaterThan(0);
     expect(screen.getByText('50%')).toBeInTheDocument();
     expect(screen.getByText('↓ 2 Mbps')).toBeInTheDocument();
+  });
+
+  it('shows unknown alert state even without a cached list',()=>{
+    fixture.monitor.openAlerts=[];fixture.monitor.alertsAvailable=false;
+    render(<ActionProvider><Overview/></ActionProvider>);
+    expect(screen.getByText(/Alert status unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/0 open alerts/)).toBeNull();
   });
 
   it('extracts associated Wi-Fi stations from radio clients and joins friendly names', async () => {
@@ -189,7 +214,7 @@ describe('structured telemetry views', () => {
     render(<DNS />);
     expect(screen.getByText('Ad blocking (AdBlock Fast)')).toBeInTheDocument();
     expect(screen.getByText('Active (procd)')).toBeInTheDocument();
-    expect(screen.getByText('14.5 ms')).toBeInTheDocument();
+    expect(within(document.getElementById('section-dns-resolver-health')!).getByText('14.5 ms')).toBeInTheDocument();
   });
 
   it('renders structured thermal, overlay storage, and conntrack telemetry on CPU page', () => {
@@ -219,6 +244,7 @@ describe('structured telemetry views', () => {
 
   it('loads monthly quota usage independently of the selected chart range', async () => {
     vi.setSystemTime(new Date('2026-01-31T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     const range = { from: '2026-01-31T06:00:00Z', to: '2026-01-31T12:00:00Z', live: false, hours: 6 };
     fixture.monitor = {
       ...fixture.monitor,
@@ -243,8 +269,10 @@ describe('structured telemetry views', () => {
 
     const { rerender } = render(<Network />);
     expect(await screen.findByText('124 GB used of 200 GB')).toBeInTheDocument();
-    expect(screen.getAllByText('2026-01-31')).toHaveLength(4);
-    expect(screen.queryByText('2026-01-30')).toBeNull();
+    expect(await screen.findAllByText('2026-01-31')).toHaveLength(4);
+    expect(screen.getAllByText('2026-01-30')).toHaveLength(4);
+    fireEvent.change(screen.getByLabelText('Daily usage range'),{target:{value:'selected'}});
+    await waitFor(()=>expect(screen.queryByText('2026-01-30')).toBeNull());
 
     fixture.monitor.range = { ...range, from: '2026-01-30T12:00:00Z', hours: 24 };
     rerender(<Network />);
@@ -254,11 +282,20 @@ describe('structured telemetry views', () => {
     fixture.bandwidthDaily[0].rx_bytes = 1_900_000_000;
     fixture.monitor.tick = 1;
     rerender(<Network />);
+    expect(screen.getByText('124 GB used of 200 GB')).toBeInTheDocument();
+    vi.setSystemTime(new Date('2026-01-31T12:02:00Z'));
+    rerender(<Network />);
+    await act(async()=>{});
+    expect(screen.getByText('124 GB used of 200 GB')).toBeInTheDocument();
+    fixture.monitor.refreshAt = Date.now();
+    fixture.monitor.tick = 2;
+    rerender(<Network />);
     expect(await screen.findByText('125 GB used of 200 GB')).toBeInTheDocument();
   });
 
   it('separates speed and consumed traffic stats on Network without flashing quota loading on poll', async () => {
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     fixture.monitor = {
       ...fixture.monitor,
       device: { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: { monthly_quota_gb: 200, billing_day: 1 } },
@@ -291,6 +328,7 @@ describe('structured telemetry views', () => {
 
   it('loads daily traffic past one API page and keeps incomplete current-day totals unavailable', async () => {
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     fixture.monitor.range = {from: '2026-11-24T12:00:00Z', to: '2026-11-25T12:00:00Z', live: false, hours: 24};
     fixture.bandwidthDaily = Array.from({ length: 1000 }, (_, index) => ({
       device_id: 'dev-1', day: '2026-11-24', interface_name: `fixture-${index}`, role: 'wan', rx_bytes: 0, tx_bytes: 0,
@@ -303,13 +341,25 @@ describe('structured telemetry views', () => {
     expect(screen.getByText('↓ 1 KiB · ↑ — · incomplete data')).toBeInTheDocument();
   });
 
+  it('does not calculate a remaining allowance from one missing traffic direction',async()=>{
+    vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
+    fixture.monitor.device={id:'dev-1',name:'JIDU6111',config:{monthly_quota_gb:200}};
+    fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-25',rx_bytes:2_000_000_000,tx_bytes:null}];
+    render(<Network/>);
+    await screen.findByText('Remaining allowance');
+    expect(screen.getByText('Remaining allowance').parentElement?.textContent).toBe('Remaining allowance—');
+    expect(screen.getByText('— used of 200 GB')).toBeInTheDocument();
+  });
+
   it('hides the previous quota usage from the first render for another router', async () => {
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     const router = { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: { monthly_quota_gb: 200 } };
     fixture.monitor.device = router;
     fixture.bandwidthDaily = [
-      { device_id: 'dev-1', day: '2026-11-25', rx_bytes: 2_000_000_000 },
-      { device_id: 'dev-2', day: '2026-11-25', rx_bytes: 1_000_000_000 },
+      { device_id: 'dev-1', day: '2026-11-25', rx_bytes: 2_000_000_000, tx_bytes:0 },
+      { device_id: 'dev-2', day: '2026-11-25', rx_bytes: 1_000_000_000, tx_bytes:0 },
     ];
     const commits: string[] = [];
 
@@ -346,9 +396,10 @@ describe('deep system telemetry', () => {
       history: [], zone: 'Asia/Kolkata',
     };
     render(<Memory />);
-    expect(screen.getByRole('row', { name: 'Counter difference 2 MiB' })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: 'Unattributed / counter difference 2 MiB' })).toBeInTheDocument();
     expect(screen.getAllByText('q6-region')).toHaveLength(2);
     expect(screen.getByRole('row', { name: /ppe\.c:123 4 KiB 2/ })).toBeInTheDocument();
+    expect(screen.getByText(/Not reported:.*Per-CPU memory/)).toBeInTheDocument();
   });
 
   it('shows per-core CPU states and task CPU independently of resident RAM', () => {
@@ -369,4 +420,29 @@ describe('deep system telemetry', () => {
     expect(screen.getByRole('row', { name: 'Low priority — 0%' })).toBeInTheDocument();
     expect(screen.getByTitle('Per-core CPU collector ran 100s before the latest core sample')).toBeInTheDocument();
   });
+});
+
+it('shows original UTC imports separately from the rolling local calendar and never adds their rows',async()=>{
+  vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+  fixture.monitor.refreshAt=Date.now();
+  fixture.monitor.range={from:'2026-11-29T10:00:00Z',to:'2026-11-29T16:00:00Z',live:true,hours:6};
+  fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-28',interface_name:'wan',role:'wan',rx_bytes:200,tx_bytes:100}];
+  fixture.importedDays=[{device_id:'dev-1',day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:400,tx_bytes:80,coverage_s:600}];
+  render(<Network/>);
+  expect(await screen.findByText('2026-11-28')).toBeInTheDocument();
+  expect(await screen.findByText('2026-11-25')).toBeInTheDocument();
+  expect(screen.getByRole('heading',{name:'Imported daily usage (UTC)'})).toBeInTheDocument();
+  expect(screen.getByText(/must not be added to it/)).toBeInTheDocument();
+});
+
+it('distinguishes missing calendar dates from zero traffic and labels the selected historical day',async()=>{
+ vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.range={from:'2026-11-25T00:00:00Z',to:'2026-11-27T12:00:00Z',live:false,hours:60};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:0,tx_bytes:0},{device_id:'dev-1',day:'2026-11-27',interface_name:'wan',role:'wan',rx_bytes:2048,tx_bytes:1024}];
+ render(<Network/>);
+ fireEvent.change(screen.getByLabelText('Daily usage range'),{target:{value:'selected'}});
+ expect(await screen.findByText(/1 calendar day has no quarter-hour ledger observations/)).toBeInTheDocument();
+ expect(screen.getByText('Selected day consumed')).toBeInTheDocument();
+ expect(screen.getByText('2026-11-27 · ↓ 2 KiB · ↑ 1 KiB')).toBeInTheDocument();
 });

@@ -3,7 +3,7 @@
 begin read only;
 do $$
 declare t text;begin
- foreach t in array array['devices','device_latest','metric_samples','system_logs','diagnostics','boot_sessions','alerts','alert_rules','metric_rollups','bandwidth_daily','client_names','enrollment_tokens'] loop
+ foreach t in array array['devices','device_latest','metric_samples','system_logs','diagnostics','boot_sessions','alerts','alert_rules','metric_rollups','bandwidth_daily','bandwidth_buckets','bandwidth_history_days','client_names','enrollment_tokens'] loop
   if not (select relrowsecurity from pg_class where oid=('public.'||t)::regclass) then raise exception 'RLS missing: %',t;end if;
   if t<>'device_latest' and exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename=t) then
    raise exception 'monitor table incorrectly published: %',t;
@@ -11,6 +11,9 @@ declare t text;begin
  end loop;
  if exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in('public','private') and p.prosecdef and (has_function_privilege('anon',p.oid,'execute') or has_function_privilege('authenticated',p.oid,'execute'))) then raise exception 'privileged RPC exposed';end if;
  if not has_function_privilege('authenticated','public.history(uuid,timestamptz,timestamptz)','execute') then raise exception 'owner history missing';end if;
+ if not has_function_privilege('authenticated','public.historical_snapshot(uuid,timestamptz,timestamptz)','execute') or has_function_privilege('anon','public.historical_snapshot(uuid,timestamptz,timestamptz)','execute') then raise exception 'snapshot privilege mismatch';end if;
+ if has_table_privilege('anon','public.bandwidth_history_days','select') or has_table_privilege('authenticated','public.bandwidth_history_days','insert') or has_table_privilege('authenticated','public.bandwidth_history_days','update') or has_table_privilege('authenticated','public.bandwidth_history_days','delete') then raise exception 'historical import privilege mismatch';end if;
+ if not has_table_privilege('authenticated','public.bandwidth_history_days','select') or has_table_privilege('authenticated','public.bandwidth_daily','select') then raise exception 'historical table grant mismatch';end if;
  if not exists(select 1 from storage.buckets where id='router-diagnostics' and not public) then raise exception 'private bucket missing';end if;
  if not exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='device_latest') then raise exception 'latest publication missing';end if;
  if not exists(select 1 from cron.job where jobname='nicx-router-maintenance' and active and schedule='* * * * *') then raise exception 'maintenance cron missing';end if;

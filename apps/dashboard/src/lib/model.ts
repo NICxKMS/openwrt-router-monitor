@@ -54,12 +54,34 @@ export interface Sample {
 }
 export interface TimeRange { from: string; to: string; live: boolean; hours: number }
 
-export const nowRange = (hours = 6): TimeRange => ({
-  from: new Date(Date.now() - hours * 3600000).toISOString(),
-  to: new Date().toISOString(),
-  live: true,
-  hours,
-});
+export const nowRange = (hours = 6): TimeRange => {
+  const now=Date.now();
+  return {from:new Date(now-hours*3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours};
+};
+
+/** Match the server's whole-window rollup selection, not the range preset label. */
+export function historyResolution(from:number,to:number,now:number):number{
+  const day=86400000,span=to-from;
+  return from>=now-30*day&&span<=2*day?60:
+    from>=now-180*day&&span<=14*day?900:
+    from>=now-365*day?3600:86400;
+}
+
+/** Slower-changing summaries need not be recomputed on every telemetry tick.
+ * The manual refresh epoch remains independently tracked by useQuery. */
+export function summaryRefreshBucket(now:number,periodSeconds=120):number{
+  return Math.floor(now/(periodSeconds*1000));
+}
+
+/** The server rounds a tail request down to its bucket boundary. Replace from
+ * the earliest returned bucket as well as the requested boundary. */
+export function mergeHistoryTail(cached:Sample[],incoming:Sample[],from:number,tail:number):Sample[]{
+  const start=incoming.reduce((min,row)=>{const t=Date.parse(String(row.bucket));return Number.isFinite(t)?Math.min(min,t):min;},tail);
+  const byBucket=new Map<number,Sample>();
+  for(const row of cached){const t=Date.parse(String(row.bucket));if(t>=from&&t<start)byBucket.set(t,row);}
+  for(const row of incoming){const t=Date.parse(String(row.bucket));if(t>=from)byBucket.set(t,row);}
+  return [...byBucket.values()].sort((a,b)=>Date.parse(String(a.bucket))-Date.parse(String(b.bucket)));
+}
 
 export const num = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v)
@@ -67,6 +89,35 @@ export const num = (v: unknown): number | null =>
     : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))
       ? Number(v)
       : null;
+
+/** Freshness must allow a full adaptive sample interval as well as upload cadence.
+ * Missing reports fall back conservatively to configured upload and worst adaptive sampling.
+ */
+export function freshnessCadence(config: Row, sample: Sample | null) {
+  const cadence=object(object(sample?.detail).cadence);
+  const valid=(value:unknown,min:number,max:number)=>typeof value==='number'&&Number.isInteger(value)&&value>=min&&value<=max?value:null;
+  const configuredUpload=valid(config.upload_interval,15,900)??60;
+  const configuredSample=valid(config.sample_interval,5,300)??10;
+  const upload=valid(cadence.upload_s,15,900)??configuredUpload;
+  const sampleSeconds=valid(cadence.sample_s,5,300)??Math.min(300,Math.max(30,configuredSample*3));
+  return {upload,sampleSeconds,deadlineMs:Math.max(120,3*Math.max(upload,sampleSeconds))*1000,reported:valid(cadence.upload_s,15,900)!==null};
+}
+
+export function validTimezone(value:unknown): value is string {
+  if(typeof value!=='string'||value.length>80||! /^[A-Za-z0-9_+/-]+$/.test(value))return false;
+  try{new Intl.DateTimeFormat('en',{timeZone:value});return true;}catch{return false;}
+}
+export function routerTimezone(sample:Pick<Sample,'detail'>|null|undefined):string|null {
+  const zone=sample?.detail?.router_timezone;
+  return validTimezone(zone)?zone:null;
+}
+export function resolveTimezone(selection:unknown,routerZone:string|null):string {
+  return validTimezone(selection)?selection:routerZone??'UTC';
+}
+export function timezoneOptions(...extra:unknown[]):string[] {
+  const supported=typeof Intl.supportedValuesOf==='function'?Intl.supportedValuesOf('timeZone'):[];
+  return Array.from(new Set(['UTC',...supported,'Asia/Kolkata','America/New_York','Europe/London',Intl.DateTimeFormat().resolvedOptions().timeZone,...extra.filter(validTimezone)])).sort();
+}
 
 export const fmt = (v: unknown, suffix = '', digits = 1): string => {
   const n = typeof v === 'number' && Number.isFinite(v) ? v : null;
@@ -104,9 +155,10 @@ type TrafficSample = Pick<Sample, 'rx_bytes_delta' | 'tx_bytes_delta' | 'rx_delt
 
 export function trafficDelta(sample: TrafficSample, direction: 'rx' | 'tx'): number | null {
   const count = num(sample[`${direction}_delta_count`]);
-  const expected = num(sample.sample_count) ?? 1;
-  // Older rollups lack validity counts. Only one-sample buckets are unambiguous.
-  if ((count ?? (expected === 1 ? 1 : 0)) !== expected) return null;
+  const expected = num(sample.sample_count);
+  // Raw latest observations have no aggregate count. History aggregates must
+  // carry an exact validity count; missing measurements remain unavailable.
+  if (expected !== null && count !== expected) return null;
   return num(sample[`${direction}_bytes_delta`]);
 }
 
@@ -128,13 +180,22 @@ export function sumTrafficBytes(samples: TrafficSample[]): { rx: number | null; 
   return { rx: rxComplete ? rx : null, tx: txComplete ? tx : null, total: rxComplete && txComplete ? rx + tx : null };
 }
 
-export function sumWindowTraffic(samples: Sample[]) {
+/** Stored sums are observed amounts even if the original validity count has expired.
+ * Never use an incomplete sum as an exact speed or complete window total. */
+export function observedTrafficDelta(sample: TrafficSample,direction:'rx'|'tx'):number|null {
+  const value=num(sample[`${direction}_bytes_delta`]);
+  return value!==null&&value>=0?value:null;
+}
+export function sumWindowTraffic(samples: Sample[]):({rx:number|null;tx:number|null;total:number|null;approximate:boolean;partial?:boolean})|null {
   const totals = sumTrafficBytes(samples);
-  if (!totals) return null;
-  return {
-    ...totals,
-    approximate: samples.some((sample) => sample.traffic_window_exact !== true),
+  if(totals&&totals.total!==null)return {...totals,approximate:samples.some(s=>s.traffic_window_exact!==true)};
+  const sum=(direction:'rx'|'tx')=>{
+    const values=samples.map(s=>observedTrafficDelta(s,direction)).filter((n):n is number=>n!==null);
+    return values.length?values.reduce((a,b)=>a+b,0):null;
   };
+  const rx=sum('rx'),tx=sum('tx');
+  if(rx===null&&tx===null)return null;
+  return {rx,tx,total:rx===null||tx===null?null:rx+tx,approximate:true,partial:true};
 }
 
 export function bucketCadenceLabel(samples: Sample[]): string {
@@ -162,9 +223,28 @@ export function bucketCadenceLabel(samples: Sample[]): string {
   return hasRollup ? 'Aggregated buckets' : 'Raw samples';
 }
 
+// Date formatters are expensive to construct on every chart axis tick and
+// tooltip. Bound the cache so switching arbitrary timezones cannot grow it.
+const dateFormatters=new Map<string,Intl.DateTimeFormat>();
+function cachedDateFormatter(options:Intl.DateTimeFormatOptions):Intl.DateTimeFormat{
+  const key=JSON.stringify(options);
+  const previous=dateFormatters.get(key);
+  if(previous)return previous;
+  const formatter=new Intl.DateTimeFormat('en-IN',options);
+  if(dateFormatters.size>=32){const oldest=dateFormatters.keys().next().value;if(oldest!==undefined)dateFormatters.delete(oldest);}
+  dateFormatters.set(key,formatter);
+  return formatter;
+}
+
+export function latestSeen(device:Device|null,sample:Sample|null):string|null{
+  const a=device?.last_seen_at,b=sample?.received_at;
+  const at=Date.parse(a??''),bt=Date.parse(b??'');
+  return Number.isFinite(bt)&&(!Number.isFinite(at)||bt>at)?b!:Number.isFinite(at)?a!:null;
+}
+
 export function date(v: unknown, zone: string, full = false): string {
   if (typeof v !== 'string' || !Number.isFinite(Date.parse(v))) return '—';
-  return new Intl.DateTimeFormat('en-IN', {
+  return cachedDateFormatter({
     timeZone: zone,
     ...(full
       ? { dateStyle: 'medium' as const, timeStyle: 'medium' as const }
@@ -177,7 +257,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
   if (!Number.isFinite(time)) return '';
   const d = new Date(time);
   if (spanMs <= 20 * 60000) {
-    return new Intl.DateTimeFormat('en-IN', {
+    return cachedDateFormatter({
       timeZone: zone,
       hour: '2-digit',
       minute: '2-digit',
@@ -186,7 +266,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
     }).format(d);
   }
   if (spanMs > 14 * 86400000) {
-    return new Intl.DateTimeFormat('en-IN', {
+    return cachedDateFormatter({
       timeZone: zone,
       day: 'numeric',
       month: 'short',
@@ -194,7 +274,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
     }).format(d);
   }
   if (spanMs > 36 * 3600000) {
-    return new Intl.DateTimeFormat('en-IN', {
+    return cachedDateFormatter({
       timeZone: zone,
       day: 'numeric',
       month: 'short',
@@ -203,7 +283,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
       hour12: false,
     }).format(d);
   }
-  return new Intl.DateTimeFormat('en-IN', {
+  return cachedDateFormatter({
     timeZone: zone,
     hour: '2-digit',
     minute: '2-digit',
@@ -245,12 +325,29 @@ export const uptime = (v: unknown): string =>
     ? `${Math.floor(v / 86400)}d ${Math.floor((v % 86400) / 3600)}h ${Math.floor((v % 3600) / 60)}m`
     : '—';
 
-export function toLocalDateTimeInput(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return '';
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+/** Date/time form fields represent the selected display zone, never browser-local time. */
+export function toLocalDateTimeInput(iso: string, zone: string): string {
+  const ms=Date.parse(iso);
+  if(!Number.isFinite(ms))return '';
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(ms));
+  const part=(key:string)=>parts.find(p=>p.type===key)?.value??'';
+  return part('year')+'-'+part('month')+'-'+part('day')+'T'+part('hour')+':'+part('minute');
+}
+/** Reject nonexistent and ambiguous DST wall times rather than selecting the wrong instant. */
+export function fromLocalDateTimeInput(value:string,zone:string):string|null {
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)||!validTimezone(zone))return null;
+  const wall=Date.parse(value+':00Z');
+  if(!Number.isFinite(wall)||new Date(wall).toISOString().slice(0,16)!==value)return null;
+  const candidates=new Set<number>();
+  // Probe both sides of a potential offset transition, including non-hour offsets.
+  for(const hours of [-36,-12,0,12,36]){
+    const probe=wall+hours*3600000;
+    const local=Date.parse(toLocalDateTimeInput(new Date(probe).toISOString(),zone)+':00Z');
+    if(!Number.isFinite(local))continue;
+    const candidate=wall-(local-probe);
+    if(toLocalDateTimeInput(new Date(candidate).toISOString(),zone)===value)candidates.add(candidate);
+  }
+  return candidates.size===1?new Date([...candidates][0]).toISOString():null;
 }
 
 export function safeCsv(rows: Row[]): string {
@@ -475,4 +572,13 @@ export function vmstatLabel(key: string): string {
     pgsteal_kswapd: 'kswapd page steals',
   };
   return labels[key] || key;
+}
+
+
+/** Daily labels are UTC arithmetic on calendar dates, not local instants.
+ * Preserve gaps in the selected calendar without inventing zero observations. */
+export function dailyCalendarDays(from:string,through:string):string[]{
+  const start=Date.parse(from+'T00:00:00Z'),end=Date.parse(through+'T00:00:00Z');
+  if(!Number.isFinite(start)||!Number.isFinite(end)||end<start||end-start>400*86400000)return [];
+  return Array.from({length:Math.floor((end-start)/86400000)+1},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
 }

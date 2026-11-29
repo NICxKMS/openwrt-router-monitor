@@ -1,5 +1,11 @@
 #!/bin/sh
 # Cache slow collectors separately. Every external diagnostic has a timeout and size bound.
+agent_version() {
+    local version
+    if [ -r "$LIB/version" ] && IFS= read -r version < "$LIB/version";then
+        case "$version" in ''|*[!a-zA-Z0-9_.+~-]*)printf 'unknown';;*)printf '%s' "$version";;esac
+    else printf 'unknown';fi
+}
 collect_network() {
     : > "$STATE/network.input" || return 1
     set --
@@ -29,44 +35,89 @@ collect_network() {
     awk -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
         mv "$STATE/network.new" "$STATE/network.json"
 }
+collect_service_roots() (
+    # procd output contains command arguments: keep it local, private and bounded.
+    # Only validated service names, PIDs and package ownership leave this collector.
+    : > "$STATE/service-roots"
+    if ! (ulimit -f 128; timeout 3 ubus call service list '{}') > "$STATE/service-roots.raw" 2>/dev/null;then
+        rm -f "$STATE/service-roots.raw";exit 0
+    fi
+    trap 'rm -f "$STATE/service-roots.raw"' EXIT
+    parse_json_file "$STATE/service-roots.raw" || exit 0
+    json_get_keys services
+    count=0
+    for service in $services;do
+        case "$service" in ''|*[!a-zA-Z0-9_.:+@-]*)continue;;esac
+        [ "${#service}" -le 80 ] || continue
+        count=$((count+1));[ "$count" -le 96 ] || break
+        json_select "$service" || continue
+        if json_select instances 2>/dev/null;then
+            json_get_keys instances
+            for instance in $instances;do
+                json_select "$instance" || continue
+                json_get_var pid pid
+                if number "$pid" && [ "$pid" -gt 1 ];then printf '%s %s -\n' "$pid" "$service" >> "$STATE/service-roots";fi
+                json_select ..
+            done
+            json_select ..
+        fi
+        json_select ..
+    done
+    # One APK database traversal for all known service init scripts, not per PID.
+    if command -v apk >/dev/null && [ -s "$STATE/service-roots" ];then
+        set --
+        for service in $(awk '{print $2}' "$STATE/service-roots" | sort -u);do
+            [ ! -f "/etc/init.d/$service" ] || set -- "$@" "/etc/init.d/$service"
+        done
+        if [ "$#" -gt 0 ];then
+            timeout 3 apk info -W "$@" 2>/dev/null | head -c 16384 > "$STATE/service-owners"
+            awk 'FILENAME==ARGV[1] {if($2=="is"&&$3=="owned"&&$4=="by"&&$5~/^[A-Za-z0-9_.:+@~-]+$/){name=$1;sub(/^.*\//,"",name);pkg[name]=$5}next} {if($2 in pkg)$3=pkg[$2];print}' "$STATE/service-owners" "$STATE/service-roots" > "$STATE/service-roots.new"
+            mv "$STATE/service-roots.new" "$STATE/service-roots";rm -f "$STATE/service-owners"
+        fi
+    fi
+)
 collect_processes() {
-    local pss field value count=0 rss pid name cpu
-    # RSS is not unique memory (shared pages can be counted by multiple processes).
-    timeout 3 awk '/^Name:/{name=$2} /^Pid:/{pid=$2} /^VmRSS:/{if(name ~ /^[a-zA-Z0-9_.:-]+$/)print $2,pid,name}' /proc/[0-9]*/status 2>/dev/null | sort -nr | head -n 12 > "$STATE/process.input"
+    local cpu pid name fragment read_pss=1
+    # Avoid expensive smaps walks under memory or CPU pressure; RSS still collected.
+    [ "${adaptive_active:-0}" != 1 ] || read_pss=0
+    collect_service_roots
+    # Read only bounded installed-package metadata. This is separate from process
+    # attribution, so package relationships never alter global measured RAM.
+    if [ -r /lib/apk/db/installed ] && [ -s "$STATE/service-roots" ] &&
+       [ "$(wc -c < /lib/apk/db/installed)" -le 4194304 ] &&
+       timeout 3 awk -f "$LIB/package-dependencies.awk" /lib/apk/db/installed "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
+       [ "$(wc -c < "$STATE/packages.new")" -le 11000 ];then
+        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
+    else
+        printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new"
+        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
+    fi
+    if ! timeout 6 awk -v read_pss="$read_pss" -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
+       ! timeout 2 awk -v read_pss=0 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
+        printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
+    fi
+    if [ "$(wc -c < "$STATE/process-memory.json")" -gt 10500 ];then
+        timeout 6 awk -v read_pss="$read_pss" -v summary_only=1 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null ||
+            printf '{"process_accounting":{"reason":"scan exceeded size limit"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
+    fi
     timeout 3 cat /proc/stat /proc/[0-9]*/stat 2>/dev/null | head -c 262144 |
         awk -v state="$STATE/process-cpu.previous" -f "$LIB/process-cpu.awk" |
         sort -nr | head -n 8 > "$STATE/process-cpu.input"
     if [ -f "$STATE/process-cpu.previous.new" ]; then
         mv "$STATE/process-cpu.previous.new" "$STATE/process-cpu.previous"
     fi
-    json_init;json_add_array processes
-    while read -r rss pid name;do
-        number "$pid" || continue
-        json_add_object '';json_add_string name "$name";json_add_int pid "$pid";json_add_int rss_kb "$rss"
-        count=$((count+1))
-        if [ "$count" -le 8 ] && [ -r "/proc/$pid/smaps_rollup" ]; then
-            pss=$(timeout 1 awk '
-                /^Pss:/ {print "pss_kb", $2}
-                /^Pss_Anon:/ {print "pss_anon_kb", $2}
-                /^Pss_File:/ {print "pss_file_kb", $2}
-                /^Pss_Shmem:/ {print "pss_shmem_kb", $2}
-                /^SwapPss:/ {print "swap_pss_kb", $2}
-            ' "/proc/$pid/smaps_rollup" 2>/dev/null)
-            if [ -n "$pss" ]; then
-                while read -r field value; do
-                    diagnostic_uint "$value" && json_add_int "$field" "$value"
-                done <<EOF_PSS
-$pss
-EOF_PSS
-            fi
-        fi
-        json_close_object
-    done < "$STATE/process.input"
-    json_close_array;json_add_array processes_cpu
+    json_init;json_add_array processes_cpu
     while read -r cpu pid name; do
         json_add_object '';json_add_string name "$name";json_add_int pid "$pid";json_add_double cpu_pct "$cpu";json_close_object
     done < "$STATE/process-cpu.input"
-    json_close_array;uptime_now;json_add_double processes_uptime_s "$uptime";json_dump > "$STATE/process.new";mv "$STATE/process.new" "$STATE/process.json";: > "$STATE/process.dirty"
+    json_close_array;uptime_now;json_add_double processes_uptime_s "$uptime"
+    json_dump > "$STATE/process.cpu"
+    read -r fragment < "$STATE/process-memory.json"
+    printf '%s,' "${fragment%\}}" > "$STATE/process.new"
+    read -r fragment < "$STATE/process.cpu"
+    printf '%s\n' "${fragment#\{}" >> "$STATE/process.new"
+    mv "$STATE/process.new" "$STATE/process.json";: > "$STATE/process.dirty"
+    rm -f "$STATE/service-roots" "$STATE/process-memory.json" "$STATE/process.cpu"
 }
 detect_policy_services() {
     firewall_active=unknown;firewall_check=nft_unavailable
@@ -119,7 +170,33 @@ procd_service_status() {
 }
 . "$LIB/system-detail.sh"
 
+collect_hardware_detail() {
+    local fragment qdisc
+    : > "$STATE/irq.previous.new"
+    if [ -r /proc/interrupts ] && timeout 2 awk -v state="$STATE/irq.previous" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
+        [ ! -f "$STATE/irq.previous.new" ] || mv "$STATE/irq.previous.new" "$STATE/irq.previous"
+    else printf '{"irq_rows":[]}\n' > "$STATE/irq.json";fi
+    qdisc=null
+    if command -v tc >/dev/null && (ulimit -f 64;timeout 3 tc -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
+        qdisc=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw")
+    fi
+    rm -f "$STATE/qdisc.raw"
+    read -r fragment < "$STATE/irq.json";uptime_now
+    printf '{"hardware":%s,"qdiscs":%s,"hardware_uptime_s":%s}\n' "$fragment" "$qdisc" "$uptime" > "$STATE/hardware.new"
+    mv "$STATE/hardware.new" "$STATE/hardware.json";: > "$STATE/hardware.dirty"
+}
+# OpenWrt stores the IANA zone in zonename; its POSIX TZ string is not
+# necessarily an IANA identifier. Refresh with the slow detail collector.
+collect_router_timezone() {
+    local zone
+    zone=$(uci -q get 'system.@system[0].zonename' 2>/dev/null) || zone=''
+    case "$zone" in ''|*[!a-zA-Z0-9_+/-]*)zone='';;esac
+    [ "${#zone}" -le 80 ] || zone=''
+    printf '%s\n' "$zone" > "$STATE/router-timezone.new"
+    mv "$STATE/router-timezone.new" "$STATE/router-timezone"
+}
 collect_detail() {
+    collect_router_timezone
     detect_policy_services
     json_init
     json_add_object memory
@@ -211,10 +288,12 @@ collect_detail() {
     cpu_fragment=${cpu_fragment#*,}
     printf '%s,"cpu":{%s}\n' "${detail_fragment%\}}" "$cpu_fragment" > "$STATE/detail.new"
     mv "$STATE/detail.new" "$STATE/detail.json";: > "$STATE/detail.dirty"
+    collect_hardware_detail
 }
 collect_inventory() {
+    collect_router_timezone
     board=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192)
-    json_init;json_add_string agent_version 1.0.0
+    json_init;json_add_string agent_version "$(agent_version)"
     for key in model kernel release.version release.revision release.target release.description;do
         value=$(jsonfilter -s "$board" -e "@.$key" 2>/dev/null | head -c 256)
         json_add_string "${key##*.}" "$value"
@@ -324,22 +403,35 @@ collect_sample() {
     # Keep it in the base sample even when extended collector data exceeds its bound.
     set_cadence 30 120;connectivity_cadence=$scheduled_interval
     set_cadence "${detail_interval:-300}" 3600;detail_cadence=$scheduled_interval
-    printf ',"cadence":{"sample_s":%s,"connectivity_s":%s,"detail_s":%s}' \
-        "${effective_sample_interval:-${sample_interval:-10}}" "$connectivity_cadence" "$detail_cadence" >> "$STATE/sample"
-    cp "$STATE/sample" "$STATE/sample.base"
-    for part in detail process wifi connectivity;do
+    sample_upload=${upload_interval:-60};sample_cap=$((${sample_interval:-10} * 10));[ "$sample_upload" -le "$sample_cap" ] || sample_upload=$sample_cap
+    printf ',"cadence":{"sample_s":%s,"connectivity_s":%s,"detail_s":%s,"upload_s":%s}' \
+        "${effective_sample_interval:-${sample_interval:-10}}" "$connectivity_cadence" "$detail_cadence" "$sample_upload" >> "$STATE/sample"
+    local router_zone
+    router_zone=''
+    if [ -r "$STATE/router-timezone" ];then IFS= read -r router_zone < "$STATE/router-timezone" || router_zone='';fi
+    case "$router_zone" in ''|*[!a-zA-Z0-9_+/-]*)printf ',"router_timezone":null' >> "$STATE/sample";;
+        *)printf ',"router_timezone":"%s"' "$router_zone" >> "$STATE/sample";;
+    esac
+    # Fit each slow snapshot independently. A large snapshot is retried on the
+    # next sample rather than discarding unrelated collectors. Use a conservative
+    # wire limit to leave JSONB formatting headroom.
+    sample_size=$(wc -c < "$STATE/sample")
+    for part in detail process wifi connectivity hardware packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
-        [ -n "$fragment" ] && printf ',%s' "$fragment" >> "$STATE/sample"
+        size=${#fragment}
+        if [ "$size" -gt 12500 ];then
+            add_drop 1
+        elif [ $((sample_size+size+4)) -le 13500 ];then
+            printf ',%s' "$fragment" >> "$STATE/sample"
+            sample_size=$((sample_size+size+1))
+        else
+            : > "$STATE/$part.dirty"
+        fi
     done
     printf '}}\n' >> "$STATE/sample"
-    # Bound detail well below 16 KiB; omit slow extended detail if unexpectedly large.
-    if [ "$(wc -c < "$STATE/sample")" -gt 15000 ];then
-        cp "$STATE/sample.base" "$STATE/sample";printf '}}\n' >> "$STATE/sample"
-        add_drop 1 # preserve common gauges even if extended detail exceeded its limit
-    fi
     enqueue s "$STATE/sample"
-    set -- $(awk '/^MemAvailable:/{available=$2}/^MemTotal:/{total=$2}END{print available+0,total+0}' /proc/meminfo)
+    set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming"
+    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming" "$STATE/hardware.consuming" "$STATE/packages.consuming"
 }

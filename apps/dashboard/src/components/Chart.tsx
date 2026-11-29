@@ -6,7 +6,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
 import { useMonitor } from '../lib/data';
 import { getSavedZoom, setSavedZoom, subscribeZoomReset } from '../lib/chartZoom';
-import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, type Row, type Sample } from '../lib/model';
+import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample } from '../lib/model';
 
 echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
@@ -89,6 +89,9 @@ function seriesPoints(
 export default function Chart({
   data,
   dailyRows,
+  dailyFrom,
+  dailyThrough,
+  billingTimezone,
   metric = 'cpu_pct',
   label = 'CPU',
   unit = '%',
@@ -100,6 +103,9 @@ export default function Chart({
 }: {
   data: Sample[];
   dailyRows?: Row[];
+  dailyFrom?:string;
+  dailyThrough?:string;
+  billingTimezone?: string;
   metric: ChartMode | keyof Sample;
   label?: string;
   unit?: string;
@@ -111,7 +117,8 @@ export default function Chart({
 }) {
   const element = useRef<HTMLDivElement>(null);
   const instance = useRef<ECharts | null>(null);
-  const { zone, theme, device, range } = useMonitor();
+  const { zone, theme, device, range:monitorRange } = useMonitor();
+  const range=metric==='daily_traffic'?undefined:monitorRange;
   const [error, setError] = useState('');
   const chartGroup = group || (compare ? 'compare' : metric === 'daily_traffic' ? 'daily' : 'telemetry');
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
@@ -179,17 +186,17 @@ export default function Chart({
     if (!chart) return;
     const dark = theme === 'dark';
     const palette = {
-      text: dark ? '#8f96a0' : '#5c626d',
-      split: dark ? '#25282e' : '#e6e6e1',
-      axisLine: dark ? '#343942' : '#c8c8c0',
-      tooltipBg: dark ? '#181a1d' : '#ffffff',
-      tooltipBorder: dark ? '#2b3036' : '#dcdcd6',
-      tooltipText: dark ? '#f0f1f3' : '#16181c',
-      primary: dark ? '#4f8ff7' : '#1d5fd6',
-      secondary: dark ? '#e5993e' : '#b85d00',
-      tertiary: dark ? '#2ec27e' : '#127a4d',
+      text: dark ? '#a2afc1' : '#53657c',
+      split: dark ? '#2c394b' : '#dce5f0',
+      axisLine: dark ? '#41536a' : '#bbc9db',
+      tooltipBg: dark ? '#141c29' : '#ffffff',
+      tooltipBorder: dark ? '#2c394b' : '#d5dee9',
+      tooltipText: dark ? '#edf2f9' : '#192638',
+      primary: dark ? '#78b5ff' : '#155db5',
+      secondary: dark ? '#f6c56f' : '#945107',
+      tertiary: dark ? '#5bddae' : '#08694b',
       mutedLine: dark ? '#6e7681' : '#7b818c',
-      areaFill: dark ? 'rgba(79, 143, 247, 0.10)' : 'rgba(29, 95, 214, 0.08)',
+      areaFill: dark ? 'rgba(120, 181, 255, 0.12)' : 'rgba(21, 93, 181, 0.10)',
     };
 
     try {
@@ -244,9 +251,9 @@ export default function Chart({
       const makeBar = (name: string, color: string, pts: (SeriesPointMeta | [number, null])[] | (number | null)[]) => ({
         name,
         type: 'bar' as const,
-        barMaxWidth: isDaily ? 28 : 16,
+        barMaxWidth: isDaily ? 34 : 18,
         barMinHeight: 0,
-        itemStyle: { color, borderRadius: [2, 2, 0, 0] },
+        itemStyle: { color, borderRadius: [4, 4, 0, 0] },
         data: pts,
       });
 
@@ -288,7 +295,9 @@ export default function Chart({
             tx: previous.tx === null || tx === null ? null : previous.tx + tx,
           });
         }
-        categories = Array.from(byDay.keys()).sort((a, b) => a.localeCompare(b));
+        const observedDays=Array.from(byDay.keys()).sort((a,b)=>a.localeCompare(b));
+        const days=dailyCalendarDays(dailyFrom??observedDays[0]??'',dailyThrough??observedDays.at(-1)??'');
+        categories=days.length?days:observedDays;
         let maxDayBytes = 0;
         for (const { rx, tx } of byDay.values()) maxDayBytes = Math.max(maxDayBytes, rx ?? 0, tx ?? 0);
         const useGib = maxDayBytes >= 1024 ** 3;
@@ -373,7 +382,7 @@ export default function Chart({
         ];
       } else if (metric === 'network_mib') {
         const peakBytes = data.reduce(
-          (peak, sample) => Math.max(peak, trafficDelta(sample, 'rx') ?? 0, trafficDelta(sample, 'tx') ?? 0),
+          (peak, sample) => Math.max(peak, observedTrafficDelta(sample, 'rx') ?? 0, observedTrafficDelta(sample, 'tx') ?? 0),
           0,
         );
         const useGib = peakBytes >= 1024 ** 3;
@@ -386,7 +395,7 @@ export default function Chart({
             'Downloaded volume (Rx)',
             palette.primary,
             seriesPoints(data, (d) => {
-              const v = trafficDelta(d, 'rx');
+              const v = observedTrafficDelta(d, 'rx');
               return v !== null ? v / divisor : null;
             }),
           ),
@@ -394,7 +403,7 @@ export default function Chart({
             'Uploaded volume (Tx)',
             palette.secondary,
             seriesPoints(data, (d) => {
-              const v = trafficDelta(d, 'tx');
+              const v = observedTrafficDelta(d, 'tx');
               return v !== null ? v / divisor : null;
             }),
           ),
@@ -438,7 +447,7 @@ export default function Chart({
             backgroundColor: palette.tooltipBg,
             borderColor: palette.tooltipBorder,
             borderWidth: 1,
-            extraCssText: 'box-shadow: none;',
+            extraCssText: 'box-shadow: none; border-radius: 8px;',
             textStyle: { color: palette.tooltipText, fontSize: 12 },
             axisPointer: { type: isDaily ? 'shadow' : 'cross', lineStyle: { color: palette.axisLine }, crossStyle: { color: palette.axisLine } },
             valueFormatter: formatValue,
@@ -451,7 +460,7 @@ export default function Chart({
               if (!first) return '';
               const xVal = first.axisValue;
               const header = isDaily
-                ? `${escapeHtml(String(xVal ?? ''))} (UTC)`
+                ? `${escapeHtml(String(xVal ?? ''))} (${escapeHtml(billingTimezone??'billing timezone')})`
                 : isCompare
                   ? `Uptime ${escapeHtml(durationShort(Number(xVal)))}`
                   : escapeHtml(axisTimeLabel(xVal, zone));
@@ -553,6 +562,9 @@ export default function Chart({
                   id: 'x-zoom-inside',
                   type: 'inside',
                   filterMode: 'none',
+                  zoomOnMouseWheel: 'ctrl',
+                  moveOnMouseMove: false,
+                  moveOnMouseWheel: false,
                   ...(savedZoom?.start !== undefined ? { start: savedZoom.start } : {}),
                   ...(savedZoom?.end !== undefined ? { end: savedZoom.end } : {}),
                 },
@@ -588,13 +600,13 @@ export default function Chart({
     } catch {
       setError('Chart could not load. Refresh to retry.');
     }
-  }, [data, dailyRows, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
+  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
 
   return (
     <>
       <div
         role="img"
-        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by interface volume.' : 'Drag to zoom, scroll to adjust range.'}`}
+        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by observed volume. Blank dates have no observations.' : 'Use the range slider to zoom; Control + wheel also zooms.'}`}
         className="chart"
         style={height ? { height } : undefined}
         ref={element}

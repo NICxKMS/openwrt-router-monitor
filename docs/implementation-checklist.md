@@ -19,18 +19,18 @@ Statuses describe evidence, not intent. A checked implementation item does not i
 - [x] Supabase Free Mumbai project provisioned; migrations, RLS, private bucket, latest publication and scheduled maintenance verified. Owner Auth/live Realtime delivery are separate checks.
 - [x] Modern backend secret configured; Worker/assets deployed to router.nicx.me; HTTPS/CSP and real database credential rejection verified.
 - [x] Actual JIDU6111 package install and enrollment confirmed by user; real samples independently verified in PostgreSQL.
-- [x] Actual LuCI enrollment, Save & Apply and Test connection confirmed by user; memory/packages snapshots verified separately; rotation remains a separate live test.
+- [x] Actual LuCI enrollment, Save & Apply and Test connection confirmed by user; memory/packages snapshots verified separately; the Beta 4 credential replacement and local Test connection succeeded and new samples were independently observed.
 - [ ] Outage/reboot/retry/alert tests with actual services.
 - [ ] Actual RAM, CPU, upload data, routing and Wi-Fi impact measured.
 - [ ] Free-tier usage observed over representative workload, retention adjusted to measured row sizes.
 
 ## Current evidence
-- 74 application/shared/Worker/dashboard tests pass, including review regression cases.
-- 27 PostgreSQL integration tests plus one schema test; exported host-agent sample enabled, no skips.
-- 46 router/host checks pass with native BusyBox and independently built jshn; signed release3 APK dependency closure verified.
-- Six desktop/mobile browser checks pass with clearly labeled test-only fixtures.
+- 142 application/shared/Worker/dashboard tests pass, including review regression cases.
+- 42 PostgreSQL integration tests plus one schema test; exported host-agent sample enabled, no skips.
+- 75 router/host checks pass with native BusyBox and independently built jshn; Beta 4 APK signatures verified and packages installed on the real router.
+- 16 desktop/mobile browser checks pass with clearly labeled test-only fixtures.
 - Phase 6 now has actual physical-router→Worker→PostgreSQL→dashboard acceptance, plus the local tests.
-- Phase 7 is partial; see limitations.md for optional collectors. Phase 9 has logs/retention/cloud alerts; recipient delivery is deferred. Phase 11 now has an initial actual-router CPU/RSS/buffer observation; controlled routing/Wi-Fi and peak/HTTPS attribution remain pending.
+- Phase 7 has real package dependencies, memory and interface detail; optional hardware counters remain unavailable; see limitations.md for optional collectors. Phase 9 has logs/retention/cloud alerts; recipient delivery is deferred. Phase 11 now has an initial actual-router CPU/RSS/buffer observation; controlled routing/Wi-Fi and peak/HTTPS attribution remain pending.
 - User confirmed router192.168.50.1, JIDU6111, SNAPSHOT r0+38470-c3af7ee2f2, kernel6.18.60, APK and171524 KiB free overlay. SSH password works in user terminal; agent SSH key is not authorized.
 - Owner Auth user exists, public signup is disabled and one actual router is enrolled. No production fixture telemetry inserted.
 
@@ -39,3 +39,7 @@ User confirmed both nicx-telemetry and luci-app-nicx-telemetry installed success
 Cloud first real acceptance: owner signed in, one device enrolled, enrollment code consumed,4 actual samples received at2026-11-25T10:01:29Z. User confirmed dashboard observations and successful LuCI Test connection. No fixture records were inserted into this project.
 
 Live checks also confirmed synchronized clock, successfuluploadcounter, zero droppeditems, credentialdirectory700/token+salt600, actual memory/packages snapshots stored and a clearly labeled local acceptance log received. Immediate/in-flight/completed feedback is deployed in LuCI and the dashboard. A real release2 memory snapshot UUID was confirmed stored and the local state advanced to uploaded. Telegram setup is deferred by the owner.
+
+## November 29 cutover
+
+Production schema and separate offline data migration completed after verified local backup and rollback rehearsal. The matching Worker and dashboard are deployed. Physical-router package signatures, installation, live uploads and timezone detection are verified. See verification.md and deployment-state.json for exact evidence and remaining acceptance gates. Full process-tree performance, sustained provider usage, isolated Beta hosting and controlled outage tests are not yet verified.

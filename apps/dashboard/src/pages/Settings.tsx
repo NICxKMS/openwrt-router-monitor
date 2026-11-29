@@ -1,16 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Copy, KeyRound, Plus, ShieldAlert } from 'lucide-react';
+import { KeyRound, ShieldAlert } from 'lucide-react';
 import { ownerApi, db } from '../lib/client';
 import { copyText } from '../lib/async';
 import { useMonitor, useQuery } from '../lib/data';
-import { bytes, cloudConfig, date, fmt, retainedSampleEstimate, sentenceCase, type Row } from '../lib/model';
+import { bytes, cloudConfig, date, fmt, retainedSampleEstimate, sentenceCase, timezoneOptions, type Row } from '../lib/model';
 import { Button, Card, Dialog, Input, Notice, QueryState } from '../components/ui/primitives';
 import { ActionButton, ActionForm, ActionSubmit } from '../components/Actions';
 import { DataTable, Fields } from '../components/Shared';
 
 const cadenceFields = [
   ['sample_interval', 'Sample interval (s)', 5, 300, 10],
-  ['upload_interval', 'Upload interval (s)', 15, 900, 30],
+  ['upload_interval', 'Upload interval (s)', 15, 900, 60],
   ['wifi_interval', 'Wi-Fi interval (s)', 15, 900, 30],
   ['process_interval', 'Process interval (s)', 30, 1800, 60],
   ['detail_interval', 'Detail interval (s)', 60, 3600, 300],
@@ -20,86 +20,13 @@ const retentionFields = [
   ['retention_raw_days', 'Raw retention (days)', 1, 7, 3],
   ['retention_logs_days', 'Log retention (days)', 1, 14, 7],
   ['monthly_quota_gb', 'Internet quota (GB; 0 disables)', 0, 100000, 0],
-  ['billing_day', 'Billing-cycle start day', 1, 28, 1],
+  ['billing_day', 'Billing-cycle start day', 1, 31, 1],
 ] as const;
 
-export function Enrollment() {
-  const { zone } = useMonitor();
-  const [name, setName] = useState('');
-  const [token, setToken] = useState('');
-  const [expires, setExpires] = useState('');
-  const dialogVersion = useRef(0);
-  const dialogOpen = useRef(false);
-
-  useEffect(
-    () => () => {
-      dialogVersion.current++;
-      dialogOpen.current = false;
-    },
-    [],
-  );
-
-  return (
-    <Dialog
-      onOpenChange={(open) => {
-        dialogVersion.current++;
-        dialogOpen.current = open;
-        if (!open) {
-          setToken('');
-          setExpires('');
-        }
-      }}
-      title="Enroll a router"
-      description="Create a short-lived, one-use code and enter it in the router's Nicx Monitor setup. The router initiates every connection."
-      trigger={
-        <Button variant="default">
-          <Plus size={15} /> Add router
-        </Button>
-      }
-    >
-      <ActionForm
-        className="stack"
-        pending="Creating a one-use enrollment code…"
-        success="Enrollment code created. Copy it into the router's local setup before it expires."
-        onSubmit={async (_form, action) => {
-          const generation = dialogVersion.current;
-          setToken('');
-          const result = await ownerApi('/api/v1/enrollment', { name }, 'POST', action.signal);
-          action.signal.throwIfAborted();
-          if (!dialogOpen.current || dialogVersion.current !== generation) {
-            throw new Error('An enrollment code was created after this dialog closed. Create a fresh code; the unused code will expire automatically.');
-          }
-          setToken(result.token);
-          setExpires(result.expires_at);
-        }}
-      >
-        <label>
-          Router name
-          <Input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="Home · JIDU6111" />
-        </label>
-        <ActionSubmit variant="default" pendingLabel="Creating code…">Create enrollment code</ActionSubmit>
-      </ActionForm>
-      {token && (
-        <div className="secret">
-          <label>
-            One-use enrollment code
-            <textarea readOnly value={token} />
-          </label>
-          <ActionButton pendingLabel="Copying code…" successMessage="Enrollment code copied to your clipboard." onAction={() => copyText(token)}>
-            <Copy size={14} /> Copy code
-          </ActionButton>
-          <p>
-            Expires {date(expires, zone, true)}. Keep this code private — it is shown only in this open dialog. Enter it in LuCI → Services → Nicx
-            Telemetry to pair your router.
-          </p>
-        </div>
-      )}
-    </Dialog>
-  );
-}
+export { Enrollment } from '../components/Enrollment';
 
 export function Settings() {
-  const { device, zone, setZone, theme, setTheme, refresh, refreshSeconds, setRefreshSeconds, tick } = useMonitor();
+  const { device, zone, zoneSelection, routerZone, setZone, theme, setTheme, refresh, refreshSeconds, setRefreshSeconds } = useMonitor();
   const deviceId = device!.id;
   const context = useRef({ deviceId, generation: 0 });
   const appliedConfig = useRef<Row>({});
@@ -119,10 +46,6 @@ export function Settings() {
 
   useEffect(() => {
     const savedConfig = { ...device?.config };
-    for (const [key, , , max] of [...cadenceFields, ...retentionFields]) {
-      const value = savedConfig[key];
-      if (typeof value === 'number' && value > max) savedConfig[key] = max;
-    }
     setName(device?.name || '');
     appliedConfig.current = savedConfig;
     setConfig(savedConfig);
@@ -139,10 +62,12 @@ export function Settings() {
         .order('client_id')
         .limit(200),
     [device?.id],
-    [clientRevision, tick],
+    [clientRevision],
   );
 
   const path = `/api/v1/devices/${device!.id}`;
+  const changed = Object.entries(cloudConfig(config)).some(([key,value])=>!Object.is(value,appliedConfig.current[key]));
+  const expectedUpload=Math.min(Number(config.upload_interval??60),Number(config.sample_interval??10)*10);
   async function mutate(endpoint: string, body?: unknown, method = 'POST', signal?: AbortSignal, forceDevices = true) {
     const result = await ownerApi(endpoint, body, method, signal);
     signal?.throwIfAborted();
@@ -157,13 +82,11 @@ export function Settings() {
           <div className="stack">
             <label>
               Timezone
-              <select value={zone} onChange={(e) => setZone(e.target.value)}>
-                {Array.from(new Set(['Asia/Kolkata', 'UTC', Intl.DateTimeFormat().resolvedOptions().timeZone, 'America/New_York', 'Europe/London', 'Asia/Singapore'])).map(
-                  (z) => (
-                    <option key={z}>{z}</option>
-                  ),
-                )}
+              <select value={zoneSelection??'router'} onChange={(e) => setZone(e.target.value)}>
+                <option value="router">Follow router ({routerZone??'UTC until reported'})</option>
+                {timezoneOptions(zone,routerZone).map(z=><option key={z} value={z}>{z}</option>)}
               </select>
+              <span className="small muted">Effective display timezone: {zone}. This does not change billing.</span>
             </label>
             <label>
               Polling fallback
@@ -178,8 +101,8 @@ export function Settings() {
             <label>
               Appearance
               <select value={theme} onChange={(e) => setTheme(e.target.value)}>
-                <option value="dark">Dark (Obsidian)</option>
-                <option value="light">Light (Architectural)</option>
+                <option value="dark">Dark</option>
+                <option value="light">Light</option>
               </select>
             </label>
           </div>
@@ -256,7 +179,8 @@ export function Settings() {
             ))}
           </div>
 
-          <p className="form-section-title">Retention &amp; bandwidth quota</p>
+          <div className="settings-hint"><strong>Effective upload limit: {expectedUpload}s</strong><span>The agent may upload sooner for urgent events, backlog, or batch capacity. Local router permissions still apply.</span></div>
+          <p className="form-section-title">Data retention &amp; monthly billing</p>
           <div className="form-grid">
             {retentionFields.map(([key, label, min, max, fallback]) => (
               <label key={key}>
@@ -274,6 +198,13 @@ export function Settings() {
             ))}
           </div>
 
+          <label>Billing timezone
+            <select value={String(config.billing_timezone ?? 'router')} onChange={(e) => setConfig(c=>({...c,billing_timezone:e.target.value}))}>
+              <option value="router">Follow router ({routerZone??'UTC until reported'})</option>
+              {timezoneOptions(config.billing_timezone,routerZone).map(value=><option key={value} value={value}>{value}</option>)}
+            </select>
+            <span className="small muted">Days 29–31 are clamped to the last day of shorter months. Usage remains available without a quota.</span>
+          </label>
           <div className="check-group">
             {[
               ['logs_enabled', 'Permit locally enabled logs', true],
@@ -293,7 +224,7 @@ export function Settings() {
             Cloud permission can stop logs or diagnostics. Enabling either here also requires permission in the router's local setup. Faster sampling
             than the local limits is not enabled remotely.
           </Notice>
-          <ActionSubmit pendingLabel="Saving settings…">Save collection settings</ActionSubmit>
+          <div className="settings-save"><span className="small muted">{changed?'Unsaved collection settings':'No unsaved changes'}</span><ActionSubmit pendingLabel="Saving settings…">Save collection settings</ActionSubmit></div>
         </ActionForm>
       </Card>
 
@@ -453,7 +384,8 @@ export function Settings() {
 function Usage({ config, zone }: { config: Row; zone: string }) {
   const [data, setData] = useState<Row | null>(null);
   const interval = Number(config.sample_interval || 10);
-  const upload = Number(config.upload_interval || 30);
+  const requestedUpload = Number(config.upload_interval || 60);
+  const upload = Math.min(requestedUpload, interval * 10);
   const retention = Number(config.retention_raw_days || 3);
 
   return (
@@ -473,7 +405,7 @@ function Usage({ config, zone }: { config: Row; zone: string }) {
         </div>
       </div>
       <Notice>
-        Raw retention is capped at 30,000 samples per router; the estimate uses the lower of that cap and the requested retention window. Actual coverage
+        Uploads may occur sooner than the configured interval to fit the 12-sample batch capacity. Raw retention is capped at 30,000 samples per router; the estimate uses the lower of that cap and the requested retention window. Actual coverage
         can be lower due to dropped samples or storage limits. At an illustrative 1 KiB per sample, raw payload alone is about{' '}
         {bytes(((30 * 86400) / interval) * 1024)} per 30 days per router. Actual JSON size, database indexes, Realtime fan-out, logs, archives and retries
         vary. Billing cycles and provider free-tier quotas must be checked with the provider.

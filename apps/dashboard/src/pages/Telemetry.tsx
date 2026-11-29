@@ -1,8 +1,10 @@
-import { Info, ShieldAlert } from 'lucide-react';
+import { useState } from 'react';
+import { Info } from 'lucide-react';
 import { useMonitor, useQuery } from '../lib/data';
-import { db, ownerApi } from '../lib/client';
+import { db } from '../lib/client';
 import {
   bytes,
+  dailyCalendarDays,
   capabilityLabel,
   date,
   fmt,
@@ -12,15 +14,14 @@ import {
   num,
   object,
   rate,
-  relativeAge,
+  resolveTimezone,
+  summaryRefreshBucket,
+  routerTimezone,
   rows,
-  ruleCategoryLabel,
-  sentenceCase,
   serviceCheckLabel,
   sumTrafficBytes,
   sumWindowTraffic,
   timeRangeKey,
-  uptime,
   vmstatLabel,
   wifiBand,
   type Row,
@@ -29,17 +30,18 @@ import { Card, Empty, Notice, QueryState } from '../components/ui/primitives';
 import {
   CollectorLag,
   DailyTrafficChart,
+  Export,
   DataTable,
   DetailCard,
-  Fields,
   HistoryChart,
   Interfaces,
   MemorySummaryStrip,
   ProgressBar,
   Stat,
 } from '../components/Shared';
-import { ActionButton } from '../components/Actions';
 import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
+import { ProcessGroups } from '../components/ProcessGroups';
+import { LocalSearch, SectionHeading } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
   if (v === null) return 'accent';
@@ -62,234 +64,7 @@ function tempTone(t: number | null): 'default' | 'warn' | 'bad' {
   return 'default';
 }
 
-export function Overview() {
-  const { latest, device, history, openAlerts, refreshAlerts, zone } = useMonitor();
-  const memTotal = num(latest?.mem_total_kb);
-  const memAvail = num(latest?.mem_available_kb);
-  const memPct = memTotal && memAvail !== null ? ((memTotal - memAvail) / memTotal) * 100 : null;
-  const cpuPct = num(latest?.cpu_pct);
-  const tempC = num(latest?.temp_c);
-  const rxMbps = rate(latest?.rx_bytes_delta, latest?.elapsed_s);
-  const txMbps = rate(latest?.tx_bytes_delta, latest?.elapsed_s);
-  const detail = object(latest?.detail);
-  const coreCount = Object.keys(object(object(detail.cpu).cores)).length;
-  const hasTempHistory = tempC !== null || history.some((s) => num(s.temp_c) !== null);
-  const criticalAlerts = openAlerts.some((a) => a.severity === 'critical');
-  const windowTraffic = sumWindowTraffic(history);
-
-  return (
-    <>
-      {openAlerts.length > 0 && (
-        <div className={`alert-strip ${criticalAlerts ? '' : 'warn'}`} role="region" aria-label="Active alerts">
-          <div className="alert-strip-head">
-            <span className="alert-strip-title">
-              <ShieldAlert size={16} />
-              {openAlerts.length} open {openAlerts.length === 1 ? 'alert' : 'alerts'} on this router
-            </span>
-            <a className="button sm" href="#Alerts">
-              Manage alerts
-            </a>
-          </div>
-          <div className="alert-strip-items">
-            {openAlerts.slice(0, 3).map((a) => (
-              <div className="alert-strip-item" key={a.id}>
-                <div>
-                  <span className={`badge ${a.severity === 'critical' ? 'bad' : a.severity === 'warning' ? 'warn' : 'info'}`}>
-                    {sentenceCase(a.severity)}
-                  </span>{' '}
-                  <span className="badge">{ruleCategoryLabel(a.rule_key)}</span>{' '}
-                  <span>{a.message}</span>{' '}
-                  <span className="muted small">· {relativeAge(a.opened_at)} ({date(a.opened_at, zone)})</span>
-                </div>
-                {!a.acknowledged_at && (
-                  <ActionButton
-                    variant="outline"
-                    className="sm"
-                    actionKey={`ack:${a.id}`}
-                    pendingLabel="Acknowledging…"
-                    successMessage="Alert acknowledged. The condition remains open until it recovers."
-                    onAction={async (action) => {
-                      await ownerApi(`/api/v1/alerts/${a.id}/ack`, undefined, 'POST', action.signal);
-                      action.signal.throwIfAborted();
-                      refreshAlerts();
-                    }}
-                  >
-                    Acknowledge
-                  </ActionButton>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {device && (Number(device.dropped_samples || 0) > 0 || Number(device.dropped_logs || 0) > 0 || device.storage_degraded_at) && (
-        <div className="notice warn" role="status">
-          <strong>Telemetry notice:</strong>{' '}
-          {device.storage_degraded_at
-            ? `Cloud storage budget guard activated (${date(device.storage_degraded_at, zone, true)}); low-priority detail and logs may be skipped.`
-            : `Cumulative router/cloud drops recorded: ${Number(device.dropped_samples || 0)} samples, ${Number(device.dropped_logs || 0)} logs.`}
-        </div>
-      )}
-
-      <div className="stats">
-        <Stat
-          label="Processor"
-          value={fmt(cpuPct, '%')}
-          sub={`Load 1m: ${fmt(latest?.load1, '', 2)}${coreCount ? ` · ${coreCount} cores` : ''}`}
-          tone={cpuTone(cpuPct)}
-        />
-        <Stat
-          label="Memory in use"
-          value={fmt(memPct, '%')}
-          sub={memAvail !== null ? `${mib(memAvail)} free${memTotal ? ` / ${mib(memTotal)}` : ''}` : 'Unavailable'}
-          tone={memTone(memPct)}
-        />
-        <Stat
-          label="Internet speed"
-          value={rxMbps !== null ? `↓ ${formatMbps(rxMbps)}` : '—'}
-          sub={
-            txMbps !== null
-              ? `↑ ${formatMbps(txMbps)}${windowTraffic ? ` · ${windowTraffic.approximate ? 'Approx. window' : 'Window'}: ${bytes(windowTraffic.total)}` : ''}`
-              : 'Designated internet uplinks only'
-          }
-        />
-        <Stat
-          label="Uptime & thermal"
-          value={uptime(latest?.uptime_s)}
-          sub={tempC !== null ? `${fmt(tempC, ' °C')} · ${device?.model || 'Router'}` : device?.model || 'Model not reported'}
-          tone={tempTone(tempC)}
-        />
-      </div>
-
-      <div className="two-col">
-        <HistoryChart metric="cpu_pct" title="Processor utilization" height={240} />
-        <HistoryChart metric="mem_available_mib" title="Available memory" unit=" MiB" height={240} allowMemoryToggle />
-      </div>
-
-      <div className="two-col">
-        <HistoryChart metric="network_mbps" title="Internet speed" unit=" Mbps" height={240} />
-        {hasTempHistory ? (
-          <HistoryChart metric="temp_c" title="Thermal sensor" unit=" °C" height={240} />
-        ) : (
-          <Card title="Thermal sensor" description="Primary thermal zone reported by the router.">
-            <Empty title="No thermal readings">This device or snapshot did not report a valid temperature sensor.</Empty>
-          </Card>
-        )}
-      </div>
-
-      <QuickHealthSummary />
-
-      <div className="two-col">
-        <Card title="Observation quality" description="Clock source, sample interval, and boot session metadata.">
-          <dl className="fields">
-            <div>
-              <dt>Temperature</dt>
-              <dd className="mono">{fmt(tempC, ' °C')}</dd>
-            </div>
-            <div>
-              <dt>Sample interval</dt>
-              <dd className="mono">{fmt(latest?.elapsed_s, ' s', 2)}</dd>
-            </div>
-            {object(detail.cadence).sample_s !== undefined && (
-              <div>
-                <dt>Effective cadence</dt>
-                <dd className="mono small">
-                  {String(object(detail.cadence).sample_s)}s sample, {String(object(detail.cadence).connectivity_s ?? '—')}s probes,{' '}
-                  {String(object(detail.cadence).detail_s ?? '—')}s detail
-                </dd>
-              </div>
-            )}
-            <div>
-              <dt>Boot session</dt>
-              <dd>
-                <code>{String(object(latest).boot_id ?? '—')}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>Clock source</dt>
-              <dd>
-                <span className={`badge ${latest?.observed_at ? 'good' : 'warn'}`}>
-                  {latest?.observed_at ? 'Router NTP synced' : 'Server receipt only'}
-                </span>
-              </dd>
-            </div>
-          </dl>
-        </Card>
-        <Identity />
-      </div>
-
-      <Interfaces />
-    </>
-  );
-}
-
-function QuickHealthSummary() {
-  const { latest } = useMonitor();
-  const detail = object(latest?.detail);
-  const connectivity = object(detail.connectivity);
-  const services = object(detail.services);
-  const wifi = object(detail.wifi);
-  const radios = rows(wifi.radios);
-  const totalStations = radios.reduce((sum, r) => sum + (num(r.stations) ?? 0), 0);
-  const probeKeys = ['ipv4', 'ipv6', 'gateway', 'dns'].filter((k) => connectivity[k]);
-  const serviceEntries = Object.entries(services);
-
-  if (!probeKeys.length && !serviceEntries.length && !radios.length) return null;
-
-  return (
-    <div className="two-col">
-      <Card title="Reachability & wireless summary" description="Quick snapshot from the latest extended collectors.">
-        <div className="stack">
-          {probeKeys.length > 0 ? (
-            <div className="probe-grid">
-              {probeKeys.map((key) => {
-                const probe = object(connectivity[key]);
-                return (
-                  <div className="kv-box" key={key}>
-                    <span>{key === 'dns' ? 'DNS' : key === 'gateway' ? 'Gateway' : key.toUpperCase()}</span>
-                    <strong>{fmt(probe.latency_ms, ' ms')}</strong>
-                    <span className={`badge ${probe.reachable === true ? 'good' : probe.reachable === false ? 'bad' : ''}`} style={{ marginTop: 6 }}>
-                      {probe.reachable === true ? 'Reachable' : probe.reachable === false ? 'Unreachable' : 'Unknown'}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="muted small">Connectivity probes are not enabled or haven't reported in this boot.</p>
-          )}
-          {radios.length > 0 && (
-            <div className="small muted">
-              Wi-Fi: <strong>{radios.length}</strong> {radios.length === 1 ? 'radio' : 'radios'} active,{' '}
-              <strong>{totalStations}</strong> associated {totalStations === 1 ? 'station' : 'stations'}.{' '}
-              <a href="#Wi-Fi" style={{ color: 'var(--accent)', fontWeight: 500 }}>
-                Open Wi-Fi details
-              </a>
-            </div>
-          )}
-        </div>
-      </Card>
-
-      <Card title="Service health" description="Status of core OpenWrt daemons and policy checks.">
-        {serviceEntries.length > 0 ? (
-          <div className="service-grid">
-            {serviceEntries.map(([name, val]) => (
-              <div className="service-tile" key={name}>
-                <span>{name}</span>
-                <span className={`badge ${val === true ? 'good' : val === false ? 'bad' : ''}`}>
-                  {val === true ? 'Running' : val === false ? 'Stopped' : 'Unknown'}
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <Empty title="No service checks reported" />
-        )}
-      </Card>
-    </div>
-  );
-}
+export { Overview } from './Overview';
 
 export function CPU() {
   const { latest } = useMonitor();
@@ -327,12 +102,12 @@ export function CPU() {
 
       <HistoryChart metric="cpu_pct" title="Processor utilization" />
 
-      <div className="two-col">
-        <PerCore />
-        <Processes />
-      </div>
-
+      <SectionHeading title="Core activity & scheduling" description="Inspect processor balance, interrupts and task activity."/>
+      <PerCore />
       <CpuBreakdown detail={detail} />
+      <SectionHeading title="Processes" description="Inspect service groups and resident memory."/>
+      <Processes />
+      <SectionHeading title="Hardware & system health" description="Temperature, storage, connection tracking and capabilities."/>
 
       <div className="two-col">
         <Card
@@ -513,6 +288,9 @@ export function Memory() {
 
       <MemoryBreakdown memory={memDetail} />
 
+      <SectionHeading title="Service and package usage" description="Expand a group to inspect its subprocesses and measured shared-memory relationships."/>
+      <Processes />
+
       <div className="two-col">
         <Card
           title="Kernel memory categories"
@@ -590,8 +368,6 @@ export function Memory() {
         </Card>
       </div>
 
-      <Processes />
-
       {(detail.slab !== undefined || detail.vmalloc !== undefined) && (
         <DetailCard
           title="Slab and virtual allocations"
@@ -603,35 +379,45 @@ export function Memory() {
   );
 }
 
-async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: string) {
-  const pageSize = 1000;
-  const daily: Row[] = [];
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await db!
-      .from('bandwidth_daily')
-      .select('device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s')
-      .eq('device_id', deviceId)
-      .gte('day', fromDay)
-      .lte('day', throughDay)
-      .order('day', { ascending: false })
-      .order('interface_name')
-      .order('role')
-      .range(offset, offset + pageSize - 1);
-    if (error) return { data: null, error };
-    daily.push(...data);
-    if (data.length < pageSize) return { data: daily, error: null };
+async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: string, signal:AbortSignal) {
+  const pageSize=1000,daily:Row[]=[];
+  // Bound calendar windows independently of the exact instant range.
+  const dayMs=86400000;
+  const first=Date.parse(fromDay+'T00:00:00Z');
+  for(let end=Date.parse(throughDay+'T00:00:00Z');end>=first;){
+    const start=Math.max(first,end-199*dayMs);
+    for(let offset=0;;offset+=pageSize){
+      signal.throwIfAborted();
+      const request=db!.rpc('billing_daily',{p_device_id:deviceId,p_from:new Date(start).toISOString().slice(0,10),p_through:new Date(end).toISOString().slice(0,10)})
+        .order('day',{ascending:false}).order('interface_name').order('role').range(offset,offset+pageSize-1);
+      const {data,error}=await (typeof request.abortSignal==='function'?request.abortSignal(signal):request);
+      signal.throwIfAborted();
+      if(error)return {data:null,error};
+      daily.push(...data);
+      if(data.length<pageSize)break;
+    }
+    end=start-dayMs;
   }
+  return {data:daily,error:null};
 }
 
 export function Network() {
-  const { device, tick, range, latest, history } = useMonitor();
-  const rangeIdentity = timeRangeKey(range);
-  const fromDay = range.from.slice(0, 10);
-  const throughDay = new Date(Date.parse(range.to) - 1).toISOString().slice(0, 10);
+  const { device, range, latest, history, liveLatest, refreshAt } = useMonitor();
+  const [dailyScope,setDailyScope]=useState("30");
+  const billingTimezone = resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
+  const localDay=(value:string|number)=> {
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(value));
+    return ['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
+  };
+  const asOfDay=localDay(refreshAt);
+  const throughDay=dailyScope==='selected'?localDay(Date.parse(range.to)-1):asOfDay;
+  // Calendar arithmetic on date labels, not 24-hour local instants (DST safe).
+  const fromDay=dailyScope==='selected'?localDay(range.from):new Date(Date.parse(throughDay+'T00:00:00Z')-(Number(dailyScope)-1)*86400000).toISOString().slice(0,10);
+  const summaryBucket=summaryRefreshBucket(refreshAt);
   const q = useQuery(
-    () => readDailyTraffic(device!.id, fromDay, throughDay),
-    [device?.id, rangeIdentity],
-    [range.live ? tick : 0, fromDay, throughDay],
+    (signal) => readDailyTraffic(device!.id, fromDay, throughDay,signal),
+    [device?.id, dailyScope,billingTimezone,fromDay,throughDay],
+    [dailyScope!=='selected'||range.live ? summaryBucket : 0],
   );
 
   const rxMbps = rate(latest?.rx_bytes_delta, latest?.elapsed_s);
@@ -641,29 +427,47 @@ export function Network() {
   const uplinks = interfaces.filter((i) => i.role === 'wan' || i.role === 'usbwan');
 
   const quotaGb = num(device?.config.monthly_quota_gb) ?? 0;
-  const billingDay = Math.min(28, Math.max(1, num(device?.config.billing_day) ?? 1));
+  const billingDay = Math.min(31, Math.max(1, num(device?.config.billing_day) ?? 1));
   const dailyRows = (q.data || []) as Row[];
-
-  const now = new Date();
-  const cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCDate() >= billingDay ? now.getUTCMonth() : now.getUTCMonth() - 1, billingDay));
-  const cycleStartStr = cycleStart.toISOString().slice(0, 10);
-  const asOfDay = now.toISOString().slice(0, 10);
-
+  const importedQuery=useQuery(async(signal)=>{
+    const pageSize=500, result:Row[]=[];
+    for(let offset=0;;offset+=pageSize){
+      signal.throwIfAborted();
+      const request=db!.from('bandwidth_history_days').select('day,interface_name,role,rx_bytes,tx_bytes,coverage_s,cutover_at')
+        .eq('device_id',device!.id).order('day',{ascending:false}).order('interface_name').order('role').range(offset,offset+pageSize-1);
+      const {data,error}=await (typeof request.abortSignal==='function'?request.abortSignal(signal):request);
+      if(error)return {data:null,error};
+      result.push(...(data||[]));
+      if(!data||data.length<pageSize)return {data:result,error:null};
+    }
+  },[device?.id]);
+  const importedRows=(importedQuery.data||[]) as Row[];
+  const observedDays=new Set(dailyRows.map(row=>String(row.day)));
+  const missingDays=dailyCalendarDays(fromDay,throughDay).filter(day=>!observedDays.has(day)).length;
   const cycleQuery = useQuery(
-    async () => {
-      if (!device || quotaGb <= 0) return { data: null, error: null };
-      const { data, error } = await readDailyTraffic(device.id, cycleStartStr, asOfDay);
-      const observed = data?.reduce((total, row) => total + (num(row.rx_bytes) ?? 0) + (num(row.tx_bytes) ?? 0), 0);
-      return { data: observed ?? null, error };
-    },
-    [device?.id, quotaGb, cycleStartStr, asOfDay],
-    [tick],
+    () => db!.rpc('billing_usage', {p_device_id:device!.id}),
+    [device?.id,billingDay,billingTimezone],
+    [summaryBucket,asOfDay],
   );
-
   const cycleReady = cycleQuery.isCurrent && !cycleQuery.loading && !cycleQuery.error;
-  const cycleBytes = cycleReady ? cycleQuery.data : null;
+  const billing = cycleReady ? object(cycleQuery.data) : {};
+  const currentBilling = rows(billing.current);
+  const previousBilling = rows(billing.previous);
+  const billingTotals = (values: Row[]) => {
+    if(!values.length)return null;
+    const observed=(field:string)=>values.every(r=>num(r[field])!==null)?values.reduce((sum,r)=>sum+(num(r[field])??0),0):null;
+    const rx=observed('rx_bytes'),tx=observed('tx_bytes');
+    return {rx,tx,total:rx===null||tx===null?null:rx+tx,uncertain:values.reduce((sum,r)=>sum+(num(r.uncertain_intervals)??0),0),importedDays:values.reduce((sum,r)=>sum+(num(r.historical_days)??0),0),unallocatedDays:values.reduce((sum,r)=>sum+(num(r.unallocated_history_days)??0),0)};
+  };
+  const currentTotals=billingTotals(currentBilling);
+  const previousTotals=billingTotals(previousBilling);
+  const cycleBytes=currentTotals?.total??null;
+  const cycleStartStr=String(billing.cycle_start??'—');
+  const cycleEndStr=String(billing.cycle_end??'—');
+  const quotaEstimated=Boolean(currentTotals&&(currentTotals.uncertain>0||currentTotals.unallocatedDays>0));
   const quotaPct = quotaGb > 0 && cycleBytes !== null ? (cycleBytes / (quotaGb * 1e9)) * 100 : null;
-  const todayTraffic = sumTrafficBytes(dailyRows.filter((row) => row.day === asOfDay).map((row) => ({
+  const displayedDay=throughDay<asOfDay?throughDay:asOfDay;
+  const displayedDayTraffic = sumTrafficBytes(dailyRows.filter((row) => row.day === displayedDay).map((row) => ({
     rx_bytes_delta: num(row.rx_bytes),
     tx_bytes_delta: num(row.tx_bytes),
   })));
@@ -674,58 +478,70 @@ export function Network() {
         <Stat label="Download speed (Rx)" value={formatMbps(rxMbps)} sub={uplinks.length ? uplinks.map((u) => String(u.name)).join(', ') : 'Designated WAN uplinks'} />
         <Stat label="Upload speed (Tx)" value={formatMbps(txMbps)} sub={latest?.elapsed_s ? `Over ${fmt(latest.elapsed_s, ' s', 1)} interval` : 'Designated WAN uplinks'} />
         <Stat
-          label={windowTraffic?.approximate ? "Approx. consumed in window" : "Consumed in window"}
+          label={windowTraffic?.partial ? "Observed partial window usage" : windowTraffic?.approximate ? "Approx. consumed in window" : "Consumed in window"}
           value={windowTraffic ? bytes(windowTraffic.total) : '—'}
-          sub={windowTraffic ? `↓ ${bytes(windowTraffic.rx)} · ↑ ${bytes(windowTraffic.tx)}${windowTraffic.total === null ? ' · incomplete data' : ''}` : 'No WAN deltas in window'}
+          sub={windowTraffic ? `↓ ${bytes(windowTraffic.rx)} · ↑ ${bytes(windowTraffic.tx)}${windowTraffic.total === null || windowTraffic.partial ? ' · incomplete observed data' : ''}` : 'No WAN deltas in window'}
         />
         {quotaGb > 0 ? (
           <Stat
             label="Billing cycle consumed"
             value={cycleBytes !== null ? fmt(cycleBytes / 1e9, ' GB', 2) : '—'}
-            sub={cycleBytes !== null ? `${fmt(Math.max(0, quotaGb - cycleBytes / 1e9), ' GB', 2)} left of ${quotaGb} GB` : `Since ${cycleStartStr}`}
+            sub={cycleBytes !== null ? `${quotaEstimated?'Estimated ':''}${fmt(Math.max(0, quotaGb - cycleBytes / 1e9), ' GB', 2)} left of ${quotaGb} GB` : `Since ${cycleStartStr}`}
             tone={quotaPct !== null && quotaPct >= 95 ? 'bad' : quotaPct !== null && quotaPct >= 80 ? 'warn' : 'default'}
           />
         ) : (
           <Stat
-            label="Today UTC consumed"
-            value={bytes(todayTraffic?.total)}
-            sub={todayTraffic ? `↓ ${bytes(todayTraffic.rx)} · ↑ ${bytes(todayTraffic.tx)}${todayTraffic.total === null ? ' · incomplete data' : ''}` : 'Today is outside the selected range or usage is unavailable'}
+            label={displayedDay===asOfDay?"Today consumed":"Selected day consumed"}
+            value={bytes(displayedDayTraffic?.total)}
+            sub={displayedDayTraffic ? `${displayedDay===asOfDay?'':displayedDay+' · '}↓ ${bytes(displayedDayTraffic.rx)} · ↑ ${bytes(displayedDayTraffic.tx)}${displayedDayTraffic.total === null ? ' · incomplete data' : ''}` : `No usage observations for ${displayedDay}`}
           />
         )}
       </div>
+
+      <Card anchor="Billing cycle" className="billing-card" title={quotaGb > 0 ? "Monthly internet quota" : "Monthly internet usage"}
+        description={`Billing cycle ${cycleStartStr} → ${cycleEndStr} (end exclusive), ${billingTimezone}. Decimal GB matches ISP quota units.`}>
+        <div className="billing-total">
+          <strong>{fmt(cycleBytes === null ? null : cycleBytes / 1e9, ' GB', 2)}{quotaGb > 0 ? ` used of ${quotaGb} GB` : ' observed in this cycle'}</strong>
+          <span className="small muted">Current billing cycle, independent of history selection · refreshes about every two minutes in live view; observed counters, not ISP billing meter</span>
+        </div>
+        {cycleQuery.refreshError && <p className="notice danger" role="alert">{cycleQuery.refreshError}</p>}
+        {cycleQuery.loading ? <p className="small muted" role="status">Loading billing-cycle quota usage…</p>
+          : cycleQuery.error ? <p className="notice danger" role="alert">{cycleQuery.error}</p>
+          : currentTotals ? <>
+            {quotaPct !== null && <ProgressBar percent={quotaPct} label="Monthly quota utilization" />}
+            <div className="billing-breakdown">
+              <div><span>Downloaded</span><strong>{fmt(currentTotals.rx===null?null:currentTotals.rx/1e9,' GB',2)}</strong></div>
+              <div><span>Uploaded</span><strong>{fmt(currentTotals.tx===null?null:currentTotals.tx/1e9,' GB',2)}</strong></div>
+              <div><span>{quotaGb>0?(quotaEstimated?'Estimated remaining allowance':'Remaining allowance'):'Plan allowance'}</span><strong>{quotaGb>0?fmt(cycleBytes===null?null:Math.max(0,quotaGb-cycleBytes/1e9),' GB',2):'Unlimited / unset'}</strong></div>
+            </div>
+            <DataTable data={currentBilling} columns={[
+              {key:'role',label:'Uplink',render:v=>v==='usbwan'?'USB WAN':'WAN'},
+              {key:'rx_bytes',label:'Download',render:bytes},{key:'tx_bytes',label:'Upload',render:bytes},
+              {key:'coverage_s',label:'Ledger hours',render:v=>fmt(num(v)===null?null:Number(v)/3600,' h',1)},
+              {key:'first_bucket',label:'First observed bucket',render:v=>date(v,billingTimezone,true)},
+            ]}/>
+            <p className="small muted">Missing observations, counter resets, delayed clocks, or proportional allocation across bucket boundaries may understate or approximate totals. {currentTotals.uncertain} uncertain bucket contributions. Recovered historical buckets and other incomplete observations are marked uncertain.</p>
+            {currentTotals.importedDays>0&&<p className="notice">Includes a reconciled adjustment from {currentTotals.importedDays} imported UTC interface-day records. Already recovered quarter-hour usage is subtracted once. Daily local-time totals and archived UTC totals below overlap; do not add them.</p>}
+            {currentTotals.unallocatedDays>0&&<p className="notice warn">{currentTotals.unallocatedDays} imported interface-day records cannot be fully assigned to this billing cycle; totals may be incomplete.</p>}
+          </> : <Empty title="No billing-cycle observations">Totals begin when the new bandwidth ledger receives telemetry.</Empty>}
+        {previousTotals && <div className="previous-billing"><div><span>Previous billing cycle</span><strong>{fmt(previousTotals.total===null?null:previousTotals.total/1e9,' GB',2)}</strong></div><span className="small muted">{String(billing.previous_start??'—')} → {cycleStartStr} (end exclusive){previousTotals.unallocatedDays>0?' · Imported boundary data could not be allocated':''}{previousTotals.importedDays>0?' · Includes reconciled imports':''}</span></div>}
+      </Card>
 
       <div className="two-col">
         <HistoryChart metric="network_mbps" title="Internet speed (Rx & Tx)" unit=" Mbps" />
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
-      {quotaGb > 0 && (
-        <Card
-          title="Monthly internet quota"
-          description={`Observed WAN traffic since UTC billing cycle start (${cycleStartStr}). Uses decimal GB (10⁹ B) for ISP quota parity.`}
-        >
-          <div className="tile-row-top" style={{ marginBottom: 10 }}>
-            <strong>{fmt(cycleBytes === null ? null : cycleBytes / 1e9, ' GB', 2)} used of {quotaGb} GB</strong>
-            <span className="small muted">Observed coverage only · not ISP billing meter</span>
-          </div>
-          {cycleQuery.refreshError && <p className="notice danger" role="alert">{cycleQuery.refreshError}</p>}
-          {cycleQuery.loading ? (
-            <p className="small muted" role="status">
-              Loading billing-cycle quota usage…
-            </p>
-          ) : cycleQuery.error ? (
-            <p className="notice danger" role="alert">
-              {cycleQuery.error}
-            </p>
-          ) : cycleReady ? (
-            <ProgressBar percent={quotaPct} label="Monthly quota utilization" />
-          ) : null}
-        </Card>
-      )}
-
+      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
+        {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
+          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
+          {key:'packets',label:'Packets'},{key:'drops',label:'Drops'},{key:'overlimits',label:'Overlimits'},{key:'requeues',label:'Requeues'},
+        ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
+      </Card>
       <Card
         title="Daily internet usage"
-        description="Observed bytes for all UTC dates in the selection, including observations outside its start or end time on those days. Coverage gaps can understate totals."
+        description={`Local calendar days in ${billingTimezone}. Independent of the short live chart range; only observed quarter-hour data is included. Missing coverage can understate totals.`}
+        action={<div className="row"><label className="small">Daily range <select aria-label="Daily usage range" value={dailyScope} onChange={e=>setDailyScope(e.target.value)}><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="selected">Chart range</option></select></label><Export data={q.isCurrent&&!q.loading&&!q.error?dailyRows:[]} name="daily-internet-usage"/></div>}
       >
         <QueryState
           {...q}
@@ -734,11 +550,12 @@ export function Network() {
           emptyMessage="Daily WAN byte totals appear after the router uploads observations in this range."
         >
           <div className="stack">
-            <DailyTrafficChart rows={dailyRows} />
+            <DailyTrafficChart rows={dailyRows} billingTimezone={billingTimezone} fromDay={fromDay} throughDay={throughDay} />
+            {missingDays>0&&<p className="small muted">{missingDays} calendar {missingDays===1?'day has':'days have'} no quarter-hour ledger observations. Blank dates are not zero usage. {importedRows.length>0?'See imported UTC daily usage below for earlier records.':''}</p>}
             <DataTable
               data={dailyRows}
               columns={[
-                { key: 'day', label: 'Day (UTC)', render: (v) => <code style={{ whiteSpace: 'nowrap' }}>{String(v ?? '—')}</code> },
+                { key: 'day', label: 'Billing date', render: (v) => <code style={{ whiteSpace: 'nowrap' }}>{String(v ?? '—')}</code> },
                 { key: 'interface_name', label: 'Interface', render: (v) => <code>{String(v ?? '—')}</code> },
                 {
                   key: 'role',
@@ -752,19 +569,19 @@ export function Network() {
                   label: 'Total',
                   render: (_v, row) => (
                     <span className="mono">
-                      {row.rx_bytes != null || row.tx_bytes != null ? bytes((num(row.rx_bytes) ?? 0) + (num(row.tx_bytes) ?? 0)) : '—'}
+                      {num(row.rx_bytes)!==null&&num(row.tx_bytes)!==null ? bytes(Number(row.rx_bytes)+Number(row.tx_bytes)) : '—'}
                     </span>
                   ),
                 },
                 {
                   key: 'coverage_s',
-                  label: 'Coverage',
+                  label: 'Observed hours',
                   render: (v) => {
                     const sec = num(v);
                     const hrs = sec !== null ? sec / 3600 : null;
                     return (
                       <span className="mono">
-                        {hrs !== null ? `${fmt(hrs, ' h')} (${fmt(Math.min(100, (sec! / 86400) * 100), '%', 0)})` : '—'}
+                        {hrs !== null ? `${fmt(hrs, ' h')}` : '—'}
                       </span>
                     );
                   },
@@ -775,13 +592,24 @@ export function Network() {
         </QueryState>
       </Card>
 
+      {(importedQuery.loading||importedQuery.error||importedQuery.refreshError||importedRows.length>0)&&<Card title="Imported daily usage (UTC)" description="Original pre-cutover day-precision records. These overlap the recovered local-time ledger and must not be added to it. The cutover day is partial; local midnight allocation cannot be reconstructed for expired raw history." action={<Export data={importedQuery.isCurrent&&!importedQuery.loading&&!importedQuery.error?importedRows:[]} name="imported-utc-usage"/>}>
+        <QueryState {...importedQuery} empty={!importedRows.length} emptyTitle="No imported records">
+          <DailyTrafficChart rows={importedRows} billingTimezone="UTC" imported/>
+          <DataTable data={importedRows} columns={[
+            {key:'day',label:'Original UTC date'},{key:'interface_name',label:'Interface'},{key:'role',label:'Uplink'},
+            {key:'rx_bytes',label:'Downloaded',render:bytes},{key:'tx_bytes',label:'Uploaded',render:bytes},
+            {key:'total',label:'Observed total',render:(_v,row)=>num(row.rx_bytes)!==null&&num(row.tx_bytes)!==null?bytes(Number(row.rx_bytes)+Number(row.tx_bytes)):'—'},
+            {key:'coverage_s',label:'Observed hours',render:v=>fmt(num(v)===null?null:Number(v)/3600,' h',1)},
+          ]}/>
+        </QueryState>
+      </Card>}
       <Interfaces />
     </>
   );
 }
 
 export function WiFi() {
-  const { latest, device, tick } = useMonitor();
+  const { latest, device } = useMonitor();
   const detail = object(latest?.detail);
   const wifi = object(detail.wifi);
   const radios = rows(wifi.radios);
@@ -790,13 +618,12 @@ export function WiFi() {
   const clientNamesQuery = useQuery(
     () => db!.from('client_names').select('device_id,client_id,name').eq('device_id', device!.id).order('client_id').limit(200),
     [device?.id],
-    [tick],
   );
   const nameByClientId = new Map<string, string>(
     (clientNamesQuery.data || []).map((row: Row) => [String(row.client_id), String(row.name)]),
   );
 
-  // Extract associated stations from wifi.radios[*].clients (real collector structure) or legacy fallback keys
+  // Current agent reports associated stations under wifi.radios[*].clients.
   const stationRows: Row[] = radios.flatMap((radio, idx) =>
     rows(radio.clients).map((client) => ({
       ...client,
@@ -804,9 +631,13 @@ export function WiFi() {
       band: wifiBand(num(object(radio.survey).frequency) ?? num(radio.frequency)),
     })),
   );
-  const fallbackStations = rows(detail.stations ?? detail.wifi_stations);
-  const allStations = stationRows.length ? stationRows : fallbackStations;
+  const allStations = stationRows;
 
+  const [stationSearch,setStationSearch]=useState('');
+  const [stationSort,setStationSort]=useState<'signal'|'name'>('signal');
+  const stationName=(r:Row)=>nameByClientId.get(String(r.client_id))??String(r.client_id??'');
+  const filteredStations=allStations.filter(r=>[stationName(r),r.client_id,r.radio,r.band].some(v=>String(v??'').toLowerCase().includes(stationSearch.trim().toLowerCase())))
+    .sort((a,b)=>stationSort==='name'?stationName(a).localeCompare(stationName(b)):(num(b.signal_dbm)??-Infinity)-(num(a.signal_dbm)??-Infinity));
   const stationCounts = radios.map((radio) => num(radio.stations));
   const totalStations = stationCounts.length && stationCounts.every((count): count is number => count !== null && Number.isSafeInteger(count) && count >= 0)
     ? stationCounts.reduce((total, count) => total + count, 0)
@@ -845,9 +676,11 @@ export function WiFi() {
           </div>
         }
       >
-        {allStations.length ? (
+        {allStations.length>0 && <div className="process-controls"><LocalSearch value={stationSearch} onChange={setStationSearch} label="Search connected devices" placeholder="Search client, radio or band…"/><label>Sort by<select value={stationSort} onChange={e=>setStationSort(e.target.value as typeof stationSort)}><option value="signal">Signal strength</option><option value="name">Client name</option></select></label></div>}
+        {filteredStations.length ? (
           <DataTable
-            data={allStations}
+            mobileCards
+            data={filteredStations}
             columns={[
               {
                 key: 'client_id',
@@ -917,8 +750,8 @@ export function WiFi() {
             ]}
           />
         ) : (
-          <Empty title="No associated stations reported">
-            {wifi.available === false
+          <Empty title={allStations.length?"No matching clients":"No associated stations reported"}>
+            {allStations.length?"Try a different client search.":wifi.available === false
               ? 'Wireless counters unavailable (install iw on the router).'
               : 'No wireless clients were associated or the local privacy salt is absent.'}
           </Empty>
@@ -1013,6 +846,12 @@ export function DNS() {
 
   return (
     <>
+      <div className="stats">
+        <Stat label="DNS probe latency" value={fmt(num(dnsProbe.latency_ms),' ms')} sub={dnsProbe.reachable===true?'Reachable':dnsProbe.reachable===false?'Unreachable':'Not reported'} tone={dnsProbe.reachable===false?'bad':'default'}/>
+        <Stat label="DNS resolver" value={services.dnsmasq===true?'Running':services.dnsmasq===false?'Stopped':'—'} sub="dnsmasq service" tone={services.dnsmasq===false?'warn':'default'}/>
+        <Stat label="Ad blocking" value={adblockRunning===true?'Running':adblockRunning===false?'Stopped':'—'} sub="Adblock Fast service" tone={adblockRunning===false?'warn':'default'}/>
+        <Stat label="Reported services" value={Object.keys(services).length||'—'} sub="Service checks available"/>
+      </div>
       <div className="two-col">
         <Card
           title="DNS resolver health"
@@ -1112,27 +951,6 @@ export function DNS() {
   );
 }
 
-function Identity() {
-  const { device, latest } = useMonitor();
-  const q = useQuery(
-    () =>
-      db!
-        .from('boot_sessions')
-        .select('inventory,boot_id,first_seen_at')
-        .eq('device_id', device!.id)
-        .order('first_seen_at', { ascending: false })
-        .limit(1),
-    [device?.id, latest?.boot_id],
-  );
-  return (
-    <Card title="System identity" description="Reported hardware and firmware inventory from the most recent boot.">
-      <QueryState {...q} empty={!q.data?.length}>
-        <Fields value={q.data?.[0]?.inventory} />
-      </QueryState>
-    </Card>
-  );
-}
-
 function PerCore() {
   const { latest } = useMonitor();
   const cpu = object(object(latest?.detail).cpu);
@@ -1168,7 +986,8 @@ function Processes() {
   const { latest } = useMonitor();
   const processes = rows(object(latest?.detail).processes);
   const totalKb = num(latest?.mem_total_kb);
-  return (
+  return (<>
+    <ProcessGroups detail={object(latest?.detail)} />
     <Card
       title="Top processes (RSS)"
       description="Largest processes by RSS. PSS divides shared pages among the processes using them."
@@ -1201,7 +1020,7 @@ function Processes() {
         <Empty title="No process snapshot" />
       )}
     </Card>
-  );
+  </>);
 }
 
 function Radios() {

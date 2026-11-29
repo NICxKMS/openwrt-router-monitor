@@ -58,14 +58,10 @@ export const configSchema = z.object({
   retention_raw_days:z.number().int().min(1).max(7).optional(),
   retention_logs_days:z.number().int().min(1).max(14).optional(),
   monthly_quota_gb:z.number().min(0).max(100000).optional(),
-  billing_day:z.number().int().min(1).max(28).optional(),
+  billing_day:z.number().int().min(1).max(31).optional(),
+  billing_timezone:z.string().max(80).refine(value=>{if(value==="router")return true;try{new Intl.DateTimeFormat("en",{timeZone:value});return /^[A-Za-z0-9_+/-]+$/.test(value)}catch{return false}}, "Invalid billing timezone").optional(),
 }).strict();
-// Existing devices may have saved an interval from the earlier wider API range.
-export const storedConfigSchema=configSchema.extend({
-  wifi_interval:z.number().int().min(15).max(1800).transform(value=>Math.min(value,wifiIntervalMax)).optional(),
-  process_interval:z.number().int().min(30).max(3600).transform(value=>Math.min(value,processIntervalMax)).optional(),
-});
-export const defaultConfig = Object.freeze({sample_interval:10,upload_interval:30,wifi_interval:30,process_interval:60,detail_interval:300,buffer_kb:2048,logs_enabled:true,log_severity:5,privacy_addresses:false,diagnostics_enabled:false,retention_raw_days:3,retention_logs_days:7,monthly_quota_gb:0,billing_day:1});
+export const defaultConfig = Object.freeze({sample_interval:10,upload_interval:60,wifi_interval:30,process_interval:60,detail_interval:300,buffer_kb:2048,logs_enabled:true,log_severity:5,privacy_addresses:false,diagnostics_enabled:false,retention_raw_days:3,retention_logs_days:7,monthly_quota_gb:0,billing_day:1,billing_timezone:"router"});
 export type DeviceConfig = z.infer<typeof configSchema>;
 
 export const interfaceSchema = z.object({
@@ -133,6 +129,7 @@ export function selectResolution(seconds:number,ageSeconds=seconds,rawDays=3):nu
   return ageSeconds<=365*86400?3600:86400;
 }
 export function estimateUsage(input:{routers:number;sampleInterval:number;uploadInterval:number;rawDays:number;rowBytes:number;viewers:number}) {
-  const requestsPerDay=Math.ceil(86400/input.uploadInterval)*input.routers;
-  return {estimated:true,requestsPerDay,requestsPerMonth:requestsPerDay*30,rawDatabaseBytes:Math.ceil(86400/input.sampleInterval)*input.routers*input.rawDays*input.rowBytes,realtimeMessagesPerMonth:requestsPerDay*30*input.viewers,workerDailyLimit:100000,databaseLimitBytes:500_000_000,storageLimitBytes:1_000_000_000};
+  const effectiveUploadInterval=Math.min(input.uploadInterval,input.sampleInterval*10);
+  const requestsPerDay=Math.ceil(86400/effectiveUploadInterval)*input.routers;
+  return {estimated:true,effectiveUploadInterval,requestsPerDay,requestsPerMonth:requestsPerDay*30,rawDatabaseBytes:Math.ceil(86400/input.sampleInterval)*input.routers*input.rawDays*input.rowBytes,realtimeMessagesPerMonth:requestsPerDay*30*input.viewers,workerDailyLimit:100000,databaseLimitBytes:500_000_000,storageLimitBytes:1_000_000_000};
 }

@@ -62,7 +62,7 @@ function element(tag,attrs,contents){
   return node;
 }
 class FormMap {
-  section(){return {option:()=>({value(){},depends(){}})};}
+  section(){return {tab(){},taboption:()=>({value(){},depends(){}})};}
   lookupOption(key){return [{getUIElement:()=>({setValue:value=>displayed[key]=value})}];}
   render(){return Promise.resolve({});}
 }
@@ -74,8 +74,8 @@ const rpc={declare:({method})=>(...args)=>{
 const uci={get:()=>'',set:(_config,_section,key,value)=>saved[key]=value};
 const ui={showModal(){},hideModal(){}};
 const poll={add:callback=>pollStatus=callback};
-const view=new Function('view','form','rpc','ui','poll','uci','E','_',source)(
-  {extend:x=>x},{Map:FormMap},rpc,ui,poll,uci,element,text=>text);
+const view=new Function('view','form','rpc','ui','poll','uci','E','_','L',source)(
+  {extend:x=>x},{Map:FormMap},rpc,ui,poll,uci,element,text=>text,{resource:path=>path});
 (async()=>{
   const old={boot_id:'old',request_id:'a',kind:'memory',state:'retrying',requested_uptime_s:1000};
   await view.render([null,{boot_id:'old',snapshot:old}]);
@@ -85,18 +85,22 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_',source)(
   await pollStatus();
   if(memory.disabled)throw Error('reboot without a new snapshot should re-enable the button');
   nextStatus={boot_id:'new',snapshot:{boot_id:'new',request_id:'b',kind:'memory',state:'uploaded',requested_uptime_s:2}};
-  await pollStatus();
+  await pollStatus(); await pollStatus();
   if(!elements.some(node=>node.title==='b' && node.dataset.state==='uploaded'))
     throw Error('post-reboot snapshot was not displayed');
   elements.find(node=>node.contents==='Enroll router').attrs.click();
   const origin=elements.find(node=>node.attrs.type==='url');
   origin.value='https://before.workers.dev';
-  const enrollment=elements.find(node=>node.contents==='Enroll').attrs.click();
+  const submit=elements.find(node=>node.contents==='Enroll');
+  await submit.attrs.click();
+  if(sent||!elements.some(node=>node.textContent==='Enter a device name before enrolling.'))throw Error('empty name submitted or feedback absent');
+  elements.find(node=>node.attrs['aria-label']==='Device name').value='Fixture router';
+  const enrollment=submit.attrs.click();
   await Promise.resolve();
   origin.value='https://edited.workers.dev';
   respond({ok:true,device_id:'device'});
   await enrollment;
-  if(sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
+  if(sent[2]!=='Fixture router'||sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
     throw Error('submitted, staged and displayed origins differ');
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''

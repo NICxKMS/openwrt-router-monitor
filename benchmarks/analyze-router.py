@@ -8,6 +8,21 @@ from pathlib import Path
 import statistics
 
 
+def optional_ints(rows, key):
+    values = []
+    for row in rows:
+        if row.get('agent_identity')=='unknown' and key in ('agent_ticks','agent_rss_kb','agent_pss_kb'):
+            continue
+        value = row.get(key)
+        if value is None or value == '':
+            continue
+        parsed = int(value)
+        if parsed < 0:
+            raise ValueError(f'negative {key}')
+        values.append(parsed)
+    return values
+
+
 def analyze(path):
     text=Path(path).read_text()
     rows=list(csv.DictReader(io.StringIO('\n'.join(line for line in text.splitlines() if not line.startswith('#')))))
@@ -19,9 +34,19 @@ def analyze(path):
     idle=int(last['cpu_idle_ticks'])-int(first['cpu_idle_ticks'])
     if elapsed<=0 or total<=0 or not 0<=idle<=total:
         raise ValueError('invalid time/counter window: boot/reset or corrupt CSV')
+    rss=optional_ints(rows,'agent_rss_kb')
+    pss=optional_ints(rows,'agent_pss_kb')
+    identities=[r.get('agent_identity') for r in rows]
+    ticks=optional_ints(rows,'agent_ticks')
+    tree_pct=None
+    if (identities[0] not in (None,'none','unknown') and len(set(identities))==1
+        and len(ticks)==len(rows) and all(b>=a for a,b in zip(ticks,ticks[1:])) and ticks[-1]-ticks[0]<=total):
+        tree_pct=100*(ticks[-1]-ticks[0])/total
     result={'source':str(path),'observations':len(rows),'elapsed_s':elapsed,'system_busy_pct':100*(total-idle)/total,
             'mem_available_kb_median':statistics.median(int(r['mem_available_kb']) for r in rows),
-            'agent_rss_kb_max':max(int(r['agent_rss_kb']) for r in rows),
+            'agent_rss_kb_max':max(rss,default=None),'agent_rss_observations':len(rss),
+            'agent_pss_kb_max':max(pss,default=None),'agent_pss_observations':len(pss),
+            'agent_tree_cpu_pct_estimate':tree_pct,
             'queue_disk_kb_max':max(int(r['queue_disk_kb']) for r in rows),'uplinks':{}}
     for role in ('wan','usbwan'):
         device=first[role+'_device']

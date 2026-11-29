@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Component, type ReactNode, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
@@ -27,17 +27,35 @@ import {
   Sun,
   Terminal,
   Wifi,
+  X,
+  ChevronDown,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { MonitorProvider, useMonitor } from './lib/data';
-import { date, nowRange, relativeAge, toLocalDateTimeInput } from './lib/model';
+import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, latestSeen } from './lib/model';
 import { Button, Card, Empty, Input, Notice } from './components/ui/primitives';
 import { ObservationTime } from './components/Shared';
+import { SectionIndex, useNavigationDrawer } from './components/Workspace';
 import { ActionButton, ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
 import { assertResult, withTimeout } from './lib/async';
-import { CPU, DNS, Internet, Memory, Network as NetworkPage, Overview, WiFi } from './pages/Telemetry';
-import { Alerts, Diagnostics, Firmware, Logs } from './pages/Records';
-import { Enrollment, Settings } from './pages/Settings';
+import { Overview } from './pages/Overview';
+import { Enrollment } from './components/Enrollment';
+
+// Load detailed route groups only when the user visits them; chart rendering
+// remains independently lazy. No new dependencies or data subscriptions.
+const CPU=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.CPU})));
+const Memory=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.Memory})));
+const NetworkPage=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.Network})));
+const WiFi=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.WiFi})));
+const Internet=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.Internet})));
+const DNS=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.DNS})));
+const Logs=lazy(()=>import('./pages/Records').then(m=>({default:m.Logs})));
+const Diagnostics=lazy(()=>import('./pages/Records').then(m=>({default:m.Diagnostics})));
+const Firmware=lazy(()=>import('./pages/Records').then(m=>({default:m.Firmware})));
+const Alerts=lazy(()=>import('./pages/Records').then(m=>({default:m.Alerts})));
+const Settings=lazy(()=>import('./pages/Settings').then(m=>({default:m.Settings})));
 
 const pages = [
   { name: 'Overview', group: 'Telemetry', subtitle: 'Live system vitals, active incidents, and WAN throughput.', icon: LayoutDashboard, component: Overview },
@@ -55,6 +73,26 @@ const pages = [
 ] as const;
 
 const navGroups = ['Telemetry', 'Diagnostics', 'Operations'] as const;
+const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (readonly [string,string])[]>> = {
+  'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
+  Memory: [['History','Available memory'],['RAM accounting','Linux RAM accounting'],['Processes','Top processes (RSS)'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
+  Network: [['Billing cycle','Billing cycle'],['Speed','Internet speed (Rx & Tx)'],['Daily usage','Daily internet usage'],['SQM','SQM and queue disciplines']],
+  'Wi-Fi': [['Radios','Radios and channel state'],['Connected devices','Associated stations'],['Capabilities','Wireless & acceleration capabilities']],
+  'Internet & ISP': [['Reachability','Internet reachability'],['Speed','WAN link speed (Rx & Tx)']],
+  'DNS & adblock': [['Resolver','DNS resolver health'],['Ad blocking','Ad blocking (AdBlock Fast)'],['Services','All monitored router services']],
+  Alerts: [['Incidents','Alerts'],['Rules','Threshold rules']],
+  Settings: [['Appearance','Display preferences'],['Router','Router identity'],['Collection & billing','Agent collection and retention'],['Cloud budget','Monitoring budget'],['Client names','Client names'],['Security','Credentials and removal']],
+};
+class PageBoundary extends Component<{children:ReactNode},{failed:boolean}>{
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true};}
+  render(){return this.state.failed?<Card title="Section could not load"><p role="alert">This page failed to load. You can continue using the workspace or reload to get the latest application files.</p><Button onClick={()=>window.location.reload()}>Reload application</Button></Card>:this.props.children;}
+}
+
+function readPage() {
+  try { return pages.find(p=>p.name===decodeURIComponent(location.hash.slice(1)))?.name || 'Overview'; }
+  catch { return 'Overview'; }
+}
 
 export default function App() {
   return (
@@ -124,10 +162,8 @@ function Brand() {
         <Router size={18} />
       </div>
       <div>
-        <strong>
-          nicx <span>monitor</span>
-        </strong>
-        <small>Router observability</small>
+        <strong>Nicx<span> Monitor</span></strong>
+        <small>Network workspace</small>
       </div>
     </div>
   );
@@ -159,11 +195,17 @@ function Setup() {
 function Login({ initialError }: { initialError: string }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const dismissLogin = useRef<(() => void) | null>(null);
   useEffect(() => () => dismissLogin.current?.(), []);
 
   return (
-    <main className="auth-wrap">
+    <main className="auth-wrap auth-layout">
+      <div className="auth-story">
+        <Brand />
+        <div><p className="eyebrow">PRIVATE ROUTER WORKSPACE</p><h1>Your network.<br/>In focus.</h1><p>Observe performance, diagnose problems and understand your internet usage from one place.</p></div>
+        <div className="auth-points"><span><Activity size={19}/> Live telemetry and history</span><span><ShieldCheck size={19}/> Outbound-only monitoring</span><span><Database size={19}/> Detailed memory and traffic accounting</span></div>
+      </div>
       <Card className="auth-card">
         <Brand />
         <div className="auth-intro">
@@ -181,6 +223,7 @@ function Login({ initialError }: { initialError: string }) {
               assertResult(await db!.auth.signInWithPassword({ email, password }));
             } finally {
               setPassword('');
+              setShowPassword(false);
             }
           }}
         >
@@ -190,14 +233,14 @@ function Login({ initialError }: { initialError: string }) {
           </label>
           <label>
             Password
-            <Input
-              type="password"
+            <span className="password-control"><Input
+              type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               required
               minLength={8}
-            />
+            /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18}/>:<Eye size={18}/>}</button></span>
           </label>
           {initialError && (
             <p role="alert" className="notice danger">
@@ -223,6 +266,7 @@ function Shell() {
     devices,
     selectDevice,
     latest,
+    liveLatest,
     openAlerts,
     paused,
     setPaused,
@@ -238,21 +282,21 @@ function Shell() {
     lastRefreshAt,
   } = state;
 
-  const [page, setPage] = useState(() => {
-    const name = decodeURIComponent(location.hash.slice(1));
-    return pages.find((p) => p.name === name)?.name || 'Overview';
-  });
+  const [page, setPage] = useState(readPage);
   const [menu, setMenu] = useState(false);
+  const closeMenu = useCallback(() => setMenu(false), []);
+  const { drawer, trigger } = useNavigationDrawer(menu, closeMenu);
   const [custom, setCustom] = useState(false);
-  const [from, setFrom] = useState(() => toLocalDateTimeInput(range.from));
-  const [to, setTo] = useState(() => toLocalDateTimeInput(range.to));
+  const [from, setFrom] = useState(() => toLocalDateTimeInput(range.from,zone));
+  const [to, setTo] = useState(() => toLocalDateTimeInput(range.to,zone));
   const [rangeError, setRangeError] = useState('');
+  useEffect(()=>{setCustom(false);},[zone]);
 
   useEffect(() => {
-    const pop = () => setPage(pages.find((p) => p.name === decodeURIComponent(location.hash.slice(1)))?.name || 'Overview');
+    const pop = () => { setPage(readPage()); closeMenu(); };
     window.addEventListener('hashchange', pop);
     return () => window.removeEventListener('hashchange', pop);
-  }, []);
+  }, [closeMenu]);
 
   useEffect(() => {
     window.scrollTo?.(0, 0);
@@ -260,9 +304,10 @@ function Shell() {
 
   const current = pages.find((p) => p.name === page) || pages[0];
   const Page = current.component;
-  const seen = device?.last_seen_at ? Date.parse(device.last_seen_at) : null;
-  const offlineThresholdMs = Math.max(120000, Number(device?.config.upload_interval || 30) * 3000);
-  const online = !!seen && Date.now() - seen < offlineThresholdMs;
+  const seenAt=latestSeen(device,liveLatest);
+  const seen = seenAt ? Date.parse(seenAt) : null;
+  const freshness = freshnessCadence(device?.config??{},liveLatest);
+  const online = seen!==null && Date.now()-seen<freshness.deadlineMs;
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
 
   const shift = (direction: number) => {
@@ -279,8 +324,8 @@ function Shell() {
     setCustom((v) => {
       const next = !v;
       if (next) {
-        setFrom(toLocalDateTimeInput(range.from));
-        setTo(toLocalDateTimeInput(range.to));
+        setFrom(toLocalDateTimeInput(range.from,zone));
+        setTo(toLocalDateTimeInput(range.to,zone));
         setRangeError('');
       }
       return next;
@@ -291,6 +336,7 @@ function Shell() {
     <div className="app-shell">
       <a
         className="skip-link"
+        tabIndex={menu?-1:undefined}
         href="#main-content"
         onClick={(e) => {
           e.preventDefault();
@@ -299,9 +345,10 @@ function Shell() {
       >
         Skip to content
       </a>
-      {menu && <button className="mobile-backdrop" aria-label="Close navigation" onClick={() => setMenu(false)} />}
-      <aside className={`sidebar ${menu ? 'open' : ''}`}>
-        <Brand />
+      {menu && <button className="mobile-backdrop" tabIndex={-1} aria-label="Close navigation" onClick={() => setMenu(false)} />}
+      <aside ref={drawer} id="workspace-navigation" className={`sidebar ${menu ? 'open' : ''}`} role={menu ? "dialog" : undefined} aria-modal={menu || undefined} aria-label={menu ? "Workspace navigation" : undefined}>
+        <div className="sidebar-head"><Brand /><button type="button" className="drawer-close" aria-label="Close menu" onClick={closeMenu}><X size={20}/></button></div>
+        <div className="workspace-label"><span className="workspace-emblem"><Router size={16}/></span><div><strong>Router workspace</strong><small>{devices.length} {devices.length===1?'device':'devices'} enrolled</small></div></div>
         <nav aria-label="Main navigation" className="sidebar-nav">
           {navGroups.map((group) => (
             <div className="nav-group" key={group}>
@@ -351,12 +398,13 @@ function Shell() {
           </ActionButton>
         </div>
       </aside>
-      <div className="main-shell">
+      <div className="main-shell" inert={menu || undefined}>
         <header className="topbar">
           <div className="topbar-left">
-            <Button className="mobile-menu" variant="ghost" aria-label="Open navigation" onClick={() => setMenu(true)}>
-              <Menu size={19} />
-            </Button>
+            <button ref={trigger} type="button" className="button ghost mobile-menu" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={menu} onClick={() => setMenu(true)}>
+              <Menu size={21} />
+            </button>
+            <span className="mobile-brand">Nicx Monitor</span>
             <div className="router-picker">
               <Router size={16} />
               <select aria-label="Current router" value={device?.id || ''} onChange={(e) => selectDevice(e.target.value)}>
@@ -387,9 +435,10 @@ function Shell() {
 
         <main id="main-content" tabIndex={-1}>
           <div className="page-heading">
-            <div>
-              <h1>{current.name}</h1>
-              <p className="muted">{current.subtitle}</p>
+            <div className="heading-main">
+              <div className="page-icon"><current.icon size={25} aria-hidden="true"/></div>
+              <div><span className="eyebrow page-kicker">{current.group} / {range.live?'Live workspace':'Historical workspace'}</span><h1>{current.name}</h1>
+              <p className="muted">{current.subtitle}</p></div>
             </div>
             {device && <ObservationTime />}
           </div>
@@ -399,7 +448,7 @@ function Shell() {
               <div className="device-strip">
                 <span className={`badge ${device.revoked_at ? 'bad' : online ? 'good' : 'warn'}`}>
                   <span className="status-dot" />
-                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : `Offline (${relativeAge(device.last_seen_at)})`}
+                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : `Offline (${relativeAge(seenAt)})`}
                 </span>
                 <strong>{device.name}</strong>
                 <span className="muted small device-model">{device.model || 'Model not reported'}</span>
@@ -415,6 +464,7 @@ function Shell() {
                   </span>
                 )}
                 <span className="strip-spacer" />
+                <span className="status-cadence"><Clock size={13} aria-hidden="true"/> {freshness.upload}s {freshness.reported?'reported':'configured'} upload</span>
                 <span className="small muted last-refresh">Checked {date(lastRefreshAt, zone)}</span>
               </div>
 
@@ -432,8 +482,8 @@ function Shell() {
                       {h === 0.25 ? '15m' : h === 168 ? '7d' : h === 720 ? '30d' : h + 'h'}
                     </button>
                   ))}
-                  <button aria-pressed={!range.live || custom} onClick={toggleCustom}>
-                    Custom
+                  <button aria-pressed={!range.live || custom} aria-expanded={custom} onClick={toggleCustom}>
+                    Custom <ChevronDown size={12} aria-hidden="true"/>
                   </button>
                 </div>
                 <div className="button-group">
@@ -471,21 +521,26 @@ function Shell() {
                   className="custom-range"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (!from || !to || Date.parse(from) >= Date.parse(to)) {
-                      setRangeError('Choose an end time after the start time.');
+                    const start=fromLocalDateTimeInput(from,zone), end=fromLocalDateTimeInput(to,zone);
+                    if(!start||!end){
+                      setRangeError('Choose valid, unambiguous times in '+zone+'. During a daylight-saving transition, use UTC in Settings if needed.');
+                      return;
+                    }
+                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)-Date.parse(start)>400*86400000){
+                      setRangeError('Choose an end time after the start time, within 400 days.');
                       return;
                     }
                     setRangeError('');
-                    setRange({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), live: false, hours: 0 });
+                    setRange({ from:start,to:end,live:false,hours:0 });
                     setCustom(false);
                   }}
                 >
                   <label>
-                    From (browser local time)
+                    From ({zone})
                     <Input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} required />
                   </label>
                   <label>
-                    To (browser local time)
+                    To ({zone})
                     <Input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} required />
                   </label>
                   <div className="button-group">
@@ -508,8 +563,7 @@ function Shell() {
                 <div className="history-banner" role="status">
                   <Clock size={15} />
                   <span>
-                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Gauges show the last
-                    retained raw observation in this range.
+                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Gauges show the last retained raw observation; detailed panels use the latest retained collector fragments from the same boot within this range.
                   </span>
                   <Button
                     variant="outline"
@@ -551,8 +605,8 @@ function Shell() {
                 {latest && range.live && !online && !device.revoked_at && page !== 'Settings' && (
                   <div className="notice warn" role="status">
                     <strong>Router offline or delayed:</strong> Last contact was{' '}
-                    {device.last_seen_at ? `${relativeAge(device.last_seen_at)} (${date(device.last_seen_at, zone, true)})` : 'never recorded'}.
-                    Expected upload cadence is every {Number(device.config.upload_interval || 30)}s. Values below show the last received snapshot, not
+                    {seenAt ? `${relativeAge(seenAt)} (${date(seenAt, zone, true)})` : 'never recorded'}.
+                    Upload cadence is {freshness.upload}s; sample allowance is {freshness.sampleSeconds}s. Values below show the last received snapshot, not
                     live readings.
                   </div>
                 )}
@@ -571,7 +625,7 @@ function Shell() {
                       : 'No raw snapshot remains in this historical window. Aggregated charts can remain available after raw detail expires.'}
                   </Notice>
                 )}
-                <Page key={device.id} />
+                <PageBoundary key={page+':'+device.id}><Suspense fallback={<div className="loading" role="status">Loading {current.name}…</div>}>{sectionLinks[page] && <SectionIndex sections={sectionLinks[page]!}/>}<Page key={device.id} /></Suspense></PageBoundary>
               </>
             )}
           </div>

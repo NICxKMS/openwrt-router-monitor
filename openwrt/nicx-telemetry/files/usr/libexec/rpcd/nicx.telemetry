@@ -24,11 +24,8 @@ credential_lock() {
 }
 stage_token() {
     credential_tmp=$(mktemp "$CONFIG_DIR/token.XXXXXX") || return 1
-    if [ -n "$1" ] && [ -n "$2" ];then
-        printf '%s\n%s\n%s\n' "$token" "$1" "$2" > "$credential_tmp" || return 1
-    else
-        printf '%s\n' "$token" > "$credential_tmp" || return 1
-    fi
+    valid_endpoint "$1" && valid_uuid "$2" || return 1
+    printf '%s\n%s\n%s\n' "$token" "$1" "$2" > "$credential_tmp" || return 1
     chmod 600 "$credential_tmp"
 }
 publish_token() {

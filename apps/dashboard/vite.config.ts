@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {defineConfig, type Plugin} from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwind from '@tailwindcss/vite';
-import {loadDashboardEnv} from './build-env';
+import {loadDashboardEnv} from './build-env.ts';
 
 function dashboardHeaders(apiUrl: string | undefined): Plugin {
   let apiOrigin = '';

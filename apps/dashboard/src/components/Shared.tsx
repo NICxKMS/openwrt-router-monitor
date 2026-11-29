@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, RotateCcw } from 'lucide-react';
 import { useMonitor } from '../lib/data';
 import {
@@ -17,6 +17,8 @@ import {
   sentenceCase,
   sumWindowTraffic,
   trafficDelta,
+  observedTrafficDelta,
+  timeRangeKey,
   type Row,
   type Sample,
 } from '../lib/model';
@@ -26,6 +28,7 @@ import { resetChartZoom } from '../lib/chartZoom';
 import type { ChartMode, CompareData } from './Chart';
 
 const Chart = lazy(() => import('./Chart'));
+const NO_SAMPLES:Sample[]=[];
 
 export function Export({ data, name = 'observations' }: { data: unknown[]; name?: string }) {
   return (
@@ -75,7 +78,7 @@ export function HistoryChart({
   height?: number;
   allowMemoryToggle?: boolean;
 }) {
-  const { history, latest } = useMonitor();
+  const { history, latest, device, range } = useMonitor();
   const [memMode, setMemMode] = useState<'mem_available_mib' | 'mem_used_pct'>('mem_available_mib');
   const [zoomScope, setZoomScope] = useState<string | null>(null);
   const memTotalKb = num(latest?.mem_total_kb);
@@ -168,7 +171,7 @@ export function HistoryChart({
               </>
             )}
             {trafficTotals && (
-              <span>{trafficTotals.approximate ? 'Approximate window volume' : 'Window volume'} <strong>{bytes(trafficTotals.total)}</strong>{trafficTotals.total === null && ' (incomplete data)'}</span>
+              <span>{trafficTotals.approximate ? 'Approximate window volume' : 'Window volume'} <strong>{bytes(trafficTotals.total)}</strong>{(trafficTotals.total === null || trafficTotals.partial) && ' (incomplete observed data)'}</span>
             )}
           </>
         );
@@ -178,16 +181,23 @@ export function HistoryChart({
         <>
           <span>{trafficTotals.approximate ? 'Approx. downloaded (↓)' : 'Downloaded (↓)'} <strong>{bytes(trafficTotals.rx)}</strong></span>
           <span>{trafficTotals.approximate ? 'Approx. uploaded (↑)' : 'Uploaded (↑)'} <strong>{bytes(trafficTotals.tx)}</strong></span>
-          <span>{trafficTotals.approximate ? 'Approximate combined total' : 'Combined total'} <strong>{bytes(trafficTotals.total)}</strong>{trafficTotals.total === null && ' (incomplete data)'}</span>
+          <span>{trafficTotals.approximate ? 'Approximate combined total' : 'Combined total'} <strong>{bytes(trafficTotals.total)}</strong>{(trafficTotals.total === null || trafficTotals.partial) && ' (incomplete observed data)'}</span>
           {cadence && <span>Resolution <strong>{cadence}</strong></span>}
         </>
       );
     }
   }
 
+  const hasValues = history.some(d => {
+    if (activeMetric === 'network_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null || rate(trafficDelta(d,'tx'),d.elapsed_s)!==null;
+    if (activeMetric === 'network_mib') return observedTrafficDelta(d,'rx')!==null || observedTrafficDelta(d,'tx')!==null;
+    if (activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct') return num(d.mem_available_kb)!==null;
+    if (activeMetric==='rx_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null;
+    return num(d[activeMetric as keyof Sample])!==null;
+  });
   const controls = (
     <div className="chart-actions">
-      {zoomScope && (
+      {hasValues && zoomScope === `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:telemetry` && (
         <Button type="button" variant="ghost" className="sm" onClick={() => resetChartZoom(zoomScope)}>
           <RotateCcw size={13} /> Reset zoom
         </Button>
@@ -211,7 +221,7 @@ export function HistoryChart({
       ? 'Transfer speed in Mbps. The interval mean gives each reported interval equal weight. Peak is the highest reported interval rate.'
       : activeMetric === 'network_mib'
         ? 'Bytes transferred in each interval bucket. Bars show volume consumed, not speed.'
-        : 'Observed history. Drag to zoom; gaps mark missing intervals.';
+        : 'Observed history. Use the range slider to zoom; gaps mark missing intervals.';
 
   return (
     <Card title={title} description={description || defaultDesc} action={controls}>
@@ -220,7 +230,7 @@ export function HistoryChart({
           {summaryContent}
         </div>
       )}
-      {history.length ? (
+      {hasValues ? (
         <Suspense fallback={<div className="loading">Loading chart…</div>}>
           <Chart
             data={history}
@@ -233,16 +243,16 @@ export function HistoryChart({
           />
         </Suspense>
       ) : (
-        <Empty title="No history in this window">Try a wider time range, or check that the agent is sending observations.</Empty>
+        <Empty title={history.length?"No valid measurements in this window":"No history in this window"}>{history.length?"Observations exist, but this metric is unavailable for the selected interval.":"Try a wider time range, or check that the agent is sending observations."}</Empty>
       )}
     </Card>
   );
 }
 
-export function DailyTrafficChart({ rows: dailyRows }: { rows: Row[] }) {
+export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=false, fromDay, throughDay }: { rows: Row[]; billingTimezone: string; imported?:boolean; fromDay?:string; throughDay?:string }) {
   return (
     <Suspense fallback={<div className="loading">Loading chart…</div>}>
-      <Chart data={[]} dailyRows={dailyRows} metric="daily_traffic" label="Daily internet consumption" height={220} group="daily" />
+      <Chart data={NO_SAMPLES} dailyRows={dailyRows} dailyFrom={fromDay} dailyThrough={throughDay} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
     </Suspense>
   );
 }
@@ -346,27 +356,42 @@ export function DetailCard({ title, keys, note }: { title: string; keys: string[
 export function DataTable({
   data,
   columns,
+  mobileCards = false,
 }: {
   data: Row[];
+  mobileCards?: boolean;
   columns: { key: string; label: string; render?: (value: unknown, row: Row) => ReactNode }[];
 }) {
+  const wrapper=useRef<HTMLDivElement>(null);
+  const [scrollable,setScrollable]=useState(false);
+  const [regionName,setRegionName]=useState('Observations');
+  useEffect(()=>{
+    const node=wrapper.current;if(!node)return;
+    const update=()=>{setScrollable(node.scrollWidth>node.clientWidth+1);setRegionName(node.closest('section')?.querySelector('h2')?.textContent||'Observations');};
+    update();
+    const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(update);
+    observer?.observe(node);if(node.firstElementChild)observer?.observe(node.firstElementChild);
+    return ()=>observer?.disconnect();
+  },[data,columns,mobileCards]);
+  const seen = new Map<string,number>();
+  const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??row.name??index);const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
+    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table":undefined}>
+      <table role="table">
+        <thead role="rowgroup">
+          <tr role="row">
             {columns.map((c) => (
-              <th key={c.key} scope="col">
+              <th key={c.key} scope="col" role="columnheader">
                 {c.label}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {data.map((row, i) => (
-            <tr key={String(row.id || row.client_id || row.name || i)}>
+            <tr role="row" key={keyFor(row,i)}>
               {columns.map((c) => (
-                <td key={c.key}>
+                <td key={c.key} role="cell" data-label={c.label}><div className="cell-value">
                   {c.render
                     ? c.render(row[c.key], row)
                     : row[c.key] == null
@@ -374,7 +399,7 @@ export function DataTable({
                       : typeof row[c.key] === 'object'
                         ? JSON.stringify(row[c.key])
                         : String(row[c.key])}
-                </td>
+                </div></td>
               ))}
             </tr>
           ))}

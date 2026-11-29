@@ -39,7 +39,7 @@ load_config() {
     adaptive_sampling=$(uget adaptive_sampling);[ "$adaptive_sampling" = 0 ] || adaptive_sampling=1
     enabled=$(uget enabled); endpoint=$(uget endpoint); device_id=$(uget device_id)
     sample_interval=$(clamp "$(uget sample_interval)" 5 300 10)
-    upload_interval=$(clamp "$(uget upload_interval)" 10 900 30)
+    upload_interval=$(clamp "$(uget upload_interval)" 15 900 60)
     wifi_interval=$(clamp "$(uget wifi_interval)" 15 900 30)
     process_interval=$(clamp "$(uget process_interval)" 30 1800 60)
     detail_interval=$(clamp "$(uget detail_interval)" 60 3600 300)
@@ -100,11 +100,9 @@ make_curl_config() {
     {
         IFS= read -r secret || return 1
         # Enrolled credentials are tied to the router identity confirmed by the Worker.
-        # Single-line credentials installed before this change remain usable.
-        if IFS= read -r bound_endpoint;then
-            IFS= read -r bound_device || return 1
+        IFS= read -r bound_endpoint && IFS= read -r bound_device || return 1
+        [ -n "$bound_endpoint" ] && [ -n "$bound_device" ] &&
             [ "$bound_endpoint" = "$endpoint" ] && [ "$bound_device" = "$device_id" ] || return 1
-        fi
     } < "$credential"
     # Token formats from Worker use hex or base64url. Fixed allowlist prevents curl config injection.
     case "$secret" in ''|*[!a-zA-Z0-9_-]*)unset secret;return 1;;esac

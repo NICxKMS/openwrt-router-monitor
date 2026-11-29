@@ -27,7 +27,7 @@ it('keeps the chart and its zoom when new samples arrive', () => {
 });
 
 it('omits redundant min/max CPU series on raw single-sample windows and plots bars for consumed traffic volume', () => {
-  const rawSample = {received_at: '2026-11-25T01:00:00Z', cpu_pct: 22, cpu_min: 22, cpu_max: 22, sample_count: 1, mem_available_kb: null, temp_c: null, rx_bytes_delta: 5_242_880, tx_bytes_delta: 1_048_576, elapsed_s: 10};
+  const rawSample = {received_at: '2026-11-25T01:00:00Z', cpu_pct: 22, cpu_min: 22, cpu_max: 22, sample_count: 1, rx_delta_count:1, tx_delta_count:1, mem_available_kb: null, temp_c: null, rx_bytes_delta: 5_242_880, tx_bytes_delta: 1_048_576, elapsed_s: 10};
   render(<Chart data={[rawSample]} metric="cpu_pct" />);
   expect(mock.setOption.mock.lastCall?.[0].series).toHaveLength(1);
   render(<Chart data={[rawSample]} metric="network_mib" />);
@@ -37,8 +37,8 @@ it('omits redundant min/max CPU series on raw single-sample windows and plots ba
   expect(volSeries[1].type).toBe('bar');
 });
 
-it('aggregates daily_traffic rows per UTC day into a dual bar chart', () => {
-  render(<Chart data={[]} metric="daily_traffic" dailyRows={[
+it('aggregates daily_traffic rows per billing calendar day into a dual bar chart', () => {
+  render(<Chart data={[]} metric="daily_traffic" billingTimezone="Asia/Kolkata" dailyRows={[
     {day: '2026-11-25', interface_name: 'eth0', role: 'wan', rx_bytes: 1_048_576 * 100, tx_bytes: 1_048_576 * 20},
     {day: '2026-11-25', interface_name: 'usb0', role: 'usbwan', rx_bytes: 1_048_576 * 50, tx_bytes: 1_048_576 * 10},
   ]} />);
@@ -46,6 +46,7 @@ it('aggregates daily_traffic rows per UTC day into a dual bar chart', () => {
   expect(option.xAxis.data).toEqual(['2026-11-25']);
   expect(option.series[0].data).toEqual([150]);
   expect(option.series[1].data).toEqual([30]);
+  expect(option.tooltip.formatter([{axisValue:'2026-11-25',value:150}])).toContain('Asia/Kolkata');
 });
 
 it('keeps an isolated point visible in a dense series', () => {

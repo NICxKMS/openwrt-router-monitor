@@ -7,7 +7,6 @@ All production requests use verified HTTPS. JSON only; request compression is re
 | GET /api/v1/health | Public | Minimal process health/schema version; not database health |
 | POST /api/v1/devices/enroll | One-use enrollment token in JSON | Consume ten-minute enrollment, issue random device credential,201 |
 | POST /api/v1/telemetry | Device bearer | Validate and atomically insert bounded envelope,200 |
-| POST /api/v1/logs /diagnostics /heartbeat | Device bearer | Aliases using the identical envelope, not separate wire schemas |
 | GET /api/v1/device/config | Device bearer | Strict allowlisted telemetry settings |
 | POST /api/v1/enrollment | Supabase user bearer | Create one-use enrollment `{name}` |
 | PATCH /api/v1/devices/:id | Owner user bearer | Rename `{name}` |

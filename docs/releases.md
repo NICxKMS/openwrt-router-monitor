@@ -38,3 +38,29 @@ Wrangler defines Production at `router.nicx.me` and Beta at `router-beta.nicx.me
 The previous Production workflow was disabled and depended on firmware draft metadata and a helper absent in this repository. Standalone publication and Production automation remain pending until signed package verification, authenticated installed-package evidence and the compatibility gate are tested together. A health response alone does not establish which package is installed or whether telemetry is being accepted.
 
 Before the first Stable release, capture the installed APK versions, a fresh accepted telemetry sample from the same router, the actual Worker version and database migration history. Verify the recovery artifacts against the installed router and retain them. Resolve the live Worker source provenance before treating it as a verified Stable baseline. Keep existing production data and deployment in place while verifying that baseline.
+
+## Coordinated 1.1 billing cutover
+
+This is a coordinated latest-only upgrade. Pause router ingestion and old dashboard use, take and verify a complete database backup, and record the UTC instant at which the modern billing ledger starts receiving observations. Apply the required schema migrations in order. Run the private operator-led data migration before deploying the matching Worker/dashboard and upgrading the router packages. Do not enable old API aliases or config conversions. Keep all original UTC timestamps and device identities.
+
+The production cutover is already complete. The one-time data transformation and repair utilities, verified backups, original UTC daily CSV and frozen overlap CSV are retained privately by the operator, not shipped in the repository or run by CI. The versioned schema migrations remain in `supabase/migrations/`. Fresh installations need only the schema migrations. A restore from an older deployment requires an operator-led offline migration from a verified backup, with ingestion paused, exact overlap reconciliation, checksums and a rollback rehearsal. Never reconstruct a frozen overlap from a live modern ledger. See verification.md for the measured historical recovery. Imported source days crossing billing boundaries cannot be accurately redistributed without missing sub-day evidence.
+
+New devices follow the router's reported IANA timezone for billing and display by default. Existing explicit billing timezones are preserved (the previously hard-coded Asia/Kolkata value is indistinguishable from an intentional override, so select Follow router if desired). Display selection is stored in the browser; billing selection is stored on the device record. UTC is used until a valid router zone arrives. If upgrading an old single-line credential, rotate the credential for the existing device in the dashboard and enter it in LuCI while retaining the same endpoint and device ID. Do not silently bind an old unscoped credential to an unverified origin.
+
+The earlier release model keeps Production isolated until the package is installed and the matching minor-series compatibility is confirmed. A fresh installation may start at v1.1.0-beta.1. A newer upstream SDK is suitable for noarch packaging smoke checks only; use verified firmware-compatible dependency feed and signature verification before installation.
+
+For a prepared dedicated SDK with both recipe symlinks and configured signing keys, `scripts/build-monitor-apks.sh "$SDK" v1.1.0-beta.1 "$OUTPUT"` builds only the two noarch recipes directly, verifies signatures against the selected public key and writes checksums, signing-key fingerprint, and source commit. The checkout must be clean. It does not rebuild or bundle runtime dependencies, publish a release, or install anything. Use a new output directory. A temporary SDK-generated signing key is for test validation, not evidence of router trust. To sign with a verified firmware release key, append the private-key and public-key file paths to the command. The script uses the key in place, validates that the pair matches, and never copies the private key into the output. Confirm the public key against a checksum-verified APK from the installed firmware release, and confirm the installed router trusts it before installation. Keep private keys protected outside version control.
+
+### First isolated Beta deployment
+
+The Beta Worker is a distinct service named `nicx-router-monitor-beta`. Use the Beta Supabase project's publishable key for the dashboard, and its own backend secret for the Worker. Never substitute Production or Development Preview credentials. Verify the Beta migrations and cron job first. From the repository root, set the two browser build variables for Beta and build only the dashboard:
+
+```sh
+VITE_SUPABASE_URL=https://bjpyiselwmzxfdnnubgo.supabase.co \
+VITE_SUPABASE_ANON_KEY="$BETA_PUBLISHABLE_KEY" VITE_API_URL='' \
+pnpm --filter @nicx/dashboard build
+cd apps/worker
+pnpm exec wrangler deploy --env beta --dry-run
+```
+
+For the initial real deployment, obtain the Beta-only secret through the Supabase project dashboard. Supply it in a restricted, temporary JSON file with the `SUPABASE_SECRET_KEY` property; pass that file with `wrangler deploy --env beta --secrets-file "$BETA_SECRETS_FILE"` and securely remove the temporary file. Never commit, print, or paste that file into chat. Verify the Beta health endpoint and private owner access before any router enrollment. The Beta database's pg_cron owns SQL maintenance; the Beta Worker handles external cleanup on its explicit five-minute schedule.

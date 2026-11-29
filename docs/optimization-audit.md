@@ -1,0 +1,92 @@
+# End-to-end resource optimization audit
+
+## Baseline (2026-11-29, read-only production inspection)
+
+PostgreSQL reported 68 MB total database size, approximately 50 MB for raw telemetry, 35,115 cumulative sample inserts and approximately 25,905 retained samples. Cumulative row updates: storage budget 348,669; rollups 134,106; connectivity 35,130; latest state 35,114; daily bandwidth 35,031; maintenance state 11,865. These are cumulative statistics, not a controlled before/after benchmark.
+
+Statement statistics: cron maintenance 6,005 calls averaging 215.179 ms; PostgREST maintenance 5,873 calls averaging 217.715 ms; ingestion 11,018 calls averaging 47.821 ms; history 505 calls averaging 7.142 ms. Maintenance represented about 2,571 seconds of cumulative statement execution. Do not interpret this as billed CPU time. All 60 scheduled maintenance runs in the preceding hour succeeded.
+
+## Changes in this branch
+
+- Preserve 10-second sample resolution; default new enrollments to 60-second uploads. Respect existing device settings. Bound effective upload interval to ten sample intervals (wire limit 12), and expedite eligible backlog without bypassing retry delay.
+- Send immutable inventory until acknowledged, not with each new batch thereafter.
+- Group accepted samples before rollup and bandwidth upserts; publish latest state once per batch, preserving every raw observation and per-sample alert evaluation.
+- Skip zero-delta storage budget updates without changing budget accounting semantics.
+- Separate per-minute alert evaluation from five-minute retention scans, with forced cleanup on budget pressure. Production Worker skips redundant database maintenance; external delivery/cleanup now runs every five minutes. This trades up to five minutes of scheduled delivery latency for fewer invocations; database-side alert cadence remains one minute.
+- Coalesce dashboard automatic refreshes; retain explicit refresh and foreground recovery.
+- Use shared pnpm store locally and lockfile-keyed GitHub dependency caching.
+
+For one router with uninterrupted 10-second sampling and 60-second upload configuration, nominal telemetry requests drop from 2,880 to 1,440/day, scheduled Worker invocations from 1,440 to 288/day, and combined volume from 4,320 to 1,728/day. Retries, urgent events, administration, and additional devices are excluded. New latest-state writes fall from up to 8,640 to about 1,440/day. These are estimates, not measured post-deployment costs. Existing devices need an explicit configuration change to obtain the upload savings.
+
+## Next optimization work, prioritized
+
+| Priority | Layer | Design and validation |
+| --- | --- | --- |
+| P0 | Release and migration | Reconcile hosted migration provenance: production records only the first six migrations, whose identifiers differ from repository filenames. Verify actual schema, apply ordered missing migrations on isolated Beta, validate Cron, data preservation and rollback. Never blindly push the entire migration chain. Publish compatible signed APKs and preserve production until verified. |
+| P0 | Memory correctness | Distinguish Linux managed memory from physically reserved device-tree/firmware memory; use MemAvailable, PSI, reclaim, vmstat, zram, slab and OOM evidence. Keep overlapping counters separate, expose residual unknowns, never invent exact Qualcomm firmware allocation. |
+| P0 | Package/service attribution | Use procd service ownership, PID ancestry, executable/package metadata and proportional set size where available. Shared dependency pages must not be double-counted. Bound scan frequency and peak allocations; support RSS-only devices with explicit accuracy labels. |
+| P0 | Billing | Record durable timezone-aware billing boundaries and per-interface counter deltas. Test day 8, month end, resets, missing observations and transitions. Compute totals independent of optional quota; label incomplete historical reconstruction and intervals crossing boundaries. |
+| P1 | Router | Measure parent/child RSS/PSS, CPU, fork count, tmpfs allocation, network bytes and queue loss under idle, WAN outage and memory pressure. Coalesce repeated proc/sysfs reads, avoid expensive process scans per sample, stagger detailed collectors, cache invariant inventory, rate-limit diagnostics. |
+| P1 | Transport | Compare batch payload sizes and TLS setup costs. Keep verified TLS, auth and retry safety. Only add compression or native persistent libcurl transport if actual router benchmarks justify CPU/RAM and dependency cost. |
+| P1 | Worker | Measure CPU per request and percentile latency; retain bounded validation, dedupe and single transactional RPC. Avoid extra round trips, cache only immutable public assets, avoid caching private telemetry. |
+| P1 | PostgreSQL | Compare statement time, buffers, writes, relation size, WAL and autovacuum before/after. Keep sparse detail storage and durable aggregates. Consider change-only connectivity writes, retention indexing and incremental history queries after EXPLAIN evidence. Do not drop indexes or adjust fillfactor merely because of cumulative statistics; rollup HOT ratio was already about 99%. |
+| P1 | Browser | Profile route loads, chart rendering and memory. Fetch only selected history ranges, downsample to viewport resolution, avoid redundant polling and realtime subscriptions, and pause hidden-tab work. Lazy-load expensive views only when bundle analysis demonstrates value. |
+| P2 | Build/CI | Measure warm/cold CI duration, cache size and hit rates; reuse matching SDK/toolchain and pnpm content, isolate disposable worktrees and generated output. Do not add parallel build systems or duplicate release branches. |
+
+## Advisor findings (production, read-only)
+
+Unused indexes on notification_queue_device and alerts_time: retain pending representative workloads and FK/delete review. Multiple permissive policies on client_names: review duplicate SELECT path without broadening writes. RLS-without-policy reports for service-only tables are intentional deny-by-default, not justification for enabling public access. Leaked-password protection is disabled; review supported Auth plan and enable where appropriate. No production policy was changed.
+
+## Reference material
+
+- https://developers.cloudflare.com/workers/platform/limits/
+- https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/
+- https://supabase.com/docs/guides/platform/manage-your-usage/egress
+- https://supabase.com/docs/guides/realtime/postgres-changes
+- https://supabase.com/docs/guides/database/extensions/pg_stat_statements
+- https://supabase.com/docs/guides/database/database-linter?lint=0005_unused_index
+- https://supabase.com/docs/guides/database/database-linter?lint=0006_multiple_permissive_policies
+- https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection
+- https://www.kernel.org/doc/html/latest/accounting/psi.html
+- https://docs.kernel.org/filesystems/proc.html
+- https://curl.se/libcurl/c/libcurl.html
+- https://www.postgresql.org/docs/current/storage-hot.html
+- https://docs.github.com/actions/using-workflows/caching-dependencies-to-speed-up-workflows
+
+## Verification and remaining gates
+
+Local Vitest: 127 passed. Database integration: 34 passed, one fixture skipped; schema test passed. Router suite: 30 passed, 40 skipped because native host prerequisites are missing. Python script suite: 38 passed. Workspace typecheck, preflight, dashboard build and Worker dry-run passed. Still require full native router suite, actual JIDU6111 benchmarks, signed APK and isolated cloud migration/deployment verification. No production or router runtime changes were made.
+
+## Second implementation pass
+
+Implemented durable timezone-aware billing, day-of-month and month-end handling, current/previous cycles, shared daily ledger, grouped process/service PSS and RSS, bounded memory diagnostic collection, staggered expensive collectors, incremental dashboard history with periodic reconciliation, package version reporting, and preview dependency cache reuse. Removed duplicate permissive client-name SELECT policy.
+
+Measurement limitations: procd and process ancestry attribute subprocesses, and init-script ownership identifies the service package when available. Independently running shared dependencies are not arbitrarily assigned to a parent package. Process counts, PSS coverage and omitted detail are explicit; Linux and firmware counters cannot guarantee exact attribution of every physical byte.
+
+Remaining release gates: reconcile hosted migration provenance, build and sign the APKs against the compatible SDK, test the Beta deployment and coordinated package upgrade, measure actual physical-router overhead and cloud resource usage. No production data or services were modified by these changes.
+
+## Third pass and migration provenance (2026-11-29)
+
+Production recorded six migrations, Beta ten before this pass. The five original matching production hashes and semantically identical advisor-index migration were verified; the latter differs only in whitespace/comment formatting and all three indexes exist. Beta's first ten exact digests matched the repository, and the five subsequent migrations were applied to Beta. Never use a blind db push across mismatched migration identifiers; apply only the missing ordered files after backup and verify the actual schema. No Production writes performed. Browser suite passed on both viewport projects using an existing Chromium binary. Subsequent safety migration keeps an open quota breach during a partial billing cycle and uses the actual reported upload cadence for offline detection. Old dashboard clients must be retired on coordinated cutover; no ongoing dual-write to the legacy daily ledger.
+
+## Fourth pass: dashboard interface rebuild
+
+The web application now uses a consistent light/dark workspace shell, dedicated landing page, independently loaded detail route groups, accessible mobile navigation, in-page section shortcuts, and mobile record cards. Overview tiles link to relevant diagnostic pages. Memory includes a reconciled partition only when the reported accounting counters form a complete, nonnegative sum; raw overlapping counters remain separately visible. Process and Wi-Fi filters are client-local. Billing prioritizes the current/previous cycle independently of history selection, with decimal-GB allowance totals. Alerts separate recent incident summaries from rule management. No new frontend dependencies or cloud subscriptions were added.
+
+The freshness review also identified an adaptive-sampling false-offline edge case and a historical-window inconsistency. Both dashboard and scheduled alert logic now allow three times the greater of reported sampling and upload cadence, with a 120-second minimum and conservative fallback when a report is absent. The latest live observation is kept distinct from the historical snapshot. The additional migration was applied to isolated Beta only. The Beta Worker is not provisioned yet; Cloudflare OAuth is available locally, but a Beta-only backend secret and an authorized Beta owner account remain prerequisites for a real hosted walkthrough.
+
+## Latest-only cutover and local UI
+
+Removed legacy config conversion, ingestion aliases, historical Wi-Fi display fallback and unbound token acceptance from runtime. Added an explicitly run local migration for old settings and recoverable data, including original UTC daily totals archived as CSV without fabricating sub-day intervals. Router IANA timezone now drives the default display and billing calendars; user overrides remain independent. LuCI was redesigned with a compact status grid, collection/privacy/probe tabs and action panels, and idle/hidden-page polling was reduced. Added axe-core browser checks for WCAG A/AA tags. Live data migration, router installation and Production deployment remain separate release operations.
+
+## Billing refresh and review closure
+
+Live telemetry retains the configured refresh frequency. The Network page now reads current/previous billing totals and live daily history at two-minute boundaries instead of every telemetry tick; date/timezone, device and selected-range changes still invalidate the affected query, and explicit manual refresh bypasses the cadence. With a 30-second live refresh, this reduces ordinary recurring billing RPC reads from eight per two minutes to two for a single-page daily result (excluding initial load and invalidations). These are client-side request-count estimates, not a hosted measurement. The history-tail resolution follows the actual requested window and deduplicates by timestamp. Section shortcuts are mounted in the same suspense boundary as the deferred page and unavailable targets remain disabled. The coordinated latest-only cutover documented in releases.md intentionally rejects runtime compatibility and preserves recoverable data through the offline migration.
+
+## Core refresh and chart rendering
+
+Device metadata and the open-alert list are refreshed at approximately one-minute cadence in live mode, independent of the 30-second default telemetry reads. Explicit refresh and alert mutations bypass the cache; changing history windows also invalidates alerts. The most recent live-sample timestamp participates in connection freshness without losing a later heartbeat from the device metadata. Superseded core requests are aborted. Date/time chart labels share a bounded cache of 32 Intl.DateTimeFormat objects, and the daily chart no longer redraws merely because the live range moves. Daily chart labels use the actual billing timezone, not UTC. The ECharts bundle is already modular and lazy-loaded; preserve its existing zoom, tooltip, bar and comparison behavior rather than replacing the chart library solely to reduce bundle size. At the default refresh interval the two metadata queries drop from four to two per minute, excluding retries and explicit refreshes. Actual network savings need hosted measurement.
+
+## Review follow-up
+
+Optional and missing RAM counters are explicitly named as unreported. The measured composition and unattributed difference do not imply every kernel counter was available. Overview announces unknown alert status even when there is no cached list. Telegram delivery now leases at most five messages at once, sends to the configured chat sequentially with at least 1.1 seconds between request starts, and processes at most three such batches per cron invocation; storage cleanup remains separately concurrent. The quota-evidence migration protects against incomplete ledgers while recognizing deliberate threshold increases. SQL timezone lookup and offline migration accept case-insensitive valid IANA spellings. LuCI validates empty enrollment names without consuming the token; the mode-rejection test now uses a correctly bound credential.

@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-25",
+  "updated": "2026-11-29",
   "dashboard_url": "https://router.nicx.me",
   "worker": "nicx-router-monitor",
   "cloudflare_account_id": "02d66297ae254b05f52ec3795c717da9",
@@ -12,7 +12,21 @@
     "nicx_monitor_cron",
     "nicx_monitor_advisor_indexes",
     "nicx_monitor_archive_replacement",
-    "nicx_monitor_diagnostic_receipts"
+    "nicx_monitor_diagnostic_receipts",
+    "nicx_202611250007_alert_continuity",
+    "nicx_202611250008_backend_review",
+    "nicx_202611260009_traffic_delta_counts",
+    "nicx_202611260010_traffic_window_precision",
+    "nicx_20261129114304_skip_zero_storage_updates",
+    "nicx_20261129114347_batch_ingest_rollups",
+    "nicx_20261129115030_maintenance_cadence",
+    "nicx_20261129120835_billing_cycles_and_policy_cleanup",
+    "nicx_20261129121633_incremental_history",
+    "nicx_20261129125532_quota_and_offline_safety",
+    "nicx_20261129132546_effective_freshness_window",
+    "nicx_20261129134552_router_timezone",
+    "nicx_20261129143023_review_quota_timezone",
+    "nicx_20261129161247_historical_bandwidth_imports"
   ],
   "backend_key_type": "modern opaque secret in Worker secret storage",
   "verified": [
@@ -35,16 +49,40 @@
     "release 2 signed APK upgrade preserved config and credentials",
     "real snapshot UUID matched explicit stored cloud receipt",
     "desktop/mobile action progress and failure browser checks",
-    "initial actual-router CPU/RSS/buffer observation documented"
+    "initial actual-router CPU/RSS/buffer observation documented",
+    "production cutover backup checksum and archive read",
+    "atomic schema and historical data migration preserves device identity and credentials",
+    "288 historical billing buckets reconstructed and five original UTC daily rows archived",
+    "Beta 4 APK signatures accepted by physical router; both packages installed",
+    "production Worker and dashboard source commits recorded separately from verified deployment output",
+    "physical router reports successful authenticated upload and connection test",
+    "router timezone Asia/Kolkata and effective billing zone verified",
+    "live package dependency collector reports 14 groups",
+    "hosted production public-table RLS and private diagnostic bucket verified",
+    "direct authorized SSH hardware checks and matched-duration household-traffic CPU/RAM observation",
+    "Beta 4 memory snapshot request UUID matched actual diagnostic and positive durable receipt",
+    "service restart resumed accepted ingestion without networking changes",
+    "production 20th migration and offline import restored five original UTC daily totals with 49,240,383,622 net additional historical bytes",
+    "verified exact recovered overlap via isolated backup replay and checksum",
+    "local application-table restore and 20 archived row counts verified",
+    "controlled agent-only transport failure preserved immutable batch, no drops, automatic alert recovery and one receipt",
+    "calendar gap and historical-date display regression checks, mandatory frozen overlap SHA-256 and repeat production import preview (zero inserted rows)",
+    "production follow-up dashboard deployment and exact live asset HTTP 200"
   ],
   "pending": [
-    "live Realtime delivery",
-    "long-term quota observation",
-    "controlled routing/Wi-Fi benchmarks and unique memory attribution"
+    "authenticated modern-dashboard interaction and live Realtime delivery",
+    "long-term quota observation and real WAN outage/reboot recovery",
+    "controlled routing/Wi-Fi benchmarks and unique process-tree memory attribution",
+    "isolated Beta Worker deployment requires separate backend secret",
+    "full managed Auth/Storage restore rehearsal in isolated Supabase environment",
+    "release publication and merge approval"
   ],
-  "worker_version": "3f182dbb-acc0-4883-9a6d-aee26cc60e80",
-  "openwrt_package_release": "1.0.0-r2",
+  "worker_version": "84988aa8-5144-4de6-97a2-e75cb37c8ff5",
+  "openwrt_package_release": "1.1.0_beta4-r1",
   "deferred_by_owner": [
     "Telegram setup and notification recipient verification"
-  ]
+  ],
+  "dashboard_source_commit": "ee0ebffcf1fae1784331187dae27133f794b11ee",
+  "worker_source_commit": "ee0ebffcf1fae1784331187dae27133f794b11ee",
+  "worker_source_verification": "Wrangler deploy from clean checkout at ee0ebff; Worker/shared source unchanged from prior cutover; version ID verified in deployment output."
 }

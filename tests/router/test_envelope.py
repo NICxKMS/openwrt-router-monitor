@@ -37,7 +37,7 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         p=self.bin/name;p.write_text(body);p.chmod(0o755)
 
     def shell(self,body):
-        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c','. "$NICX_LIB/agent.sh"; init_state; '+body],env=self.env,text=True,capture_output=True)
+        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=self.env,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
@@ -92,8 +92,11 @@ printf '%s\n' "$ud"
         self.assertEqual(output.strip(),'1')
 
     def test_live_host_collectors_produce_bounded_sample(self):
-        output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity;collect_sample;cat "$STATE/sample"')
-        sample=json.loads(output)
+        output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity; for i in 1 2 3 4 5; do collect_sample;cat "$STATE/sample";done')
+        decoder=json.JSONDecoder();samples=[]
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip());samples.append(sample);output=output.lstrip()[end:]
+        sample=samples[0]
         self.assertGreater(sample['mem_total_kb'],0)
         self.assertIsNone(sample['cpu_pct'])
         self.assertIsNone(sample['observed_at'])
@@ -101,8 +104,9 @@ printf '%s\n' "$ud"
         self.assertIsInstance(cpu['cores'], dict)
         self.assertRegex(cpu['scheduler']['ctxt'], r'^\d+$')
         self.assertNotIn('cpu_pct', cpu)
-        self.assertIn('processes',sample['detail'])
-        self.assertLess(len(json.dumps(sample['detail']).encode()),16384)
+        self.assertTrue(any('processes' in row['detail'] for row in samples))
+        for row in samples:
+            self.assertLess(len(json.dumps(row['detail']).encode()),16384)
 
     def test_device_tree_memory_reports_sizes_without_addresses(self):
         root = self.state/'devicetree'
@@ -179,11 +183,14 @@ printf '%s\n' "$ud"
         self.assertEqual(detail['sockets'], {'used': 6, 'UDPLITE': {'inuse': 2, 'mem': 5}})
 
     def test_slow_detail_is_sparse_on_subsequent_samples(self):
-        output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity;collect_sample;cat "$STATE/sample";collect_sample;cat "$STATE/sample"')
-        first, end = json.JSONDecoder().raw_decode(output)
-        sample = json.loads(output[end:])
+        output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity;for i in 1 2 3 4 5;do collect_sample;cat "$STATE/sample";done')
+        decoder=json.JSONDecoder();samples=[]
+        while output.strip():
+            row,end=decoder.raw_decode(output.lstrip());samples.append(row);output=output.lstrip()[end:]
+        first=samples[0];sample=samples[-1]
+        self.assertEqual(sum('processes' in row['detail'] for row in samples),1)
         self.assertIn('scheduler', first['detail']['cpu'])
-        self.assertEqual(set(sample['detail']),{'meminfo','cadence'})
+        self.assertEqual(set(sample['detail']),{'meminfo','cadence','router_timezone'})
         self.assertLess(len(json.dumps(sample).encode()),1800)
 
     def test_each_sample_reports_local_and_adaptive_collection_cadence(self):
@@ -194,14 +201,20 @@ collect_sample;cat "$STATE/sample"
 ''')
         normal,end=json.JSONDecoder().raw_decode(output)
         adaptive=json.loads(output[end:])
-        self.assertEqual(normal['detail'].get('cadence'),{'sample_s':120,'connectivity_s':30,'detail_s':300})
-        self.assertEqual(adaptive['detail'].get('cadence'),{'sample_s':300,'connectivity_s':60,'detail_s':600})
+        self.assertEqual(normal['detail'].get('cadence'),{'sample_s':120,'connectivity_s':30,'detail_s':300,'upload_s':60})
+        self.assertEqual(adaptive['detail'].get('cadence'),{'sample_s':300,'connectivity_s':60,'detail_s':600,'upload_s':60})
+
+    def test_router_timezone_is_reported_and_invalid_values_are_rejected(self):
+        sample=json.loads(self.shell("uci() { printf '%s\\n' 'Asia/Kolkata'; }; collect_router_timezone; collect_sample;cat \"$STATE/sample\""))
+        self.assertEqual(sample['detail']['router_timezone'],'Asia/Kolkata')
+        sample=json.loads(self.shell("uci() { printf '%s\\n' 'bad zone'; }; collect_router_timezone; collect_sample;cat \"$STATE/sample\""))
+        self.assertIsNone(sample['detail']['router_timezone'])
 
     def test_oversized_detail_fallback_keeps_collection_cadence(self):
         (self.state/'detail.json').write_text(json.dumps({'oversized':'x'*16000}))
         (self.state/'detail.dirty').touch()
         sample=json.loads(self.shell('sample_interval=120;effective_sample_interval=120;detail_interval=3600;adaptive_active=1;collect_sample;cat "$STATE/sample"'))
-        self.assertEqual(sample['detail'].get('cadence'),{'sample_s':120,'connectivity_s':60,'detail_s':3600})
+        self.assertEqual(sample['detail'].get('cadence'),{'sample_s':120,'connectivity_s':60,'detail_s':3600,'upload_s':60})
         self.assertNotIn('oversized',sample['detail'])
 
     def test_adaptive_sampling_has_hysteresis_and_hard_bounds(self):
@@ -227,7 +240,7 @@ a=sys.argv[1:];s=Path(os.environ['NICX_STATE'])
 Path(a[a.index('--output')+1]).write_text((s/'reply').read_text())
 print('200',end='')
 ''')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         output=self.shell('''credential="$STATE/credential";endpoint=https://fixture.workers.dev;sample_interval=10;upload_interval=30;retry_delay=0;logs_enabled=1;privacy_addresses=0;clock_synced=false
 echo '{}' > "$STATE/pending";echo 0 > "$STATE/pending.drops"
 echo '{"accepted":false}' > "$STATE/reply";upload_batch
@@ -260,7 +273,7 @@ while not (s/'release').exists() and time.monotonic()<limit:time.sleep(.01)
 a=sys.argv[1:];Path(a[a.index('--output')+1]).write_text('{"accepted":true,"config":{"sample_interval":20}}')
 print('200',end='')
 ''')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         output=self.shell('''credential="$STATE/credential";endpoint=https://fixture.workers.dev;sample_interval=10;local_sample_interval=10
 printf '{}\\n' > "$STATE/pending";echo 0 > "$STATE/pending.drops"
 (upload_transport) & pid=$!
@@ -312,7 +325,7 @@ a=sys.argv[1:];s=Path(os.environ['NICX_STATE']);(s/'args.json').write_text(json.
 Path(a[a.index('--output')+1]).write_text('{"accepted":false}')
 print('200',end='')
 ''')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         output=self.shell('credential="$STATE/credential"; endpoint=https://fixture.workers.dev; echo "{}" > "$STATE/pending"; upload_batch; test -s "$STATE/pending" || exit 1; echo retained')
         self.assertIn('retained',output)
         self.assertNotIn('a'*64,(self.state/'args.json').read_text())
@@ -542,7 +555,7 @@ while not (s/'release').exists() and time.monotonic()<limit:time.sleep(.01)
 a=sys.argv[1:];Path(a[a.index('--output')+1]).write_text((s/'reply').read_text())
 print('200',end='')
 ''')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         output=self.shell('''credential="$STATE/credential";endpoint=https://fixture.workers.dev
 request=11111111-1111-4111-8111-111111111111
 snapshot_create "$request" memory
@@ -572,7 +585,7 @@ from pathlib import Path
 s=Path(os.environ['NICX_STATE']);a=sys.argv[1:]
 Path(a[a.index('--output')+1]).write_text((s/'reply').read_text());print('200',end='')
 ''')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         request='11111111-1111-4111-8111-111111111111'
         cases=[
             ({'accepted':True,'diagnostics_accepted':True,'diagnostics_request_id':request},'uploaded','removed'),
@@ -664,7 +677,7 @@ collect_network
 
     def test_snapshot_failed_discard_and_status_attachment(self):
         self.write_tool('curl', '#!/usr/bin/env python3\nimport sys\na=sys.argv[1:]\nopen(a[a.index("--output")+1],"w").write("{}")\nprint("400",end="")\n')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         output=self.shell('''credential="$STATE/credential";endpoint=https://fixture.workers.dev
 request=11111111-1111-4111-8111-111111111111;snapshot_create "$request" memory
 echo '{"request_id":"11111111-1111-4111-8111-111111111111"}' > "$STATE/snapshot.pending"
@@ -690,7 +703,7 @@ echo '{"running":true}' > "$STATE/base";attach_snapshot_status "$STATE/base"
 
     def test_permanent_payload_failure_is_counted_and_unblocks_queue(self):
         self.write_tool('curl', '#!/usr/bin/env python3\nimport sys\na=sys.argv[1:]\nopen(a[a.index("--output")+1],"w").write("{}")\nprint("400",end="")\n')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         output=self.shell('''credential="$STATE/credential";endpoint=https://fixture.workers.dev
 printf '{"samples":[{},{}],"logs":[{}]}\\n' > "$STATE/pending";echo 0 > "$STATE/pending.drops"
 upload_batch
@@ -728,7 +741,7 @@ s=Path(os.environ['NICX_STATE']);(s/'transport.pid').write_text(str(os.getpid())
 time.sleep(20)
 (s/'late-writer').write_text('bad')
 ''')
-        cred=self.state/'credential';cred.write_text('a'*64+'\n');cred.chmod(0o600)
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
         self.shell('''credential="$STATE/credential";endpoint=https://fixture.workers.dev
 echo '{}' > "$STATE/pending"
 (upload_transport) & upload_pid=$!

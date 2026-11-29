@@ -9,24 +9,24 @@ import {MonitorProvider,useMonitor,useQuery} from './data';
 import {db} from './client';
 import {writePreference} from './model';
 const device={id:'device-a',name:'Home',config:{},created_at:'2026-11-25T00:00:00Z'};
-function Probe(){const s=useMonitor();return <div><p>{s.device?.name||'none'}</p><p>{s.history.length} samples</p><p>CPU {s.latest?.cpu_pct}</p><button onClick={()=>s.setRange({from:'2026-11-24T00:00:00Z',to:'2026-11-24T02:00:00Z',live:false,hours:0})}>Historical window</button><button onClick={()=>s.setPaused(!s.paused)}>Toggle pause</button></div>;}
+function Probe(){const s=useMonitor();return <div><p>{s.device?.name||'none'}</p><p>{s.history.length} samples</p><p>CPU {s.latest?.cpu_pct}</p><p>Live CPU {s.liveLatest?.cpu_pct}</p><button onClick={()=>s.setRange({from:'2026-11-24T00:00:00Z',to:'2026-11-24T02:00:00Z',live:false,hours:0})}>Historical window</button><button onClick={()=>s.setPaused(!s.paused)}>Toggle pause</button><button onClick={()=>s.setTheme(s.theme==='dark'?'light':'dark')}>Toggle theme</button></div>;}
 const session={user:{id:'owner-a'}} as Session;
-beforeEach(()=>{vi.clearAllMocks();localStorage.clear();Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});mock.from.mockImplementation((name:string)=>{const builder:Record<string,unknown>={maybeSingle:()=>Promise.resolve({data:name==='metric_samples'?{cpu_pct:9,effective_at:'2026-11-24T01:00:00Z',seq:9}:{cpu_pct:3},error:null}),then:(resolve:(v:unknown)=>unknown,reject:(e:unknown)=>unknown)=>Promise.resolve({data:name==='devices'?[device]:[],error:null}).then(resolve,reject)};for(const method of ['select','eq','is','gte','lt','order','limit'])builder[method]=(...args:unknown[])=>{mock.queries(name,method,...args);return builder;};return builder;});mock.rpc.mockResolvedValue({data:[{cpu_pct:3}],error:null});mock.on.mockReturnValue({subscribe:mock.subscribe});mock.subscribe.mockReturnValue({id:'channel'});mock.channel.mockReturnValue({on:mock.on});});
+beforeEach(()=>{vi.clearAllMocks();localStorage.clear();Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});mock.from.mockImplementation((name:string)=>{const builder:Record<string,unknown>={maybeSingle:()=>Promise.resolve({data:name==='metric_samples'?{cpu_pct:9,effective_at:'2026-11-24T01:00:00Z',seq:9}:{cpu_pct:3},error:null}),then:(resolve:(v:unknown)=>unknown,reject:(e:unknown)=>unknown)=>Promise.resolve({data:name==='devices'?[device]:[],error:null}).then(resolve,reject)};for(const method of ['select','eq','is','gte','lt','order','limit'])builder[method]=(...args:unknown[])=>{mock.queries(name,method,...args);return builder;};return builder;});mock.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='historical_snapshot'?{cpu_pct:9,effective_at:'2026-11-24T01:00:00Z',seq:9}:[{cpu_pct:3}],error:null}));mock.on.mockReturnValue({subscribe:mock.subscribe});mock.subscribe.mockReturnValue({id:'channel'});mock.channel.mockReturnValue({on:mock.on});});
 afterEach(()=>{cleanup();vi.useRealTimers();});
 describe('latest-only live subscription',()=>{
- it('aligns historical snapshots to effective chart time with a deterministic sequence tie-break',async()=>{render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('CPU 3')).toBeTruthy());act(()=>screen.getByText('Historical window').click());await waitFor(()=>expect(screen.getByText('CPU 9')).toBeTruthy());expect(mock.queries).toHaveBeenCalledWith('metric_samples','gte','effective_at','2026-11-24T00:00:00Z');expect(mock.queries).toHaveBeenCalledWith('metric_samples','lt','effective_at','2026-11-24T02:00:00Z');expect(mock.queries).toHaveBeenCalledWith('metric_samples','order','effective_at',{ascending:false});expect(mock.queries).toHaveBeenCalledWith('metric_samples','order','seq',{ascending:false});});
+ it('aligns historical snapshots to effective chart time with a deterministic sequence tie-break',async()=>{render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('CPU 3')).toBeTruthy());act(()=>screen.getByText('Historical window').click());await waitFor(()=>expect(screen.getByText('CPU 9')).toBeTruthy());expect(screen.getByText('Live CPU 3')).toBeTruthy();expect(mock.rpc).toHaveBeenCalledWith('historical_snapshot',{p_device_id:'device-a',p_from:'2026-11-24T00:00:00Z',p_to:'2026-11-24T02:00:00Z'});});
  it('subscribes to the selected router latest row and fetches owner history',async()=>{render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('Home')).toBeTruthy());await waitFor(()=>expect(screen.getByText('1 samples')).toBeTruthy());expect(mock.on).toHaveBeenCalledWith('postgres_changes',{event:'*',schema:'public',table:'device_latest',filter:'device_id=eq.device-a'},expect.any(Function));expect(mock.rpc).toHaveBeenCalledWith('history',expect.objectContaining({p_device_id:'device-a'}));});
  it('removes subscriptions while hidden and reconnects on visibility',async()=>{render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await waitFor(()=>expect(mock.channel).toHaveBeenCalled());Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});act(()=>document.dispatchEvent(new Event('visibilitychange')));expect(mock.removeChannel).toHaveBeenCalled();const calls=mock.channel.mock.calls.length;Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});act(()=>document.dispatchEvent(new Event('visibilitychange')));await waitFor(()=>expect(mock.channel.mock.calls.length).toBeGreaterThan(calls));});
- it('does not poll while the refresh control is paused',async()=>{vi.useFakeTimers();render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await act(async()=>{await vi.advanceTimersByTimeAsync(0);});expect(screen.getByText('1 samples')).toBeTruthy();act(()=>screen.getByText('Toggle pause').click());const calls=mock.rpc.mock.calls.length;await act(async()=>{await vi.advanceTimersByTimeAsync(90000);});expect(mock.rpc.mock.calls.length).toBe(calls);expect(mock.removeChannel).toHaveBeenCalled();});
+ it('does not poll while the refresh control is paused',async()=>{vi.useFakeTimers();render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await act(async()=>{await vi.advanceTimersByTimeAsync(0);});expect(screen.getByText('1 samples')).toBeTruthy();act(()=>screen.getByText('Toggle pause').click());const calls=mock.rpc.mock.calls.length;const deviceReads=mock.from.mock.calls.filter(([table])=>table==='devices').length;await act(async()=>{await vi.advanceTimersByTimeAsync(120000);});act(()=>screen.getByText('Toggle theme').click());await act(async()=>{await vi.advanceTimersByTimeAsync(0);});expect(mock.rpc.mock.calls.length).toBe(calls);expect(mock.from.mock.calls.filter(([table])=>table==='devices')).toHaveLength(deviceReads);expect(mock.removeChannel).toHaveBeenCalled();});
 });
 
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(yes=>{resolve=yes;});return {promise,resolve};}
 function RefreshProbe(){const state=useMonitor();const [message,setMessage]=React.useState('idle');useQuery(()=>db!.from('page_records').select('*').limit(1),[state.device?.id]);return <><Probe/><button onClick={async()=>{setMessage('pending');try{await state.manualRefresh();setMessage('completed');}catch{setMessage('unconfirmed');}}}>Refresh current page</button><span>Refresh {message}</span></>;}
 it('manual refresh awaits both core metrics and current-page reads',async()=>{render(<MonitorProvider session={session}><RefreshProbe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('CPU 3')).toBeTruthy());const history=deferred<{data:{cpu_pct:number}[];error:null}>(),page=deferred<{data:never[];error:null}>();const original=mock.from.getMockImplementation()!;mock.from.mockImplementation((name:string)=>{if(name!=='page_records')return original(name);const builder={select:()=>builder,limit:()=>builder,then:(resolve:(value:unknown)=>unknown,reject:(error:unknown)=>unknown)=>page.promise.then(resolve,reject)};return builder;});mock.rpc.mockReturnValue(history.promise);act(()=>screen.getByText('Refresh current page').click());expect(screen.getByText('Refresh pending')).toBeTruthy();await act(async()=>history.resolve({data:[{cpu_pct:3}],error:null}));expect(screen.getByText('Refresh pending')).toBeTruthy();await act(async()=>page.resolve({data:[],error:null}));await waitFor(()=>expect(screen.getByText('Refresh completed')).toBeTruthy());});
 
-function AlertsProbe(){const s=useMonitor();return <div><span>Alerts {s.openAlerts.length}</span><span>Error {s.error||'none'}</span></div>;}
+function AlertsProbe(){const s=useMonitor();return <div><span>Alerts {s.openAlerts.length}</span><span>Availability {s.alertsAvailable?'ready':'unknown'}</span><span>Error {s.error||'none'}</span></div>;}
 
-it('filters unresolved alerts before limit and retains existing alerts when an alerts read fails',async()=>{let alertsResponse:{data:unknown[]|null;error:{message:string}|null}={data:[{id:'a-1',device_id:'device-a',rule_key:'cpu_pct',severity:'warning',message:'High CPU',opened_at:'2026-11-25T00:00:00Z',resolved_at:null,acknowledged_at:null}],error:null};const original=mock.from.getMockImplementation()!;mock.from.mockImplementation((name:string)=>{if(name!=='alerts')return original(name);const builder:Record<string,unknown>={then:(resolve:(v:unknown)=>unknown,reject:(e:unknown)=>unknown)=>Promise.resolve(alertsResponse).then(resolve,reject)};for(const method of ['select','eq','is','gte','lt','order','limit'])builder[method]=(...args:unknown[])=>{mock.queries(name,method,...args);return builder;};return builder;});const view=render(<MonitorProvider session={session}><Probe/><AlertsProbe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('Alerts 1')).toBeTruthy());expect(mock.queries).toHaveBeenCalledWith('alerts','is','resolved_at',null);expect(mock.queries).toHaveBeenCalledWith('alerts','limit',25);alertsResponse={data:null,error:{message:'Alerts table unavailable'}};act(()=>screen.getByText('Historical window').click());await waitFor(()=>expect(screen.getByText('Error Alerts table unavailable')).toBeTruthy());expect(screen.getByText('Alerts 1')).toBeTruthy();view.unmount();});
+it('filters unresolved alerts before limit and retains existing alerts when an alerts read fails',async()=>{let alertsResponse:{data:unknown[]|null;error:{message:string}|null}={data:[{id:'a-1',device_id:'device-a',rule_key:'cpu_pct',severity:'warning',message:'High CPU',opened_at:'2026-11-25T00:00:00Z',resolved_at:null,acknowledged_at:null}],error:null};const original=mock.from.getMockImplementation()!;mock.from.mockImplementation((name:string)=>{if(name!=='alerts')return original(name);const builder:Record<string,unknown>={then:(resolve:(v:unknown)=>unknown,reject:(e:unknown)=>unknown)=>Promise.resolve(alertsResponse).then(resolve,reject)};for(const method of ['select','eq','is','gte','lt','order','limit'])builder[method]=(...args:unknown[])=>{mock.queries(name,method,...args);return builder;};return builder;});const view=render(<MonitorProvider session={session}><Probe/><AlertsProbe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('Alerts 1')).toBeTruthy());expect(mock.queries).toHaveBeenCalledWith('alerts','is','resolved_at',null);expect(mock.queries).toHaveBeenCalledWith('alerts','limit',25);alertsResponse={data:null,error:{message:'Alerts table unavailable'}};act(()=>screen.getByText('Historical window').click());await waitFor(()=>expect(screen.getByText('Error Alerts table unavailable')).toBeTruthy());expect(screen.getByText('Alerts 1')).toBeTruthy();expect(screen.getByText('Availability unknown')).toBeTruthy();view.unmount();});
 
 it('keeps existing query data mounted during background refreshes without flashing loading',async()=>{
   let generation=0;
@@ -127,7 +127,7 @@ it('refreshes acknowledged alerts in a frozen history window', async () => {
       then: (resolve: (value: unknown) => unknown) => {
         const ackTime = acknowledged ? '2026-11-25T00:00:00Z' : null;
         return (ackTime ? applyAck.promise : Promise.resolve()).then(() => resolve({
-          data: [{ id: 'active-alert', resolved_at: null, acknowledged_at: ackTime }],
+          data: [{ id: 'active-alert', device_id: device.id, resolved_at: null, acknowledged_at: ackTime }],
           error: null,
         }));
       },
@@ -165,4 +165,67 @@ it('resumes periodic polling after a manual request spans the next poll', async 
   expect(screen.getByText('Refresh completed')).toBeTruthy();
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(mock.rpc).toHaveBeenCalledTimes(reads + 1);
+});
+
+it('coalesces a burst of latest-row events and nearby fallback polling into one automatic refresh',async()=>{
+ vi.useFakeTimers();writePreference('refresh-seconds',30);
+ render(<MonitorProvider session={session}><Probe/></MonitorProvider>);
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ const initial=mock.rpc.mock.calls.length;
+ const emit=()=>mock.on.mock.lastCall?.[2]();
+ await act(async()=>{emit();await vi.advanceTimersByTimeAsync(100);});
+ await act(async()=>{emit();await vi.advanceTimersByTimeAsync(100);emit();await vi.advanceTimersByTimeAsync(100);});
+ expect(mock.rpc).toHaveBeenCalledTimes(initial+1);
+ await act(()=>vi.advanceTimersByTimeAsync(30000));
+ expect(mock.rpc).toHaveBeenCalledTimes(initial+2);
+});
+
+
+it('keeps device and alert reads slower than live telemetry and refreshes explicitly',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));writePreference('refresh-seconds',30);
+ render(<MonitorProvider session={session}><RefreshProbe/></MonitorProvider>);
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ const count=(table:string)=>mock.from.mock.calls.filter(([name])=>name===table).length;
+ const devices=count('devices'),alerts=count('alerts'),history=mock.rpc.mock.calls.length;
+ await act(()=>vi.advanceTimersByTimeAsync(30000));
+ expect(mock.rpc.mock.calls.length).toBe(history+1);
+ expect(count('devices')).toBe(devices);expect(count('alerts')).toBe(alerts);
+ await act(()=>vi.advanceTimersByTimeAsync(30000));
+ expect(count('devices')).toBe(devices+1);expect(count('alerts')).toBe(alerts+1);
+ act(()=>screen.getByText('Refresh current page').click());
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ expect(count('devices')).toBe(devices+2);expect(count('alerts')).toBe(alerts+2);
+ expect(screen.getByText('Refresh completed')).toBeTruthy();
+});
+
+it('loads every history page instead of silently truncating at the Data API row cap',async()=>{
+  const pages:number[][]=[];
+  mock.rpc.mockImplementation(()=>({range:(lo:number,hi:number)=>{
+    pages.push([lo,hi]);
+    return Promise.resolve({data:Array.from({length:Math.max(0,Math.min(hi+1,1500)-lo)},(_,i)=>({cpu_pct:3,bucket:new Date(1700000000000+(lo+i)*60000).toISOString()})),error:null});
+  }}));
+  render(<MonitorProvider session={session}><Probe/></MonitorProvider>);
+  await waitFor(()=>expect(screen.getByText('1500 samples')).toBeTruthy());
+  expect(pages).toEqual([[0,999],[1000,1999]]);
+});
+
+it('never exposes the previous router alerts when the newly selected router alert request fails',async()=>{
+ const second={...device,id:'device-b',name:'Other'};
+ const original=mock.from.getMockImplementation()!;
+ mock.from.mockImplementation((name:string)=>{
+  if(name!=='devices'&&name!=='alerts')return original(name);
+  let selected='';
+  const builder:Record<string,unknown>={then:(resolve:(v:unknown)=>unknown,reject:(e:unknown)=>unknown)=>Promise.resolve(name==='devices'?{data:[device,second],error:null}:selected===second.id?{data:null,error:{message:'B alerts unavailable'}}:{data:[{id:'a-1',device_id:device.id,rule_key:'cpu_pct',severity:'critical',message:'A only',opened_at:'2026-11-25T00:00:00Z',resolved_at:null}],error:null}).then(resolve,reject)};
+  for(const method of ['select','eq','is','order','limit'])builder[method]=(...args:unknown[])=>{if(method==='eq'&&args[0]==='device_id')selected=String(args[1]);return builder;};
+  return builder;
+ });
+ function Switch(){const s=useMonitor();return <button onClick={()=>s.selectDevice(second.id)}>Select B</button>;}
+ render(<MonitorProvider session={session}><Probe/><AlertsProbe/><Switch/></MonitorProvider>);
+ await waitFor(()=>expect(screen.getByText('Alerts 1')).toBeTruthy());
+ act(()=>screen.getByText('Select B').click());
+ await waitFor(()=>expect(screen.getByText('Error B alerts unavailable')).toBeTruthy());
+ expect(screen.getByText('Other')).toBeTruthy();
+ expect(screen.getByText('Alerts 0')).toBeTruthy();
+ expect(screen.getByText('Availability unknown')).toBeTruthy();
+ expect(screen.getByText('CPU 3')).toBeTruthy();
 });
