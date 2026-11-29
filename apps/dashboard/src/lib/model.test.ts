@@ -244,3 +244,8 @@ it('uses newer valid live sample timestamps without hiding a later heartbeat',()
  expect(latestSeen(device,{...sample,received_at:'bad'})).toBe(device.last_seen_at);
  expect(latestSeen(null,null)).toBeNull();
 });
+
+it('retains observed historical volume with unknown counts without inventing missing traffic',()=>{
+ const row={sample_count:10,rx_delta_count:null,tx_delta_count:null,rx_bytes_delta:1234,tx_bytes_delta:null,traffic_window_exact:false} as Sample;
+ expect(sumWindowTraffic([row])).toEqual({rx:1234,tx:null,total:null,approximate:true,partial:true});
+});

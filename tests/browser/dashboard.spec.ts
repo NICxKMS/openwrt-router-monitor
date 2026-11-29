@@ -72,6 +72,7 @@ test('owner can log in, inspect real-query pages and use mobile navigation', asy
     else if (path.includes('/auth/v1/user')) body = user;
     else if (path.endsWith('/devices')) body = [router];
     else if (path.endsWith('/device_latest')) body = sample;
+    else if (path.endsWith('/rpc/historical_snapshot')) body = sample;
     else if (path.endsWith('/metric_samples') || path.endsWith('/rpc/history')) body = [sample];
     else if (path.endsWith('/boot_sessions')) body = [{ device_id: device, boot_id: boot, first_seen_at: now, last_seen_at: now, inventory: { firmware: 'SIMULATED FIXTURE' } }];
     await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*', 'Content-Range': '0-0/1' }, body: JSON.stringify(body) });
@@ -256,6 +257,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     else if (path.includes('/auth/v1/user')) body = user;
     else if (path.endsWith('/devices')) body = [router];
     else if (path.endsWith('/device_latest')) body = latest;
+    else if (path.endsWith('/rpc/historical_snapshot')) body = history[history.length-1];
     else if (path.endsWith('/rpc/history')) body = history;
     else if (path.endsWith('/metric_samples')) {
       const bootSamples = firmwareBoots.get(url.searchParams.get('boot_id') ?? '') ?? [];
@@ -272,6 +274,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     else if (path.endsWith('/alert_rules')) body = [{ id: 'r1', device_id: device, metric: 'cpu_pct', operator: 'gt', threshold: 90, sustain_s: 120, hysteresis: 5, cooldown_s: 900, enabled: true }];
     else if (path.endsWith('/client_names')) body = [{ device_id: device, client_id: 'c_living_laptop', name: 'Living Room Laptop' }];
     else if (path.endsWith('/rpc/billing_usage')) body = {cycle_start:new Date(Date.now()-10*86400000).toISOString().slice(0,10),cycle_end:new Date(Date.now()+20*86400000).toISOString().slice(0,10),current:[{role:'wan',rx_bytes:58_000_000_000,tx_bytes:12_000_000_000,coverage_s:82800}],previous:[]};
+    else if (path.endsWith('/bandwidth_history_days')) body = [{device_id:device,day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:18_000_000_000,tx_bytes:2_000_000_000,coverage_s:50000}];
     else if (path.endsWith('/rpc/billing_daily')) body = [{ device_id: device, day: now.slice(0, 10), interface_name: 'eth0', role: 'wan', rx_bytes: 58_000_000_000, tx_bytes: 12_000_000_000, coverage_s: 82800 }];
     else if (path.endsWith('/system_logs')) body = [{ id: 'l1', device_id: device, boot_id: boot, seq: 10, received_at: iso(5), uptime_s: 86100, severity: 4, service: 'dnsmasq', message: 'nameserver 1.1.1.1 resumed normal response', count: 3, first_at: iso(8), last_at: iso(5) }];
     else if (path.endsWith('/diagnostics')) body = [{ id: 'd1', device_id: device, boot_id: boot, created_at: iso(30), object_path: null, payload: { request_id: 'req-1234', memory: { mem_available_kb: 176400 }, packages: diagnosticsRefreshed ? 'refreshed-package - 2' : 'base-files - 1.0\ndnsmasq - 2.90\nnicx-telemetry - 1.0.0-r3' } }];
@@ -333,6 +336,9 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expect(page.getByRole('button', { name: 'Return to Live' })).toBeVisible();
   await expectChart(page, /^Internet speed/);
   await expectChart(page, /^Data consumed per interval/);
+  await expect(page.getByRole('heading',{name:'Imported daily usage (UTC)'})).toBeVisible();
+  await expect(page.getByLabel('Daily usage range')).toHaveValue('30');
+  await expectChart(page,/^Imported UTC daily consumption/);
   await page.screenshot({ path: `test-results/${testInfo.project.name}-light-network-history.png`, fullPage: true });
     await audit(page, `test-results/${testInfo.project.name}-light-network-history.png`);
   await page.getByRole('button', { name: 'Return to Live' }).click();
@@ -500,6 +506,7 @@ test('offline stale banner and empty router state render cleanly', async ({ page
     else if (path.includes('/auth/v1/user')) body = user;
     else if (path.endsWith('/devices')) body = devicesBody;
     else if (path.endsWith('/device_latest')) body = sample;
+    else if (path.endsWith('/rpc/historical_snapshot')) body = sample;
     else if (path.endsWith('/metric_samples') || path.endsWith('/rpc/history')) body = [sample];
     await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*', 'Content-Range': '0-0/1' }, body: JSON.stringify(body) });
   });

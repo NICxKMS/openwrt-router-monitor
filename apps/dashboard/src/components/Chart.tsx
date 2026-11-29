@@ -6,7 +6,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
 import { useMonitor } from '../lib/data';
 import { getSavedZoom, setSavedZoom, subscribeZoomReset } from '../lib/chartZoom';
-import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, type Row, type Sample } from '../lib/model';
+import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, type Row, type Sample } from '../lib/model';
 
 echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
@@ -376,7 +376,7 @@ export default function Chart({
         ];
       } else if (metric === 'network_mib') {
         const peakBytes = data.reduce(
-          (peak, sample) => Math.max(peak, trafficDelta(sample, 'rx') ?? 0, trafficDelta(sample, 'tx') ?? 0),
+          (peak, sample) => Math.max(peak, observedTrafficDelta(sample, 'rx') ?? 0, observedTrafficDelta(sample, 'tx') ?? 0),
           0,
         );
         const useGib = peakBytes >= 1024 ** 3;
@@ -389,7 +389,7 @@ export default function Chart({
             'Downloaded volume (Rx)',
             palette.primary,
             seriesPoints(data, (d) => {
-              const v = trafficDelta(d, 'rx');
+              const v = observedTrafficDelta(d, 'rx');
               return v !== null ? v / divisor : null;
             }),
           ),
@@ -397,7 +397,7 @@ export default function Chart({
             'Uploaded volume (Tx)',
             palette.secondary,
             seriesPoints(data, (d) => {
-              const v = trafficDelta(d, 'tx');
+              const v = observedTrafficDelta(d, 'tx');
               return v !== null ? v / divisor : null;
             }),
           ),

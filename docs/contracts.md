@@ -35,7 +35,8 @@ Dashboard uses Supabase browser publishable/anon key + user session. Tables (sna
 - `alerts`: id,device_id,rule_key,severity,message,opened_at,resolved_at,acknowledged_at.
 - `alert_rules`: id,device_id,metric,operator,threshold,sustain_s,hysteresis,cooldown_s,enabled.
 - `metric_rollups`: device_id,resolution_s,bucket,sample_count,cpu_min,cpu_max,cpu_sum,mem_available_min,mem_available_max,mem_available_sum,temp_min,temp_max,temp_sum,rx_bytes,tx_bytes,coverage_s.
-- `bandwidth_daily`: device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s.
+- `bandwidth_buckets`: quarter-hour observed uplink byte totals and coverage.
+- `bandwidth_history_days`: imported original UTC day totals, cutover timestamp and frozen recovered overlap. Owner-readable only; no fabricated sub-day allocations. The retired `bandwidth_daily` table is an offline migration source only.
 - `client_names`: device_id,client_id,name; identifiers only local anonymized IDs.
 
 Read RPC `history(p_device_id uuid,p_from timestamptz,p_to timestamptz) → [{bucket,cpu_pct,cpu_min,cpu_max,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta,elapsed_s,sample_count,rx_delta_count,tx_delta_count,traffic_window_exact}]` auto resolution and owner auth required. The dashboard labels window totals approximate when raw intervals cross the start or retained rollups cannot align to the requested boundaries. Recent raw detail via metric_samples query limited 360 rows; logs cursor on received_at+id (bounded pages). Firmware comparison from boot_sessions and metric_samples/rollups, matched uptime observation windows and explicit confounder caveats.
@@ -47,3 +48,5 @@ History uses raw samples for ranges up to three hours within the configured rete
 `device_latest` merges sparse detail keys within the same boot. Archive paths use `deviceUUID/uniqueArchiveUUID.json.gz`. Replacing an archive queues the previous object. The `apikey` header carries the modern Supabase backend secret and `Authorization` carries user JWTs.
 
 Effective cadence is reported in each sample as `detail.cadence.{sample_s,upload_s,connectivity_s,detail_s}`. These are local/adaptive intervals, not remote execution settings. Alert evaluation bounds them independently and uses three observation intervals for continuity gaps; legacy samples fall back to bounded elapsed time and cloud defaults. Missing capabilities still do not indicate failure.
+
+Historical snapshots use the last retained raw observation in the requested window and the most recent collector fragments from the same boot, no more than two hours before that observation and never outside the selected range. The dashboard reads paginated history in timestamp order; observed traffic sums with missing validity counts are labeled incomplete rather than hidden or treated as exact rates. Billing cycles reconcile imported UTC day totals against their frozen cutover overlap only where the source interval fits wholly within the cycle. A partial boundary is disclosed as unallocated.

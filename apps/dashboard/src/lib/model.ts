@@ -180,13 +180,22 @@ export function sumTrafficBytes(samples: TrafficSample[]): { rx: number | null; 
   return { rx: rxComplete ? rx : null, tx: txComplete ? tx : null, total: rxComplete && txComplete ? rx + tx : null };
 }
 
-export function sumWindowTraffic(samples: Sample[]) {
+/** Stored sums are observed amounts even if the original validity count has expired.
+ * Never use an incomplete sum as an exact speed or complete window total. */
+export function observedTrafficDelta(sample: TrafficSample,direction:'rx'|'tx'):number|null {
+  const value=num(sample[`${direction}_bytes_delta`]);
+  return value!==null&&value>=0?value:null;
+}
+export function sumWindowTraffic(samples: Sample[]):({rx:number|null;tx:number|null;total:number|null;approximate:boolean;partial?:boolean})|null {
   const totals = sumTrafficBytes(samples);
-  if (!totals) return null;
-  return {
-    ...totals,
-    approximate: samples.some((sample) => sample.traffic_window_exact !== true),
+  if(totals&&totals.total!==null)return {...totals,approximate:samples.some(s=>s.traffic_window_exact!==true)};
+  const sum=(direction:'rx'|'tx')=>{
+    const values=samples.map(s=>observedTrafficDelta(s,direction)).filter((n):n is number=>n!==null);
+    return values.length?values.reduce((a,b)=>a+b,0):null;
   };
+  const rx=sum('rx'),tx=sum('tx');
+  if(rx===null&&tx===null)return null;
+  return {rx,tx,total:rx===null||tx===null?null:rx+tx,approximate:true,partial:true};
 }
 
 export function bucketCadenceLabel(samples: Sample[]): string {

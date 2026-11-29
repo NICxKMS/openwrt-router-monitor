@@ -563,8 +563,7 @@ function Shell() {
                 <div className="history-banner" role="status">
                   <Clock size={15} />
                   <span>
-                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Gauges show the last
-                    retained raw observation in this range.
+                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Gauges show the last retained raw observation; detailed panels use the latest retained collector fragments from the same boot within this range.
                   </span>
                   <Button
                     variant="outline"

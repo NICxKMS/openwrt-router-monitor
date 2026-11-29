@@ -643,3 +643,61 @@ test('quota increases respect the highest observed breach despite missing ledger
   await rpc('maintenance_tick',[]);assert.equal(await active(),1);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });
+
+test('imported UTC history reconciles frozen overlap once, excludes ambiguous cycle edges and stays owner-only',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name,config) values($1,'IMPORTED',jsonb_build_object('billing_timezone','UTC','billing_day',1)) returning id",[owner]))[0].id;
+ const now=new Date(),day=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()-1)),dayText=day.toISOString().slice(0,10);
+ const cutoff=new Date(day.getTime()+12*3600000),bucket=new Date(day.getTime()+3600000);
+ // Choose a cycle containing the previous UTC date even on the first of a month.
+ const asOf=new Date(day.getTime()+18*3600000);
+ try{
+  await q("insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s,uncertain_intervals) values($1,$2,'wan','wan',150,35,600,1)",[id,bucket]);
+  await q("insert into public.bandwidth_daily(device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s) values($1,$2,'wan','wan',400,80,800)",[id,dayText]);
+  await db.exec('begin');
+  await q("create temp table migration_cutover on commit drop as select $1::timestamptz cutoff",[cutoff]);
+  await db.exec("create temp table recovered_daily_at_cutover(device_id uuid,day date,interface_name text,role text,recovered_rx_bytes numeric,recovered_tx_bytes numeric) on commit drop");
+  await q("insert into recovered_daily_at_cutover values($1,$2,'wan','wan',100,30)",[id,dayText]);
+  const sql=readFileSync(new URL('../../scripts/import-bandwidth-history.sql',import.meta.url),'utf8');
+  await db.exec(sql);await db.exec(sql);
+  const usage=await rpc('billing_usage',[id,asOf]);
+  assert.equal(Number(usage.current[0].rx_bytes),450);
+  assert.equal(Number(usage.current[0].tx_bytes),85);
+  assert.equal(Number(usage.current[0].historical_days),1);
+  assert.equal(Number(usage.current[0].historical_rx_adjustment),300);
+  assert.equal(Number(usage.current[0].unallocated_history_days),0);
+  await db.exec("set local role authenticated; set local request.jwt.claim.sub='"+other+"'");
+  assert.equal((await q('select * from public.bandwidth_history_days')).length,0);
+  await db.exec("reset role; set local request.jwt.claim.sub='"+owner+"'");
+  await db.exec('set local role authenticated');
+  assert.equal((await q('select * from public.bandwidth_history_days where device_id=$1',[id])).length,1);
+  await db.exec('reset role');
+  // The first day of an offset billing cycle may overlap but cannot be split.
+  await q("update public.devices set config=jsonb_build_object('billing_timezone','America/New_York','billing_day',$2::int) where id=$1",[id,day.getUTCDate()]);
+  const boundary=await rpc('billing_usage',[id,asOf]);
+  assert.equal(Number(boundary.current[0].historical_days),0);
+  assert.equal(Number(boundary.current[0].unallocated_history_days),1);
+  await db.exec('rollback');
+ }finally{await db.exec('reset role');await db.exec('rollback');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('historical sparse snapshot retains same-boot fragments but never reads before range or beyond anchor',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SPARSE HISTORY') returning id",[owner]))[0].id;
+ const oldBoot='10000000-0000-4000-8000-000000000009', now=Date.now(),time=(offset)=>new Date(now+offset*1000);
+ const insert=async(b,seq,offset,detail)=>q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,$3,$4,$5,$6)',[id,b,seq,time(offset),seq*10,JSON.stringify(detail)]);
+ try{
+  await insert(boot,1,-200,{outside:true});
+  await insert(oldBoot,2,-100,{foreign_boot:true});
+  await insert(boot,3,-80,{wifi:{radios:[{name:'wlan0'}]},wifi_uptime_s:30,memory:{old:true}});
+  await insert(boot,4,-50,{memory:{new:true},detail_uptime_s:40});
+  await insert(boot,5,-30,{cpu:{cores:{cpu0:3}}});
+  await insert(boot,6,-5,{future:true});
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  const snap=await rpc('historical_snapshot',[id,time(-120),time(-10)]);
+  assert.equal(Number(snap.seq),5);assert.deepEqual(snap.detail.wifi,{radios:[{name:'wlan0'}]});
+  assert.deepEqual(snap.detail.memory,{new:true});assert.equal(snap.detail.wifi_uptime_s,30);
+  for(const key of ['outside','foreign_boot','future'])assert.equal(key in snap.detail,false);
+  assert.equal(await rpc('historical_snapshot',[id,time(-300),time(-250)]),null);
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('historical_snapshot',[id,time(-120),time(-10)]),/owned/i);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});

@@ -17,6 +17,7 @@ import {
   sentenceCase,
   sumWindowTraffic,
   trafficDelta,
+  observedTrafficDelta,
   timeRangeKey,
   type Row,
   type Sample,
@@ -170,7 +171,7 @@ export function HistoryChart({
               </>
             )}
             {trafficTotals && (
-              <span>{trafficTotals.approximate ? 'Approximate window volume' : 'Window volume'} <strong>{bytes(trafficTotals.total)}</strong>{trafficTotals.total === null && ' (incomplete data)'}</span>
+              <span>{trafficTotals.approximate ? 'Approximate window volume' : 'Window volume'} <strong>{bytes(trafficTotals.total)}</strong>{(trafficTotals.total === null || trafficTotals.partial) && ' (incomplete observed data)'}</span>
             )}
           </>
         );
@@ -180,7 +181,7 @@ export function HistoryChart({
         <>
           <span>{trafficTotals.approximate ? 'Approx. downloaded (↓)' : 'Downloaded (↓)'} <strong>{bytes(trafficTotals.rx)}</strong></span>
           <span>{trafficTotals.approximate ? 'Approx. uploaded (↑)' : 'Uploaded (↑)'} <strong>{bytes(trafficTotals.tx)}</strong></span>
-          <span>{trafficTotals.approximate ? 'Approximate combined total' : 'Combined total'} <strong>{bytes(trafficTotals.total)}</strong>{trafficTotals.total === null && ' (incomplete data)'}</span>
+          <span>{trafficTotals.approximate ? 'Approximate combined total' : 'Combined total'} <strong>{bytes(trafficTotals.total)}</strong>{(trafficTotals.total === null || trafficTotals.partial) && ' (incomplete observed data)'}</span>
           {cadence && <span>Resolution <strong>{cadence}</strong></span>}
         </>
       );
@@ -189,7 +190,7 @@ export function HistoryChart({
 
   const hasValues = history.some(d => {
     if (activeMetric === 'network_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null || rate(trafficDelta(d,'tx'),d.elapsed_s)!==null;
-    if (activeMetric === 'network_mib') return trafficDelta(d,'rx')!==null || trafficDelta(d,'tx')!==null;
+    if (activeMetric === 'network_mib') return observedTrafficDelta(d,'rx')!==null || observedTrafficDelta(d,'tx')!==null;
     if (activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct') return num(d.mem_available_kb)!==null;
     if (activeMetric==='rx_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null;
     return num(d[activeMetric as keyof Sample])!==null;
@@ -248,10 +249,10 @@ export function HistoryChart({
   );
 }
 
-export function DailyTrafficChart({ rows: dailyRows, billingTimezone }: { rows: Row[]; billingTimezone: string }) {
+export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=false }: { rows: Row[]; billingTimezone: string; imported?:boolean }) {
   return (
     <Suspense fallback={<div className="loading">Loading chart…</div>}>
-      <Chart data={NO_SAMPLES} dailyRows={dailyRows} billingTimezone={billingTimezone} metric="daily_traffic" label="Daily internet consumption" height={220} group="daily" />
+      <Chart data={NO_SAMPLES} dailyRows={dailyRows} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
     </Suspense>
   );
 }

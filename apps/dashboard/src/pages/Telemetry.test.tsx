@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Row } from '../lib/model';
 
@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   monitor: {} as Record<string, unknown>,
   clientNames: [] as { device_id: string; client_id: string; name: string }[],
   bandwidthDaily: [] as Row[],
+  importedDays: [] as Row[],
 }));
 
 vi.mock('../lib/client', () => ({
@@ -30,7 +31,7 @@ vi.mock('../lib/client', () => ({
       return Promise.resolve({data:{cycle_start:start,cycle_end:end,current:totals,previous:[]},error:null});
     },
     from: (table: string) => {
-      let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_daily' ? fixture.bandwidthDaily : [];
+      let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_history_days' ? fixture.importedDays : [];
       const builder = {
         select: () => builder,
         eq: (column: string, value: string) => {
@@ -130,6 +131,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixture.clientNames = [{ device_id: 'dev-1', client_id: 'salt_client_abc', name: 'Workstation' }];
   fixture.bandwidthDaily = [];
+  fixture.importedDays = [];
   fixture.monitor = {
     device: { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: {} },
     latest: sample,
@@ -267,8 +269,10 @@ describe('structured telemetry views', () => {
 
     const { rerender } = render(<Network />);
     expect(await screen.findByText('124 GB used of 200 GB')).toBeInTheDocument();
-    expect(screen.getAllByText('2026-01-31')).toHaveLength(4);
-    expect(screen.queryByText('2026-01-30')).toBeNull();
+    expect(await screen.findAllByText('2026-01-31')).toHaveLength(4);
+    expect(screen.getAllByText('2026-01-30')).toHaveLength(4);
+    fireEvent.change(screen.getByLabelText('Daily usage range'),{target:{value:'selected'}});
+    await waitFor(()=>expect(screen.queryByText('2026-01-30')).toBeNull());
 
     fixture.monitor.range = { ...range, from: '2026-01-30T12:00:00Z', hours: 24 };
     rerender(<Network />);
@@ -416,4 +420,17 @@ describe('deep system telemetry', () => {
     expect(screen.getByRole('row', { name: 'Low priority — 0%' })).toBeInTheDocument();
     expect(screen.getByTitle('Per-core CPU collector ran 100s before the latest core sample')).toBeInTheDocument();
   });
+});
+
+it('shows original UTC imports separately from the rolling local calendar and never adds their rows',async()=>{
+  vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+  fixture.monitor.refreshAt=Date.now();
+  fixture.monitor.range={from:'2026-11-29T10:00:00Z',to:'2026-11-29T16:00:00Z',live:true,hours:6};
+  fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-28',interface_name:'wan',role:'wan',rx_bytes:200,tx_bytes:100}];
+  fixture.importedDays=[{device_id:'dev-1',day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:400,tx_bytes:80,coverage_s:600}];
+  render(<Network/>);
+  expect(await screen.findByText('2026-11-28')).toBeInTheDocument();
+  expect(await screen.findByText('2026-11-25')).toBeInTheDocument();
+  expect(screen.getByRole('heading',{name:'Imported daily usage (UTC)'})).toBeInTheDocument();
+  expect(screen.getByText(/must not be added to it/)).toBeInTheDocument();
 });

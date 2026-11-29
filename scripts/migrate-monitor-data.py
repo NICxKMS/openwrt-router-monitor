@@ -35,7 +35,7 @@ def main():
         parser.error('--apply requires --archive-dir')
     if not os.environ.get('PGSERVICE') and not os.environ.get('PGHOST'):
         parser.error('Set PGSERVICE or PGHOST explicitly to select the database; never put passwords on the command line.')
-    sql = (ROOT / 'migrate-monitor-data.sql').read_text()
+    sql = (ROOT / 'migrate-monitor-data.sql').read_text() + '\n' + (ROOT / 'snapshot-recovered-ledger.sql').read_text() + '\n' + (ROOT / 'import-bandwidth-history.sql').read_text()
     # The only interpolation is a validated UTC datetime rendered by Python.
     sql = sql.replace('/* CUTOVER */', "'" + cutoff.isoformat() + "'::timestamptz")
     transaction = 'BEGIN;\nSET LOCAL lock_timeout=\'5s\';\nSET LOCAL statement_timeout=\'120s\';\n' + sql

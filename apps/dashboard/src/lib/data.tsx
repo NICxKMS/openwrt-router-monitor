@@ -264,9 +264,26 @@ export function MonitorProvider({ session, children }: { session: Session; child
           toMs>=cache.to&&Date.now()-cache.fullAt<300000&&tailStart>fromMs&&tailStart<toMs&&
           cache.rows.length>0&&cache.rows.every(row=>Number.isFinite(Date.parse(String(row.bucket))));
         const historyArgs={p_device_id:device.id,p_from:current.from,p_to:current.to};
-        const historyRequest=cancellable(incremental
-          ?db!.rpc('history_tail',{...historyArgs,p_tail_from:new Date(tailStart).toISOString()})
-          :db!.rpc('history',historyArgs));
+        const readHistory=async()=>{
+          const result:Sample[]=[];
+          const pageSize=1000;
+          // A fixed interval is shared across pages. Read each page in server order.
+          for(let offset=0;offset<10000;offset+=pageSize){
+            controller.signal.throwIfAborted();
+            const request=incremental
+              ?db!.rpc('history_tail',{...historyArgs,p_tail_from:new Date(tailStart).toISOString()})
+              :db!.rpc('history',historyArgs);
+            const paged=typeof request.range==='function';
+            const ordered=typeof request.order==='function'?request.order('bucket',{ascending:true}):request;
+            const page=await cancellable(paged?ordered.range(offset,offset+pageSize-1):ordered);
+            if(page.error)return {data:null,error:page.error};
+            const rows=(page.data||[]) as Sample[];
+            result.push(...rows);
+            if(!paged||rows.length<pageSize)return {data:result,error:null};
+          }
+          throw new Error("History exceeds the supported observation limit. Select a shorter window.");
+        };
+        const historyRequest=readHistory();
         const event=realtimeLatest.current;
         realtimeLatest.current=null;
         const latestRequest=range.live&&pendingManual.current===0&&event?.deviceId===device.id&&currentEvent(event.sample,lastLatest.current?.deviceId===device.id?lastLatest.current.sample:null)
@@ -284,21 +301,12 @@ export function MonitorProvider({ session, children }: { session: Session; child
             historyRequest,
             range.live
               ? Promise.resolve({ data: null, error: null })
-              : cancellable(db!
-                  .from('metric_samples')
-                  .select('*')
-                  .eq('device_id', device.id)
-                  .gte('effective_at', range.from)
-                  .lt('effective_at', range.to)
-                  .order('effective_at', { ascending: false })
-                  .order('seq', { ascending: false })
-                  .limit(1)
-                  .maybeSingle()),
+              : cancellable(db!.rpc('historical_snapshot',{p_device_id:device.id,p_from:range.from,p_to:range.to})),
             alertsRequest,
           ]),
         );
         if(active&&alertsResult.error){setAlertsDevice('');alertCache.current=null;}
-        const error = latestResult.error || historyResult.error || snapshotResult.error || alertsResult.error;
+        const error = latestResult.error || historyResult.error || snapshotResult.error;
         if (error) throw new Error(error.message);
         if (!active) throw new Error('Refresh superseded by a newer request.');
         loadedWindowRef.current = windowKey;
@@ -316,6 +324,12 @@ export function MonitorProvider({ session, children }: { session: Session; child
           :receivedHistory;
         historyCache.current={key:windowKey,rows:nextHistory,to:toMs,fullAt:incremental&&cache?cache.fullAt:Date.now(),manualEpoch};
         setHistory((prev) => (sameSnapshot(prev, nextHistory) ? prev : nextHistory));
+        if(alertsResult.error){
+          setAlertsDevice('');alertCache.current=null;
+          // Keep valid history/latest data visible even when the independent alert read fails.
+          setMetricError(alertsResult.error.message);
+          throw new Error(alertsResult.error.message);
+        }
         const alertRows = Array.isArray(alertsResult.data) ? (alertsResult.data as AlertRecord[]) : [];
         const nextAlerts = alertRows.filter((a) => a && typeof a.id === 'string' && !a.resolved_at);
         if(!reuseAlerts)alertCache.current={key:windowKey,epoch:alertEpoch,manual:manualEpoch,at:Date.now(),rows:nextAlerts};

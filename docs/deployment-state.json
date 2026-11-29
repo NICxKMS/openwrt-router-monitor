@@ -25,7 +25,8 @@
     "nicx_20261129125532_quota_and_offline_safety",
     "nicx_20261129132546_effective_freshness_window",
     "nicx_20261129134552_router_timezone",
-    "nicx_20261129143023_review_quota_timezone"
+    "nicx_20261129143023_review_quota_timezone",
+    "nicx_20261129161247_historical_bandwidth_imports"
   ],
   "backend_key_type": "modern opaque secret in Worker secret storage",
   "verified": [
@@ -60,20 +61,24 @@
     "hosted production public-table RLS and private diagnostic bucket verified",
     "direct authorized SSH hardware checks and matched-duration household-traffic CPU/RAM observation",
     "Beta 4 memory snapshot request UUID matched actual diagnostic and positive durable receipt",
-    "service restart resumed accepted ingestion without networking changes"
+    "service restart resumed accepted ingestion without networking changes",
+    "production 20th migration and offline import restored five original UTC daily totals with 49,240,383,622 net additional historical bytes",
+    "verified exact recovered overlap via isolated backup replay and checksum",
+    "local application-table restore and 20 archived row counts verified",
+    "controlled agent-only transport failure preserved immutable batch, no drops, automatic alert recovery and one receipt"
   ],
   "pending": [
     "authenticated modern-dashboard interaction and live Realtime delivery",
-    "long-term quota observation and controlled outage/reboot recovery",
+    "long-term quota observation and real WAN outage/reboot recovery",
     "controlled routing/Wi-Fi benchmarks and unique process-tree memory attribution",
     "isolated Beta Worker deployment requires separate backend secret",
-    "full database restore rehearsal in isolated environment",
+    "full managed Auth/Storage restore rehearsal in isolated Supabase environment",
     "release publication and merge approval"
   ],
-  "worker_version": "88bcf0a5-4c4d-40c7-b71b-b45dfa038af1",
+  "worker_version": "b7d0fe12-13d4-4cfa-bf02-19c889651c95",
   "openwrt_package_release": "1.1.0_beta4-r1",
   "deferred_by_owner": [
     "Telegram setup and notification recipient verification"
   ],
-  "deployed_source_commit": "f55f0567eea603e6e07e19c154a90b7b5fef6760"
+  "deployed_source_commit": "f8267d8b06cbfebcfddf3b5dbcec0db8e2d7f3f0"
 }
