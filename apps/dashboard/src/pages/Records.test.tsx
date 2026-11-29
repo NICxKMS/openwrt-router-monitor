@@ -62,3 +62,14 @@ for(const [name,Page] of [['logs',Logs],['diagnostics',Diagnostics]] as const){
   await waitFor(()=>expect(exportButtons().every(button=>!button.disabled)).toBe(true));
  });
 }
+
+it('quick log filters do not submit unrelated uncommitted search text',async()=>{
+ render(<Logs/>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Next 50'})).not.toBeDisabled());
+ fireEvent.change(screen.getByLabelText('Message contains'),{target:{value:'unsubmitted draft'}});
+ expect(screen.getByText(/Filter edits are not applied yet/)).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Error+'}));
+ await waitFor(()=>expect(fixture.queries).toHaveBeenCalledWith('system_logs','lte','severity',3));
+ expect(fixture.queries).not.toHaveBeenCalledWith('system_logs','ilike','message','%unsubmitted draft%');
+ expect(screen.getByLabelText('Message contains')).toHaveValue('unsubmitted draft');
+});

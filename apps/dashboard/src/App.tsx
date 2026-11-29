@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { MonitorProvider, useMonitor } from './lib/data';
-import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, latestSeen } from './lib/model';
+import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, latestSeen, type TimeRange } from './lib/model';
 import { Button, Card, Empty, Input, Notice } from './components/ui/primitives';
 import { ObservationTime } from './components/Shared';
 import { SectionIndex, useNavigationDrawer } from './components/Workspace';
@@ -42,6 +42,7 @@ import { ActionButton, ActionForm, ActionProvider, ActionSubmit } from './compon
 import { assertResult, withTimeout } from './lib/async';
 const Overview=lazy(()=>import('./pages/Overview').then(m=>({default:m.Overview})));
 import { Enrollment } from './components/Enrollment';
+import { InvestigationContext } from './components/IncidentEvidence';
 
 // Load detailed route groups only when the user visits them; chart rendering
 // remains independently lazy. No new dependencies or data subscriptions.
@@ -75,7 +76,7 @@ const pages = [
 const navGroups = ['Workspace', 'Internet & network', 'System resources', 'Troubleshoot', 'Manage'] as const;
 const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (readonly [string,string])[]>> = {
   'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
-  Memory: [['History','Available memory'],['RAM accounting','Linux RAM accounting'],['Processes','Top processes (RSS)'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
+  Memory: [['History','Available memory'],['RAM accounting','Linux RAM accounting'],['Services','Service and process memory'],['Processes','Top processes (RSS)'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
   Network: [['Billing cycle','Billing cycle'],['Daily usage','Daily internet usage'],['Speed','Internet speed (Rx & Tx)'],['SQM','SQM and queue disciplines']],
   'Wi-Fi': [['Radios','Radios and channel state'],['Connected devices','Associated stations'],['Capabilities','Wireless & acceleration capabilities']],
   'Internet & ISP': [['Reachability','Internet reachability'],['Speed','WAN link speed (Rx & Tx)']],
@@ -282,6 +283,21 @@ function Shell() {
   } = state;
 
   const [page, setPage] = useState(readPage);
+  const [returnContext,setReturnContext]=useState<{deviceId:string;range:TimeRange;href:string}|null>(null);
+  const investigation=device&&returnContext?.deviceId===device.id?returnContext:null;
+  useEffect(()=>{setReturnContext(null);},[device?.id]);
+  const investigate=(next:TimeRange,href:string)=>{
+    if(!device)return;
+    const previous={deviceId:device.id,range,href:location.hash||'#Overview'};
+    setReturnContext(old=>old?.deviceId===device.id?old:previous);
+    setRange(next);location.hash=href;
+  };
+  const restoreInvestigation=()=>{
+    if(!investigation)return;
+    setRange(investigation.range.live?nowRange(investigation.range.hours):investigation.range);
+    location.hash=investigation.href;
+    setReturnContext(null);
+  };
   const [menu, setMenu] = useState(false);
   const closeMenu = useCallback(() => setMenu(false), []);
   const { drawer, trigger } = useNavigationDrawer(menu, closeMenu);
@@ -339,6 +355,7 @@ function Shell() {
   };
 
   return (
+    <InvestigationContext.Provider value={investigate}>
     <div className="app-shell">
       <a
         className="skip-link"
@@ -484,7 +501,7 @@ function Shell() {
                       aria-pressed={range.live && range.hours === h}
                       key={h}
                       onClick={() => {
-                        setRange(nowRange(h));
+                        setReturnContext(null);setRange(nowRange(h));
                         setCustom(false);setRangeControlsOpen(false);
                       }}
                     >
@@ -541,7 +558,7 @@ function Shell() {
                       return;
                     }
                     setRangeError('');
-                    setRange({ from:start,to:end,live:false,hours:0 });
+                    setReturnContext(null);setRange({ from:start,to:end,live:false,hours:0 });
                     setCustom(false);setRangeControlsOpen(false);
                   }}
                 >
@@ -573,11 +590,13 @@ function Shell() {
                 <div className="history-banner" role="status">
                   <Clock size={15} />
                   <span>
-                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Showing retained observations, not current readings.
+                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Showing retained observations, not current readings. Current alerts and billing remain independent.
                   </span>
+                  {investigation&&<Button variant="outline" onClick={restoreInvestigation}>Restore previous view</Button>}
                   <Button
                     variant="outline"
                     onClick={() => {
+                      setReturnContext(null);
                       setRange(nowRange(6));
                       setCustom(false);setRangeControlsOpen(false);
                     }}
@@ -655,5 +674,6 @@ function Shell() {
         </nav>
       </div>
     </div>
+    </InvestigationContext.Provider>
   );
 }

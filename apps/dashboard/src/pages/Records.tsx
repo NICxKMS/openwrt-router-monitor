@@ -21,6 +21,7 @@ import {
 } from '../lib/model';
 import { Button, Card, Empty, Input, Notice, QueryState } from '../components/ui/primitives';
 import { ComparisonChart, DataTable, Export, Fields } from '../components/Shared';
+import { IncidentEvidence } from '../components/IncidentEvidence';
 import { ActionButton, ActionForm, ActionStatus, ActionSubmit, useAction } from '../components/Actions';
 
 const severity = ['Emergency', 'Alert', 'Critical', 'Error', 'Warning', 'Notice', 'Info', 'Debug'];
@@ -66,12 +67,13 @@ export function Logs() {
 
   const data = (q.data || []).slice(0, 50) as Row[];
   const hasFilters = applied.level !== '7' || applied.service !== '' || applied.search !== '';
+  const draftChanged=level!==applied.level||service!==applied.service||search!==applied.search;
 
   const applyQuick = (next: Partial<typeof applied>) => {
-    const merged = { level, service, search, ...next };
-    setLevel(merged.level);
-    setService(merged.service);
-    setSearch(merged.search);
+    const merged = { ...applied, ...next };
+    if(next.level!==undefined)setLevel(next.level);
+    if(next.service!==undefined)setService(next.service);
+    if(next.search!==undefined)setSearch(next.search);
     setApplied(merged);
   };
 
@@ -114,7 +116,7 @@ export function Logs() {
             {label}
           </button>
         ))}
-        {hasFilters && (
+        {(hasFilters||draftChanged) && (
           <Button
             type="button"
             variant="ghost"
@@ -155,6 +157,8 @@ export function Logs() {
           {q.loading ? 'Loading logs…' : 'Apply filters'}
         </Button>
       </form>
+      {draftChanged&&<p className="small muted log-filter-note">Filter edits are not applied yet. Select Apply filters to search the selected time window.</p>}
+      {hasFilters&&<div className="applied-filters" aria-label="Applied log filters"><span className="small muted">Showing</span>{applied.level!=='7'&&<span className="badge">{severity[Number(applied.level)]} and higher</span>}{applied.service&&<span className="badge">Service: {applied.service}</span>}{applied.search&&<span className="badge">Message: {applied.search}</span>}</div>}
 
       <QueryState
         {...q}
@@ -493,7 +497,7 @@ export function Alerts() {
         .from('alerts')
         .select('id,device_id,rule_key,severity,message,opened_at,resolved_at,acknowledged_at')
         .eq('device_id', device!.id)
-        .order('opened_at', { ascending: false })
+        .order('opened_at', { ascending: false }).order('id',{ascending:false})
         .range(page * 50, page * 50 + 50);
       if (status === 'open') query = query.is('resolved_at', null);
       return query;
@@ -505,9 +509,9 @@ export function Alerts() {
   return (
     <>
     <div className="record-overview incident-overview">
-      <div><span>Open incidents (recent)</span><strong>{alertsAvailable?openAlerts.length:'—'}</strong></div>
-      <div><span>Critical in recent list</span><strong className="critical-number">{alertsAvailable?openAlerts.filter(a=>a.severity==='critical').length:'—'}</strong></div>
-      <div><span>Awaiting acknowledgment</span><strong>{alertsAvailable?openAlerts.filter(a=>!a.acknowledged_at).length:'—'}</strong></div>
+      <div><span>Open incidents (loaded)</span><strong>{alertsAvailable?openAlerts.length:'—'}</strong></div>
+      <div><span>Critical (loaded)</span><strong className="critical-number">{alertsAvailable?openAlerts.filter(a=>a.severity==='critical').length:'—'}</strong></div>
+      <div><span>Awaiting acknowledgment (loaded)</span><strong>{alertsAvailable?openAlerts.filter(a=>!a.acknowledged_at).length:'—'}</strong></div>
     </div>
     <Card
       title="Alerts"
@@ -579,8 +583,8 @@ export function Alerts() {
             {
               key: 'id',
               label: 'Action',
-              render: (v, row) =>
-                !row.acknowledged_at && (
+              render: (v, row) => <div className="incident-actions"><IncidentEvidence ruleKey={row.rule_key} openedAt={row.opened_at}/>{
+                !row.resolved_at && !row.acknowledged_at && (
                   <ActionButton
                     actionKey={`ack:${v}`}
                     pendingLabel="Acknowledging…"
@@ -593,7 +597,7 @@ export function Alerts() {
                   >
                     Acknowledge
                   </ActionButton>
-                ),
+                )}</div>,
             },
           ]}
         />

@@ -113,3 +113,17 @@ it('retries a failed chart initialization locally',()=>{
  expect(screen.queryByRole('alert')).toBeNull();
  expect(mock.instances).toHaveLength(1);
 });
+
+it('allows panning to small remaining gaps at either edge',()=>{
+ render(<Chart data={[]} metric="cpu_pct" label="Edge" group="edge-test"/>);
+ const emit=(start:number,end:number)=>{mock.getOption.mockReturnValue({dataZoom:[{start,end}]});React.act(()=>mock.on.mock.calls.find(([name])=>name==='datazoom')?.[1]());};
+ emit(.5,1.5);
+ expect(screen.getByRole<HTMLButtonElement>('button',{name:'Edge earlier data'}).disabled).toBe(false);
+ emit(0,1);
+ expect(screen.getByRole<HTMLButtonElement>('button',{name:'Edge earlier data'}).disabled).toBe(true);
+ emit(98.5,99.5);
+ fireEvent.click(screen.getByRole('button',{name:'Edge later data'}));
+ expect(mock.dispatchAction).toHaveBeenLastCalledWith({type:'dataZoom',dataZoomId:'x-zoom-inside',start:99,end:100});
+ emit(99,100-1e-10);
+ expect(screen.getByRole<HTMLButtonElement>('button',{name:'Edge later data'}).disabled).toBe(true);
+});

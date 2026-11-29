@@ -1133,3 +1133,16 @@ td {font-variant-numeric:tabular-nums;}
 .local-pagination .button {min-height:36px;}
 @media (pointer:coarse) {.local-pagination .button {min-height:44px;}}
 @media (max-width:360px) {.local-pagination > span {flex:1 1 100%;}.local-pagination .button {flex:1;}}
+
+/* Evidence links and visible filter state. */
+.incident-actions {display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex-shrink:0;}
+.incident-evidence {color:var(--accent);font-weight:600;}
+.applied-filters {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 10px;}
+.applied-filters .badge {white-space:normal;overflow-wrap:anywhere;}
+.log-filter-note {margin:0 0 10px;}
+@media (max-width:600px){
+ .alert-strip-item {display:flex;flex-direction:column;align-items:stretch;}
+ .alert-strip-item .incident-actions {justify-content:flex-end;}
+ .incident-actions .button {min-height:40px;}
+ .mobile-card-table .incident-actions {justify-content:flex-start;}
+}

@@ -400,7 +400,7 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 
 export function Network() {
   const { device, range, latest, history, refreshAt } = useMonitor();
-  const [dailyScope,setDailyScope]=useState("30");
+  const [dailyScope,setDailyScope]=useState(()=>!range.live&&location.hash==='#Network/Daily%20internet%20usage'?'selected':'30');
   const {query:cycleQuery,billing,currentBilling,currentTotals,previousTotals,cycleBytes,quotaPct,quotaEstimated,quotaGb,timezone:billingTimezone,cycleStartStr,cycleEndStr}=useBillingSummary();
   const dayFormatter=useMemo(()=>new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}),[billingTimezone]);
   const localDay=(value:string|number)=> {

@@ -328,6 +328,13 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await expect(page.getByRole('button',{name:'Previous time window'})).toBeHidden();
   }
 
+  await page.getByRole('region',{name:'Active alerts'}).getByRole('button',{name:'Inspect event'}).click();
+  await expect(page.getByRole('heading',{name:'Internet & ISP',level:1,exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Restore previous view'})).toBeVisible();
+  await expect(page.locator('#section-internet-reachability')).toBeFocused();
+  await page.getByRole('button',{name:'Restore previous view'}).click();
+  await expect(page.getByRole('heading',{name:'Overview',level:1,exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Restore previous view'})).toHaveCount(0);
   const processorCard=page.locator('section').filter({has:page.getByRole('heading',{name:'Processor utilization',exact:true})});
   await processorCard.getByText('Chart navigation',{exact:true}).click();
   await processorCard.getByRole('button',{name:'Processor utilization zoom in'}).focus();

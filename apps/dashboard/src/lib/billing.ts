@@ -26,7 +26,7 @@ export function useBillingSummary(){
   const asOfDay=['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
   const query=useQuery(
     signal=>{const request=db!.rpc('billing_usage',{p_device_id:device!.id});return typeof request.abortSignal==='function'?request.abortSignal(signal):request;},
-    [device?.id,billingDay,timezone],[summaryRefreshBucket(refreshAt),asOfDay],
+    [device?.id,billingDay,timezone,asOfDay],[summaryRefreshBucket(refreshAt)],
   );
   const ready=query.isCurrent&&!query.loading&&!query.error;
   const billing=ready?object(query.data):{};

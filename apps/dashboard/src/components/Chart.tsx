@@ -649,8 +649,8 @@ export default function Chart({
         <div className="chart-navigation-body" role="group" aria-label={label+' chart navigation'}>
           <Button className="sm" aria-label={label+' zoom in'} disabled={zoomWindow.end-zoomWindow.start<=1} onClick={()=>changeWindow('in')}><Plus size={15} aria-hidden="true"/> Zoom in</Button>
           <Button className="sm" aria-label={label+' zoom out'} disabled={zoomWindow.end-zoomWindow.start>=99.5} onClick={()=>changeWindow('out')}><Minus size={15} aria-hidden="true"/> Zoom out</Button>
-          <Button className="sm" aria-label={label+' earlier data'} disabled={zoomWindow.start<=0.5} onClick={()=>changeWindow('earlier')}><ChevronLeft size={15} aria-hidden="true"/> Earlier</Button>
-          <Button className="sm" aria-label={label+' later data'} disabled={zoomWindow.end>=99.5} onClick={()=>changeWindow('later')}><ChevronRight size={15} aria-hidden="true"/> Later</Button>
+          <Button className="sm" aria-label={label+' earlier data'} disabled={zoomWindow.start<=1e-7} onClick={()=>changeWindow('earlier')}><ChevronLeft size={15} aria-hidden="true"/> Earlier</Button>
+          <Button className="sm" aria-label={label+' later data'} disabled={zoomWindow.end>=100-1e-7} onClick={()=>changeWindow('later')}><ChevronRight size={15} aria-hidden="true"/> Later</Button>
           <Button className="sm" aria-label={label+' reset zoom'} disabled={zoomWindow.start<=0.5&&zoomWindow.end>=99.5} onClick={()=>resetChartZoom(zoomScopeKey)}><RotateCcw size={15} aria-hidden="true"/> Reset zoom</Button>
         </div>
       </details>}

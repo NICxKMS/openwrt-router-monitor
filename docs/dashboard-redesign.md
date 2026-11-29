@@ -53,3 +53,13 @@ Exercise both desktop and mobile authenticated fixture sessions, light/dark them
 - Place daily consumption before detailed speed charts, and paginate daily tables locally (14 rows per page). Preserve full chart datasets, exported rows, original UTC imports and incomplete-data semantics.
 - Compared actual 390px Chromium screenshots before/after: first router-vitals section begins about 100px earlier in the revised layout. Browser tests also cover 320px reflow, direct section focus, back navigation, expandable mobile controls and unrelated time-control absence.
 - Validation: 155 application/Worker tests, including 1,001-row pagination and historical/current billing separation; 16 desktop/mobile browser tests with automated accessibility checks. No database, router, Worker, or runtime dependency changes. Live authenticated review, manual assistive-technology testing and browser runtime profiling remain separate.
+
+## Investigation workflow
+- Inspect event opens a retained window from 90 minutes before detection to 30 minutes after (clamped to now); category-specific destinations use existing page/section links. Unknown thresholds route to logs rather than inferring a metric.
+- Restore previous view preserves the originating page and historical range or live preset; capture the route synchronously before navigation to avoid a concurrent React update race. Clear investigation state on device changes or explicit new ranges.
+- Current alerts and billing remain independent of historical gauges; resolved alerts do not offer acknowledgment.
+- Quick log filters apply only the intended changes, preserve unrelated draft input and show applied filters. Alert ordering breaks timestamp ties by ID.
+- Overview links to service memory accounting when present; otherwise process RSS. Historical daily-usage deep links choose the chart range on mount.
+- Resolve review findings: billing date is part of query scope, so a rollover cannot display prior-cycle values as current; chart panning uses a small floating-point edge tolerance rather than a half-percent dead zone.
+- Validation: 159 application/Worker tests and 16 desktop/mobile browser tests, including incident navigation and restoration, filter draft preservation, billing rollover, zoom edge reachability and automated accessibility checks.
+- Alert detection timestamps may lag the underlying incident, retained detail can be missing, and returning restores page/range rather than every scroll position or temporary form field. No new backend queries, schema changes or dependencies.

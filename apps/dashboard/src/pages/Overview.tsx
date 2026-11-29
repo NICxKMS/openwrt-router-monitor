@@ -7,6 +7,7 @@ import { bytes, date, fmt, formatMbps, mib, num, object, rate, relativeAge, rows
 import { Card, Empty, QueryState } from '../components/ui/primitives';
 import { Fields, HistoryChart, Interfaces, ProgressBar } from '../components/Shared';
 import { ActionButton } from '../components/Actions';
+import { IncidentEvidence } from '../components/IncidentEvidence';
 import { MetricTile, SectionHeading, sectionHref } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
@@ -56,7 +57,7 @@ export function Overview() {
           <div className="alert-strip-head">
             <span className="alert-strip-title">
               <ShieldAlert size={16} />
-              {openAlerts.length} open {openAlerts.length === 1 ? 'alert' : 'alerts'} on this router{alertsAvailable===false?' · last known list':''}
+              {openAlerts.length} open {openAlerts.length === 1 ? 'alert' : 'alerts'} on this router{!range.live?' · current incidents':''}{alertsAvailable===false?' · last known list':''}
             </span>
             <a className="button sm" href="#Alerts">
               Manage alerts
@@ -73,6 +74,7 @@ export function Overview() {
                   <span>{a.message}</span>{' '}
                   <span className="muted small">· {relativeAge(a.opened_at)} ({date(a.opened_at, zone)})</span>
                 </div>
+                <div className="incident-actions"><IncidentEvidence ruleKey={a.rule_key} openedAt={a.opened_at}/>
                 {!a.acknowledged_at && (
                   <ActionButton
                     variant="outline"
@@ -89,6 +91,7 @@ export function Overview() {
                     Acknowledge
                   </ActionButton>
                 )}
+                </div>
               </div>
             ))}
           </div>
@@ -118,7 +121,7 @@ export function Overview() {
       </div>
       <nav className="overview-actions" aria-label="Common router tasks">
         <a href={sectionHref('Network','Daily internet usage')}><CalendarDays size={18} aria-hidden="true"/><span>Daily usage</span><ArrowUpRight size={14} aria-hidden="true"/></a>
-        <a href={sectionHref('Memory','Top processes (RSS)')}><Database size={18} aria-hidden="true"/><span>Memory & processes</span><ArrowUpRight size={14} aria-hidden="true"/></a>
+        <a href={sectionHref('Memory',Object.keys(object(detail.process_accounting)).length?'Service and process memory':'Top processes (RSS)')}><Database size={18} aria-hidden="true"/><span>Memory & processes</span><ArrowUpRight size={14} aria-hidden="true"/></a>
         <a href={sectionHref('Internet & ISP','Internet reachability')}><Globe size={18} aria-hidden="true"/><span>Connection problems</span><ArrowUpRight size={14} aria-hidden="true"/></a>
         <a href="#Logs"><CircleAlert size={18} aria-hidden="true"/><span>System logs</span><ArrowUpRight size={14} aria-hidden="true"/></a>
       </nav>

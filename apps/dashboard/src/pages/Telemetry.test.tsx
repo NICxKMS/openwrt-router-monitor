@@ -468,3 +468,18 @@ it('shows the same current-cycle billing summary from Overview even while inspec
  expect(within(card).getByText(/independent of the selected history window/)).toBeInTheDocument();
  expect(within(card).getByRole('link',{name:/View quota and billing breakdown/})).toHaveAttribute('href','#Network/Billing%20cycle');
 });
+
+it('clears the previous billing cycle immediately on the next billing day',async()=>{
+ vi.setSystemTime(new Date('2026-11-30T23:59:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.device={id:'dev-1',name:'Router',config:{billing_day:1,billing_timezone:'UTC',monthly_quota_gb:200}};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-30',rx_bytes:70e9,tx_bytes:10e9}];
+ const view=render(<Network/>);
+ expect(await screen.findByText('80 GB used of 200 GB')).toBeInTheDocument();
+ vi.setSystemTime(new Date('2026-12-01T00:01:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-12-01',rx_bytes:1e9,tx_bytes:0}];
+ view.rerender(<Network/>);
+ expect(screen.queryByText('80 GB used of 200 GB')).toBeNull();
+ expect(await screen.findByText('1 GB used of 200 GB')).toBeInTheDocument();
+});
