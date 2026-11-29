@@ -7,6 +7,7 @@ import { bytes, cloudConfig, date, fmt, retainedSampleEstimate, sentenceCase, ti
 import { Button, Card, Dialog, Input, Notice, QueryState } from '../components/ui/primitives';
 import { ActionButton, ActionForm, ActionSubmit, useAction } from '../components/Actions';
 import { DataTable, Fields } from '../components/Shared';
+import { useLeaveGuard } from '../components/LeaveGuard';
 
 const cadenceFields = [
   ['sample_interval', 'Sample interval (s)', 5, 300, 10],
@@ -38,6 +39,8 @@ export function Settings() {
   const deviceId = device!.id;
   const context = useRef({ deviceId, generation: 0 });
   const appliedConfig = useRef<Row>({});
+  const savedName=useRef(device?.name||'');
+  const clientPanel=useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     context.current = { deviceId, generation: context.current.generation + 1 };
     return () => { context.current.generation++; };
@@ -60,6 +63,7 @@ export function Settings() {
   useEffect(() => {
     const savedConfig = { ...device?.config };
     setName(device?.name || '');
+    savedName.current=device?.name||'';
     appliedConfig.current = savedConfig;
     setConfig(savedConfig);
     setToken('');
@@ -81,6 +85,13 @@ export function Settings() {
 
   const path = `/api/v1/devices/${device!.id}`;
   const changed = Object.entries(cloudConfig(config)).some(([key,value])=>!Object.is(value,appliedConfig.current[key]));
+  const nameChanged=name!==savedName.current;
+  useLeaveGuard(()=>{
+    if(rotation.pending)return 'Credential rotation is still in progress. Leaving could lose the new credential.';
+    if(token)return 'The new device credential has not been dismissed. Leaving will permanently remove it from this view.';
+    const clientChanged=Array.from(clientPanel.current?.querySelectorAll<HTMLInputElement>('input')??[]).some(input=>input.value!==input.defaultValue);
+    return changed||nameChanged||clientChanged?'You have unsaved router or client settings. Leaving will discard those edits.':null;
+  });
   const expectedUpload=Math.min(Number(config.upload_interval??60),Number(config.sample_interval??10)*10);
   async function mutate(endpoint: string, body?: unknown, method = 'POST', signal?: AbortSignal, forceDevices = true) {
     const result = await ownerApi(endpoint, body, method, signal);
@@ -133,13 +144,13 @@ export function Settings() {
               className="stack"
               pending="Saving the router name…"
               success="Router name saved in the cloud."
-              onSubmit={(_form, action) => mutate(path, { name }, 'PATCH', action.signal)}
+              onSubmit={async (_form,action)=>{const generation=context.current.generation;await mutate(path,{name},'PATCH',action.signal);if(context.current.generation===generation){savedName.current=name;setSavedRevision(v=>v+1);}}}
             >
               <label>
                 Friendly name
                 <Input value={name} required maxLength={80} onChange={(e) => setName(e.target.value)} />
               </label>
-              <ActionSubmit pendingLabel="Saving name…">Save router name</ActionSubmit>
+              <div className="button-group"><Button disabled={!nameChanged} onClick={()=>setName(savedName.current)}>Discard name edit</Button><ActionSubmit disabled={!nameChanged} pendingLabel="Saving name…">Save router name</ActionSubmit></div>
             </ActionForm>
             <dl className="fields">
               <div>
@@ -268,7 +279,7 @@ export function Settings() {
 
       <Usage config={config} zone={zone} />
       </div>
-      <div hidden={group!=='clients'} className="settings-panel" aria-label="Client name settings">
+      <div ref={clientPanel} hidden={group!=='clients'} className="settings-panel" aria-label="Client name settings">
       <Card
         title="Client names"
         description="Friendly names refer only to the local anonymized client identifier seen on the Wi-Fi page. Up to 200 names shown."
@@ -311,8 +322,9 @@ export function Settings() {
                     className="inline-form"
                     pending="Saving this client name…"
                     success="Client name updated."
-                    onSubmit={async (_form, action, values) => {
+                    onSubmit={async (form, action, values) => {
                       await mutate(`${path}/client-names/${encodeURIComponent(String(row.client_id))}`, { name: values.get('name') }, 'PUT', action.signal, false);
+                      const input=form.querySelector<HTMLInputElement>('input[name=name]');if(input)input.defaultValue=String(values.get('name')??'');
                       setClientRevision((r) => r + 1);
                     }}
                   >

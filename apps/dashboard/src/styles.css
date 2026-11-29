@@ -1237,3 +1237,24 @@ td {font-variant-numeric:tabular-nums;}
  .wifi-controls>label:not(.local-search) {flex:1 1 110px;min-width:0;}
  .wifi-controls select {width:100%;min-height:42px;}
 }
+
+/* Records: let the evidence lead, instead of repeating status cards. */
+.log-summary {display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;padding:10px 12px;background:var(--surface-2);border-radius:8px;color:var(--muted);font-size:12px;margin-bottom:12px;}
+.log-summary strong {font-variant-numeric:tabular-nums;color:var(--text);}
+.log-extra-filters:not([hidden]) {display:flex;gap:10px;flex:1 1 300px;flex-wrap:wrap;}
+.log-extra-filters[hidden] {display:none!important;}
+.log-extra-filters label {flex:1 1 120px;min-width:0;}
+.log-advanced-toggle {align-self:end;}
+.log-message-cell {display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;}
+.log-copy {min-height:32px;color:var(--muted);}
+.package-search {display:flex;flex-direction:column;gap:7px;margin-top:10px;}
+.package-search label {max-width:420px;}
+.package-search .pkg-list {margin-top:0;white-space:pre-wrap;overflow-wrap:anywhere;}
+@media(max-width:600px) {
+ .log-summary {gap:5px 12px;padding:9px;font-size:11px;}
+ .log-summary>span:last-child {flex:1 1 100%;}
+ .log-advanced-toggle {width:100%;}
+ .log-advanced-toggle .button {min-height:40px;width:100%;justify-content:center;}
+ .log-extra-filters:not([hidden]) {flex:1 1 100%;}
+ .log-copy {min-height:36px;}
+}

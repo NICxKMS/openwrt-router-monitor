@@ -587,6 +587,25 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await audit(page, `test-results/mobile-rich-settings.png`);
   }
 
+  if(!mobile)await navigate(page,'Settings',mobile);
+  await page.getByRole('navigation',{name:'Settings categories'}).getByRole('button',{name:/^Collection & billing/}).click();
+  const sampleInterval=page.getByLabel('Sample interval (s)');
+  const originalInterval=await sampleInterval.inputValue();
+  const changedInterval=originalInterval==='25'?'26':'25';
+  await sampleInterval.fill(changedInterval);
+  const rejectLeave=page.waitForEvent('dialog').then(async dialog=>{
+    expect(dialog.message()).toContain('unsaved router or client settings');
+    await dialog.dismiss();
+  });
+  if(mobile)await page.getByRole('button',{name:'Quick access: Overview'}).click();
+  else await page.getByRole('link',{name:'Overview',exact:true}).click();
+  await rejectLeave;
+  await expect(page.getByRole('heading',{name:'Settings',level:1,exact:true})).toBeVisible();
+  await expect(sampleInterval).toHaveValue(changedInterval);
+  await page.getByRole('button',{name:'Discard changes'}).click();
+  await expect(sampleInterval).toHaveValue(originalInterval);
+  await navigate(page,'Overview',mobile);
+  await expect(page.getByRole('heading',{name:'Overview',level:1,exact:true})).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
 });

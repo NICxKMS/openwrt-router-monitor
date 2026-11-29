@@ -23,7 +23,8 @@ it('keeps opened diagnostic accordions expanded when live polling refreshes rows
   const firstDetails = document.querySelector('details.record') as HTMLDetailsElement;
   fireEvent.click(firstDetails.querySelector('summary')!);
   expect(firstDetails.open).toBe(true);
-  fireEvent.click(screen.getAllByText(/Installed packages/)[0]);
+  fireEvent.click(await screen.findByText(/Installed packages/));
+  await screen.findByText('base-files - 1');
   let resolve!: (value: { data: unknown[]; error: null }) => void;
   fixture.response = new Promise((done) => { resolve = done; });
   fixture.monitor = { ...fixture.monitor, tick: 1, range: { ...initialRange, from: '2026-11-24T20:00:30Z', to: '2026-11-25T02:00:30Z' } };
@@ -72,4 +73,18 @@ it('quick log filters do not submit unrelated uncommitted search text',async()=>
  await waitFor(()=>expect(fixture.queries).toHaveBeenCalledWith('system_logs','lte','severity',3));
  expect(fixture.queries).not.toHaveBeenCalledWith('system_logs','ilike','message','%unsubmitted draft%');
  expect(screen.getByLabelText('Message contains')).toHaveValue('unsubmitted draft');
+});
+
+
+it('does not mount diagnostic payloads before expansion and filters package contents locally',async()=>{
+ render(<Diagnostics/>);
+ await waitFor(()=>expect(document.querySelectorAll('details.record')).toHaveLength(20));
+ expect(screen.queryByText(/Installed packages/)).toBeNull();
+ fireEvent.click(document.querySelector('details.record summary')!);
+ fireEvent.click(await screen.findByText(/Installed packages/));
+ const search=await screen.findByLabelText('Filter installed packages');
+ fireEvent.change(search,{target:{value:'nonexistent'}});
+ expect(screen.getByText('No matching packages')).toBeTruthy();
+ fireEvent.change(search,{target:{value:'base-files'}});
+ expect(screen.getByText('base-files - 1')).toBeTruthy();
 });

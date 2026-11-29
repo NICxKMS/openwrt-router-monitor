@@ -43,6 +43,7 @@ import { assertResult, withTimeout } from './lib/async';
 const Overview=lazy(()=>import('./pages/Overview').then(m=>({default:m.Overview})));
 import { Enrollment } from './components/Enrollment';
 import { InvestigationContext } from './components/IncidentEvidence';
+import { LeaveGuardContext, type LeaveCheck } from './components/LeaveGuard';
 
 // Load detailed route groups only when the user visits them; chart rendering
 // remains independently lazy. No new dependencies or data subscriptions.
@@ -282,6 +283,16 @@ function Shell() {
   } = state;
 
   const [page, setPage] = useState(readPage);
+  const leaveCheck=useRef<LeaveCheck|null>(null);
+  const acceptedHash=useRef(location.hash);
+  const registerLeaveCheck=useCallback((check:LeaveCheck)=>{
+    leaveCheck.current=check;
+    return ()=>{if(leaveCheck.current===check)leaveCheck.current=null;};
+  },[]);
+  const allowLeave=useCallback(()=>{
+    const reason=leaveCheck.current?.();
+    return !reason||window.confirm(reason+'\n\nLeave anyway?');
+  },[]);
   const [returnContext,setReturnContext]=useState<{deviceId:string;range:TimeRange;href:string}|null>(null);
   const investigation=device&&returnContext?.deviceId===device.id?returnContext:null;
   useEffect(()=>{setReturnContext(null);},[device?.id]);
@@ -308,10 +319,18 @@ function Shell() {
   useEffect(()=>{setCustom(false);},[zone]);
 
   useEffect(() => {
-    const pop = () => { setPage(readPage()); closeMenu(); };
+    const pop = () => {
+      const next=readPage();
+      if(next!==page&&!allowLeave()){
+        history.replaceState(history.state,'',acceptedHash.current||'#'+encodeURIComponent(page));
+        return;
+      }
+      acceptedHash.current=location.hash;
+      setPage(next);closeMenu();
+    };
     window.addEventListener('hashchange', pop);
     return () => window.removeEventListener('hashchange', pop);
-  }, [closeMenu]);
+  }, [closeMenu,page,allowLeave]);
 
   useEffect(() => {
     window.scrollTo?.(0, 0);
@@ -354,6 +373,7 @@ function Shell() {
   };
 
   return (
+    <LeaveGuardContext.Provider value={registerLeaveCheck}>
     <InvestigationContext.Provider value={investigate}>
     <div className="app-shell">
       <a
@@ -384,10 +404,7 @@ function Shell() {
                     aria-current={page === p.name ? 'page' : undefined}
                     className={page === p.name ? 'active' : ''}
                     title={p.name === 'Alerts' && openAlerts.length > 0 ? `${openAlerts.length} open alerts` : undefined}
-                    onClick={() => {
-                      setPage(p.name);
-                      setMenu(false);
-                    }}
+                    onClick={()=>{if(page===p.name)closeMenu();}}
                   >
                     <p.icon size={16} />
                     <span>{p.name}</span>
@@ -411,6 +428,7 @@ function Shell() {
             variant="ghost"
             pendingLabel="Signing out…"
             successMessage="Signed out of this browser."
+            beforeAction={allowLeave}
             onAction={async () => {
               const result = await db!.auth.signOut();
               if (result.error) throw result.error;
@@ -429,7 +447,7 @@ function Shell() {
             <span className="mobile-brand">Nicx Monitor</span>
             <div className="router-picker">
               <Router size={16} />
-              <select aria-label="Current router" value={device?.id || ''} onChange={(e) => selectDevice(e.target.value)}>
+              <select aria-label="Current router" value={device?.id || ''} onChange={(e) => {if(allowLeave())selectDevice(e.target.value);else e.target.value=device?.id||'';}}>
                 {!devices.length && <option value="">No routers enrolled</option>}
                 {devices.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -668,11 +686,12 @@ function Shell() {
         <nav className="mobile-shortcuts" aria-label="Quick navigation">
           {(['Overview','Network','Wi-Fi','Alerts'] as const).map(name=>{
             const item=pages.find(p=>p.name===name)!;
-            return <button key={name} type="button" aria-label={'Quick access: '+name} aria-current={page===name?'page':undefined} onClick={()=>{setPage(name);location.hash=encodeURIComponent(name);}}><item.icon size={19} aria-hidden="true"/><span>{name}</span></button>;
+            return <button key={name} type="button" aria-label={'Quick access: '+name} aria-current={page===name?'page':undefined} onClick={()=>{location.hash=encodeURIComponent(name);}}><item.icon size={19} aria-hidden="true"/><span>{name}</span></button>;
           })}
         </nav>
       </div>
     </div>
     </InvestigationContext.Provider>
+    </LeaveGuardContext.Provider>
   );
 }
