@@ -241,7 +241,9 @@ critical_upload_due() {
     }'
 }
 write_status() {
-    json_init;json_add_boolean running 1;json_add_string version "$(agent_version)"
+    local status_uptime status_rest
+    read -r status_uptime status_rest < /proc/uptime
+    json_init;json_add_string status_uptime_s "$status_uptime";json_add_boolean running 1;json_add_string version "$(agent_version)"
     json_add_string boot_id "$boot_id"
     json_add_int failed_uploads "${failed_uploads:-0}";json_add_int successful_uploads "${successful_uploads:-0}"
     set -- $(awk -v state="$STATE/parent-usage.previous" -f "$LIB/parent-usage.awk" "/proc/$$/stat" /proc/stat "/proc/$$/status" 2>/dev/null)
@@ -258,6 +260,8 @@ write_status() {
     json_add_boolean adaptive_sampling "${adaptive_active:-0}"
     json_add_string pressure_reason "${pressure_reason:-}"
     json_add_int effective_sample_interval "${effective_sample_interval:-$sample_interval}"
+    json_add_boolean local_diagnostics_enabled "$([ "$diagnostics_enabled" = 1 ] && echo 1 || echo 0)"
+    json_add_int local_sample_interval "${local_sample_interval:-$sample_interval}";json_add_int local_upload_interval "${local_upload_interval:-$upload_interval}"
     json_add_boolean cloud_diagnostics_enabled "${remote_diagnostics_enabled:-0}"
     json_add_int retry_s "$retry_delay";json_add_int sample_interval "$sample_interval";json_add_int upload_interval "$upload_interval";upload_wait;json_add_int effective_upload_interval "$scheduled_upload_interval"
     json_add_boolean logs_enabled "$logs_enabled";json_add_boolean privacy_addresses "$privacy_addresses"
