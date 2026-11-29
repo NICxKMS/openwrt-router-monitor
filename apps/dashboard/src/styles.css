@@ -1194,3 +1194,28 @@ td {font-variant-numeric:tabular-nums;}
  .metric-tile .metric-detail {line-height:1.4;}
  .activity-expand {min-height:40px;}
 }
+
+/* Put everyday resource diagnostics first; preserve advanced evidence on demand. */
+.diagnostic-disclosure {background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);min-width:0;}
+.diagnostic-disclosure>summary {list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;cursor:pointer;min-height:60px;}
+.diagnostic-disclosure>summary::-webkit-details-marker {display:none;}
+.diagnostic-disclosure>summary strong,.diagnostic-disclosure>summary small {display:block;}
+.diagnostic-disclosure>summary strong {font-size:15px;}
+.diagnostic-disclosure>summary small {font-size:12px;color:var(--muted);margin-top:4px;}
+.diagnostic-disclosure>summary svg {flex-shrink:0;color:var(--muted);}
+.diagnostic-disclosure[open]>summary svg {transform:rotate(180deg);}
+.diagnostic-body {display:flex;flex-direction:column;gap:12px;padding:0 12px 12px;}
+.diagnostic-body>.card,.diagnostic-body>.two-col>.card {background:var(--bg);}
+.inline-evidence {margin-top:14px;border-top:1px solid var(--border);}
+.inline-evidence>summary {padding:12px 0;cursor:pointer;color:var(--accent);font-weight:600;}
+.memory-explanation {display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);background:var(--surface);border-radius:10px;}
+.memory-explanation svg {color:var(--accent);flex-shrink:0;margin-top:2px;}
+.memory-explanation p {font-size:12px;color:var(--muted);margin-top:4px;line-height:1.55;}
+.diagnostic-crosslink {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:12px 15px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--muted);}
+.diagnostic-crosslink strong {color:var(--accent);}
+.diagnostic-crosslink:hover {border-color:var(--accent);}
+.process-detail-toggle {margin:0 0 12px;}
+@media(max-width:600px){.diagnostic-body {padding:0 8px 8px;}.diagnostic-disclosure>summary {padding:13px;}.memory-explanation {padding:10px;}.diagnostic-crosslink {min-height:48px;}}
+
+.process-rank-note {margin:0 0 9px;}
+.process-group .process-name small {line-height:1.4;}

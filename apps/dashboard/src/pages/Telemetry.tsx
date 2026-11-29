@@ -40,7 +40,7 @@ import {
 } from '../components/Shared';
 import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
 import { ProcessGroups } from '../components/ProcessGroups';
-import { LocalSearch, SectionHeading } from '../components/Workspace';
+import { DiagnosticDisclosure, LocalSearch, SectionHeading, sectionHref } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
   if (v === null) return 'accent';
@@ -87,9 +87,9 @@ export function CPU() {
         <Stat
           label="CPU cores"
           value={Object.keys(object(object(detail.cpu).cores)).length || '—'}
-          sub="Active monitored cores"
+          sub="Reported core readings"
         />
-        <Stat label="Peak thermal" value={fmt(maxThermal, ' °C')} sub={`${thermal.length || 1} sensor(s)`} tone={tempTone(maxThermal)} />
+        <Stat label="Hottest sensor" value={fmt(maxThermal, ' °C')} sub={thermal.length?`${thermal.length} reported zones`:maxThermal!==null?'Primary sensor':'Not reported'} tone={tempTone(maxThermal)} />
         <Stat
           label="Conntrack table"
           value={conntrackPct !== null ? fmt(conntrackPct, '%') : '—'}
@@ -102,8 +102,7 @@ export function CPU() {
       <SectionHeading title="Core activity & scheduling" description="Inspect processor balance, interrupts and task activity."/>
       <PerCore />
       <CpuBreakdown detail={detail} />
-      <SectionHeading title="Processes" description="Inspect service groups and resident memory."/>
-      <Processes />
+      <a className="diagnostic-crosslink" href={sectionHref('Memory',Object.keys(object(detail.process_accounting)).length?'Service and process memory':'Top processes (RSS)')}>Looking for RAM-heavy processes? <strong>Open Memory →</strong></a>
       <SectionHeading title="Hardware & system health" description="Temperature, storage, connection tracking and capabilities."/>
 
       <div className="two-col">
@@ -120,16 +119,10 @@ export function CPU() {
                   <div className="tile-row" key={String(z.name || idx)}>
                     <div className="tile-row-top">
                       <code>{String(z.name || `zone_${idx}`)}</code>
-                      <span className={`badge ${temp !== null && temp >= 85 ? 'bad' : temp !== null && temp >= 75 ? 'warn' : 'good'}`}>
+                      <span className={`badge ${temp !== null && temp >= 85 ? 'bad' : temp !== null && temp >= 75 ? 'warn' : ''}`}>
                         {fmt(temp, ' °C')}
                       </span>
                     </div>
-                    <ProgressBar
-                      percent={temp}
-                      valueLabel={fmt(temp, ' °C')}
-                      label={`${String(z.name)} temperature`}
-                      tone={temp !== null && temp >= 85 ? 'bad' : temp !== null && temp >= 75 ? 'warn' : 'accent'}
-                    />
                   </div>
                 );
               })}
@@ -260,7 +253,7 @@ export function Memory() {
   const cachedKb = num(memInfo.cached_kb) ?? num(latest?.cached_kb);
   const sreclaimKb = num(memInfo.sreclaimable_kb) ?? num(latest?.sreclaimable_kb);
   const reclaimableTotal =
-    cachedKb !== null || sreclaimKb !== null ? ((cachedKb ?? 0) + (sreclaimKb ?? 0)) * 1024 : null;
+    cachedKb !== null && sreclaimKb !== null ? (cachedKb + sreclaimKb) * 1024 : null;
   const oomKills = num(vmstat.oom_kill);
 
   const categories = memoryCategories(latest);
@@ -272,22 +265,25 @@ export function Memory() {
         <Stat label="Memory in use" value={fmt(usedPct, '%')} sub={totalKb && availKb !== null ? mib(totalKb - availKb) : 'Unavailable'} tone={memTone(usedPct)} />
         <Stat label="Available RAM" value={mib(availKb)} sub="Includes memory kernel can reclaim" />
         <Stat
-          label="OOM & cache"
-          value={oomKills !== null ? `${oomKills} OOM` : bytes(reclaimableTotal)}
-          sub={reclaimableTotal !== null ? `${bytes(reclaimableTotal)} cache + reclaimable slab` : 'VM counters at 5m cadence'}
+          label="OOM kills since boot"
+          value={oomKills !== null ? fmt(oomKills,'',0) : '—'}
+          sub={oomKills===null?'Counter not reported':oomKills>0?'Historical memory exhaustion events':'No kills reported in this boot'}
           tone={oomKills !== null && oomKills > 0 ? 'bad' : 'default'}
         />
       </div>
 
       <MemorySummaryStrip sample={latest} />
+      <div className="memory-explanation"><Info size={17} aria-hidden="true"/><div><strong>Available memory is the useful headroom.</strong><p>Linux uses spare RAM for caches. High used memory alone does not prove memory pressure.{reclaimableTotal!==null?` Reported cache plus reclaimable slab: ${bytes(reclaimableTotal)} (overlapping counters, not guaranteed reclaimable headroom).`:''} OOM kills are cumulative since boot, not necessarily new incidents.</p></div></div>
 
       <HistoryChart metric="mem_available_mib" title="Available memory" unit=" MiB" allowMemoryToggle />
 
-      <MemoryBreakdown memory={memDetail} />
-
-      <SectionHeading title="Service and package usage" description="Expand a group to inspect its subprocesses and measured shared-memory relationships."/>
+      <SectionHeading title="What is using RAM?" description="Inspect services first; expand individual groups for their subprocesses and dependency relationships."/>
       <Processes />
 
+      <SectionHeading title="Memory accounting" description="Where Linux-managed RAM is allocated, and evidence of pressure."/>
+      <MemoryBreakdown memory={memDetail} />
+
+      <DiagnosticDisclosure title="Kernel counters and pressure details" description="Overlapping memory counters, PSI, VM events and optional allocation snapshots.">
       <div className="two-col">
         <Card
           title="Kernel memory categories"
@@ -372,6 +368,7 @@ export function Memory() {
           note="Sparse optional diagnostics. Counters can overlap; do not sum unrelated kernel views."
         />
       )}
+      </DiagnosticDisclosure>
     </>
   );
 }
@@ -961,27 +958,35 @@ function PerCore() {
 
 function Processes() {
   const { latest } = useMonitor();
-  const processes = rows(object(latest?.detail).processes);
+  const rawProcesses=object(latest?.detail).processes;
+  const processes=useMemo(()=>[...rows(rawProcesses)].sort((a,b)=>(num(b.rss_kb)??-1)-(num(a.rss_kb)??-1)||String(a.name).localeCompare(String(b.name))),[rawProcesses]);
+  const [detailed,setDetailed]=useState(false);
   const totalKb = num(latest?.mem_total_kb);
   return (<>
     <ProcessGroups detail={object(latest?.detail)} />
     <Card
       title="Top processes (RSS)"
-      description="Largest processes by RSS. PSS divides shared pages among the processes using them."
+      description="Largest reported processes by resident memory. PSS apportions shared pages. RSS totals may double count."
       action={<CollectorLag uptimeKey="processes_uptime_s" label="Processes" />}
     >
       {processes.length ? (
+        <>
+        <label className="check process-detail-toggle"><input type="checkbox" checked={detailed} onChange={e=>setDetailed(e.target.checked)}/> Show detailed PSS and swap columns</label>
         <DataTable
           data={processes}
+          pageSize={12}
+          tableLabel="Top processes (RSS)"
           columns={[
             { key: 'name', label: 'Process', render: (v) => <code>{String(v ?? '—')}</code> },
             { key: 'pid', label: 'PID', render: (v) => <span className="mono muted">{String(v ?? '—')}</span> },
             { key: 'rss_kb', label: 'Resident RAM', render: (v) => <span className="mono">{mib(num(v))}</span> },
             { key: 'pss_kb', label: 'Proportional RAM', render: (v) => mib(num(v)) },
-            { key: 'pss_anon_kb', label: 'Anonymous PSS', render: (v) => mib(num(v)) },
-            { key: 'pss_file_kb', label: 'File PSS', render: (v) => mib(num(v)) },
-            { key: 'pss_shmem_kb', label: 'Shared memory PSS', render: (v) => mib(num(v)) },
-            { key: 'swap_pss_kb', label: 'Swap PSS', render: (v) => mib(num(v)) },
+            ...(detailed?[
+              { key: 'pss_anon_kb', label: 'Anonymous PSS', render: (v:unknown) => mib(num(v)) },
+              { key: 'pss_file_kb', label: 'File PSS', render: (v:unknown) => mib(num(v)) },
+              { key: 'pss_shmem_kb', label: 'Shared memory PSS', render: (v:unknown) => mib(num(v)) },
+              { key: 'swap_pss_kb', label: 'Swap PSS', render: (v:unknown) => mib(num(v)) },
+            ]:[]),
             {
               key: 'share',
               label: '% of RAM',
@@ -993,6 +998,7 @@ function Processes() {
             },
           ]}
         />
+        </>
       ) : (
         <Empty title="No process snapshot" />
       )}

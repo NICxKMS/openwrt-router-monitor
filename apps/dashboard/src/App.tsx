@@ -75,8 +75,8 @@ const pages = [
 
 const navGroups = ['Workspace', 'Internet & network', 'System resources', 'Troubleshoot', 'Manage'] as const;
 const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (readonly [string,string])[]>> = {
-  'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
-  Memory: [['History','Available memory'],['RAM accounting','Linux RAM accounting'],['Services','Service and process memory'],['Processes','Top processes (RSS)'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
+  'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Top CPU tasks','Top tasks by CPU'],['Interrupts','Network interrupt distribution'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
+  Memory: [['History','Available memory'],['Services','Service and process memory'],['Processes','Top processes (RSS)'],['RAM accounting','Linux RAM accounting'],['Reservations','Firmware memory reservations'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
   Network: [['Billing cycle','Billing cycle'],['Daily usage','Daily internet usage'],['Speed','Internet speed (Rx & Tx)'],['SQM','SQM and queue disciplines']],
   'Wi-Fi': [['Radios','Radios and channel state'],['Connected devices','Associated stations'],['Capabilities','Wireless & acceleration capabilities']],
   'Internet & ISP': [['Reachability','Internet reachability'],['Speed','WAN link speed (Rx & Tx)']],

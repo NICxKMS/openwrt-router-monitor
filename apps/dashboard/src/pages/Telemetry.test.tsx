@@ -223,7 +223,8 @@ describe('structured telemetry views', () => {
     expect(screen.getByText('/overlay')).toBeInTheDocument();
     expect(screen.getAllByText('320 / 65,536').length).toBeGreaterThan(0);
     expect(screen.getByText('fw4 table active')).toBeInTheDocument();
-    expect(screen.getAllByText('58.2 °C').length).toBe(3);
+    expect(screen.getAllByText('58.2 °C').length).toBe(2);
+    expect(within(document.getElementById('section-thermal-zones')!).queryByRole('progressbar')).toBeNull();
     expect(screen.queryByText('58.2%')).not.toBeInTheDocument();
   });
 
@@ -482,4 +483,36 @@ it('clears the previous billing cycle immediately on the next billing day',async
  view.rerender(<Network/>);
  expect(screen.queryByText('80 GB used of 200 GB')).toBeNull();
  expect(await screen.findByText('1 GB used of 200 GB')).toBeInTheDocument();
+});
+
+
+it('keeps resource investigation focused on RAM headroom and preserves advanced counters',()=>{
+ fixture.monitor.latest={...sample,detail:{...sample.detail,processes:[{name:'fixture-task',pid:123,rss_kb:4096,pss_kb:2048}]}};
+ render(<Memory/>);
+ expect(screen.getByText('Available memory is the useful headroom.')).toBeVisible();
+ expect(screen.getByText('OOM kills since boot')).toBeVisible();
+ const advanced=screen.getByText('Kernel counters and pressure details').closest('details')!;
+ expect(advanced.open).toBe(false);
+ expect(advanced.querySelector('#section-kernel-memory-categories')).toBeTruthy();
+ expect(screen.getByRole('checkbox',{name:'Show detailed PSS and swap columns'})).toBeVisible();
+ expect(screen.queryByRole('columnheader',{name:'Swap PSS'})).toBeNull();
+ fireEvent.click(screen.getByRole('checkbox',{name:'Show detailed PSS and swap columns'}));
+ expect(screen.getByRole('columnheader',{name:'Swap PSS'})).toBeVisible();
+});
+
+
+it('ranks services by comparable PSS and switches to RSS if any group is only partially measured',()=>{
+ const groups=[
+  {name:'large-rss',kind:'service',count:2,pss_count:2,rss_kb:20000,pss_kb:4000,members:[{name:'fixture-member',pid:1}]},
+  {name:'large-pss',kind:'service',count:1,pss_count:1,rss_kb:10000,pss_kb:8000,members:[]},
+ ];
+ fixture.monitor.latest={...sample,detail:{...sample.detail,process_accounting:{scanned:3,pss_measured:3,omitted:0},process_groups:groups}};
+ const view=render(<Memory/>);
+ expect(document.querySelector('.process-group .process-name strong')?.textContent).toBe('large-pss');
+ expect(screen.getByRole('combobox',{name:'Sort by'})).toHaveValue('auto');
+ expect(document.querySelectorAll('.process-group .table-wrap')).toHaveLength(0);
+ fixture.monitor.latest={...sample,detail:{...sample.detail,process_accounting:{scanned:3,pss_measured:2,omitted:0},process_groups:[{...groups[0],pss_count:1},groups[1]]}};
+ view.rerender(<Memory/>);
+ expect(document.querySelector('.process-group .process-name strong')?.textContent).toBe('large-rss');
+ expect(screen.getByText(/Ranked by resident RAM/)).toBeVisible();
 });

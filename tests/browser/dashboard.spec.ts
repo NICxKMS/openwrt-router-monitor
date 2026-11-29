@@ -414,7 +414,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   if (testInfo.project.name === 'desktop') {
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
     await page.getByRole('link', { name: 'Memory', exact: true }).click();
-    await expect(page.getByText('Kernel memory categories')).toBeVisible();
+    await expect(page.getByText('Kernel memory categories')).toBeHidden();
     await expectChart(page, /^Available memory history/);
     const processFilter=page.getByRole('searchbox',{name:'Search services and processes'});
     await processFilter.fill('helper');
@@ -424,6 +424,19 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await processFilter.clear();
     await expect(page.locator('.process-group')).toHaveCount(2);
     await expect(page.getByRole('img',{name:'Linux-managed memory accounting categories'})).toBeVisible();
+    await expect(page.locator('.process-group:not([open]) .table-wrap')).toHaveCount(0);
+    const rawColumns=page.getByRole('checkbox',{name:'Show detailed PSS and swap columns'});
+    await expect(page.getByRole('columnheader',{name:'Swap PSS'})).toHaveCount(0);
+    await rawColumns.check();
+    await expect(page.getByRole('columnheader',{name:'Swap PSS'})).toBeVisible();
+    await rawColumns.uncheck();
+    if(mobile) await page.getByLabel('Jump to section').selectOption('Kernel memory categories');
+    else await page.getByRole('navigation',{name:'On this page'}).getByRole('button',{name:'Kernel memory',exact:true}).click();
+    await expect(page.locator('#section-kernel-memory-categories')).toBeFocused();
+    await expect(page.getByText('Kernel memory categories')).toBeVisible();
+    await page.getByText('Kernel counters and pressure details',{exact:true}).click();
+
+    await page.evaluate(()=>scrollTo(0,0));
     await page.screenshot({ path: `test-results/desktop-rich-memory.png`, fullPage: true });
     await audit(page, `test-results/desktop-rich-memory.png`);
 
@@ -507,7 +520,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   if (mobile) {
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
     await navigate(page, 'Memory', mobile);
-    await expect(page.getByText('Kernel memory categories')).toBeVisible();
+    await expect(page.getByText('Kernel memory categories')).toBeHidden();
     await expectChart(page, /^Available memory history/);
     const processFilter=page.getByRole('searchbox',{name:'Search services and processes'});
     await processFilter.fill('helper');
@@ -517,6 +530,19 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await processFilter.clear();
     await expect(page.locator('.process-group')).toHaveCount(2);
     await expect(page.getByRole('img',{name:'Linux-managed memory accounting categories'})).toBeVisible();
+    await expect(page.locator('.process-group:not([open]) .table-wrap')).toHaveCount(0);
+    const rawColumns=page.getByRole('checkbox',{name:'Show detailed PSS and swap columns'});
+    await expect(page.getByRole('columnheader',{name:'Swap PSS'})).toHaveCount(0);
+    await rawColumns.check();
+    await expect(page.getByRole('columnheader',{name:'Swap PSS'})).toBeVisible();
+    await rawColumns.uncheck();
+    if(mobile) await page.getByLabel('Jump to section').selectOption('Kernel memory categories');
+    else await page.getByRole('navigation',{name:'On this page'}).getByRole('button',{name:'Kernel memory',exact:true}).click();
+    await expect(page.locator('#section-kernel-memory-categories')).toBeFocused();
+    await expect(page.getByText('Kernel memory categories')).toBeVisible();
+    await page.getByText('Kernel counters and pressure details',{exact:true}).click();
+
+    await page.evaluate(()=>scrollTo(0,0));
     await page.screenshot({ path: `test-results/mobile-rich-memory.png`, fullPage: true });
     await audit(page, `test-results/mobile-rich-memory.png`);
 

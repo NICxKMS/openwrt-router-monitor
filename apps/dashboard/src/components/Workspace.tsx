@@ -3,6 +3,11 @@ import { ArrowUpRight, ChevronDown, Search, type LucideIcon } from 'lucide-react
 
 export function sectionHref(page:string,title:string){return '#'+encodeURIComponent(page)+'/'+encodeURIComponent(title);}
 
+function revealSection(target:HTMLElement){
+  for(let parent=target.parentElement;parent;parent=parent.parentElement){if(parent instanceof HTMLDetailsElement)parent.open=true;}
+  target.scrollIntoView({block:"start"});target.focus({preventScroll:true});
+}
+
 export const sectionId = (title: string) => 'section-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
 
 /** In-page navigation does not change the router, time range, or browser route. */
@@ -21,7 +26,7 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
       if(!title){handledHash=hash;return;}
       if(!sections.some(([,candidate])=>candidate===title))return;
       const target=document.getElementById(sectionId(title));
-      if(target){handledHash=hash;target.scrollIntoView({block:'start'});target.focus({preventScroll:true});}
+      if(target){handledHash=hash;revealSection(target);}
     };
     const schedule=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;update();});};
     schedule();
@@ -33,8 +38,7 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
   const jump = (title: string) => {
     const target = document.getElementById(sectionId(title));
     if (!target) return;
-    target.scrollIntoView({ block: 'start' });
-    target.focus({ preventScroll: true });
+    revealSection(target);
   };
   return <nav className="section-index" aria-label="On this page">
     <span className="section-index-label">On this page</span>
@@ -110,4 +114,9 @@ export function useNavigationDrawer(open: boolean, close: () => void) {
 
 export function DisclosureLabel({ children }: { children: ReactNode }) {
   return <><ChevronDown className="disclosure-chevron" size={17} aria-hidden="true" />{children}</>;
+}
+
+/** Keep technical evidence searchable and reachable through existing section links. */
+export function DiagnosticDisclosure({title,description,children}:{title:string;description:string;children:ReactNode}){
+ return <details className="diagnostic-disclosure"><summary><span><strong>{title}</strong><small>{description}</small></span><ChevronDown size={18} aria-hidden="true"/></summary><div className="diagnostic-body">{children}</div></details>;
 }
