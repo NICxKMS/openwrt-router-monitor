@@ -57,7 +57,10 @@
     "physical router reports successful authenticated upload and connection test",
     "router timezone Asia/Kolkata and effective billing zone verified",
     "live package dependency collector reports 14 groups",
-    "hosted production public-table RLS and private diagnostic bucket verified"
+    "hosted production public-table RLS and private diagnostic bucket verified",
+    "direct authorized SSH hardware checks and matched-duration household-traffic CPU/RAM observation",
+    "Beta 4 memory snapshot request UUID matched actual diagnostic and positive durable receipt",
+    "service restart resumed accepted ingestion without networking changes"
   ],
   "pending": [
     "authenticated modern-dashboard interaction and live Realtime delivery",

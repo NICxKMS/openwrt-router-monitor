@@ -400,7 +400,7 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 }
 
 export function Network() {
-  const { device, range, latest, history, liveLatest } = useMonitor();
+  const { device, range, latest, history, liveLatest, refreshAt } = useMonitor();
   const rangeIdentity = timeRangeKey(range);
   const billingTimezone = resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
   const localDay=(value:string|number)=> {
@@ -409,7 +409,7 @@ export function Network() {
   };
   const fromDay = localDay(range.from);
   const throughDay = localDay(Date.parse(range.to) - 1);
-  const summaryBucket=summaryRefreshBucket(Date.now());
+  const summaryBucket=summaryRefreshBucket(refreshAt);
   const q = useQuery(
     (signal) => readDailyTraffic(device!.id, fromDay, throughDay,signal),
     [device?.id, rangeIdentity,billingTimezone],
@@ -425,7 +425,7 @@ export function Network() {
   const quotaGb = num(device?.config.monthly_quota_gb) ?? 0;
   const billingDay = Math.min(31, Math.max(1, num(device?.config.billing_day) ?? 1));
   const dailyRows = (q.data || []) as Row[];
-  const asOfDay = localDay(Date.now());
+  const asOfDay = localDay(refreshAt);
   const cycleQuery = useQuery(
     () => db!.rpc('billing_usage', {p_device_id:device!.id}),
     [device?.id,billingDay,billingTimezone],

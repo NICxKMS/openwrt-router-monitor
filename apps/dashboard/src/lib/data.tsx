@@ -24,6 +24,7 @@ interface Store {
   refreshSeconds: number;
   setRefreshSeconds: (n: number) => void;
   tick: number;
+  refreshAt: number;
   refresh: (forceDevices?: boolean) => void;
   refreshAlerts: () => void;
   manualRefresh: () => Promise<void>;
@@ -91,6 +92,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const [zoneSelection, setZoneState] = useState(() => readPreference('zone-selection', 'router'));
   const [theme, setThemeState] = useState(() => readPreference('theme', 'dark'));
   const [tick, setTick] = useState(0);
+  const [refreshAt, setRefreshAt] = useState(Date.now);
   const [manualEpoch, setManualEpoch] = useState(0);
   const [alertEpoch, setAlertEpoch] = useState(0);
   const [deviceEpoch, setDeviceEpoch] = useState(0);
@@ -124,6 +126,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const refresh = useCallback((forceDevices = false) => {
     if (forceDevices || retryDeviceRead.current) setDeviceEpoch((n) => n + 1);
     if (retryHistoryRead.current) setHistoryRetry((n) => n + 1);
+    setRefreshAt(Date.now());
     setTick((t) => t + 1);
   }, []);
   const refreshAlerts = useCallback(() => {
@@ -145,7 +148,9 @@ export function MonitorProvider({ session, children }: { session: Session; child
     () =>
       new Promise<void>((resolve, reject) => {
         pendingManual.current += 1;
-        lastAutomaticRefresh.current = Date.now();
+        const now=Date.now();
+        lastAutomaticRefresh.current = now;
+        setRefreshAt(now);
         waiters.current.push({ resolve, reject });
         setManualEpoch((n) => n + 1);
         setTick((t) => t + 1);
@@ -161,7 +166,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   // Background ticks advance live reads. Frozen reads retry only after an initial failure.
   const liveTick = range.live ? tick : 0;
   const metricRetry = range.live ? 0 : historyRetry;
-  const deviceReadBucket=range.live?summaryRefreshBucket(Date.now(),60):0;
+  const deviceReadBucket=range.live?summaryRefreshBucket(refreshAt,60):0;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -431,6 +436,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       theme,
       setTheme: setThemeState,
       tick,
+      refreshAt,
       refresh,
       refreshAlerts,
       manualRefresh,
@@ -459,6 +465,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       setZone,
       theme,
       tick,
+      refreshAt,
       refresh,
       refreshAlerts,
       manualRefresh,

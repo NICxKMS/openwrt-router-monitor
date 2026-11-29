@@ -150,6 +150,7 @@ beforeEach(() => {
     zone: 'Asia/Kolkata',
     theme: 'dark',
     tick: 0,
+    refreshAt: Date.now(),
     refresh: vi.fn(),
   };
 });
@@ -241,6 +242,7 @@ describe('structured telemetry views', () => {
 
   it('loads monthly quota usage independently of the selected chart range', async () => {
     vi.setSystemTime(new Date('2026-01-31T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     const range = { from: '2026-01-31T06:00:00Z', to: '2026-01-31T12:00:00Z', live: false, hours: 6 };
     fixture.monitor = {
       ...fixture.monitor,
@@ -278,6 +280,10 @@ describe('structured telemetry views', () => {
     rerender(<Network />);
     expect(screen.getByText('124 GB used of 200 GB')).toBeInTheDocument();
     vi.setSystemTime(new Date('2026-01-31T12:02:00Z'));
+    rerender(<Network />);
+    await act(async()=>{});
+    expect(screen.getByText('124 GB used of 200 GB')).toBeInTheDocument();
+    fixture.monitor.refreshAt = Date.now();
     fixture.monitor.tick = 2;
     rerender(<Network />);
     expect(await screen.findByText('125 GB used of 200 GB')).toBeInTheDocument();
@@ -285,6 +291,7 @@ describe('structured telemetry views', () => {
 
   it('separates speed and consumed traffic stats on Network without flashing quota loading on poll', async () => {
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     fixture.monitor = {
       ...fixture.monitor,
       device: { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: { monthly_quota_gb: 200, billing_day: 1 } },
@@ -317,6 +324,7 @@ describe('structured telemetry views', () => {
 
   it('loads daily traffic past one API page and keeps incomplete current-day totals unavailable', async () => {
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     fixture.monitor.range = {from: '2026-11-24T12:00:00Z', to: '2026-11-25T12:00:00Z', live: false, hours: 24};
     fixture.bandwidthDaily = Array.from({ length: 1000 }, (_, index) => ({
       device_id: 'dev-1', day: '2026-11-24', interface_name: `fixture-${index}`, role: 'wan', rx_bytes: 0, tx_bytes: 0,
@@ -331,6 +339,7 @@ describe('structured telemetry views', () => {
 
   it('does not calculate a remaining allowance from one missing traffic direction',async()=>{
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     fixture.monitor.device={id:'dev-1',name:'JIDU6111',config:{monthly_quota_gb:200}};
     fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-25',rx_bytes:2_000_000_000,tx_bytes:null}];
     render(<Network/>);
@@ -341,6 +350,7 @@ describe('structured telemetry views', () => {
 
   it('hides the previous quota usage from the first render for another router', async () => {
     vi.setSystemTime(new Date('2026-11-25T12:00:00Z'));
+    fixture.monitor.refreshAt = Date.now();
     const router = { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: { monthly_quota_gb: 200 } };
     fixture.monitor.device = router;
     fixture.bandwidthDaily = [
