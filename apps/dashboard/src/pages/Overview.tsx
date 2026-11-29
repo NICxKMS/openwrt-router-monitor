@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { useMonitor, useQuery } from '../lib/data';
 import { useBillingSummary } from '../lib/billing';
 import { db, ownerApi } from '../lib/client';
-import { bytes, date, fmt, formatMbps, mib, num, object, rate, relativeAge, rows, ruleCategoryLabel, sentenceCase, sumWindowTraffic, uptime } from '../lib/model';
+import { bytes, date, fmt, formatMbps, mib, num, object, probeState, rate, relativeAge, rows, ruleCategoryLabel, sentenceCase, sumWindowTraffic, uptime } from '../lib/model';
 import { Button, Card, Empty, QueryState } from '../components/ui/primitives';
 import { Fields, HistoryChart, Interfaces, ProgressBar } from '../components/Shared';
 import { ActionButton } from '../components/Actions';
@@ -220,7 +220,7 @@ function HealthPanel() {
   const detail=object(latest?.detail);
   const connectivity=object(detail.connectivity);
   const radios=rows(object(detail.wifi).radios);
-  const stations=radios.length&&radios.every(r=>num(r.stations)!==null)?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const stations=radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
   const allServices=Object.values(object(detail.services));
   const services=allServices.filter(v=>typeof v==='boolean');
   const stopped=services.filter(v=>v===false).length;
@@ -235,8 +235,8 @@ function HealthPanel() {
     <div className="health-list">
       {healthRows.map(({label,icon:Icon,probe})=><div className="health-row" key={label}>
         <span className="health-symbol"><Icon size={16} aria-hidden="true"/></span>
-        <span><strong>{label}</strong><small>{probe.available===false?'Unavailable':probe.reachable===true?'Reachable':probe.reachable===false?'Unreachable':'Not reported'}</small></span>
-        <span className={probe.available===false?'unknown':probe.reachable===false?'bad':probe.reachable===true?'good':'unknown'}>{fmt(probe.available===false?null:probe.latency_ms,' ms')}</span>
+        <span><strong>{label}</strong><small>{probeState(probe)==='reachable'?'Reachable':probeState(probe)==='failed'?'Failed':'Unavailable'}</small></span>
+        <span className={probeState(probe)==='reachable'?'good':probeState(probe)==='failed'?'bad':'unknown'}>{fmt(probeState(probe)==='reachable'?probe.latency_ms:null,' ms')}</span>
       </div>)}
       <div className="health-row"><span className="health-symbol"><WifiIcon size={16} aria-hidden="true"/></span><span><strong>Wireless clients</strong><small>{radios.length?radios.length+' reported radios':'Radio data unavailable'}</small></span><span>{stations??'—'}</span></div>
       <div className="health-row"><span className="health-symbol"><Server size={16} aria-hidden="true"/></span><span><strong>Service checks</strong><small>{allServices.length?services.length+' known checks'+(unknownServices?' · '+unknownServices+' unknown':''):'Not reported'}</small></span><span className={stopped?'bad':services.length&&!unknownServices?'good':'unknown'}>{stopped?stopped+' stopped':services.length?unknownServices?'Known running':'All running':'—'}</span></div>
@@ -253,7 +253,7 @@ function QuickHealthSummary() {
   const services = object(detail.services);
   const wifi = object(detail.wifi);
   const radios = rows(wifi.radios);
-  const totalStations = radios.length&&radios.every(r=>num(r.stations)!==null)?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const totalStations = radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
   const probeKeys = ['ipv4', 'ipv6', 'gateway', 'dns'].filter((k) => connectivity[k]);
   const serviceEntries = Object.entries(services);
 
@@ -270,9 +270,9 @@ function QuickHealthSummary() {
                 return (
                   <div className="kv-box" key={key}>
                     <span>{key === 'dns' ? 'DNS' : key === 'gateway' ? 'Gateway' : key.toUpperCase()}</span>
-                    <strong>{fmt(probe.latency_ms, ' ms')}</strong>
-                    <span className={`badge ${probe.reachable === true ? 'good' : probe.reachable === false ? 'bad' : ''}`} style={{ marginTop: 6 }}>
-                      {probe.reachable === true ? 'Reachable' : probe.reachable === false ? 'Unreachable' : 'Unknown'}
+                    <strong>{fmt(probeState(probe)==='reachable'?probe.latency_ms:null, ' ms')}</strong>
+                    <span className={`badge ${probeState(probe)==='reachable'?'good':probeState(probe)==='failed'?'bad':''}`} style={{ marginTop: 6 }}>
+                      {probeState(probe)==='reachable'?'Reachable':probeState(probe)==='failed'?'Failed':'Unavailable'}
                     </span>
                   </div>
                 );

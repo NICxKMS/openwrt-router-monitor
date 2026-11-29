@@ -1219,3 +1219,21 @@ td {font-variant-numeric:tabular-nums;}
 
 .process-rank-note {margin:0 0 9px;}
 .process-group .process-name small {line-height:1.4;}
+
+/* Consumption-first summaries and connected-device investigation. */
+.daily-insights {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}
+.daily-insights>div {background:var(--surface-2);border-radius:10px;padding:12px;min-width:0;}
+.daily-insights span,.daily-insights small {display:block;color:var(--muted);font-size:11px;}
+.daily-insights strong {display:block;font-size:clamp(17px,2.2vw,25px);font-variant-numeric:tabular-nums;letter-spacing:-.03em;margin:4px 0;overflow-wrap:anywhere;}
+.daily-table-heading {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+.daily-table-heading label {display:flex;align-items:center;gap:8px;font-size:12px;}
+.wifi-controls>label:not(.local-search) {flex:1 1 130px;}
+.memory-explanation a {color:var(--accent);text-decoration:underline;}
+@media(max-width:600px) {
+ .daily-insights {grid-template-columns:1fr 1fr;gap:7px;}
+ .daily-insights>div {padding:10px;}
+ .daily-insights>div:last-child {grid-column:1/-1;}
+ .daily-table-heading label {flex:1 1 100%;justify-content:space-between;}
+ .wifi-controls>label:not(.local-search) {flex:1 1 110px;min-width:0;}
+ .wifi-controls select {width:100%;min-height:42px;}
+}

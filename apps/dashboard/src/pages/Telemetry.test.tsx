@@ -70,7 +70,7 @@ vi.mock('../lib/data', async (importOriginal) => ({
 // Page tests verify telemetry around the chart. Canvas rendering runs in Playwright.
 vi.mock('../components/Chart', () => ({ default: () => null }));
 
-import { CPU, DNS, Memory, Network, WiFi } from './Telemetry';
+import { CPU, DNS, Internet, Memory, Network, WiFi } from './Telemetry';
 import { Overview } from './Overview';
 import { ActionProvider } from '../components/Actions';
 import { Interfaces } from '../components/Shared';
@@ -271,14 +271,15 @@ describe('structured telemetry views', () => {
 
     const { rerender } = render(<Network />);
     expect(await screen.findByText('124 GB used of 200 GB')).toBeInTheDocument();
-    expect(await screen.findAllByText('2026-01-31')).toHaveLength(4);
-    expect(screen.getAllByText('2026-01-30')).toHaveLength(4);
+    fireEvent.change(await screen.findByLabelText('Daily table view'),{target:{value:'interfaces'}});
+    expect(await within(screen.getByRole('table',{name:'Daily internet usage'})).findAllByText('2026-01-31')).toHaveLength(4);
+    expect(within(screen.getByRole('table',{name:'Daily internet usage'})).getAllByText('2026-01-30')).toHaveLength(4);
     fireEvent.change(screen.getByLabelText('Daily usage range'),{target:{value:'selected'}});
-    await waitFor(()=>expect(screen.queryByText('2026-01-30')).toBeNull());
+    await waitFor(()=>expect(within(screen.getByRole('table',{name:'Daily internet usage'})).queryByText('2026-01-30')).toBeNull());
 
     fixture.monitor.range = { ...range, from: '2026-01-30T12:00:00Z', hours: 24 };
     rerender(<Network />);
-    await waitFor(() => expect(screen.getAllByText('2026-01-30')).toHaveLength(4));
+    await waitFor(() => expect(within(screen.getByRole('table',{name:'Daily internet usage'})).getAllByText('2026-01-30')).toHaveLength(4));
     expect(screen.getByText('124 GB used of 200 GB')).toBeInTheDocument();
 
     fixture.bandwidthDaily[0].rx_bytes = 1_900_000_000;
@@ -339,6 +340,7 @@ describe('structured telemetry views', () => {
       device_id: 'dev-1', day: '2026-11-25', interface_name: 'fixture-last', role: 'wan', rx_bytes: 1024, tx_bytes: null,
     });
     render(<Network />);
+    fireEvent.change(await screen.findByLabelText('Daily table view'),{target:{value:'interfaces'}});
     expect(await screen.findByText('fixture-last')).toBeInTheDocument();
     expect(screen.getByText('Rows 1–14 of 1001')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'Next page: Daily internet usage'}));
@@ -437,7 +439,7 @@ it('shows original UTC imports separately from the rolling local calendar and ne
   fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-28',interface_name:'wan',role:'wan',rx_bytes:200,tx_bytes:100}];
   fixture.importedDays=[{device_id:'dev-1',day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:400,tx_bytes:80,coverage_s:600}];
   render(<Network/>);
-  expect(await screen.findByText('2026-11-28')).toBeInTheDocument();
+  expect(await within(await screen.findByRole('table',{name:'Combined daily usage'})).findByText('2026-11-28')).toBeInTheDocument();
   expect(await screen.findByText('2026-11-25')).toBeInTheDocument();
   expect(screen.getByRole('heading',{name:'Imported daily usage (UTC)'})).toBeInTheDocument();
   expect(screen.getByText(/must not be added to it/)).toBeInTheDocument();
@@ -515,4 +517,46 @@ it('ranks services by comparable PSS and switches to RSS if any group is only pa
  view.rerender(<Memory/>);
  expect(document.querySelector('.process-group .process-name strong')?.textContent).toBe('large-rss');
  expect(screen.getByText(/Ranked by resident RAM/)).toBeVisible();
+});
+
+
+it('combines WAN interface records by day without treating missing byte directions as zero',async()=>{
+ vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.bandwidthDaily=[
+  {device_id:'dev-1',day:'2026-11-28',interface_name:'wan',role:'wan',rx_bytes:1024,tx_bytes:1024},
+  {device_id:'dev-1',day:'2026-11-28',interface_name:'usb',role:'usbwan',rx_bytes:2048,tx_bytes:1024},
+  {device_id:'dev-1',day:'2026-11-27',interface_name:'wan',role:'wan',rx_bytes:1024,tx_bytes:null},
+ ];
+ render(<Network/>);
+ const table=await screen.findByRole('table',{name:'Combined daily usage'});
+ const day=within(table).getByText('2026-11-28').closest('tr')!;
+ expect(within(day).getByText('5 KiB')).toBeVisible();
+ const incomplete=within(table).getByText('2026-11-27').closest('tr')!;
+ expect(within(incomplete).getAllByText('—')).toHaveLength(2);
+ fireEvent.change(screen.getByLabelText('Daily table view'),{target:{value:'interfaces'}});
+ expect(within(screen.getByRole('table',{name:'Daily internet usage'})).getAllByText('2026-11-28')).toHaveLength(2);
+});
+
+it('shows unknown Wi-Fi signals last and filters by reported radio band',async()=>{
+ fixture.monitor.latest={...sample,detail:{...sample.detail,wifi:{radios:[
+  {name:'phy0',frequency:2412,stations:2,clients:[{client_id:'unknown-client'},{client_id:'weak-client',signal_dbm:-85}]},
+  {name:'phy1',frequency:5180,stations:1,clients:[{client_id:'strong-client',signal_dbm:-50}]},
+ ]}}};
+ render(<WiFi/>);
+ const table=screen.getByRole('table',{name:'Associated stations'});
+ expect(within(table).getAllByRole('row')[1]).toHaveTextContent('weak-client');
+ expect(within(table).getAllByRole('row').at(-1)).toHaveTextContent('unknown-client');
+ fireEvent.change(screen.getByLabelText('Filter wireless band'),{target:{value:'5 GHz'}});
+ expect(within(table).getAllByRole('row')).toHaveLength(2);
+ expect(within(table).getByText('strong-client')).toBeVisible();
+});
+
+it('distinguishes unavailable probes from failures and excludes failed lookup duration from latency',()=>{
+ fixture.monitor.latest={...sample,detail:{...sample.detail,connectivity:{gateway:{reachable:true,latency_ms:1},ipv4:{available:false,reachable:false,latency_ms:999},dns:{reachable:false,latency_ms:3000}}}};
+ render(<Internet/>);
+ expect(screen.getByText('1 failed · 2 unavailable')).toBeVisible();
+ expect(screen.queryByText('999 ms')).toBeNull();
+ expect(screen.queryByText('3,000 ms')).toBeNull();
+ expect(screen.getByText(/cause is not established/)).toBeVisible();
 });

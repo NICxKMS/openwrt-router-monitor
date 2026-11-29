@@ -6,6 +6,8 @@ import { useBillingSummary } from '../lib/billing';
 import {
   bytes,
   dailyCalendarDays,
+  dailyUsageSummary,
+  probeState,
   capabilityLabel,
   date,
   fmt,
@@ -397,6 +399,7 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 
 export function Network() {
   const { device, range, latest, history, refreshAt } = useMonitor();
+  const [dailyView,setDailyView]=useState<'days'|'interfaces'>('days');
   const [dailyScope,setDailyScope]=useState(()=>!range.live&&location.hash==='#Network/Daily%20internet%20usage'?'selected':'30');
   const {query:cycleQuery,billing,currentBilling,currentTotals,previousTotals,cycleBytes,quotaPct,quotaEstimated,quotaGb,timezone:billingTimezone,cycleStartStr,cycleEndStr}=useBillingSummary();
   const dayFormatter=useMemo(()=>new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}),[billingTimezone]);
@@ -435,7 +438,10 @@ export function Network() {
     }
   },[device?.id]);
   const importedRows=(importedQuery.data||[]) as Row[];
-  const observedDays=new Set(dailyRows.map(row=>String(row.day)));
+  const dailyTotals=useMemo(()=>dailyUsageSummary(dailyRows),[dailyRows]);
+  const observedDays=new Set(dailyTotals.map(row=>String(row.day)));
+  const observedTotal=sumTrafficBytes(dailyTotals.map(row=>({rx_bytes_delta:num(row.rx_bytes),tx_bytes_delta:num(row.tx_bytes)})));
+  const highestDay=dailyTotals.reduce<Row|null>((best,row)=>num(row.total)!==null&&(!best||Number(row.total)>Number(best.total))?row:best,null);
   const missingDays=dailyCalendarDays(fromDay,throughDay).filter(day=>!observedDays.has(day)).length;
   const displayedDay=throughDay<asOfDay?throughDay:asOfDay;
   const displayedDayTraffic = sumTrafficBytes(dailyRows.filter((row) => row.day === displayedDay).map((row) => ({
@@ -485,13 +491,14 @@ export function Network() {
               <div><span>Uploaded</span><strong>{fmt(currentTotals.tx===null?null:currentTotals.tx/1e9,' GB',2)}</strong></div>
               <div><span>{quotaGb>0?(quotaEstimated?'Estimated remaining allowance':'Remaining allowance'):'Plan allowance'}</span><strong>{quotaGb>0?fmt(cycleBytes===null?null:Math.max(0,quotaGb-cycleBytes/1e9),' GB',2):'Unlimited / unset'}</strong></div>
             </div>
-            <DataTable data={currentBilling} columns={[
+            {quotaEstimated&&<p className="small muted">Estimated usage · incomplete observations or uncertain historical allocation may affect these totals.</p>}
+            <details className="inline-evidence"><summary>Uplink accounting and coverage</summary><DataTable data={currentBilling} columns={[
               {key:'role',label:'Uplink',render:v=>v==='usbwan'?'USB WAN':'WAN'},
-              {key:'rx_bytes',label:'Download',render:bytes},{key:'tx_bytes',label:'Upload',render:bytes},
+              {key:'rx_bytes',label:'Download (GB)',render:v=>fmt(num(v)===null?null:Number(v)/1e9,' GB',2)},{key:'tx_bytes',label:'Upload (GB)',render:v=>fmt(num(v)===null?null:Number(v)/1e9,' GB',2)},
               {key:'coverage_s',label:'Ledger hours',render:v=>fmt(num(v)===null?null:Number(v)/3600,' h',1)},
               {key:'first_bucket',label:'First observed bucket',render:v=>date(v,billingTimezone,true)},
             ]}/>
-            <p className="small muted">Missing observations, counter resets, delayed clocks, or proportional allocation across bucket boundaries may understate or approximate totals. {currentTotals.uncertain} uncertain bucket contributions. Recovered historical buckets and other incomplete observations are marked uncertain.</p>
+            <p className="small muted">Missing observations, counter resets, delayed clocks, or proportional allocation across bucket boundaries may understate or approximate totals. {currentTotals.uncertain} uncertain bucket contributions. Recovered historical buckets and other incomplete observations are marked uncertain.</p></details>
             {currentTotals.importedDays>0&&<p className="notice">Includes a reconciled adjustment from {currentTotals.importedDays} imported UTC interface-day records. Already recovered quarter-hour usage is subtracted once. Daily local-time totals and archived UTC totals below overlap; do not add them.</p>}
             {currentTotals.unallocatedDays>0&&<p className="notice warn">{currentTotals.unallocatedDays} imported interface-day records cannot be fully assigned to this billing cycle; totals may be incomplete.</p>}
           </> : <Empty title="No billing-cycle observations">Totals begin when the new bandwidth ledger receives telemetry.</Empty>}
@@ -510,9 +517,18 @@ export function Network() {
           emptyMessage="Daily WAN byte totals appear after the router uploads observations in this range."
         >
           <div className="stack">
+            <div className="daily-insights">
+              <div><span>Observed days</span><strong>{dailyTotals.length} / {dailyCalendarDays(fromDay,throughDay).length}</strong></div>
+              <div><span>Observed volume</span><strong>{bytes(observedTotal?.total)}</strong></div>
+              <div><span>Highest recorded day</span><strong>{bytes(highestDay?.total)}</strong><small>{String(highestDay?.day??'No complete byte pair')}</small></div>
+            </div>
             <DailyTrafficChart rows={dailyRows} billingTimezone={billingTimezone} fromDay={fromDay} throughDay={throughDay} />
             {missingDays>0&&<p className="small muted">{missingDays} calendar {missingDays===1?'day has':'days have'} no quarter-hour ledger observations. Blank dates are not zero usage. {importedRows.length>0?'See imported UTC daily usage below for earlier records.':''}</p>}
-            <DataTable
+            <div className="daily-table-heading"><strong>Daily records</strong><label>Table view <select aria-label="Daily table view" value={dailyView} onChange={e=>setDailyView(e.target.value as typeof dailyView)}><option value="days">Combined by day</option><option value="interfaces">Per interface</option></select></label></div>
+            <p className="small muted">Combined totals use only recorded WAN counters; missing interfaces or intervals may understate usage. CSV and JSON retain original interface records.</p>
+            {dailyView==='days'?<DataTable key={device?.id+":"+fromDay+":"+throughDay+":days"} data={dailyTotals} pageSize={14} mobileCards tableLabel="Combined daily usage" columns={[
+              {key:'day',label:'Billing date'},{key:'total',label:'Observed total',render:bytes},{key:'rx_bytes',label:'Downloaded',render:bytes},{key:'tx_bytes',label:'Uploaded',render:bytes},{key:'records',label:'Interface records'},
+            ]}/>:<DataTable
               key={device?.id+":"+fromDay+":"+throughDay}
               pageSize={14}
               tableLabel="Daily internet usage"
@@ -550,7 +566,7 @@ export function Network() {
                   },
                 },
               ]}
-            />
+            />}
           </div>
         </QueryState>
       </Card>
@@ -571,6 +587,7 @@ export function Network() {
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
+      <DiagnosticDisclosure title="Advanced network diagnostics" description="Queue disciplines and per-interface counters.">
       <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
           {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
@@ -578,6 +595,7 @@ export function Network() {
         ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
       </Card>
       <Interfaces />
+      </DiagnosticDisclosure>
     </>
   );
 }
@@ -608,23 +626,28 @@ export function WiFi() {
   const allStations = stationRows;
 
   const [stationSearch,setStationSearch]=useState('');
-  const [stationSort,setStationSort]=useState<'signal'|'name'>('signal');
+  const [stationSort,setStationSort]=useState<'weak'|'strong'|'name'>('weak');
+  const [stationBand,setStationBand]=useState('all');
   const stationName=(r:Row)=>nameByClientId.get(String(r.client_id))??String(r.client_id??'');
-  const filteredStations=allStations.filter(r=>[stationName(r),r.client_id,r.radio,r.band].some(v=>String(v??'').toLowerCase().includes(stationSearch.trim().toLowerCase())))
-    .sort((a,b)=>stationSort==='name'?stationName(a).localeCompare(stationName(b)):(num(b.signal_dbm)??-Infinity)-(num(a.signal_dbm)??-Infinity));
+  const bands=[...new Set(allStations.map(r=>String(r.band||'Unknown band')))].sort();
+  const filteredStations=allStations.filter(r=>(stationBand==='all'||stationBand===String(r.band||'Unknown band'))&&[stationName(r),r.client_id,r.radio,r.band].some(v=>String(v??'').toLowerCase().includes(stationSearch.trim().toLowerCase())))
+    .sort((a,b)=>{
+      if(stationSort==='name')return stationName(a).localeCompare(stationName(b));
+      const x=num(a.signal_dbm),y=num(b.signal_dbm);
+      if(x===null)return y===null?stationName(a).localeCompare(stationName(b)):1;
+      if(y===null)return -1;
+      return (stationSort==='weak'?x-y:y-x)||stationName(a).localeCompare(stationName(b));
+    });
   const stationCounts = radios.map((radio) => num(radio.stations));
   const totalStations = stationCounts.length && stationCounts.every((count): count is number => count !== null && Number.isSafeInteger(count) && count >= 0)
     ? stationCounts.reduce((total, count) => total + count, 0)
     : null;
-  const signals = radios.map((r) => num(r.signal_avg_dbm)).filter((v): v is number => v !== null);
-  const avgSignal = signals.length ? signals.reduce((a, b) => a + b, 0) / signals.length : null;
+  const signals=allStations.map(r=>num(r.signal_dbm)).filter((v):v is number=>v!==null);
+  const weakCount=signals.filter(v=>v< -78).length;
+  const weakestSignal=signals.length?Math.min(...signals):null;
 
   return (
     <>
-      <Notice>
-        Station details depend on driver support and the router's privacy salt. Missing values mean unreported, not zero.
-      </Notice>
-
       <div className="stats">
         <Stat label="Active radios" value={radios.length || '—'} sub={wifi.available === false ? 'iw unavailable' : 'Monitored wireless interfaces'} />
         <Stat
@@ -632,29 +655,29 @@ export function WiFi() {
           value={totalStations ?? '—'}
           sub={totalStations === null ? 'Requires a count from every radio' : 'Total across radios'}
         />
-        <Stat label="Average signal" value={fmt(avgSignal, ' dBm', 0)} sub="Measured station mean" />
+        <Stat label="Weakest reported signal" value={fmt(weakestSignal, ' dBm', 0)} sub={signals.length?`${weakCount} of ${signals.length} measured below −78 dBm`:'No client signal measurements'} tone={weakCount>0?'warn':'default'} />
         <Stat label="Regulatory domain" value={typeof wifi.country === 'string' ? wifi.country : '—'} sub="Reported by iw reg get" />
       </div>
 
-      <Radios />
-
       <Card
         title="Associated stations"
-        description="Anonymized per-client snapshot (capped at 24 stations). Assign friendly names in Settings."
+        description="Reported client snapshot, capped at 24 entries. Weak signals are shown first; missing signal is not a weak signal."
         action={
           <div className="chart-actions">
             <CollectorLag uptimeKey="wifi_uptime_s" label="Stations" />
-            <a className="button sm" href="#Settings">
+            <a className="button sm" href="#Settings/clients">
               Manage client names
             </a>
           </div>
         }
       >
-        {allStations.length>0 && <div className="process-controls"><LocalSearch value={stationSearch} onChange={setStationSearch} label="Search connected devices" placeholder="Search client, radio or band…"/><label>Sort by<select value={stationSort} onChange={e=>setStationSort(e.target.value as typeof stationSort)}><option value="signal">Signal strength</option><option value="name">Client name</option></select></label></div>}
+        {clientNamesQuery.error||clientNamesQuery.refreshError?<p className="notice warn">Friendly names could not be refreshed. Client identifiers remain available. <button className="button sm" onClick={clientNamesQuery.retry}>Retry names</button></p>:null}
+        {allStations.length>0 && <div className="process-controls wifi-controls"><LocalSearch value={stationSearch} onChange={setStationSearch} label="Search connected devices" placeholder="Search client, radio or band…"/><label>Sort by<select value={stationSort} onChange={e=>setStationSort(e.target.value as typeof stationSort)}><option value="weak">Weakest first</option><option value="strong">Strongest first</option><option value="name">Client name</option></select></label><label>Band<select aria-label="Filter wireless band" value={stationBand} onChange={e=>setStationBand(e.target.value)}><option value="all">All bands</option>{stationBand!=='all'&&!bands.includes(stationBand)&&<option value={stationBand}>{stationBand} (not reported)</option>}{bands.map(b=><option key={b} value={b}>{b}</option>)}</select></label></div>}
+        <p className="small muted">{filteredStations.length} of {allStations.length} reported client entries{totalStations!==null&&totalStations>allStations.length?` · ${totalStations-allStations.length} additional associations without individual records`:""}. Rates are negotiated PHY rates, not measured Internet speed. Byte and retry counters are cumulative association counters.</p>
         {filteredStations.length ? (
           <DataTable
             mobileCards
-            data={filteredStations}
+            data={filteredStations.map(r=>({...r,id:String(r.radio)+":"+String(r.client_id)}))}
             columns={[
               {
                 key: 'client_id',
@@ -708,30 +731,32 @@ export function WiFi() {
               },
               {
                 key: 'retries',
-                label: 'Tx retries / failed',
+                label: 'Tx retries / failed (total)',
                 render: (_v, row) => {
                   const retries = num(row.tx_retries);
                   const failed = num(row.tx_failed);
                   return (
-                    <span className={`mono small ${failed && failed > 0 ? 'error-text' : ''}`} style={{ whiteSpace: 'nowrap' }}>
+                    <span className="mono small" style={{ whiteSpace: 'nowrap' }}>
                       {retries !== null ? retries.toLocaleString() : '—'} / {failed !== null ? failed.toLocaleString() : '—'}
                     </span>
                   );
                 },
               },
-              { key: 'rx_bytes', label: 'Rx', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },
-              { key: 'tx_bytes', label: 'Tx', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },
+              { key: 'rx_bytes', label: 'Rx total', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },
+              { key: 'tx_bytes', label: 'Tx total', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },
             ]}
           />
         ) : (
           <Empty title={allStations.length?"No matching clients":"No associated stations reported"}>
-            {allStations.length?"Try a different client search.":wifi.available === false
+            {allStations.length?"Try a different search or band filter.":wifi.available === false
               ? 'Wireless counters unavailable (install iw on the router).'
               : 'No wireless clients were associated or the local privacy salt is absent.'}
           </Empty>
         )}
       </Card>
 
+      <Radios />
+      <DiagnosticDisclosure title="Wireless collector capabilities" description="Driver support, privacy and acceleration counter limitations.">
       <Card title="Wireless & acceleration capabilities" description="Driver-independent limits reported by the agent.">
         <div className="tile-list">
           {(['wifi', 'ppe', 'debugfs'] as const)
@@ -754,6 +779,8 @@ export function WiFi() {
           )}
         </div>
       </Card>
+      <p className="small muted">Station details depend on driver support and the router’s privacy salt. Missing values mean unreported, not zero.</p>
+      </DiagnosticDisclosure>
     </>
   );
 }
@@ -761,10 +788,16 @@ export function WiFi() {
 export function Internet() {
   const { latest } = useMonitor();
   const connectivity = object(object(latest?.detail).connectivity);
-  const probeEntries = (['ipv4', 'ipv6', 'gateway', 'dns'] as const)
-    .map((k) => [k, object(connectivity[k])] as const)
-    .filter(([, p]) => Object.keys(p).length > 0);
-  const reachableCount = probeEntries.filter(([, p]) => p.reachable === true).length;
+  const probeEntries=(['gateway','ipv4','ipv6','dns'] as const).map(key=>({key,state:probeState(connectivity[key])}));
+  const reachableCount=probeEntries.filter(p=>p.state==='reachable').length;
+  const failedCount=probeEntries.filter(p=>p.state==='failed').length;
+  const availableCount=reachableCount+failedCount;
+  const gateway=probeState(connectivity.gateway),ipv4=probeState(connectivity.ipv4),ipv6=probeState(connectivity.ipv6),dns=probeState(connectivity.dns);
+  const guidance=failedCount===0?(availableCount===4?'All four reported checks responded.':'No failed checks among available results; missing checks remain unknown.')
+    :gateway==='failed'?'Start with the WAN gateway and local uplink. ICMP filtering is also possible.'
+    :gateway==='reachable'&&(ipv4==='failed'||ipv6==='failed')?'The gateway responded but a public IP probe failed. Check upstream reachability and IP-family routing; this does not prove an ISP outage.'
+    :dns==='failed'&&(ipv4==='reachable'||ipv6==='reachable')?'A public IP probe responded but DNS failed. Inspect resolver and upstream DNS settings.'
+    :'One or more reported probes failed. Compare the individual results; the cause is not established.';
   const rxMbps = rate(latest?.rx_bytes_delta, latest?.elapsed_s);
   const txMbps = rate(latest?.tx_bytes_delta, latest?.elapsed_s);
   const uplinks = rows(latest?.interfaces).filter((i) => i.role === 'wan' || i.role === 'usbwan');
@@ -774,9 +807,9 @@ export function Internet() {
       <div className="stats">
         <Stat
           label="Probe health"
-          value={probeEntries.length ? `${reachableCount} / ${probeEntries.length}` : '—'}
-          sub={probeEntries.length ? 'Probes reachable' : connectivity.reason === 'optional probes disabled' ? 'Optional probes disabled' : 'No probe results reported'}
-          tone={probeEntries.length && reachableCount < probeEntries.length ? 'warn' : probeEntries.length ? 'good' : 'default'}
+          value={availableCount?`${reachableCount} / ${availableCount}`:'—'}
+          sub={`${failedCount} failed · ${4-availableCount} unavailable`}
+          tone={failedCount?'warn':availableCount===4?'good':'default'}
         />
         <Stat
           label="WAN Download (Rx)"
@@ -795,10 +828,7 @@ export function Internet() {
         />
       </div>
 
-      <Notice>
-        Compare Gateway latency with IPv4/IPv6 latency to tell local link congestion apart from upstream ISP issues. For traffic volume and monthly quota totals, see the{' '}
-        <a href="#Network" style={{ color: 'var(--accent)', fontWeight: 600 }}>Network</a> page. No active speed test runs from this dashboard.
-      </Notice>
+      <div className="memory-explanation"><Info size={17} aria-hidden="true"/><div><strong>Where to investigate</strong><p>{availableCount?guidance:'No usable probe results are reported. Enable optional probes on the router if needed.'}</p><p>These are router-side checks, not a speed test from this browser. <a href={sectionHref('DNS & adblock','DNS resolver health')}>DNS diagnostics</a> · <a href={sectionHref('Network','Billing cycle')}>Internet usage</a></p></div></div>
 
       <Connectivity />
       <HistoryChart metric="network_mbps" title="WAN link speed (Rx & Tx)" unit=" Mbps" />
@@ -814,6 +844,7 @@ export function DNS() {
   const serviceChecks = object(detail.service_checks);
   const dnsProbe = object(object(detail.connectivity).dns);
   const capabilities = object(detail.capabilities);
+  const dnsState=probeState(dnsProbe);
 
   const adblockRunning = services['adblock-fast'];
   const adblockCheck = serviceChecks['adblock-fast'];
@@ -821,7 +852,7 @@ export function DNS() {
   return (
     <>
       <div className="stats">
-        <Stat label="DNS probe latency" value={fmt(num(dnsProbe.latency_ms),' ms')} sub={dnsProbe.reachable===true?'Reachable':dnsProbe.reachable===false?'Unreachable':'Not reported'} tone={dnsProbe.reachable===false?'bad':'default'}/>
+        <Stat label="DNS probe latency" value={fmt(dnsState==='reachable'?num(dnsProbe.latency_ms):null,' ms')} sub={dnsState==='reachable'?'Reachable':dnsState==='failed'?'Failed':'Unavailable'} tone={dnsState==='failed'?'bad':'default'}/>
         <Stat label="DNS resolver" value={services.dnsmasq===true?'Running':services.dnsmasq===false?'Stopped':'—'} sub="dnsmasq service" tone={services.dnsmasq===false?'warn':'default'}/>
         <Stat label="Ad blocking" value={adblockRunning===true?'Running':adblockRunning===false?'Stopped':'—'} sub="Adblock Fast service" tone={adblockRunning===false?'warn':'default'}/>
         <Stat label="Reported services" value={Object.keys(services).length||'—'} sub="Service checks available"/>
@@ -850,11 +881,11 @@ export function DNS() {
               <div className="probe">
                 <div className="radio-title">
                   <strong>DNS resolution probe</strong>
-                  <span className={`badge ${dnsProbe.reachable === true ? 'good' : dnsProbe.reachable === false ? 'bad' : ''}`}>
-                    {dnsProbe.reachable === true ? 'Reachable' : dnsProbe.reachable === false ? 'Failed' : 'Not reported'}
+                  <span className={`badge ${dnsState==='reachable'?'good':dnsState==='failed'?'bad':''}`}>
+                    {dnsState==='reachable'?'Reachable':dnsState==='failed'?'Failed':'Unavailable'}
                   </span>
                 </div>
-                <strong className="probe-latency">{fmt(dnsProbe.latency_ms, ' ms')}</strong>
+                <strong className="probe-latency">{fmt(dnsState==='reachable'?dnsProbe.latency_ms:null, ' ms')}</strong>
                 <p className="muted small">Coarse nslookup timing (includes local resolver cache).</p>
               </div>
             ) : (
@@ -1089,7 +1120,7 @@ function Connectivity() {
           <div className="probe-grid">
             {probeKeys.map((key) => {
               const probe = object(connectivity[key]);
-              const present = Boolean(connectivity[key]);
+              const state=probeState(probe);
               const label = key === 'dns' ? 'DNS' : key === 'gateway' ? 'Gateway' : key.toUpperCase();
               return (
                 <div className="probe" key={key}>
@@ -1097,13 +1128,13 @@ function Connectivity() {
                     <strong>{label}</strong>
                     <span
                       className={`badge ${
-                        !present ? '' : probe.reachable === true ? 'good' : probe.reachable === false ? 'bad' : ''
+                        state==='reachable'?'good':state==='failed'?'bad':''
                       }`}
                     >
-                      {!present ? 'Not reported' : probe.reachable === true ? 'Reachable' : probe.reachable === false ? 'Unreachable' : 'Unknown'}
+                      {state==='reachable'?'Reachable':state==='failed'?'Failed':'Unavailable'}
                     </span>
                   </div>
-                  <strong className="probe-latency">{fmt(probe.latency_ms, ' ms')}</strong>
+                  <strong className="probe-latency">{fmt(state==='reachable'?probe.latency_ms:null, ' ms')}</strong>
                   <p className="muted small">
                     {key === 'dns'
                       ? 'Fixed public lookup (example.com)'

@@ -78,7 +78,7 @@ const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (rea
   'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Top CPU tasks','Top tasks by CPU'],['Interrupts','Network interrupt distribution'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
   Memory: [['History','Available memory'],['Services','Service and process memory'],['Processes','Top processes (RSS)'],['RAM accounting','Linux RAM accounting'],['Reservations','Firmware memory reservations'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
   Network: [['Billing cycle','Billing cycle'],['Daily usage','Daily internet usage'],['Speed','Internet speed (Rx & Tx)'],['SQM','SQM and queue disciplines']],
-  'Wi-Fi': [['Radios','Radios and channel state'],['Connected devices','Associated stations'],['Capabilities','Wireless & acceleration capabilities']],
+  'Wi-Fi': [['Connected devices','Associated stations'],['Radios','Radios and channel state'],['Capabilities','Wireless & acceleration capabilities']],
   'Internet & ISP': [['Reachability','Internet reachability'],['Speed','WAN link speed (Rx & Tx)']],
   'DNS & adblock': [['Resolver','DNS resolver health'],['Ad blocking','Ad blocking (AdBlock Fast)'],['Services','All monitored router services']],
   Alerts: [['Incidents','Alerts'],['Rules','Threshold rules']],

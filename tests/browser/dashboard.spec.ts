@@ -385,6 +385,15 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expect(page.getByText('No matching clients')).toBeVisible();
   await clientFilter.clear();
   await expect(page.getByText('Living Room Laptop')).toBeVisible();
+  await expect(page.getByLabel('Filter wireless band')).toHaveValue('all');
+  await page.getByLabel('Filter wireless band').selectOption('5 GHz');
+  await expect(page.getByText('Living Room Laptop')).toBeVisible();
+  await page.getByLabel('Filter wireless band').selectOption('all');
+  await page.getByRole('link',{name:'Manage client names'}).click();
+  await expect(page.getByRole('navigation',{name:'Settings categories'}).getByRole('button',{name:/^Client names/})).toHaveAttribute('aria-current','page');
+  await expect(page.getByLabel('Name for c_living_laptop')).toHaveValue('Living Room Laptop');
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'Wi-Fi',exact:true,level:1})).toBeVisible();
   await page.screenshot({ path: `test-results/${testInfo.project.name}-rich-wifi.png`, fullPage: true });
     await audit(page, `test-results/${testInfo.project.name}-rich-wifi.png`);
 
@@ -405,6 +414,10 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expectChart(page, /^Data consumed per interval/);
   await expect(page.getByRole('heading',{name:'Imported daily usage (UTC)'})).toBeVisible();
   await expect(page.getByLabel('Daily usage range')).toHaveValue('30');
+  await expect(page.getByRole('table',{name:'Combined daily usage'})).toBeVisible();
+  await page.getByLabel('Daily table view').selectOption('interfaces');
+  await expect(page.getByRole('table',{name:'Daily internet usage',exact:true})).toBeVisible();
+  await page.getByLabel('Daily table view').selectOption('days');
   await expectChart(page,/^Imported UTC daily consumption/);
   await page.screenshot({ path: `test-results/${testInfo.project.name}-light-network-history.png`, fullPage: true });
     await audit(page, `test-results/${testInfo.project.name}-light-network-history.png`);

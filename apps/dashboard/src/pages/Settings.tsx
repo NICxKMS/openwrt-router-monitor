@@ -43,8 +43,8 @@ export function Settings() {
     return () => { context.current.generation++; };
   }, [deviceId]);
 
-  const [group,setGroup]=useState<SettingGroup>('general');
-  const [clientsVisited,setClientsVisited]=useState(false);
+  const [group,setGroup]=useState<SettingGroup>(()=>location.hash==='#Settings/clients'?'clients':'general');
+  const [clientsVisited,setClientsVisited]=useState(()=>group==='clients');
   const rotation=useAction(`rotate:${deviceId}`);
   const [confirmRotation,setConfirmRotation]=useState(false);
   const [name, setName] = useState(device?.name || '');

@@ -445,6 +445,26 @@ export function memoryCategories(sample: Partial<Sample> | null): Row[] {
   }));
 }
 
+// Keep missing directions unknown, and do not sum coverage across simultaneous interfaces.
+export function dailyUsageSummary(records:Row[]):Row[]{
+  const grouped=new Map<string,Row[]>();
+  for(const row of records){
+    const day=String(row.day??'');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day))continue;
+    const list=grouped.get(day);if(list)list.push(row);else grouped.set(day,[row]);
+  }
+  return [...grouped.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>{
+    const traffic=sumTrafficBytes(items.map(r=>({rx_bytes_delta:num(r.rx_bytes),tx_bytes_delta:num(r.tx_bytes)})));
+    return {day,rx_bytes:traffic?.rx??null,tx_bytes:traffic?.tx??null,total:traffic?.total??null,records:items.length};
+  });
+}
+
+export function probeState(raw:unknown):'reachable'|'failed'|'unavailable'{
+  const probe=object(raw);
+  if(probe.available===false)return 'unavailable';
+  return probe.reachable===true?'reachable':probe.reachable===false?'failed':'unavailable';
+}
+
 export function wifiBand(freqMhz: unknown): string {
   const f = typeof freqMhz === 'number' ? freqMhz : null;
   if (f === null) return '';
