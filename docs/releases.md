@@ -41,7 +41,19 @@ Before the first Stable release, capture the installed APK versions, a fresh acc
 
 ## Coordinated 1.1 billing cutover
 
-The new ledger intentionally begins with modern observations; no legacy UTC daily totals are reconstructed. This is a coordinated minor-series upgrade. Before applying the billing migration to Production, put the old dashboard in maintenance mode (including invalidating cached/open clients or requiring reload), pause its scheduled quota evaluation until the final safety migration has been applied, and keep the old Worker configuration compatible. Apply migrations in verified order, deploy the new Worker and dashboard together, then verify the new billing RPC and telemetry acceptance before resuming use. Old open tabs must reload; old UTC usage endpoints are no longer authoritative. Do not roll back just the Worker to pre-billing code while stored configs include billing_timezone or billing_day > 28. A rollback requires restoring a compatible Worker or an explicit database configuration rollback (remove the new timezone field, clamp billing day, preserve a backup), plus restoring the earlier accumulator/maintenance functions. Prefer forward fixes. Do not delete existing data as part of a code rollback.
+This is a coordinated latest-only upgrade. Pause router ingestion and old dashboard use, take and verify a complete database backup, and record the UTC instant at which the modern billing ledger starts receiving observations. Apply the required schema migrations in order. Run the separate local data migration below before deploying the matching Worker/dashboard and upgrading the router packages. Do not enable old API aliases or config conversions. Keep all original UTC timestamps and device identities.
+
+From the repository root, use a dedicated libpq service (credentials in a private .pgpass or other supported credential store), not a connection string in shell history:
+
+```sh
+PGSERVICE=nicx-migration python3 scripts/migrate-monitor-data.py --cutover UTC_CUTOVER_TIMESTAMP
+PGSERVICE=nicx-migration python3 scripts/migrate-monitor-data.py --cutover UTC_CUTOVER_TIMESTAMP \
+  --apply --backup-confirmed --archive-dir ~/nicx-monitor-migration
+```
+
+Replace UTC_CUTOVER_TIMESTAMP with the real UTC ISO timestamp. Preview executes and rolls back all SQL. Apply requires backup confirmation and writes an exact, private CSV plus checksum of the old UTC daily totals. The migration normalizes device settings, converts identifiable historical Wi-Fi snapshots, repairs validity counts for complete retained rollups, and backfills only unoccupied complete pre-cutover billing buckets from retained raw interface deltas. Existing modern buckets are not overwritten. Recovered historical billing intervals are marked uncertain, and missing data is not invented. Raw telemetry, logs, diagnostics, alerts, sessions, client names, and credentials otherwise remain in place. Expired raw observations cannot be reconstructed at quarter-hour precision from daily totals. The original table is retired from online reads and maintenance but retained for audit; no automatic deletion.
+
+New devices follow the router's reported IANA timezone for billing and display by default. Existing explicit billing timezones are preserved (the previously hard-coded Asia/Kolkata value is indistinguishable from an intentional override, so select Follow router if desired). Display selection is stored in the browser; billing selection is stored on the device record. UTC is used until a valid router zone arrives. If upgrading an old single-line credential, rotate the credential for the existing device in the dashboard and enter it in LuCI while retaining the same endpoint and device ID. Do not silently bind an old unscoped credential to an unverified origin.
 
 The earlier release model keeps Production isolated until the package is installed and the matching minor-series compatibility is confirmed. A fresh installation may start at v1.1.0-beta.1. A newer upstream SDK is suitable for noarch packaging smoke checks only; use verified firmware-compatible dependency feed and signature verification before installation.
 

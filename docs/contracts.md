@@ -23,7 +23,7 @@ A router confirms snapshot storage when `diagnostics_accepted:true` comes back w
 
 Owner management via Worker validates Supabase Auth bearer with /auth/v1/user. POST /api/v1/enrollment `{name}` inserts `enrollment_tokens {owner_id,token_hash,expires_at,name}`; responds `{token,expires_at}`. POST /api/v1/devices/:id/rotate returns `{token}`; DELETE revokes then removes owned device/data. POST /api/v1/devices/:id/config validates submitted settings and merges them with the latest owned device configuration using a conditional update. POST /api/v1/alerts/:id/ack verifies ownership and updates acknowledged_at. No user token is treated as a device credential.
 
-POST /api/v1/devices/enroll `{enrollment_token,name,model?}` → `{device_id,token,config}`. GET /api/v1/device/config uses device credential. GET /api/v1/health public minimal health only. `/api/v1/logs`, `/api/v1/diagnostics`, `/api/v1/heartbeat` may share the telemetry envelope; document aliases.
+POST /api/v1/devices/enroll `{enrollment_token,name,model?}` → `{device_id,token,config}`. GET /api/v1/device/config uses device credential. GET /api/v1/health public minimal health only. All observations use POST /api/v1/telemetry.
 
 Dashboard uses Supabase browser publishable/anon key + user session. Tables (snake_case):
 - `devices`: id uuid,owner_id uuid,name,model,created_at,last_seen_at,last_boot_id,config jsonb,revoked_at.
@@ -46,4 +46,4 @@ History uses raw samples for ranges up to three hours within the configured rete
 
 `device_latest` merges sparse detail keys within the same boot. Archive paths use `deviceUUID/uniqueArchiveUUID.json.gz`. Replacing an archive queues the previous object. The `apikey` header carries the modern Supabase backend secret and `Authorization` carries user JWTs.
 
-Effective cadence is reported in each sample as `detail.cadence.{sample_s,connectivity_s,detail_s}`. These are local/adaptive intervals, not remote execution settings. Alert evaluation bounds them independently and uses three observation intervals for continuity gaps; legacy samples fall back to bounded elapsed time and cloud defaults. Missing capabilities still do not indicate failure.
+Effective cadence is reported in each sample as `detail.cadence.{sample_s,upload_s,connectivity_s,detail_s}`. These are local/adaptive intervals, not remote execution settings. Alert evaluation bounds them independently and uses three observation intervals for continuity gaps; legacy samples fall back to bounded elapsed time and cloud defaults. Missing capabilities still do not indicate failure.

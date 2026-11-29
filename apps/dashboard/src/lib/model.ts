@@ -81,6 +81,22 @@ export function freshnessCadence(config: Row, sample: Sample | null) {
   return {upload,sampleSeconds,deadlineMs:Math.max(120,3*Math.max(upload,sampleSeconds))*1000,reported:valid(cadence.upload_s,15,900)!==null};
 }
 
+export function validTimezone(value:unknown): value is string {
+  if(typeof value!=='string'||value.length>80||! /^[A-Za-z0-9_+/-]+$/.test(value))return false;
+  try{new Intl.DateTimeFormat('en',{timeZone:value});return true;}catch{return false;}
+}
+export function routerTimezone(sample:Pick<Sample,'detail'>|null|undefined):string|null {
+  const zone=sample?.detail?.router_timezone;
+  return validTimezone(zone)?zone:null;
+}
+export function resolveTimezone(selection:unknown,routerZone:string|null):string {
+  return validTimezone(selection)?selection:routerZone??'UTC';
+}
+export function timezoneOptions(...extra:unknown[]):string[] {
+  const supported=typeof Intl.supportedValuesOf==='function'?Intl.supportedValuesOf('timeZone'):[];
+  return Array.from(new Set(['UTC',...supported,'Asia/Kolkata','America/New_York','Europe/London',Intl.DateTimeFormat().resolvedOptions().timeZone,...extra.filter(validTimezone)])).sort();
+}
+
 export const fmt = (v: unknown, suffix = '', digits = 1): string => {
   const n = typeof v === 'number' && Number.isFinite(v) ? v : null;
   return n === null ? '—' : `${n.toLocaleString(undefined, { maximumFractionDigits: digits })}${suffix}`;
@@ -117,9 +133,10 @@ type TrafficSample = Pick<Sample, 'rx_bytes_delta' | 'tx_bytes_delta' | 'rx_delt
 
 export function trafficDelta(sample: TrafficSample, direction: 'rx' | 'tx'): number | null {
   const count = num(sample[`${direction}_delta_count`]);
-  const expected = num(sample.sample_count) ?? 1;
-  // Older rollups lack validity counts. Only one-sample buckets are unambiguous.
-  if ((count ?? (expected === 1 ? 1 : 0)) !== expected) return null;
+  const expected = num(sample.sample_count);
+  // Raw latest observations have no aggregate count. History aggregates must
+  // carry an exact validity count; missing measurements remain unavailable.
+  if (expected !== null && count !== expected) return null;
   return num(sample[`${direction}_bytes_delta`]);
 }
 
@@ -258,12 +275,29 @@ export const uptime = (v: unknown): string =>
     ? `${Math.floor(v / 86400)}d ${Math.floor((v % 86400) / 3600)}h ${Math.floor((v % 3600) / 60)}m`
     : '—';
 
-export function toLocalDateTimeInput(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return '';
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+/** Date/time form fields represent the selected display zone, never browser-local time. */
+export function toLocalDateTimeInput(iso: string, zone: string): string {
+  const ms=Date.parse(iso);
+  if(!Number.isFinite(ms))return '';
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(ms));
+  const part=(key:string)=>parts.find(p=>p.type===key)?.value??'';
+  return part('year')+'-'+part('month')+'-'+part('day')+'T'+part('hour')+':'+part('minute');
+}
+/** Reject nonexistent and ambiguous DST wall times rather than selecting the wrong instant. */
+export function fromLocalDateTimeInput(value:string,zone:string):string|null {
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)||!validTimezone(zone))return null;
+  const wall=Date.parse(value+':00Z');
+  if(!Number.isFinite(wall)||new Date(wall).toISOString().slice(0,16)!==value)return null;
+  const candidates=new Set<number>();
+  // Probe both sides of a potential offset transition, including non-hour offsets.
+  for(const hours of [-36,-12,0,12,36]){
+    const probe=wall+hours*3600000;
+    const local=Date.parse(toLocalDateTimeInput(new Date(probe).toISOString(),zone)+':00Z');
+    if(!Number.isFinite(local))continue;
+    const candidate=wall-(local-probe);
+    if(toLocalDateTimeInput(new Date(candidate).toISOString(),zone)===value)candidates.add(candidate);
+  }
+  return candidates.size===1?new Date([...candidates][0]).toISOString():null;
 }
 
 export function safeCsv(rows: Row[]): string {

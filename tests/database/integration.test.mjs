@@ -565,3 +565,53 @@ test('adaptive sampling and legacy configured upload both avoid false offline al
   await rpc('maintenance_tick',[]);assert.equal(await opened(),0);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });
+
+test('one-time local cutover migration normalizes config and recovers old raw buckets once',async()=>{
+ const id=(await q(`insert into public.devices(owner_id,name,config) values($1,'CUTOVER','{"wifi_interval":1200,"process_interval":2400,"billing_day":8,"billing_timezone":"Asia/Kolkata","obsolete":true}') returning id`,[owner]))[0].id;
+ const t=Math.floor(Date.now()/900000)*900000-1800000;
+ const cutoff=new Date(t+900000);
+ const sample={name:'wan',role:'wan',rx_bytes:'100',tx_bytes:'200',rx_delta:100,tx_delta:200,elapsed_s:10,reset:false};
+ try {
+  const legacyDetail={wifi:{radios:[{name:'wlan0',stations:1},{name:'wlan1',clients:[{client_id:'modern'}]}]},stations:[{radio:'wlan0',client_id:'existing-stable-id',signal_dbm:-48},{radio:'wlan1',client_id:'ignore-modern'},{radio:'unknown',client_id:'orphan'}]};
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,interfaces,detail) values($1,$2,1,$3,10,$4,$5)',[id,boot,new Date(t+60000),JSON.stringify([sample]),JSON.stringify(legacyDetail)]);
+  await q('insert into public.device_latest(device_id,boot_id,seq,received_at,uptime_s,detail) values($1,$2,1,now(),10,$3)',[id,boot,JSON.stringify(legacyDetail)]);
+  const sql=readFileSync(new URL('../../scripts/migrate-monitor-data.sql',import.meta.url),'utf8').replace('/* CUTOVER */',"'"+cutoff.toISOString()+"'::timestamptz");
+  // Restrict fixture mutation to a rolled-back transaction, preserving the
+  // shared integration database. Run twice in separate transactions below.
+  await db.exec('begin');
+  await db.exec(sql);
+  const config=(await q('select config from public.devices where id=$1',[id]))[0].config;
+  assert.equal(config.wifi_interval,900);assert.equal(config.process_interval,1800);
+  assert.equal(config.billing_day,8);assert.equal(config.billing_timezone,'Asia/Kolkata');assert.equal('obsolete' in config,false);
+  for(const table of ['metric_samples','device_latest']){
+    const detail=(await q('select detail from public.'+table+' where device_id=$1',[id]))[0].detail;
+    assert.deepEqual(detail.wifi.radios[0].clients,[{client_id:'existing-stable-id',signal_dbm:-48}]);
+    assert.deepEqual(detail.wifi.radios[1].clients,[{client_id:'modern'}]);
+    assert.deepEqual(detail.stations,legacyDetail.stations);
+  }
+  assert.deepEqual(await q('select rx_bytes::int rx,tx_bytes::int tx from public.bandwidth_buckets where device_id=$1',[id]),[{rx:100,tx:200}]);
+  await db.exec('drop table migration_cutover,migration_defaults');
+  await db.exec(sql);
+  assert.deepEqual(await q('select rx_bytes::int rx,tx_bytes::int tx from public.bandwidth_buckets where device_id=$1',[id]),[{rx:100,tx:200}]);
+ } finally {await db.exec('rollback');await q('delete from public.devices where id=$1',[id]);}
+});
+
+
+test('billing timezone follows the current router zone with explicit overrides and UTC fallback',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'ZONE') returning id",[owner]))[0].id;
+ try {
+  const actual=async()=> (await q('select public.effective_billing_timezone($1) zone',[id]))[0].zone;
+  assert.equal(await actual(),'UTC');
+  await q(`insert into public.device_latest(device_id,boot_id,seq,received_at,uptime_s,detail) values($1,$2,1,now(),10,'{"router_timezone":"Asia/Kolkata"}')`,[id,boot]);
+  assert.equal(await actual(),'Asia/Kolkata');
+  const usage=await rpc('billing_usage',[id,new Date()]);
+  assert.equal(usage.timezone,'Asia/Kolkata');
+  await q(`update public.devices set config=config||'{"billing_timezone":"America/New_York"}' where id=$1`,[id]);
+  assert.equal(await actual(),'America/New_York');
+  await q(`update public.devices set config=config||'{"billing_timezone":"router"}' where id=$1`,[id]);
+  await q(`update public.device_latest set detail='{"router_timezone":"invalid/zone"}' where device_id=$1`,[id]);
+  assert.equal(await actual(),'UTC');
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(q('select public.effective_billing_timezone($1)',[id]),/owned/i);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});

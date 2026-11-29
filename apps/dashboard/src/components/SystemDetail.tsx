@@ -145,7 +145,7 @@ export function MemoryBreakdown({ memory }: { memory: Row }) {
           {dtRam !== null && (
             <div className="physical-summary"><div><span>Device-tree RAM</span><strong>{bytes(dtRam)}</strong></div>{managed!==null&&<div><span>Difference from Linux-managed</span><strong>{bytes(dtRam-managed*1024)}</strong></div>}</div>
           )}
-          {reservations.length ? <DataTable data={reservations.map((region, index) => ({ ...region, id: region.id ?? `legacy-reservation-${index}` }))} columns={[
+          {reservations.length ? <DataTable data={reservations.map((region, index) => ({ ...region, id: region.id ?? `reservation-${index}` }))} columns={[
             { key: 'name', label: 'Region' },
             { key: 'bytes', label: 'Size', render: bytes },
             { key: 'no_map', label: 'Mapping', render: (value, row) => row.reusable ? 'Reusable' : value ? 'Excluded from linear map' : 'Reserved' },

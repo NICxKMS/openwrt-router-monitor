@@ -1,4 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+async function audit(page:Page,label:string){
+  const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
+  expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),label+' accessibility').toEqual([]);
+}
+
 
 async function navigate(page: Page, name: string, mobile: boolean) {
   if (mobile) await page.getByRole('button', { name: 'Open navigation' }).click();
@@ -112,6 +119,7 @@ test('owner can log in, inspect real-query pages and use mobile navigation', asy
 });
 
 test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light theme', async ({ page }, testInfo) => {
+  test.setTimeout(120000);
   const mobile = testInfo.project.name === 'mobile';
   const owner = '00000000-0000-4000-8000-000000000001';
   const device = '10000000-0000-4000-8000-000000000001';
@@ -164,7 +172,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
       { name: 'br-lan', role: 'lan', rx_bytes: '18293012931', tx_bytes: '94581293012', rx_delta: 1900000, tx_delta: 8200000, elapsed_s: 10, reset: false },
     ],
     detail: {
-      detail_uptime_s: 86350, processes_uptime_s: 86380, wifi_uptime_s: 86390, connectivity_uptime_s: 86390,
+      router_timezone: "Asia/Kolkata", detail_uptime_s: 86350, processes_uptime_s: 86380, wifi_uptime_s: 86390, connectivity_uptime_s: 86390,
       cpu: { cores: { cpu0: 28.4, cpu1: 34.1, cpu2: 29.8, cpu3: 33.2 } },
       processes: [
         { name: 'dnsmasq', pid: 1412, rss_kb: 6144 },
@@ -289,6 +297,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await page.goto('/');
   await expect(page.getByLabel('Email address')).toBeVisible();
   await page.screenshot({ path: `test-results/${testInfo.project.name}-login.png`, fullPage: true });
+    await audit(page, `test-results/${testInfo.project.name}-login.png`);
   await page.getByLabel('Email address').fill('fixture@example.test');
   await page.getByLabel('Password', { exact: true }).fill('fixture-password');
   await page.getByRole('button', { name: 'Sign in securely' }).click();
@@ -297,6 +306,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expect(page.getByRole('region', { name: 'Active alerts' })).toBeVisible();
   await expectChart(page, /^Processor utilization history/);
   await page.screenshot({ path: `test-results/${testInfo.project.name}-rich-overview.png`, fullPage: true });
+    await audit(page, `test-results/${testInfo.project.name}-rich-overview.png`);
 
   // Visit Wi-Fi and verify friendly client label join + station table
   await navigate(page, 'Wi-Fi', mobile);
@@ -307,12 +317,14 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await clientFilter.clear();
   await expect(page.getByText('Living Room Laptop')).toBeVisible();
   await page.screenshot({ path: `test-results/${testInfo.project.name}-rich-wifi.png`, fullPage: true });
+    await audit(page, `test-results/${testInfo.project.name}-rich-wifi.png`);
 
   // Visit CPU & system
   await navigate(page, 'CPU & system', mobile);
   await expect(page.getByText('/overlay')).toBeVisible();
   await expectChart(page, /^Processor utilization history/);
   await page.screenshot({ path: `test-results/${testInfo.project.name}-rich-cpu.png`, fullPage: true });
+    await audit(page, `test-results/${testInfo.project.name}-rich-cpu.png`);
 
   // Test light theme + historical window banner on Network
   await page.getByRole('button', { name: 'Switch to light theme' }).click();
@@ -322,6 +334,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expectChart(page, /^Internet speed/);
   await expectChart(page, /^Data consumed per interval/);
   await page.screenshot({ path: `test-results/${testInfo.project.name}-light-network-history.png`, fullPage: true });
+    await audit(page, `test-results/${testInfo.project.name}-light-network-history.png`);
   await page.getByRole('button', { name: 'Return to Live' }).click();
 
   // Inspect Memory, Logs, Diagnostics, Alerts on desktop
@@ -339,14 +352,17 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await expect(page.locator('.process-group')).toHaveCount(2);
     await expect(page.getByRole('img',{name:'Linux-managed memory accounting categories'})).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-rich-memory.png`, fullPage: true });
+    await audit(page, `test-results/desktop-rich-memory.png`);
 
     await page.getByRole('link', { name: 'Logs', exact: true }).click();
     await expect(page.getByText('nameserver 1.1.1.1 resumed normal response')).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-rich-logs.png`, fullPage: true });
+    await audit(page, `test-results/desktop-rich-logs.png`);
 
     await page.getByRole('link', { name: 'Alerts', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Threshold rules' })).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-rich-alerts.png`, fullPage: true });
+    await audit(page, `test-results/desktop-rich-alerts.png`);
 
     await page.getByRole('link', { name: 'Diagnostics', exact: true }).click();
     await expect(page.getByText('Snapshot only')).toBeVisible();
@@ -358,17 +374,21 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await expect(page.getByText('refreshed-package - 2')).toBeVisible();
     await expect(page.locator('.pkg-list')).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-rich-diagnostics.png`, fullPage: true });
+    await audit(page, `test-results/desktop-rich-diagnostics.png`);
 
     await page.getByRole('link', { name: 'Internet & ISP', exact: true }).click();
     await expect(page.getByText('Internet reachability')).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-rich-internet.png`, fullPage: true });
+    await audit(page, `test-results/desktop-rich-internet.png`);
 
     await page.getByRole('link', { name: 'DNS & adblock', exact: true }).click();
     await expect(page.getByText('Ad blocking (AdBlock Fast)')).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-rich-dns.png`, fullPage: true });
+    await audit(page, `test-results/desktop-rich-dns.png`);
 
     await compareFirmware();
     await page.screenshot({ path: `test-results/desktop-rich-firmware.png`, fullPage: true });
+    await audit(page, `test-results/desktop-rich-firmware.png`);
 
     await page.getByRole('button', { name: 'Switch to light theme' }).click();
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
@@ -376,18 +396,21 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await page.getByRole('button', { name: 'Read measured project usage' }).click();
     await expect(page.getByText('Database size bytes')).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-light-settings.png`, fullPage: true });
+    await audit(page, `test-results/desktop-light-settings.png`);
 
     await page.getByRole('button', { name: 'Switch to dark theme' }).click();
     await page.getByRole('button', { name: 'Revoke / delete' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Revoke uploads' })).toBeDisabled();
     await page.screenshot({ path: `test-results/desktop-revoke-dialog.png`, fullPage: false });
+    await audit(page, `test-results/desktop-revoke-dialog.png`);
     await page.getByRole('button', { name: 'Close' }).click();
 
     await page.getByRole('link', { name: 'Overview', exact: true }).click();
     await page.getByRole('button', { name: 'Custom' }).click();
     await expect(page.getByRole('button', { name: 'Apply to all pages' })).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-custom-range.png`, fullPage: false });
+    await audit(page, `test-results/desktop-custom-range.png`);
     await page.getByRole('button', { name: 'Cancel' }).click();
 
     await page.getByRole('button', { name: 'Add router' }).click();
@@ -396,6 +419,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await page.getByRole('button', { name: 'Create enrollment code' }).click();
     await expect(page.getByLabel('One-use enrollment code')).toHaveValue('ENROLL-ABCD-1234-EFGH-5678');
     await page.screenshot({ path: `test-results/desktop-enrollment-dialog.png`, fullPage: false });
+    await audit(page, `test-results/desktop-enrollment-dialog.png`);
     await page.getByRole('button', { name: 'Close' }).click();
   }
 
@@ -413,27 +437,33 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await expect(page.locator('.process-group')).toHaveCount(2);
     await expect(page.getByRole('img',{name:'Linux-managed memory accounting categories'})).toBeVisible();
     await page.screenshot({ path: `test-results/mobile-rich-memory.png`, fullPage: true });
+    await audit(page, `test-results/mobile-rich-memory.png`);
 
     await navigate(page, 'Diagnostics', mobile);
     await page.locator('.record summary').first().click();
     await expect(page.getByText(/Installed packages/)).toBeVisible();
     await page.screenshot({ path: `test-results/mobile-rich-diagnostics.png`, fullPage: true });
+    await audit(page, `test-results/mobile-rich-diagnostics.png`);
 
     await compareFirmware();
     await page.screenshot({ path: `test-results/mobile-rich-firmware.png`, fullPage: true });
+    await audit(page, `test-results/mobile-rich-firmware.png`);
 
     await navigate(page, 'Logs', mobile);
     await expect(page.getByText('nameserver 1.1.1.1 resumed normal response')).toBeVisible();
     await page.screenshot({ path: `test-results/mobile-rich-logs.png`, fullPage: true });
+    await audit(page, `test-results/mobile-rich-logs.png`);
 
     await navigate(page, 'Alerts', mobile);
     await expect(page.getByRole('heading', { name: 'Threshold rules' })).toBeVisible();
     await page.screenshot({ path: `test-results/mobile-rich-alerts.png`, fullPage: true });
+    await audit(page, `test-results/mobile-rich-alerts.png`);
 
     await navigate(page, 'Settings', mobile);
     await page.getByRole('button', { name: 'Read measured project usage' }).click();
     await expect(page.getByText('Database size bytes')).toBeVisible();
     await page.screenshot({ path: `test-results/mobile-rich-settings.png`, fullPage: true });
+    await audit(page, `test-results/mobile-rich-settings.png`);
   }
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

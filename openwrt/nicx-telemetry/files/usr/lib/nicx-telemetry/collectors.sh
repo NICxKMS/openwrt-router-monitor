@@ -185,7 +185,18 @@ collect_hardware_detail() {
     printf '{"hardware":%s,"qdiscs":%s,"hardware_uptime_s":%s}\n' "$fragment" "$qdisc" "$uptime" > "$STATE/hardware.new"
     mv "$STATE/hardware.new" "$STATE/hardware.json";: > "$STATE/hardware.dirty"
 }
+# OpenWrt stores the IANA zone in zonename; its POSIX TZ string is not
+# necessarily an IANA identifier. Refresh with the slow detail collector.
+collect_router_timezone() {
+    local zone
+    zone=$(uci -q get 'system.@system[0].zonename' 2>/dev/null) || zone=''
+    case "$zone" in ''|*[!a-zA-Z0-9_+/-]*)zone='';;esac
+    [ "${#zone}" -le 80 ] || zone=''
+    printf '%s\n' "$zone" > "$STATE/router-timezone.new"
+    mv "$STATE/router-timezone.new" "$STATE/router-timezone"
+}
 collect_detail() {
+    collect_router_timezone
     detect_policy_services
     json_init
     json_add_object memory
@@ -280,6 +291,7 @@ collect_detail() {
     collect_hardware_detail
 }
 collect_inventory() {
+    collect_router_timezone
     board=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192)
     json_init;json_add_string agent_version "$(agent_version)"
     for key in model kernel release.version release.revision release.target release.description;do
@@ -394,6 +406,12 @@ collect_sample() {
     sample_upload=${upload_interval:-60};sample_cap=$((${sample_interval:-10} * 10));[ "$sample_upload" -le "$sample_cap" ] || sample_upload=$sample_cap
     printf ',"cadence":{"sample_s":%s,"connectivity_s":%s,"detail_s":%s,"upload_s":%s}' \
         "${effective_sample_interval:-${sample_interval:-10}}" "$connectivity_cadence" "$detail_cadence" "$sample_upload" >> "$STATE/sample"
+    local router_zone
+    router_zone=''
+    if [ -r "$STATE/router-timezone" ];then IFS= read -r router_zone < "$STATE/router-timezone" || router_zone='';fi
+    case "$router_zone" in ''|*[!a-zA-Z0-9_+/-]*)printf ',"router_timezone":null' >> "$STATE/sample";;
+        *)printf ',"router_timezone":"%s"' "$router_zone" >> "$STATE/sample";;
+    esac
     # Fit each slow snapshot independently. A large snapshot is retried on the
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.

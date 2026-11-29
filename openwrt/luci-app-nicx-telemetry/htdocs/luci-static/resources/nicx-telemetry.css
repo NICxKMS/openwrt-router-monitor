@@ -1,0 +1,11 @@
+/* Scoped to this view; use native LuCI colors and controls. */
+.nicx-monitor .nicx-section { margin: 0 0 1.25rem; padding: 1rem; border: 1px solid currentColor; border-color: color-mix(in srgb,currentColor 18%,transparent); border-radius: .65rem; }
+.nicx-monitor .nicx-status-grid,.nicx-monitor .nicx-action-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.75rem; margin:.8rem 0; }
+.nicx-monitor .nicx-status-cell,.nicx-monitor .nicx-action { min-width:0; padding:.75rem; border:1px solid color-mix(in srgb,currentColor 15%,transparent); border-radius:.45rem; }
+.nicx-monitor .nicx-status-cell dt { font-size:.85rem; }
+.nicx-monitor .nicx-status-cell dd { margin:.25rem 0 0; font-weight:600; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.nicx-monitor .nicx-status-message { font-weight:600; margin:.75rem 0; overflow-wrap:anywhere; }
+.nicx-monitor .nicx-action .cbi-button { width:100%; min-height:2.75rem; white-space:normal; }
+.nicx-monitor .nicx-action p { margin:.45rem 0 0; overflow-wrap:anywhere; }
+.nicx-monitor .nicx-action p:empty { display:none; }
+.nicx-monitor :focus-visible { outline:2px solid currentColor; outline-offset:3px; }

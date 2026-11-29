@@ -95,8 +95,8 @@ cat "$STATE/pending"
 
     def test_credentials_never_curl_command_line(self):
         with tempfile.TemporaryDirectory() as d:
-            cred=pathlib.Path(d,'credential');cred.write_text('a'*64+'\n');cred.chmod(0o600)
-            r=self.shell('init_state; credential="$STATE/credential"; make_curl_config "$STATE/auth"; cat "$STATE/auth"',d)
+            cred=pathlib.Path(d,'credential');cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
+            r=self.shell('init_state; endpoint=https://fixture.workers.dev; device_id=11111111-1111-4111-8111-111111111111; credential="$STATE/credential"; make_curl_config "$STATE/auth"; cat "$STATE/auth"',d)
             self.assertEqual(r.returncode,0,r.stderr)
             self.assertIn('Authorization: Bearer '+ 'a'*64,r.stdout)
             self.assertEqual(pathlib.Path(d,'auth').stat().st_mode & 0o777,0o600)
@@ -104,7 +104,7 @@ cat "$STATE/pending"
     def test_overbroad_credentials_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             cred=pathlib.Path(d,'credential');cred.write_text('b'*64+'\n');cred.chmod(0o644)
-            r=self.shell('init_state; credential="$STATE/credential"; make_curl_config "$STATE/auth"',d)
+            r=self.shell('init_state; endpoint=https://fixture.workers.dev; device_id=11111111-1111-4111-8111-111111111111; credential="$STATE/credential"; make_curl_config "$STATE/auth"',d)
             self.assertNotEqual(r.returncode,0)
 
 if __name__=='__main__':unittest.main()

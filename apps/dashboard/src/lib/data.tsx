@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
-import { nowRange, readPreference, timeRangeKey, writePreference, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
+import { nowRange, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
 
 interface Store {
   session: Session;
@@ -16,6 +16,8 @@ interface Store {
   paused: boolean;
   setPaused: (p: boolean) => void;
   zone: string;
+  zoneSelection: string;
+  routerZone: string | null;
   setZone: (z: string) => void;
   theme: string;
   setTheme: (t: string) => void;
@@ -83,7 +85,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   });
   const [paused, setPaused] = useState(false);
   const [refreshSeconds, setRefreshState] = useState(() => readPreference('refresh-seconds', 30));
-  const [zone, setZoneState] = useState(() => readPreference('zone', 'Asia/Kolkata'));
+  const [zoneSelection, setZoneState] = useState(() => readPreference('zone-selection', 'router'));
   const [theme, setThemeState] = useState(() => readPreference('theme', 'dark'));
   const [tick, setTick] = useState(0);
   const [manualEpoch, setManualEpoch] = useState(0);
@@ -374,10 +376,12 @@ export function MonitorProvider({ session, children }: { session: Session; child
 
   const setZone = useCallback((z: string) => {
     setZoneState(z);
-    writePreference('zone', z);
+    writePreference('zone-selection', z);
   }, []);
 
   const scopedLiveLatest = latestDevice === device?.id ? latest : null;
+  const routerZone = routerTimezone(scopedLiveLatest);
+  const zone = resolveTimezone(zoneSelection,routerZone);
   const scopedLatest = latestDevice === device?.id ? (range.live ? latest : dataRange === rangeKey ? snapshot : null) : null;
   const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : [];
   const scopedAlerts = latestDevice === device?.id ? openAlerts : [];
@@ -399,6 +403,8 @@ export function MonitorProvider({ session, children }: { session: Session; child
       refreshSeconds,
       setRefreshSeconds,
       zone,
+      zoneSelection,
+      routerZone,
       setZone,
       theme,
       setTheme: setThemeState,
@@ -425,6 +431,8 @@ export function MonitorProvider({ session, children }: { session: Session; child
       refreshSeconds,
       setRefreshSeconds,
       zone,
+      zoneSelection,
+      routerZone,
       setZone,
       theme,
       tick,

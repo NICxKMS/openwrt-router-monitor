@@ -54,7 +54,7 @@ describe('private API',()=>{
   it('sanitizes logs and rejects arbitrary remote commands',async()=>{let sent:any;const fetcher=vi.fn(async(_u:any,o:any)=>{sent=JSON.parse(o.body);return Response.json({accepted:true,duplicate:false,config:{}});});const log={seq:1,uptime_s:1,observed_at:null,severity:3,service:'test',message:'password=secret 192.168.1.1',count:1};expect((await createApp(fetcher).fetch(request('/api/v1/telemetry',{...batch,logs:[log]}),env)).status).toBe(200);expect(sent.p_batch.logs[0].message).not.toContain('secret');expect(sent.p_batch.logs[0].message).not.toContain('192.168');});
   it('retries a conflicting settings save while preserving the concurrent settings',async()=>{
     const owner='00000000-0000-4000-8000-000000000009';
-    let stored={diagnostics_enabled:true,upload_interval:30,wifi_interval:1200};
+    let stored={diagnostics_enabled:true,upload_interval:30,wifi_interval:900};
     let writes=0;
     const app=createApp(async (input,options)=>{
       const url=new URL(String(input));
@@ -76,11 +76,10 @@ describe('private API',()=>{
     expect(writes).toBe(2);
     expect(stored).toEqual({diagnostics_enabled:false,upload_interval:60,wifi_interval:900});
   });
-  it('delivers legacy settings with supported interval bounds and preserves the other settings',async()=>{
+  it('rejects obsolete stored configuration until the offline migration has been run',async()=>{
     const app=createApp(async()=>Response.json({device_id:batch.device_id,config:{wifi_interval:1200,process_interval:2400,diagnostics_enabled:true}}));
     const response=await app.fetch(new Request('https://router.nicx.me/api/v1/device/config',{headers:{Authorization:'Bearer '+token}}),env);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({device_id:batch.device_id,config:{wifi_interval:900,process_interval:1800,diagnostics_enabled:true}});
+    expect(response.status).toBe(400);
   });
   it('maps backend rate limits and fails closed on backend failures',async()=>{let app=createApp(async()=>Response.json({message:'rate_limited',code:'P0001'},{status:400}));expect((await app.fetch(request('/api/v1/telemetry',batch),env)).status).toBe(429);app=createApp(async()=>new Response('database secret',{status:503}));const r=await app.fetch(request('/api/v1/telemetry',batch),env);expect(r.status).toBe(503);expect(await r.text()).not.toContain('database secret');});
   it('never accepts device token as owner session',async()=>{const fetcher=vi.fn();expect((await createApp(fetcher).fetch(request('/api/v1/enrollment',{name:'home'}),env)).status).toBe(401);expect(fetcher).not.toHaveBeenCalled();});

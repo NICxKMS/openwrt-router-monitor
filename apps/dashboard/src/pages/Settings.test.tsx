@@ -21,8 +21,8 @@ it('suppresses a credential result arriving after its action deadline',async()=>
 it('submits populated client-name fields while the form is pending',async()=>{mock.api.mockResolvedValue({ok:true});render(<ActionProvider><Settings/></ActionProvider>);fireEvent.change(screen.getByLabelText('Local client identifier'),{target:{value:'client_123'}});fireEvent.change(screen.getByPlaceholderText('Living room laptop'),{target:{value:'Laptop'}});fireEvent.click(screen.getByRole('button',{name:'Save client name'}));await waitFor(()=>expect(mock.api).toHaveBeenCalledWith('/api/v1/devices/device-a/client-names/client_123',{name:'Laptop'},'PUT',expect.anything()));});
 it('submits an edited name from an existing client row',async()=>{mock.clients=[{client_id:'client_123',name:'Old name'}];mock.api.mockResolvedValue({ok:true});render(<ActionProvider><Settings/></ActionProvider>);const input=await screen.findByLabelText('Name for client_123');fireEvent.change(input,{target:{value:'New name'}});fireEvent.click(screen.getByRole('button',{name:'Save'}));await waitFor(()=>expect(mock.api).toHaveBeenCalledWith('/api/v1/devices/device-a/client-names/client_123',{name:'New name'},'PUT',expect.anything()));});
 
-it('keeps legacy collection settings editable within the agent limits', async () => {
-  mock.intervals={wifi_interval:1200,process_interval:2400};
+it('uses current collection settings without runtime conversion', async () => {
+  mock.intervals={wifi_interval:900,process_interval:1800};
   mock.api.mockResolvedValue({ok:true});
   render(<Settings/>);
   const wifi=screen.getByLabelText('Wi-Fi interval (s)') as HTMLInputElement;

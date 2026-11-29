@@ -10,6 +10,9 @@ import {
   fmt,
   formatMbps,
   freshnessCadence,
+  routerTimezone,
+  resolveTimezone,
+  timezoneOptions,
   matchUptimeWindows,
   memoryCategories,
   mib,
@@ -23,6 +26,7 @@ import {
   sumTrafficBytes,
   sumWindowTraffic,
   toLocalDateTimeInput,
+  fromLocalDateTimeInput,
   uptime,
   vmstatLabel,
   wifiBand,
@@ -149,7 +153,7 @@ describe('telemetry presentation helpers', () => {
     expect(ruleCategoryLabel('oom:boot-1')).toBe('Kernel OOM');
     expect(ruleCategoryLabel('reachability:ipv4')).toBe('Reachability');
     expect(ALERT_METRICS.mem_available_kb.defaultOperator).toBe('lt');
-    expect(toLocalDateTimeInput('2026-11-25T00:00:00Z')).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    expect(toLocalDateTimeInput('2026-11-25T00:00:00Z','UTC')).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
     expect(sentenceCase('sample_interval')).toBe('Sample interval');
     expect(vmstatLabel('pgmajfault')).toBe('Major page faults');
     expect(vmstatLabel('oom_kill')).toBe('OOM kills');
@@ -182,4 +186,22 @@ describe('router freshness across adaptive sampling and configured uploads',()=>
     expect(freshnessCadence({upload_interval:15,sample_interval:10},reading({upload_s:100,sample_s:10})).deadlineMs).toBe(300000);
     expect(freshnessCadence({upload_interval:60,sample_interval:100},reading({upload_s:'1',sample_s:-1})).deadlineMs).toBe(900000);
   });
+});
+
+it('follows the router timezone by default and permits an independent override',()=>{
+  const sample={detail:{router_timezone:'Asia/Kolkata'}};
+  expect(routerTimezone(sample)).toBe('Asia/Kolkata');
+  expect(resolveTimezone('router',routerTimezone(sample))).toBe('Asia/Kolkata');
+  expect(resolveTimezone('America/New_York',routerTimezone(sample))).toBe('America/New_York');
+  expect(resolveTimezone('router',routerTimezone({detail:{router_timezone:'bad zone'}}))).toBe('UTC');
+  expect(timezoneOptions('Asia/Kolkata')).toContain('Asia/Kolkata');
+});
+
+
+it('converts the chosen timezone wall time to UTC and rejects DST gaps/overlaps',()=>{
+ expect(toLocalDateTimeInput('2026-11-25T00:00:00Z','Asia/Kolkata')).toBe('2026-11-25T05:30');
+ expect(fromLocalDateTimeInput('2026-11-25T05:30','Asia/Kolkata')).toBe('2026-11-25T00:00:00.000Z');
+ expect(fromLocalDateTimeInput('2026-03-08T02:30','America/New_York')).toBeNull();
+ expect(fromLocalDateTimeInput('2026-11-01T01:30','America/New_York')).toBeNull();
+ expect(fromLocalDateTimeInput('2026-11-01T03:30','America/New_York')).toBe('2026-11-01T08:30:00.000Z');
 });

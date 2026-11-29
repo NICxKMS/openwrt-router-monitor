@@ -3,7 +3,7 @@ import { KeyRound, ShieldAlert } from 'lucide-react';
 import { ownerApi, db } from '../lib/client';
 import { copyText } from '../lib/async';
 import { useMonitor, useQuery } from '../lib/data';
-import { bytes, cloudConfig, date, fmt, retainedSampleEstimate, sentenceCase, type Row } from '../lib/model';
+import { bytes, cloudConfig, date, fmt, retainedSampleEstimate, sentenceCase, timezoneOptions, type Row } from '../lib/model';
 import { Button, Card, Dialog, Input, Notice, QueryState } from '../components/ui/primitives';
 import { ActionButton, ActionForm, ActionSubmit } from '../components/Actions';
 import { DataTable, Fields } from '../components/Shared';
@@ -26,7 +26,7 @@ const retentionFields = [
 export { Enrollment } from '../components/Enrollment';
 
 export function Settings() {
-  const { device, zone, setZone, theme, setTheme, refresh, refreshSeconds, setRefreshSeconds, tick } = useMonitor();
+  const { device, zone, zoneSelection, routerZone, setZone, theme, setTheme, refresh, refreshSeconds, setRefreshSeconds } = useMonitor();
   const deviceId = device!.id;
   const context = useRef({ deviceId, generation: 0 });
   const appliedConfig = useRef<Row>({});
@@ -46,10 +46,6 @@ export function Settings() {
 
   useEffect(() => {
     const savedConfig = { ...device?.config };
-    for (const [key, , , max] of [...cadenceFields, ...retentionFields]) {
-      const value = savedConfig[key];
-      if (typeof value === 'number' && value > max) savedConfig[key] = max;
-    }
     setName(device?.name || '');
     appliedConfig.current = savedConfig;
     setConfig(savedConfig);
@@ -66,7 +62,7 @@ export function Settings() {
         .order('client_id')
         .limit(200),
     [device?.id],
-    [clientRevision, tick],
+    [clientRevision],
   );
 
   const path = `/api/v1/devices/${device!.id}`;
@@ -86,13 +82,11 @@ export function Settings() {
           <div className="stack">
             <label>
               Timezone
-              <select value={zone} onChange={(e) => setZone(e.target.value)}>
-                {Array.from(new Set(['Asia/Kolkata', 'UTC', Intl.DateTimeFormat().resolvedOptions().timeZone, 'America/New_York', 'Europe/London', 'Asia/Singapore'])).map(
-                  (z) => (
-                    <option key={z}>{z}</option>
-                  ),
-                )}
+              <select value={zoneSelection??'router'} onChange={(e) => setZone(e.target.value)}>
+                <option value="router">Follow router ({routerZone??'UTC until reported'})</option>
+                {timezoneOptions(zone,routerZone).map(z=><option key={z} value={z}>{z}</option>)}
               </select>
+              <span className="small muted">Effective display timezone: {zone}. This does not change billing.</span>
             </label>
             <label>
               Polling fallback
@@ -205,8 +199,9 @@ export function Settings() {
           </div>
 
           <label>Billing timezone
-            <select value={String(config.billing_timezone ?? 'Asia/Kolkata')} onChange={(e) => setConfig(c=>({...c,billing_timezone:e.target.value}))}>
-              {Array.from(new Set(['Asia/Kolkata','UTC','America/New_York','Europe/London','Asia/Singapore',Intl.DateTimeFormat().resolvedOptions().timeZone,String(config.billing_timezone ?? 'Asia/Kolkata')])).map(value=><option key={value} value={value}>{value}</option>)}
+            <select value={String(config.billing_timezone ?? 'router')} onChange={(e) => setConfig(c=>({...c,billing_timezone:e.target.value}))}>
+              <option value="router">Follow router ({routerZone??'UTC until reported'})</option>
+              {timezoneOptions(config.billing_timezone,routerZone).map(value=><option key={value} value={value}>{value}</option>)}
             </select>
             <span className="small muted">Days 29–31 are clamped to the last day of shorter months. Usage remains available without a quota.</span>
           </label>

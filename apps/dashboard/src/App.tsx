@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { MonitorProvider, useMonitor } from './lib/data';
-import { date, nowRange, relativeAge, toLocalDateTimeInput, freshnessCadence } from './lib/model';
+import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence } from './lib/model';
 import { Button, Card, Empty, Input, Notice } from './components/ui/primitives';
 import { ObservationTime } from './components/Shared';
 import { SectionIndex, useNavigationDrawer } from './components/Workspace';
@@ -281,9 +281,10 @@ function Shell() {
   const closeMenu = useCallback(() => setMenu(false), []);
   const { drawer, trigger } = useNavigationDrawer(menu, closeMenu);
   const [custom, setCustom] = useState(false);
-  const [from, setFrom] = useState(() => toLocalDateTimeInput(range.from));
-  const [to, setTo] = useState(() => toLocalDateTimeInput(range.to));
+  const [from, setFrom] = useState(() => toLocalDateTimeInput(range.from,zone));
+  const [to, setTo] = useState(() => toLocalDateTimeInput(range.to,zone));
   const [rangeError, setRangeError] = useState('');
+  useEffect(()=>{setCustom(false);},[zone]);
 
   useEffect(() => {
     const pop = () => { setPage(readPage()); closeMenu(); };
@@ -316,8 +317,8 @@ function Shell() {
     setCustom((v) => {
       const next = !v;
       if (next) {
-        setFrom(toLocalDateTimeInput(range.from));
-        setTo(toLocalDateTimeInput(range.to));
+        setFrom(toLocalDateTimeInput(range.from,zone));
+        setTo(toLocalDateTimeInput(range.to,zone));
         setRangeError('');
       }
       return next;
@@ -513,21 +514,26 @@ function Shell() {
                   className="custom-range"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (!from || !to || Date.parse(from) >= Date.parse(to)) {
-                      setRangeError('Choose an end time after the start time.');
+                    const start=fromLocalDateTimeInput(from,zone), end=fromLocalDateTimeInput(to,zone);
+                    if(!start||!end){
+                      setRangeError('Choose valid, unambiguous times in '+zone+'. During a daylight-saving transition, use UTC in Settings if needed.');
+                      return;
+                    }
+                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)-Date.parse(start)>400*86400000){
+                      setRangeError('Choose an end time after the start time, within 400 days.');
                       return;
                     }
                     setRangeError('');
-                    setRange({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), live: false, hours: 0 });
+                    setRange({ from:start,to:end,live:false,hours:0 });
                     setCustom(false);
                   }}
                 >
                   <label>
-                    From (browser local time)
+                    From ({zone})
                     <Input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} required />
                   </label>
                   <label>
-                    To (browser local time)
+                    To ({zone})
                     <Input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} required />
                   </label>
                   <div className="button-group">

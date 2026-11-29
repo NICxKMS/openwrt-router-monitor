@@ -13,6 +13,8 @@ import {
   num,
   object,
   rate,
+  resolveTimezone,
+  routerTimezone,
   rows,
   serviceCheckLabel,
   sumTrafficBytes,
@@ -391,9 +393,9 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 }
 
 export function Network() {
-  const { device, tick, range, latest, history } = useMonitor();
+  const { device, tick, range, latest, history, liveLatest } = useMonitor();
   const rangeIdentity = timeRangeKey(range);
-  const billingTimezone = String(device?.config.billing_timezone ?? 'Asia/Kolkata');
+  const billingTimezone = resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
   const localDay=(value:string|number)=> {
     const parts=new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(value));
     return ['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
@@ -564,7 +566,7 @@ export function Network() {
 }
 
 export function WiFi() {
-  const { latest, device, tick } = useMonitor();
+  const { latest, device } = useMonitor();
   const detail = object(latest?.detail);
   const wifi = object(detail.wifi);
   const radios = rows(wifi.radios);
@@ -573,13 +575,12 @@ export function WiFi() {
   const clientNamesQuery = useQuery(
     () => db!.from('client_names').select('device_id,client_id,name').eq('device_id', device!.id).order('client_id').limit(200),
     [device?.id],
-    [tick],
   );
   const nameByClientId = new Map<string, string>(
     (clientNamesQuery.data || []).map((row: Row) => [String(row.client_id), String(row.name)]),
   );
 
-  // Extract associated stations from wifi.radios[*].clients (real collector structure) or legacy fallback keys
+  // Current agent reports associated stations under wifi.radios[*].clients.
   const stationRows: Row[] = radios.flatMap((radio, idx) =>
     rows(radio.clients).map((client) => ({
       ...client,
@@ -587,8 +588,7 @@ export function WiFi() {
       band: wifiBand(num(object(radio.survey).frequency) ?? num(radio.frequency)),
     })),
   );
-  const fallbackStations = rows(detail.stations ?? detail.wifi_stations);
-  const allStations = stationRows.length ? stationRows : fallbackStations;
+  const allStations = stationRows;
 
   const [stationSearch,setStationSearch]=useState('');
   const [stationSort,setStationSort]=useState<'signal'|'name'>('signal');

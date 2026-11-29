@@ -27,7 +27,7 @@ it('keeps the chart and its zoom when new samples arrive', () => {
 });
 
 it('omits redundant min/max CPU series on raw single-sample windows and plots bars for consumed traffic volume', () => {
-  const rawSample = {received_at: '2026-11-25T01:00:00Z', cpu_pct: 22, cpu_min: 22, cpu_max: 22, sample_count: 1, mem_available_kb: null, temp_c: null, rx_bytes_delta: 5_242_880, tx_bytes_delta: 1_048_576, elapsed_s: 10};
+  const rawSample = {received_at: '2026-11-25T01:00:00Z', cpu_pct: 22, cpu_min: 22, cpu_max: 22, sample_count: 1, rx_delta_count:1, tx_delta_count:1, mem_available_kb: null, temp_c: null, rx_bytes_delta: 5_242_880, tx_bytes_delta: 1_048_576, elapsed_s: 10};
   render(<Chart data={[rawSample]} metric="cpu_pct" />);
   expect(mock.setOption.mock.lastCall?.[0].series).toHaveLength(1);
   render(<Chart data={[rawSample]} metric="network_mib" />);
