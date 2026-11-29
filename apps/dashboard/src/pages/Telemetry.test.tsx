@@ -339,6 +339,12 @@ describe('structured telemetry views', () => {
     });
     render(<Network />);
     expect(await screen.findByText('fixture-last')).toBeInTheDocument();
+    expect(screen.getByText('Rows 1–14 of 1001')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'Next page: Daily internet usage'}));
+    expect(screen.getByText('Rows 15–28 of 1001')).toBeInTheDocument();
+    expect(screen.queryByText('fixture-last')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Previous page: Daily internet usage'}));
+    expect(screen.getByText('fixture-last')).toBeInTheDocument();
     expect(screen.getByText('↓ 1 KiB · ↑ — · incomplete data')).toBeInTheDocument();
   });
 
@@ -446,4 +452,19 @@ it('distinguishes missing calendar dates from zero traffic and labels the select
  expect(await screen.findByText(/1 calendar day has no quarter-hour ledger observations/)).toBeInTheDocument();
  expect(screen.getByText('Selected day consumed')).toBeInTheDocument();
  expect(screen.getByText('2026-11-27 · ↓ 2 KiB · ↑ 1 KiB')).toBeInTheDocument();
+});
+
+it('shows the same current-cycle billing summary from Overview even while inspecting historical data',async()=>{
+ vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.range={from:'2026-11-25T00:00:00Z',to:'2026-11-26T00:00:00Z',live:false,hours:24};
+ fixture.monitor.device={id:'dev-1',name:'Router',config:{billing_day:1,monthly_quota_gb:200,billing_timezone:'UTC'}};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-28',role:'wan',rx_bytes:60e9,tx_bytes:10e9}];
+ render(<ActionProvider><Overview/></ActionProvider>);
+ expect(screen.getByRole('heading',{name:'Historical vitals'})).toBeInTheDocument();
+ const card=screen.getByRole('heading',{name:'Internet usage this cycle'}).closest('section')!;
+ expect(await within(card).findByText('70 GB')).toBeInTheDocument();
+ expect(within(card).getByText('of 200 GB')).toBeInTheDocument();
+ expect(within(card).getByText(/independent of the selected history window/)).toBeInTheDocument();
+ expect(within(card).getByRole('link',{name:/View quota and billing breakdown/})).toHaveAttribute('href','#Network/Billing%20cycle');
 });

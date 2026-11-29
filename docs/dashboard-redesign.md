@@ -43,3 +43,13 @@ Exercise both desktop and mobile authenticated fixture sessions, light/dark them
 - Keep table resize observers connected across ordinary data refreshes; label horizontally scrollable table regions explicitly.
 - Regression tests cover zoom/pan bounds, local chart initialization recovery, keyboard operation in real Chromium and overview reflow at 320 CSS pixels.
 - 154 application/Worker tests and 16 desktop/mobile browser tests passed. No new dependencies, backend/schema changes, or runtime performance claims.
+
+## Task-first usability pass
+- Group destinations by user intent: workspace, Internet and network, system resources, troubleshooting, and management. Keep existing page routes compatible.
+- Add section deep links for daily consumption, process RAM, reachability and logs. The destination section receives focus after the lazy route mounts; browser history is preserved.
+- Show the current billing cycle directly on Overview, independently of a selected historical telemetry window. Share the billing query and calculation with Network. Use the existing two-minute refresh bucket, not a new subscription. An open Overview now reads the billing summary as well as its original observations; this costs an additional read per summary refresh.
+- Prioritize critical and unacknowledged alerts; disclose additional alerts explicitly. Do not confuse unavailable probes with successful checks or paused browser updates with active monitoring.
+- Compact mobile time controls, preserve direct pause and refresh access, make enrollment secondary when devices exist, and remove unrelated time selectors on Settings, Alerts and boot comparison.
+- Place daily consumption before detailed speed charts, and paginate daily tables locally (14 rows per page). Preserve full chart datasets, exported rows, original UTC imports and incomplete-data semantics.
+- Compared actual 390px Chromium screenshots before/after: first router-vitals section begins about 100px earlier in the revised layout. Browser tests also cover 320px reflow, direct section focus, back navigation, expandable mobile controls and unrelated time-control absence.
+- Validation: 155 application/Worker tests, including 1,001-row pagination and historical/current billing separation; 16 desktop/mobile browser tests with automated accessibility checks. No database, router, Worker, or runtime dependency changes. Live authenticated review, manual assistive-technology testing and browser runtime profiling remain separate.

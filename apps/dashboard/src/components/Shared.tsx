@@ -347,14 +347,26 @@ export function DataTable({
   data,
   columns,
   mobileCards = false,
+  pageSize,
+  tableLabel,
 }: {
   data: Row[];
+  tableLabel?:string;
+  pageSize?:number;
   mobileCards?: boolean;
   columns: { key: string; label: string; render?: (value: unknown, row: Row) => ReactNode }[];
 }) {
   const wrapper=useRef<HTMLDivElement>(null);
   const [scrollable,setScrollable]=useState(false);
-  const [regionName,setRegionName]=useState('Observations');
+  const [inferredName,setRegionName]=useState('Observations');
+  const regionName=tableLabel??inferredName;
+  const [page,setPage]=useState(0);
+  const size=pageSize&&pageSize>0?pageSize:Math.max(1,data.length);
+  const pageCount=Math.max(1,Math.ceil(data.length/size));
+  const currentPage=Math.min(page,pageCount-1);
+  const start=currentPage*size;
+  const visibleRows=pageSize?data.slice(start,start+size):data;
+  useEffect(()=>{if(page!==currentPage)setPage(currentPage);},[page,currentPage]);
   useEffect(()=>{
     const node=wrapper.current;if(!node)return;
     const update=()=>{setScrollable(node.scrollWidth>node.clientWidth+1);setRegionName(node.closest('section')?.querySelector('h2')?.textContent||'Observations');};
@@ -366,6 +378,7 @@ export function DataTable({
   const seen = new Map<string,number>();
   const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??(row.day!=null?JSON.stringify([row.day,row.interface_name,row.role]):row.bucket!=null?JSON.stringify([row.bucket,row.boot_id,row.seq]):row.name??index));const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
   return (
+    <>
     <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table, scroll horizontally for more columns":undefined}>
       <table role="table" aria-label={regionName}>
         <thead role="rowgroup">
@@ -378,7 +391,7 @@ export function DataTable({
           </tr>
         </thead>
         <tbody role="rowgroup">
-          {data.map((row, i) => (
+          {visibleRows.map((row, i) => (
             <tr role="row" key={keyFor(row,i)}>
               {columns.map((c) => (
                 <td key={c.key} role="cell" data-label={c.label}><div className="cell-value">
@@ -396,6 +409,12 @@ export function DataTable({
         </tbody>
       </table>
     </div>
+    {pageCount>1&&<div className="pagination local-pagination" role="group" aria-label={regionName+' table pages'}>
+      <span className="small muted" aria-live="polite">Rows {start+1}–{Math.min(start+size,data.length)} of {data.length}</span>
+      <Button className="sm" disabled={currentPage===0} onClick={()=>setPage(currentPage-1)} aria-label={'Previous page: '+regionName}>Previous</Button>
+      <Button className="sm" disabled={currentPage>=pageCount-1} onClick={()=>setPage(currentPage+1)} aria-label={'Next page: '+regionName}>Next</Button>
+    </div>}
+    </>
   );
 }
 
@@ -483,10 +502,11 @@ export function ObservationTime() {
           Est. clock
         </span>
       )}
-      <span className="muted small">
+      <span className="muted small observation-full">
         {range.live ? 'Last observation' : 'Historical snapshot'} {date(stamp, zone, true)}
         {age !== '—' && range.live ? ` (${age})` : ''}
       </span>
+      <span className="muted small observation-compact" title={date(stamp,zone,true)}>{range.live?'Last observation '+age:'Historical snapshot '+date(stamp,zone,true)}</span>
     </span>
   );
 }

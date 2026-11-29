@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Info } from 'lucide-react';
 import { useMonitor, useQuery } from '../lib/data';
 import { db } from '../lib/client';
+import { useBillingSummary } from '../lib/billing';
 import {
   bytes,
   dailyCalendarDays,
@@ -14,9 +15,7 @@ import {
   num,
   object,
   rate,
-  resolveTimezone,
   summaryRefreshBucket,
-  routerTimezone,
   rows,
   serviceCheckLabel,
   sumTrafficBytes,
@@ -400,9 +399,9 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 }
 
 export function Network() {
-  const { device, range, latest, history, liveLatest, refreshAt } = useMonitor();
+  const { device, range, latest, history, refreshAt } = useMonitor();
   const [dailyScope,setDailyScope]=useState("30");
-  const billingTimezone = resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
+  const {query:cycleQuery,billing,currentBilling,currentTotals,previousTotals,cycleBytes,quotaPct,quotaEstimated,quotaGb,timezone:billingTimezone,cycleStartStr,cycleEndStr}=useBillingSummary();
   const dayFormatter=useMemo(()=>new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}),[billingTimezone]);
   const localDay=(value:string|number)=> {
     const parts=dayFormatter.formatToParts(new Date(value));
@@ -421,13 +420,11 @@ export function Network() {
 
   const rxMbps = rate(latest?.rx_bytes_delta, latest?.elapsed_s);
   const txMbps = rate(latest?.tx_bytes_delta, latest?.elapsed_s);
-  const windowTraffic = sumWindowTraffic(history);
+  const windowTraffic = useMemo(()=>sumWindowTraffic(history),[history]);
   const interfaces = rows(latest?.interfaces);
   const uplinks = interfaces.filter((i) => i.role === 'wan' || i.role === 'usbwan');
 
-  const quotaGb = num(device?.config.monthly_quota_gb) ?? 0;
-  const billingDay = Math.min(31, Math.max(1, num(device?.config.billing_day) ?? 1));
-  const dailyRows = (q.data || []) as Row[];
+  const dailyRows = useMemo(()=>[...((q.data||[]) as Row[])].sort((a,b)=>String(b.day).localeCompare(String(a.day))||String(a.interface_name).localeCompare(String(b.interface_name))||String(a.role).localeCompare(String(b.role))),[q.data]);
   const importedQuery=useQuery(async(signal)=>{
     const pageSize=500, result:Row[]=[];
     for(let offset=0;;offset+=pageSize){
@@ -443,28 +440,6 @@ export function Network() {
   const importedRows=(importedQuery.data||[]) as Row[];
   const observedDays=new Set(dailyRows.map(row=>String(row.day)));
   const missingDays=dailyCalendarDays(fromDay,throughDay).filter(day=>!observedDays.has(day)).length;
-  const cycleQuery = useQuery(
-    () => db!.rpc('billing_usage', {p_device_id:device!.id}),
-    [device?.id,billingDay,billingTimezone],
-    [summaryBucket,asOfDay],
-  );
-  const cycleReady = cycleQuery.isCurrent && !cycleQuery.loading && !cycleQuery.error;
-  const billing = cycleReady ? object(cycleQuery.data) : {};
-  const currentBilling = rows(billing.current);
-  const previousBilling = rows(billing.previous);
-  const billingTotals = (values: Row[]) => {
-    if(!values.length)return null;
-    const observed=(field:string)=>values.every(r=>num(r[field])!==null)?values.reduce((sum,r)=>sum+(num(r[field])??0),0):null;
-    const rx=observed('rx_bytes'),tx=observed('tx_bytes');
-    return {rx,tx,total:rx===null||tx===null?null:rx+tx,uncertain:values.reduce((sum,r)=>sum+(num(r.uncertain_intervals)??0),0),importedDays:values.reduce((sum,r)=>sum+(num(r.historical_days)??0),0),unallocatedDays:values.reduce((sum,r)=>sum+(num(r.unallocated_history_days)??0),0)};
-  };
-  const currentTotals=billingTotals(currentBilling);
-  const previousTotals=billingTotals(previousBilling);
-  const cycleBytes=currentTotals?.total??null;
-  const cycleStartStr=String(billing.cycle_start??'—');
-  const cycleEndStr=String(billing.cycle_end??'—');
-  const quotaEstimated=Boolean(currentTotals&&(currentTotals.uncertain>0||currentTotals.unallocatedDays>0));
-  const quotaPct = quotaGb > 0 && cycleBytes !== null ? (cycleBytes / (quotaGb * 1e9)) * 100 : null;
   const displayedDay=throughDay<asOfDay?throughDay:asOfDay;
   const displayedDayTraffic = sumTrafficBytes(dailyRows.filter((row) => row.day === displayedDay).map((row) => ({
     rx_bytes_delta: num(row.rx_bytes),
@@ -526,11 +501,6 @@ export function Network() {
         {previousTotals && <div className="previous-billing"><div><span>Previous billing cycle</span><strong>{fmt(previousTotals.total===null?null:previousTotals.total/1e9,' GB',2)}</strong></div><span className="small muted">{String(billing.previous_start??'—')} → {cycleStartStr} (end exclusive){previousTotals.unallocatedDays>0?' · Imported boundary data could not be allocated':''}{previousTotals.importedDays>0?' · Includes reconciled imports':''}</span></div>}
       </Card>
 
-      <div className="two-col">
-        <HistoryChart metric="network_mbps" title="Internet speed (Rx & Tx)" unit=" Mbps" />
-        <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
-      </div>
-
       <Card
         title="Daily internet usage"
         description={`Local calendar days in ${billingTimezone}. Independent of the short live chart range; only observed quarter-hour data is included. Missing coverage can understate totals.`}
@@ -546,6 +516,9 @@ export function Network() {
             <DailyTrafficChart rows={dailyRows} billingTimezone={billingTimezone} fromDay={fromDay} throughDay={throughDay} />
             {missingDays>0&&<p className="small muted">{missingDays} calendar {missingDays===1?'day has':'days have'} no quarter-hour ledger observations. Blank dates are not zero usage. {importedRows.length>0?'See imported UTC daily usage below for earlier records.':''}</p>}
             <DataTable
+              key={device?.id+":"+fromDay+":"+throughDay}
+              pageSize={14}
+              tableLabel="Daily internet usage"
               data={dailyRows}
               columns={[
                 { key: 'day', label: 'Billing date', render: (v) => <code style={{ whiteSpace: 'nowrap' }}>{String(v ?? '—')}</code> },
@@ -553,7 +526,7 @@ export function Network() {
                 {
                   key: 'role',
                   label: 'Uplink',
-                  render: (v) => <span className="badge good">{v === 'usbwan' ? 'USB WAN' : 'Ethernet WAN'}</span>,
+                  render: (v) => <span className="badge">{v === 'usbwan' ? 'USB WAN' : 'Ethernet WAN'}</span>,
                 },
                 { key: 'rx_bytes', label: 'Downloaded', render: (v) => <span className="mono">{bytes(v)}</span> },
                 { key: 'tx_bytes', label: 'Uploaded', render: (v) => <span className="mono">{bytes(v)}</span> },
@@ -588,7 +561,7 @@ export function Network() {
       {(importedQuery.loading||importedQuery.error||importedQuery.refreshError||importedRows.length>0)&&<Card title="Imported daily usage (UTC)" description="Original pre-cutover day-precision records. These overlap the recovered local-time ledger and must not be added to it. The cutover day is partial; local midnight allocation cannot be reconstructed for expired raw history." action={<Export data={importedQuery.isCurrent&&!importedQuery.loading&&!importedQuery.error?importedRows:[]} name="imported-utc-usage"/>}>
         <QueryState {...importedQuery} empty={!importedRows.length} emptyTitle="No imported records">
           <DailyTrafficChart rows={importedRows} billingTimezone="UTC" imported/>
-          <DataTable data={importedRows} columns={[
+          <DataTable data={importedRows} pageSize={14} tableLabel="Imported daily usage (UTC)" columns={[
             {key:'day',label:'Original UTC date'},{key:'interface_name',label:'Interface'},{key:'role',label:'Uplink'},
             {key:'rx_bytes',label:'Downloaded',render:bytes},{key:'tx_bytes',label:'Uploaded',render:bytes},
             {key:'total',label:'Observed total',render:(_v,row)=>num(row.rx_bytes)!==null&&num(row.tx_bytes)!==null?bytes(Number(row.rx_bytes)+Number(row.tx_bytes)):'—'},
@@ -596,6 +569,11 @@ export function Network() {
           ]}/>
         </QueryState>
       </Card>}
+      <div className="two-col">
+        <HistoryChart metric="network_mbps" title="Internet speed (Rx & Tx)" unit=" Mbps" />
+        <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
+      </div>
+
       <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
           {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},

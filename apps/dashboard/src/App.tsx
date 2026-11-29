@@ -58,25 +58,25 @@ const Alerts=lazy(()=>import('./pages/Records').then(m=>({default:m.Alerts})));
 const Settings=lazy(()=>import('./pages/Settings').then(m=>({default:m.Settings})));
 
 const pages = [
-  { name: 'Overview', group: 'Telemetry', subtitle: 'Live system vitals, active incidents, and WAN throughput.', icon: LayoutDashboard, component: Overview },
-  { name: 'CPU & system', group: 'Telemetry', subtitle: 'Processor load, per-core balance, processes, thermals, and kernel limits.', icon: Cpu, component: CPU },
-  { name: 'Memory', group: 'Telemetry', subtitle: 'RAM utilization, reclaimable kernel pools, pressure stalls, and VM events.', icon: Database, component: Memory },
-  { name: 'Network', group: 'Telemetry', subtitle: 'Bandwidth speed (Mbps), WAN uplinks, daily usage, and monthly quota.', icon: Network, component: NetworkPage },
-  { name: 'Wi-Fi', group: 'Telemetry', subtitle: 'Radio channel survey, signal quality, and anonymized client stations.', icon: Wifi, component: WiFi },
-  { name: 'Internet & ISP', group: 'Telemetry', subtitle: 'Router-originated IPv4, IPv6, gateway, DNS probes, and WAN speed.', icon: Globe, component: Internet },
-  { name: 'DNS & adblock', group: 'Telemetry', subtitle: 'Resolver health, adblock service checks, and daemon status.', icon: ShieldCheck, component: DNS },
-  { name: 'Logs', group: 'Diagnostics', subtitle: 'Grouped system and kernel logs with severity and service filters.', icon: Terminal, component: Logs },
-  { name: 'Diagnostics', group: 'Diagnostics', subtitle: 'Cloud-received diagnostic snapshots and private gzip archives.', icon: HardDrive, component: Diagnostics },
-  { name: 'Firmware comparison', group: 'Diagnostics', subtitle: 'Compare retained uptime windows across firmware boots.', icon: FileClock, component: Firmware },
-  { name: 'Alerts', group: 'Operations', subtitle: 'Open incidents, event history, and sustained threshold rules.', icon: Bell, component: Alerts },
-  { name: 'Settings', group: 'Operations', subtitle: 'Display preferences, collection intervals, client labels, and credentials.', icon: SettingsIcon, component: Settings },
+  { name: 'Overview', group: 'Workspace', subtitle: 'Router status, Internet usage and the information you need to investigate issues.', icon: LayoutDashboard, component: Overview },
+  { name: 'CPU & system', group: 'System resources', subtitle: 'Processor load, per-core balance, processes, thermals, and kernel limits.', icon: Cpu, component: CPU },
+  { name: 'Memory', group: 'System resources', subtitle: 'RAM utilization, reclaimable kernel pools, pressure stalls, and VM events.', icon: Database, component: Memory },
+  { name: 'Network', group: 'Internet & network', subtitle: 'Bandwidth speed (Mbps), WAN uplinks, daily usage, and monthly quota.', icon: Network, component: NetworkPage },
+  { name: 'Wi-Fi', group: 'Internet & network', subtitle: 'Radio channel survey, signal quality, and anonymized client stations.', icon: Wifi, component: WiFi },
+  { name: 'Internet & ISP', group: 'Internet & network', subtitle: 'Router-originated IPv4, IPv6, gateway, DNS probes, and WAN speed.', icon: Globe, component: Internet },
+  { name: 'DNS & adblock', group: 'Internet & network', subtitle: 'Resolver health, adblock service checks, and daemon status.', icon: ShieldCheck, component: DNS },
+  { name: 'Logs', group: 'Troubleshoot', subtitle: 'Grouped system and kernel logs with severity and service filters.', icon: Terminal, component: Logs },
+  { name: 'Diagnostics', group: 'Troubleshoot', subtitle: 'Cloud-received diagnostic snapshots and private gzip archives.', icon: HardDrive, component: Diagnostics },
+  { name: 'Firmware comparison', group: 'Troubleshoot', subtitle: 'Compare retained uptime windows across firmware boots.', icon: FileClock, component: Firmware },
+  { name: 'Alerts', group: 'Troubleshoot', subtitle: 'Open incidents, event history, and sustained threshold rules.', icon: Bell, component: Alerts },
+  { name: 'Settings', group: 'Manage', subtitle: 'Display preferences, collection intervals, client labels, and credentials.', icon: SettingsIcon, component: Settings },
 ] as const;
 
-const navGroups = ['Telemetry', 'Diagnostics', 'Operations'] as const;
+const navGroups = ['Workspace', 'Internet & network', 'System resources', 'Troubleshoot', 'Manage'] as const;
 const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (readonly [string,string])[]>> = {
   'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
   Memory: [['History','Available memory'],['RAM accounting','Linux RAM accounting'],['Processes','Top processes (RSS)'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
-  Network: [['Billing cycle','Billing cycle'],['Speed','Internet speed (Rx & Tx)'],['Daily usage','Daily internet usage'],['SQM','SQM and queue disciplines']],
+  Network: [['Billing cycle','Billing cycle'],['Daily usage','Daily internet usage'],['Speed','Internet speed (Rx & Tx)'],['SQM','SQM and queue disciplines']],
   'Wi-Fi': [['Radios','Radios and channel state'],['Connected devices','Associated stations'],['Capabilities','Wireless & acceleration capabilities']],
   'Internet & ISP': [['Reachability','Internet reachability'],['Speed','WAN link speed (Rx & Tx)']],
   'DNS & adblock': [['Resolver','DNS resolver health'],['Ad blocking','Ad blocking (AdBlock Fast)'],['Services','All monitored router services']],
@@ -90,7 +90,7 @@ class PageBoundary extends Component<{children:ReactNode},{failed:boolean}>{
 }
 
 function readPage() {
-  try { return pages.find(p=>p.name===decodeURIComponent(location.hash.slice(1)))?.name || 'Overview'; }
+  try { return pages.find(p=>p.name===decodeURIComponent(location.hash.slice(1).split('/')[0]))?.name || 'Overview'; }
   catch { return 'Overview'; }
 }
 
@@ -286,6 +286,7 @@ function Shell() {
   const closeMenu = useCallback(() => setMenu(false), []);
   const { drawer, trigger } = useNavigationDrawer(menu, closeMenu);
   const [custom, setCustom] = useState(false);
+  const [rangeControlsOpen,setRangeControlsOpen]=useState(false);
   const [from, setFrom] = useState(() => toLocalDateTimeInput(range.from,zone));
   const [to, setTo] = useState(() => toLocalDateTimeInput(range.to,zone));
   const [rangeError, setRangeError] = useState('');
@@ -300,15 +301,18 @@ function Shell() {
   useEffect(() => {
     window.scrollTo?.(0, 0);
     document.title=page+' · Nicx Monitor';
+    setRangeControlsOpen(false);setCustom(false);
   }, [page]);
 
   const current = pages.find((p) => p.name === page) || pages[0];
   const Page = current.component;
+  const independentPage=page==='Settings'||page==='Alerts'||page==='Firmware comparison';
   const seenAt=latestSeen(device,liveLatest);
   const seen = seenAt ? Date.parse(seenAt) : null;
   const freshness = freshnessCadence(device?.config??{},liveLatest);
   const online = seen!==null && Date.now()-seen<freshness.deadlineMs;
   const canGoForward=!range.live&&Date.parse(range.to)<Date.now();
+  const windowLabel=range.live?range.hours===0.25?'15m':range.hours===168?'7d':range.hours===720?'30d':range.hours+'h':'Historical';
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
 
   const shift = (direction: number) => {
@@ -417,7 +421,7 @@ function Shell() {
                   </option>
                 ))}
               </select>
-              <Enrollment />
+              <Enrollment secondary={devices.length>0}/>
             </div>
           </div>
           <div className="topbar-actions">
@@ -439,18 +443,18 @@ function Shell() {
           <div className="page-heading">
             <div className="heading-main">
               <div className="page-icon"><current.icon size={25} aria-hidden="true"/></div>
-              <div><span className="eyebrow page-kicker">{current.group} / {range.live?'Live workspace':'Historical workspace'}</span><h1>{current.name}</h1>
+              <div><span className="eyebrow page-kicker">{current.group} / {independentPage?'Management':range.live?'Live workspace':'Historical workspace'}</span><h1>{current.name}</h1>
               <p className="muted">{current.subtitle}</p></div>
             </div>
-            {device && <ObservationTime />}
+            {device && !independentPage && <ObservationTime />}
           </div>
 
           {device && (
             <div className="control-dock">
               <div className="device-strip">
-                <span className={`badge ${device.revoked_at ? 'bad' : online ? 'good' : 'warn'}`}>
+                <span className={`badge ${device.revoked_at ? 'bad' : paused?'warn':online ? 'good' : 'warn'}`}>
                   <span className="status-dot" />
-                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
+                  {device.revoked_at ? 'Revoked' : paused?'Updates paused':online ? 'Receiving' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
                 </span>
                 <strong>{device.name}</strong>
                 <span className="muted small device-model">{device.model || 'Model not reported'}</span>
@@ -470,7 +474,10 @@ function Shell() {
                 <span className="small muted last-refresh">Checked {date(lastRefreshAt, zone)}</span>
               </div>
 
-              <section className="time-toolbar" aria-label="Shared time and refresh controls">
+              <section className={`time-toolbar ${rangeControlsOpen||custom?'range-expanded':''}`} aria-label="Shared time and refresh controls">
+                {!independentPage ? <>
+                <button type="button" className="button mobile-range-toggle" aria-expanded={rangeControlsOpen||custom} aria-controls="range-advanced" onClick={()=>{setRangeControlsOpen(v=>!v);if(custom){setCustom(false);setRangeControlsOpen(false);}}}><Clock size={15} aria-hidden="true"/><span>Time range · {windowLabel}</span><ChevronDown size={14} aria-hidden="true"/></button>
+                <div className="range-advanced" id="range-advanced">
                 <div className="segmented" aria-label="Time window">
                   {[0.25, 1, 6, 24, 168, 720].map((h) => (
                     <button
@@ -478,7 +485,7 @@ function Shell() {
                       key={h}
                       onClick={() => {
                         setRange(nowRange(h));
-                        setCustom(false);
+                        setCustom(false);setRangeControlsOpen(false);
                       }}
                     >
                       {h === 0.25 ? '15m' : h === 168 ? '7d' : h === 720 ? '30d' : h + 'h'}
@@ -501,10 +508,11 @@ function Shell() {
                     ? `Last ${range.hours === 0.25 ? '15 minutes' : range.hours === 168 ? '7 days' : range.hours === 720 ? '30 days' : range.hours + ' hours'}`
                     : `${date(range.from, zone, true)} to ${date(range.to, zone, true)}`}
                 </span>
+                </div></> : <span className="small muted management-caption">{page==='Firmware comparison'?'Select boot sessions and uptime windows below.':page==='Alerts'?'Current incidents and retained alert history.':'Router configuration and display preferences.'}</span>}
                 <div className="strip-spacer" />
                 <div className="toolbar-right">
-                  <Button aria-pressed={paused} onClick={() => setPaused(!paused)}>
-                    {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? 'Resume' : 'Pause'}
+                  <Button aria-pressed={paused} onClick={() => setPaused(!paused)} title={paused?'Resume automatic updates':'Pause automatic updates'}>
+                    {paused ? <Play size={14} /> : <Pause size={14} />} <span>{paused ? 'Resume' : 'Pause'}</span>
                   </Button>
                   <ActionButton
                     aria-label="Refresh observations"
@@ -518,7 +526,7 @@ function Shell() {
                 </div>
               </section>
 
-              {custom && (
+              {custom && !independentPage && (
                 <form
                   className="custom-range"
                   onSubmit={(e) => {
@@ -528,13 +536,13 @@ function Shell() {
                       setRangeError('Choose valid, unambiguous times in '+zone+'. During a daylight-saving transition, use UTC in Settings if needed.');
                       return;
                     }
-                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)-Date.parse(start)>400*86400000){
-                      setRangeError('Choose an end time after the start time, within 400 days.');
+                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)>Date.now()||Date.parse(end)-Date.parse(start)>400*86400000){
+                      setRangeError('Choose an end time after the start, no later than now, with a maximum range of 400 days.');
                       return;
                     }
                     setRangeError('');
                     setRange({ from:start,to:end,live:false,hours:0 });
-                    setCustom(false);
+                    setCustom(false);setRangeControlsOpen(false);
                   }}
                 >
                   <label>
@@ -561,17 +569,17 @@ function Shell() {
                 </form>
               )}
 
-              {!range.live && (
+              {!range.live && !independentPage && (
                 <div className="history-banner" role="status">
                   <Clock size={15} />
                   <span>
-                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Gauges show the last retained raw observation; detailed panels use the latest retained collector fragments from the same boot within this range.
+                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Showing retained observations, not current readings.
                   </span>
                   <Button
                     variant="outline"
                     onClick={() => {
                       setRange(nowRange(6));
-                      setCustom(false);
+                      setCustom(false);setRangeControlsOpen(false);
                     }}
                   >
                     Return to Live
@@ -604,7 +612,7 @@ function Shell() {
               </Card>
             ) : (
               <>
-                {latest && range.live && !online && !device.revoked_at && page !== 'Settings' && (
+                {latest && range.live && !paused && !online && !device.revoked_at && !independentPage && (
                   <div className="notice warn" role="status">
                     <strong>Router offline or delayed:</strong> Last contact was{' '}
                     {seenAt ? `${relativeAge(seenAt)} (${date(seenAt, zone, true)})` : 'never recorded'}.
@@ -620,7 +628,7 @@ function Shell() {
                     </span>
                   </div>
                 )}
-                {!latest && page !== 'Settings' && (
+                {!latest && !independentPage && (
                   <Notice>
                     {range.live
                       ? 'This router has not sent a recent observation. Check enrollment and outbound connectivity on the router.'

@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronDown, Search, type LucideIcon } from 'lucide-react';
 
+export function sectionHref(page:string,title:string){return '#'+encodeURIComponent(page)+'/'+encodeURIComponent(title);}
+
 export const sectionId = (title: string) => 'section-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
 
 /** In-page navigation does not change the router, time range, or browser route. */
@@ -8,12 +10,25 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
   const id = useId();
   const [available,setAvailable]=useState<string[]>([]);
   useEffect(()=>{
-    const update=()=>{const next=sections.filter(([,title])=>document.getElementById(sectionId(title))).map(([,title])=>title);setAvailable(old=>old.join('|')===next.join('|')?old:next);};
-    update();
-    let frame=0;
-    const observer=new MutationObserver(()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;update();});});
+    let handledHash='',frame=0;
+    const update=()=>{
+      const next=sections.filter(([,title])=>document.getElementById(sectionId(title))).map(([,title])=>title);
+      setAvailable(old=>old.join('|')===next.join('|')?old:next);
+      const hash=location.hash;
+      if(hash===handledHash)return;
+      let title='';
+      try{title=decodeURIComponent(hash.slice(1).split('/')[1]??'');}catch{return;}
+      if(!title){handledHash=hash;return;}
+      if(!sections.some(([,candidate])=>candidate===title))return;
+      const target=document.getElementById(sectionId(title));
+      if(target){handledHash=hash;target.scrollIntoView({block:'start'});target.focus({preventScroll:true});}
+    };
+    const schedule=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;update();});};
+    schedule();
+    const observer=new MutationObserver(schedule);
     observer.observe(document.querySelector('.page-content')??document.body,{childList:true,subtree:true});
-    return ()=>{observer.disconnect();if(frame)cancelAnimationFrame(frame);};
+    window.addEventListener('hashchange',schedule);
+    return ()=>{observer.disconnect();window.removeEventListener('hashchange',schedule);if(frame)cancelAnimationFrame(frame);};
   },[sections]);
   const jump = (title: string) => {
     const target = document.getElementById(sectionId(title));

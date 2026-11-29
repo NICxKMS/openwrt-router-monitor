@@ -1,12 +1,13 @@
-import { ShieldAlert, Cpu, Database, ArrowDownUp, Timer, ArrowUpRight, Wifi as WifiIcon, Globe, ChevronDown, Activity, ShieldCheck, Server } from 'lucide-react';
+import { ShieldAlert, Cpu, Database, ArrowDownUp, Timer, ArrowUpRight, Wifi as WifiIcon, Globe, ChevronDown, Activity, ShieldCheck, Server, CalendarDays, CircleAlert } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useMonitor, useQuery } from '../lib/data';
+import { useBillingSummary } from '../lib/billing';
 import { db, ownerApi } from '../lib/client';
 import { bytes, date, fmt, formatMbps, mib, num, object, rate, relativeAge, rows, ruleCategoryLabel, sentenceCase, sumWindowTraffic, uptime } from '../lib/model';
 import { Card, Empty, QueryState } from '../components/ui/primitives';
-import { Fields, HistoryChart, Interfaces } from '../components/Shared';
+import { Fields, HistoryChart, Interfaces, ProgressBar } from '../components/Shared';
 import { ActionButton } from '../components/Actions';
-import { MetricTile, SectionHeading } from '../components/Workspace';
+import { MetricTile, SectionHeading, sectionHref } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
   if (v === null) return 'accent';
@@ -44,6 +45,7 @@ export function Overview() {
   const retainedTemp = useMemo(()=>history.some(s=>num(s.temp_c)!==null),[history]);
   const hasTempHistory=tempC!==null||retainedTemp;
   const criticalAlerts = openAlerts.some((a) => a.severity === 'critical');
+  const priorityAlerts=useMemo(()=>[...openAlerts].sort((a,b)=>Number(a.severity!=='critical')-Number(b.severity!=='critical')||Number(!!a.acknowledged_at)-Number(!!b.acknowledged_at)||Date.parse(b.opened_at)-Date.parse(a.opened_at)),[openAlerts]);
   const windowTraffic = useMemo(()=>sumWindowTraffic(history),[history]);
 
   return (
@@ -61,7 +63,7 @@ export function Overview() {
             </a>
           </div>
           <div className="alert-strip-items">
-            {openAlerts.slice(0, 3).map((a) => (
+            {priorityAlerts.slice(0, 3).map((a) => (
               <div className="alert-strip-item" key={a.id}>
                 <div>
                   <span className={`badge ${a.severity === 'critical' ? 'bad' : a.severity === 'warning' ? 'warn' : 'info'}`}>
@@ -90,6 +92,7 @@ export function Overview() {
               </div>
             ))}
           </div>
+          {openAlerts.length>3&&<a className="health-link" href="#Alerts">View all {openAlerts.length} open alerts <ArrowUpRight size={15}/></a>}
         </div>
       )}
 
@@ -102,7 +105,7 @@ export function Overview() {
         </div>
       )}
 
-      <SectionHeading title={range.live?"Router vitals":"Historical vitals"} description={range.live?"Latest reported measurements. Open any metric to investigate.":"Last retained observation in the selected window."} />
+      <SectionHeading title={range.live?"Router vitals":"Historical vitals"} description={range.live?undefined:"Last retained observation in the selected window."} />
       <div className="metric-grid">
         <MetricTile icon={Cpu} label="Processor" value={fmt(cpuPct, '%')} detail={`Load 1m: ${fmt(latest?.load1, '', 2)}${coreCount ? ` · ${coreCount} cores` : ''}`}
           tone={cpuTone(cpuPct)} progress={cpuPct} destination="CPU & system" linkLabel="Inspect processor" />
@@ -113,10 +116,17 @@ export function Overview() {
         <MetricTile icon={Timer} label="Uptime" value={uptime(latest?.uptime_s)} detail={tempC!==null?`${fmt(tempC,' °C')} · Thermal sensor`:'Temperature not reported'}
           tone={tempTone(tempC)==='default'?'neutral':tempTone(tempC) as 'warn'|'bad'} destination="CPU & system" linkLabel="Inspect system" />
       </div>
-      <div className="overview-focus">
-        <HistoryChart metric="network_mbps" title="Internet speed" unit=" Mbps" height={280} />
+      <nav className="overview-actions" aria-label="Common router tasks">
+        <a href={sectionHref('Network','Daily internet usage')}><CalendarDays size={18} aria-hidden="true"/><span>Daily usage</span><ArrowUpRight size={14} aria-hidden="true"/></a>
+        <a href={sectionHref('Memory','Top processes (RSS)')}><Database size={18} aria-hidden="true"/><span>Memory & processes</span><ArrowUpRight size={14} aria-hidden="true"/></a>
+        <a href={sectionHref('Internet & ISP','Internet reachability')}><Globe size={18} aria-hidden="true"/><span>Connection problems</span><ArrowUpRight size={14} aria-hidden="true"/></a>
+        <a href="#Logs"><CircleAlert size={18} aria-hidden="true"/><span>System logs</span><ArrowUpRight size={14} aria-hidden="true"/></a>
+      </nav>
+      <div className="overview-tasks">
+        <BillingPreview />
         <HealthPanel />
       </div>
+      <HistoryChart metric="network_mbps" title="Internet speed" unit=" Mbps" height={280} />
       <SectionHeading title="System performance" description="Processor, available memory and temperature within the selected window." />
       <div className="two-col">
         <HistoryChart metric="cpu_pct" title="Processor utilization" height={240} />
@@ -134,7 +144,7 @@ export function Overview() {
         <Card title="Window traffic" description="Observed Internet traffic for the selected chart window.">
           <div className="window-usage-main"><span className="eyebrow">Combined observed traffic</span><strong>{bytes(windowTraffic?.total)}</strong><p className="muted small">{windowTraffic?.partial?'Incomplete historical data':windowTraffic?.approximate?'Approximate observed volume':'Selected window only'}</p></div>
           <div className="billing-breakdown"><div><span>Downloaded</span><strong>{bytes(windowTraffic?.rx)}</strong></div><div><span>Uploaded</span><strong>{bytes(windowTraffic?.tx)}</strong></div></div>
-          <a className="health-link" href="#Network">Inspect billing and daily usage <ArrowUpRight size={15}/></a>
+          <a className="health-link" href={sectionHref('Network','Billing cycle')}>Inspect billing and daily usage <ArrowUpRight size={15}/></a>
         </Card>
       </div>
 
@@ -188,8 +198,22 @@ export function Overview() {
   );
 }
 
+function BillingPreview(){
+  const {query,cycleBytes,quotaGb,quotaPct,quotaEstimated,cycleStartStr,cycleEndStr,timezone,currentTotals}=useBillingSummary();
+  return <Card title="Internet usage this cycle" className="billing-preview" description="Current billing cycle · independent of the selected history window">
+    <QueryState {...query} empty={cycleBytes===null&&!currentTotals} emptyTitle="No billing usage yet" emptyMessage="Usage appears after WAN observations are collected.">
+      <div className="billing-preview-number">{fmt(cycleBytes===null?null:cycleBytes/1e9,' GB',2)} <small>{quotaGb>0?'of '+quotaGb+' GB':'observed'}</small></div>
+      {quotaPct!==null&&<ProgressBar percent={quotaPct} label="Current billing quota used" valueLabel={fmt(quotaPct,'%')}/>}
+      <div className="billing-preview-split"><div><small>Downloaded</small><strong>{fmt(currentTotals?.rx==null?null:currentTotals.rx/1e9,' GB',2)}</strong></div><div><small>Uploaded</small><strong>{fmt(currentTotals?.tx==null?null:currentTotals.tx/1e9,' GB',2)}</strong></div></div>
+      <p className="small muted">{cycleStartStr} → {cycleEndStr} (end exclusive) · {timezone}</p>
+      {quotaEstimated&&<p className="small muted">Estimated from retained observations; incomplete or imported historical coverage.</p>}
+    </QueryState>
+    <a className="health-link" href={sectionHref('Network','Billing cycle')}>View quota and billing breakdown <ArrowUpRight size={15}/></a>
+  </Card>;
+}
+
 function HealthPanel() {
-  const {latest,openAlerts,alertsAvailable}=useMonitor();
+  const {latest,openAlerts,alertsAvailable,range}=useMonitor();
   const detail=object(latest?.detail);
   const connectivity=object(detail.connectivity);
   const radios=rows(object(detail.wifi).radios);
@@ -204,19 +228,18 @@ function HealthPanel() {
     {label:'DNS resolver',icon:ShieldCheck,probe:object(connectivity.dns)},
     {label:'Gateway',icon:Activity,probe:object(connectivity.gateway)},
   ];
-  return <Card className="overview-health" title="Network health" description="Router-originated checks from the selected observation">
+  return <Card className="overview-health" title="Network health" description={range.live?"Latest reported checks":"Checks from the selected historical observation"}>
     <div className="health-list">
       {healthRows.map(({label,icon:Icon,probe})=><div className="health-row" key={label}>
         <span className="health-symbol"><Icon size={16} aria-hidden="true"/></span>
-        <span><strong>{label}</strong><small>{probe.reachable===true?'Reachable':probe.reachable===false?'Unreachable':'Not reported'}</small></span>
-        <span className={probe.reachable===false?'bad':probe.reachable===true?'good':'unknown'}>{fmt(probe.latency_ms,' ms')}</span>
+        <span><strong>{label}</strong><small>{probe.available===false?'Unavailable':probe.reachable===true?'Reachable':probe.reachable===false?'Unreachable':'Not reported'}</small></span>
+        <span className={probe.available===false?'unknown':probe.reachable===false?'bad':probe.reachable===true?'good':'unknown'}>{fmt(probe.available===false?null:probe.latency_ms,' ms')}</span>
       </div>)}
       <div className="health-row"><span className="health-symbol"><WifiIcon size={16} aria-hidden="true"/></span><span><strong>Wireless clients</strong><small>{radios.length?radios.length+' reported radios':'Radio data unavailable'}</small></span><span>{stations??'—'}</span></div>
       <div className="health-row"><span className="health-symbol"><Server size={16} aria-hidden="true"/></span><span><strong>Service checks</strong><small>{allServices.length?services.length+' known checks'+(unknownServices?' · '+unknownServices+' unknown':''):'Not reported'}</small></span><span className={stopped?'bad':services.length&&!unknownServices?'good':'unknown'}>{stopped?stopped+' stopped':services.length?unknownServices?'Known running':'All running':'—'}</span></div>
-      <div className="health-row"><span className="health-symbol"><ShieldAlert size={16} aria-hidden="true"/></span><span><strong>Open alerts</strong><small>{alertsAvailable?'Current alert state':'State unavailable'}</small></span><span className={openAlerts.length?'bad':alertsAvailable?'good':'unknown'}>{alertsAvailable?openAlerts.length:'—'}</span></div>
+      <div className="health-row"><span className="health-symbol"><ShieldAlert size={16} aria-hidden="true"/></span><span><strong>Open alerts</strong><small>{alertsAvailable?range.live?'Current alert state':'Current alerts, not historical':'State unavailable'}</small></span><span className={openAlerts.length?'bad':'unknown'}>{alertsAvailable?openAlerts.length:'—'}</span></div>
     </div>
-    <a className="health-link" href="#Internet%20%26%20ISP">Explore connectivity <ArrowUpRight size={15}/></a>
-    <a className="health-link" href="#Wi-Fi">Explore wireless <ArrowUpRight size={15}/></a>
+    <div className="health-footer"><a className="health-link" href={sectionHref('Internet & ISP','Internet reachability')}>Connectivity details <ArrowUpRight size={15}/></a><a className="health-link" href="#Wi-Fi">Wi-Fi details <ArrowUpRight size={15}/></a></div>
   </Card>;
 }
 
