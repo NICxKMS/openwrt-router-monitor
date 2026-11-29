@@ -10,6 +10,7 @@ interface Store {
   device: Device | null;
   selectDevice: (id: string) => void;
   latest: Sample | null;
+  liveLatest: Sample | null;
   range: TimeRange;
   setRange: (r: TimeRange) => void;
   paused: boolean;
@@ -376,6 +377,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
     writePreference('zone', z);
   }, []);
 
+  const scopedLiveLatest = latestDevice === device?.id ? latest : null;
   const scopedLatest = latestDevice === device?.id ? (range.live ? latest : dataRange === rangeKey ? snapshot : null) : null;
   const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : [];
   const scopedAlerts = latestDevice === device?.id ? openAlerts : [];
@@ -387,6 +389,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       device,
       selectDevice,
       latest: scopedLatest,
+      liveLatest: scopedLiveLatest,
       history: scopedHistory,
       openAlerts: scopedAlerts,
       range: activeRange,
@@ -414,6 +417,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       device,
       selectDevice,
       scopedLatest,
+      scopedLiveLatest,
       scopedHistory,
       scopedAlerts,
       activeRange,

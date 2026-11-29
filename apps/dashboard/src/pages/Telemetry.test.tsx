@@ -204,7 +204,7 @@ describe('structured telemetry views', () => {
     render(<DNS />);
     expect(screen.getByText('Ad blocking (AdBlock Fast)')).toBeInTheDocument();
     expect(screen.getByText('Active (procd)')).toBeInTheDocument();
-    expect(screen.getByText('14.5 ms')).toBeInTheDocument();
+    expect(within(document.getElementById('section-dns-resolver-health')!).getByText('14.5 ms')).toBeInTheDocument();
   });
 
   it('renders structured thermal, overlay storage, and conntrack telemetry on CPU page', () => {

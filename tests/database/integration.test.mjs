@@ -551,3 +551,17 @@ test('quota breach survives an incomplete new ledger and clears when quota is di
   assert.equal((await q("select count(*)::int n from public.alerts where device_id=$1 and rule_key='monthly_quota' and resolved_at is null",[id]))[0].n,0);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });
+
+test('adaptive sampling and legacy configured upload both avoid false offline alerts',async()=>{
+ const id=(await q(`insert into public.devices(owner_id,name,last_seen_at,config) values($1,'FRESHNESS',now()-interval '4 minutes','{"sample_interval":100,"upload_interval":60}') returning id`,[owner]))[0].id;
+ try{
+  await q(`insert into public.device_latest(device_id,boot_id,seq,received_at,uptime_s,detail) values($1,$2,1,now(),10,'{"cadence":{"sample_s":300,"upload_s":60}}')`,[id,boot]);
+  const opened=async()=>Number((await q("select count(*) n from public.alerts where device_id=$1 and rule_key='offline' and resolved_at is null",[id]))[0].n);
+  await rpc('maintenance_tick',[]);assert.equal(await opened(),0);
+  await q("update public.devices set last_seen_at=now()-interval '16 minutes' where id=$1",[id]);
+  await rpc('maintenance_tick',[]);assert.equal(await opened(),1);
+  await q('delete from public.device_latest where device_id=$1',[id]);
+  await q(`update public.devices set config='{"sample_interval":10,"upload_interval":900}',last_seen_at=now()-interval '10 minutes' where id=$1`,[id]);
+  await rpc('maintenance_tick',[]);assert.equal(await opened(),0);
+ }finally{await q('delete from public.devices where id=$1',[id]);}
+});

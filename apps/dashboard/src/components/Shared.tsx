@@ -185,6 +185,13 @@ export function HistoryChart({
     }
   }
 
+  const hasValues = history.some(d => {
+    if (activeMetric === 'network_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null || rate(trafficDelta(d,'tx'),d.elapsed_s)!==null;
+    if (activeMetric === 'network_mib') return trafficDelta(d,'rx')!==null || trafficDelta(d,'tx')!==null;
+    if (activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct') return num(d.mem_available_kb)!==null;
+    if (activeMetric==='rx_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null;
+    return num(d[activeMetric as keyof Sample])!==null;
+  });
   const controls = (
     <div className="chart-actions">
       {zoomScope && (
@@ -211,7 +218,7 @@ export function HistoryChart({
       ? 'Transfer speed in Mbps. The interval mean gives each reported interval equal weight. Peak is the highest reported interval rate.'
       : activeMetric === 'network_mib'
         ? 'Bytes transferred in each interval bucket. Bars show volume consumed, not speed.'
-        : 'Observed history. Drag to zoom; gaps mark missing intervals.';
+        : 'Observed history. Use the range slider to zoom; gaps mark missing intervals.';
 
   return (
     <Card title={title} description={description || defaultDesc} action={controls}>
@@ -220,7 +227,7 @@ export function HistoryChart({
           {summaryContent}
         </div>
       )}
-      {history.length ? (
+      {hasValues ? (
         <Suspense fallback={<div className="loading">Loading chart…</div>}>
           <Chart
             data={history}
@@ -233,7 +240,7 @@ export function HistoryChart({
           />
         </Suspense>
       ) : (
-        <Empty title="No history in this window">Try a wider time range, or check that the agent is sending observations.</Empty>
+        <Empty title={history.length?"No valid measurements in this window":"No history in this window"}>{history.length?"Observations exist, but this metric is unavailable for the selected interval.":"Try a wider time range, or check that the agent is sending observations."}</Empty>
       )}
     </Card>
   );
@@ -346,27 +353,31 @@ export function DetailCard({ title, keys, note }: { title: string; keys: string[
 export function DataTable({
   data,
   columns,
+  mobileCards = false,
 }: {
   data: Row[];
+  mobileCards?: boolean;
   columns: { key: string; label: string; render?: (value: unknown, row: Row) => ReactNode }[];
 }) {
+  const seen = new Map<string,number>();
+  const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??row.name??index);const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
+    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} tabIndex={0} role="region" aria-label="Observations table">
+      <table role="table">
+        <thead role="rowgroup">
+          <tr role="row">
             {columns.map((c) => (
-              <th key={c.key} scope="col">
+              <th key={c.key} scope="col" role="columnheader">
                 {c.label}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {data.map((row, i) => (
-            <tr key={String(row.id || row.client_id || row.name || i)}>
+            <tr role="row" key={keyFor(row,i)}>
               {columns.map((c) => (
-                <td key={c.key}>
+                <td key={c.key} role="cell" data-label={c.label}><div className="cell-value">
                   {c.render
                     ? c.render(row[c.key], row)
                     : row[c.key] == null
@@ -374,7 +385,7 @@ export function DataTable({
                       : typeof row[c.key] === 'object'
                         ? JSON.stringify(row[c.key])
                         : String(row[c.key])}
-                </td>
+                </div></td>
               ))}
             </tr>
           ))}

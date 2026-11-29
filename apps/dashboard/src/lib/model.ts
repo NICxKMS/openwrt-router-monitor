@@ -68,6 +68,19 @@ export const num = (v: unknown): number | null =>
       ? Number(v)
       : null;
 
+/** Freshness must allow a full adaptive sample interval as well as upload cadence.
+ * Missing reports fall back conservatively to configured upload and worst adaptive sampling.
+ */
+export function freshnessCadence(config: Row, sample: Sample | null) {
+  const cadence=object(object(sample?.detail).cadence);
+  const valid=(value:unknown,min:number,max:number)=>typeof value==='number'&&Number.isInteger(value)&&value>=min&&value<=max?value:null;
+  const configuredUpload=valid(config.upload_interval,15,900)??60;
+  const configuredSample=valid(config.sample_interval,5,300)??10;
+  const upload=valid(cadence.upload_s,15,900)??configuredUpload;
+  const sampleSeconds=valid(cadence.sample_s,5,300)??Math.min(300,Math.max(30,configuredSample*3));
+  return {upload,sampleSeconds,deadlineMs:Math.max(120,3*Math.max(upload,sampleSeconds))*1000,reported:valid(cadence.upload_s,15,900)!==null};
+}
+
 export const fmt = (v: unknown, suffix = '', digits = 1): string => {
   const n = typeof v === 'number' && Number.isFinite(v) ? v : null;
   return n === null ? '—' : `${n.toLocaleString(undefined, { maximumFractionDigits: digits })}${suffix}`;

@@ -46,3 +46,17 @@ The new ledger intentionally begins with modern observations; no legacy UTC dail
 The earlier release model keeps Production isolated until the package is installed and the matching minor-series compatibility is confirmed. A fresh installation may start at v1.1.0-beta.1. A newer upstream SDK is suitable for noarch packaging smoke checks only; use verified firmware-compatible dependency feed and signature verification before installation.
 
 For a prepared dedicated SDK with both recipe symlinks and configured signing keys, `scripts/build-monitor-apks.sh "$SDK" v1.1.0-beta.1 "$OUTPUT"` builds only the two noarch recipes directly, verifies signatures against the SDK public key and writes checksums. It does not rebuild or bundle runtime dependencies, publish a release, or install anything. Use a new output directory. A temporary SDK-generated signing key is for test validation, not evidence of router trust.
+
+### First isolated Beta deployment
+
+The Beta Worker is a distinct service named `nicx-router-monitor-beta`. Use the Beta Supabase project's publishable key for the dashboard, and its own backend secret for the Worker. Never substitute Production or Development Preview credentials. Verify the Beta migrations and cron job first. From the repository root, set the two browser build variables for Beta and build only the dashboard:
+
+```sh
+VITE_SUPABASE_URL=https://bjpyiselwmzxfdnnubgo.supabase.co \
+VITE_SUPABASE_ANON_KEY="$BETA_PUBLISHABLE_KEY" VITE_API_URL='' \
+pnpm --filter @nicx/dashboard build
+cd apps/worker
+pnpm exec wrangler deploy --env beta --dry-run
+```
+
+For the initial real deployment, obtain the Beta-only secret through the Supabase project dashboard. Supply it in a restricted, temporary JSON file with the `SUPABASE_SECRET_KEY` property; pass that file with `wrangler deploy --env beta --secrets-file "$BETA_SECRETS_FILE"` and securely remove the temporary file. Never commit, print, or paste that file into chat. Verify the Beta health endpoint and private owner access before any router enrollment. The Beta database's pg_cron owns SQL maintenance; the Beta Worker handles external cleanup on its explicit five-minute schedule.

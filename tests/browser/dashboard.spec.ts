@@ -4,6 +4,8 @@ async function navigate(page: Page, name: string, mobile: boolean) {
   if (mobile) await page.getByRole('button', { name: 'Open navigation' }).click();
   await page.getByRole('link', { name, exact: true }).click();
   if (mobile) await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeHidden();
+  await expect(page.getByRole('heading',{name,exact:true,level:1})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 }
 
 async function expectChart(page: Page, name: RegExp) {
@@ -76,12 +78,23 @@ test('owner can log in, inspect real-query pages and use mobile navigation', asy
   await page.screenshot({ path: `test-results/${testInfo.project.name}-login.png`, fullPage: true });
   await page.getByLabel('Email address').fill('fixture@example.test');
   await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+  await page.getByRole('button',{name:'Show password'}).click();
+  await expect(page.getByLabel('Password',{exact:true})).toHaveAttribute('type','text');
+  await page.getByRole('button',{name:'Hide password'}).click();
+  await expect(page.getByLabel('Password',{exact:true})).toHaveAttribute('type','password');
   await page.getByRole('button', { name: 'Sign in securely' }).click();
 
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect(page.locator('.device-strip strong')).toHaveText('SIMULATED FIXTURE · JIDU6111');
 
   const mobile = testInfo.project.name === 'mobile';
+  if(mobile){
+    const trigger=page.getByRole('button',{name:'Open navigation'});
+    await trigger.click();
+    await expect(page.getByRole('dialog',{name:'Workspace navigation'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+  }
   await navigate(page, 'Memory', mobile);
   await expect(page.getByRole('heading', { name: 'Memory', exact: true })).toBeVisible();
 
@@ -138,7 +151,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
       bucket: iso(minsAgo), received_at: iso(minsAgo), observed_at: iso(minsAgo), uptime_s: 86400 - minsAgo * 60,
       cpu_pct: cpu, cpu_min: Math.max(5, cpu - 6), cpu_max: Math.min(100, cpu + 12),
       mem_available_kb: 210000 - idx * 1400, temp_c: 52 + (idx % 5) * 1.1,
-      rx_bytes_delta: 4_500_000 + idx * 350_000, tx_bytes_delta: 900_000 + idx * 80_000, elapsed_s: 10, sample_count: 15,
+      rx_bytes_delta: 4_500_000 + idx * 350_000, tx_bytes_delta: 900_000 + idx * 80_000, elapsed_s: 150, sample_count: 15, rx_delta_count:15, tx_delta_count:15, traffic_window_exact:false,
     };
   });
   const latest = {
@@ -158,7 +171,15 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
         { name: 'hostapd', pid: 1890, rss_kb: 9216 },
         { name: 'uhttpd', pid: 2104, rss_kb: 4096 },
       ],
+      process_accounting:{observed:3,scanned:3,pss_measured:3,omitted:0,rss_kb:19456,measured_pss_kb:13000},
+      process_groups:[
+        {name:'dnsmasq',kind:'service',package:'dnsmasq-full-2.92-r1',count:2,pss_count:2,rss_kb:10240,pss_kb:7000,members:[{pid:1412,ppid:1,name:'dnsmasq',rss_kb:6144,pss_kb:4500},{pid:1413,ppid:1412,name:'helper',rss_kb:4096,pss_kb:2500}]},
+        {name:'hostapd',kind:'service',package:'wpad-2026-r1',count:1,pss_count:1,rss_kb:9216,pss_kb:6000,members:[{pid:1890,ppid:1,name:'hostapd',rss_kb:9216,pss_kb:6000}]},
+      ],
+      package_dependencies:[{package:'dnsmasq-full-2.92-r1',running_dependencies:[],unresolved_references:0,limited:false}],
       memory: {
+        accounting_kb:{total:444272,available:176400,free:82000,anonymous:100000,shared_and_tmpfs:10000,file_cache:54000,block_buffers:1000,slab:28000,kernel_stacks:2000,page_tables:2000,measured_categories:279000,counter_difference:165272},
+        dt_ram_bytes:536870912,reservations:[{id:'wcss',name:'wcss',bytes:45088768,no_map:true}],
         vmstat: { pgfault: '142810', pgmajfault: '12', pswpin: '0', pswpout: '0', oom_kill: '0' },
         psi: { memory: { some: { avg10: 0.12, avg60: 0.08, avg300: 0.05 }, full: { avg10: 0.0, avg60: 0.0, avg300: 0.0 } } },
       },
@@ -242,7 +263,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     else if (path.endsWith('/alerts')) body = [{ id: 'a1', device_id: device, rule_key: 'reachability:ipv6', severity: 'warning', message: 'IPv6 probe latency elevated briefly', opened_at: iso(45), resolved_at: null, acknowledged_at: null }];
     else if (path.endsWith('/alert_rules')) body = [{ id: 'r1', device_id: device, metric: 'cpu_pct', operator: 'gt', threshold: 90, sustain_s: 120, hysteresis: 5, cooldown_s: 900, enabled: true }];
     else if (path.endsWith('/client_names')) body = [{ device_id: device, client_id: 'c_living_laptop', name: 'Living Room Laptop' }];
-    else if (path.endsWith('/rpc/billing_usage')) body = {cycle_start:now.slice(0,10),cycle_end:now.slice(0,10),current:[{role:'wan',rx_bytes:58_000_000_000,tx_bytes:12_000_000_000,coverage_s:82800}],previous:[]};
+    else if (path.endsWith('/rpc/billing_usage')) body = {cycle_start:new Date(Date.now()-10*86400000).toISOString().slice(0,10),cycle_end:new Date(Date.now()+20*86400000).toISOString().slice(0,10),current:[{role:'wan',rx_bytes:58_000_000_000,tx_bytes:12_000_000_000,coverage_s:82800}],previous:[]};
     else if (path.endsWith('/rpc/billing_daily')) body = [{ device_id: device, day: now.slice(0, 10), interface_name: 'eth0', role: 'wan', rx_bytes: 58_000_000_000, tx_bytes: 12_000_000_000, coverage_s: 82800 }];
     else if (path.endsWith('/system_logs')) body = [{ id: 'l1', device_id: device, boot_id: boot, seq: 10, received_at: iso(5), uptime_s: 86100, severity: 4, service: 'dnsmasq', message: 'nameserver 1.1.1.1 resumed normal response', count: 3, first_at: iso(8), last_at: iso(5) }];
     else if (path.endsWith('/diagnostics')) body = [{ id: 'd1', device_id: device, boot_id: boot, created_at: iso(30), object_path: null, payload: { request_id: 'req-1234', memory: { mem_available_kb: 176400 }, packages: diagnosticsRefreshed ? 'refreshed-package - 2' : 'base-files - 1.0\ndnsmasq - 2.90\nnicx-telemetry - 1.0.0-r3' } }];
@@ -280,6 +301,11 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   // Visit Wi-Fi and verify friendly client label join + station table
   await navigate(page, 'Wi-Fi', mobile);
   await expect(page.getByText('Living Room Laptop')).toBeVisible();
+  const clientFilter=page.getByRole('searchbox',{name:'Search connected devices'});
+  await clientFilter.fill('impossible-client');
+  await expect(page.getByText('No matching clients')).toBeVisible();
+  await clientFilter.clear();
+  await expect(page.getByText('Living Room Laptop')).toBeVisible();
   await page.screenshot({ path: `test-results/${testInfo.project.name}-rich-wifi.png`, fullPage: true });
 
   // Visit CPU & system
@@ -304,6 +330,14 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await page.getByRole('link', { name: 'Memory', exact: true }).click();
     await expect(page.getByText('Kernel memory categories')).toBeVisible();
     await expectChart(page, /^Available memory history/);
+    const processFilter=page.getByRole('searchbox',{name:'Search services and processes'});
+    await processFilter.fill('helper');
+    await expect(page.locator('.process-group')).toHaveCount(1);
+    await page.locator('.process-group summary').click();
+    await expect(page.locator('.process-group').getByText('helper',{exact:true})).toBeVisible();
+    await processFilter.clear();
+    await expect(page.locator('.process-group')).toHaveCount(2);
+    await expect(page.getByRole('img',{name:'Linux-managed memory accounting categories'})).toBeVisible();
     await page.screenshot({ path: `test-results/desktop-rich-memory.png`, fullPage: true });
 
     await page.getByRole('link', { name: 'Logs', exact: true }).click();
@@ -370,6 +404,14 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     await navigate(page, 'Memory', mobile);
     await expect(page.getByText('Kernel memory categories')).toBeVisible();
     await expectChart(page, /^Available memory history/);
+    const processFilter=page.getByRole('searchbox',{name:'Search services and processes'});
+    await processFilter.fill('helper');
+    await expect(page.locator('.process-group')).toHaveCount(1);
+    await page.locator('.process-group summary').click();
+    await expect(page.locator('.process-group').getByText('helper',{exact:true})).toBeVisible();
+    await processFilter.clear();
+    await expect(page.locator('.process-group')).toHaveCount(2);
+    await expect(page.getByRole('img',{name:'Linux-managed memory accounting categories'})).toBeVisible();
     await page.screenshot({ path: `test-results/mobile-rich-memory.png`, fullPage: true });
 
     await navigate(page, 'Diagnostics', mobile);

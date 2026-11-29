@@ -9,6 +9,7 @@ import {
   durationShort,
   fmt,
   formatMbps,
+  freshnessCadence,
   matchUptimeWindows,
   memoryCategories,
   mib,
@@ -166,4 +167,19 @@ it('labels boundary-inclusive and legacy window volumes approximate', () => {
 it('distinguishes positive sub-kilobit speeds from zero', () => {
   expect(formatMbps(0)).toBe('0 Mbps');
   expect(formatMbps(0.0003)).toBe('<1 Kbps');
+});
+
+
+describe('router freshness across adaptive sampling and configured uploads',()=>{
+  const reading=(cadence:Record<string,unknown>)=>({detail:{cadence},cpu_pct:null,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null});
+  it('never flags a quiet adaptive agent before its reported sample cadence',()=>{
+    expect(freshnessCadence({upload_interval:60,sample_interval:100},reading({upload_s:60,sample_s:300}))).toEqual({upload:60,sampleSeconds:300,deadlineMs:900000,reported:true});
+  });
+  it('uses configured upload conservatively when no report exists',()=>{
+    expect(freshnessCadence({upload_interval:900,sample_interval:10},null).deadlineMs).toBe(2700000);
+  });
+  it('ignores malformed reports and uses the last real cadence rather than a selected historical value',()=>{
+    expect(freshnessCadence({upload_interval:15,sample_interval:10},reading({upload_s:100,sample_s:10})).deadlineMs).toBe(300000);
+    expect(freshnessCadence({upload_interval:60,sample_interval:100},reading({upload_s:'1',sample_s:-1})).deadlineMs).toBe(900000);
+  });
 });

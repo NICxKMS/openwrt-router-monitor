@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Copy, KeyRound, Plus, ShieldAlert } from 'lucide-react';
+import { KeyRound, ShieldAlert } from 'lucide-react';
 import { ownerApi, db } from '../lib/client';
 import { copyText } from '../lib/async';
 import { useMonitor, useQuery } from '../lib/data';
@@ -23,80 +23,7 @@ const retentionFields = [
   ['billing_day', 'Billing-cycle start day', 1, 31, 1],
 ] as const;
 
-export function Enrollment() {
-  const { zone } = useMonitor();
-  const [name, setName] = useState('');
-  const [token, setToken] = useState('');
-  const [expires, setExpires] = useState('');
-  const dialogVersion = useRef(0);
-  const dialogOpen = useRef(false);
-
-  useEffect(
-    () => () => {
-      dialogVersion.current++;
-      dialogOpen.current = false;
-    },
-    [],
-  );
-
-  return (
-    <Dialog
-      onOpenChange={(open) => {
-        dialogVersion.current++;
-        dialogOpen.current = open;
-        if (!open) {
-          setToken('');
-          setExpires('');
-        }
-      }}
-      title="Enroll a router"
-      description="Create a short-lived, one-use code and enter it in the router's Nicx Monitor setup. The router initiates every connection."
-      trigger={
-        <Button variant="default">
-          <Plus size={15} /> Add router
-        </Button>
-      }
-    >
-      <ActionForm
-        className="stack"
-        pending="Creating a one-use enrollment code…"
-        success="Enrollment code created. Copy it into the router's local setup before it expires."
-        onSubmit={async (_form, action) => {
-          const generation = dialogVersion.current;
-          setToken('');
-          const result = await ownerApi('/api/v1/enrollment', { name }, 'POST', action.signal);
-          action.signal.throwIfAborted();
-          if (!dialogOpen.current || dialogVersion.current !== generation) {
-            throw new Error('An enrollment code was created after this dialog closed. Create a fresh code; the unused code will expire automatically.');
-          }
-          setToken(result.token);
-          setExpires(result.expires_at);
-        }}
-      >
-        <label>
-          Router name
-          <Input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="Home · JIDU6111" />
-        </label>
-        <ActionSubmit variant="default" pendingLabel="Creating code…">Create enrollment code</ActionSubmit>
-      </ActionForm>
-      {token && (
-        <div className="secret">
-          <label>
-            One-use enrollment code
-            <textarea readOnly value={token} />
-          </label>
-          <ActionButton pendingLabel="Copying code…" successMessage="Enrollment code copied to your clipboard." onAction={() => copyText(token)}>
-            <Copy size={14} /> Copy code
-          </ActionButton>
-          <p>
-            Expires {date(expires, zone, true)}. Keep this code private — it is shown only in this open dialog. Enter it in LuCI → Services → Nicx
-            Telemetry to pair your router.
-          </p>
-        </div>
-      )}
-    </Dialog>
-  );
-}
+export { Enrollment } from '../components/Enrollment';
 
 export function Settings() {
   const { device, zone, setZone, theme, setTheme, refresh, refreshSeconds, setRefreshSeconds, tick } = useMonitor();
@@ -143,6 +70,8 @@ export function Settings() {
   );
 
   const path = `/api/v1/devices/${device!.id}`;
+  const changed = Object.entries(cloudConfig(config)).some(([key,value])=>!Object.is(value,appliedConfig.current[key]));
+  const expectedUpload=Math.min(Number(config.upload_interval??60),Number(config.sample_interval??10)*10);
   async function mutate(endpoint: string, body?: unknown, method = 'POST', signal?: AbortSignal, forceDevices = true) {
     const result = await ownerApi(endpoint, body, method, signal);
     signal?.throwIfAborted();
@@ -178,8 +107,8 @@ export function Settings() {
             <label>
               Appearance
               <select value={theme} onChange={(e) => setTheme(e.target.value)}>
-                <option value="dark">Dark (Obsidian)</option>
-                <option value="light">Light (Architectural)</option>
+                <option value="dark">Dark</option>
+                <option value="light">Light</option>
               </select>
             </label>
           </div>
@@ -256,7 +185,8 @@ export function Settings() {
             ))}
           </div>
 
-          <p className="form-section-title">Retention &amp; bandwidth quota</p>
+          <div className="settings-hint"><strong>Effective upload limit: {expectedUpload}s</strong><span>The agent may upload sooner for urgent events, backlog, or batch capacity. Local router permissions still apply.</span></div>
+          <p className="form-section-title">Data retention &amp; monthly billing</p>
           <div className="form-grid">
             {retentionFields.map(([key, label, min, max, fallback]) => (
               <label key={key}>
@@ -299,7 +229,7 @@ export function Settings() {
             Cloud permission can stop logs or diagnostics. Enabling either here also requires permission in the router's local setup. Faster sampling
             than the local limits is not enabled remotely.
           </Notice>
-          <ActionSubmit pendingLabel="Saving settings…">Save collection settings</ActionSubmit>
+          <div className="settings-save"><span className="small muted">{changed?'Unsaved collection settings':'No unsaved changes'}</span><ActionSubmit pendingLabel="Saving settings…">Save collection settings</ActionSubmit></div>
         </ActionForm>
       </Card>
 

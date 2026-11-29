@@ -81,6 +81,7 @@ export function Logs() {
       description="Grouped messages · server-receipt date filter · newest first"
       action={<Export data={!q.isCurrent || q.loading || q.error ? [] : data} name="system-logs" />}
     >
+      <div className="record-overview"><div><span>Entries on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?data.length:'—'}</strong></div><div><span>Importance</span><strong>{severity[Number(applied.level)] ?? 'All'}</strong></div><div><span>Time scope</span><strong>{pagingRange?'Fixed for paging':'Selected window'}</strong></div></div>
       <div className="filter-chips" role="group" aria-label="Quick log filters">
         {[
           ['All (Debug+)', '7'],
@@ -162,6 +163,7 @@ export function Logs() {
         emptyMessage="Try broadening the time window, severity filter, or search term."
       >
         <DataTable
+          mobileCards
           data={data}
           columns={[
             {
@@ -319,6 +321,7 @@ export function Diagnostics() {
         description="Cloud receipt and private archive creation are separate stages."
         action={<Export data={!q.isCurrent || q.loading || q.error ? [] : (q.data || []).slice(0, 20)} name="diagnostics" />}
       >
+        <div className="record-overview"><div><span>Snapshots on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?Math.min(20,q.data?.length??0):'—'}</strong></div><div><span>Archive ready on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?(q.data||[]).slice(0,20).filter(row=>row.object_path).length:'—'}</strong></div><div><span>Collection source</span><strong>Router initiated</strong></div></div>
         <p className="record-state">
           Records last checked {date(q.refreshedAt, zone, true)}
           {q.loading || q.refreshing ? ' · checking cloud records…' : ''}
@@ -478,7 +481,7 @@ function PreparedArchiveLink({ id, link, zone }: { id: string; link: { url: stri
 }
 
 export function Alerts() {
-  const { device, tick, refreshAlerts, zone } = useMonitor();
+  const { device, tick, refreshAlerts, zone, openAlerts } = useMonitor();
   const [status, setStatus] = useState('open');
   const [page, setPage] = useState(0);
 
@@ -500,6 +503,12 @@ export function Alerts() {
   );
 
   return (
+    <>
+    <div className="record-overview incident-overview">
+      <div><span>Open incidents (recent)</span><strong>{openAlerts?.length ?? '—'}</strong></div>
+      <div><span>Critical in recent list</span><strong className="critical-number">{openAlerts?.filter(a=>a.severity==='critical').length ?? '—'}</strong></div>
+      <div><span>Awaiting acknowledgment</span><strong>{openAlerts?.filter(a=>!a.acknowledged_at).length ?? '—'}</strong></div>
+    </div>
     <Card
       title="Alerts"
       description="Acknowledging an alert silences reminders without marking the underlying condition resolved."
@@ -524,6 +533,7 @@ export function Alerts() {
         emptyMessage="No open or matching alert incidents were recorded for this router."
       >
         <DataTable
+          mobileCards
           data={(q.data || []).slice(0, 50)}
           columns={[
             {
@@ -597,8 +607,9 @@ export function Alerts() {
           Next
         </Button>
       </div>
-      <AlertRules />
     </Card>
+    <AlertRules />
+    </>
   );
 }
 
@@ -635,8 +646,7 @@ function AlertRules() {
   };
 
   return (
-    <section className="subsection">
-      <h3>Threshold rules</h3>
+    <Card title="Threshold rules" description="Monitor sustained thresholds. Rules apply to new observations and use the selected router.">
       <QueryState
         {...q}
         empty={!q.data?.length}
@@ -773,7 +783,7 @@ function AlertRules() {
       <p className="muted small">
         Sustain delays a new alert. Hysteresis requires recovery beyond the threshold to avoid flapping. Cooldown limits repeated notifications.
       </p>
-    </section>
+    </Card>
   );
 }
 
@@ -883,7 +893,7 @@ export function Firmware() {
           emptyMessage="Boot sessions appear once the router completes at least one upload cycle."
         >
           <ActionForm
-            className="filters"
+            className="comparison-form"
             pending="Reading both boot windows and comparing observations…"
             success="Firmware comparison prepared from retained observations. Review coverage and confounders below."
             onSubmit={compare}
