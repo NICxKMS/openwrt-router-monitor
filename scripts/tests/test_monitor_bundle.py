@@ -5,10 +5,12 @@ import os
 import tarfile
 import tempfile
 import unittest
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 module_path = Path(__file__).resolve().parents[1] / "monitor-bundle.py"
+sys.path.insert(0, str(module_path.parent))
 spec = importlib.util.spec_from_file_location("monitor_bundle", module_path)
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
@@ -74,6 +76,18 @@ class MonitorBundleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "file count"):
                 bundle.pack(self.archive, worker, dashboard, self.revision)
             self.assertFalse(self.archive.exists())
+
+    def test_release_bundle_cannot_cross_channels(self):
+        worker = self.root / "worker.js"
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        worker.write_text("export default {};")
+        (dashboard / "index.html").write_text("index")
+        config = json.loads((bundle.ROOT / "apps/worker/wrangler.jsonc").read_text())
+        bundle.pack(self.archive, worker, dashboard, self.revision, "v1.1.5-beta.2", bundle.database_for_build(config, "beta"))
+        bundle.unpack(self.archive, self.destination, self.revision, "v1.1.5-beta.2")
+        with self.assertRaisesRegex(ValueError, "target mismatch"):
+            bundle.unpack(self.archive, self.root / "stable", self.revision, "v1.1.5")
 
     def test_extraction_validates_source(self):
         self.make_archive()

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from release_version import ReleaseVersion
 
 ROOT = Path(__file__).resolve().parents[1]
 MONITOR = ROOT
@@ -30,7 +31,7 @@ def bundle_path(name):
     raise ValueError(f"Unexpected bundle file: {name!r}")
 
 
-def unpack(archive_path, destination, expected_commit):
+def unpack(archive_path, destination, expected_commit, expected_tag=None):
     if destination.exists():
         raise ValueError("Bundle extraction needs a new destination")
     with tarfile.open(archive_path, "r:gz") as archive:
@@ -48,8 +49,15 @@ def unpack(archive_path, destination, expected_commit):
         if entry.size > 4096:
             raise ValueError("Invalid bundle provenance")
         with archive.extractfile(entry) as file:
-            if json.load(file).get("source_commit") != expected_commit:
+            metadata = json.load(file)
+            if metadata.get("source_commit") != expected_commit:
                 raise ValueError("Bundle source commit differs from the approved source")
+            if expected_tag is not None:
+                version = ReleaseVersion.parse(expected_tag)
+                config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
+                if (metadata.get("release_tag") != expected_tag or metadata.get("channel") != version.channel
+                    or metadata.get("supabase_url") != database_for_build(config, version.channel)):
+                    raise ValueError("Bundle version or deployment target mismatch")
         destination.mkdir(mode=0o700)
         try:
             for path, member in files.items():
@@ -62,13 +70,16 @@ def unpack(archive_path, destination, expected_commit):
             raise
 
 
-def pack(destination, worker, dashboard, source_commit):
+def pack(destination, worker, dashboard, source_commit, release_tag=None, database=None):
     assets = sorted(dashboard.rglob("*"))
     if not worker.is_file() or not (dashboard / "index.html").is_file():
         raise ValueError("Worker bundle or dashboard build is missing")
     if any(file.is_symlink() for file in assets):
         raise ValueError("Dashboard assets must be regular files")
-    metadata = json.dumps({"source_commit": source_commit}, sort_keys=True).encode()
+    provenance = {"source_commit": source_commit}
+    if release_tag is not None:
+        provenance.update(release_tag=release_tag, channel=ReleaseVersion.parse(release_tag).channel, supabase_url=database)
+    metadata = json.dumps(provenance, sort_keys=True).encode()
     files = [("worker.js", worker)]
     files.extend(("dashboard/" + file.relative_to(dashboard).as_posix(), file)
                  for file in assets if file.is_file())
@@ -125,12 +136,14 @@ def database_for_build(config, channel):
     return database
 
 
-def build(destination, source_commit, channel):
+def build(destination, source_commit, channel, release_tag=None):
     key = os.environ.get("VITE_SUPABASE_ANON_KEY", "")
-    if not key:
+    if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
         raise ValueError(f"Set VITE_SUPABASE_ANON_KEY to the {channel} browser publishable key")
     config_path = MONITOR / "apps/worker/wrangler.jsonc"
     database = database_for_build(json.loads(config_path.read_text()), channel)
+    if release_tag is not None and ReleaseVersion.parse(release_tag).channel != channel:
+        raise ValueError("Release tag and bundle channel differ")
     wrangler_env = "beta" if channel == "beta" else ""
     with tempfile.TemporaryDirectory(prefix="nicx-monitor-bundle-") as work:
         scratch = Path(work)
@@ -147,7 +160,7 @@ def build(destination, source_commit, channel):
                         "--config", str(config_path), "--dry-run", "--outdir", str(worker),
                         "--assets", str(dashboard), "--env", wrangler_env],
                        cwd=MONITOR, env=env, check=True)
-        pack(destination, worker / "index.js", dashboard, source_commit)
+        pack(destination, worker / "index.js", dashboard, source_commit, release_tag, database)
 
 
 def main():
@@ -157,6 +170,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("archive", type=Path)
         command.add_argument("--source-commit", required=True)
+        command.add_argument("--release-tag")
         if name == "unpack":
             command.add_argument("destination", type=Path)
         else:
@@ -166,9 +180,9 @@ def main():
         if not re.fullmatch("[a-f0-9]{40}", args.source_commit):
             raise ValueError("Expected an exact source commit")
         if args.command == "unpack":
-            unpack(args.archive, args.destination, args.source_commit)
+            unpack(args.archive, args.destination, args.source_commit, args.release_tag)
         else:
-            build(args.archive, args.source_commit, args.channel)
+            build(args.archive, args.source_commit, args.channel, args.release_tag)
     except (ValueError, OSError, tarfile.TarError, subprocess.SubprocessError) as error:
         print(f"Monitor bundle error: {error}", file=sys.stderr)
         return 1

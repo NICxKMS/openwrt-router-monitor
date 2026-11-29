@@ -4,6 +4,7 @@ import re
 from typing import Optional
 
 NUMBER = r"(?:0|[1-9][0-9]*)"
+APK_VERSION = re.compile(rf"({NUMBER})\.({NUMBER})\.({NUMBER})(?:_beta([1-9][0-9]*))?-r([1-9][0-9]*|0)")
 TAG = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-beta\.([1-9][0-9]*))?")
 
 
@@ -20,6 +21,11 @@ class ReleaseVersion:
             raise ValueError("Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-beta.N")
         major, minor, patch, beta = match.groups()
         return cls(f"{major}.{minor}.{patch}", f"{major}.{minor}", beta)
+
+    def compatible_with_apk(self, installed: str) -> bool:
+        """Both directions of PATCH compatibility; beta suffix and APK revision are independent."""
+        match = APK_VERSION.fullmatch(installed) if isinstance(installed, str) else None
+        return match is not None and f"{match[1]}.{match[2]}" == self.series
 
     @property
     def channel(self) -> str:

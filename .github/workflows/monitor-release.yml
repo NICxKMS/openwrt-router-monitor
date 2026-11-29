@@ -1,0 +1,130 @@
+name: Deploy monitor release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+  checks: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.release.outputs.channel }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release
+        name: Verify published release and protected source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release_version.py "$RELEASE_TAG"
+          commit=$(git rev-parse HEAD)
+          test "$commit" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$commit" origin/main
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$commit&status=success" --jq '.workflow_runs[] | select(.conclusion=="success") | .id' > "$RUNNER_TEMP/checks"
+          test -s "$RUNNER_TEMP/checks"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" | jq '{release:.}' > "$RUNNER_TEMP/published.json"
+          jq -e --slurpfile event "$GITHUB_EVENT_PATH" '.release.id == $event[0].release.id and .release.prerelease == $event[0].release.prerelease and .release.tag_name == $event[0].release.tag_name and .release.immutable == true and .release.draft == false' "$RUNNER_TEMP/published.json"
+          mkdir "$RUNNER_TEMP/release"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'nicx-telemetry-*.apk' --pattern 'luci-app-nicx-telemetry-*.apk' --pattern 'monitor-bundle.tar.gz' --pattern SHA256SUMS --pattern SOURCE_COMMIT --pattern SIGNING_KEY_SHA256 --dir "$RUNNER_TEMP/release"
+          channel=$(python3 scripts/release-deploy.py "$RUNNER_TEMP/published.json" "$RUNNER_TEMP/release" "$commit")
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          python3 scripts/monitor-bundle.py unpack "$RUNNER_TEMP/release/monitor-bundle.tar.gz" "$RUNNER_TEMP/bundle" --source-commit "$commit" --release-tag "$RELEASE_TAG"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.22.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm preflight && pnpm typecheck && pnpm test
+  deploy:
+    needs: verify
+    concurrency:
+      group: monitor-release-${{ needs.verify.outputs.channel }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    environment: ${{ needs.verify.outputs.channel == 'beta' && 'preview' || 'production' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.22.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Download and revalidate release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" | jq '{release:.}' > "$RUNNER_TEMP/published.json"
+          jq -e --slurpfile event "$GITHUB_EVENT_PATH" '.release.id == $event[0].release.id and .release.prerelease == $event[0].release.prerelease and .release.tag_name == $event[0].release.tag_name and .release.immutable == true and .release.draft == false' "$RUNNER_TEMP/published.json"
+          mkdir "$RUNNER_TEMP/release"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --pattern monitor-bundle.tar.gz --pattern SHA256SUMS --pattern SOURCE_COMMIT --pattern SIGNING_KEY_SHA256 --dir "$RUNNER_TEMP/release"
+          test "$(python3 scripts/release-deploy.py "$RUNNER_TEMP/published.json" "$RUNNER_TEMP/release" "$(git rev-parse HEAD)")" = "$CHANNEL"
+          python3 scripts/monitor-bundle.py unpack "$RUNNER_TEMP/release/monitor-bundle.tar.gz" "$RUNNER_TEMP/bundle" --source-commit "$(git rev-parse HEAD)" --release-tag "$RELEASE_TAG"
+      - name: Refuse superseded releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python3 scripts/release-current.py "$RELEASE_TAG"
+      - name: Ensure PostgreSQL client is available
+        run: command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+      - name: Verify target environment and database
+        env:
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_DB_CA: ${{ vars.SUPABASE_DB_CA }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          SIGNING_KEY_SHA256: ${{ vars.SIGNING_KEY_SHA256 }}
+        run: python3 scripts/release-environment.py
+      - name: Deploy exact release bundle
+        env:
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          WRANGLER_SEND_METRICS: 'false'
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/release-secrets.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          jq -n '{SUPABASE_SECRET_KEY:env.SUPABASE_SECRET_KEY}' > "$scratch/secrets.json"
+          unset SUPABASE_SECRET_KEY
+          env_name=''
+          origin=https://router.nicx.me
+          if [[ "$CHANNEL" = beta ]]; then
+            env_name=beta
+            origin=https://router-beta.nicx.me
+          fi
+          cd apps/worker
+          pnpm exec wrangler deploy "$RUNNER_TEMP/bundle/worker.js" --config wrangler.jsonc --no-bundle --assets "$RUNNER_TEMP/bundle/dashboard" --env "$env_name" --secrets-file "$scratch/secrets.json" --message "Release $RELEASE_TAG" --dry-run
+          pnpm exec wrangler deploy "$RUNNER_TEMP/bundle/worker.js" --config wrangler.jsonc --no-bundle --assets "$RUNNER_TEMP/bundle/dashboard" --env "$env_name" --secrets-file "$scratch/secrets.json" --message "Release $RELEASE_TAG"
+          cd ../..
+          MONITOR_URL="$origin" node scripts/cloud-smoke.mjs
+          curl --fail --silent --show-error --retry 4 --max-time 15 --compressed "$origin/?release=$RELEASE_TAG" -o "$scratch/index.html"
+          cmp "$scratch/index.html" "$RUNNER_TEMP/bundle/dashboard/index.html"
+          printf 'Deployed %s to %s\n' "$RELEASE_TAG" "$origin" >> "$GITHUB_STEP_SUMMARY"

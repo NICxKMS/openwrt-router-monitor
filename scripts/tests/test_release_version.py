@@ -19,3 +19,18 @@ class ReleaseVersionTests(unittest.TestCase):
                     "v1.2.3-rc.1", "v1.2.3+r1", "v1.2.3\n"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 ReleaseVersion.parse(tag)
+
+    def test_patch_versions_are_independent_in_both_directions(self):
+        web = ReleaseVersion.parse("v1.1.4")
+        for apk in ("1.1.0-r1", "1.1.2-r7", "1.1.4-r1", "1.1.8-r1", "1.1.0_beta4-r1"):
+            with self.subTest(apk=apk):
+                self.assertTrue(web.compatible_with_apk(apk))
+        preview = ReleaseVersion.parse("v1.1.9-beta.2")
+        self.assertTrue(preview.compatible_with_apk("1.1.3-r1"))
+        self.assertTrue(preview.compatible_with_apk("1.1.12_beta8-r2"))
+
+    def test_rejects_other_compatibility_series_or_invalid_inventory(self):
+        web = ReleaseVersion.parse("v1.1.4")
+        for apk in ("1.0.9-r1", "1.2.0-r1", "2.1.4-r1", "1.10.4-r1", "unknown", "", "1.1.4_beta0-r1", None):
+            with self.subTest(apk=apk):
+                self.assertFalse(web.compatible_with_apk(apk))
