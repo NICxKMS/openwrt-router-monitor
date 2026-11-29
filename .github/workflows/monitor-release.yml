@@ -6,9 +6,6 @@ permissions:
   contents: read
   checks: read
   actions: read
-concurrency:
-  group: monitor-release-${{ github.event.release.prerelease && 'preview' || 'production' }}
-  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -52,6 +49,9 @@ jobs:
       - run: pnpm preflight && pnpm typecheck && pnpm test
   deploy:
     needs: verify
+    concurrency:
+      group: monitor-release-${{ needs.verify.outputs.channel }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: ${{ needs.verify.outputs.channel == 'beta' && 'preview' || 'production' }}
     timeout-minutes: 20

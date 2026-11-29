@@ -1,5 +1,8 @@
 import importlib.util
 import sys
+import tempfile
+import os
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 from scripts.release_version import ReleaseVersion
@@ -34,8 +37,17 @@ class ReleaseEnvironmentTest(unittest.TestCase):
     def test_cross_project_and_unsafe_connection_rejected(self):
         project = "abcdefghijklmnopqrst"
         prefix = f"postgresql://postgres.{project}:password@aws-0-example.pooler.supabase.com:5432/postgres"
-        env = gate.database_env(prefix, project, Path("/tmp/example-ca.crt"))
-        self.assertEqual(env["PGSSLMODE"], "verify-full")
-        for uri in (prefix + "?sslmode=disable", prefix.replace(project,"zyxwvutsrqponmlkjihg"), prefix.replace(":5432",":6543")):
-            with self.assertRaises(ValueError):
-                gate.database_env(uri, project, Path("/tmp/example-ca.crt"))
+        with tempfile.TemporaryDirectory() as directory:
+            ca = Path(directory) / "root.crt"
+            with patch.dict(os.environ, {"SUPABASE_DB_URL": prefix, "SUPABASE_SECRET_KEY": "fixture", "PGPASSWORD": "ambient"}):
+                env = gate.database_env(prefix.replace(":password@", ":pa%3Ass%5Cword@"), project, ca)
+            self.assertEqual(env["PGSSLMODE"], "verify-full")
+            self.assertNotIn("PGPASSWORD", env)
+            self.assertNotIn("SUPABASE_DB_URL", env)
+            self.assertNotIn("SUPABASE_SECRET_KEY", env)
+            passfile = Path(env["PGPASSFILE"])
+            self.assertEqual(passfile.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(passfile.read_text().endswith("pa" + chr(92) + ":ss" + chr(92)*2 + "word" + chr(10)))
+            for uri in (prefix + "?sslmode=disable", prefix.replace(project,"zyxwvutsrqponmlkjihg"), prefix.replace(":5432",":6543"), prefix.replace("password","bad%0Apass")):
+                with self.assertRaises(ValueError):
+                    gate.database_env(uri, project, ca)

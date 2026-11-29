@@ -50,10 +50,19 @@ def database_env(uri, project, ca):
             or (re.fullmatch(r"[a-z0-9-]+\.pooler\.supabase\.com", host) and user == f"postgres.{project}")):
         raise ValueError("Database connection does not belong to the deployment project")
     password = unquote(parsed.password or "")
-    if not password:
-        raise ValueError("Database password missing")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
-    env.update(PGHOST=host, PGUSER=user, PGPASSWORD=password, PGPORT="5432", PGDATABASE="postgres",
+    if not password or any(c in password for c in "\r\n\0"):
+        raise ValueError("Database password missing or contains an unsupported character")
+    # libpq passfiles escape colons and backslashes. Create a new mode-0600 file
+    # in the caller's private temporary directory, never in the source tree.
+    passfile = ca.parent / "pgpass"
+    def escape(value):
+        return value.replace("\\", "\\\\").replace(":", "\\:")
+    line = ":".join(escape(v) for v in (host, "5432", "postgres", user, password))
+    fd = os.open(passfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as file:
+        file.write(line + "\n")
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SYSTEMROOT")}
+    env.update(PGHOST=host, PGUSER=user, PGPASSFILE=str(passfile), PGPORT="5432", PGDATABASE="postgres",
                PGSSLMODE="verify-full", PGSSLROOTCERT=str(ca), PGCONNECT_TIMEOUT="10",
                PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=15000")
     return env
