@@ -50,7 +50,7 @@ class MonitorBundleTest(unittest.TestCase):
 
     def test_beta_refuses_to_build_against_the_production_database(self):
         production = {"SUPABASE_URL": "https://abcdefghijklmnopqrst.supabase.co"}
-        config = {"vars": production, "env": {"beta": {"vars": production}}}
+        config = {"vars": production, "previews": {"vars": production}}
         with self.assertRaisesRegex(ValueError, "distinct"):
             bundle.database_for_build(config, "beta")
 

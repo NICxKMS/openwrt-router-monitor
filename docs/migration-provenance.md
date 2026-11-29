@@ -7,3 +7,5 @@ The firmware Development checkpoint was `288616d6c0d34c54cb936794af41a40e7a6f4c7
 The Preview validator and Worker configuration came from firmware PR #10 at `fcc0b40d56ca038d5e30554a7c4a35b76525fb52`. Monitor CI uses a loopback URL and local test key. The original production deployment was disabled pending release approval. The subsequent coordinated production cutover was explicitly authorized; PR #5 subsequently merged; release publication remains separate.
 
 The original manual Development Preview workflow is superseded by release-published deployment. See [Monitor releases](releases.md) for the current isolated Preview and Production environments, required secrets, and version compatibility rules.
+
+The named native Worker Preview uses the separate Beta database; its private production snapshot import is not part of release automation.

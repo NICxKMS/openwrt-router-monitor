@@ -12,7 +12,7 @@ Use a clean checkout of a commit already merged into protected main and passing 
 
 ```sh
 pnpm install --frozen-lockfile
-tag=v1.1.1-beta.1
+tag=v1.1.2-beta.1
 # Set VITE_SUPABASE_ANON_KEY to the Beta project's browser publishable key first.
 scripts/prepare-monitor-release.sh "$tag" "$SDK" "$OUTPUT" "$SIGNING_PRIVATE_KEY" "$SIGNING_PUBLIC_KEY" --draft
 ```
@@ -25,10 +25,10 @@ Review the GitHub draft, then publish it from GitHub (or use `gh release edit "$
 
 | Channel | GitHub environment | Cloudflare Worker | URL |
 | --- | --- | --- | --- |
-| Beta prerelease | preview | nicx-router-monitor-beta | https://router-beta.nicx.me |
+| Beta prerelease | preview | nicx-router-monitor (native Preview: beta) | https://beta-nicx-router-monitor.nicx.workers.dev |
 | Stable release | production | nicx-router-monitor | https://router.nicx.me |
 
-Preview is persistent and isolated, not a per-PR temporary Worker preview. Keep both Supabase projects separate, and keep release immutability enabled. Configure the preview environment with a tag-only policy for `v*-beta.*`; production uses a tag-only `v*` policy and the workflow additionally rejects prerelease flags/tags. No production secrets are repository-wide. The previous manual Development Preview workflow is retired.
+Preview is a persistent named native Cloudflare Worker Preview under the same Worker as Production. The release workflow uses `wrangler preview --name beta --ignore-base-config` with a temporary configuration pointing at the verified release bundle and `no_bundle: true`. Production uses `wrangler deploy`. Preview uses the account workers.dev URL rather than a separate custom domain. Its variables, secret, and rate-limit namespace are independent. Native Previews do not run Worker Cron Triggers; Beta database maintenance continues through its own pg_cron. Scheduled Worker logic is covered by tests, not invoked automatically in Preview. The copied Beta snapshot has no live router credentials and is not continually synchronized. Keep both Supabase projects separate, and keep release immutability enabled. Configure the preview environment with a tag-only policy for `v*-beta.*`; production uses a tag-only `v*` policy and the workflow additionally rejects prerelease flags/tags. No production secrets are repository-wide. The previous manual Development Preview workflow is retired.
 
 For **each** GitHub environment, configure:
 
