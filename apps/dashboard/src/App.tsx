@@ -197,13 +197,13 @@ function Login({ initialError }: { initialError: string }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const dismissLogin = useRef<(() => void) | null>(null);
-  useEffect(() => () => dismissLogin.current?.(), []);
+  useEffect(() => {document.title='Sign in · Nicx Monitor';return ()=>dismissLogin.current?.();}, []);
 
   return (
     <main className="auth-wrap auth-layout">
       <div className="auth-story">
         <Brand />
-        <div><p className="eyebrow">PRIVATE ROUTER WORKSPACE</p><h1>Your network.<br/>In focus.</h1><p>Observe performance, diagnose problems and understand your internet usage from one place.</p></div>
+        <div><p className="eyebrow">PRIVATE ROUTER WORKSPACE</p><p className="auth-headline">Your network.<br/>In focus.</p><p>Observe performance, diagnose problems and understand your internet usage from one place.</p></div>
         <div className="auth-points"><span><Activity size={19}/> Live telemetry and history</span><span><ShieldCheck size={19}/> Outbound-only monitoring</span><span><Database size={19}/> Detailed memory and traffic accounting</span></div>
       </div>
       <Card className="auth-card">
@@ -229,7 +229,7 @@ function Login({ initialError }: { initialError: string }) {
         >
           <label>
             Email address
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus />
+            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required />
           </label>
           <label>
             Password
@@ -239,7 +239,6 @@ function Login({ initialError }: { initialError: string }) {
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               required
-              minLength={8}
             /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18}/>:<Eye size={18}/>}</button></span>
           </label>
           {initialError && (
@@ -300,6 +299,7 @@ function Shell() {
 
   useEffect(() => {
     window.scrollTo?.(0, 0);
+    document.title=page+' · Nicx Monitor';
   }, [page]);
 
   const current = pages.find((p) => p.name === page) || pages[0];
@@ -308,14 +308,16 @@ function Shell() {
   const seen = seenAt ? Date.parse(seenAt) : null;
   const freshness = freshnessCadence(device?.config??{},liveLatest);
   const online = seen!==null && Date.now()-seen<freshness.deadlineMs;
+  const canGoForward=!range.live&&Date.parse(range.to)<Date.now();
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
 
   const shift = (direction: number) => {
     const span = Date.parse(range.to) - Date.parse(range.from);
+    const end=direction>0?Math.min(Date.now(),Date.parse(range.to)+span):Date.parse(range.to)-span;
     setRange({
       ...range,
-      from: new Date(Date.parse(range.from) + direction * span).toISOString(),
-      to: new Date(Date.parse(range.to) + direction * span).toISOString(),
+      from: new Date(end-span).toISOString(),
+      to: new Date(end).toISOString(),
       live: false,
     });
   };
@@ -490,7 +492,7 @@ function Shell() {
                   <Button aria-label="Previous time window" title="Previous window" onClick={() => shift(-1)}>
                     <ChevronLeft size={16} />
                   </Button>
-                  <Button aria-label="Next time window" title="Next window" disabled={range.live} onClick={() => shift(1)}>
+                  <Button aria-label="Next time window" title="Next window" disabled={!canGoForward} onClick={() => shift(1)}>
                     <ChevronRight size={16} />
                   </Button>
                 </div>
@@ -537,11 +539,11 @@ function Shell() {
                 >
                   <label>
                     From ({zone})
-                    <Input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} required />
+                    <Input type="datetime-local" value={from} onChange={(e) => {setFrom(e.target.value);setRangeError('');}} aria-invalid={!!rangeError} aria-describedby={rangeError?'custom-range-error':undefined} required />
                   </label>
                   <label>
                     To ({zone})
-                    <Input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} required />
+                    <Input type="datetime-local" value={to} onChange={(e) => {setTo(e.target.value);setRangeError('');}} aria-invalid={!!rangeError} aria-describedby={rangeError?'custom-range-error':undefined} required />
                   </label>
                   <div className="button-group">
                     <Button variant="default" type="submit">
@@ -552,7 +554,7 @@ function Shell() {
                     </Button>
                   </div>
                   {rangeError && (
-                    <p role="alert" className="small error-text">
+                    <p id="custom-range-error" role="alert" className="small error-text">
                       {rangeError}
                     </p>
                   )}

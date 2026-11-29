@@ -35,6 +35,7 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
     <div className="button-group">
       <ActionButton
         disabled={!data.length}
+        aria-label={`Export CSV: ${name.replaceAll('-',' ')}`}
         pendingLabel="Preparing CSV…"
         successMessage="CSV file prepared and handed to your browser. Check its downloads; completion is not tracked."
         onAction={() => download(data as Row[], name, 'csv')}
@@ -43,6 +44,7 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
       </ActionButton>
       <ActionButton
         disabled={!data.length}
+        aria-label={`Export JSON: ${name.replaceAll('-',' ')}`}
         pendingLabel="Preparing JSON…"
         successMessage="JSON file prepared and handed to your browser. Check its downloads; completion is not tracked."
         onAction={() => download(data as Row[], name, 'json')}
@@ -165,6 +167,7 @@ export function HistoryChart({
               <>
                 <span>Interval mean ↑ <strong>{formatMbps(tx.avg)}</strong></span>
                 <span>Peak ↑ <strong>{formatMbps(tx.max)}</strong></span>
+                {tx.latest !== null && <span>Latest ↑ <strong>{formatMbps(tx.latest)}</strong></span>}
               </>
             )}
             {trafficTotals && (
@@ -231,7 +234,7 @@ export function HistoryChart({
         </div>
       )}
       {hasValues ? (
-        <Suspense fallback={<div className="loading">Loading chart…</div>}>
+        <Suspense fallback={<div className="loading" role="status">Loading chart…</div>}>
           <Chart
             data={history}
             metric={activeMetric}
@@ -251,7 +254,7 @@ export function HistoryChart({
 
 export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=false, fromDay, throughDay }: { rows: Row[]; billingTimezone: string; imported?:boolean; fromDay?:string; throughDay?:string }) {
   return (
-    <Suspense fallback={<div className="loading">Loading chart…</div>}>
+    <Suspense fallback={<div className="loading" role="status">Loading chart…</div>}>
       <Chart data={NO_SAMPLES} dailyRows={dailyRows} dailyFrom={fromDay} dailyThrough={throughDay} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
     </Suspense>
   );
@@ -259,7 +262,7 @@ export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=f
 
 export function ComparisonChart({ compare, title }: { compare: CompareData; title: string }) {
   return (
-    <Suspense fallback={<div className="loading">Loading comparison chart…</div>}>
+    <Suspense fallback={<div className="loading" role="status">Loading comparison chart…</div>}>
       <Chart data={compare.baseline} metric={compare.metric} label={title} compare={compare} height={260} />
     </Suspense>
   );
@@ -374,10 +377,10 @@ export function DataTable({
     return ()=>observer?.disconnect();
   },[data,columns,mobileCards]);
   const seen = new Map<string,number>();
-  const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??row.name??index);const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
+  const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??(row.day!=null?JSON.stringify([row.day,row.interface_name,row.role]):row.bucket!=null?JSON.stringify([row.bucket,row.boot_id,row.seq]):row.name??index));const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
   return (
     <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table":undefined}>
-      <table role="table">
+      <table role="table" aria-label={regionName}>
         <thead role="rowgroup">
           <tr role="row">
             {columns.map((c) => (

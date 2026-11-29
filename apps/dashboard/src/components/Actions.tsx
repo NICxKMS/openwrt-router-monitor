@@ -8,6 +8,13 @@ interface ActionLabels {pending:string;success:string|((value:unknown)=>string)}
 type Outcome<T>={ok:true;value:T}|{ok:false};
 interface ActionHub {states:Record<string,ActionState>;run:<T>(key:string,labels:ActionLabels,work:(context:ActionContext)=>PromiseLike<T>|T)=>Promise<Outcome<T>|null>;dismiss:(key:string)=>void}
 const Context=createContext<ActionHub|null>(null);
+// Bound completed feedback across long-lived route changes. Never evict work in progress.
+export function retainActionState(states:Record<string,ActionState>,key:string,state:ActionState){
+  const next={...states,[key]:state};
+  const completed=Object.entries(next).filter(([,v])=>v.status!=='pending').sort((a,b)=>b[1].updatedAt-a[1].updatedAt);
+  for(const [oldKey] of completed.slice(40))delete next[oldKey];
+  return next;
+}
 export function ActionProvider({children}:{children:ReactNode}) {
   const [states,setStates]=useState<Record<string,ActionState>>({});
   const locked=useRef(new Set<string>());
@@ -17,16 +24,16 @@ export function ActionProvider({children}:{children:ReactNode}) {
     setStates(old=>({...old,[key]:{status:'pending',message:labels.pending,updatedAt:Date.now(),previousError:old[key]?.status==='error'?old[key].message:old[key]?.previousError}}));
     try {
       const value=await withTimeout(Promise.resolve().then(()=>work({signal:controller.signal})));
-      setStates(old=>({...old,[key]:{status:'success',message:typeof labels.success==='function'?labels.success(value):labels.success,updatedAt:Date.now()}}));
+      setStates(old=>retainActionState(old,key,{status:'success',message:typeof labels.success==='function'?labels.success(value):labels.success,updatedAt:Date.now()}));
       return {ok:true,value};
     } catch(error) {
       controller.abort(error);
-      setStates(old=>({...old,[key]:{status:'error',message:actionError(error),updatedAt:Date.now()}}));
+      setStates(old=>retainActionState(old,key,{status:'error',message:actionError(error),updatedAt:Date.now()}));
       return {ok:false};
     } finally {locked.current.delete(key);}
   },[]);
   const dismiss=useCallback((key:string)=>setStates(old=>{if(old[key]?.status==='pending')return old;const next={...old};delete next[key];return next;}),[]);
-  const active=Object.entries(states).sort((a,b)=>Number(b[1].status==='pending')-Number(a[1].status==='pending')||b[1].updatedAt-a[1].updatedAt).slice(0,3);
+  const active=Object.entries(states).sort((a,b)=>({pending:2,error:1,success:0}[b[1].status]-{pending:2,error:1,success:0}[a[1].status])||b[1].updatedAt-a[1].updatedAt).slice(0,3);
   return <Context.Provider value={{states,run,dismiss}}>{children}<aside className="action-activity" aria-label="Action activity" aria-live="polite" aria-relevant="additions text">{active.map(([key,state])=><div key={key} className={`action-toast ${state.status}`} data-action-state={state.status} role={state.status==='error'?'alert':'status'}><ActionIcon state={state}/><div><strong>{state.status==='pending'?'Working…':state.status==='error'?'Action needs attention':'Completed'}</strong><p>{state.message}{state.status==='pending'&&state.previousError&&<small>Previous attempt: {state.previousError}</small>}</p></div>{state.status!=='pending'&&<button aria-label="Dismiss action message" onClick={()=>dismiss(key)}><X size={15}/></button>}</div>)}</aside></Context.Provider>;
 }
 export function useAction(key?:string) {
@@ -45,7 +52,7 @@ export function useAction(key?:string) {
   return {run,state,pending:state?.status==='pending',global:!!hub,dismiss};
 }
 export type ActionController=ReturnType<typeof useAction>;
-function ActionIcon({state}:{state:ActionState}) {return state.status==='pending'?<Loader2 className="pending-spin" size={16}/>:state.status==='error'?<TriangleAlert size={16}/>:<CheckCircle2 size={16}/>;}
+function ActionIcon({state}:{state:ActionState}) {return state.status==='pending'?<Loader2 className="pending-spin" size={16} aria-hidden="true"/>:state.status==='error'?<TriangleAlert size={16} aria-hidden="true"/>:<CheckCircle2 size={16} aria-hidden="true"/>;}
 export function ActionStatus({action,compact=false}:{action:ActionController;compact?:boolean}) {
   return action.state?<div className={`action-status ${action.state.status} ${compact?'compact':''}`} role={action.global?undefined:action.state.status==='error'?'alert':'status'} aria-live={action.global?'off':'polite'} data-action-state={action.state.status}><ActionIcon state={action.state}/><span>{action.state.message}{action.state.status==='pending'&&action.state.previousError&&<small>Previous attempt: {action.state.previousError}</small>}</span></div>:null;
 }

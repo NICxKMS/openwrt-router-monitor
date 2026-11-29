@@ -1,5 +1,5 @@
 import { ShieldAlert, Cpu, Database, ArrowDownUp, Timer, ArrowUpRight, Wifi as WifiIcon, Globe, ChevronDown, Activity, ShieldCheck, Server } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useMonitor, useQuery } from '../lib/data';
 import { db, ownerApi } from '../lib/client';
 import { bytes, date, fmt, formatMbps, mib, num, object, rate, relativeAge, rows, ruleCategoryLabel, sentenceCase, sumWindowTraffic, uptime } from '../lib/model';
@@ -41,9 +41,10 @@ export function Overview() {
   const txMbps = rate(latest?.tx_bytes_delta, latest?.elapsed_s);
   const detail = object(latest?.detail);
   const coreCount = Object.keys(object(object(detail.cpu).cores)).length;
-  const hasTempHistory = tempC !== null || history.some((s) => num(s.temp_c) !== null);
+  const retainedTemp = useMemo(()=>history.some(s=>num(s.temp_c)!==null),[history]);
+  const hasTempHistory=tempC!==null||retainedTemp;
   const criticalAlerts = openAlerts.some((a) => a.severity === 'critical');
-  const windowTraffic = sumWindowTraffic(history);
+  const windowTraffic = useMemo(()=>sumWindowTraffic(history),[history]);
 
   return (
     <>
@@ -193,8 +194,10 @@ function HealthPanel() {
   const connectivity=object(detail.connectivity);
   const radios=rows(object(detail.wifi).radios);
   const stations=radios.length&&radios.every(r=>num(r.stations)!==null)?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
-  const services=Object.values(object(detail.services)).filter(v=>typeof v==='boolean');
+  const allServices=Object.values(object(detail.services));
+  const services=allServices.filter(v=>typeof v==='boolean');
   const stopped=services.filter(v=>v===false).length;
+  const unknownServices=allServices.length-services.length;
   const healthRows=[
     {label:'IPv4 connectivity',icon:Globe,probe:object(connectivity.ipv4)},
     {label:'IPv6 connectivity',icon:Globe,probe:object(connectivity.ipv6)},
@@ -209,7 +212,7 @@ function HealthPanel() {
         <span className={probe.reachable===false?'bad':probe.reachable===true?'good':'unknown'}>{fmt(probe.latency_ms,' ms')}</span>
       </div>)}
       <div className="health-row"><span className="health-symbol"><WifiIcon size={16} aria-hidden="true"/></span><span><strong>Wireless clients</strong><small>{radios.length?radios.length+' reported radios':'Radio data unavailable'}</small></span><span>{stations??'—'}</span></div>
-      <div className="health-row"><span className="health-symbol"><Server size={16} aria-hidden="true"/></span><span><strong>Service checks</strong><small>{services.length?services.length+' reported checks':'Not reported'}</small></span><span className={stopped?'bad':services.length?'good':'unknown'}>{services.length?stopped?stopped+' stopped':'All running':'—'}</span></div>
+      <div className="health-row"><span className="health-symbol"><Server size={16} aria-hidden="true"/></span><span><strong>Service checks</strong><small>{allServices.length?services.length+' known checks'+(unknownServices?' · '+unknownServices+' unknown':''):'Not reported'}</small></span><span className={stopped?'bad':services.length&&!unknownServices?'good':'unknown'}>{stopped?stopped+' stopped':services.length?unknownServices?'Known running':'All running':'—'}</span></div>
       <div className="health-row"><span className="health-symbol"><ShieldAlert size={16} aria-hidden="true"/></span><span><strong>Open alerts</strong><small>{alertsAvailable?'Current alert state':'State unavailable'}</small></span><span className={openAlerts.length?'bad':alertsAvailable?'good':'unknown'}>{alertsAvailable?openAlerts.length:'—'}</span></div>
     </div>
     <a className="health-link" href="#Internet%20%26%20ISP">Explore connectivity <ArrowUpRight size={15}/></a>
@@ -224,7 +227,7 @@ function QuickHealthSummary() {
   const services = object(detail.services);
   const wifi = object(detail.wifi);
   const radios = rows(wifi.radios);
-  const totalStations = radios.every(r=>num(r.stations)!==null)?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const totalStations = radios.length&&radios.every(r=>num(r.stations)!==null)?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
   const probeKeys = ['ipv4', 'ipv6', 'gateway', 'dns'].filter((k) => connectivity[k]);
   const serviceEntries = Object.entries(services);
 
@@ -232,7 +235,7 @@ function QuickHealthSummary() {
 
   return (
     <div className="two-col">
-      <Card title="Reachability & wireless summary" description="Quick snapshot from the latest extended collectors.">
+      <Card title="Reachability & wireless summary" description="Extended collectors from the selected observation.">
         <div className="stack">
           {probeKeys.length > 0 ? (
             <div className="probe-grid">

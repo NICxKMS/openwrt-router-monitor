@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import React from 'react';
 import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,describe,expect,it,vi} from 'vitest';
-import {ActionButton,ActionForm,ActionProvider,ActionSubmit} from './Actions';
+import {ActionButton,ActionForm,ActionProvider,ActionSubmit,retainActionState,type ActionState} from './Actions';
 import {copyText} from '../lib/async';
 function deferred<T>() {let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
 afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();});
@@ -13,4 +13,13 @@ describe('real action feedback',()=>{
  it('reports clipboard rejection without claiming that the credential was copied',async()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:vi.fn().mockRejectedValue(new DOMException('Write permission denied','NotAllowedError'))}});render(<ActionProvider><ActionButton onAction={()=>copyText('private fixture')} pendingLabel="Copying…" successMessage="Copied to clipboard.">Copy</ActionButton></ActionProvider>);fireEvent.click(screen.getByRole('button',{name:'Copy'}));await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Select the text and copy it manually.'));expect(screen.queryByText('Copied to clipboard.')).toBeNull();expect(screen.getByLabelText('Action activity').textContent).not.toContain('private fixture');});
  it('disables every field and submit while a form request is pending',async()=>{const result=deferred<void>(),work=vi.fn(()=>result.promise);render(<ActionProvider><ActionForm pending="Creating enrollment…" success="Enrollment created." onSubmit={work}><label>Name<input required defaultValue="Home"/></label><ActionSubmit pendingLabel="Creating…">Create</ActionSubmit></ActionForm></ActionProvider>);fireEvent.click(screen.getByRole('button',{name:'Create'}));expect(screen.getByLabelText('Name')).toBeDisabled();expect(screen.getByRole('button',{name:'Creating…'})).toBeDisabled();await waitFor(()=>expect(work).toHaveBeenCalledTimes(1));await act(async()=>result.resolve());expect(screen.getByLabelText('Name')).toBeEnabled();expect(screen.getByLabelText('Action activity').textContent).toContain('Enrollment created.');});
  it('treats a deadline as unconfirmed completion rather than a false failure or success',async()=>{vi.useFakeTimers();const result=deferred<void>();render(<ActionProvider><ActionButton onAction={()=>result.promise} pendingLabel="Saving…" successMessage="Saved.">Save</ActionButton></ActionProvider>);fireEvent.click(screen.getByRole('button',{name:'Save'}));await act(async()=>{await vi.advanceTimersByTimeAsync(20001);});expect(screen.getByRole('alert').textContent).toContain('Could not confirm completion');expect(screen.getByRole('alert').textContent).toContain('Refresh to check the result before retrying');expect(screen.queryByText('Saved.')).toBeNull();});
+});
+
+it('bounds completed action feedback without evicting pending operations',()=>{
+ let states:Record<string,ActionState>={inFlight:{status:'pending',message:'Working',updatedAt:0}};
+ for(let i=1;i<=100;i++)states=retainActionState(states,'a'+i,{status:'success',message:'Done',updatedAt:i});
+ expect(Object.keys(states)).toHaveLength(41);
+ expect(states.inFlight.status).toBe('pending');
+ expect(states.a100.message).toBe('Done');
+ expect(states.a1).toBeUndefined();
 });

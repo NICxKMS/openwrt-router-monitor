@@ -26,3 +26,12 @@ The main entry JS is 5.7% smaller compressed; CSS grows for the responsive desig
 
 ## Validation and limits
 Exercise both desktop and mobile authenticated fixture sessions, light/dark themes, route recovery, historical windows, action feedback, account controls, expandable information and keyboard/accessibility checks. These tests are not a manual assistive-technology audit or live production session. The redesign is intentionally frontend-only and requires no additional runtime dependencies.
+
+## Interaction polish
+- Section-scoped retry controls distinguish failed initial reads from background failures and preserve successful results.
+- Keep completed action feedback bounded to 40 entries while preserving pending operations. Errors have display priority over success messages.
+- Add dataset-specific export names, table labels and stable date/bucket row keys; add the latest upload rate to chart summaries.
+- Improve heading semantics, mobile login keyboard behavior, existing-password compatibility, browser titles, custom-range validation, and forward history navigation (never advances past the current instant).
+- Unknown service checks remain explicitly unknown, rather than treating a partially reported service inventory as fully healthy.
+- Enlarge small touch controls and improve overflow, focus indicators and notification dismissal. Batch section-index DOM scanning and memoize overview history calculations.
+- Verification: 152 application/Worker tests and 16 desktop/mobile browser tests passed. New tests cover local retry, retained background results and bounded action feedback. Full manual assistive-technology testing and live authenticated production review remain outstanding.

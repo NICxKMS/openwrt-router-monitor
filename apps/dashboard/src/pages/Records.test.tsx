@@ -37,7 +37,7 @@ it('keeps opened diagnostic accordions expanded when live polling refreshes rows
 for(const [name,Page] of [['logs',Logs],['diagnostics',Diagnostics]] as const){
  it(`blocks stale ${name} exports from the first commit of a window change`,async()=>{
   const commits:boolean[][]=[];
-  const exportButtons=()=>['CSV','JSON'].map(format=>screen.getByRole<HTMLButtonElement>('button',{name:format}));
+  const exportButtons=()=>['CSV','JSON'].map(format=>screen.getByRole<HTMLButtonElement>('button',{name:new RegExp("^Export "+format+":")}));
   const page=()=> <React.Profiler id={name} onRender={()=>commits.push(exportButtons().map(button=>button.disabled))}><Page/></React.Profiler>;
   const view=render(page());
   await waitFor(()=>expect(exportButtons()[0]).not.toBeDisabled());

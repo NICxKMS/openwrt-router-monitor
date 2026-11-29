@@ -704,8 +704,8 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 .settings-save { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; border-top:1px solid var(--border); padding-top:16px; }
 .auth-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:clamp(24px,7vw,110px); align-items:center; justify-items:center; max-width:none; padding:40px clamp(30px,7vw,110px); }
 .auth-story { width:100%; min-height: min(620px,78dvh); display:flex; flex-direction:column; justify-content:space-between; gap:36px; max-width:680px; padding:32px; border-radius:22px; background:var(--surface); border:1px solid var(--border); box-shadow:var(--shadow); }
-.auth-story h1 { font-size:clamp(42px,5vw,72px); letter-spacing:-.065em; line-height:1.04; margin:16px 0; }
-.auth-story p:not(.eyebrow) { font-size:16px; max-width:43ch; color:var(--muted); }
+.auth-story .auth-headline { font-size:clamp(42px,5vw,72px); letter-spacing:-.065em; line-height:1.04; margin:16px 0; }
+.auth-story p:not(.eyebrow):not(.auth-headline) { font-size:16px; max-width:43ch; color:var(--muted); }
 .auth-points { display:flex; flex-direction:column; gap:13px; color:var(--muted); font-size:13px; }
 .auth-points span { display:flex; align-items:center; gap:10px; }
 .auth-points svg { color:var(--accent); }
@@ -917,7 +917,7 @@ td {font-variant-numeric:tabular-nums;}
 .billing-breakdown > div,.accounting-totals > div,.physical-summary > div,.record-overview > div {border-radius:11px;}
 .auth-layout {background:var(--bg);gap:clamp(24px,5vw,90px);}
 .auth-story {background:var(--accent-bg);border:0;min-height:min(650px,78dvh);box-shadow:none;}
-.auth-story h1 {font-weight:650;}
+.auth-story .auth-headline {font-weight:650;}
 .auth-card {box-shadow:none;}
 .auth-card .brand-icon {background:var(--accent);color:var(--on-accent);}
 .mobile-shortcuts {display:none;}
@@ -1004,4 +1004,31 @@ td {font-variant-numeric:tabular-nums;}
 /* Notifications persist, but must not intercept modal navigation or its focus. */
 @media (max-width:960px) {
  body:has(.sidebar.open) .action-activity {visibility:hidden;}
+}
+
+/* Interaction refinements shared across every diagnostic screen. */
+.query-error {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+.query-error > div {flex:1;min-width:min(100%,220px);}
+.query-error p {margin-top:4px;overflow-wrap:anywhere;}
+.action-toast button,.dialog-close {min-width:32px;min-height:32px;display:grid;place-items:center;border-radius:8px;}
+.action-toast button:hover,.dialog-close:hover {background:var(--surface-2);color:var(--text);}
+.action-toast {border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.13);}
+.action-toast > div {min-width:0;flex:1;}
+.card-heading > div:first-child {min-width:0;overflow-wrap:anywhere;}
+.fields dd,.kv-box strong,.metric-detail,.device-strip strong {overflow-wrap:anywhere;min-width:0;}
+.table-wrap tbody tr:hover {background:var(--surface-2);}
+.table-wrap td:focus-within {background:var(--accent-bg);}
+.notice a,.health-link {text-underline-offset:3px;}
+.notice a {text-decoration:underline;}
+.password-toggle:focus-visible,.dialog-close:focus-visible,.action-toast button:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+.custom-range [aria-invalid=true] {border-color:var(--red);}
+@media (pointer:coarse) {
+ .button.sm,.chart-actions .button,.metric-link,.section-index-links button {min-height:40px;}
+ .action-toast button,.dialog-close,.password-toggle,.drawer-close {min-height:44px;min-width:44px;}
+ .password-control .input {padding-right:53px;min-height:50px;}
+}
+@media (max-width:600px) {
+ .query-error .button {width:100%;}
+ .table-wrap tbody tr:hover {background:transparent;}
+ .device-strip .badge.warn {max-width:100%;white-space:normal;}
 }

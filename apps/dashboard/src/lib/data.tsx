@@ -511,6 +511,8 @@ export function useQuery<T>(
   const [result, setResult] = useState<{ data: T | null; scope: unknown[] } | null>(null);
   const [errorState, setErrorState] = useState<{ message: string; scope: unknown[]; background: boolean } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [retryVersion,setRetryVersion]=useState(0);
+  const retry=useCallback(()=>{setErrorState(null);setRetryVersion(n=>n+1);},[]);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const registry = useContext(QueryContext);
   const id = useId();
@@ -520,7 +522,7 @@ export function useQuery<T>(
   const refreshError = matchingError && matchingError.background ? matchingError.message : '';
   const scopeAtEffectRef = useRef(isCurrent);
   useEffect(() => { scopeAtEffectRef.current = isCurrent; });
-  const allDeps = [...scopeDeps, ...refreshDeps, registry?.epoch];
+  const allDeps = [...scopeDeps, ...refreshDeps, registry?.epoch,retryVersion];
 
   useEffect(() => {
     let active = true;
@@ -567,7 +569,8 @@ export function useQuery<T>(
     refreshError,
     loading: !isCurrent && !blockingError,
     refreshing,
-    refreshedAt,
+    refreshedAt: isCurrent ? refreshedAt : null,
+    retry,
     isCurrent,
   };
 }

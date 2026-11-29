@@ -10,9 +10,10 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
   useEffect(()=>{
     const update=()=>{const next=sections.filter(([,title])=>document.getElementById(sectionId(title))).map(([,title])=>title);setAvailable(old=>old.join('|')===next.join('|')?old:next);};
     update();
-    const observer=new MutationObserver(update);
+    let frame=0;
+    const observer=new MutationObserver(()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;update();});});
     observer.observe(document.querySelector('.page-content')??document.body,{childList:true,subtree:true});
-    return ()=>observer.disconnect();
+    return ()=>{observer.disconnect();if(frame)cancelAnimationFrame(frame);};
   },[sections]);
   const jump = (title: string) => {
     const target = document.getElementById(sectionId(title));
@@ -20,7 +21,7 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
     target.scrollIntoView({ block: 'start' });
     target.focus({ preventScroll: true });
   };
-  return <div className="section-index">
+  return <nav className="section-index" aria-label="On this page">
     <span className="section-index-label">On this page</span>
     <div className="section-index-links">
       {sections.map(([label, title]) => <button key={title} type="button" disabled={!available.includes(title)} onClick={() => jump(title)}>{label}</button>)}
@@ -32,7 +33,7 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
         {sections.map(([label, title]) => <option value={title} key={title} disabled={!available.includes(title)}>{label}</option>)}
       </select>
     </div>
-  </div>;
+  </nav>;
 }
 
 export function MetricTile({ icon: Icon, label, value, detail, tone = 'neutral', progress, destination, linkLabel }: {
