@@ -6,53 +6,65 @@
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     color-scheme: dark;
-    --bg: #101615;
-    --surface: #192220;
-    --surface-2: #24312e;
-    --sidebar: #131b19;
-    --text: #ecf4ef;
-    --muted: #a8bbb3;
-    --border: #354640;
-    --accent: #74dfc2;
-    --accent-bg: #203c34;
-    --accent-solid: #08735d;
-    --amber: #efc07b;
-    --red: #ff9e9a;
-    --green: #8de3a5;
+    --bg: #111318;
+    --surface: #1a1d24;
+    --surface-2: #252932;
+    --sidebar: #15181e;
+    --text: #f1f3f7;
+    --muted: #adb5c4;
+    --border: #363d4a;
+    --accent: #a5b4fc;
+    --accent-bg: #2b304a;
+    --accent-solid: #5145cd;
+    --amber: #f2c078;
+    --red: #fda4af;
+    --green: #79d6a3;
     --radius: 14px;
     --nav-width: 224px;
     --shadow: none;
-    --chart-primary: #74dfc2;
-    --chart-secondary: #f3b27c;
-    --chart-tertiary: #aab5ff;
-    --chart-muted: #9bada5;
-    --chart-fill: rgba(116,223,194,.10);
-    --chart-axis: #52665e;
-    --on-accent: #10241d;
+    --chart-primary: #7cb5ff;
+    --chart-secondary: #f6ba78;
+    --chart-tertiary: #c4a5ff;
+    --chart-muted: #a0a9b9;
+    --chart-fill: rgba(124,181,255,.10);
+    --chart-axis: #778195;
+    --on-accent: #171b30;
+    --ram-free: #79d6a3;
+    --ram-anonymous: #7cb5ff;
+    --ram-shared: #c4a5ff;
+    --ram-cache: #f2c078;
+    --ram-kernel: #fda4af;
+    --ram-unattributed: #a0a9b9;
   }
   :root[data-theme=light] {
     color-scheme: light;
-    --bg: #f3f2ec;
-    --surface: #fffefa;
-    --surface-2: #eaece4;
-    --sidebar: #fffefa;
-    --text: #20332d;
-    --muted: #52665d;
-    --border: #cbd3c8;
-    --accent: #006954;
-    --accent-bg: #dcefe5;
-    --accent-solid: #006b55;
-    --amber: #89530b;
-    --red: #a42e38;
-    --green: #20673b;
-    --shadow: 0 2px 8px rgba(30,50,38,.035);
-    --chart-primary: #006954;
-    --chart-secondary: #a34d18;
-    --chart-tertiary: #5259ac;
-    --chart-muted: #64776d;
-    --chart-fill: rgba(0,105,84,.09);
-    --chart-axis: #99aaa1;
-    --on-accent: #fffefa;
+    --bg: #f4f5f8;
+    --surface: #ffffff;
+    --surface-2: #eceef3;
+    --sidebar: #ffffff;
+    --text: #202530;
+    --muted: #505b6d;
+    --border: #cbd1dc;
+    --accent: #4338ca;
+    --accent-bg: #e8e9fc;
+    --accent-solid: #4338ca;
+    --amber: #86500a;
+    --red: #a51e3b;
+    --green: #19643d;
+    --shadow: 0 2px 8px rgba(24,32,52,.045);
+    --chart-primary: #1d5cb5;
+    --chart-secondary: #a34d12;
+    --chart-tertiary: #7543b4;
+    --chart-muted: #626e81;
+    --chart-fill: rgba(29,92,181,.09);
+    --chart-axis: #7b8699;
+    --on-accent: #ffffff;
+    --ram-free: #27865a;
+    --ram-anonymous: #1d5cb5;
+    --ram-shared: #7543b4;
+    --ram-cache: #a96a13;
+    --ram-kernel: #b43960;
+    --ram-unattributed: #626e81;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
@@ -765,9 +777,9 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 .physical-summary {grid-template-columns:repeat(2,minmax(0,1fr));}
 .ram-composition {margin:16px 0 20px;}
 .ram-stack {display:flex;overflow:hidden;gap:1px;height:16px;background:var(--surface-2);border-radius:6px;}
-.ram-segment.free {background:#56b8a2;} .ram-segment.anonymous {background:#6b9ef2;}
-.ram-segment.shared {background:#aa8fe9;} .ram-segment.cache {background:#e1ad55;}
-.ram-segment.kernel {background:#e5818e;} .ram-segment.unattributed {background:#7f8a99;}
+.ram-segment.free {background:var(--ram-free);} .ram-segment.anonymous {background:var(--ram-anonymous);}
+.ram-segment.shared {background:var(--ram-shared);} .ram-segment.cache {background:var(--ram-cache);}
+.ram-segment.kernel {background:var(--ram-kernel);} .ram-segment.unattributed {background:var(--ram-unattributed);}
 .ram-legend {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 13px;margin-top:12px;}
 .ram-legend > div {display:grid;grid-template-columns:9px minmax(0,1fr) auto;gap:7px;align-items:center;font-size:12px;}
 .ram-legend i {width:9px;height:9px;border-radius:3px;}

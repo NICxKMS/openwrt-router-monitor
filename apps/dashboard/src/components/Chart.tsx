@@ -200,17 +200,17 @@ export default function Chart({
     const token=(key:string,fallback:string)=>styles.getPropertyValue(key).trim()||fallback;
     const dark=theme==='dark';
     const palette={
-      text:token('--muted',dark?'#a8bbb3':'#52665d'),
-      split:token('--border',dark?'#354640':'#cbd3c8'),
-      axisLine:token('--chart-axis',dark?'#52665e':'#99aaa1'),
-      tooltipBg:token('--surface',dark?'#192220':'#fffefa'),
-      tooltipBorder:token('--border',dark?'#354640':'#cbd3c8'),
-      tooltipText:token('--text',dark?'#ecf4ef':'#20332d'),
-      primary:token('--chart-primary',dark?'#74dfc2':'#006954'),
-      secondary:token('--chart-secondary',dark?'#f3b27c':'#a34d18'),
-      tertiary:token('--chart-tertiary',dark?'#aab5ff':'#5259ac'),
-      mutedLine:token('--chart-muted',dark?'#9bada5':'#64776d'),
-      areaFill:token('--chart-fill',dark?'rgba(116,223,194,.10)':'rgba(0,105,84,.09)'),
+      text:token('--muted',dark?'#adb5c4':'#505b6d'),
+      split:token('--border',dark?'#363d4a':'#cbd1dc'),
+      axisLine:token('--chart-axis',dark?'#778195':'#7b8699'),
+      tooltipBg:token('--surface',dark?'#1a1d24':'#ffffff'),
+      tooltipBorder:token('--border',dark?'#363d4a':'#cbd1dc'),
+      tooltipText:token('--text',dark?'#f1f3f7':'#202530'),
+      primary:token('--chart-primary',dark?'#7cb5ff':'#1d5cb5'),
+      secondary:token('--chart-secondary',dark?'#f6ba78':'#a34d12'),
+      tertiary:token('--chart-tertiary',dark?'#c4a5ff':'#7543b4'),
+      mutedLine:token('--chart-muted',dark?'#a0a9b9':'#626e81'),
+      areaFill:token('--chart-fill',dark?'rgba(124,181,255,.10)':'rgba(29,92,181,.09)'),
     };
 
     try {

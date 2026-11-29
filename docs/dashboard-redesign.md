@@ -2,7 +2,7 @@
 
 ## Problems and decisions
 - The previous overview treated nearly all measurements as equal-priority cards. Put router vitals, WAN throughput and connectivity first; group related values; keep detailed observations available behind an expandable section.
-- Replace the blue-grey palette with dark charcoal/jade and light porcelain/jade. Use semantic warning and error colors and shared chart tokens; preserve explicit status labels rather than relying on color alone.
+- Replace the blue-grey palette with neutral graphite/indigo and light frost/indigo. Reserve green, amber and rose for semantic status; use separate blue, orange and violet chart series and theme-aware RAM composition colors; preserve explicit status labels rather than relying on color alone.
 - Keep the navigation recognizable on desktop. On phones, offer a four-destination shortcut bar, compact time controls and a full navigation drawer. Modal navigation takes priority over persistent action notifications.
 - Separate selected-window traffic from billing-cycle totals. Put daily and archived usage before SQM details on Network. Do not imply missing observations are zero or that historical snapshots describe current health.
 - Keep authentication, error recovery, permissions, manual refresh, exports and historical ranges intact. No backend, schema, agent or device configuration changes.
