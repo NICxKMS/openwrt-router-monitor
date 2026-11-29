@@ -573,3 +573,12 @@ export function vmstatLabel(key: string): string {
   };
   return labels[key] || key;
 }
+
+
+/** Daily labels are UTC arithmetic on calendar dates, not local instants.
+ * Preserve gaps in the selected calendar without inventing zero observations. */
+export function dailyCalendarDays(from:string,through:string):string[]{
+  const start=Date.parse(from+'T00:00:00Z'),end=Date.parse(through+'T00:00:00Z');
+  if(!Number.isFinite(start)||!Number.isFinite(end)||end<start||end-start>400*86400000)return [];
+  return Array.from({length:Math.floor((end-start)/86400000)+1},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
+}

@@ -6,7 +6,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
 import { useMonitor } from '../lib/data';
 import { getSavedZoom, setSavedZoom, subscribeZoomReset } from '../lib/chartZoom';
-import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, type Row, type Sample } from '../lib/model';
+import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample } from '../lib/model';
 
 echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
@@ -89,6 +89,8 @@ function seriesPoints(
 export default function Chart({
   data,
   dailyRows,
+  dailyFrom,
+  dailyThrough,
   billingTimezone,
   metric = 'cpu_pct',
   label = 'CPU',
@@ -101,6 +103,8 @@ export default function Chart({
 }: {
   data: Sample[];
   dailyRows?: Row[];
+  dailyFrom?:string;
+  dailyThrough?:string;
   billingTimezone?: string;
   metric: ChartMode | keyof Sample;
   label?: string;
@@ -291,7 +295,9 @@ export default function Chart({
             tx: previous.tx === null || tx === null ? null : previous.tx + tx,
           });
         }
-        categories = Array.from(byDay.keys()).sort((a, b) => a.localeCompare(b));
+        const observedDays=Array.from(byDay.keys()).sort((a,b)=>a.localeCompare(b));
+        const days=dailyCalendarDays(dailyFrom??observedDays[0]??'',dailyThrough??observedDays.at(-1)??'');
+        categories=days.length?days:observedDays;
         let maxDayBytes = 0;
         for (const { rx, tx } of byDay.values()) maxDayBytes = Math.max(maxDayBytes, rx ?? 0, tx ?? 0);
         const useGib = maxDayBytes >= 1024 ** 3;
@@ -594,13 +600,13 @@ export default function Chart({
     } catch {
       setError('Chart could not load. Refresh to retry.');
     }
-  }, [data, dailyRows, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
+  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
 
   return (
     <>
       <div
         role="img"
-        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by interface volume.' : 'Use the range slider to zoom; Control + wheel also zooms.'}`}
+        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by observed volume. Blank dates have no observations.' : 'Use the range slider to zoom; Control + wheel also zooms.'}`}
         className="chart"
         style={height ? { height } : undefined}
         ref={element}

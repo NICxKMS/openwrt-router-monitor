@@ -4,6 +4,8 @@ import argparse
 import csv
 import datetime as dt
 import decimal
+import hashlib
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +15,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cutover",required=True)
     p.add_argument("--recovered-ledger-csv",type=Path,required=True)
+    p.add_argument("--recovered-ledger-sha256",required=True,help="Expected digest from the verified backup manifest")
     p.add_argument("--apply",action="store_true")
     p.add_argument("--backup-confirmed",action="store_true")
     a=p.parse_args()
@@ -26,7 +29,10 @@ def main():
             raise ValueError("cutover must be a past UTC timestamp")
         fields=["device_id","day","interface_name","role","recovered_rx_bytes","recovered_tx_bytes"]
         values=[]
-        with a.recovered_ledger_csv.open(newline="") as f:
+        content=a.recovered_ledger_csv.read_bytes()
+        if hashlib.sha256(content).hexdigest()!=a.recovered_ledger_sha256.lower():
+            raise ValueError("Recovered ledger SHA-256 mismatch")
+        with io.StringIO(content.decode("utf-8"),newline="") as f:
             rows=csv.DictReader(f)
             if rows.fieldnames!=fields:
                 raise ValueError("invalid CSV header")

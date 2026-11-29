@@ -3,6 +3,7 @@ import {
   ALERT_METRICS,
   axisTimeLabel,
   bytes,
+  dailyCalendarDays,
   cloudConfig,
   compactAxisTime,
   date,
@@ -248,4 +249,12 @@ it('uses newer valid live sample timestamps without hiding a later heartbeat',()
 it('retains observed historical volume with unknown counts without inventing missing traffic',()=>{
  const row={sample_count:10,rx_delta_count:null,tx_delta_count:null,rx_bytes_delta:1234,tx_bytes_delta:null,traffic_window_exact:false} as Sample;
  expect(sumWindowTraffic([row])).toEqual({rx:1234,tx:null,total:null,approximate:true,partial:true});
+});
+
+it('keeps missing dates in a calendar across month and daylight-saving boundaries',()=>{
+ expect(dailyCalendarDays('2026-10-31','2026-11-03')).toEqual(['2026-10-31','2026-11-01','2026-11-02','2026-11-03']);
+ expect(dailyCalendarDays('2026-11-03','2026-11-03')).toEqual(['2026-11-03']);
+ expect(dailyCalendarDays('bad','2026-11-03')).toEqual([]);
+ expect(dailyCalendarDays('2026-11-03','2026-10-31')).toEqual([]);
+ expect(dailyCalendarDays('2024-01-01','2026-11-03')).toEqual([]);
 });

@@ -75,10 +75,10 @@
     "full managed Auth/Storage restore rehearsal in isolated Supabase environment",
     "release publication and merge approval"
   ],
-  "worker_version": "b7d0fe12-13d4-4cfa-bf02-19c889651c95",
+  "worker_version": "9295ed1d-3938-425e-a7f4-0754e5541b19",
   "openwrt_package_release": "1.1.0_beta4-r1",
   "deferred_by_owner": [
     "Telegram setup and notification recipient verification"
   ],
-  "deployed_source_commit": "f8267d8b06cbfebcfddf3b5dbcec0db8e2d7f3f0"
+  "deployed_source_commit": "072979ae4eb852a834455005b7b60757703d678a"
 }

@@ -1,6 +1,7 @@
 -- Only an initial, paused cutover can derive this snapshot from the live ledger.
 do $$ begin
- if exists(select 1 from public.metric_samples where received_at>=(select cutoff from migration_cutover))
+ if exists(select 1 from public.bandwidth_history_days)
+ or exists(select 1 from public.metric_samples where received_at>=(select cutoff from migration_cutover))
  then raise exception 'Post-cutover samples exist; use the frozen overlap CSV repair workflow';end if;
 end $$;
 -- Freeze the recovered overlap before enabling the modern agent.

@@ -39,4 +39,31 @@ if '\\\\copy' in sql:Path('legacy-bandwidth-daily.csv').write_text('device_id,da
             csv=next(archive.glob('*/legacy-bandwidth-daily.csv'))
             self.assertEqual((csv.parent/'SHA256SUMS').read_text().split()[0],hashlib.sha256(csv.read_bytes()).hexdigest())
 
+
+class HistoricalImport(unittest.TestCase):
+    def test_frozen_csv_digest_is_required_before_database_access(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            psql=root/'psql'
+            psql.write_text('#!/bin/sh\ncat > "$CAPTURE"\n')
+            psql.chmod(0o700)
+            capture=root/'capture.sql'
+            snapshot=root/'recovered.csv'
+            snapshot.write_text("device_id,day,interface_name,role,recovered_rx_bytes,recovered_tx_bytes\n00000000-0000-4000-8000-000000000001,2020-01-01,wan,wan,100,20\n")
+            digest=hashlib.sha256(snapshot.read_bytes()).hexdigest()
+            env=dict(os.environ,PATH=str(root)+':'+os.environ['PATH'],PGSERVICE='fixture',CAPTURE=str(capture))
+            args=['python3',str(ROOT/'scripts/import-bandwidth-history.py'),'--cutover','2020-01-02T00:00:00Z','--recovered-ledger-csv',str(snapshot)]
+            def run(*extra):
+                return subprocess.run(args+list(extra),env=env,text=True,capture_output=True)
+            self.assertNotEqual(run().returncode,0)
+            self.assertNotEqual(run('--recovered-ledger-sha256','0'*64).returncode,0)
+            self.assertFalse(capture.exists())
+            self.assertEqual(run('--recovered-ledger-sha256',digest).returncode,0)
+            self.assertTrue(capture.read_text().endswith('ROLLBACK;\n'))
+            self.assertNotEqual(run('--recovered-ledger-sha256',digest,'--apply').returncode,0)
+            snapshot.write_text(snapshot.read_text().replace(',100,20',',200,20'))
+            capture.unlink()
+            self.assertNotEqual(run('--recovered-ledger-sha256',digest,'--apply','--backup-confirmed').returncode,0)
+            self.assertFalse(capture.exists())
+
 if __name__=='__main__':unittest.main()

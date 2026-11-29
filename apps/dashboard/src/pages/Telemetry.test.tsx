@@ -434,3 +434,15 @@ it('shows original UTC imports separately from the rolling local calendar and ne
   expect(screen.getByRole('heading',{name:'Imported daily usage (UTC)'})).toBeInTheDocument();
   expect(screen.getByText(/must not be added to it/)).toBeInTheDocument();
 });
+
+it('distinguishes missing calendar dates from zero traffic and labels the selected historical day',async()=>{
+ vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.range={from:'2026-11-25T00:00:00Z',to:'2026-11-27T12:00:00Z',live:false,hours:60};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:0,tx_bytes:0},{device_id:'dev-1',day:'2026-11-27',interface_name:'wan',role:'wan',rx_bytes:2048,tx_bytes:1024}];
+ render(<Network/>);
+ fireEvent.change(screen.getByLabelText('Daily usage range'),{target:{value:'selected'}});
+ expect(await screen.findByText(/1 calendar day has no quarter-hour ledger observations/)).toBeInTheDocument();
+ expect(screen.getByText('Selected day consumed')).toBeInTheDocument();
+ expect(screen.getByText('2026-11-27 · ↓ 2 KiB · ↑ 1 KiB')).toBeInTheDocument();
+});

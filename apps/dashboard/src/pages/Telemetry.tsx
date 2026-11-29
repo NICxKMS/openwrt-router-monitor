@@ -4,6 +4,7 @@ import { useMonitor, useQuery } from '../lib/data';
 import { db } from '../lib/client';
 import {
   bytes,
+  dailyCalendarDays,
   capabilityLabel,
   date,
   fmt,
@@ -441,6 +442,8 @@ export function Network() {
     }
   },[device?.id]);
   const importedRows=(importedQuery.data||[]) as Row[];
+  const observedDays=new Set(dailyRows.map(row=>String(row.day)));
+  const missingDays=dailyCalendarDays(fromDay,throughDay).filter(day=>!observedDays.has(day)).length;
   const cycleQuery = useQuery(
     () => db!.rpc('billing_usage', {p_device_id:device!.id}),
     [device?.id,billingDay,billingTimezone],
@@ -461,8 +464,10 @@ export function Network() {
   const cycleBytes=currentTotals?.total??null;
   const cycleStartStr=String(billing.cycle_start??'—');
   const cycleEndStr=String(billing.cycle_end??'—');
+  const quotaEstimated=Boolean(currentTotals&&(currentTotals.uncertain>0||currentTotals.unallocatedDays>0));
   const quotaPct = quotaGb > 0 && cycleBytes !== null ? (cycleBytes / (quotaGb * 1e9)) * 100 : null;
-  const todayTraffic = sumTrafficBytes(dailyRows.filter((row) => row.day === asOfDay).map((row) => ({
+  const displayedDay=throughDay<asOfDay?throughDay:asOfDay;
+  const displayedDayTraffic = sumTrafficBytes(dailyRows.filter((row) => row.day === displayedDay).map((row) => ({
     rx_bytes_delta: num(row.rx_bytes),
     tx_bytes_delta: num(row.tx_bytes),
   })));
@@ -481,14 +486,14 @@ export function Network() {
           <Stat
             label="Billing cycle consumed"
             value={cycleBytes !== null ? fmt(cycleBytes / 1e9, ' GB', 2) : '—'}
-            sub={cycleBytes !== null ? `${fmt(Math.max(0, quotaGb - cycleBytes / 1e9), ' GB', 2)} left of ${quotaGb} GB` : `Since ${cycleStartStr}`}
+            sub={cycleBytes !== null ? `${quotaEstimated?'Estimated ':''}${fmt(Math.max(0, quotaGb - cycleBytes / 1e9), ' GB', 2)} left of ${quotaGb} GB` : `Since ${cycleStartStr}`}
             tone={quotaPct !== null && quotaPct >= 95 ? 'bad' : quotaPct !== null && quotaPct >= 80 ? 'warn' : 'default'}
           />
         ) : (
           <Stat
-            label="Today consumed"
-            value={bytes(todayTraffic?.total)}
-            sub={todayTraffic ? `↓ ${bytes(todayTraffic.rx)} · ↑ ${bytes(todayTraffic.tx)}${todayTraffic.total === null ? ' · incomplete data' : ''}` : 'Today is outside the selected range or usage is unavailable'}
+            label={displayedDay===asOfDay?"Today consumed":"Selected day consumed"}
+            value={bytes(displayedDayTraffic?.total)}
+            sub={displayedDayTraffic ? `${displayedDay===asOfDay?'':displayedDay+' · '}↓ ${bytes(displayedDayTraffic.rx)} · ↑ ${bytes(displayedDayTraffic.tx)}${displayedDayTraffic.total === null ? ' · incomplete data' : ''}` : `No usage observations for ${displayedDay}`}
           />
         )}
       </div>
@@ -507,7 +512,7 @@ export function Network() {
             <div className="billing-breakdown">
               <div><span>Downloaded</span><strong>{fmt(currentTotals.rx===null?null:currentTotals.rx/1e9,' GB',2)}</strong></div>
               <div><span>Uploaded</span><strong>{fmt(currentTotals.tx===null?null:currentTotals.tx/1e9,' GB',2)}</strong></div>
-              <div><span>{quotaGb>0?'Remaining allowance':'Plan allowance'}</span><strong>{quotaGb>0?fmt(cycleBytes===null?null:Math.max(0,quotaGb-cycleBytes/1e9),' GB',2):'Unlimited / unset'}</strong></div>
+              <div><span>{quotaGb>0?(quotaEstimated?'Estimated remaining allowance':'Remaining allowance'):'Plan allowance'}</span><strong>{quotaGb>0?fmt(cycleBytes===null?null:Math.max(0,quotaGb-cycleBytes/1e9),' GB',2):'Unlimited / unset'}</strong></div>
             </div>
             <DataTable data={currentBilling} columns={[
               {key:'role',label:'Uplink',render:v=>v==='usbwan'?'USB WAN':'WAN'},
@@ -519,7 +524,7 @@ export function Network() {
             {currentTotals.importedDays>0&&<p className="notice">Includes a reconciled adjustment from {currentTotals.importedDays} imported UTC interface-day records. Already recovered quarter-hour usage is subtracted once. Daily local-time totals and archived UTC totals below overlap; do not add them.</p>}
             {currentTotals.unallocatedDays>0&&<p className="notice warn">{currentTotals.unallocatedDays} imported interface-day records cannot be fully assigned to this billing cycle; totals may be incomplete.</p>}
           </> : <Empty title="No billing-cycle observations">Totals begin when the new bandwidth ledger receives telemetry.</Empty>}
-        {previousTotals && <div className="previous-billing"><div><span>Previous billing cycle</span><strong>{fmt(previousTotals.total===null?null:previousTotals.total/1e9,' GB',2)}</strong></div><span className="small muted">{String(billing.previous_start??'—')} → {cycleStartStr} (end exclusive)</span></div>}
+        {previousTotals && <div className="previous-billing"><div><span>Previous billing cycle</span><strong>{fmt(previousTotals.total===null?null:previousTotals.total/1e9,' GB',2)}</strong></div><span className="small muted">{String(billing.previous_start??'—')} → {cycleStartStr} (end exclusive){previousTotals.unallocatedDays>0?' · Imported boundary data could not be allocated':''}{previousTotals.importedDays>0?' · Includes reconciled imports':''}</span></div>}
       </Card>
 
       <div className="two-col">
@@ -545,7 +550,8 @@ export function Network() {
           emptyMessage="Daily WAN byte totals appear after the router uploads observations in this range."
         >
           <div className="stack">
-            <DailyTrafficChart rows={dailyRows} billingTimezone={billingTimezone} />
+            <DailyTrafficChart rows={dailyRows} billingTimezone={billingTimezone} fromDay={fromDay} throughDay={throughDay} />
+            {missingDays>0&&<p className="small muted">{missingDays} calendar {missingDays===1?'day has':'days have'} no quarter-hour ledger observations. Blank dates are not zero usage. {importedRows.length>0?'See imported UTC daily usage below for earlier records.':''}</p>}
             <DataTable
               data={dailyRows}
               columns={[
@@ -569,13 +575,13 @@ export function Network() {
                 },
                 {
                   key: 'coverage_s',
-                  label: 'Coverage',
+                  label: 'Observed hours',
                   render: (v) => {
                     const sec = num(v);
                     const hrs = sec !== null ? sec / 3600 : null;
                     return (
                       <span className="mono">
-                        {hrs !== null ? `${fmt(hrs, ' h')} (${fmt(Math.min(100, (sec! / 86400) * 100), '%', 0)})` : '—'}
+                        {hrs !== null ? `${fmt(hrs, ' h')}` : '—'}
                       </span>
                     );
                   },
@@ -586,7 +592,7 @@ export function Network() {
         </QueryState>
       </Card>
 
-      {(importedQuery.loading||importedQuery.error||importedRows.length>0)&&<Card title="Imported daily usage (UTC)" description="Original pre-cutover day-precision records. These overlap the recovered local-time ledger and must not be added to it. The cutover day is partial; local midnight allocation cannot be reconstructed for expired raw history." action={<Export data={importedQuery.isCurrent&&!importedQuery.loading&&!importedQuery.error?importedRows:[]} name="imported-utc-usage"/>}>
+      {(importedQuery.loading||importedQuery.error||importedQuery.refreshError||importedRows.length>0)&&<Card title="Imported daily usage (UTC)" description="Original pre-cutover day-precision records. These overlap the recovered local-time ledger and must not be added to it. The cutover day is partial; local midnight allocation cannot be reconstructed for expired raw history." action={<Export data={importedQuery.isCurrent&&!importedQuery.loading&&!importedQuery.error?importedRows:[]} name="imported-utc-usage"/>}>
         <QueryState {...importedQuery} empty={!importedRows.length} emptyTitle="No imported records">
           <DailyTrafficChart rows={importedRows} billingTimezone="UTC" imported/>
           <DataTable data={importedRows} columns={[

@@ -249,10 +249,10 @@ export function HistoryChart({
   );
 }
 
-export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=false }: { rows: Row[]; billingTimezone: string; imported?:boolean }) {
+export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=false, fromDay, throughDay }: { rows: Row[]; billingTimezone: string; imported?:boolean; fromDay?:string; throughDay?:string }) {
   return (
     <Suspense fallback={<div className="loading">Loading chart…</div>}>
-      <Chart data={NO_SAMPLES} dailyRows={dailyRows} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
+      <Chart data={NO_SAMPLES} dailyRows={dailyRows} dailyFrom={fromDay} dailyThrough={throughDay} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
     </Suspense>
   );
 }
