@@ -86,9 +86,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
+          set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python3 scripts/release-current.py "$RELEASE_TAG"
       - name: Ensure PostgreSQL client is available
-        run: command -v psql
+        run: command -v psql || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
       - name: Verify target environment and database
         env:
           CHANNEL: ${{ needs.verify.outputs.channel }}
