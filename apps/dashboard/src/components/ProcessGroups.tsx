@@ -5,6 +5,7 @@ import { Card, Empty } from './ui/primitives';
 export function ProcessGroups({ detail }: { detail: Row }) {
   const accounting = object(detail.process_accounting);
   const groups = rows(detail.process_groups);
+  const dependencies=rows(detail.package_dependencies);
   const scanned = num(accounting.scanned);
   const measured = num(accounting.pss_measured);
   const total = num(accounting.measured_pss_kb);
@@ -19,10 +20,19 @@ export function ProcessGroups({ detail }: { detail: Row }) {
         const children = rows(g.members);
         const count = num(g.count) ?? 0;
         const pssCount = num(g.pss_count) ?? 0;
+        const relationship=dependencies.find(d=>d.package===g.package);
+        const linked=Array.isArray(relationship?.running_dependencies)?relationship.running_dependencies:[];
+        const related=groups.filter(row=>row!==g&&typeof row.package==='string'&&linked.includes(row.package));
+        const relatedPss=[g,...related].every(row=>num(row.pss_kb)!==null&&num(row.pss_count)===num(row.count))
+          ? [g,...related].reduce((sum,row)=>sum+(num(row.pss_kb)??0),0):null;
         return <details key={String(g.kind) + ':' + String(g.name)} className="panel">
           <summary><strong>{String(g.name)}</strong> · {count} {count === 1 ? 'process' : 'processes'} · {pssCount > 0 ? `${mib(num(g.pss_kb))} ${pssCount === count ? 'PSS' : 'partial PSS'}` : 'PSS unavailable'} · {mib(num(g.rss_kb))} RSS</summary>
           <p className="small muted">{g.kind === 'service' ? 'procd service' : 'Process ancestry'} · {typeof g.package === 'string' ? `Package: ${g.package}` : 'Package ownership unavailable'}</p>
-          {children.length > 0 && <DataTable data={children} columns={[
+          {relationship && <div className="small muted">
+            {related.length>0 ? <>Running package dependencies: {related.map(row=>String(row.name)).join(', ')}. Combined measured PSS: {mib(relatedPss)}. This inclusive view overlaps other service groups; do not sum it.</> : 'No separately measured running dependency service found.'}
+            {Boolean(relationship.limited)||Number(relationship.unresolved_references)>0 ? ' Dependency graph is partial (virtual or bounded entries).' : ''}
+          </div>}
+          {children.length > 0 && <DataTable data={children.map(member=>({...member,id:String(member.pid)}))} columns={[
             {key:'name',label:'Process'}, {key:'pid',label:'PID'}, {key:'ppid',label:'Parent PID'},
             {key:'pss_kb',label:'PSS',render:v=>mib(num(v))}, {key:'rss_kb',label:'RSS',render:v=>mib(num(v))},
           ]}/>}

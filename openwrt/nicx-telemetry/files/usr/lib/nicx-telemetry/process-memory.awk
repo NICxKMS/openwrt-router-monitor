@@ -42,7 +42,7 @@ BEGIN {
         split(line,fields,/[[:space:]]+/)
         if(fields[1] ~ /^[0-9]+$/ && safe(fields[2])) {
             owner[fields[1]]=fields[2]
-            if(safe(fields[3])&&fields[3]!="-")pkg[fields[2]]=fields[3]
+            if(fields[3]~/^[A-Za-z0-9_.:+@~-]+$/&&length(fields[3])<=160&&fields[3]!="-")pkg[fields[2]]=fields[3]
         }
     }
     close(map)
@@ -64,7 +64,9 @@ function group(pid,    cur,depth,root) {
     cur=pid;root=pid
     for(depth=0;depth<32;depth++) {
         if(cur in owner) return "service:" owner[cur]
-        if(!(cur in pp)||pp[cur]<=1||pp[cur]==cur||!(pp[cur] in n)) break
+        if(!(cur in pp)||pp[cur]<=1||pp[cur]==cur) break
+        if(pp[cur] in owner) return "service:" owner[pp[cur]]
+        if(!(pp[cur] in n)) break
         root=pp[cur];cur=root
     }
     return "process:" n[root]

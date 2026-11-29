@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { MonitorProvider, useMonitor } from './lib/data';
-import { date, nowRange, relativeAge, toLocalDateTimeInput } from './lib/model';
+import { date, nowRange, relativeAge, toLocalDateTimeInput, object, num } from './lib/model';
 import { Button, Card, Empty, Input, Notice } from './components/ui/primitives';
 import { ObservationTime } from './components/Shared';
 import { ActionButton, ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
@@ -261,7 +261,10 @@ function Shell() {
   const current = pages.find((p) => p.name === page) || pages[0];
   const Page = current.component;
   const seen = device?.last_seen_at ? Date.parse(device.last_seen_at) : null;
-  const offlineThresholdMs = Math.max(120000, Number(device?.config.upload_interval || 60) * 3000);
+  const reportedUpload = range.live ? num(object(latest?.detail?.cadence).upload_s) : null;
+  const expectedUpload = reportedUpload !== null && reportedUpload >= 15 && reportedUpload <= 900
+    ? reportedUpload : Math.min(Number(device?.config.upload_interval || 60), Number(device?.config.sample_interval || 10) * 10);
+  const offlineThresholdMs = Math.max(120000, expectedUpload * 3000);
   const online = !!seen && Date.now() - seen < offlineThresholdMs;
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
 
@@ -552,7 +555,7 @@ function Shell() {
                   <div className="notice warn" role="status">
                     <strong>Router offline or delayed:</strong> Last contact was{' '}
                     {device.last_seen_at ? `${relativeAge(device.last_seen_at)} (${date(device.last_seen_at, zone, true)})` : 'never recorded'}.
-                    Expected upload cadence is every {Number(device.config.upload_interval || 60)}s. Values below show the last received snapshot, not
+                    Expected upload cadence is every {expectedUpload}s. Values below show the last received snapshot, not
                     live readings.
                   </div>
                 )}

@@ -4,13 +4,13 @@ PKG_NAME:=nicx-telemetry
 PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),1.0.0)
 PKG_RELEASE:=$(if $(NICX_MONITOR_RELEASE_VERSION),1,10)
 PKG_LICENSE:=MIT
-PKGARCH:=all
 
 include $(INCLUDE_DIR)/package.mk
 
 define Package/nicx-telemetry
   SECTION:=net
   CATEGORY:=Network
+  PKGARCH:=all
   TITLE:=Outbound privacy-conscious router telemetry
   DEPENDS:=+curl +ca-bundle +jshn +jsonfilter +ubus +uci +rpcd +coreutils-stat
 endef

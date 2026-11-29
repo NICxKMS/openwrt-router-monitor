@@ -71,7 +71,7 @@ collect_service_roots() (
         done
         if [ "$#" -gt 0 ];then
             timeout 3 apk info -W "$@" 2>/dev/null | head -c 16384 > "$STATE/service-owners"
-            awk 'FILENAME==ARGV[1] {if($2=="is"&&$3=="owned"&&$4=="by"&&$5~/^[A-Za-z0-9_.:+@-]+$/){name=$1;sub(/^.*\//,"",name);pkg[name]=$5}next} {if($2 in pkg)$3=pkg[$2];print}' "$STATE/service-owners" "$STATE/service-roots" > "$STATE/service-roots.new"
+            awk 'FILENAME==ARGV[1] {if($2=="is"&&$3=="owned"&&$4=="by"&&$5~/^[A-Za-z0-9_.:+@~-]+$/){name=$1;sub(/^.*\//,"",name);pkg[name]=$5}next} {if($2 in pkg)$3=pkg[$2];print}' "$STATE/service-owners" "$STATE/service-roots" > "$STATE/service-roots.new"
             mv "$STATE/service-roots.new" "$STATE/service-roots";rm -f "$STATE/service-owners"
         fi
     fi
@@ -81,12 +81,23 @@ collect_processes() {
     # Avoid expensive smaps walks under memory or CPU pressure; RSS still collected.
     [ "${adaptive_active:-0}" != 1 ] || read_pss=0
     collect_service_roots
+    # Read only bounded installed-package metadata. This is separate from process
+    # attribution, so package relationships never alter global measured RAM.
+    if [ -r /lib/apk/db/installed ] && [ -s "$STATE/service-roots" ] &&
+       [ "$(wc -c < /lib/apk/db/installed)" -le 4194304 ] &&
+       timeout 3 awk -f "$LIB/package-dependencies.awk" /lib/apk/db/installed "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
+       [ "$(wc -c < "$STATE/packages.new")" -le 11000 ];then
+        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
+    else
+        printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new"
+        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
+    fi
     if ! timeout 6 awk -v read_pss="$read_pss" -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
        ! timeout 2 awk -v read_pss=0 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
     fi
     if [ "$(wc -c < "$STATE/process-memory.json")" -gt 10500 ];then
-        timeout 2 awk -v read_pss=0 -v summary_only=1 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null ||
+        timeout 6 awk -v read_pss="$read_pss" -v summary_only=1 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null ||
             printf '{"process_accounting":{"reason":"scan exceeded size limit"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
     fi
     timeout 3 cat /proc/stat /proc/[0-9]*/stat 2>/dev/null | head -c 262144 |
@@ -159,6 +170,21 @@ procd_service_status() {
 }
 . "$LIB/system-detail.sh"
 
+collect_hardware_detail() {
+    local fragment qdisc
+    : > "$STATE/irq.previous.new"
+    if [ -r /proc/interrupts ] && timeout 2 awk -v state="$STATE/irq.previous" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
+        [ ! -f "$STATE/irq.previous.new" ] || mv "$STATE/irq.previous.new" "$STATE/irq.previous"
+    else printf '{"irq_rows":[]}\n' > "$STATE/irq.json";fi
+    qdisc=null
+    if command -v tc >/dev/null && (ulimit -f 64;timeout 3 tc -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
+        qdisc=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw")
+    fi
+    rm -f "$STATE/qdisc.raw"
+    read -r fragment < "$STATE/irq.json";uptime_now
+    printf '{"hardware":%s,"qdiscs":%s,"hardware_uptime_s":%s}\n' "$fragment" "$qdisc" "$uptime" > "$STATE/hardware.new"
+    mv "$STATE/hardware.new" "$STATE/hardware.json";: > "$STATE/hardware.dirty"
+}
 collect_detail() {
     detect_policy_services
     json_init
@@ -251,6 +277,7 @@ collect_detail() {
     cpu_fragment=${cpu_fragment#*,}
     printf '%s,"cpu":{%s}\n' "${detail_fragment%\}}" "$cpu_fragment" > "$STATE/detail.new"
     mv "$STATE/detail.new" "$STATE/detail.json";: > "$STATE/detail.dirty"
+    collect_hardware_detail
 }
 collect_inventory() {
     board=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192)
@@ -364,13 +391,14 @@ collect_sample() {
     # Keep it in the base sample even when extended collector data exceeds its bound.
     set_cadence 30 120;connectivity_cadence=$scheduled_interval
     set_cadence "${detail_interval:-300}" 3600;detail_cadence=$scheduled_interval
-    printf ',"cadence":{"sample_s":%s,"connectivity_s":%s,"detail_s":%s}' \
-        "${effective_sample_interval:-${sample_interval:-10}}" "$connectivity_cadence" "$detail_cadence" >> "$STATE/sample"
+    sample_upload=${upload_interval:-60};sample_cap=$((${sample_interval:-10} * 10));[ "$sample_upload" -le "$sample_cap" ] || sample_upload=$sample_cap
+    printf ',"cadence":{"sample_s":%s,"connectivity_s":%s,"detail_s":%s,"upload_s":%s}' \
+        "${effective_sample_interval:-${sample_interval:-10}}" "$connectivity_cadence" "$detail_cadence" "$sample_upload" >> "$STATE/sample"
     # Fit each slow snapshot independently. A large snapshot is retried on the
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample")
-    for part in detail process wifi connectivity;do
+    for part in detail process wifi connectivity hardware packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         size=${#fragment}
@@ -387,5 +415,5 @@ collect_sample() {
     enqueue s "$STATE/sample"
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming"
+    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming" "$STATE/hardware.consuming" "$STATE/packages.consuming"
 }

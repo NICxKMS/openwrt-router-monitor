@@ -56,6 +56,13 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
           ]} columns={[{ key: 'label', label: 'Counter' }, { key: 'count', label: 'Count' }]} />
         </Card>
       </div>
+      {rows(object(detail.hardware).irq_rows).length>0 && <Card title="Network interrupt distribution" description="Counts since boot and per-core changes between diagnostic snapshots. Qualcomm/network IRQ actions only." action={<CollectorLag uptimeKey="hardware_uptime_s" label="IRQ" />}>
+        <DataTable data={rows(object(detail.hardware).irq_rows).map(r=>({...r,id:String(r.irq)}))} columns={[
+          {key:'irq',label:'IRQ'},{key:'action',label:'Action'},
+          {key:'counts',label:'Per-core counts',render:v=>Array.isArray(v)?v.join(' / '):'—'},
+          {key:'delta',label:'Per-core interval changes',render:v=>Array.isArray(v)?v.map(n=>n??'—').join(' / '):'—'},
+        ]}/>
+      </Card>}
       {frequencies.length > 0 && <Card title="CPU frequency" action={<CollectorLag uptimeKey="detail_uptime_s" label="Frequency" />}>
         <DataTable data={frequencies} columns={[
           { key: 'policy', label: 'Policy' },

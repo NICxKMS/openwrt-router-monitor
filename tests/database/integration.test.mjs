@@ -446,6 +446,7 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
   const latest=(await q('select seq,detail from public.device_latest where device_id=$1',[id]))[0];
   assert.equal(Number(latest.seq),3);assert.deepEqual(latest.detail,{memory:{foo:7},wifi:{bar:9}});
   const roll=(await q('select sample_count,cpu_sum,cpu_min,cpu_max,rx_delta_count,tx_delta_count,rx_bytes,tx_bytes from public.metric_rollups where device_id=$1 and resolution_s=60',[id]))[0];
+  assert.notEqual(roll.tx_bytes,null);
   assert.deepEqual([roll.sample_count,roll.cpu_sum,roll.cpu_min,roll.cpu_max,roll.rx_delta_count,roll.tx_delta_count,roll.rx_bytes,roll.tx_bytes].map(Number),[3,60,10,30,2,3,200,0]);
   assert.equal((await rpc('ingest_batch',[credential,b])).duplicate,true);
   assert.equal((await q('select count(*)::int n from batch_writes'))[0].n,7);
@@ -460,7 +461,11 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
 
 test('minute maintenance checks alerts but only runs retention every five minutes or under pressure',async()=>{
  await q("update private.maintenance_state set last_retention_at=now(),last_run_at=now() where singleton");
- assert.equal((await rpc('maintenance_tick',[])).retention_ran,false);
+ const offline=(await q("insert into public.devices(owner_id,name,last_seen_at) values($1,'OFFLINE TICK',now()-interval '1 hour') returning id",[owner]))[0].id;
+ try{
+  assert.equal((await rpc('maintenance_tick',[])).retention_ran,false);
+  assert.equal((await q("select count(*)::int n from public.alerts where device_id=$1 and rule_key='offline' and resolved_at is null",[offline]))[0].n,1);
+ }finally{await q('delete from public.devices where id=$1',[offline]);}
  await q("update private.maintenance_state set last_retention_at=now()-interval '6 minutes' where singleton");
  assert.equal((await rpc('maintenance_tick',[])).retention_ran,true);
  assert.equal((await rpc('maintenance_tick',[])).retention_ran,false);
@@ -519,18 +524,30 @@ test('billing day 8 in India splits a straddling interval and survives raw delet
 
 test('incremental history retains the selected full-window resolution and owner isolation',async()=>{
  const id=(await q("insert into public.devices(owner_id,name) values($1,'TAIL FIXTURE') returning id",[owner]))[0].id;
- const t=Math.floor(Date.now()/60000)*60000;
+ const t=Math.floor(Date.now()/900000)*900000-900000;
  try{
-  for(const [seq,offset] of [[1,-180],[2,-120],[3,-60]]){
+  for(const [seq,offset] of [[1,-60],[2,60],[3,120]]){
    await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct) values($1,$2,$3,$4,$5,$6)',[id,boot,seq,new Date(t+offset*1000),seq*10,seq*10]);
    await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
   }
   await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
-  const from=new Date(t-6*3600000),to=new Date(t),tail=new Date(t-120000);
+  const from=new Date(t-3*86400000),to=new Date(t+300000),tail=new Date(t+120000);
   const whole=await rpc('history',[id,from,to]);
   const delta=await rpc('history_tail',[id,from,to,tail]);
-  assert.equal(whole.length,3);assert.deepEqual(delta,whole.slice(1));
+  assert.equal(whole.length,2);assert.equal(delta.length,1);assert.deepEqual(delta,whole.slice(1));
   await db.exec("set request.jwt.claim.sub='"+other+"'");
   await assert.rejects(rpc('history_tail',[id,from,to,tail]),/owned/i);
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('quota breach survives an incomplete new ledger and clears when quota is disabled',async()=>{
+ const id=(await q(`insert into public.devices(owner_id,name,config) values($1,'PARTIAL QUOTA','{"monthly_quota_gb":1}') returning id`,[owner]))[0].id;
+ try{
+  await q("select private.set_alert($1,'monthly_quota',true,'Existing quota breach')",[id]);
+  await rpc('maintenance_tick',[]);
+  assert.equal((await q("select count(*)::int n from public.alerts where device_id=$1 and rule_key='monthly_quota' and resolved_at is null",[id]))[0].n,1);
+  await q(`update public.devices set config=config||'{"monthly_quota_gb":0}' where id=$1`,[id]);
+  await rpc('maintenance_tick',[]);
+  assert.equal((await q("select count(*)::int n from public.alerts where device_id=$1 and rule_key='monthly_quota' and resolved_at is null",[id]))[0].n,0);
+ }finally{await q('delete from public.devices where id=$1',[id]);}
 });

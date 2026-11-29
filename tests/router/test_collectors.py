@@ -146,6 +146,36 @@ class Collectors(unittest.TestCase):
             self.assertEqual(data['process_accounting']['pss_measured'],0)
             self.assertIsNone(data['process_accounting']['measured_pss_kb'])
 
+    def test_running_package_dependency_graph_is_bounded_and_nonadditive(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            installed=root/'installed'
+            installed.write_text('P:package-a\nV:1.0-r1\nD:package-b>=1 so:libunknown.so.0\n\nP:package-b\nV:1.0-r1\nD:package-c package-a\n\nP:package-c\nV:1.0-r1\n\n')
+            services=root/'services';services.write_text('101 a package-a-1.0-r1\n102 b package-b-1.0-r1\n103 c package-c-1.0-r1\n')
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            data=json.loads(subprocess.check_output(args+['-f',str(LIB/'package-dependencies.awk'),str(installed),str(services)],text=True))
+            a=next(x for x in data['package_dependencies'] if x['package']=='package-a-1.0-r1')
+            self.assertEqual(set(a['running_dependencies']),{'package-b-1.0-r1','package-c-1.0-r1'})
+            self.assertEqual(a['unresolved_references'],1)
+            self.assertFalse(a['limited'])
+
+    def test_qdisc_allowlist_and_counters(self):
+        source="qdisc cake 8001: dev wan root bandwidth 30Mbit\n Sent 1200 bytes 12 pkt (dropped 0, overlimits 5 requeues 2)\nqdisc fq_codel 8002: dev ifb4wan root\n Sent 99 bytes 1 pkt (dropped 1, overlimits 0 requeues 0)\nqdisc mq 0: dev eth0 root\n Sent 200 bytes 2 pkt (dropped 3, overlimits 4 requeues 5)\n"
+        values=json.loads(self.run_awk('qdisc-detail.awk',source))
+        self.assertEqual([(v['interface'],v['drops'],v['overlimits']) for v in values],[('wan','0','5'),('ifb4wan','1','0')])
+
+    def test_irq_distribution_uses_per_core_delta_and_ignores_other_devices(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'irq')
+            fixture=" CPU0 CPU1 CPU2 CPU3\n101: 100 20 30 40 GIC 0001:01:00.0 DP_EXT_IRQ\n97: 10 0 0 1 GIC 0001:01:00.0 ce1\n55: 1 2 3 4 GIC private-name\n"
+            first=json.loads(self.run_awk('irq-detail.awk',fixture,state=state))
+            self.assertEqual(first['irq_rows'][0]['delta'],[None,None,None,None])
+            pathlib.Path(state+'.new').replace(state)
+            second=json.loads(self.run_awk('irq-detail.awk',fixture.replace('100 20 30 40','120 25 30 1'),state=state))
+            self.assertEqual(second['irq_rows'][0]['delta'],[20,5,0,None])
+            self.assertNotIn('private-name',json.dumps(second))
+            self.assertNotIn('0001:',json.dumps(second))
+
     def test_memory_and_pressure(self):
         r = json.loads(self.run_awk('memory.awk', 'MemTotal: 500000 kB\nMemFree: 12000 kB\nMemAvailable: 140000 kB\nSlab: 12000 kB\nSReclaimable: 8000 kB\nSUnreclaim: 4000 kB\nCached: 30000 kB\n'))
         self.assertEqual(r['mem_available_kb'], 140000)

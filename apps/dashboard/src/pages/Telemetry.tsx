@@ -703,6 +703,12 @@ export function Network() {
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
+      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
+        {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
+          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
+          {key:'packets',label:'Packets'},{key:'drops',label:'Drops'},{key:'overlimits',label:'Overlimits'},{key:'requeues',label:'Requeues'},
+        ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
+      </Card>
       <Card title={quotaGb > 0 ? "Monthly internet quota" : "Monthly internet usage"}
         description={`Billing cycle ${cycleStartStr} → ${cycleEndStr} (end exclusive), ${billingTimezone}. Decimal GB matches ISP quota units.`}>
         <div className="tile-row-top" style={{ marginBottom: 10 }}>
@@ -717,7 +723,6 @@ export function Network() {
             <div className="stats">
               <Stat label="Cycle downloaded" value={bytes(currentTotals.rx)} />
               <Stat label="Cycle uploaded" value={bytes(currentTotals.tx)} />
-              <Stat label="Previous cycle observed" value={bytes(previousTotals?.total ?? null)} sub={String(billing.previous_start??'—')} />
             </div>
             <DataTable data={currentBilling} columns={[
               {key:'role',label:'Uplink',render:v=>v==='usbwan'?'USB WAN':'WAN'},
@@ -727,6 +732,7 @@ export function Network() {
             ]}/>
             <p className="small muted">Missing observations, counter resets, delayed clocks, or proportional allocation across bucket boundaries may understate or approximate totals. {currentTotals.uncertain} uncertain bucket contributions. Old UTC-only history is not included in the new billing ledger.</p>
           </> : <Empty title="No billing-cycle observations">Totals begin when the new bandwidth ledger receives telemetry.</Empty>}
+        {previousTotals && <Stat label="Previous cycle observed" value={bytes(previousTotals.total)} sub={String(billing.previous_start??'—')} />}
       </Card>
 
       <Card
