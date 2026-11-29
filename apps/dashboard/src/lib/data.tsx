@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
-import { nowRange, historyResolution, mergeHistoryTail, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
+import { nowRange, summaryRefreshBucket, historyResolution, mergeHistoryTail, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
 
 interface Store {
   session: Session;
@@ -79,6 +79,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const [history, setHistory] = useState<Sample[]>([]);
   const [openAlerts, setOpenAlerts] = useState<AlertRecord[]>([]);
   const [alertsDevice,setAlertsDevice]=useState('');
+  const alertCache=useRef<{key:string;epoch:number;manual:number;at:number;rows:AlertRecord[]}|null>(null);
   const [range, setRange] = useState<TimeRange>(() => {
     const stored = readPreference<TimeRange | null>('range', null);
     return stored && typeof stored.hours === 'number' && Number.isFinite(Date.parse(stored.from)) && Number.isFinite(Date.parse(stored.to))
@@ -160,6 +161,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   // Background ticks advance live reads. Frozen reads retry only after an initial failure.
   const liveTick = range.live ? tick : 0;
   const metricRetry = range.live ? 0 : historyRetry;
+  const deviceReadBucket=range.live?summaryRefreshBucket(Date.now(),60):0;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -169,12 +171,12 @@ export function MonitorProvider({ session, children }: { session: Session; child
   useEffect(() => {
     retryDeviceRead.current = false;
     let active = true;
-    const work = withTimeout(
-      db!
+    const controller=new AbortController();
+    const request=db!
         .from('devices')
         .select('id,name,model,created_at,last_seen_at,last_boot_id,revoked_at,dropped_samples,dropped_logs,storage_degraded_at,config')
-        .order('created_at'),
-    )
+        .order('created_at');
+    const work = withTimeout(typeof request.abortSignal==='function'?request.abortSignal(controller.signal):request)
       .then(({ data, error }) => {
         if (!active) throw new Error('Refresh superseded by a newer request.');
         if (error) {
@@ -194,14 +196,16 @@ export function MonitorProvider({ session, children }: { session: Session; child
         throw error;
       })
       .finally(() => {
+        controller.abort();
         if (active) setLoading(false);
       });
     track('core-devices', work);
     void work.catch(() => {});
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [session.user.id, liveTick, deviceEpoch, manualEpoch, range.live, track]);
+  }, [session.user.id, deviceReadBucket, deviceEpoch, manualEpoch, range.live, track]);
 
   // Coalesce polling fallback with Realtime/manual refreshes so they never double-fetch back to back.
   useEffect(() => {
@@ -231,10 +235,17 @@ export function MonitorProvider({ session, children }: { session: Session; child
       setAlertsDevice('');
       loadedWindowRef.current = '';
       historyCache.current=null;
+      alertCache.current=null;
       return;
     }
     const windowKey = `${device.id}:${rangeKey}`;
     let active = true;
+    const controller=new AbortController();
+    // Cancel stale network reads when changing device/window or unmounting.
+    const cancellable=<T extends PromiseLike<unknown>>(request:T):T=>{
+      const builder=request as T & {abortSignal?:(signal:AbortSignal)=>T};
+      return typeof builder.abortSignal==='function'?builder.abortSignal(controller.signal):request;
+    };
     const query = async () => {
       try {
         const current = range.live ? nowRange(range.hours) : range;
@@ -248,21 +259,27 @@ export function MonitorProvider({ session, children }: { session: Session; child
           toMs>=cache.to&&Date.now()-cache.fullAt<300000&&tailStart>fromMs&&tailStart<toMs&&
           cache.rows.length>0&&cache.rows.every(row=>Number.isFinite(Date.parse(String(row.bucket))));
         const historyArgs={p_device_id:device.id,p_from:current.from,p_to:current.to};
-        const historyRequest=incremental
+        const historyRequest=cancellable(incremental
           ?db!.rpc('history_tail',{...historyArgs,p_tail_from:new Date(tailStart).toISOString()})
-          :db!.rpc('history',historyArgs);
+          :db!.rpc('history',historyArgs));
         const event=realtimeLatest.current;
         realtimeLatest.current=null;
         const latestRequest=range.live&&pendingManual.current===0&&event?.deviceId===device.id&&currentEvent(event.sample,lastLatest.current?.deviceId===device.id?lastLatest.current.sample:null)
           ?Promise.resolve({data:event.sample,error:null})
-          :db!.from('device_latest').select('*').eq('device_id',device.id).maybeSingle();
+          :cancellable(db!.from('device_latest').select('*').eq('device_id',device.id).maybeSingle());
+        const cachedAlerts=alertCache.current;
+        const reuseAlerts=cachedAlerts?.key===windowKey&&cachedAlerts.epoch===alertEpoch&&cachedAlerts.manual===manualEpoch&&Date.now()>=cachedAlerts.at&&Date.now()-cachedAlerts.at<60000;
+        const alertsRequest=reuseAlerts?Promise.resolve({data:cachedAlerts.rows,error:null}):cancellable(db!
+          .from('alerts')
+          .select('id,device_id,rule_key,severity,message,opened_at,resolved_at,acknowledged_at')
+          .eq('device_id',device.id).is('resolved_at',null).order('opened_at',{ascending:false}).limit(25));
         const [latestResult, historyResult, snapshotResult, alertsResult] = await withTimeout(
           Promise.all([
             latestRequest,
             historyRequest,
             range.live
               ? Promise.resolve({ data: null, error: null })
-              : db!
+              : cancellable(db!
                   .from('metric_samples')
                   .select('*')
                   .eq('device_id', device.id)
@@ -271,17 +288,11 @@ export function MonitorProvider({ session, children }: { session: Session; child
                   .order('effective_at', { ascending: false })
                   .order('seq', { ascending: false })
                   .limit(1)
-                  .maybeSingle(),
-            db!
-              .from('alerts')
-              .select('id,device_id,rule_key,severity,message,opened_at,resolved_at,acknowledged_at')
-              .eq('device_id', device.id)
-              .is('resolved_at', null)
-              .order('opened_at', { ascending: false })
-              .limit(25),
+                  .maybeSingle()),
+            alertsRequest,
           ]),
         );
-        if(active&&alertsResult.error)setAlertsDevice('');
+        if(active&&alertsResult.error){setAlertsDevice('');alertCache.current=null;}
         const error = latestResult.error || historyResult.error || snapshotResult.error || alertsResult.error;
         if (error) throw new Error(error.message);
         if (!active) throw new Error('Refresh superseded by a newer request.');
@@ -302,6 +313,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
         setHistory((prev) => (sameSnapshot(prev, nextHistory) ? prev : nextHistory));
         const alertRows = Array.isArray(alertsResult.data) ? (alertsResult.data as AlertRecord[]) : [];
         const nextAlerts = alertRows.filter((a) => a && typeof a.id === 'string' && !a.resolved_at);
+        if(!reuseAlerts)alertCache.current={key:windowKey,epoch:alertEpoch,manual:manualEpoch,at:Date.now(),rows:nextAlerts};
         setAlertsDevice(device.id);
         setOpenAlerts((prev) => (sameSnapshot(prev, nextAlerts) ? prev : nextAlerts));
         setLastRefreshAt(new Date().toISOString());
@@ -309,16 +321,18 @@ export function MonitorProvider({ session, children }: { session: Session; child
         if (active) {
           retryHistoryRead.current = !range.live && loadedWindowRef.current !== windowKey;
           setAlertsDevice('');
+          alertCache.current=null;
           setMetricError(actionError(error));
         }
         throw error;
       }
     };
-    const work = query();
+    const work = query().finally(()=>controller.abort());
     track('core-metrics', work);
     void work.catch(() => {});
     return () => {
       active = false;
+      controller.abort();
     };
   }, [device?.id, liveTick, metricRetry, range, rangeKey, manualEpoch, alertEpoch, track]);
 

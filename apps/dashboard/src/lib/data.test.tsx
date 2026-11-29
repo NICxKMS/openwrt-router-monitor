@@ -179,3 +179,21 @@ it('coalesces a burst of latest-row events and nearby fallback polling into one 
  await act(()=>vi.advanceTimersByTimeAsync(30000));
  expect(mock.rpc).toHaveBeenCalledTimes(initial+2);
 });
+
+
+it('keeps device and alert reads slower than live telemetry and refreshes explicitly',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));writePreference('refresh-seconds',30);
+ render(<MonitorProvider session={session}><RefreshProbe/></MonitorProvider>);
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ const count=(table:string)=>mock.from.mock.calls.filter(([name])=>name===table).length;
+ const devices=count('devices'),alerts=count('alerts'),history=mock.rpc.mock.calls.length;
+ await act(()=>vi.advanceTimersByTimeAsync(30000));
+ expect(mock.rpc.mock.calls.length).toBe(history+1);
+ expect(count('devices')).toBe(devices);expect(count('alerts')).toBe(alerts);
+ await act(()=>vi.advanceTimersByTimeAsync(30000));
+ expect(count('devices')).toBe(devices+1);expect(count('alerts')).toBe(alerts+1);
+ act(()=>screen.getByText('Refresh current page').click());
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ expect(count('devices')).toBe(devices+2);expect(count('alerts')).toBe(alerts+2);
+ expect(screen.getByText('Refresh completed')).toBeTruthy();
+});

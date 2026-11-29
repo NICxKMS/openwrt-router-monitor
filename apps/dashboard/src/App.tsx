@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { MonitorProvider, useMonitor } from './lib/data';
-import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence } from './lib/model';
+import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, latestSeen } from './lib/model';
 import { Button, Card, Empty, Input, Notice } from './components/ui/primitives';
 import { ObservationTime } from './components/Shared';
 import { SectionIndex, useNavigationDrawer } from './components/Workspace';
@@ -304,7 +304,8 @@ function Shell() {
 
   const current = pages.find((p) => p.name === page) || pages[0];
   const Page = current.component;
-  const seen = device?.last_seen_at ? Date.parse(device.last_seen_at) : null;
+  const seenAt=latestSeen(device,liveLatest);
+  const seen = seenAt ? Date.parse(seenAt) : null;
   const freshness = freshnessCadence(device?.config??{},liveLatest);
   const online = seen!==null && Date.now()-seen<freshness.deadlineMs;
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
@@ -447,7 +448,7 @@ function Shell() {
               <div className="device-strip">
                 <span className={`badge ${device.revoked_at ? 'bad' : online ? 'good' : 'warn'}`}>
                   <span className="status-dot" />
-                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : `Offline (${relativeAge(device.last_seen_at)})`}
+                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : `Offline (${relativeAge(seenAt)})`}
                 </span>
                 <strong>{device.name}</strong>
                 <span className="muted small device-model">{device.model || 'Model not reported'}</span>
@@ -605,7 +606,7 @@ function Shell() {
                 {latest && range.live && !online && !device.revoked_at && page !== 'Settings' && (
                   <div className="notice warn" role="status">
                     <strong>Router offline or delayed:</strong> Last contact was{' '}
-                    {device.last_seen_at ? `${relativeAge(device.last_seen_at)} (${date(device.last_seen_at, zone, true)})` : 'never recorded'}.
+                    {seenAt ? `${relativeAge(seenAt)} (${date(seenAt, zone, true)})` : 'never recorded'}.
                     Upload cadence is {freshness.upload}s; sample allowance is {freshness.sampleSeconds}s. Values below show the last received snapshot, not
                     live readings.
                   </div>

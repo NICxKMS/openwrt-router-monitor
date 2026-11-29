@@ -10,6 +10,7 @@ import {
   fmt,
   formatMbps,
   freshnessCadence,
+  latestSeen,
   mergeHistoryTail,
   historyResolution,
   summaryRefreshBucket,
@@ -233,4 +234,13 @@ it('does not advance summary refresh buckets on each ordinary telemetry tick',()
  expect(summaryRefreshBucket(120000)).toBe(summaryRefreshBucket(150000));
  expect(summaryRefreshBucket(120000)).toBe(summaryRefreshBucket(239999));
  expect(summaryRefreshBucket(240000)).not.toBe(summaryRefreshBucket(120000));
+});
+
+it('uses newer valid live sample timestamps without hiding a later heartbeat',()=>{
+ const device={id:'a',name:'Router',model:null,config:{},revoked_at:null,last_seen_at:'2026-11-29T12:00:00Z'};
+ const sample={received_at:'2026-11-29T12:00:30Z',cpu_pct:null,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null};
+ expect(latestSeen(device,sample)).toBe(sample.received_at);
+ expect(latestSeen({...device,last_seen_at:'2026-11-29T12:01:00Z'},sample)).toBe('2026-11-29T12:01:00Z');
+ expect(latestSeen(device,{...sample,received_at:'bad'})).toBe(device.last_seen_at);
+ expect(latestSeen(null,null)).toBeNull();
 });

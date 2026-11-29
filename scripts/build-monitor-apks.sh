@@ -2,14 +2,18 @@
 # Package-only rebuild in a prepared, dedicated OpenWrt APK SDK.
 # Runtime dependencies must come from the router's verified compatible feed.
 set -eu
-[ "$#" -eq 3 ] || { echo "Usage: $0 PREPARED_SDK vMAJOR.MINOR.PATCH[-beta.N] NEW_OUTPUT_DIRECTORY" >&2;exit 2; }
+[ "$#" -eq 3 ] || [ "$#" -eq 5 ] || { echo "Usage: $0 PREPARED_SDK vMAJOR.MINOR.PATCH[-beta.N] NEW_OUTPUT_DIRECTORY [SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY]" >&2;exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 sdk=$(CDPATH= cd -- "$1" && pwd -P)
 tag=$2
+[ -z "$(git -C "$repo" status --porcelain --untracked-files=normal)" ] || { echo "Commit source changes before building a traceable candidate." >&2;exit 1; }
+source_commit=$(git -C "$repo" rev-parse HEAD)
 version=$(python3 -B "$repo/scripts/release_version.py" "$tag")
 apk="$sdk/staging_dir/host/bin/apk"
-[ -x "$apk" ] && [ -f "$sdk/.config" ] && [ -r "$sdk/public-key.pem" ] && [ -r "$sdk/private-key.pem" ] || {
-  echo 'SDK, config and SDK signing key pair must be prepared first.' >&2;exit 1;
+private_key=$(realpath "${4:-$sdk/private-key.pem}")
+public_key=$(realpath "${5:-$sdk/public-key.pem}")
+[ -x "$apk" ] && [ -f "$sdk/.config" ] && [ -r "$public_key" ] && [ -r "$private_key" ] || {
+  echo 'SDK, config and signing key pair must be prepared first.' >&2;exit 1;
 }
 [ ! -e "$3" ] || { echo 'Output directory already exists; choose a new path.' >&2;exit 1; }
 for package in nicx-telemetry luci-app-nicx-telemetry;do
@@ -17,17 +21,22 @@ for package in nicx-telemetry luci-app-nicx-telemetry;do
     echo "SDK package/$package must point to this checkout." >&2;exit 1;
   }
 done
+umask 077
 mkdir -p "$3"
 output=$(CDPATH= cd -- "$3" && pwd -P)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT HUP INT TERM
-cp "$sdk/public-key.pem" "$scratch/"
+umask 077
+cp "$public_key" "$scratch/public-key.pem"
+openssl pkey -in "$private_key" -pubout -outform DER > "$scratch/derived.der"
+openssl pkey -pubin -in "$public_key" -outform DER > "$scratch/public.der"
+cmp -s "$scratch/derived.der" "$scratch/public.der" || { echo "Signing key pair mismatch" >&2;exit 1; }
 for package in nicx-telemetry luci-app-nicx-telemetry;do
   # Direct recipe builds avoid compiling curl, libc, LuCI and other existing
   # dependencies again. Use only for these audited script/asset-only recipes.
   for step in clean compile;do
     NICX_MONITOR_RELEASE_VERSION="${version%-r1}" make -r -C "$sdk/package/$package" \
-      TOPDIR="$sdk" BUILD_SUBDIR="package/$package" CONFIG_SIGN_EACH_PACKAGE=y "$step"
+      TOPDIR="$sdk" BUILD_SUBDIR="package/$package" BUILD_KEY_APK_SEC="$private_key" BUILD_KEY_APK_PUB="$public_key" CONFIG_SIGN_EACH_PACKAGE=y "$step"
   done
   matches=$(find "$sdk/bin/packages" -type f -name "$package-$version.apk")
   [ "$(printf '%s\n' "$matches" | grep -c .)" -eq 1 ] || { echo "Expected exactly one $package APK" >&2;exit 1; }
@@ -36,5 +45,5 @@ for package in nicx-telemetry luci-app-nicx-telemetry;do
   grep -Eq '^ +arch: noarch$' "$scratch/metadata" || { echo 'Expected noarch APK' >&2;exit 1; }
   cp "$matches" "$output/"
 done
-(cd "$output";sha256sum ./*.apk > SHA256SUMS)
-echo "Verified with the SDK public key only: $output. Confirm this key is trusted by the router before installation."
+(cd "$output";sha256sum ./*.apk > SHA256SUMS; sha256sum "$scratch/public.der" | cut -d' ' -f1 > SIGNING_KEY_SHA256; printf '%s\n' "$source_commit" > SOURCE_COMMIT)
+echo "Verified with the selected public signing key: $output. Confirm router trust before installation."

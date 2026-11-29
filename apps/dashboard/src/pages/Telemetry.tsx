@@ -527,7 +527,7 @@ export function Network() {
           emptyMessage="Daily WAN byte totals appear after the router uploads observations in this range."
         >
           <div className="stack">
-            <DailyTrafficChart rows={dailyRows} />
+            <DailyTrafficChart rows={dailyRows} billingTimezone={billingTimezone} />
             <DataTable
               data={dailyRows}
               columns={[

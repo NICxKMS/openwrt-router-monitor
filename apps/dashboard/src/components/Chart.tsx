@@ -89,6 +89,7 @@ function seriesPoints(
 export default function Chart({
   data,
   dailyRows,
+  billingTimezone,
   metric = 'cpu_pct',
   label = 'CPU',
   unit = '%',
@@ -100,6 +101,7 @@ export default function Chart({
 }: {
   data: Sample[];
   dailyRows?: Row[];
+  billingTimezone?: string;
   metric: ChartMode | keyof Sample;
   label?: string;
   unit?: string;
@@ -111,7 +113,8 @@ export default function Chart({
 }) {
   const element = useRef<HTMLDivElement>(null);
   const instance = useRef<ECharts | null>(null);
-  const { zone, theme, device, range } = useMonitor();
+  const { zone, theme, device, range:monitorRange } = useMonitor();
+  const range=metric==='daily_traffic'?undefined:monitorRange;
   const [error, setError] = useState('');
   const chartGroup = group || (compare ? 'compare' : metric === 'daily_traffic' ? 'daily' : 'telemetry');
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
@@ -451,7 +454,7 @@ export default function Chart({
               if (!first) return '';
               const xVal = first.axisValue;
               const header = isDaily
-                ? `${escapeHtml(String(xVal ?? ''))} (UTC)`
+                ? `${escapeHtml(String(xVal ?? ''))} (${escapeHtml(billingTimezone??'billing timezone')})`
                 : isCompare
                   ? `Uptime ${escapeHtml(durationShort(Number(xVal)))}`
                   : escapeHtml(axisTimeLabel(xVal, zone));
@@ -591,7 +594,7 @@ export default function Chart({
     } catch {
       setError('Chart could not load. Refresh to retry.');
     }
-  }, [data, dailyRows, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
+  }, [data, dailyRows, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
 
   return (
     <>

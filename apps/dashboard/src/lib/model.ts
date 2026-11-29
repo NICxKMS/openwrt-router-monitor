@@ -214,9 +214,28 @@ export function bucketCadenceLabel(samples: Sample[]): string {
   return hasRollup ? 'Aggregated buckets' : 'Raw samples';
 }
 
+// Date formatters are expensive to construct on every chart axis tick and
+// tooltip. Bound the cache so switching arbitrary timezones cannot grow it.
+const dateFormatters=new Map<string,Intl.DateTimeFormat>();
+function cachedDateFormatter(options:Intl.DateTimeFormatOptions):Intl.DateTimeFormat{
+  const key=JSON.stringify(options);
+  const previous=dateFormatters.get(key);
+  if(previous)return previous;
+  const formatter=new Intl.DateTimeFormat('en-IN',options);
+  if(dateFormatters.size>=32){const oldest=dateFormatters.keys().next().value;if(oldest!==undefined)dateFormatters.delete(oldest);}
+  dateFormatters.set(key,formatter);
+  return formatter;
+}
+
+export function latestSeen(device:Device|null,sample:Sample|null):string|null{
+  const a=device?.last_seen_at,b=sample?.received_at;
+  const at=Date.parse(a??''),bt=Date.parse(b??'');
+  return Number.isFinite(bt)&&(!Number.isFinite(at)||bt>at)?b!:Number.isFinite(at)?a!:null;
+}
+
 export function date(v: unknown, zone: string, full = false): string {
   if (typeof v !== 'string' || !Number.isFinite(Date.parse(v))) return '—';
-  return new Intl.DateTimeFormat('en-IN', {
+  return cachedDateFormatter({
     timeZone: zone,
     ...(full
       ? { dateStyle: 'medium' as const, timeStyle: 'medium' as const }
@@ -229,7 +248,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
   if (!Number.isFinite(time)) return '';
   const d = new Date(time);
   if (spanMs <= 20 * 60000) {
-    return new Intl.DateTimeFormat('en-IN', {
+    return cachedDateFormatter({
       timeZone: zone,
       hour: '2-digit',
       minute: '2-digit',
@@ -238,7 +257,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
     }).format(d);
   }
   if (spanMs > 14 * 86400000) {
-    return new Intl.DateTimeFormat('en-IN', {
+    return cachedDateFormatter({
       timeZone: zone,
       day: 'numeric',
       month: 'short',
@@ -246,7 +265,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
     }).format(d);
   }
   if (spanMs > 36 * 3600000) {
-    return new Intl.DateTimeFormat('en-IN', {
+    return cachedDateFormatter({
       timeZone: zone,
       day: 'numeric',
       month: 'short',
@@ -255,7 +274,7 @@ export function compactAxisTime(value: unknown, zone: string, spanMs = 6 * 36000
       hour12: false,
     }).format(d);
   }
-  return new Intl.DateTimeFormat('en-IN', {
+  return cachedDateFormatter({
     timeZone: zone,
     hour: '2-digit',
     minute: '2-digit',

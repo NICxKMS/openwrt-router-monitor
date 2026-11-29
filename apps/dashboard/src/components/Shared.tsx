@@ -27,6 +27,7 @@ import { resetChartZoom } from '../lib/chartZoom';
 import type { ChartMode, CompareData } from './Chart';
 
 const Chart = lazy(() => import('./Chart'));
+const NO_SAMPLES:Sample[]=[];
 
 export function Export({ data, name = 'observations' }: { data: unknown[]; name?: string }) {
   return (
@@ -247,10 +248,10 @@ export function HistoryChart({
   );
 }
 
-export function DailyTrafficChart({ rows: dailyRows }: { rows: Row[] }) {
+export function DailyTrafficChart({ rows: dailyRows, billingTimezone }: { rows: Row[]; billingTimezone: string }) {
   return (
     <Suspense fallback={<div className="loading">Loading chart…</div>}>
-      <Chart data={[]} dailyRows={dailyRows} metric="daily_traffic" label="Daily internet consumption" height={220} group="daily" />
+      <Chart data={NO_SAMPLES} dailyRows={dailyRows} billingTimezone={billingTimezone} metric="daily_traffic" label="Daily internet consumption" height={220} group="daily" />
     </Suspense>
   );
 }
