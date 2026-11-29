@@ -6,7 +6,7 @@ All data-volume calculations below are **estimates**, not router measurements or
 
 10-second sampling yields 8,640 samples/day/router. New enrollments default to 60-second uploads: 1,440 Worker requests/day/router and 43,200/month before retries and expedited sends. Existing enrolled devices keep their configured cadence. Production cloud Cron adds 288/day globally (every five minutes). Database alerts still run every minute through pg_cron. The upload cadence is capped at ten sample intervals to leave space in the 12-sample wire batch; backlogged samples and critical logs can expedite uploads. One router therefore leaves substantial room below100,000 Worker invocations/day, but public abuse or many routers can exhaust it. Static assets are served directly. No continuous server/computer is required.
 
-At an illustrative800–1,200 bytes per sparse raw row including a rough share of index overhead, three raw days/router need roughly21–31 MB. This is not a measured PostgreSQL row size; rich samples/logs can be much larger. The database caps raw rows at30,000/device, so seven days at10 seconds does not imply all60,480 samples will remain. The UI must display that cap. Five enrolled routers is the default service limit.
+At an illustrative800–1,200 bytes per sparse raw row including a rough share of index overhead, three raw days/router need roughly21–31 MB. This is an illustrative assumption; early production measurements after the Beta 4 cutover were approximately 2,087 bytes per new raw row (45 samples, including initial collector snapshots), versus 1,376 bytes for older rows. These are logical row-size observations, not steady-state or full physical/index sizes. At the same sampling frequency, 2,087 bytes would be about 54 MB of logical raw rows over three days; the actual project was about 70 MB including older data and other relations. Measure again after representative steady state. The database caps raw rows at30,000/device, so seven days at10 seconds does not imply all60,480 samples will remain. The UI must display that cap. Five enrolled routers is the default service limit.
 
 At an illustrative600-byte sample on the wire, metrics alone are5.2 MB/day/router before HTTP/TLS, Wi-Fi details, inventory, probes and logs. Sparse slow collector data is sent only after collection, not repeated every10 seconds. Curl may reuse a connection only during its own request; separate shell uploads incur TLS setup again. Measure WAN bytes and actual transfer time with the benchmark harness. The agent never runs automatic speed tests.
 
@@ -19,7 +19,7 @@ At an illustrative600-byte sample on the wire, metrics alone are5.2 MB/day/route
 |15-minute rollups |180 days |
 | Hourly rollups |365 days |
 | Daily rollups |400 days |
-| Per-interface WAN/USB daily totals |730 days |
+| Per-interface WAN/USB quarter-hour billing buckets |400 days |
 | Routine logs |7 days,10,000 rows/device cap |
 | Critical logs |Same configured log-age/row cap; severity priority is applied in router admission |
 | Diagnostics / metadata |7 days or latest50/device; Storage deletion queued |
@@ -42,4 +42,4 @@ The browser can consume more egress than ingestion: an illustrative1,000-row×15
 
 ## Router RAM and failures
 
-The default total state allocation is2 MiB:1.5 MiB queue plus a reserved work/pending/log allowance. Linux tmpfs files consume RAM and disk blocks matter more than byte lengths. Runtime process RSS, child peaks and page sharing must be measured on the JIDU6111. No low-single-digit-MiB performance claim has been verified on that hardware. RAM queues disappear on power failure or reboot; persistent telemetry flash writes are intentionally avoided.
+The default total state allocation is2 MiB:1.5 MiB queue plus a reserved work/pending/log allowance. Linux tmpfs files consume RAM and disk blocks matter more than byte lengths. Runtime process RSS, child peaks and page sharing must be measured on the JIDU6111. Beta 4 parent-only status measured 1,648 KiB RSS; a low-single-digit-MiB whole-tree performance claim remains unverified. RAM queues disappear on power failure or reboot; persistent telemetry flash writes are intentionally avoided.
