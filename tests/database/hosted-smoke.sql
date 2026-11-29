@@ -3,7 +3,7 @@
 begin read only;
 do $$
 declare t text;begin
- foreach t in array array['devices','device_latest','metric_samples','system_logs','diagnostics','boot_sessions','alerts','alert_rules','metric_rollups','bandwidth_daily','client_names','enrollment_tokens'] loop
+ foreach t in array array['devices','device_latest','metric_samples','system_logs','diagnostics','boot_sessions','alerts','alert_rules','metric_rollups','bandwidth_daily','bandwidth_buckets','client_names','enrollment_tokens'] loop
   if not (select relrowsecurity from pg_class where oid=('public.'||t)::regclass) then raise exception 'RLS missing: %',t;end if;
   if t<>'device_latest' and exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename=t) then
    raise exception 'monitor table incorrectly published: %',t;

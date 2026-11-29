@@ -3,7 +3,7 @@ BEGIN {
     keys["Cached"]="cached_kb"; keys["Slab"]="slab_kb"
     keys["SReclaimable"]="sreclaimable_kb"; keys["SUnreclaim"]="sunreclaim_kb"
 }
-/^[A-Za-z_()]+:[[:space:]]/ && $2 ~ /^[0-9]+$/ {
+/^[A-Za-z0-9_()]+:[[:space:]]/ && $2 ~ /^[0-9]+$/ {
     sub(/:$/, "", $1)
     values[$1] = $2 + 0
 }
@@ -39,6 +39,7 @@ END {
         bucket("per_cpu", "Percpu")
         bucket("hugetlb", "Hugetlb")
         if ("MemTotal" in values) emit("total", values["MemTotal"])
+        if ("MemAvailable" in values) emit("available", values["MemAvailable"])
         required = split("MemTotal MemFree AnonPages Shmem Cached Buffers Slab KernelStack PageTables", fields, " ")
         complete = 1
         for (i = 1; i <= required; i++) if (!(fields[i] in values)) complete = 0
@@ -47,7 +48,7 @@ END {
             emit("counter_difference", values["MemTotal"] - accounted)
         }
     } else if (mode == "kernel") {
-        count = split("Active Inactive Unevictable Mlocked Dirty Writeback Mapped SwapCached SReclaimable SUnreclaim VmallocUsed CmaTotal CmaFree AnonHugePages ShmemHugePages FileHugePages KernelStack PageTables", fields, " ")
+        count = split("Active Inactive Active(anon) Inactive(anon) Active(file) Inactive(file) Unevictable Mlocked Dirty Writeback Mapped SwapCached SReclaimable SUnreclaim VmallocUsed CmaTotal CmaFree AnonHugePages ShmemHugePages FileHugePages KernelStack PageTables SecPageTables Percpu KReclaimable Bounce HardwareCorrupted Zswap Zswapped", fields, " ")
         for (i = 1; i <= count; i++) if (fields[i] in values) emit(fields[i], values[fields[i]])
     } else {
         printf "{"

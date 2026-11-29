@@ -14,6 +14,21 @@ const fixture = vi.hoisted(() => ({
 vi.mock('../lib/client', () => ({
   ownerApi: vi.fn(),
   db: {
+    rpc: (name:string,args:{p_device_id:string;p_from?:string;p_through?:string}) => {
+      if(name==='billing_daily'){
+        let data=fixture.bandwidthDaily.filter(r=>r.device_id===args.p_device_id&&String(r.day)>=String(args.p_from)&&String(r.day)<=String(args.p_through));
+        const builder={order:()=>builder,range:(from:number,to:number)=>{data=data.slice(from,to+1);return builder;},then:(resolve:(v:unknown)=>unknown)=>Promise.resolve({data,error:null}).then(resolve)};
+        return builder;
+      }
+      if(name!=='billing_usage')return Promise.resolve({data:null,error:null});
+      const now=new Date(),config=(fixture.monitor.device as {config?:Row})?.config??{};
+      const day=Number(config.billing_day??1);
+      const start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCDate()>=day?now.getUTCMonth():now.getUTCMonth()-1,day)).toISOString().slice(0,10);
+      const end=now.toISOString().slice(0,10);
+      const rows=fixture.bandwidthDaily.filter(r=>r.device_id===args.p_device_id&&String(r.day)>=start&&String(r.day)<=end);
+      const totals=rows.length?[{role:'wan',rx_bytes:rows.reduce((n,r)=>n+Number(r.rx_bytes??0),0),tx_bytes:rows.reduce((n,r)=>n+Number(r.tx_bytes??0),0),uncertain_intervals:0}]:[];
+      return Promise.resolve({data:{cycle_start:start,cycle_end:end,current:totals,previous:[]},error:null});
+    },
     from: (table: string) => {
       let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_daily' ? fixture.bandwidthDaily : [];
       const builder = {
@@ -346,7 +361,7 @@ describe('deep system telemetry', () => {
       history: [], zone: 'Asia/Kolkata',
     };
     render(<Memory />);
-    expect(screen.getByRole('row', { name: 'Counter difference 2 MiB' })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: 'Unattributed / counter difference 2 MiB' })).toBeInTheDocument();
     expect(screen.getAllByText('q6-region')).toHaveLength(2);
     expect(screen.getByRole('row', { name: /ppe\.c:123 4 KiB 2/ })).toBeInTheDocument();
   });

@@ -56,6 +56,15 @@ function sameSnapshot(a: unknown, b: unknown): boolean {
   }
 }
 
+// Realtime can deliver an older update after a newer HTTP snapshot.
+function currentEvent(candidate: Sample, previous: Sample | null): boolean {
+  if (!previous) return true;
+  const nextTime = Date.parse(candidate.received_at ?? '');
+  const previousTime = Date.parse(previous.received_at ?? '');
+  if (!Number.isFinite(nextTime) || !Number.isFinite(previousTime) || nextTime < previousTime) return false;
+  return candidate.boot_id !== previous.boot_id || Number(candidate.seq) >= Number(previous.seq);
+}
+
 export function MonitorProvider({ session, children }: { session: Session; children: ReactNode }) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [selected, setSelected] = useState(() => readPreference('device', ''));
@@ -93,6 +102,9 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const retryDeviceRead = useRef(false);
   const retryHistoryRead = useRef(false);
   const lastAutomaticRefresh = useRef<number | null>(null);
+  const historyCache = useRef<{key:string;rows:Sample[];to:number;fullAt:number;manualEpoch:number}|null>(null);
+  const lastLatest=useRef<{deviceId:string;sample:Sample}|null>(null);
+  const realtimeLatest=useRef<{deviceId:string;sample:Sample}|null>(null);
 
   const track = useCallback((id: string, promise: Promise<void>) => {
     running.current.set(id, promise);
@@ -212,6 +224,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       setHistory([]);
       setOpenAlerts([]);
       loadedWindowRef.current = '';
+      historyCache.current=null;
       return;
     }
     const windowKey = `${device.id}:${rangeKey}`;
@@ -219,10 +232,28 @@ export function MonitorProvider({ session, children }: { session: Session; child
     const query = async () => {
       try {
         const current = range.live ? nowRange(range.hours) : range;
+        const fromMs=Date.parse(current.from),toMs=Date.parse(current.to);
+        const cache=historyCache.current;
+        const resolution=range.hours<=48?60:range.hours<=336?900:range.hours<365*24?3600:86400;
+        const tailStart=cache?Math.max(fromMs,Math.floor((cache.to-2*resolution*1000)/(resolution*1000))*resolution*1000):fromMs;
+        // Reconcile the whole window every five minutes, on explicit refresh,
+        // or on a device/window switch, to recover delayed observations.
+        const incremental=range.live&&range.hours>3&&range.hours<=720&&cache?.key===windowKey&&cache.manualEpoch===manualEpoch&&
+          toMs>=cache.to&&Date.now()-cache.fullAt<300000&&tailStart>fromMs&&tailStart<toMs&&
+          cache.rows.length>0&&cache.rows.every(row=>Number.isFinite(Date.parse(String(row.bucket))));
+        const historyArgs={p_device_id:device.id,p_from:current.from,p_to:current.to};
+        const historyRequest=incremental
+          ?db!.rpc('history_tail',{...historyArgs,p_tail_from:new Date(tailStart).toISOString()})
+          :db!.rpc('history',historyArgs);
+        const event=realtimeLatest.current;
+        realtimeLatest.current=null;
+        const latestRequest=range.live&&pendingManual.current===0&&event?.deviceId===device.id&&currentEvent(event.sample,lastLatest.current?.deviceId===device.id?lastLatest.current.sample:null)
+          ?Promise.resolve({data:event.sample,error:null})
+          :db!.from('device_latest').select('*').eq('device_id',device.id).maybeSingle();
         const [latestResult, historyResult, snapshotResult, alertsResult] = await withTimeout(
           Promise.all([
-            db!.from('device_latest').select('*').eq('device_id', device.id).maybeSingle(),
-            db!.rpc('history', { p_device_id: device.id, p_from: current.from, p_to: current.to }),
+            latestRequest,
+            historyRequest,
             range.live
               ? Promise.resolve({ data: null, error: null })
               : db!
@@ -254,8 +285,13 @@ export function MonitorProvider({ session, children }: { session: Session; child
         setSnapshot((prev) => (sameSnapshot(prev, nextSnapshot) ? prev : nextSnapshot));
         setDataRange(rangeKey);
         const nextLatest = latestResult.data as Sample | null;
+        lastLatest.current=nextLatest?{deviceId:device.id,sample:nextLatest}:null;
         setLatest((prev) => (sameSnapshot(prev, nextLatest) ? prev : nextLatest));
-        const nextHistory = (historyResult.data || []) as Sample[];
+        const receivedHistory=(historyResult.data||[]) as Sample[];
+        const nextHistory=incremental&&cache
+          ?[...cache.rows.filter(row=>{const t=Date.parse(String(row.bucket));return t>=fromMs&&t<tailStart}),...receivedHistory]
+          :receivedHistory;
+        historyCache.current={key:windowKey,rows:nextHistory,to:toMs,fullAt:incremental&&cache?cache.fullAt:Date.now(),manualEpoch};
         setHistory((prev) => (sameSnapshot(prev, nextHistory) ? prev : nextHistory));
         const alertRows = Array.isArray(alertsResult.data) ? (alertsResult.data as AlertRecord[]) : [];
         const nextAlerts = alertRows.filter((a) => a && typeof a.id === 'string' && !a.resolved_at);
@@ -300,9 +336,13 @@ export function MonitorProvider({ session, children }: { session: Session; child
       if (document.visibilityState === 'hidden') return;
       channel = db!
         .channel('latest:' + device.id)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'device_latest', filter: `device_id=eq.${device.id}` }, () =>
-          poll(),
-        )
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'device_latest', filter: `device_id=eq.${device.id}` }, (payload) => {
+          const row=payload?.new as (Sample&{device_id?:string})|undefined;
+          if(row?.device_id===device.id&&typeof row.boot_id==='string'&&Number.isSafeInteger(row.seq)&&typeof row.received_at==='string'&&currentEvent(row,realtimeLatest.current?.deviceId===device.id?realtimeLatest.current.sample:null)){
+            realtimeLatest.current={deviceId:device.id,sample:row};
+          }
+          poll();
+        })
         .subscribe((status) => setTransport(status === 'SUBSCRIBED' ? `Live + ${refreshSeconds}s sync` : `${refreshSeconds}s polling`));
     };
     const visibility = () => {

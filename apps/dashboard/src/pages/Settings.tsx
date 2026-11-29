@@ -20,7 +20,7 @@ const retentionFields = [
   ['retention_raw_days', 'Raw retention (days)', 1, 7, 3],
   ['retention_logs_days', 'Log retention (days)', 1, 14, 7],
   ['monthly_quota_gb', 'Internet quota (GB; 0 disables)', 0, 100000, 0],
-  ['billing_day', 'Billing-cycle start day', 1, 28, 1],
+  ['billing_day', 'Billing-cycle start day', 1, 31, 1],
 ] as const;
 
 export function Enrollment() {
@@ -274,6 +274,12 @@ export function Settings() {
             ))}
           </div>
 
+          <label>Billing timezone
+            <select value={String(config.billing_timezone ?? 'Asia/Kolkata')} onChange={(e) => setConfig(c=>({...c,billing_timezone:e.target.value}))}>
+              {Array.from(new Set(['Asia/Kolkata','UTC','America/New_York','Europe/London','Asia/Singapore',Intl.DateTimeFormat().resolvedOptions().timeZone,String(config.billing_timezone ?? 'Asia/Kolkata')])).map(value=><option key={value} value={value}>{value}</option>)}
+            </select>
+            <span className="small muted">Days 29–31 are clamped to the last day of shorter months. Usage remains available without a quota.</span>
+          </label>
           <div className="check-group">
             {[
               ['logs_enabled', 'Permit locally enabled logs', true],

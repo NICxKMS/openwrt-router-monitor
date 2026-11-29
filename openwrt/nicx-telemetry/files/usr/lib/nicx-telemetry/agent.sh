@@ -241,7 +241,7 @@ critical_upload_due() {
     }'
 }
 write_status() {
-    json_init;json_add_boolean running 1;json_add_string version 1.0.0
+    json_init;json_add_boolean running 1;json_add_string version "$(agent_version)"
     json_add_string boot_id "$boot_id"
     json_add_int failed_uploads "${failed_uploads:-0}";json_add_int successful_uploads "${successful_uploads:-0}"
     set -- $(awk -v state="$STATE/parent-usage.previous" -f "$LIB/parent-usage.awk" "/proc/$$/stat" /proc/stat "/proc/$$/status" 2>/dev/null)
@@ -361,17 +361,15 @@ main() {
     printf '%s\n' "$privacy_addresses" > "$STATE/privacy_addresses"
     collect_inventory
     collect_detail & detail_pid=$!
-    collect_processes & process_pid=$!
-    collect_wifi & wifi_pid=$!
-    collect_connectivity & probe_pid=$!
+    process_pid=;wifi_pid=;probe_pid=
     start_logs
     uptime_now;now=${uptime%%.*}
-    next_sample=0;next_wifi=$((now+wifi_interval));next_process=$((now+process_interval));next_detail=$((now+detail_interval));next_probe=$((now+30));next_upload=0;next_status=0;retry_delay=0
+    next_sample=0;next_wifi=$((now+5));next_process=$((now+2));next_detail=$((now+detail_interval));next_probe=$((now+8));next_upload=0;next_status=0;retry_delay=0
     backoff=5;last_error='';last_success=''
     while :;do
         uptime_now;now=${uptime%%.*}
-        [ "$now" -lt "$next_detail" ] || { if ! child_alive "$detail_pid";then wait "$detail_pid" 2>/dev/null;collect_detail & detail_pid=$!;fi;set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval)); }
-        [ "$now" -lt "$next_process" ] || { if ! child_alive "$process_pid";then wait "$process_pid" 2>/dev/null;collect_processes & process_pid=$!;fi;set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval)); }
+        if [ "$now" -ge "$next_detail" ] && ! child_alive "$detail_pid" && ! child_alive "$process_pid";then wait "$detail_pid" 2>/dev/null;collect_detail & detail_pid=$!;set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval));fi
+        if [ "$now" -ge "$next_process" ] && ! child_alive "$process_pid" && ! child_alive "$detail_pid";then wait "$process_pid" 2>/dev/null;collect_processes & process_pid=$!;set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval));fi
         [ "$now" -lt "$next_wifi" ] || { if ! child_alive "$wifi_pid";then wait "$wifi_pid" 2>/dev/null;collect_wifi & wifi_pid=$!;fi;set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval)); }
         [ "$now" -lt "$next_probe" ] || { if ! child_alive "$probe_pid";then wait "$probe_pid" 2>/dev/null;collect_connectivity & probe_pid=$!;fi;set_cadence 30 120;next_probe=$((now+scheduled_interval)); }
         [ "$now" -lt "$next_sample" ] || { collect_sample;next_sample=$((now+effective_sample_interval)); }
@@ -389,7 +387,7 @@ main() {
             rm -f "$STATE/upload.done"
             (upload_transport) & upload_pid=$!
         fi
-        if [ "$now" -ge "$next_status" ];then write_status;next_status=$((now+5));fi
+        if [ "$now" -ge "$next_status" ];then write_status;next_status=$((now+10));fi
         sleep 1
     done
 }

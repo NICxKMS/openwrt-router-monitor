@@ -95,3 +95,9 @@ The integration harness uses PGlite's actual PostgreSQL engine, real SQL roles/R
 PGlite has one connection and does not exercise multi-connection lock races, Supabase Auth/PostgREST/Realtime services, actual Storage HTTP operations, or `pg_cron` execution. Hosted smoke and real deployment checks remain required. No hosted database, cloud account or physical router was provisioned or benchmarked by these tests.
 
 Migration007 replaces alert evaluation to honor bounded effective cadence and guards rule-change resolution notifications during device cascades. Device deletion must not emit a notification referencing its deleted parent. Applied migrations001–006 remain immutable.
+
+## Modern billing and dashboard history
+
+The current billing ledger stores 15-minute UTC per-interface deltas for 400 days, independent of raw sample expiry. The daily and billing-cycle RPCs use the same ledger and configured timezone and billing day (1–31, clamped to month end). A counter interval crossing a bucket is apportioned, not measured independently on either side; resets or missing counters produce incomplete observations. No reconstruction from the legacy UTC daily aggregates is attempted. The existing legacy table is not deleted by the upgrade.
+
+Live history windows over three hours and up to 30 days use incremental overlap replacement with a full reconciliation every five minutes and on explicit refresh. Short raw windows and longer windows retain the full query path.

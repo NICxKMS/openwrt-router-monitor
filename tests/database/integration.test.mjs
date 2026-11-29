@@ -9,7 +9,7 @@ const boot='10000000-0000-4000-8000-000000000001';
 const token='a'.repeat(64);
 let device;
 const q=async(sql,params=[]) => (await db.query(sql,params)).rows;
-const rpc=async(name,args) => name==='history' ? q(`select * from public.history(${args.map((_,i)=>'$'+(i+1)).join(',')})`,args) : (await q(`select public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) as result`,args))[0].result;
+const rpc=async(name,args) => ['history','history_tail'].includes(name) ? q(`select * from public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')})`,args) : (await q(`select public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) as result`,args))[0].result;
 const batch=(seq, extras={})=>({schema_version:1,device_id:device,boot_id:boot,batch_id:crypto.randomUUID(),sent_at:null,clock_synced:false,samples:[{seq,uptime_s:seq*10,observed_at:null,cpu_pct:50,load1:null,mem_total_kb:100000,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:10,interfaces:[{name:'wan',role:'wan',rx_bytes:'100',tx_bytes:'200',rx_delta:100,tx_delta:200,elapsed_s:10,reset:false},{name:'usb0',role:'usbwan',rx_bytes:'30',tx_bytes:'40',rx_delta:30,tx_delta:40,elapsed_s:10,reset:false}]}],logs:[],...extras});
 before(async()=>{
  db=new PGlite();
@@ -60,7 +60,7 @@ test('ingest dedupes, rejects changed replay, protects latest and preserves null
  assert.equal((await q('select count(*)::int n from public.metric_samples'))[0].n,2);
  const roll=(await q('select sum(sample_count)::int sample_count,sum(cpu_sum)::float8 cpu_sum,sum(mem_available_sum) mem_available_sum,sum(mem_available_count)::int mem_available_count from public.metric_rollups where resolution_s=60'))[0];
  assert.equal(roll.sample_count,2); assert.equal(roll.cpu_sum,100); assert.equal(roll.mem_available_sum,null); assert.equal(roll.mem_available_count,0);
- const daily=await q('select role,sum(rx_bytes)::int bytes from public.bandwidth_daily group by role order by role');
+ const daily=await q('select role,sum(rx_bytes)::int bytes from public.bandwidth_buckets group by role order by role');
  assert.deepEqual(daily,[{role:'usbwan',bytes:60},{role:'wan',bytes:200}]);
 });
 test('RLS isolates two owners and denies direct credential access and privileged RPCs',async()=>{
@@ -433,15 +433,15 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
  insert into batch_writes values(tg_table_name);return null;end$$;
  create trigger test_batch_writes after insert or update on public.metric_rollups for each row execute function pg_temp.track_batch_write();
  create trigger test_batch_writes after insert or update on public.device_latest for each row execute function pg_temp.track_batch_write();
- create trigger test_batch_writes after insert or update on public.bandwidth_daily for each row execute function pg_temp.track_batch_write();`);
+ create trigger test_batch_writes after insert or update on public.bandwidth_buckets for each row execute function pg_temp.track_batch_write();`);
  try{
-  const start=Math.floor((Date.now()-120000)/60000)*60000;
+  const start=Math.floor((Date.now()-120000)/900000)*900000+60000;
   const samples=[1,2,3].map(seq=>({...batch(seq).samples[0],observed_at:new Date(start+seq*10000).toISOString(),cpu_pct:seq*10,
    rx_bytes_delta:seq===2?null:100,tx_bytes_delta:0,detail:seq===1?{memory:{foo:7}}:seq===3?{wifi:{bar:9}}:{}}));
   const b=batch(3,{device_id:id,boot_id:session,clock_synced:true,samples});
   assert.equal((await rpc('ingest_batch',[credential,b])).accepted,true);
   assert.deepEqual(await q('select relation_name,count(*)::int as n from batch_writes group by 1 order by 1'),[
-   {relation_name:'bandwidth_daily',n:2},{relation_name:'device_latest',n:1},{relation_name:'metric_rollups',n:4}]);
+   {relation_name:'bandwidth_buckets',n:2},{relation_name:'device_latest',n:1},{relation_name:'metric_rollups',n:4}]);
   assert.equal((await q('select count(*)::int n from public.metric_samples where device_id=$1',[id]))[0].n,3);
   const latest=(await q('select seq,detail from public.device_latest where device_id=$1',[id]))[0];
   assert.equal(Number(latest.seq),3);assert.deepEqual(latest.detail,{memory:{foo:7},wifi:{bar:9}});
@@ -453,7 +453,7 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
   assert.equal((await rpc('ingest_batch',[credential,replayWithNewId])).accepted,true);
   assert.equal((await q('select count(*)::int n from batch_writes'))[0].n,7);
  }finally{
-  await db.exec('drop trigger test_batch_writes on public.metric_rollups;drop trigger test_batch_writes on public.device_latest;drop trigger test_batch_writes on public.bandwidth_daily;drop function pg_temp.track_batch_write();drop table batch_writes;');
+  await db.exec('drop trigger test_batch_writes on public.metric_rollups;drop trigger test_batch_writes on public.device_latest;drop trigger test_batch_writes on public.bandwidth_buckets;drop function pg_temp.track_batch_write();drop table batch_writes;');
   await q('delete from public.devices where id=$1',[id]);
  }
 });
@@ -473,4 +473,64 @@ test('minute maintenance checks alerts but only runs retention every five minute
  await db.exec("set role authenticated");
  try{await assert.rejects(rpc('maintenance_tick',[]),/permission denied/);}
  finally{await db.exec('reset role');}
+});
+
+test('billing day 8 in India splits a straddling interval and survives raw deletion',async()=>{
+ const id=crypto.randomUUID(),credential='7'.repeat(64),session=crypto.randomUUID();
+ await q("insert into public.devices(id,owner_id,name,config) values($1,$2,'BILLING FIXTURE','{\"billing_day\":8,\"billing_timezone\":\"Asia/Kolkata\"}')",[id,owner]);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ try{
+  // The 8th starts at 18:30 UTC on the 7th.
+  const boundary=new Date();
+  boundary.setUTCDate(7);boundary.setUTCHours(18,30,0,0);
+  if(boundary.getTime()>Date.now()-60000)boundary.setUTCMonth(boundary.getUTCMonth()-1);
+  const t=boundary.getTime();
+  const sample={...batch(1).samples[0],observed_at:new Date(t+5000).toISOString(),interfaces:[{name:'wan',role:'wan',rx_bytes:'1000',tx_bytes:'200',rx_delta:1000,tx_delta:200,elapsed_s:10,reset:false}]};
+  // Test the billing accumulator directly for a historical fixture; live ingest
+  // intentionally rejects stale wall clocks and substitutes receipt-derived time.
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,interfaces) values($1,$2,1,$3,10,$4::jsonb)',[id,session,new Date(t+5000),JSON.stringify(sample.interfaces)]);
+  await q('select private.accumulate_billing(array[s]) from public.metric_samples s where device_id=$1',[id]);
+  const result=await rpc('billing_usage',[id,new Date(t+60000)]);
+  assert.equal(result.cycle_start,new Date(t+19800000).toISOString().slice(0,10));
+  assert.equal(Number(result.current[0].rx_bytes),500);
+  assert.equal(Number(result.previous[0].rx_bytes),500);
+  assert.equal(Number(result.current[0].tx_bytes),100);
+  const daily=await q('select * from public.billing_daily($1,$2,$3) order by day',[id,new Date(t-86400000+19800000).toISOString().slice(0,10),result.cycle_start]);
+  assert.deepEqual(daily.map(r=>Number(r.rx_bytes)),[500,500]);
+  assert.ok(Number(result.current[0].uncertain_intervals)>0);
+  await q('delete from public.metric_samples where device_id=$1',[id]);
+  assert.deepEqual(await rpc('billing_usage',[id,new Date(t+60000)]),result);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('billing_usage',[id,new Date(t+60000)]),/owned/i);
+  await db.exec("set request.jwt.claim.sub='"+owner+"'");
+  assert.equal(Number((await rpc('billing_usage',[id,new Date(t+60000)])).current[0].rx_bytes),500);
+  await db.exec('reset role');
+  await q("update public.devices set config='{\"billing_day\":31,\"billing_timezone\":\"UTC\"}' where id=$1",[id]);
+  const year=new Date().getUTCFullYear();
+  const march=new Date(Date.UTC(year,2,15));
+  const asOf=march.getTime()>Date.now()?new Date(Date.UTC(year-1,2,15)):march;
+  if(Date.now()-asOf.getTime()<400*86400000) {
+   const monthEnd=await rpc('billing_usage',[id,asOf]);
+   assert.equal(monthEnd.cycle_start,new Date(Date.UTC(asOf.getUTCFullYear(),2,0)).toISOString().slice(0,10));
+   assert.equal(monthEnd.cycle_end,asOf.getUTCFullYear()+'-03-31');
+  }
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('incremental history retains the selected full-window resolution and owner isolation',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'TAIL FIXTURE') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000;
+ try{
+  for(const [seq,offset] of [[1,-180],[2,-120],[3,-60]]){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct) values($1,$2,$3,$4,$5,$6)',[id,boot,seq,new Date(t+offset*1000),seq*10,seq*10]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  }
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const from=new Date(t-6*3600000),to=new Date(t),tail=new Date(t-120000);
+  const whole=await rpc('history',[id,from,to]);
+  const delta=await rpc('history_tail',[id,from,to,tail]);
+  assert.equal(whole.length,3);assert.deepEqual(delta,whole.slice(1));
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('history_tail',[id,from,to,tail]),/owned/i);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });

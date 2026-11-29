@@ -40,6 +40,7 @@ import {
 } from '../components/Shared';
 import { ActionButton } from '../components/Actions';
 import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
+import { ProcessGroups } from '../components/ProcessGroups';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
   if (v === null) return 'accent';
@@ -608,11 +609,7 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
   const daily: Row[] = [];
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await db!
-      .from('bandwidth_daily')
-      .select('device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s')
-      .eq('device_id', deviceId)
-      .gte('day', fromDay)
-      .lte('day', throughDay)
+      .rpc('billing_daily',{p_device_id:deviceId,p_from:fromDay,p_through:throughDay})
       .order('day', { ascending: false })
       .order('interface_name')
       .order('role')
@@ -626,11 +623,16 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 export function Network() {
   const { device, tick, range, latest, history } = useMonitor();
   const rangeIdentity = timeRangeKey(range);
-  const fromDay = range.from.slice(0, 10);
-  const throughDay = new Date(Date.parse(range.to) - 1).toISOString().slice(0, 10);
+  const billingTimezone = String(device?.config.billing_timezone ?? 'Asia/Kolkata');
+  const localDay=(value:string|number)=> {
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(value));
+    return ['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
+  };
+  const fromDay = localDay(range.from);
+  const throughDay = localDay(Date.parse(range.to) - 1);
   const q = useQuery(
     () => readDailyTraffic(device!.id, fromDay, throughDay),
-    [device?.id, rangeIdentity],
+    [device?.id, rangeIdentity,billingTimezone],
     [range.live ? tick : 0, fromDay, throughDay],
   );
 
@@ -641,27 +643,29 @@ export function Network() {
   const uplinks = interfaces.filter((i) => i.role === 'wan' || i.role === 'usbwan');
 
   const quotaGb = num(device?.config.monthly_quota_gb) ?? 0;
-  const billingDay = Math.min(28, Math.max(1, num(device?.config.billing_day) ?? 1));
+  const billingDay = Math.min(31, Math.max(1, num(device?.config.billing_day) ?? 1));
   const dailyRows = (q.data || []) as Row[];
-
-  const now = new Date();
-  const cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCDate() >= billingDay ? now.getUTCMonth() : now.getUTCMonth() - 1, billingDay));
-  const cycleStartStr = cycleStart.toISOString().slice(0, 10);
-  const asOfDay = now.toISOString().slice(0, 10);
-
+  const asOfDay = localDay(Date.now());
   const cycleQuery = useQuery(
-    async () => {
-      if (!device || quotaGb <= 0) return { data: null, error: null };
-      const { data, error } = await readDailyTraffic(device.id, cycleStartStr, asOfDay);
-      const observed = data?.reduce((total, row) => total + (num(row.rx_bytes) ?? 0) + (num(row.tx_bytes) ?? 0), 0);
-      return { data: observed ?? null, error };
-    },
-    [device?.id, quotaGb, cycleStartStr, asOfDay],
+    () => db!.rpc('billing_usage', {p_device_id:device!.id}),
+    [device?.id,billingDay,billingTimezone],
     [tick],
   );
-
   const cycleReady = cycleQuery.isCurrent && !cycleQuery.loading && !cycleQuery.error;
-  const cycleBytes = cycleReady ? cycleQuery.data : null;
+  const billing = cycleReady ? object(cycleQuery.data) : {};
+  const currentBilling = rows(billing.current);
+  const previousBilling = rows(billing.previous);
+  const billingTotals = (values: Row[]) => {
+    if(!values.length)return null;
+    const observed=(field:string)=>values.some(r=>num(r[field])!==null)?values.reduce((sum,r)=>sum+(num(r[field])??0),0):null;
+    const rx=observed('rx_bytes'),tx=observed('tx_bytes');
+    return {rx,tx,total:rx===null&&tx===null?null:(rx??0)+(tx??0),uncertain:values.reduce((sum,r)=>sum+(num(r.uncertain_intervals)??0),0)};
+  };
+  const currentTotals=billingTotals(currentBilling);
+  const previousTotals=billingTotals(previousBilling);
+  const cycleBytes=currentTotals?.total??null;
+  const cycleStartStr=String(billing.cycle_start??'—');
+  const cycleEndStr=String(billing.cycle_end??'—');
   const quotaPct = quotaGb > 0 && cycleBytes !== null ? (cycleBytes / (quotaGb * 1e9)) * 100 : null;
   const todayTraffic = sumTrafficBytes(dailyRows.filter((row) => row.day === asOfDay).map((row) => ({
     rx_bytes_delta: num(row.rx_bytes),
@@ -687,7 +691,7 @@ export function Network() {
           />
         ) : (
           <Stat
-            label="Today UTC consumed"
+            label="Today consumed"
             value={bytes(todayTraffic?.total)}
             sub={todayTraffic ? `↓ ${bytes(todayTraffic.rx)} · ↑ ${bytes(todayTraffic.tx)}${todayTraffic.total === null ? ' · incomplete data' : ''}` : 'Today is outside the selected range or usage is unavailable'}
           />
@@ -699,33 +703,35 @@ export function Network() {
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
-      {quotaGb > 0 && (
-        <Card
-          title="Monthly internet quota"
-          description={`Observed WAN traffic since UTC billing cycle start (${cycleStartStr}). Uses decimal GB (10⁹ B) for ISP quota parity.`}
-        >
-          <div className="tile-row-top" style={{ marginBottom: 10 }}>
-            <strong>{fmt(cycleBytes === null ? null : cycleBytes / 1e9, ' GB', 2)} used of {quotaGb} GB</strong>
-            <span className="small muted">Observed coverage only · not ISP billing meter</span>
-          </div>
-          {cycleQuery.refreshError && <p className="notice danger" role="alert">{cycleQuery.refreshError}</p>}
-          {cycleQuery.loading ? (
-            <p className="small muted" role="status">
-              Loading billing-cycle quota usage…
-            </p>
-          ) : cycleQuery.error ? (
-            <p className="notice danger" role="alert">
-              {cycleQuery.error}
-            </p>
-          ) : cycleReady ? (
-            <ProgressBar percent={quotaPct} label="Monthly quota utilization" />
-          ) : null}
-        </Card>
-      )}
+      <Card title={quotaGb > 0 ? "Monthly internet quota" : "Monthly internet usage"}
+        description={`Billing cycle ${cycleStartStr} → ${cycleEndStr} (end exclusive), ${billingTimezone}. Decimal GB matches ISP quota units.`}>
+        <div className="tile-row-top" style={{ marginBottom: 10 }}>
+          <strong>{fmt(cycleBytes === null ? null : cycleBytes / 1e9, ' GB', 2)}{quotaGb > 0 ? ` used of ${quotaGb} GB` : ' observed in this cycle'}</strong>
+          <span className="small muted">Observed counters only · not ISP billing meter</span>
+        </div>
+        {cycleQuery.refreshError && <p className="notice danger" role="alert">{cycleQuery.refreshError}</p>}
+        {cycleQuery.loading ? <p className="small muted" role="status">Loading billing-cycle quota usage…</p>
+          : cycleQuery.error ? <p className="notice danger" role="alert">{cycleQuery.error}</p>
+          : currentTotals ? <>
+            {quotaPct !== null && <ProgressBar percent={quotaPct} label="Monthly quota utilization" />}
+            <div className="stats">
+              <Stat label="Cycle downloaded" value={bytes(currentTotals.rx)} />
+              <Stat label="Cycle uploaded" value={bytes(currentTotals.tx)} />
+              <Stat label="Previous cycle observed" value={bytes(previousTotals?.total ?? null)} sub={String(billing.previous_start??'—')} />
+            </div>
+            <DataTable data={currentBilling} columns={[
+              {key:'role',label:'Uplink',render:v=>v==='usbwan'?'USB WAN':'WAN'},
+              {key:'rx_bytes',label:'Download',render:bytes},{key:'tx_bytes',label:'Upload',render:bytes},
+              {key:'coverage_s',label:'Observed hours',render:v=>fmt(num(v)===null?null:Number(v)/3600,' h',1)},
+              {key:'first_bucket',label:'First observed bucket',render:v=>date(v,billingTimezone,true)},
+            ]}/>
+            <p className="small muted">Missing observations, counter resets, delayed clocks, or proportional allocation across bucket boundaries may understate or approximate totals. {currentTotals.uncertain} uncertain bucket contributions. Old UTC-only history is not included in the new billing ledger.</p>
+          </> : <Empty title="No billing-cycle observations">Totals begin when the new bandwidth ledger receives telemetry.</Empty>}
+      </Card>
 
       <Card
         title="Daily internet usage"
-        description="Observed bytes for all UTC dates in the selection, including observations outside its start or end time on those days. Coverage gaps can understate totals."
+        description={`Observed bytes for local dates in ${billingTimezone}, including observations outside the selected time-of-day bounds. Coverage gaps can understate totals.`}
       >
         <QueryState
           {...q}
@@ -738,7 +744,7 @@ export function Network() {
             <DataTable
               data={dailyRows}
               columns={[
-                { key: 'day', label: 'Day (UTC)', render: (v) => <code style={{ whiteSpace: 'nowrap' }}>{String(v ?? '—')}</code> },
+                { key: 'day', label: 'Billing date', render: (v) => <code style={{ whiteSpace: 'nowrap' }}>{String(v ?? '—')}</code> },
                 { key: 'interface_name', label: 'Interface', render: (v) => <code>{String(v ?? '—')}</code> },
                 {
                   key: 'role',
@@ -1168,7 +1174,8 @@ function Processes() {
   const { latest } = useMonitor();
   const processes = rows(object(latest?.detail).processes);
   const totalKb = num(latest?.mem_total_kb);
-  return (
+  return (<>
+    <ProcessGroups detail={object(latest?.detail)} />
     <Card
       title="Top processes (RSS)"
       description="Largest processes by RSS. PSS divides shared pages among the processes using them."
@@ -1201,7 +1208,7 @@ function Processes() {
         <Empty title="No process snapshot" />
       )}
     </Card>
-  );
+  </>);
 }
 
 function Radios() {

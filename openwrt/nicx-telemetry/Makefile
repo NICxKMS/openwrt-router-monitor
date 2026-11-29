@@ -29,6 +29,7 @@ endef
 
 define Package/nicx-telemetry/install
 	$(CP) ./files/* $(1)/
+	printf '%s\n' '$(PKG_VERSION)-r$(PKG_RELEASE)' > $(1)/usr/lib/nicx-telemetry/version
 	$(INSTALL_DIR) $(1)/etc/nicx-telemetry
 	chmod 700 $(1)/etc/nicx-telemetry
 	chmod 755 $(1)/etc/init.d/nicx-telemetry $(1)/usr/libexec/rpcd/nicx.telemetry $(1)/usr/lib/nicx-telemetry/agent.sh

@@ -42,14 +42,15 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.22.1
-          package-manager-cache: false
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Build and test the Preview dashboard
         env:
           VITE_SUPABASE_URL: ${{ vars.NICX_PREVIEW_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.NICX_PREVIEW_SUPABASE_PUBLISHABLE_KEY }}
           VITE_API_URL: ''
         run: |
-          pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/preview-pnpm"
+          pnpm install --frozen-lockfile
           pnpm preflight
           pnpm test
           pnpm build
@@ -93,5 +94,3 @@ jobs:
             "$NICX_PREVIEW_ORIGIN/" --output "$scratch/index.html"
           cmp "$scratch/index.html" ../dashboard/dist/index.html
           printf 'Development Preview: %s\n' "$NICX_PREVIEW_ORIGIN" >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        run: rm -rf -- "$RUNNER_TEMP/preview-pnpm"

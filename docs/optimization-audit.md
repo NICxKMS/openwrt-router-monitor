@@ -56,3 +56,11 @@ Unused indexes on notification_queue_device and alerts_time: retain pending repr
 ## Verification and remaining gates
 
 Local Vitest: 127 passed. Database integration: 34 passed, one fixture skipped; schema test passed. Router suite: 30 passed, 40 skipped because native host prerequisites are missing. Python script suite: 38 passed. Workspace typecheck, preflight, dashboard build and Worker dry-run passed. Still require full native router suite, actual JIDU6111 benchmarks, signed APK and isolated cloud migration/deployment verification. No production or router runtime changes were made.
+
+## Second implementation pass
+
+Implemented durable timezone-aware billing, day-of-month and month-end handling, current/previous cycles, shared daily ledger, grouped process/service PSS and RSS, bounded memory diagnostic collection, staggered expensive collectors, incremental dashboard history with periodic reconciliation, package version reporting, and preview dependency cache reuse. Removed duplicate permissive client-name SELECT policy.
+
+Measurement limitations: procd and process ancestry attribute subprocesses, and init-script ownership identifies the service package when available. Independently running shared dependencies are not arbitrarily assigned to a parent package. Process counts, PSS coverage and omitted detail are explicit; Linux and firmware counters cannot guarantee exact attribution of every physical byte.
+
+Remaining release gates: reconcile hosted migration provenance, build and sign the APKs against the compatible SDK, test the Beta deployment and coordinated package upgrade, measure actual physical-router overhead and cloud resource usage. No production data or services were modified by these changes.

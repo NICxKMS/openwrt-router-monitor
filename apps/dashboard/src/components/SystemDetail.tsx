@@ -72,6 +72,7 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
 const accountingLabels: Record<string, string> = {
   total: 'Linux-managed RAM',
   free: 'Free pages',
+  available: 'Available (overlapping estimate)',
   anonymous: 'Anonymous process pages',
   shared_and_tmpfs: 'Shared memory and tmpfs',
   file_cache: 'File cache excluding shared memory',
@@ -85,7 +86,7 @@ const accountingLabels: Record<string, string> = {
   per_cpu: 'Per-CPU memory',
   hugetlb: 'Reserved huge pages',
   measured_categories: 'Sum of measured categories',
-  counter_difference: 'Counter difference',
+  counter_difference: 'Unattributed / counter difference',
 };
 
 export function MemoryBreakdown({ memory }: { memory: Row }) {
@@ -111,7 +112,7 @@ export function MemoryBreakdown({ memory }: { memory: Row }) {
   return (
     <>
       <div className="two-col">
-        <Card title="Linux RAM accounting" description="The counter difference shows RAM that these sampled categories cannot reconcile. A negative value can occur while the counters change." action={<CollectorLag uptimeKey="detail_uptime_s" label="RAM accounting" />}>
+        <Card title="Linux RAM accounting" description="The counter difference is unattributed Linux-managed RAM, not automatically driver memory. Available is an overlapping reclaimability estimate; do not add it to measured categories. Negative differences can occur from overlapping or changing counters." action={<CollectorLag uptimeKey="detail_uptime_s" label="RAM accounting" />}>
           <DataTable data={Object.entries(accountingLabels).flatMap(([key, label]) => (
             accounting[key] == null ? [] : [{ label, value: accounting[key] }]
           ))} columns={[{ key: 'label', label: 'Category' }, { key: 'value', label: 'Memory', render: (v) => { const kb = num(v); return bytes(kb === null ? null : kb * 1024); } }]} />

@@ -121,6 +121,31 @@ class Collectors(unittest.TestCase):
             write_sample(1,0,'cpu 1 0 1 10 0 0 0 0 0 0',1000,1000)
             self.assertEqual(collect(),['null','1000','1000'])
 
+    def test_process_memory_groups_service_children_and_shared_pss(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            mapping=root/'services';mapping.write_text('101 dnsmasq dnsmasq-full-2.92-r1\n')
+            fixtures=[(101,1,'dnsmasq',1000,600),(102,101,'helper',400,200),(103,102,'curl',200,100),(104,1,'standalone',500,None),(105,1,'kernel',None,None)]
+            paths=[]
+            for pid,ppid,name,rss,pss in fixtures:
+                proc=root/str(pid);proc.mkdir()
+                status=proc/'status'
+                status.write_text(f'Name:\t{name}\nPid:\t{pid}\nPPid:\t{ppid}\n'+(f'VmRSS:\t{rss} kB\n' if rss is not None else ''))
+                (proc/'stat').write_text(f'{pid} ({name}) S '+ ' '.join(['0']*18+['100'])+'\n')
+                if pss is not None:
+                    (proc/'smaps_rollup').write_text(f'Pss: {pss} kB\nPss_Anon: {pss} kB\nPss_File: 0 kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\n')
+                paths.append(status)
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            data=json.loads(subprocess.check_output(args+['-v','read_pss=1','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
+            self.assertEqual(data['process_accounting'],{'observed':4,'scanned':4,'pss_measured':3,'omitted':0,'rss_kb':2100,'measured_pss_kb':900})
+            group=data['process_groups'][0]
+            self.assertEqual((group['name'],group['package'],group['count'],group['rss_kb'],group['pss_kb']),('dnsmasq','dnsmasq-full-2.92-r1',3,1600,900))
+            self.assertEqual([m['pid'] for m in group['members']],[101,102,103])
+            self.assertIsNone(data['process_groups'][1]['pss_kb'])
+            data=json.loads(subprocess.check_output(args+['-v','read_pss=0','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
+            self.assertEqual(data['process_accounting']['pss_measured'],0)
+            self.assertIsNone(data['process_accounting']['measured_pss_kb'])
+
     def test_memory_and_pressure(self):
         r = json.loads(self.run_awk('memory.awk', 'MemTotal: 500000 kB\nMemFree: 12000 kB\nMemAvailable: 140000 kB\nSlab: 12000 kB\nSReclaimable: 8000 kB\nSUnreclaim: 4000 kB\nCached: 30000 kB\n'))
         self.assertEqual(r['mem_available_kb'], 140000)
