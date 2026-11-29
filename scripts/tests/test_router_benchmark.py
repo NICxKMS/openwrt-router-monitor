@@ -26,7 +26,7 @@ class RouterBenchmark(unittest.TestCase):
         self.assertEqual(result["agent_pss_kb_max"],1500)
         self.assertEqual(result["agent_pss_observations"],1)
     def test_restart_suppresses_cpu_estimate(self):
-        result=self.summary(["12:100","12:100","12:200"],[20,21,3],[""]*3)
+        result=self.summary(["12:100","12:100","12:200"],[20,21,24],[""]*3)
         self.assertIsNone(result["agent_tree_cpu_pct_estimate"])
         self.assertIsNone(result["agent_pss_kb_max"])
     def test_missing_or_decreasing_counters_suppress_cpu(self):

@@ -138,7 +138,7 @@ export function MemoryBreakdown({ memory }: { memory: Row }) {
             <div className="ram-stack" role="img" aria-label="Linux-managed memory accounting categories">{segments.filter(g=>g.value>0).map(g=><div key={g.color} className={'ram-segment '+g.color} style={{width:(g.value/managed!*100)+'%'}} title={g.label+': '+mib(g.value)}/>)}</div>
             <div className="ram-legend">{segments.filter(g=>g.value>0).map(g=><div key={g.color}><i className={'ram-segment '+g.color} aria-hidden="true"/><span>{g.label}</span><strong>{mib(g.value)}</strong></div>)}</div>
           </div> : <p className="notice warn">A complete nonnegative partition is not available. Individual reported counters remain below; no proportional allocation is invented.</p>}
-          {missingCategories.length>0&&<p className="small muted">Not reported: {missingCategories.map(k=>accountingLabels[k]).join(', ')}. These counters are not assumed to be zero; any unmeasured RAM remains in the counter difference.</p>}
+          {missingCategories.length>0&&<p className="small muted">Not reported: {missingCategories.map(k=>accountingLabels[k]).join(', ')}. These counters are not assumed to be zero; unmeasured RAM may also appear in the counter difference when that difference is reported.</p>}
           <DataTable data={Object.entries(accountingLabels).map(([key,label])=>({label,value:accounting[key]}))} columns={[{ key: 'label', label: 'Category' }, { key: 'value', label: 'Memory', render: (v) => { const kb = num(v); return kb===null?'Not reported':bytes(kb*1024); } }]} />
         </Card>
         <Card title="Firmware memory reservations" description="Regions declared in the running device tree. Reusable regions can also appear in Linux RAM counters.">
