@@ -65,7 +65,9 @@
     "production 20th migration and offline import restored five original UTC daily totals with 49,240,383,622 net additional historical bytes",
     "verified exact recovered overlap via isolated backup replay and checksum",
     "local application-table restore and 20 archived row counts verified",
-    "controlled agent-only transport failure preserved immutable batch, no drops, automatic alert recovery and one receipt"
+    "controlled agent-only transport failure preserved immutable batch, no drops, automatic alert recovery and one receipt",
+    "calendar gap and historical-date display regression checks, mandatory frozen overlap SHA-256 and repeat production import preview (zero inserted rows)",
+    "production follow-up dashboard deployment and exact live asset HTTP 200"
   ],
   "pending": [
     "authenticated modern-dashboard interaction and live Realtime delivery",
@@ -75,10 +77,10 @@
     "full managed Auth/Storage restore rehearsal in isolated Supabase environment",
     "release publication and merge approval"
   ],
-  "worker_version": "9295ed1d-3938-425e-a7f4-0754e5541b19",
+  "worker_version": "84988aa8-5144-4de6-97a2-e75cb37c8ff5",
   "openwrt_package_release": "1.1.0_beta4-r1",
   "deferred_by_owner": [
     "Telegram setup and notification recipient verification"
   ],
-  "deployed_source_commit": "072979ae4eb852a834455005b7b60757703d678a"
+  "deployed_source_commit": "ee0ebffcf1fae1784331187dae27133f794b11ee"
 }
