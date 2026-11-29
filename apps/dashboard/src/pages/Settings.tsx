@@ -10,7 +10,7 @@ import { DataTable, Fields } from '../components/Shared';
 
 const cadenceFields = [
   ['sample_interval', 'Sample interval (s)', 5, 300, 10],
-  ['upload_interval', 'Upload interval (s)', 15, 900, 30],
+  ['upload_interval', 'Upload interval (s)', 15, 900, 60],
   ['wifi_interval', 'Wi-Fi interval (s)', 15, 900, 30],
   ['process_interval', 'Process interval (s)', 30, 1800, 60],
   ['detail_interval', 'Detail interval (s)', 60, 3600, 300],
@@ -453,7 +453,8 @@ export function Settings() {
 function Usage({ config, zone }: { config: Row; zone: string }) {
   const [data, setData] = useState<Row | null>(null);
   const interval = Number(config.sample_interval || 10);
-  const upload = Number(config.upload_interval || 30);
+  const requestedUpload = Number(config.upload_interval || 60);
+  const upload = Math.min(requestedUpload, interval * 10);
   const retention = Number(config.retention_raw_days || 3);
 
   return (
@@ -473,7 +474,7 @@ function Usage({ config, zone }: { config: Row; zone: string }) {
         </div>
       </div>
       <Notice>
-        Raw retention is capped at 30,000 samples per router; the estimate uses the lower of that cap and the requested retention window. Actual coverage
+        Uploads may occur sooner than the configured interval to fit the 12-sample batch capacity. Raw retention is capped at 30,000 samples per router; the estimate uses the lower of that cap and the requested retention window. Actual coverage
         can be lower due to dropped samples or storage limits. At an illustrative 1 KiB per sample, raw payload alone is about{' '}
         {bytes(((30 * 86400) / interval) * 1024)} per 30 days per router. Actual JSON size, database indexes, Realtime fan-out, logs, archives and retries
         vary. Billing cycles and provider free-tier quotas must be checked with the provider.

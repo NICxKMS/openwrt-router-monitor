@@ -13,6 +13,64 @@ class AgentSafety(unittest.TestCase):
         env = dict(os.environ, NICX_STATE=state, NICX_LIB=str(LIB))
         return subprocess.run(([os.environ['NICX_BUSYBOX'], 'ash'] if os.environ.get('NICX_BUSYBOX') else ['sh']) + ['-c', '. "$NICX_LIB/common.sh"; ' + body], env=env, text=True, capture_output=True)
 
+    def test_upload_cadence_respects_batch_capacity_and_retry(self):
+        with tempfile.TemporaryDirectory() as d:
+            stub=pathlib.Path(d,'jshn.sh');stub.touch()
+            body= r"""
+export NICX_JSHN="$STATE/jshn.sh" NICX_AGENT_LIBRARY_ONLY=1
+. "$NICX_LIB/agent.sh";init_state
+sample_interval=10;upload_interval=60;upload_wait;echo "$scheduled_upload_interval"
+sample_interval=5;upload_interval=900;upload_wait;echo "$scheduled_upload_interval"
+sample_interval=300;upload_interval=900;upload_wait;echo "$scheduled_upload_interval"
+last_success=100.5;retry_delay=0;upload_pid=''
+for i in 1 2 3 4 5 6 7 8 9;do echo '{}' > "$STATE/queue/$i.s";done
+backlog_upload_due 120 && echo yes || echo no
+echo '{}' > "$STATE/queue/10.s"
+backlog_upload_due 115 && echo yes || echo no
+backlog_upload_due 116 && echo yes || echo no
+retry_delay=5;backlog_upload_due 125 && echo yes || echo no
+retry_delay=0;echo '{}' > "$STATE/pending"
+backlog_upload_due 125 && echo yes || echo no
+"""
+            r=self.shell(body,d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(r.stdout.splitlines(),['60','50','900','no','no','yes','no','no'])
+
+    def test_inventory_is_retried_until_acknowledged(self):
+        with tempfile.TemporaryDirectory() as d:
+            pathlib.Path(d,'jshn.sh').touch()
+            body=r"""
+export NICX_JSHN="$STATE/jshn.sh" NICX_AGENT_LIBRARY_ONLY=1
+. "$NICX_LIB/agent.sh";init_state
+device_id=11111111-1111-4111-8111-111111111111
+boot_id=22222222-2222-4222-8222-222222222222
+echo '{"model":"router"}' > "$STATE/inventory.json"
+echo '{}' > "$STATE/queue/1.s";seal_batch || exit 10
+cat "$STATE/pending";echo;seal_batch || exit 11;cat "$STATE/pending";echo
+# Stub only JSON response handling: the actual seal and acknowledgment logic runs.
+pending_snapshot_id() { :; }
+parse_json() { :; }
+json_get_var() { accepted=true; }
+apply_remote_config() { :; }
+echo '0 200' > "$STATE/upload.done";echo '{}' > "$STATE/response"
+finish_upload || exit 12
+echo '{}' > "$STATE/queue/2.s";seal_batch || exit 13
+cat "$STATE/pending"
+"""
+            r=self.shell(body,d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            import json
+            decoder=json.JSONDecoder()
+            remaining=r.stdout.strip()
+            batches=[]
+            while remaining:
+                value,end=decoder.raw_decode(remaining)
+                batches.append(value);remaining=remaining[end:].strip()
+            self.assertEqual(len(batches),3)
+            self.assertEqual(batches[0],batches[1])
+            self.assertEqual(batches[0]['inventory'],{'model':'router'})
+            self.assertNotIn('inventory',batches[2])
+
     def test_invalid_endpoint_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             for endpoint in ['http://example.org', 'https://example.org/evil', 'https://example.org@evil.test', 'https://example.org;touch /tmp/pwn', 'https://localhost', 'https://127.0.0.1']:

@@ -102,6 +102,7 @@ function statusText(s) {
         _('Dropped items: %s').format(s.dropped_items || 0),
         _('Uploads: %s successful, %s failed').format(s.successful_uploads || 0, s.failed_uploads || 0),
         _('Agent parent only: %s KiB RSS, %s KiB peak, CPU share of total machine %s').format(s.parent_rss_kb == null ? '—' : s.parent_rss_kb, s.parent_peak_rss_kb == null ? '—' : s.parent_peak_rss_kb, s.parent_cpu_pct == null ? '—' : Number(s.parent_cpu_pct).toFixed(2) + '%'),
+        s.effective_upload_interval != null ? _('Effective upload interval: %s seconds').format(s.effective_upload_interval) : '',
         _('Dropped log occurrences: %s').format(s.dropped_logs || 0),
         s.clock_synced ? _('Clock synchronized') : _('Clock unverified; server receipt time will be used'),
         s.last_error ? _('Last upload issue: ') + s.last_error : _('Upload connection ready'),

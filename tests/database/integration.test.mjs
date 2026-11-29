@@ -1,6 +1,6 @@
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 let db;
 const owner='00000000-0000-4000-8000-000000000001';
@@ -23,15 +23,10 @@ before(async()=>{
  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
  grant usage on schema auth to authenticated,service_role; grant execute on function auth.uid() to authenticated;
  insert into auth.users values ('${owner}'),('${other}');`);
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611250001_core.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611250002_storage.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611250004_advisor_indexes.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611250005_archive_replacement.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611250006_diagnostic_receipts.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611250007_alert_continuity.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611250008_backend_review.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611260009_traffic_delta_counts.sql',import.meta.url),'utf8'));
- await db.exec(readFileSync(new URL('../../supabase/migrations/202611260010_traffic_window_precision.sql',import.meta.url),'utf8'));
+ const migrations=new URL('../../supabase/migrations/',import.meta.url);
+ for(const file of readdirSync(migrations).filter(name=>name.endsWith('.sql')&&!name.endsWith('_cron.sql')).sort()){
+  await db.exec(readFileSync(new URL(file,migrations),'utf8'));
+ }
  await db.exec(`insert into public.enrollment_tokens(owner_id,token_hash,expires_at,name) values ('${owner}','${'e'.repeat(64)}',now()+interval '5 minutes','test');`);
  device=(await rpc('enroll_device',['e'.repeat(64),token,'test','fixture'])).device_id;
 });
@@ -417,4 +412,65 @@ test('credential rotation revokes previous token, deletion queues archive paths 
  await q('delete from public.devices where id=$1',[device]);
  const tasks=await rpc('claim_storage_deletions',[10]); assert.ok(tasks.some(t=>t.object_path===path));
  assert.equal((await q('select * from public.metric_samples')).length,0);
+});
+
+test('unchanged logical size leaves storage accounting row untouched',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SIZE FIXTURE') returning id",[owner]))[0].id;
+ try{
+  const before=(await q('select ctid::text as location,live_bytes from private.storage_budget'))[0];
+  await q('update public.devices set name=name where id=$1',[id]);
+  assert.deepEqual((await q('select ctid::text as location,live_bytes from private.storage_budget'))[0],before);
+  await q("update public.devices set name=name||'X' where id=$1",[id]);
+  assert.equal(Number((await q('select live_bytes from private.storage_budget'))[0].live_bytes),Number(before.live_bytes)+1);
+ }finally{await q('delete from public.devices where id=$1',[id]);}
+});
+test('batch aggregation writes each bucket once and preserves raw, sparse latest, and duplicate semantics',async()=>{
+ const id=crypto.randomUUID(),credential='f'.repeat(64),session=crypto.randomUUID();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BATCH WRITE FIXTURE']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ await db.exec(`create temporary table batch_writes(relation_name text);
+ create function pg_temp.track_batch_write() returns trigger language plpgsql as $$begin
+ insert into batch_writes values(tg_table_name);return null;end$$;
+ create trigger test_batch_writes after insert or update on public.metric_rollups for each row execute function pg_temp.track_batch_write();
+ create trigger test_batch_writes after insert or update on public.device_latest for each row execute function pg_temp.track_batch_write();
+ create trigger test_batch_writes after insert or update on public.bandwidth_daily for each row execute function pg_temp.track_batch_write();`);
+ try{
+  const start=Math.floor((Date.now()-120000)/60000)*60000;
+  const samples=[1,2,3].map(seq=>({...batch(seq).samples[0],observed_at:new Date(start+seq*10000).toISOString(),cpu_pct:seq*10,
+   rx_bytes_delta:seq===2?null:100,tx_bytes_delta:0,detail:seq===1?{memory:{foo:7}}:seq===3?{wifi:{bar:9}}:{}}));
+  const b=batch(3,{device_id:id,boot_id:session,clock_synced:true,samples});
+  assert.equal((await rpc('ingest_batch',[credential,b])).accepted,true);
+  assert.deepEqual(await q('select relation_name,count(*)::int as n from batch_writes group by 1 order by 1'),[
+   {relation_name:'bandwidth_daily',n:2},{relation_name:'device_latest',n:1},{relation_name:'metric_rollups',n:4}]);
+  assert.equal((await q('select count(*)::int n from public.metric_samples where device_id=$1',[id]))[0].n,3);
+  const latest=(await q('select seq,detail from public.device_latest where device_id=$1',[id]))[0];
+  assert.equal(Number(latest.seq),3);assert.deepEqual(latest.detail,{memory:{foo:7},wifi:{bar:9}});
+  const roll=(await q('select sample_count,cpu_sum,cpu_min,cpu_max,rx_delta_count,tx_delta_count,rx_bytes,tx_bytes from public.metric_rollups where device_id=$1 and resolution_s=60',[id]))[0];
+  assert.deepEqual([roll.sample_count,roll.cpu_sum,roll.cpu_min,roll.cpu_max,roll.rx_delta_count,roll.tx_delta_count,roll.rx_bytes,roll.tx_bytes].map(Number),[3,60,10,30,2,3,200,0]);
+  assert.equal((await rpc('ingest_batch',[credential,b])).duplicate,true);
+  assert.equal((await q('select count(*)::int n from batch_writes'))[0].n,7);
+  const replayWithNewId={...b,batch_id:crypto.randomUUID()};
+  assert.equal((await rpc('ingest_batch',[credential,replayWithNewId])).accepted,true);
+  assert.equal((await q('select count(*)::int n from batch_writes'))[0].n,7);
+ }finally{
+  await db.exec('drop trigger test_batch_writes on public.metric_rollups;drop trigger test_batch_writes on public.device_latest;drop trigger test_batch_writes on public.bandwidth_daily;drop function pg_temp.track_batch_write();drop table batch_writes;');
+  await q('delete from public.devices where id=$1',[id]);
+ }
+});
+
+test('minute maintenance checks alerts but only runs retention every five minutes or under pressure',async()=>{
+ await q("update private.maintenance_state set last_retention_at=now(),last_run_at=now() where singleton");
+ assert.equal((await rpc('maintenance_tick',[])).retention_ran,false);
+ await q("update private.maintenance_state set last_retention_at=now()-interval '6 minutes' where singleton");
+ assert.equal((await rpc('maintenance_tick',[])).retention_ran,true);
+ assert.equal((await rpc('maintenance_tick',[])).retention_ran,false);
+ assert.equal((await rpc('maintenance',[])).retention_ran,true);
+ const before=(await q('select live_bytes from private.storage_budget'))[0].live_bytes;
+ try{
+  await q('update private.storage_budget set live_bytes=335544320 where singleton');
+  assert.equal((await rpc('maintenance_tick',[])).retention_ran,true);
+ }finally{await q('update private.storage_budget set live_bytes=$1 where singleton',[before]);}
+ await db.exec("set role authenticated");
+ try{await assert.rejects(rpc('maintenance_tick',[]),/permission denied/);}
+ finally{await db.exec('reset role');}
 });

@@ -19,7 +19,7 @@ write_pending() {
     printf '{"schema_version":1,"device_id":"%s","boot_id":"%s","batch_id":"%s","clock_synced":%s,"sent_at":%s,"samples":[' "$device_id" "$boot_id" "$batch_id" "$clock_synced" "$observed_at" || return 1
     cat "$STATE/samples.part" && printf '],"logs":[' && cat "$STATE/logs.part" &&
         printf '],"dropped_samples":%s' "$pending_drops" || return 1
-    if [ -s "$STATE/inventory.json" ];then
+    if [ "${inventory_sent:-0}" = 0 ] && [ -s "$STATE/inventory.json" ];then
         printf ',"inventory":' && cat "$STATE/inventory.json" || return 1
     fi
     if [ "$include_snapshot" = 1 ];then
@@ -76,6 +76,8 @@ seal_batch() {
         if [ "$include_snapshot" = 1 ];then mv "$STATE/snapshot.pending" "$STATE/snapshot";fi
         return 1
     fi
+    sealed_inventory=0
+    if [ "${inventory_sent:-0}" = 0 ] && [ -s "$STATE/inventory.json" ];then sealed_inventory=1;fi
     while IFS= read -r file;do rm -f "$file";done < "$STATE/selected"
     rm -f "$STATE/selected" "$STATE/samples.part" "$STATE/logs.part"
 }
@@ -156,6 +158,10 @@ finish_upload() {
                 *)upload_failure diagnostic_receipt_unconfirmed;return 1;;
             esac
         fi
+        # Only suppress inventory after a locally sealed batch was acknowledged.
+        # On restart an old pending batch may lack the current inventory.
+        if [ "${sealed_inventory:-0}" = 1 ];then inventory_sent=1;fi
+        sealed_inventory=0
         failed_uploads=$((failed_uploads-1));successful_uploads=$(( ${successful_uploads:-0} + 1 ))
         read -r acknowledged < "$STATE/pending.drops";read -r current < "$STATE/dropped"
         echo $((current-acknowledged)) > "$STATE/dropped"
@@ -201,6 +207,26 @@ purge_logs() {
     fi
 }
 upload_batch() { (upload_transport);finish_upload; }
+upload_wait() {
+    # The wire format admits at most 12 samples. Leave room for timing jitter,
+    # even when the configured upload interval is longer than the queue capacity.
+    local sample_budget
+    scheduled_upload_interval=$upload_interval
+    sample_budget=$((sample_interval * 10))
+    [ "$scheduled_upload_interval" -le "$sample_budget" ] || scheduled_upload_interval=$sample_budget
+}
+backlog_upload_due() {
+    [ -z "$upload_pid" ] && [ "${retry_delay:-0}" -eq 0 ] && [ ! -s "$STATE/pending" ] || return 1
+    [ -n "$last_success" ] || return 1
+    [ "$(($1 - ${last_success%%.*}))" -ge 16 ] || return 1
+    local file count=0
+    for file in "$STATE/queue/"*.s;do
+        [ -f "$file" ] || continue
+        count=$((count+1))
+        [ "$count" -lt 10 ] || return 0
+    done
+    return 1
+}
 critical_upload_due() {
     [ -z "$upload_pid" ] && [ "${retry_delay:-0}" -eq 0 ] && [ ! -s "$STATE/pending" ] || return 1
     [ -n "$last_success" ] || return 1
@@ -233,7 +259,7 @@ write_status() {
     json_add_string pressure_reason "${pressure_reason:-}"
     json_add_int effective_sample_interval "${effective_sample_interval:-$sample_interval}"
     json_add_boolean cloud_diagnostics_enabled "${remote_diagnostics_enabled:-0}"
-    json_add_int retry_s "$retry_delay";json_add_int sample_interval "$sample_interval";json_add_int upload_interval "$upload_interval"
+    json_add_int retry_s "$retry_delay";json_add_int sample_interval "$sample_interval";json_add_int upload_interval "$upload_interval";upload_wait;json_add_int effective_upload_interval "$scheduled_upload_interval"
     json_add_boolean logs_enabled "$logs_enabled";json_add_boolean privacy_addresses "$privacy_addresses"
     json_dump > "$STATE/status.base";attach_snapshot_status "$STATE/status.base" > "$STATE/status.new"
     mv "$STATE/status.new" "$STATE/status.json";rm -f "$STATE/status.base"
@@ -352,14 +378,14 @@ main() {
         import_logs
         if [ -n "$upload_pid" ] && ! child_alive "$upload_pid";then
             wait "$upload_pid" 2>/dev/null;upload_pid=''
-            if finish_upload;then backoff=5;retry_delay=0;next_upload=$((now+upload_interval))
+            if finish_upload;then backoff=5;retry_delay=0;upload_wait;next_upload=$((now+scheduled_upload_interval))
             else
                 read -r random_uuid < /proc/sys/kernel/random/uuid;random=${random_uuid%%-*};random=$((0x$random))
                 retry_delay=$((backoff+random%(backoff/4+1)));next_upload=$((now+retry_delay))
                 backoff=$((backoff*2));[ "$backoff" -le 900 ] || backoff=900
             fi
         fi
-        if [ -z "$upload_pid" ] && { [ "$now" -ge "$next_upload" ] || critical_upload_due "$now"; } && seal_batch;then
+        if [ -z "$upload_pid" ] && { [ "$now" -ge "$next_upload" ] || critical_upload_due "$now" || { [ $((now % 5)) -eq 0 ] && backlog_upload_due "$now"; }; } && seal_batch;then
             rm -f "$STATE/upload.done"
             (upload_transport) & upload_pid=$!
         fi

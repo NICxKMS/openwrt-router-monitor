@@ -1,0 +1,58 @@
+# End-to-end resource optimization audit
+
+## Baseline (2026-11-29, read-only production inspection)
+
+PostgreSQL reported 68 MB total database size, approximately 50 MB for raw telemetry, 35,115 cumulative sample inserts and approximately 25,905 retained samples. Cumulative row updates: storage budget 348,669; rollups 134,106; connectivity 35,130; latest state 35,114; daily bandwidth 35,031; maintenance state 11,865. These are cumulative statistics, not a controlled before/after benchmark.
+
+Statement statistics: cron maintenance 6,005 calls averaging 215.179 ms; PostgREST maintenance 5,873 calls averaging 217.715 ms; ingestion 11,018 calls averaging 47.821 ms; history 505 calls averaging 7.142 ms. Maintenance represented about 2,571 seconds of cumulative statement execution. Do not interpret this as billed CPU time. All 60 scheduled maintenance runs in the preceding hour succeeded.
+
+## Changes in this branch
+
+- Preserve 10-second sample resolution; default new enrollments to 60-second uploads. Respect existing device settings. Bound effective upload interval to ten sample intervals (wire limit 12), and expedite eligible backlog without bypassing retry delay.
+- Send immutable inventory until acknowledged, not with each new batch thereafter.
+- Group accepted samples before rollup and bandwidth upserts; publish latest state once per batch, preserving every raw observation and per-sample alert evaluation.
+- Skip zero-delta storage budget updates without changing budget accounting semantics.
+- Separate per-minute alert evaluation from five-minute retention scans, with forced cleanup on budget pressure. Production Worker skips redundant database maintenance; external delivery/cleanup now runs every five minutes. This trades up to five minutes of scheduled delivery latency for fewer invocations; database-side alert cadence remains one minute.
+- Coalesce dashboard automatic refreshes; retain explicit refresh and foreground recovery.
+- Use shared pnpm store locally and lockfile-keyed GitHub dependency caching.
+
+For one router with uninterrupted 10-second sampling and 60-second upload configuration, nominal telemetry requests drop from 2,880 to 1,440/day, scheduled Worker invocations from 1,440 to 288/day, and combined volume from 4,320 to 1,728/day. Retries, urgent events, administration, and additional devices are excluded. New latest-state writes fall from up to 8,640 to about 1,440/day. These are estimates, not measured post-deployment costs. Existing devices need an explicit configuration change to obtain the upload savings.
+
+## Next optimization work, prioritized
+
+| Priority | Layer | Design and validation |
+| --- | --- | --- |
+| P0 | Release and migration | Reconcile hosted migration provenance: production records only the first six migrations, whose identifiers differ from repository filenames. Verify actual schema, apply ordered missing migrations on isolated Beta, validate Cron, data preservation and rollback. Never blindly push the entire migration chain. Publish compatible signed APKs and preserve production until verified. |
+| P0 | Memory correctness | Distinguish Linux managed memory from physically reserved device-tree/firmware memory; use MemAvailable, PSI, reclaim, vmstat, zram, slab and OOM evidence. Keep overlapping counters separate, expose residual unknowns, never invent exact Qualcomm firmware allocation. |
+| P0 | Package/service attribution | Use procd service ownership, PID ancestry, executable/package metadata and proportional set size where available. Shared dependency pages must not be double-counted. Bound scan frequency and peak allocations; support RSS-only devices with explicit accuracy labels. |
+| P0 | Billing | Record durable timezone-aware billing boundaries and per-interface counter deltas. Test day 8, month end, resets, missing observations and transitions. Compute totals independent of optional quota; label incomplete historical reconstruction and intervals crossing boundaries. |
+| P1 | Router | Measure parent/child RSS/PSS, CPU, fork count, tmpfs allocation, network bytes and queue loss under idle, WAN outage and memory pressure. Coalesce repeated proc/sysfs reads, avoid expensive process scans per sample, stagger detailed collectors, cache invariant inventory, rate-limit diagnostics. |
+| P1 | Transport | Compare batch payload sizes and TLS setup costs. Keep verified TLS, auth and retry safety. Only add compression or native persistent libcurl transport if actual router benchmarks justify CPU/RAM and dependency cost. |
+| P1 | Worker | Measure CPU per request and percentile latency; retain bounded validation, dedupe and single transactional RPC. Avoid extra round trips, cache only immutable public assets, avoid caching private telemetry. |
+| P1 | PostgreSQL | Compare statement time, buffers, writes, relation size, WAL and autovacuum before/after. Keep sparse detail storage and durable aggregates. Consider change-only connectivity writes, retention indexing and incremental history queries after EXPLAIN evidence. Do not drop indexes or adjust fillfactor merely because of cumulative statistics; rollup HOT ratio was already about 99%. |
+| P1 | Browser | Profile route loads, chart rendering and memory. Fetch only selected history ranges, downsample to viewport resolution, avoid redundant polling and realtime subscriptions, and pause hidden-tab work. Lazy-load expensive views only when bundle analysis demonstrates value. |
+| P2 | Build/CI | Measure warm/cold CI duration, cache size and hit rates; reuse matching SDK/toolchain and pnpm content, isolate disposable worktrees and generated output. Do not add parallel build systems or duplicate release branches. |
+
+## Advisor findings (production, read-only)
+
+Unused indexes on notification_queue_device and alerts_time: retain pending representative workloads and FK/delete review. Multiple permissive policies on client_names: review duplicate SELECT path without broadening writes. RLS-without-policy reports for service-only tables are intentional deny-by-default, not justification for enabling public access. Leaked-password protection is disabled; review supported Auth plan and enable where appropriate. No production policy was changed.
+
+## Reference material
+
+- https://developers.cloudflare.com/workers/platform/limits/
+- https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/
+- https://supabase.com/docs/guides/platform/manage-your-usage/egress
+- https://supabase.com/docs/guides/realtime/postgres-changes
+- https://supabase.com/docs/guides/database/extensions/pg_stat_statements
+- https://supabase.com/docs/guides/database/database-linter?lint=0005_unused_index
+- https://supabase.com/docs/guides/database/database-linter?lint=0006_multiple_permissive_policies
+- https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection
+- https://www.kernel.org/doc/html/latest/accounting/psi.html
+- https://docs.kernel.org/filesystems/proc.html
+- https://curl.se/libcurl/c/libcurl.html
+- https://www.postgresql.org/docs/current/storage-hot.html
+- https://docs.github.com/actions/using-workflows/caching-dependencies-to-speed-up-workflows
+
+## Verification and remaining gates
+
+Local Vitest: 127 passed. Database integration: 34 passed, one fixture skipped; schema test passed. Router suite: 30 passed, 40 skipped because native host prerequisites are missing. Python script suite: 38 passed. Workspace typecheck, preflight, dashboard build and Worker dry-run passed. Still require full native router suite, actual JIDU6111 benchmarks, signed APK and isolated cloud migration/deployment verification. No production or router runtime changes were made.

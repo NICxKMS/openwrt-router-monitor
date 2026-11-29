@@ -92,6 +92,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const loadedDevicesFor = useRef('');
   const retryDeviceRead = useRef(false);
   const retryHistoryRead = useRef(false);
+  const lastAutomaticRefresh = useRef<number | null>(null);
 
   const track = useCallback((id: string, promise: Promise<void>) => {
     running.current.set(id, promise);
@@ -111,14 +112,22 @@ export function MonitorProvider({ session, children }: { session: Session; child
     setAlertEpoch((n) => n + 1);
     refresh();
   }, [refresh]);
-  const poll = useCallback(() => {
-    // The explicit refresh already covers this tick and must be allowed to finish.
-    if (pendingManual.current === 0) refresh();
-  }, [refresh]);
+  const poll = useCallback((force = false) => {
+    // A single committed batch can generate several Realtime events. Bound
+    // expensive history/device/alert refreshes to the selected cadence.
+    if (pendingManual.current !== 0) return;
+    const now = Date.now();
+    if (!force && lastAutomaticRefresh.current !== null &&
+        now >= lastAutomaticRefresh.current &&
+        now - lastAutomaticRefresh.current < refreshSeconds * 1000 - 100) return;
+    lastAutomaticRefresh.current = now;
+    refresh();
+  }, [refresh, refreshSeconds]);
   const manualRefresh = useCallback(
     () =>
       new Promise<void>((resolve, reject) => {
         pendingManual.current += 1;
+        lastAutomaticRefresh.current = Date.now();
         waiters.current.push({ resolve, reject });
         setManualEpoch((n) => n + 1);
         setTick((t) => t + 1);
@@ -181,7 +190,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   useEffect(() => {
     const change = () => {
       visible.current = document.visibilityState !== 'hidden';
-      if (visible.current && !paused) poll();
+      if (visible.current && !paused) poll(true);
     };
     document.addEventListener('visibilitychange', change);
     const timer =

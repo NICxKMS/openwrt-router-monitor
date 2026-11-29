@@ -166,3 +166,16 @@ it('resumes periodic polling after a manual request spans the next poll', async 
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(mock.rpc).toHaveBeenCalledTimes(reads + 1);
 });
+
+it('coalesces a burst of latest-row events and nearby fallback polling into one automatic refresh',async()=>{
+ vi.useFakeTimers();writePreference('refresh-seconds',30);
+ render(<MonitorProvider session={session}><Probe/></MonitorProvider>);
+ await act(()=>vi.advanceTimersByTimeAsync(0));
+ const initial=mock.rpc.mock.calls.length;
+ const emit=()=>mock.on.mock.lastCall?.[2]();
+ await act(async()=>{emit();await vi.advanceTimersByTimeAsync(100);});
+ await act(async()=>{emit();await vi.advanceTimersByTimeAsync(100);emit();await vi.advanceTimersByTimeAsync(100);});
+ expect(mock.rpc).toHaveBeenCalledTimes(initial+1);
+ await act(()=>vi.advanceTimersByTimeAsync(30000));
+ expect(mock.rpc).toHaveBeenCalledTimes(initial+2);
+});

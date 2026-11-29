@@ -261,7 +261,7 @@ function Shell() {
   const current = pages.find((p) => p.name === page) || pages[0];
   const Page = current.component;
   const seen = device?.last_seen_at ? Date.parse(device.last_seen_at) : null;
-  const offlineThresholdMs = Math.max(120000, Number(device?.config.upload_interval || 30) * 3000);
+  const offlineThresholdMs = Math.max(120000, Number(device?.config.upload_interval || 60) * 3000);
   const online = !!seen && Date.now() - seen < offlineThresholdMs;
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
 
@@ -552,7 +552,7 @@ function Shell() {
                   <div className="notice warn" role="status">
                     <strong>Router offline or delayed:</strong> Last contact was{' '}
                     {device.last_seen_at ? `${relativeAge(device.last_seen_at)} (${date(device.last_seen_at, zone, true)})` : 'never recorded'}.
-                    Expected upload cadence is every {Number(device.config.upload_interval || 30)}s. Values below show the last received snapshot, not
+                    Expected upload cadence is every {Number(device.config.upload_interval || 60)}s. Values below show the last received snapshot, not
                     live readings.
                   </div>
                 )}

@@ -39,7 +39,7 @@ load_config() {
     adaptive_sampling=$(uget adaptive_sampling);[ "$adaptive_sampling" = 0 ] || adaptive_sampling=1
     enabled=$(uget enabled); endpoint=$(uget endpoint); device_id=$(uget device_id)
     sample_interval=$(clamp "$(uget sample_interval)" 5 300 10)
-    upload_interval=$(clamp "$(uget upload_interval)" 10 900 30)
+    upload_interval=$(clamp "$(uget upload_interval)" 10 900 60)
     wifi_interval=$(clamp "$(uget wifi_interval)" 15 900 30)
     process_interval=$(clamp "$(uget process_interval)" 30 1800 60)
     detail_interval=$(clamp "$(uget detail_interval)" 60 3600 300)

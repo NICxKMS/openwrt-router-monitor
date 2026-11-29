@@ -2,6 +2,14 @@ import {describe,it,expect} from 'vitest';
 import {runScheduled} from '../../apps/worker/src/scheduled';
 const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'private',APP_ORIGIN:'https://router.nicx.me'};
 describe('cloud notification delivery',()=>{
+ it('does not duplicate verified database cron maintenance but still cleans storage',async()=>{
+  const calls:string[]=[];
+  await runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1'},async input=>{
+   calls.push(new URL(String(input)).pathname);
+   return Response.json([]);
+  });
+  expect(calls).toEqual(['/rest/v1/rpc/claim_storage_deletions']);
+ });
  it('runs maintenance and storage cleanup without leasing undeliverable notifications',async()=>{
   const calls:string[]=[];
   await runScheduled(env,async(input)=>{const u=String(input);calls.push(u);return Response.json(u.endsWith('claim_storage_deletions')?[]:{});});

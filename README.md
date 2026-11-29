@@ -25,7 +25,7 @@ flowchart LR
 Use Node22.22+ and pnpm10.33.2. In WSL Ubuntu:
 
 ```sh
-pnpm install --frozen-lockfile --store-dir "$PWD/node_modules/.release-store"
+pnpm install --frozen-lockfile
 pnpm test
 pnpm test:database
 pnpm test:router

@@ -5,7 +5,9 @@ import { redact } from '@nicx/shared';
 interface Notification {id:string;attempts:number;device_id:string;owner_id:string;message:string;severity:string;event:string}
 export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
   const db=new Database(env,fetcher);
-  await db.rpc('maintenance');
+  // Hosted production runs this independently via pg_cron. Other environments
+  // retain the existing fallback unless their own scheduler is verified.
+  if(env.DATABASE_CRON_OWNS_MAINTENANCE!=='1')await db.rpc('maintenance');
   // Do not lease messages when no delivery destination is configured.
   if(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID && env.TELEGRAM_OWNER_ID){
     let rows:Notification[]=[];
