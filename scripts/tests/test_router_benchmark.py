@@ -32,3 +32,9 @@ class RouterBenchmark(unittest.TestCase):
     def test_missing_or_decreasing_counters_suppress_cpu(self):
         for ticks in ([20,"",24],[20,19,24]):
             self.assertIsNone(self.summary(["12:100"]*3,ticks,[""]*3)["agent_tree_cpu_pct_estimate"])
+
+    def test_raced_observation_is_not_zero_or_a_valid_rss_sample(self):
+        result=self.summary(["12:100","unknown","12:100"],[20,0,24],[1500,0,1600])
+        self.assertEqual(result["agent_rss_observations"],2)
+        self.assertEqual(result["agent_pss_observations"],2)
+        self.assertIsNone(result["agent_tree_cpu_pct_estimate"])

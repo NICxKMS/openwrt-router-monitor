@@ -572,37 +572,6 @@ test('adaptive sampling and legacy configured upload both avoid false offline al
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });
 
-test('one-time local cutover migration normalizes config and recovers old raw buckets once',async()=>{
- const id=(await q(`insert into public.devices(owner_id,name,config) values($1,'CUTOVER','{"wifi_interval":1200,"process_interval":2400,"billing_day":8,"billing_timezone":"Asia/Kolkata","obsolete":true}') returning id`,[owner]))[0].id;
- const t=Math.floor(Date.now()/900000)*900000-1800000;
- const cutoff=new Date(t+900000);
- const sample={name:'wan',role:'wan',rx_bytes:'100',tx_bytes:'200',rx_delta:100,tx_delta:200,elapsed_s:10,reset:false};
- try {
-  const legacyDetail={wifi:{radios:[{name:'wlan0',stations:1},{name:'wlan1',clients:[{client_id:'modern'}]}]},stations:[{radio:'wlan0',client_id:'existing-stable-id',signal_dbm:-48},{radio:'wlan1',client_id:'ignore-modern'},{radio:'unknown',client_id:'orphan'}]};
-  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,interfaces,detail) values($1,$2,1,$3,10,$4,$5)',[id,boot,new Date(t+60000),JSON.stringify([sample]),JSON.stringify(legacyDetail)]);
-  await q('insert into public.device_latest(device_id,boot_id,seq,received_at,uptime_s,detail) values($1,$2,1,now(),10,$3)',[id,boot,JSON.stringify(legacyDetail)]);
-  const sql=readFileSync(new URL('../../scripts/migrate-monitor-data.sql',import.meta.url),'utf8').replace('/* CUTOVER */',"'"+cutoff.toISOString()+"'::timestamptz");
-  // Restrict fixture mutation to a rolled-back transaction, preserving the
-  // shared integration database. Run twice in separate transactions below.
-  await db.exec('begin');
-  await db.exec(sql);
-  const config=(await q('select config from public.devices where id=$1',[id]))[0].config;
-  assert.equal(config.wifi_interval,900);assert.equal(config.process_interval,1800);
-  assert.equal(config.billing_day,8);assert.equal(config.billing_timezone,'Asia/Kolkata');assert.equal('obsolete' in config,false);
-  for(const table of ['metric_samples','device_latest']){
-    const detail=(await q('select detail from public.'+table+' where device_id=$1',[id]))[0].detail;
-    assert.deepEqual(detail.wifi.radios[0].clients,[{client_id:'existing-stable-id',signal_dbm:-48}]);
-    assert.deepEqual(detail.wifi.radios[1].clients,[{client_id:'modern'}]);
-    assert.deepEqual(detail.stations,legacyDetail.stations);
-  }
-  assert.deepEqual(await q('select rx_bytes::int rx,tx_bytes::int tx from public.bandwidth_buckets where device_id=$1',[id]),[{rx:100,tx:200}]);
-  await db.exec('drop table migration_cutover,migration_defaults');
-  await db.exec(sql);
-  assert.deepEqual(await q('select rx_bytes::int rx,tx_bytes::int tx from public.bandwidth_buckets where device_id=$1',[id]),[{rx:100,tx:200}]);
- } finally {await db.exec('rollback');await q('delete from public.devices where id=$1',[id]);}
-});
-
-
 test('billing timezone follows the current router zone with explicit overrides and UTC fallback',async()=>{
  const id=(await q("insert into public.devices(owner_id,name) values($1,'ZONE') returning id",[owner]))[0].id;
  try {
@@ -652,13 +621,8 @@ test('imported UTC history reconciles frozen overlap once, excludes ambiguous cy
  const asOf=new Date(day.getTime()+18*3600000);
  try{
   await q("insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s,uncertain_intervals) values($1,$2,'wan','wan',150,35,600,1)",[id,bucket]);
-  await q("insert into public.bandwidth_daily(device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s) values($1,$2,'wan','wan',400,80,800)",[id,dayText]);
   await db.exec('begin');
-  await q("create temp table migration_cutover on commit drop as select $1::timestamptz cutoff",[cutoff]);
-  await db.exec("create temp table recovered_daily_at_cutover(device_id uuid,day date,interface_name text,role text,recovered_rx_bytes numeric,recovered_tx_bytes numeric) on commit drop");
-  await q("insert into recovered_daily_at_cutover values($1,$2,'wan','wan',100,30)",[id,dayText]);
-  const sql=readFileSync(new URL('../../scripts/import-bandwidth-history.sql',import.meta.url),'utf8');
-  await db.exec(sql);await db.exec(sql);
+  await q("insert into public.bandwidth_history_days(device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s,cutover_at,recovered_rx_bytes,recovered_tx_bytes) values($1,$2,'wan','wan',400,80,800,$3,100,30)",[id,dayText,cutoff]);
   const usage=await rpc('billing_usage',[id,asOf]);
   assert.equal(Number(usage.current[0].rx_bytes),450);
   assert.equal(Number(usage.current[0].tx_bytes),85);
@@ -700,4 +664,21 @@ test('historical sparse snapshot retains same-boot fragments but never reads bef
   await db.exec("set request.jwt.claim.sub='"+other+"'");
   await assert.rejects(rpc('historical_snapshot',[id,time(-120),time(-10)]),/owned/i);
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('historical billing includes a completed imported day before a later cutover, not an incomplete source day',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name,config) values($1,'HISTORICAL AS OF',jsonb_build_object('billing_timezone','UTC','billing_day',1)) returning id",[owner]))[0].id;
+ const day=new Date(Date.now()-4*86400000);day.setUTCHours(0,0,0,0);
+ const cutoff=new Date(day.getTime()+3*86400000+3600000);
+ try{
+  await q("insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s,uncertain_intervals) values($1,$2,'wan','wan',100,30,600,1)",[id,new Date(day.getTime()+3600000)]);
+  await q("insert into public.bandwidth_history_days(device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s,cutover_at,recovered_rx_bytes,recovered_tx_bytes) values($1,$2,'wan','wan',400,80,800,$3,100,30)",[id,day.toISOString().slice(0,10),cutoff]);
+  const completed=await rpc('billing_usage',[id,new Date(day.getTime()+86400000-1+1)]);
+  const dayCycle=completed.current.length?completed.current:completed.previous;
+  assert.equal(Number(dayCycle[0].rx_bytes),400);
+  assert.equal(Number(dayCycle[0].tx_bytes),80);
+  const partial=await rpc('billing_usage',[id,new Date(day.getTime()+12*3600000)]);
+  assert.equal(Number(partial.current[0].rx_bytes),100);
+  assert.equal(Number(partial.current[0].unallocated_history_days),1);
+ }finally{await q('delete from public.devices where id=$1',[id]);}
 });

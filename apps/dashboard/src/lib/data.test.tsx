@@ -127,7 +127,7 @@ it('refreshes acknowledged alerts in a frozen history window', async () => {
       then: (resolve: (value: unknown) => unknown) => {
         const ackTime = acknowledged ? '2026-11-25T00:00:00Z' : null;
         return (ackTime ? applyAck.promise : Promise.resolve()).then(() => resolve({
-          data: [{ id: 'active-alert', resolved_at: null, acknowledged_at: ackTime }],
+          data: [{ id: 'active-alert', device_id: device.id, resolved_at: null, acknowledged_at: ackTime }],
           error: null,
         }));
       },
@@ -207,4 +207,25 @@ it('loads every history page instead of silently truncating at the Data API row 
   render(<MonitorProvider session={session}><Probe/></MonitorProvider>);
   await waitFor(()=>expect(screen.getByText('1500 samples')).toBeTruthy());
   expect(pages).toEqual([[0,999],[1000,1999]]);
+});
+
+it('never exposes the previous router alerts when the newly selected router alert request fails',async()=>{
+ const second={...device,id:'device-b',name:'Other'};
+ const original=mock.from.getMockImplementation()!;
+ mock.from.mockImplementation((name:string)=>{
+  if(name!=='devices'&&name!=='alerts')return original(name);
+  let selected='';
+  const builder:Record<string,unknown>={then:(resolve:(v:unknown)=>unknown,reject:(e:unknown)=>unknown)=>Promise.resolve(name==='devices'?{data:[device,second],error:null}:selected===second.id?{data:null,error:{message:'B alerts unavailable'}}:{data:[{id:'a-1',device_id:device.id,rule_key:'cpu_pct',severity:'critical',message:'A only',opened_at:'2026-11-25T00:00:00Z',resolved_at:null}],error:null}).then(resolve,reject)};
+  for(const method of ['select','eq','is','order','limit'])builder[method]=(...args:unknown[])=>{if(method==='eq'&&args[0]==='device_id')selected=String(args[1]);return builder;};
+  return builder;
+ });
+ function Switch(){const s=useMonitor();return <button onClick={()=>s.selectDevice(second.id)}>Select B</button>;}
+ render(<MonitorProvider session={session}><Probe/><AlertsProbe/><Switch/></MonitorProvider>);
+ await waitFor(()=>expect(screen.getByText('Alerts 1')).toBeTruthy());
+ act(()=>screen.getByText('Select B').click());
+ await waitFor(()=>expect(screen.getByText('Error B alerts unavailable')).toBeTruthy());
+ expect(screen.getByText('Other')).toBeTruthy();
+ expect(screen.getByText('Alerts 0')).toBeTruthy();
+ expect(screen.getByText('Availability unknown')).toBeTruthy();
+ expect(screen.getByText('CPU 3')).toBeTruthy();
 });

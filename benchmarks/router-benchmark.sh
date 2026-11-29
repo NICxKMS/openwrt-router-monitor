@@ -27,7 +27,7 @@ while :;do
     tree=$(awk -v root="$root_pid" '
         {pid=$1;sub(/^.*\) /,"");p[pid]=$2;t[pid]=$12+$13+$14+$15;start[pid]=$20;n++}
         END{
-            if(root !~ /^[0-9]+$/ || !(root in p)){print "none 0";exit}
+            if(root !~ /^[0-9]+$/ || !(root in p)){print "unknown";exit}
             inside[root]=1
             # Iterate to closure, bounded by the number of processes observed.
             for(pass=0;pass<n;pass++){changed=0;for(k in p)if(!(k in inside)&&p[k] in inside){inside[k]=1;changed=1}if(!changed)break}
@@ -38,7 +38,7 @@ while :;do
         }' /proc/[0-9]*/stat 2>/dev/null) || tree='unknown'
     fi
     set -- $tree
-    identity=${1:-unknown};ticks=${2:-};[ "$#" -ge 2 ] && shift 2
+    identity=${1:-unknown};ticks=${2:-};if [ "$#" -ge 2 ];then shift 2;else set --;fi
     rss=0;pss=0;count=0;rss_ok=1;pss_ok=1
     for pid in "$@";do
         count=$((count+1))
@@ -52,7 +52,11 @@ while :;do
     done
     [ "$rss_ok" = 1 ] || rss=''
     [ "$pss_ok" = 1 ] || pss=''
-    [ "$identity" != unknown ] || { ticks='';rss='';pss=''; }
+    if [ "$identity" != none ] && [ "$identity" != unknown ];then
+        current=$(awk '{sub(/^.*\) /,"");print $20}' "/proc/$root_pid/stat" 2>/dev/null)
+        [ "$identity" = "$root_pid:$current" ] || identity=unknown
+    fi
+    [ "$identity" != unknown ] || { ticks='';rss='';pss='';count=''; }
     process="$ticks,$rss"
     queue=$(du -sk /tmp/nicx-telemetry/queue 2>/dev/null | awk '{print $1}')
     printf '%s,%s,%s,%s,%s' "$uptime" "$cpu" "$mem" "$process" "${queue:-0}"

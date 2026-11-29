@@ -54,7 +54,7 @@
     "atomic schema and historical data migration preserves device identity and credentials",
     "288 historical billing buckets reconstructed and five original UTC daily rows archived",
     "Beta 4 APK signatures accepted by physical router; both packages installed",
-    "new production Worker and assets deployed from matching source commit",
+    "production Worker and dashboard source commits recorded separately from verified deployment output",
     "physical router reports successful authenticated upload and connection test",
     "router timezone Asia/Kolkata and effective billing zone verified",
     "live package dependency collector reports 14 groups",
@@ -82,5 +82,7 @@
   "deferred_by_owner": [
     "Telegram setup and notification recipient verification"
   ],
-  "deployed_source_commit": "ee0ebffcf1fae1784331187dae27133f794b11ee"
+  "dashboard_source_commit": "ee0ebffcf1fae1784331187dae27133f794b11ee",
+  "worker_source_commit": "ee0ebffcf1fae1784331187dae27133f794b11ee",
+  "worker_source_verification": "Wrangler deploy from clean checkout at ee0ebff; Worker/shared source unchanged from prior cutover; version ID verified in deployment output."
 }

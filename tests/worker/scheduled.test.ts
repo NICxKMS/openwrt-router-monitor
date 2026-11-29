@@ -1,4 +1,4 @@
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import {runScheduled} from '../../apps/worker/src/scheduled';
 const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'private',APP_ORIGIN:'https://router.nicx.me'};
 describe('cloud notification delivery',()=>{
@@ -76,4 +76,24 @@ it('paces successive messages to the configured chat',async()=>{
   return Response.json(url.endsWith('claim_storage_deletions')?[]:{});
  });
  expect(starts).toHaveLength(2);expect(starts[1]-starts[0]).toBeGreaterThanOrEqual(1000);
+});
+
+
+it('keeps a fully populated scheduled invocation below the Free external subrequest limit',async()=>{
+ vi.useFakeTimers();
+ try{
+  let requests=0,claims=0,sends=0,finished=0,deletions=0;
+  const work=runScheduled({...env,TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async input=>{
+   requests++;
+   const path=new URL(String(input)).pathname;
+   if(path.endsWith('claim_notification_attempts')){claims++;return Response.json(Array.from({length:5},(_,i)=>({id:String(claims*5+i),attempts:1,owner_id:'owner-a',message:'fixture'})));}
+   if(path.endsWith('/sendMessage')){sends++;return Response.json({ok:true});}
+   if(path.endsWith('finish_notification'))finished++;
+   if(path.endsWith('claim_storage_deletions'))return Response.json(Array.from({length:15},(_,i)=>({id:String(i),object_path:'00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-'+String(i).padStart(12,'0')+'.json.gz'})));
+   if(path.endsWith('finish_storage_deletion'))deletions++;
+   return Response.json({});
+  });
+  await vi.runAllTimersAsync();await work;
+  expect({claims,sends,finished,deletions,requests}).toEqual({claims:2,sends:10,finished:10,deletions:15,requests:40});
+ }finally{vi.useRealTimers();}
 });

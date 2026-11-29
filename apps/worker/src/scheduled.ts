@@ -13,7 +13,9 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
     // Lease short batches so paced delivery plus request deadlines fit the
     // two-minute lease. Never start two messages to the same chat together.
     let previousSend:number|null=null;
-    for(let batch=0;batch<3;batch++){
+    // Two batches leave room under the 50 external subrequest Free limit,
+    // including fallback maintenance and the full storage-deletion drain.
+    for(let batch=0;batch<2;batch++){
       let rows:Notification[];
       try{rows=await db.rpc<Notification[]>('claim_notification_attempts',{p_limit:5});}
       catch(error){notificationError=error;break;}

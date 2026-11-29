@@ -11,6 +11,8 @@ import statistics
 def optional_ints(rows, key):
     values = []
     for row in rows:
+        if row.get('agent_identity')=='unknown' and key in ('agent_ticks','agent_rss_kb','agent_pss_kb'):
+            continue
         value = row.get(key)
         if value is None or value == '':
             continue

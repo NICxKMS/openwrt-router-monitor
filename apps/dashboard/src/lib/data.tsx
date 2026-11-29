@@ -331,7 +331,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
           throw new Error(alertsResult.error.message);
         }
         const alertRows = Array.isArray(alertsResult.data) ? (alertsResult.data as AlertRecord[]) : [];
-        const nextAlerts = alertRows.filter((a) => a && typeof a.id === 'string' && !a.resolved_at);
+        const nextAlerts = alertRows.filter((a) => a && typeof a.id === 'string' && a.device_id===device.id && !a.resolved_at);
         if(!reuseAlerts)alertCache.current={key:windowKey,epoch:alertEpoch,manual:manualEpoch,at:Date.now(),rows:nextAlerts};
         setAlertsDevice(device.id);
         setOpenAlerts((prev) => (sameSnapshot(prev, nextAlerts) ? prev : nextAlerts));
@@ -423,7 +423,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const zone = resolveTimezone(zoneSelection,routerZone);
   const scopedLatest = latestDevice === device?.id ? (range.live ? latest : dataRange === rangeKey ? snapshot : null) : null;
   const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : [];
-  const scopedAlerts = latestDevice === device?.id ? openAlerts : [];
+  const scopedAlerts = useMemo(() => device ? openAlerts.filter(alert=>alert.device_id===device.id) : [], [device?.id,openAlerts]);
   const alertsAvailable=Boolean(device&&alertsDevice===device.id);
 
   const value: Store = useMemo(
