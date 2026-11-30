@@ -267,3 +267,36 @@ changes. The memo retains an O(n) timeline alongside input samples while
 the chart is mounted, and single-series/filtered-probe performance and actual
 browser heap/paint time were not measured. Benchmark results are host
 JavaScript timings, not whole-chart speedups.
+
+### Network accounting correctness and remaining priorities
+
+Network scan review found an aggregate could omit a disappearing uplink
+without indicating incomplete coverage, and a role-changing interface could
+bill a delta measured under its previous role. The collector now invalidates
+the transition aggregate, resets per-interface deltas on role change, and
+stages baseline writes before publication. Failed scans discard partial state
+and stale traffic deltas. Tests exercise disappearance, recovery, role changes,
+exact decimal subtraction and failure publication. These changes improve
+correctness, not a measured speedup; baseline publication adds one rename.
+A sustained discovery failure still cannot be distinguished from a truly
+absent uplink. Retain three bounded status queries rather than replacing them
+with a larger unmeasured interface dump or a stale device mapping cache.
+
+Cumulative validation after this change: 136 native router/LuCI fixture tests,
+194 application/Worker tests, 53 database integration tests (including exported
+native agent sample), one schema test and 16 Chromium desktop/mobile tests;
+all passed. Typecheck, build (Worker dry run), preflight and diff checks also
+passed. This does not establish real router or hosted database performance.
+
+Remaining priority decisions: use benchmarks/router-benchmark.sh and
+analyze-router.py for matched stopped/running windows on the newly installed
+firmware, with owner authorization; the November 29 Beta 4 measurements in
+benchmarks are historical, not current candidate results. Hosted storage,
+execution plans, concurrency, advisors and migration verification require
+an approved Beta rollout. CPU sample averages are already valid-observation
+weighted; a true interval aggregate requires actual CPU observation durations
+and coverage provenance, not network elapsed time. Existing long-term rollups
+cannot reconstruct those durations. Do not silently reweight legacy data or
+add persistent aggregate fields without an explicit validated design. The
+remaining performance work should be driven by these measurements rather than
+additional speculative caching or shell changes.

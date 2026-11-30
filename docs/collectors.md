@@ -232,3 +232,16 @@ publication clears partial rankings and resets the baseline. A new interval
 is needed after reset. The reported percentage still describes a fraction of
 whole-machine tick capacity, not a percentage of one core. Host fixture
 benchmarks show modest savings; kernel read cost on the router remains unmeasured.
+
+Network counter intervals require the same logical role and link identity at
+both ends. A role change resets the interface delta before billing sees it.
+When a previously observed uplink disappears, combined WAN gauges are null
+for that transition; continuous surviving-interface deltas remain available.
+A reappearing interface needs a new baseline. A missing interface is not a
+measurement of zero traffic. Subsequent stable observed sets can produce
+valid aggregates, but repeated discovery failure cannot be distinguished
+from a genuinely absent interface by this collector. The bounded per-role
+netifd queries remain fresh on every collection. Baseline and public cache
+are individually atomically replaced; if parsing or publication fails the
+baseline is cleared and an unavailable network sample is published instead
+of reusing prior deltas (or the sample fails if even that cannot be written).

@@ -357,6 +357,22 @@ printf '%s\n' "$ud"
 ''')
         self.assertEqual(output.strip(),'1')
 
+    def test_network_failed_scan_clears_stale_deltas_and_partial_baseline(self):
+        previous={'interfaces':[], 'rx_bytes_delta':42, 'tx_bytes_delta':7, 'elapsed_s':10}
+        (self.state/'network.json').write_text(json.dumps(previous))
+        (self.state/'network.previous').write_text('lo wan 1 10 100 200\n')
+        output=self.shell(r"""
+awk(){
+    case "$*" in *network.awk*)printf 'partial' > "$STATE/network.previous.new";printf 'partial';return 1;;esac
+    command awk "$@"
+}
+collect_network
+cat "$STATE/network.json"
+""")
+        self.assertEqual(json.loads(output),{'interfaces':[], 'rx_bytes_delta':None, 'tx_bytes_delta':None, 'elapsed_s':None})
+        self.assertFalse((self.state/'network.previous').exists())
+        self.assertFalse((self.state/'network.previous.new').exists())
+
     def test_live_host_collectors_produce_bounded_sample(self):
         output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity; for i in 1 2 3 4 5; do collect_sample;cat "$STATE/sample";done')
         decoder=json.JSONDecoder();samples=[]

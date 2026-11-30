@@ -7,11 +7,13 @@ agent_version() {
     else printf 'unknown';fi
 }
 collect_network() {
+    local logical device index link changes rx tx seen_devices=""
     : > "$STATE/network.input" || return 1
     set --
     for logical in wan usbwan lan;do
         device=$(timeout 2 ubus call "network.interface.$logical" status 2>/dev/null | head -c 8192 | jsonfilter -e '@.l3_device' 2>/dev/null)
-        case "$device" in ''|*[!a-zA-Z0-9_.:-]*)continue;;esac
+        case "$device" in ''|.|..|*[!a-zA-Z0-9_.:-]*)continue;;esac
+        [ "${#device}" -le 15 ] || continue
         set -- "$@" "$logical" "$device"
     done
     uptime_now
@@ -30,9 +32,15 @@ collect_network() {
         seen_devices="$seen_devices $device"
         printf '%s %s %s %s %s %s\n' "$device" "$logical" "$index" "$uptime" "$rx" "$tx" >> "$STATE/network.input"
     done
-    unset seen_devices
     # RPC snapshots may read this cache while the next sample refreshes it.
-    awk -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
+    if awk -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
+       mv "$STATE/network.previous.new" "$STATE/network.previous" &&
+       mv "$STATE/network.new" "$STATE/network.json";then
+        return 0
+    fi
+    # Never publish the preceding sample's deltas at a new timestamp.
+    rm -f "$STATE/network.previous" "$STATE/network.previous.new"
+    printf '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}\n' > "$STATE/network.new" &&
         mv "$STATE/network.new" "$STATE/network.json"
 }
 collect_service_roots() (
@@ -864,7 +872,7 @@ collect_sample() {
         collect_memory_activity
         collect_softnet
     fi
-    collect_network
+    collect_network || return 1
     sample_uptime=$uptime
     clock_now
     read -r load rest < /proc/loadavg

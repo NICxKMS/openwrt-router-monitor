@@ -18,7 +18,10 @@ class Collectors(unittest.TestCase):
         args = [os.environ['NICX_BUSYBOX'], 'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
         for key, value in variables.items():
             args += ['-v', f'{key}={value}']
-        return subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
+        result=subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
+        if name=='network.awk':
+            pathlib.Path(variables['state']+'.new').replace(variables['state'])
+        return result
 
     def test_qualcomm_pinned_fixtures_preserve_scope_and_sparse_semantics(self):
         import re
@@ -364,10 +367,32 @@ class Collectors(unittest.TestCase):
             state = str(pathlib.Path(d) / 'net')
             self.run_awk('network.awk', 'eth1 lan 3 10 1000 2000\n', state=state)
             changed = json.loads(self.run_awk('network.awk', 'eth1 wan 3 20 1020 2030\n', state=state))
-            self.assertEqual(changed['interfaces'][0]['rx_delta'], 20)
+            self.assertIsNone(changed['interfaces'][0]['rx_delta'])
+            self.assertTrue(changed['interfaces'][0]['reset'])
             self.assertIsNone(changed['rx_bytes_delta'])
             continued = json.loads(self.run_awk('network.awk', 'eth1 wan 3 30 1030 2040\n', state=state))
             self.assertEqual(continued['rx_bytes_delta'], 10)
+
+    def test_uplink_disappearance_invalidates_aggregate_without_losing_survivor(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'net')
+            def collect(data):return json.loads(self.run_awk('network.awk',data,state=state))
+            collect('wan0 wan 1 10 100 200\nusb0 usbwan 2 10 300 400\n')
+            both=collect('wan0 wan 1 20 120 230\nusb0 usbwan 2 20 330 440\n')
+            self.assertEqual(both['rx_bytes_delta'],50)
+            lost=collect('wan0 wan 1 30 140 260\n')
+            self.assertIsNone(lost['rx_bytes_delta'])
+            self.assertIsNone(lost['elapsed_s'])
+            self.assertEqual(lost['interfaces'][0]['rx_delta'],20)
+            stable=collect('wan0 wan 1 40 160 290\n')
+            self.assertEqual(stable['rx_bytes_delta'],20)
+            returned=collect('wan0 wan 1 50 180 320\nusb0 usbwan 2 50 390 500\n')
+            self.assertIsNone(returned['rx_bytes_delta'])
+            self.assertTrue(returned['interfaces'][1]['reset'])
+            role=collect('wan0 lan 1 60 200 350\nusb0 usbwan 2 60 420 540\n')
+            self.assertIsNone(role['rx_bytes_delta'])
+            self.assertIsNone(role['interfaces'][0]['rx_delta'])
+            self.assertEqual(role['interfaces'][1]['rx_delta'],30)
 
     def test_benchmark_omits_a_reset_or_changed_uplink_window(self):
         analyze = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[2] / 'benchmarks/analyze-router.py'))['analyze']
