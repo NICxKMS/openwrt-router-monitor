@@ -281,12 +281,7 @@ collect_detail() {
     json_add_string dns_queries 'disabled: privacy policy'
     json_close_object
     uptime_now;json_add_double detail_uptime_s "$uptime"
-    json_dump > "$STATE/detail.base"
-    awk -v state="$STATE/cpu-detail.previous" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu-detail.json"
-    read -r detail_fragment < "$STATE/detail.base"
-    read -r cpu_fragment < "$STATE/cpu-detail.json"
-    cpu_fragment=${cpu_fragment#*,}
-    printf '%s,"cpu":{%s}\n' "${detail_fragment%\}}" "$cpu_fragment" > "$STATE/detail.new"
+    json_dump > "$STATE/detail.new"
     mv "$STATE/detail.new" "$STATE/detail.json";: > "$STATE/detail.dirty"
     collect_hardware_detail
 }
@@ -386,18 +381,26 @@ collect_connectivity() {
     json_close_object;uptime_now;json_add_double connectivity_uptime_s "$uptime";json_dump > "$STATE/connectivity.new";mv "$STATE/connectivity.new" "$STATE/connectivity.json";: > "$STATE/connectivity.dirty"
 }
 collect_sample() {
-    uptime_now;clock_now
-    awk -v state="$STATE/cpu.previous" -v sample=1 -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json"
+    local cpu_uptime cpu_fragment base_sample_size
+    uptime_now;cpu_uptime=$uptime
+    awk -v state="$STATE/cpu.previous" -v uptime="$cpu_uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json"
     awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json"
     collect_network
+    clock_now
     read -r load rest < /proc/loadavg
     temp=null
     [ -r /sys/class/thermal/thermal_zone0/temp ] && temp=$(awk '{if($1>=-40000 && $1<=150000)print $1/1000;else print "null"}' /sys/class/thermal/thermal_zone0/temp)
     next_seq
     printf '{"seq":%s,"uptime_s":%s,"observed_at":%s,"load1":%s,"temp_c":%s,' "$seq" "$uptime" "$observed_at" "$load" "$temp" > "$STATE/sample"
     for part in memory network;do read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}};printf '%s,' "$fragment" >> "$STATE/sample";done
-    cpu=$(jsonfilter -i "$STATE/cpu.json" -e '@.cpu_pct')
-    printf '"cpu_pct":%s,"detail":{' "${cpu:-null}" >> "$STATE/sample"
+    # Reuse the same CPU reading for the top-level gauge and detailed modes.
+    # cpu.awk always emits cpu_pct first, followed by the bounded CPU object.
+    read -r cpu_fragment < "$STATE/cpu.json"
+    cpu=${cpu_fragment%%,*};cpu=${cpu#*:}
+    case "$cpu_fragment" in
+        '{"cpu_pct":'*',"'*'}')printf '"cpu_pct":%s,"detail":{"cpu":{%s,"cpu_uptime_s":%s,' "$cpu" "${cpu_fragment#*,}" "$cpu_uptime" >> "$STATE/sample";;
+        *)cpu=null;printf '"cpu_pct":null,"detail":{"cpu":null,"cpu_uptime_s":null,' >> "$STATE/sample";;
+    esac
     printf '"meminfo":' >> "$STATE/sample";cat "$STATE/memory.json" >> "$STATE/sample"
     # Alert duration and freshness checks need the locally effective collection cadence.
     # Keep it in the base sample even when extended collector data exceeds its bound.
@@ -415,12 +418,12 @@ collect_sample() {
     # Fit each slow snapshot independently. A large snapshot is retried on the
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
-    sample_size=$(wc -c < "$STATE/sample")
+    sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
     for part in detail process wifi connectivity hardware packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         size=${#fragment}
-        if [ "$size" -gt 12500 ];then
+        if [ "$size" -gt 12500 ] || [ $((base_sample_size+size+4)) -gt 13500 ];then
             add_drop 1
         elif [ $((sample_size+size+4)) -le 13500 ];then
             printf ',%s' "$fragment" >> "$STATE/sample"

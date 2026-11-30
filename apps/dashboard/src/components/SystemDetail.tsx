@@ -20,7 +20,7 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
   if (!Object.keys(modes).length && !Object.keys(scheduler).length && !tasks.length) return null;
   return (
     <>
-      <Card title="CPU time by state" description="Percent of elapsed CPU time since the previous sample.">
+      <Card title="CPU time by state" description={num(cpu.window_s)!==null?`Share of CPU ticks over ${fmt(cpu.window_s,' s',1)}. I/O wait and idle are excluded from the utilization gauge; guest time is split out of user and nice.`:'Share of CPU ticks between observations; exact interval unknown.'}>
         {Object.keys(modes).length ? (
           <DataTable
             data={cpuStates.map(([key, state], index) => ({

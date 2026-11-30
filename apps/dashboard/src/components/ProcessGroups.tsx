@@ -44,13 +44,13 @@ export function ProcessGroups({ detail }: { detail: Row }) {
           </div>}
           {children.length > 0 && <DataTable data={children.map(member=>({...member,id:String(member.pid)}))} columns={[
             {key:'name',label:'Process'}, {key:'pid',label:'PID'}, {key:'ppid',label:'Parent PID'},
-            {key:'pss_kb',label:'PSS',render:v=>mib(num(v))}, {key:'rss_kb',label:'RSS',render:v=>mib(num(v))},
+            {key:'pss_kb',label:'PSS',render:v=>mib(num(v))}, {key:'uss_kb',label:'Private (USS est.)',render:v=>mib(num(v))}, {key:'rss_kb',label:'RSS',render:v=>mib(num(v))},
           ]}/>}
           {children.length < count && <p className="small muted">{count - children.length} additional processes included in the group total but not individually transmitted.</p>}
         </details>;
       })}
       {(num(detail.process_group_omitted_count) ?? 0) > 0 && <p className="small muted">{String(detail.process_group_omitted_count)} other processes included in scanned totals; {mib(num(detail.process_group_omitted_rss_kb))} RSS, {mib(num(detail.process_group_omitted_pss_kb))} measured PSS.</p>}
     </div> : <Empty title={groups.length&&search?"No matching services":"No service memory snapshot"}>{groups.length&&search?"Try a different search or clear the filter.":undefined}</Empty>}
-    <p className="small muted">PSS apportions shared libraries and mappings across their users. Kernel, firmware and unmapped cache are not included. Independently running package dependencies are shown separately; they must not be charged twice.</p>
+    <p className="small muted">USS estimates private resident memory from private clean and dirty pages (excluding separately reported huge pages). PSS apportions shared libraries and mappings across their users. Kernel, firmware and unmapped cache are not included. Independently running package dependencies are shown separately; they must not be charged twice.</p>
   </Card>;
 }

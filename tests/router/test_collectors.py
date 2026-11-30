@@ -31,6 +31,25 @@ class Collectors(unittest.TestCase):
             self.assertAlmostEqual(b['cpu_pct'], 35)
             self.assertEqual(b['cores']['cpu0'], 35)
 
+    def test_cpu_real_window_hotplug_reset_and_malformed_fields(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'cpu')
+            def collect(t,rows):
+                return json.loads(self.run_awk('cpu.awk',rows,state=state,uptime=t))
+            a='cpu 100 0 50 800 20 10 20 0 0 0\ncpu0 100 0 50 800 20 10 20 0 0 0\n'
+            b='cpu 120 0 60 860 25 10 25 0 0 0\ncpu0 120 0 60 860 25 10 25 0 0 0\n'
+            self.assertIsNone(collect(10,a)['cpu_pct'])
+            good=collect(22,b)
+            self.assertEqual(good['window_s'],12)
+            self.assertEqual(good['cpu_pct'],35)
+            self.assertEqual(good['cores']['cpu0'],35)
+            self.assertEqual(good['modes']['softirq'],5)
+            self.assertIsNone(collect(32,b+'cpu1 0 0 0 100 0 0 0 0 0 0\n')['cpu_pct'])
+            self.assertIsNone(collect(42,b)['cpu_pct'])
+            self.assertIsNone(collect(52,b.replace('860 25','870 24'))['cpu_pct'])
+            self.assertIsNone(collect(62,b.replace('120 0','oops 0'))['cpu_pct'])
+            self.assertIsNone(collect(1,a)['cpu_pct'])
+
     def test_process_cpu_uses_machine_ticks_and_ignores_reused_pid(self):
         with tempfile.TemporaryDirectory() as d:
             state = str(pathlib.Path(d) / 'previous')
@@ -133,7 +152,7 @@ class Collectors(unittest.TestCase):
                 status.write_text(f'Name:\t{name}\nPid:\t{pid}\nPPid:\t{ppid}\n'+(f'VmRSS:\t{rss} kB\n' if rss is not None else ''))
                 (proc/'stat').write_text(f'{pid} ({name}) S '+ ' '.join(['0']*18+['100'])+'\n')
                 if pss is not None:
-                    (proc/'smaps_rollup').write_text(f'Pss: {pss} kB\nPss_Anon: {pss} kB\nPss_File: 0 kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\n')
+                    (proc/'smaps_rollup').write_text(f'Pss: {pss} kB\nPss_Anon: {pss} kB\nPss_File: 0 kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\nPrivate_Clean: 10 kB\nPrivate_Dirty: 20 kB\nPrivate_Hugetlb: 0 kB\nSwap: 0 kB\n')
                 paths.append(status)
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
             data=json.loads(subprocess.check_output(args+['-v','read_pss=1','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
@@ -141,6 +160,9 @@ class Collectors(unittest.TestCase):
             group=data['process_groups'][0]
             self.assertEqual((group['name'],group['package'],group['count'],group['rss_kb'],group['pss_kb']),('dnsmasq','dnsmasq-full-2.92-r1',3,1600,900))
             self.assertEqual([m['pid'] for m in group['members']],[101,102,103])
+            self.assertEqual(group['members'][0]['uss_kb'],30)
+            self.assertEqual(data['processes'][0]['private_hugetlb_kb'],0)
+            self.assertIsNone(next(p for p in data['processes'] if p['pid']==104)['uss_kb'])
             self.assertIsNone(data['process_groups'][1]['pss_kb'])
             data=json.loads(subprocess.check_output(args+['-v','read_pss=0','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
             self.assertEqual(data['process_accounting']['pss_measured'],0)

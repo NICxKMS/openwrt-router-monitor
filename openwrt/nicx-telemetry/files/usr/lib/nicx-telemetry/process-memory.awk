@@ -7,9 +7,8 @@ function identity(path,    line,rest,a) {
     if ((getline line < path)!=1) { close(path);return "" }
     close(path);rest=line;sub(/^.*\) /,"",rest);split(rest,a," ");return a[20]
 }
-function pss(pid,path,    line,a,start,end,k) {
+function pss(pid,path,start,    line,a,end,k) {
     if (!read_pss) return
-    start=identity(path "/stat")
     if (start=="") return
     while ((getline line < (path "/smaps_rollup"))>0) {
         split(line,a,/[[:space:]]+/)
@@ -20,10 +19,15 @@ function pss(pid,path,    line,a,start,end,k) {
         else if(k=="Pss_File:") file[pid]=a[2]+0
         else if(k=="Pss_Shmem:") shmem[pid]=a[2]+0
         else if(k=="SwapPss:") swap[pid]=a[2]+0
+        else if(k=="Swap:") swapped[pid]=a[2]+0
+        else if(k=="Private_Clean:") clean[pid]=a[2]+0
+        else if(k=="Private_Dirty:") dirty[pid]=a[2]+0
+        else if(k=="Private_Hugetlb:") huge[pid]=a[2]+0
     }
     close(path "/smaps_rollup")
     end=identity(path "/stat")
-    if(start!=end) { delete p[pid];delete anon[pid];delete file[pid];delete shmem[pid];delete swap[pid] }
+    if(start!=end) { delete p[pid];delete anon[pid];delete file[pid];delete shmem[pid];delete swap[pid];delete swapped[pid];delete clean[pid];delete dirty[pid];delete huge[pid];return }
+    if((pid in clean)&&(pid in dirty))uss[pid]=clean[pid]+dirty[pid]
 }
 function finish(    path) {
     if (pid=="" || rss=="" || pid !~ /^[0-9]+$/ || parent !~ /^[0-9]+$/) return
@@ -32,7 +36,7 @@ function finish(    path) {
     if (count>=256) { omitted++;return }
     path=previous;sub(/\/status$/,"",path)
     count++;ids[count]=pid;n[pid]=name;pp[pid]=parent;r[pid]=rss+0;total_rss+=rss
-    pss(pid,path)
+    pss(pid,path,start_before)
     if(pid in p) { measured++;total_pss+=p[pid] }
 }
 # Read explicitly: a disappearing PID must not abort all other measurements.
@@ -48,6 +52,8 @@ BEGIN {
     close(map)
     for(arg=2;arg<ARGC;arg++) {
         previous=ARGV[arg];pid=parent=rss=name=""
+        start_before=""
+        if(read_pss){stat_path=previous;sub(/\/status$/,"/stat",stat_path);start_before=identity(stat_path)}
         while ((getline line < previous)>0) {
             split(line,fields,/[[:space:]]+/)
             if(fields[1]=="Name:")name=fields[2]
@@ -72,10 +78,10 @@ function group(pid,    cur,depth,root) {
     return "process:" n[root]
 }
 function child(pid) {
-    printf "{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid])
+    printf "{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s,\"uss_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid]),val(uss[pid])
 }
 function member(pid) {
-    printf "{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s,\"pss_anon_kb\":%s,\"pss_file_kb\":%s,\"pss_shmem_kb\":%s,\"swap_pss_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid]),val(anon[pid]),val(file[pid]),val(shmem[pid]),val(swap[pid])
+    printf "{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s,\"pss_anon_kb\":%s,\"pss_file_kb\":%s,\"pss_shmem_kb\":%s,\"swap_pss_kb\":%s,\"uss_kb\":%s,\"private_hugetlb_kb\":%s,\"swap_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid]),val(anon[pid]),val(file[pid]),val(shmem[pid]),val(swap[pid]),val(uss[pid]),val(huge[pid]),val(swapped[pid])
 }
 END {
     for(i=1;i<=count;i++) {

@@ -437,14 +437,14 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
  try{
   const start=Math.floor((Date.now()-120000)/900000)*900000+60000;
   const samples=[1,2,3].map(seq=>({...batch(seq).samples[0],observed_at:new Date(start+seq*10000).toISOString(),cpu_pct:seq*10,
-   rx_bytes_delta:seq===2?null:100,tx_bytes_delta:0,detail:seq===1?{memory:{foo:7}}:seq===3?{wifi:{bar:9}}:{}}));
+   rx_bytes_delta:seq===2?null:100,tx_bytes_delta:0,detail:{cpu:{cores:{cpu0:seq*10},window_s:seq===1?null:10},cpu_uptime_s:seq*10,...(seq===1?{memory:{foo:7}}:seq===3?{wifi:{bar:9}}:{})}}));
   const b=batch(3,{device_id:id,boot_id:session,clock_synced:true,samples});
   assert.equal((await rpc('ingest_batch',[credential,b])).accepted,true);
   assert.deepEqual(await q('select relation_name,count(*)::int as n from batch_writes group by 1 order by 1'),[
    {relation_name:'bandwidth_buckets',n:2},{relation_name:'device_latest',n:1},{relation_name:'metric_rollups',n:4}]);
   assert.equal((await q('select count(*)::int n from public.metric_samples where device_id=$1',[id]))[0].n,3);
   const latest=(await q('select seq,detail from public.device_latest where device_id=$1',[id]))[0];
-  assert.equal(Number(latest.seq),3);assert.deepEqual(latest.detail,{memory:{foo:7},wifi:{bar:9}});
+  assert.equal(Number(latest.seq),3);assert.deepEqual(latest.detail,{memory:{foo:7},wifi:{bar:9},cpu:{cores:{cpu0:30},window_s:10},cpu_uptime_s:30});
   const roll=(await q('select sample_count,cpu_sum,cpu_min,cpu_max,rx_delta_count,tx_delta_count,rx_bytes,tx_bytes from public.metric_rollups where device_id=$1 and resolution_s=60',[id]))[0];
   assert.notEqual(roll.tx_bytes,null);
   assert.deepEqual([roll.sample_count,roll.cpu_sum,roll.cpu_min,roll.cpu_max,roll.rx_delta_count,roll.tx_delta_count,roll.rx_bytes,roll.tx_bytes].map(Number),[3,60,10,30,2,3,200,0]);

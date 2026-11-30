@@ -190,8 +190,26 @@ printf '%s\n' "$ud"
         first=samples[0];sample=samples[-1]
         self.assertEqual(sum('processes' in row['detail'] for row in samples),1)
         self.assertIn('scheduler', first['detail']['cpu'])
-        self.assertEqual(set(sample['detail']),{'meminfo','cadence','router_timezone'})
-        self.assertLess(len(json.dumps(sample).encode()),1800)
+        self.assertEqual(set(sample['detail']),{'cpu','cpu_uptime_s','meminfo','cadence','router_timezone'})
+        self.assertLess(len(json.dumps(sample).encode()),4500)
+        self.assertIn('scheduler',sample['detail']['cpu'])
+        self.assertIn('window_s',sample['detail']['cpu'])
+        self.assertLessEqual(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
+
+    def test_cpu_timestamp_precedes_slow_network_and_oversize_detail_is_not_retried_forever(self):
+        output=self.shell(r"""collect_network() {
+    sleep 0.1;uptime_now
+    printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"
+}
+awk 'BEGIN{printf "{\"oversize\":\"";for(i=0;i<12490;i++)printf "x";print "\"}"}' > "$STATE/detail.json"
+: > "$STATE/detail.dirty"
+collect_sample;cat "$STATE/sample"
+test ! -e "$STATE/detail.dirty" && printf 'not-retried\n'
+""")
+        sample,end=json.JSONDecoder().raw_decode(output)
+        self.assertLess(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
+        self.assertNotIn('oversize',sample['detail'])
+        self.assertIn('not-retried',output[end:])
 
     def test_each_sample_reports_local_and_adaptive_collection_cadence(self):
         output=self.shell('''sample_interval=120;effective_sample_interval=120;detail_interval=300;adaptive_active=0

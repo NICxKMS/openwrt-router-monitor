@@ -958,8 +958,8 @@ function PerCore() {
   return (
     <Card
       title="CPU cores"
-      description="Utilization between detail snapshots, normally collected every 5 minutes."
-      action={<CollectorLag uptimeKey="detail_uptime_s" label="Per-core CPU" />}
+      description={num(cpu.window_s)!==null?`Utilization over the last ${fmt(cpu.window_s,' s',1)} measurement window.`:'Utilization between reported CPU observations; the interval is unknown.'}
+      action={<CollectorLag uptimeKey={Object.prototype.hasOwnProperty.call(object(latest?.detail),'cpu_uptime_s')?'cpu_uptime_s':'detail_uptime_s'} label="Per-core CPU" />}
     >
       {cores.length ? (
         <div className="core-list">
@@ -1001,6 +1001,7 @@ function Processes() {
             { key: 'pid', label: 'PID', render: (v) => <span className="mono muted">{String(v ?? '—')}</span> },
             { key: 'rss_kb', label: 'Resident RAM', render: (v) => <span className="mono">{mib(num(v))}</span> },
             { key: 'pss_kb', label: 'Proportional RAM', render: (v) => mib(num(v)) },
+            { key: 'uss_kb', label: 'Private (USS est.)', render: (v) => mib(num(v)) },
             { key: 'pss_anon_kb', label: 'Anonymous PSS', render: (v) => mib(num(v)) },
             { key: 'pss_file_kb', label: 'File PSS', render: (v) => mib(num(v)) },
             { key: 'pss_shmem_kb', label: 'Shared memory PSS', render: (v) => mib(num(v)) },
