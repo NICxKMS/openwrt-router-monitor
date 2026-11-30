@@ -688,7 +688,7 @@ export function WiFi() {
 
       <Card
         title="Associated stations"
-        description="Anonymized per-client snapshot (capped at 24 stations). Assign friendly names in Settings."
+        description="Anonymized per-client snapshot (capped at 24 stations). Recent activity is shown only for a continuous observed association. Assign friendly names in Settings."
         action={
           <div className="chart-actions">
             <CollectorLag uptimeKey="wifi_uptime_s" label="Stations" />
@@ -766,6 +766,14 @@ export function WiFi() {
                     </span>
                   );
                 },
+              },
+              {
+                key:'interval',label:'Recent Rx / Tx',
+                render:(_v,row)=><div><span>{fmt(rate(num(row.rx_bytes_delta),num(row.interval_s)),' Mbps',2)} / {fmt(rate(num(row.tx_bytes_delta),num(row.interval_s)),' Mbps',2)}</span>{num(row.interval_s)!==null&&<div className="muted small">Over {fmt(row.interval_s,' s',1)}</div>}</div>
+              },
+              {
+                key:'recent_retries',label:'Recent retries / failed',
+                render:(_v,row)=><span>{fmt(num(row.tx_retries_delta),'',0)} / {fmt(num(row.tx_failed_delta),'',0)}</span>
               },
               { key: 'rx_bytes', label: 'Rx', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },
               { key: 'tx_bytes', label: 'Tx', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },

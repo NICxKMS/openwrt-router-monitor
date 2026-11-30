@@ -510,11 +510,12 @@ wifi_capture() {
     [ "$status" = 0 ] && [ "$size" -le "$limit" ]
 }
 collect_wifi() (
-    local privacy_salt station_ok ifindex
-    trap 'rm -f "$STATE/iw.raw" "$STATE/iw.status" "$STATE/stations.input" "$STATE/survey.previous.new"' EXIT
+    local privacy_salt station_ok ifindex station_time sys="${1:-/sys}"
+    trap 'rm -f "$STATE/iw.raw" "$STATE/iw.status" "$STATE/stations.input" "$STATE/stations.anonymized" "$STATE/stations.interval" "$STATE/stations.previous.new" "$STATE/survey.previous.new"' EXIT
     : > "$STATE/survey.previous.new"
+    : > "$STATE/stations.previous.new"
     if ! command -v iw >/dev/null || ! wifi_capture 8192 dev; then
-        rm -f "$STATE/survey.previous"
+        rm -f "$STATE/survey.previous" "$STATE/stations.previous"
         uptime_now
         printf '{"wifi":{"radios":[],"available":false},"wifi_uptime_s":%s}\n' "$uptime" > "$STATE/wifi.new"
         mv "$STATE/wifi.new" "$STATE/wifi.json";: > "$STATE/wifi.dirty";return
@@ -536,12 +537,16 @@ collect_wifi() (
         if wifi_capture 32768 dev "$interface" station dump; then
         station_ok=1
         awk '
-        function flush(){if(mac!="")print mac,signal,rx,tx,retries,failed,rxrate,txrate}
-        /^Station /{flush();mac=$2;signal=rx=tx=retries=failed=rxrate=txrate="-"}
+        function flush(){if(mac!="")print mac,signal,rx,tx,retries,failed,rxrate,txrate,connected}
+        function validmac(v){return length(v)==17&&v~/^[a-fA-F0-9][a-fA-F0-9](:[a-fA-F0-9][a-fA-F0-9]){5}$/}
+        /^Station /{flush();mac=tolower($2);if(!validmac(mac)||seen[mac]++){bad=1;mac=""};signal=rx=tx=retries=failed=rxrate=txrate=connected="-"}
         /^[ \t]*signal:/{if($2~/^-?[0-9]+$/)signal=$2}/^[ \t]*rx bytes:/{if($3~/^[0-9]+$/)rx=$3}/^[ \t]*tx bytes:/{if($3~/^[0-9]+$/)tx=$3}
         /^[ \t]*tx retries:/{if($3~/^[0-9]+$/)retries=$3}/^[ \t]*tx failed:/{if($3~/^[0-9]+$/)failed=$3}
-        /^[ \t]*rx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)rxrate=$3}/^[ \t]*tx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)txrate=$3}END{flush()}' "$STATE/iw.raw" > "$STATE/stations.input"
+        /^[ \t]*rx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)rxrate=$3}/^[ \t]*tx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)txrate=$3}/^[ \t]*connected time:/{if($3~/^[0-9]+$/&&$4=="seconds")connected=$3}END{flush();if(bad)exit 1}' "$STATE/iw.raw" > "$STATE/stations.input" || { station_ok=0;: > "$STATE/stations.input"; }
         fi
+        uptime_now;station_time=$uptime
+        ifindex=
+        [ ! -r "$sys/class/net/$interface/ifindex" ] || read -r ifindex < "$sys/class/net/$interface/ifindex"
         stations=$(wc -l < "$STATE/stations.input")
         signal=$(awk '$2!="-"{n++;s+=$2}END{if(n)print s/n;else print "null"}' "$STATE/stations.input")
         json_add_object '';json_add_string name "$interface"
@@ -552,26 +557,39 @@ collect_wifi() (
         timeout 2 iw dev "$interface" info 2>/dev/null | awk '/channel [0-9]+ /{gsub(/[(),]/," ");for(i=1;i<=NF;i++){if($i=="MHz" && i>1 && !seen++){print "frequency",$(i-1)}if($i=="width:")print "width_mhz",$(i+1)}}' > "$STATE/radio.input"
         while read -r key value;do case "$value" in ''|*[!0-9]*)continue;;esac;json_add_int "$key" "$value";done < "$STATE/radio.input"
         [ "$signal" = null ] || json_add_double signal_avg_dbm "$signal"
-        json_add_array clients
-        while read -r mac sig rx tx retries failed rxrate txrate;do
-            [ "$client_budget" -gt 0 ] || continue
-            case "$mac" in *[!a-fA-F0-9:]*)continue;;esac
-            [ -n "$privacy_salt" ] || continue
-            # Secret prefix plus suffix prevents exposing stable public MAC hashes.
-            # Local random salt never leaves this device or enters command arguments.
+        : > "$STATE/stations.anonymized"
+        while read -r mac sig rx tx retries failed rxrate txrate connected;do
+            [ "$client_budget" -gt 0 ] || break
+            [ -n "$privacy_salt" ] || break
+            # Secret prefix plus suffix; no raw MAC in the interval baseline.
             client_id=$(printf '%s%s%s' "$privacy_salt" "$mac" "$privacy_salt" | sha256sum)
             client_id=${client_id%% *}
+            case "$client_id" in ''|*[!a-f0-9]*)continue;;esac
+            [ "${#client_id}" -eq 64 ] || continue
             client_budget=$((client_budget-1))
-            json_add_object '';json_add_string client_id "${client_id%????????????????????????????????}"
+            printf '%s %s %s %s %s %s %s %s %s\n' "${client_id%????????????????????????????????}" "$sig" "$rx" "$tx" "$retries" "$failed" "$rxrate" "$txrate" "$connected" >> "$STATE/stations.anonymized"
+        done < "$STATE/stations.input"
+        awk -v iface="$interface" -v idx="$ifindex" -v now="$station_time" -v state="$STATE/stations.previous" -v nextstate="$STATE/stations.previous.new" -f "$LIB/wifi-client-interval.awk" "$STATE/stations.anonymized" > "$STATE/stations.interval"
+        json_add_array clients
+        while read -r client_id sig rx tx retries failed rxrate txrate connected window dr dt dretry dfailed;do
+            json_add_object '';json_add_string client_id "$client_id"
             [ "$sig" = - ] || json_add_int signal_dbm "$sig"
             [ "$rx" = - ] || json_add_string rx_bytes "$rx"
             [ "$tx" = - ] || json_add_string tx_bytes "$tx"
-            [ "$retries" = - ] || json_add_int tx_retries "$retries"
-            [ "$failed" = - ] || json_add_int tx_failed "$failed"
+            [ "$retries" = - ] || json_add_string tx_retries "$retries"
+            [ "$failed" = - ] || json_add_string tx_failed "$failed"
             [ "$rxrate" = - ] || json_add_double rx_rate_mbps "$rxrate"
             [ "$txrate" = - ] || json_add_double tx_rate_mbps "$txrate"
+            [ "$connected" = - ] || json_add_string connected_s "$connected"
+            if [ "$window" != - ];then
+                json_add_double interval_s "$window"
+                [ "$dr" = - ] || json_add_string rx_bytes_delta "$dr"
+                [ "$dt" = - ] || json_add_string tx_bytes_delta "$dt"
+                [ "$dretry" = - ] || json_add_string tx_retries_delta "$dretry"
+                [ "$dfailed" = - ] || json_add_string tx_failed_delta "$dfailed"
+            fi
             json_close_object
-        done < "$STATE/stations.input"
+        done < "$STATE/stations.interval"
         json_close_array
         if wifi_capture 8192 dev "$interface" survey dump; then
         awk '
@@ -590,8 +608,6 @@ collect_wifi() (
             esac
         done < "$STATE/survey.input"
         # Require a stable interface identity and channel, valid counters and a real time window.
-        ifindex=
-        [ ! -r "/sys/class/net/$interface/ifindex" ] || read -r ifindex < "/sys/class/net/$interface/ifindex"
         uptime_now
         if [ -n "$ifindex" ]; then
             result=$(awk -v iface="$interface" -v idx="$ifindex" -v now="$uptime" -v state="$STATE/survey.previous" -v nextstate="$STATE/survey.previous.new" -f "$LIB/wifi-survey.awk" "$STATE/survey.input")
@@ -603,6 +619,7 @@ collect_wifi() (
         json_close_object;json_close_object
     done < "$STATE/wifi.interfaces"
     json_close_array;json_close_object;uptime_now;json_add_double wifi_uptime_s "$uptime";json_dump > "$STATE/wifi.new";mv "$STATE/wifi.new" "$STATE/wifi.json";: > "$STATE/wifi.dirty"
+    mv "$STATE/stations.previous.new" "$STATE/stations.previous"
     mv "$STATE/survey.previous.new" "$STATE/survey.previous"
 )
 collect_connectivity() {

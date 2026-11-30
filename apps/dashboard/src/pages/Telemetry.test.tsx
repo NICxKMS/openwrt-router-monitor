@@ -229,6 +229,16 @@ describe('structured telemetry views', () => {
     expect(within(history).getByText('25 Mbps')).toBeInTheDocument();
   });
 
+  it('separates recent wireless transfer rates and retries from association totals',()=>{
+    const radio=sample.detail.wifi.radios[0];
+    fixture.monitor.latest={...sample,detail:{...sample.detail,wifi:{...sample.detail.wifi,radios:[{...radio,clients:[{...radio.clients[0],interval_s:20,rx_bytes_delta:'2500000',tx_bytes_delta:'500000',tx_retries_delta:'2',tx_failed_delta:'0'}]}]}}};
+    render(<WiFi/>);
+    expect(screen.getByText('1 Mbps / 0.2 Mbps')).toBeInTheDocument();
+    expect(screen.getByText('Over 20 s')).toBeInTheDocument();
+    expect(screen.getByText('2 / 0')).toBeInTheDocument();
+    expect(screen.getByText('4 / 0')).toBeInTheDocument();
+  });
+
   it('does not present lifetime survey counters as recent utilization', () => {
     render(<WiFi />);
     const label=screen.getByText('Recent channel busy');

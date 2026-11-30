@@ -499,6 +499,65 @@ esac
         self.assertEqual(output['queues'][0]['rps_cpus'],'0')
         self.assertEqual(output['queues'][1]['xps_cpus'],'f')
 
+    def test_wifi_client_intervals_are_anonymous_and_reset_after_failed_dump(self):
+        config=self.state/'config';config.mkdir();salt=config/'privacy-salt'
+        salt.write_text('e'*64+'\n');salt.chmod(0o600)
+        sys=self.state/'sys';iface=sys/'class/net/wlan0';iface.mkdir(parents=True)
+        (iface/'ifindex').write_text('5\n')
+        self.write_tool('iw', """#!/bin/sh
+case "$*" in
+ dev) printf 'phy#0\\n\\tInterface wlan0\\n';;
+ 'dev wlan0 station dump') cat "$NICX_STATE/fixture-station";[ ! -e "$NICX_STATE/fail" ];;
+esac
+""")
+        def station(age,rx,tx,retries,failed):
+            (self.state/'fixture-station').write_text(f'Station aa:bb:cc:dd:ee:ff (on wlan0)\n\tconnected time: {age} seconds\n\trx bytes: {rx}\n\ttx bytes: {tx}\n\ttx retries: {retries}\n\ttx failed: {failed}\n')
+        def sample(t):
+            output=self.shell(f'uptime_now(){{ uptime={t}; }};collect_wifi "$STATE/sys";cat "$STATE/wifi.json"')
+            self.assertNotIn('aa:bb:cc:dd:ee:ff',output)
+            self.assertNotIn('aa:bb:cc:dd:ee:ff',(self.state/'stations.previous').read_text())
+            return json.loads(output)['wifi']['radios'][0]
+        station(100,9007199254740993,100,5,1)
+        first=sample(10)['clients'][0];self.assertNotIn('interval_s',first)
+        station(130,9007199254741000,120,7,1)
+        second=sample(40)['clients'][0]
+        self.assertEqual(second['interval_s'],30)
+        self.assertEqual([second[k] for k in ('rx_bytes_delta','tx_bytes_delta','tx_retries_delta','tx_failed_delta')],['7','20','2','0'])
+        (self.state/'fail').touch()
+        self.assertFalse(sample(70)['stations_available'])
+        (self.state/'fail').unlink()
+        station(190,9007199254741010,130,9,2)
+        self.assertNotIn('interval_s',sample(100)['clients'][0])
+
+    def test_wifi_interval_report_remains_bounded_with_24_clients(self):
+        config=self.state/'config';config.mkdir();salt=config/'privacy-salt'
+        salt.write_text('e'*64+'\n');salt.chmod(0o600)
+        iface=self.state/'sys/class/net/wlan0';iface.mkdir(parents=True)
+        (iface/'ifindex').write_text('5\n')
+        self.write_tool('iw',"""#!/bin/sh
+case "$*" in
+ dev) printf 'phy#0\\n\\tInterface wlan0\\n';;
+ 'dev wlan0 station dump') cat "$NICX_STATE/fixture-stations";;
+esac
+""")
+        def collect(t,age,delta):
+            (self.state/'fixture-stations').write_text(''.join(
+                f'Station 02:00:00:00:00:{i:02x} (on wlan0)\n\tconnected time: {age} seconds\n\tsignal: -55 dBm\n\trx bytes: {9007199254740993+delta}\n\ttx bytes: {9007199254740993+delta}\n\ttx retries: {3000000000+delta}\n\ttx failed: {1000000000+delta}\n\trx bitrate: 866.7 MBit/s\n\ttx bitrate: 866.7 MBit/s\n' for i in range(25)))
+            return self.shell(f'uptime_now(){{ uptime={t}; }};collect_wifi "$STATE/sys";cat "$STATE/wifi.json"')
+        collect(10,100,0)
+        output=collect(40,130,10)
+        radio=json.loads(output)['wifi']['radios'][0]
+        self.assertEqual(radio['stations'],25)
+        self.assertEqual(len(radio['clients']),24)
+        self.assertTrue(all(c['rx_bytes_delta']=='10' and c['tx_retries_delta']=='10' for c in radio['clients']))
+        self.assertLess(len(output.encode()),11000)
+        output=self.shell('for i in 1 2 3;do collect_sample;cat "$STATE/sample";done')
+        decoder=json.JSONDecoder();samples=[]
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip());samples.append(sample);output=output.lstrip()[end:]
+        self.assertTrue(any('wifi' in sample['detail'] for sample in samples))
+        for sample in samples:self.assertLess(len(json.dumps(sample['detail']).encode()),16384)
+
     def test_wifi_failed_station_dump_is_not_zero(self):
         self.write_tool('iw', """#!/bin/sh
 case "$*" in

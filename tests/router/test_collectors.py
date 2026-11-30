@@ -58,6 +58,27 @@ class Collectors(unittest.TestCase):
             self.assertEqual(result[3]['rx_delta'],50)
             self.assertEqual(result[1]['tx_delta'],2)
 
+    def test_wifi_client_intervals_require_continuous_association_and_exact_counters(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=pathlib.Path(d)/'previous';nextstate=pathlib.Path(d)/'next'
+            key='a'*32
+            def sample(now,age,rx,tx=100,retry=5,failed=1,idx=5,iface='wlan0',present=True):
+                nextstate.write_text('')
+                line=f'{key} -50 {rx} {tx} {retry} {failed} 600 600 {age}\n' if present else ''
+                result=self.run_awk('wifi-client-interval.awk',line,iface=iface,idx=idx,now=now,state=state,nextstate=nextstate)
+                nextstate.replace(state)
+                return result.split()[9:]
+            self.assertEqual(sample(10,100,9007199254740993),['-']*5)
+            self.assertEqual(sample(40,130,9007199254741000,120,7,1),['30.000','7','20','2','0'])
+            self.assertEqual(sample(70,2,9007199254741001,130,8,1),['-']*5)
+            self.assertEqual(sample(100,32,9007199254741002,140,9,1),['-']*5)
+            self.assertEqual(sample(130,62,9007199254741003,150,10,2),['30.000','1','10','1','1'])
+            self.assertEqual(sample(160,92,9007199254741004,1,11,2),['-']*5)
+            self.assertEqual(sample(190,122,9007199254741005,2,12,2,idx=6),['-']*5)
+            self.assertEqual(sample(220,152,9007199254741006,3,13,2,idx=6,present=False),[])
+            self.assertEqual(sample(250,182,9007199254741007,4,14,2,idx=6),['-']*5)
+            self.assertEqual(sample(280,'-',9007199254741008,5,15,2,idx=6),['-']*5)
+
     def test_wifi_survey_intervals(self):
         with tempfile.TemporaryDirectory() as d:
             state=pathlib.Path(d)/'previous'
