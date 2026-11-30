@@ -229,6 +229,41 @@ collect_steering() (
     json_close_object;uptime_now;json_add_double steering_uptime_s "$uptime"
     json_dump
 )
+# Standard netdev error counters, not driver-specific CRC or acceleration metrics.
+collect_link_errors() (
+    local proc="${1:-/proc}" sys="${2:-/sys}" status=query_failed total name re rd rf te td tf col tc kind carrier speed duplex
+    json_init;json_add_object link_errors
+    if [ -r "$proc/net/dev" ] && timeout 2 awk -f "$LIB/link-errors.awk" "$proc/net/dev" > "$STATE/link-errors.input";then
+        status=observed
+        total=$(wc -l < "$STATE/link-errors.input");json_add_int total_interfaces "$total"
+        json_add_array rows
+        head -n 12 "$STATE/link-errors.input" > "$STATE/link-errors.selected"
+        while read -r name re rd rf te td tf col tc;do
+            json_add_object '';json_add_string interface "$name"
+            json_add_string rx_errors "$re";json_add_string rx_dropped "$rd";json_add_string rx_fifo "$rf"
+            json_add_string tx_errors "$te";json_add_string tx_dropped "$td";json_add_string tx_fifo "$tf"
+            json_add_string collisions "$col";json_add_string tx_carrier_errors "$tc"
+            kind=;carrier=;speed=;duplex=
+            [ ! -r "$sys/class/net/$name/type" ] || read -r kind < "$sys/class/net/$name/type"
+            if [ "$kind" = 1 ] && [ -e "$sys/class/net/$name/device" ] && [ ! -e "$sys/class/net/$name/phy80211" ] && [ ! -d "$sys/class/net/$name/wireless" ];then
+                json_add_boolean device_backed_ethernet 1
+                [ ! -r "$sys/class/net/$name/carrier" ] || read -r carrier < "$sys/class/net/$name/carrier" 2>/dev/null
+                case "$carrier" in 0|1)json_add_boolean carrier "$carrier";;esac
+                if [ "$carrier" = 1 ];then
+                    [ ! -r "$sys/class/net/$name/speed" ] || read -r speed < "$sys/class/net/$name/speed" 2>/dev/null
+                    number "$speed" && [ "$speed" -gt 0 ] && json_add_int speed_mbps "$speed"
+                    [ ! -r "$sys/class/net/$name/duplex" ] || read -r duplex < "$sys/class/net/$name/duplex" 2>/dev/null
+                    case "$duplex" in full|half)json_add_string duplex "$duplex";;esac
+                fi
+            fi
+            json_close_object
+        done < "$STATE/link-errors.selected"
+        json_close_array
+    fi
+    rm -f "$STATE/link-errors.input" "$STATE/link-errors.selected"
+    json_add_string status "$status";json_close_object;uptime_now;json_add_double link_errors_uptime_s "$uptime"
+    json_dump > "$STATE/link-errors.new" && mv "$STATE/link-errors.new" "$STATE/link-errors.json" && : > "$STATE/link-errors.dirty"
+)
 collect_hardware_detail() {
     local fragment irq_time conntrack
     uptime_now;irq_time=$uptime
@@ -524,8 +559,8 @@ collect_detail() {
     json_add_object capabilities
     json_add_string psi "$([ -d /proc/pressure ] && echo available || echo unavailable)"
     json_add_string wifi "$(command -v iw >/dev/null && echo available || echo 'unavailable: install iw')"
-    json_add_string debugfs 'disabled: no debugfs reads or changes'
-    json_add_string ppe 'unavailable: no stable driver-independent counter ABI'
+    json_add_string debugfs 'on demand: fixed Qualcomm files only; never mounted or modified'
+    json_add_string ppe 'on demand: Qualcomm PPE/EDMA diagnostic snapshots; runtime support required'
     json_add_string dns_counters 'unavailable: no stable dnsmasq counter ABI without query logging'
     json_add_string dns_queries 'disabled: privacy policy'
     json_close_object
@@ -533,6 +568,7 @@ collect_detail() {
     json_dump > "$STATE/detail.new"
     mv "$STATE/detail.new" "$STATE/detail.json";: > "$STATE/detail.dirty"
     collect_hardware_detail
+    collect_link_errors
     collect_sqm_config
     collect_adguard_stats
 }
@@ -594,20 +630,14 @@ collect_wifi() (
     country=$(timeout 2 iw reg get 2>/dev/null | awk '/^country [A-Z][A-Z]:/{sub(":","",$2);print $2;exit}')
     [ -z "$country" ] || json_add_string country "$country"
     json_add_array radios
-    client_budget=24
+    client_budget=24;phy_budget=8
     privacy_salt=$(load_privacy_salt) || privacy_salt=
     while read -r interface;do
         station_ok=0
         : > "$STATE/stations.input"
         if wifi_capture 32768 dev "$interface" station dump; then
         station_ok=1
-        awk '
-        function flush(){if(mac!="")print mac,signal,rx,tx,retries,failed,rxrate,txrate,connected}
-        function validmac(v){return length(v)==17&&v~/^[a-fA-F0-9][a-fA-F0-9](:[a-fA-F0-9][a-fA-F0-9]){5}$/}
-        /^Station /{flush();mac=tolower($2);if(!validmac(mac)||seen[mac]++){bad=1;mac=""};signal=rx=tx=retries=failed=rxrate=txrate=connected="-"}
-        /^[ \t]*signal:/{if($2~/^-?[0-9]+$/)signal=$2}/^[ \t]*rx bytes:/{if($3~/^[0-9]+$/)rx=$3}/^[ \t]*tx bytes:/{if($3~/^[0-9]+$/)tx=$3}
-        /^[ \t]*tx retries:/{if($3~/^[0-9]+$/)retries=$3}/^[ \t]*tx failed:/{if($3~/^[0-9]+$/)failed=$3}
-        /^[ \t]*rx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)rxrate=$3}/^[ \t]*tx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)txrate=$3}/^[ \t]*connected time:/{if($3~/^[0-9]+$/&&$4=="seconds")connected=$3}END{flush();if(bad)exit 1}' "$STATE/iw.raw" > "$STATE/stations.input" || { station_ok=0;: > "$STATE/stations.input"; }
+        awk -f "$LIB/wifi-stations.awk" "$STATE/iw.raw" > "$STATE/stations.input" || { station_ok=0;: > "$STATE/stations.input"; }
         fi
         uptime_now;station_time=$uptime
         ifindex=
@@ -623,7 +653,7 @@ collect_wifi() (
         while read -r key value;do case "$value" in ''|*[!0-9]*)continue;;esac;json_add_int "$key" "$value";done < "$STATE/radio.input"
         [ "$signal" = null ] || json_add_double signal_avg_dbm "$signal"
         : > "$STATE/stations.anonymized"
-        while read -r mac sig rx tx retries failed rxrate txrate connected;do
+        while read -r mac sig rx tx retries failed rxrate txrate connected rxphy txphy;do
             [ "$client_budget" -gt 0 ] || break
             [ -n "$privacy_salt" ] || break
             # Secret prefix plus suffix; no raw MAC in the interval baseline.
@@ -632,11 +662,11 @@ collect_wifi() (
             case "$client_id" in ''|*[!a-f0-9]*)continue;;esac
             [ "${#client_id}" -eq 64 ] || continue
             client_budget=$((client_budget-1))
-            printf '%s %s %s %s %s %s %s %s %s\n' "${client_id%????????????????????????????????}" "$sig" "$rx" "$tx" "$retries" "$failed" "$rxrate" "$txrate" "$connected" >> "$STATE/stations.anonymized"
+            printf '%s %s %s %s %s %s %s %s %s %s %s\n' "${client_id%????????????????????????????????}" "$sig" "$rx" "$tx" "$retries" "$failed" "$rxrate" "$txrate" "$connected" "$rxphy" "$txphy" >> "$STATE/stations.anonymized"
         done < "$STATE/stations.input"
         awk -v iface="$interface" -v idx="$ifindex" -v now="$station_time" -v state="$STATE/stations.previous" -v nextstate="$STATE/stations.previous.new" -f "$LIB/wifi-client-interval.awk" "$STATE/stations.anonymized" > "$STATE/stations.interval"
         json_add_array clients
-        while read -r client_id sig rx tx retries failed rxrate txrate connected window dr dt dretry dfailed;do
+        while read -r client_id sig rx tx retries failed rxrate txrate connected rxphy txphy window dr dt dretry dfailed;do
             json_add_object '';json_add_string client_id "$client_id"
             [ "$sig" = - ] || json_add_int signal_dbm "$sig"
             [ "$rx" = - ] || json_add_string rx_bytes "$rx"
@@ -646,6 +676,11 @@ collect_wifi() (
             [ "$rxrate" = - ] || json_add_double rx_rate_mbps "$rxrate"
             [ "$txrate" = - ] || json_add_double tx_rate_mbps "$txrate"
             [ "$connected" = - ] || json_add_string connected_s "$connected"
+            if [ "$phy_budget" -gt 0 ] && { [ "$rxphy" != - ] || [ "$txphy" != - ]; };then
+                [ "$rxphy" = - ] || json_add_string rx_phy "$rxphy"
+                [ "$txphy" = - ] || json_add_string tx_phy "$txphy"
+                phy_budget=$((phy_budget-1))
+            fi
             if [ "$window" != - ];then
                 json_add_double interval_s "$window"
                 [ "$dr" = - ] || json_add_string rx_bytes_delta "$dr"
@@ -669,7 +704,8 @@ collect_wifi() (
         while read -r key value;do
             case "$key" in
                 active_ms|busy_ms) case "$value" in ''|*[!0-9]*)continue;;esac;json_add_string "$key" "$value";;
-                frequency|noise_dbm) case "$value" in ''|*[!0-9-]*)continue;;esac;json_add_int "$key" "$value";;
+                frequency) case "$value" in ''|*[!0-9]*)continue;;esac;json_add_int "$key" "$value";;
+                noise_dbm) case "$value" in -[0-9]|-[0-9][0-9]|-1[0-2][0-9]|0) [ "$value" -ge -127 ] && json_add_int "$key" "$value";;esac;;
             esac
         done < "$STATE/survey.input"
         # Require a stable interface identity and channel, valid counters and a real time window.
@@ -683,7 +719,7 @@ collect_wifi() (
         fi
         json_close_object;json_close_object
     done < "$STATE/wifi.interfaces"
-    json_close_array;json_close_object;uptime_now;json_add_double wifi_uptime_s "$uptime";json_dump > "$STATE/wifi.new";mv "$STATE/wifi.new" "$STATE/wifi.json";: > "$STATE/wifi.dirty"
+    json_close_array;json_add_int phy_detail_limit 8;json_add_int phy_detail_reported "$((8-phy_budget))";json_close_object;uptime_now;json_add_double wifi_uptime_s "$uptime";json_dump > "$STATE/wifi.new";mv "$STATE/wifi.new" "$STATE/wifi.json";: > "$STATE/wifi.dirty"
     mv "$STATE/stations.previous.new" "$STATE/stations.previous"
     mv "$STATE/survey.previous.new" "$STATE/survey.previous"
 )
@@ -815,7 +851,7 @@ collect_sample() {
     # Bound both compact bytes and the estimated expanded JSONB text size.
     # The database limit applies to detail, not unrelated top-level fields.
     storage_size=$(json_budget_bytes "$STATE/sample" 1);base_storage_size=$storage_size
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins hardware steering packages;do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         # Background observations may finish after the core sample timestamp.
@@ -832,6 +868,7 @@ collect_sample() {
             connectivity)observation_key=connectivity_uptime_s;;
             sqm-config)observation_key=sqm_config_uptime_s;;
             adguard-stats)observation_key=adguard_stats_uptime_s;;
+            link-errors)observation_key=link_errors_uptime_s;;
             hardware)observation_key=hardware_uptime_s;;
             steering)observation_key=steering_uptime_s;;
             *)observation_key='';;
@@ -865,11 +902,11 @@ collect_sample() {
     printf '}}\n' >> "$STATE/sample"
     if ! enqueue s "$STATE/sample";then
         # Keep sparse observations eligible when the queue publication fails.
-        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins hardware steering packages;do
+        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do
             [ ! -e "$STATE/$part.consuming" ] || : > "$STATE/$part.dirty"
         done
     fi
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do rm -f "$STATE/$part.consuming";done
 }

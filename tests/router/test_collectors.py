@@ -102,6 +102,16 @@ class Collectors(unittest.TestCase):
             self.assertEqual(result[3]['rx_delta'],50)
             self.assertEqual(result[1]['tx_delta'],2)
 
+    def test_wifi_station_phy_metadata_is_allowlisted_and_unknown_is_not_guessed(self):
+        fixture=(ROOT/'tests/router/fixtures/qualcomm/iw-station.txt').read_text()
+        rows=[line.split() for line in self.run_awk('wifi-stations.awk',fixture).splitlines()]
+        self.assertEqual(rows[0][-2:],['HE/MCS11/NSS2/80MHz/GI1','HE/MCS11/NSS2/80MHz/GI0'])
+        self.assertEqual(rows[1][-2:],['VHT/MCS9/NSS2/80MHz/short-GI','-'])
+        malformed='Station 02:00:00:00:00:01\n rx bitrate: 100 MBit/s HE-MCS 11 HE-NSS 99 private.example\n tx bitrate: 100 MBit/s MCS 7 40MHz short GI\n'
+        row=self.run_awk('wifi-stations.awk',malformed).split()
+        self.assertEqual(row[-2:],['-','HT/MCS7/40MHz/short-GI'])
+        self.assertNotIn('private.example',row)
+
     def test_wifi_client_intervals_require_continuous_association_and_exact_counters(self):
         with tempfile.TemporaryDirectory() as d:
             state=pathlib.Path(d)/'previous';nextstate=pathlib.Path(d)/'next'

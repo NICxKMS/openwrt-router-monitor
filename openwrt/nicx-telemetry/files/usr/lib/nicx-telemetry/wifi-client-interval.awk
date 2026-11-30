@@ -19,7 +19,7 @@ BEGIN{
     }
     close(state)
 }
-NF==9 && $1~/^[a-f0-9]+$/ && length($1)==32 {
+(NF==9||NF==11) && $1~/^[a-f0-9]+$/ && length($1)==32 {
     k=$1;window=dr=dt=dretry=dfailed="-"
     if(valid_index&&ageok($9)&&k in previous&&ageok(age[k])){
         elapsed=now-previous[k]

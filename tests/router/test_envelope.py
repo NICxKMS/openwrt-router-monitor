@@ -721,6 +721,31 @@ esac
         station(190,9007199254741010,130,9,2)
         self.assertNotIn('interval_s',sample(100)['clients'][0])
 
+    def test_link_errors_read_standard_counters_without_guessing_ethernet_speed(self):
+        proc=self.state/'proc/net';proc.mkdir(parents=True)
+        sys=self.state/'sys/class/net'
+        for name in ('wan','br-lan','wlan0'):
+            base=sys/name;base.mkdir(parents=True)
+            (base/'type').write_text('1\n')
+            (base/'carrier').write_text('1\n')
+            (base/'speed').write_text('1000\n')
+            (base/'duplex').write_text('full\n')
+        (sys/'wan/device').mkdir();(sys/'wlan0/device').mkdir();(sys/'wlan0/phy80211').mkdir()
+        header='Inter-| Receive | Transmit\n face | bytes packets errs drop fifo frame compressed multicast | bytes packets errs drop fifo colls carrier compressed\n'
+        line=': 100 2 3 4 5 6 7 8 900 10 11 12 13 14 15 16\n'
+        (proc/'dev').write_text(header+''.join(name+line for name in ('lo','wan','br-lan','wlan0')))
+        def report():
+            return json.loads(self.shell('collect_link_errors "$STATE/proc" "$STATE/sys";cat "$STATE/link-errors.json"'))['link_errors']
+        observed=report()
+        self.assertEqual(observed['total_interfaces'],3)
+        wan,bridge,wifi=observed['rows']
+        self.assertEqual((wan['speed_mbps'],wan['duplex'],wan['rx_errors'],wan['tx_carrier_errors']),(1000,'full','3','15'))
+        self.assertNotIn('speed_mbps',bridge);self.assertNotIn('speed_mbps',wifi)
+        (sys/'wan/carrier').write_text('0\n')
+        down=report()['rows'][0];self.assertFalse(down['carrier']);self.assertNotIn('speed_mbps',down)
+        (proc/'dev').write_text(header+'wan: 1 2 broken\n')
+        self.assertEqual(report(),{'status':'query_failed'})
+
     def test_wifi_interval_report_remains_bounded_with_24_clients(self):
         config=self.state/'config';config.mkdir();salt=config/'privacy-salt'
         salt.write_text('e'*64+'\n');salt.chmod(0o600)
@@ -734,7 +759,7 @@ esac
 """)
         def collect(t,age,delta):
             (self.state/'fixture-stations').write_text(''.join(
-                f'Station 02:00:00:00:00:{i:02x} (on wlan0)\n\tconnected time: {age} seconds\n\tsignal: -55 dBm\n\trx bytes: {9007199254740993+delta}\n\ttx bytes: {9007199254740993+delta}\n\ttx retries: {3000000000+delta}\n\ttx failed: {1000000000+delta}\n\trx bitrate: 866.7 MBit/s\n\ttx bitrate: 866.7 MBit/s\n' for i in range(25)))
+                f'Station 02:00:00:00:00:{i:02x} (on wlan0)\n\tconnected time: {age} seconds\n\tsignal: -55 dBm\n\trx bytes: {9007199254740993+delta}\n\ttx bytes: {9007199254740993+delta}\n\ttx retries: {3000000000+delta}\n\ttx failed: {1000000000+delta}\n\trx bitrate: 866.7 MBit/s 80MHz VHT-MCS 9 VHT-NSS 2 short GI\n\ttx bitrate: 1200.9 MBit/s 80MHz HE-MCS 11 HE-NSS 2 HE-GI 0\n' for i in range(25)))
             return self.shell(f'uptime_now(){{ uptime={t}; }};collect_wifi "$STATE/sys";cat "$STATE/wifi.json"')
         collect(10,100,0)
         output=collect(40,130,10)
@@ -742,7 +767,9 @@ esac
         self.assertEqual(radio['stations'],25)
         self.assertEqual(len(radio['clients']),24)
         self.assertTrue(all(c['rx_bytes_delta']=='10' and c['tx_retries_delta']=='10' for c in radio['clients']))
-        self.assertLess(len(output.encode()),11000)
+        self.assertEqual(sum(c.get('rx_phy')=='VHT/MCS9/NSS2/80MHz/short-GI' and c.get('tx_phy')=='HE/MCS11/NSS2/80MHz/GI0' for c in radio['clients']),8)
+        self.assertEqual(json.loads(output)['wifi']['phy_detail_reported'],8)
+        self.assertLess(len(output.encode()),12500)
         output=self.shell('for i in 1 2 3;do collect_sample;cat "$STATE/sample";done')
         decoder=json.JSONDecoder();samples=[]
         while output.strip():

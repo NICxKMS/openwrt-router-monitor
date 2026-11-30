@@ -242,7 +242,7 @@ export function CPU() {
                   <div className="tile-row" key={key}>
                     <div className="tile-row-top">
                       <strong>{capabilityLabel(key)}</strong>
-                      <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : 'Unavailable / Disabled'}</span>
+                      <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : text.startsWith('on demand:')?'On demand':'Unavailable / Disabled'}</span>
                     </div>
                     {!ok && <span className="small muted">{text}</span>}
                   </div>
@@ -541,6 +541,7 @@ export function Network() {
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
+      <LinkErrors />
       <SoftwarePacketProcessing />
       <PacketSteering />
       <ConntrackEvents />
@@ -692,7 +693,7 @@ export function WiFi() {
 
       <Card
         title="Associated stations"
-        description="Anonymized per-client snapshot (capped at 24 stations). Recent activity is shown only for a continuous observed association. Assign friendly names in Settings."
+        description="Anonymized per-client snapshot (capped at 24 stations). Recent activity requires a continuous observed association. PHY metadata is driver-reported for the last observed rate, not a fixed negotiated capability. GI0–2 are driver guard-interval codes. Detailed PHY metadata is bounded to eight stations; basic rates and activity retain the 24-station limit. Assign friendly names in Settings."
         action={
           <div className="chart-actions">
             <CollectorLag uptimeKey="wifi_uptime_s" label="Stations" />
@@ -753,9 +754,13 @@ export function WiFi() {
                 key: 'rates',
                 label: 'PHY Rate (Rx / Tx)',
                 render: (_v, row) => (
-                  <span className="mono small" style={{ whiteSpace: 'nowrap' }}>
-                    {fmt(row.rx_rate_mbps, ' Mbps', 0)} / {fmt(row.tx_rate_mbps, ' Mbps', 0)}
-                  </span>
+                  <div className="mono small">
+                    <span style={{whiteSpace:'nowrap'}}>{fmt(row.rx_rate_mbps, ' Mbps', 0)} / {fmt(row.tx_rate_mbps, ' Mbps', 0)}</span>
+                    {(typeof row.rx_phy==='string'||typeof row.tx_phy==='string')&&<div className="muted">
+                      {typeof row.rx_phy==='string'&&<div>Rx {row.rx_phy.split('/').join(' · ')}</div>}
+                      {typeof row.tx_phy==='string'&&<div>Tx {row.tx_phy.split('/').join(' · ')}</div>}
+                    </div>}
+                  </div>
                 ),
               },
               {
@@ -799,11 +804,12 @@ export function WiFi() {
             .map((k) => {
               const val = String(capabilities[k]);
               const ok = val === 'available';
+              const onDemand=val.startsWith('on demand:');
               return (
                 <div className="tile-row" key={k}>
                   <div className="tile-row-top">
                     <strong>{capabilityLabel(k)}</strong>
-                    <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : 'Unavailable'}</span>
+                    <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : onDemand?'On demand':'Unavailable'}</span>
                   </div>
                   {!ok && <span className="small muted">{val}</span>}
                 </div>
@@ -1071,6 +1077,25 @@ function Processes() {
       )}
     </Card>
   </>);
+}
+
+function LinkErrors(){
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail),report=object(detail.link_errors),data=rows(report.rows);
+  if(detail.link_errors_uptime_s===undefined)return null;
+  return <Card title="Interface errors and Ethernet link" description="Standard Linux netdev lifetime counters, not raw MAC CRC counters. Interfaces can overlap; do not add their errors together." action={<CollectorLag uptimeKey="link_errors_uptime_s" label="Interface errors"/>}>
+    {data.length?<DataTable mobileCards data={data} columns={[
+      {key:'interface',label:'Interface'},
+      {key:'carrier',label:'Ethernet carrier',render:v=>v===true?'Up':v===false?'Down':'—'},
+      {key:'speed_mbps',label:'Link speed',render:v=>fmt(v,' Mbps',0)},
+      {key:'duplex',label:'Duplex'},
+      {key:'rx_errors',label:'RX errors'},{key:'rx_dropped',label:'RX dropped'},{key:'rx_fifo',label:'RX FIFO'},
+      {key:'tx_errors',label:'TX errors'},{key:'tx_dropped',label:'TX dropped'},{key:'tx_fifo',label:'TX FIFO'},
+      {key:'collisions',label:'Collisions'},{key:'tx_carrier_errors',label:'TX carrier errors'}
+    ]}/>:<Empty title={report.status==='observed'?'No non-loopback interfaces reported':'Interface error statistics unavailable'}/>}
+    {num(report.total_interfaces)!==null&&num(report.total_interfaces)!>data.length&&<p className="small muted">Showing {data.length} of {String(report.total_interfaces)} interfaces.</p>}
+    <p className="small muted">Link speed and duplex are driver-reported for device-backed Ethernet interfaces with carrier. Unreported fields do not establish a fault. Error totals can reset on interface recreation.</p>
+  </Card>;
 }
 
 function CakeTinDetail(){

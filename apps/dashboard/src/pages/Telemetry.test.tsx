@@ -256,6 +256,23 @@ describe('structured telemetry views', () => {
     expect(within(history).getByText('25 Mbps')).toBeInTheDocument();
   });
 
+  it('shows last observed PHY metadata without presenting it as fixed capability',()=>{
+    const radio=sample.detail.wifi.radios[0];
+    fixture.monitor.latest={...sample,detail:{...sample.detail,wifi:{...sample.detail.wifi,radios:[{...radio,clients:[{...radio.clients[0],rx_phy:'HE/MCS11/NSS2/80MHz/GI1',tx_phy:'VHT/MCS9/NSS2/80MHz/short-GI'}]}]}}};
+    render(<WiFi/>);
+    expect(screen.getByText('Rx HE · MCS11 · NSS2 · 80MHz · GI1')).toBeInTheDocument();
+    expect(screen.getByText('Tx VHT · MCS9 · NSS2 · 80MHz · short-GI')).toBeInTheDocument();
+  });
+
+  it('shows observed Ethernet link settings separately from standard interface error counters',()=>{
+    fixture.monitor.latest={...sample,detail:{...sample.detail,link_errors_uptime_s:10,link_errors:{status:'observed',total_interfaces:13,rows:[{interface:'wan',carrier:true,speed_mbps:1000,duplex:'full',rx_errors:'3',tx_carrier_errors:'0'},{interface:'br-lan',rx_errors:'0'}]}}};
+    render(<Network/>);
+    const panel=within(screen.getByRole('heading',{name:'Interface errors and Ethernet link'}).closest('section')!);
+    expect(panel.getByText('1,000 Mbps')).toBeInTheDocument();
+    expect(panel.getByText('full')).toBeInTheDocument();
+    expect(panel.getByText('Showing 2 of 13 interfaces.')).toBeInTheDocument();
+  });
+
   it('separates recent wireless transfer rates and retries from association totals',()=>{
     const radio=sample.detail.wifi.radios[0];
     fixture.monitor.latest={...sample,detail:{...sample.detail,wifi:{...sample.detail.wifi,radios:[{...radio,clients:[{...radio.clients[0],interval_s:20,rx_bytes_delta:'2500000',tx_bytes_delta:'500000',tx_retries_delta:'2',tx_failed_delta:'0'}]}]}}};
