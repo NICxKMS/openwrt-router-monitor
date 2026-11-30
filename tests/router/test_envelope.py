@@ -55,6 +55,61 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(first['logs'],[])
         self.assertEqual(list((self.state/'queue').glob('*')),[])
 
+    def test_batch_budget_includes_inventory_snapshot_and_preserves_health_sample(self):
+        # Realistic large nested objects plus a sustained critical-log burst.
+        payload={'rows':[{'name':f'field{i}','value':'x'*50} for i in range(150)]}
+        (self.state/'inventory.json').write_text(json.dumps(payload,separators=(',',':'))+'\n')
+        (self.state/'snapshot').write_text(json.dumps({'kind':'memory','data':payload},separators=(',',':'))+'\n')
+        queue=self.state/'queue';queue.mkdir()
+        for i in range(1,5):
+            (queue/f'{i:010}.s').write_text(json.dumps({'seq':i,'detail':payload},separators=(',',':'))+'\n')
+        for i in range(5,105):
+            (queue/f'{i:010}.c').write_text(json.dumps({'seq':i,'message':'x'*950},separators=(',',':'))+'\n')
+        output=self.shell('boot_id=22222222-2222-4222-8222-222222222222;diagnostics_enabled=1;remote_diagnostics_enabled=1;seal_batch;cat "$STATE/pending"')
+        body=json.loads(output)
+        self.assertEqual(body['samples'][0]['seq'],1)
+        self.assertTrue(body['logs'])
+        self.assertIn('inventory',body);self.assertIn('diagnostics',body)
+        self.assertLess(len(json.dumps(body,ensure_ascii=False).encode()),96*1024)
+        self.assertLessEqual(len(body['logs']),100)
+        self.assertEqual(len(list(queue.iterdir()))+len(body['samples'])+len(body['logs']),104)
+        self.assertEqual(len({r['seq'] for r in body['samples']}),len(body['samples']))
+
+    def test_state_scope_is_endpoint_and_device_bound_and_preserves_sequence(self):
+        output=self.shell(r"""
+endpoint=https://stable.example.com
+bind_state_scope || exit 41
+echo 42 > "$STATE/sequence"
+echo '{}' > "$STATE/queue/0000000042.s"
+echo '{}' > "$STATE/pending"
+echo '{}' > "$STATE/qdisc.json";: > "$STATE/qdisc.dirty"
+echo '{}' > "$STATE/snapshot-status.json"
+bind_state_scope || exit 42
+test -s "$STATE/pending" && test -s "$STATE/queue/0000000042.s" || exit 43
+endpoint=https://beta.example.com
+bind_state_scope || exit 44
+test ! -e "$STATE/pending" && test ! -e "$STATE/qdisc.json" && test ! -e "$STATE/qdisc.dirty" && test ! -e "$STATE/snapshot-status.json" || exit 45
+test ! -e "$STATE/queue/0000000042.s" || exit 46
+cat "$STATE/sequence";cat "$STATE/scope"
+""")
+        self.assertEqual(output.splitlines(),['42','https://beta.example.com','11111111-1111-4111-8111-111111111111'])
+
+    def test_unverified_legacy_scope_is_discarded_but_active_snapshot_blocks_switch(self):
+        output=self.shell(r"""
+endpoint=https://stable.example.com
+echo 10 > "$STATE/sequence"
+echo "$device_id" > "$STATE/device_id"
+echo '{}' > "$STATE/pending"
+mkdir "$STATE/snapshot.lock"
+if bind_state_scope;then exit 41;fi
+test -s "$STATE/pending" || exit 42
+rmdir "$STATE/snapshot.lock"
+bind_state_scope || exit 43
+test ! -e "$STATE/pending" || exit 44
+cat "$STATE/sequence"
+""")
+        self.assertEqual(output.strip(),'10')
+
     def test_failed_seal_keeps_queue_and_snapshot_for_retry(self):
         for fault in ('part_write', 'body_write', 'rename'):
             with self.subTest(fault=fault):

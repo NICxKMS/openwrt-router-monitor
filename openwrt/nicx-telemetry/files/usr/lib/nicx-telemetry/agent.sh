@@ -33,15 +33,29 @@ seal_batch() {
         mv "$STATE/snapshot.pending" "$STATE/snapshot" || return 1
     fi
     : > "$STATE/selected" && : > "$STATE/samples.part" && : > "$STATE/logs.part" || return 1
-    sample_count=0;log_count=0;body_size=0
-    # Critical log groups win admission; samples remain ordered oldest first.
-    for priority in c s l;do
+    local first_sample='' phase cost limit=80000
+    sample_count=0;log_count=0;body_size=2048
+    include_snapshot=0
+    if [ "${inventory_sent:-0}" = 0 ] && [ -s "$STATE/inventory.json" ];then
+        cost=$(json_budget_bytes "$STATE/inventory.json") || return 1
+        body_size=$((body_size+cost))
+    fi
+    if [ "$diagnostics_enabled" = 1 ] && [ "${remote_diagnostics_enabled:-0}" = 1 ] && [ -s "$STATE/snapshot" ];then
+        include_snapshot=1
+        cost=$(json_budget_bytes "$STATE/snapshot") || return 1
+        body_size=$((body_size+cost))
+    fi
+    # Reserve the oldest sample before admitting critical logs. Then prefer
+    # critical logs, remaining samples, and finally routine logs.
+    for phase in first c s l;do
+        priority=$phase;[ "$phase" != first ] || priority=s
         for file in "$STATE/queue"/*."$priority";do
             [ -f "$file" ] || continue
+            [ "$file" != "$first_sample" ] || continue
             if [ "$priority" = s ];then [ "$sample_count" -lt 12 ] || break;else [ "$log_count" -lt 100 ] || break;fi
-            size=$(wc -c < "$file") || return 1
-            [ $((body_size+size)) -le 80000 ] || break
-            body_size=$((body_size+size))
+            cost=$(json_budget_bytes "$file") || return 1
+            [ $((body_size+cost+1)) -le "$limit" ] || break
+            body_size=$((body_size+cost+1))
             if [ "$priority" = s ];then
                 if [ "$sample_count" -gt 0 ];then printf ',' >> "$STATE/samples.part" || return 1;fi
                 cat "$file" >> "$STATE/samples.part" || return 1
@@ -52,15 +66,12 @@ seal_batch() {
                 log_count=$((log_count+1))
             fi
             printf '%s\n' "$file" >> "$STATE/selected" || return 1
+            if [ "$phase" = first ];then first_sample=$file;break;fi
         done
     done
     [ $((sample_count+log_count)) -gt 0 ] || return 1
     clock_now;read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     read -r pending_drops < "$STATE/dropped" || return 1
-    include_snapshot=0
-    if [ "$diagnostics_enabled" = 1 ] && [ "${remote_diagnostics_enabled:-0}" = 1 ] && [ -s "$STATE/snapshot" ];then
-        include_snapshot=1
-    fi
     if ! write_pending > "$STATE/pending.new" ||
         ! printf '%s\n' "$pending_drops" > "$STATE/pending.drops";then
         rm -f "$STATE/pending.new" "$STATE/pending.drops"
@@ -368,6 +379,29 @@ collect_worker_health() (
     json_dump > "$STATE/monitor-health.new" &&
         mv "$STATE/monitor-health.new" "$STATE/monitor-health.json" && : > "$STATE/monitor-health.dirty"
 )
+# The queue, cached diagnostics and pending body belong to an endpoint/device
+# pair. A legacy or incomplete marker cannot establish that ownership.
+bind_state_scope() (
+    local prior_endpoint='' prior_device=''
+    if [ -r "$STATE/scope" ];then
+        { IFS= read -r prior_endpoint && IFS= read -r prior_device; } < "$STATE/scope" || prior_device=''
+    fi
+    if [ "$prior_endpoint" = "$endpoint" ] && [ "$prior_device" = "$device_id" ];then return 0;fi
+    # Serialize against an in-progress local diagnostic request.
+    mkdir "$STATE/snapshot.lock" || return 1
+    trap 'rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null' EXIT
+    printf '%s\n' "$$" > "$STATE/snapshot.lock/pid" || return 1
+    rm -f "$STATE/queue/"* "$STATE/logs/"* "$STATE/"*.json "$STATE/"*.dirty "$STATE/"*.consuming \
+        "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/selected" \
+        "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
+        "$STATE/auth" "$STATE/transport-error" "$STATE/http.code" "$STATE/upload.done" \
+        "$STATE/log-dropped" "$STATE/device_id" || return 1
+    # Preserve monotonic sequence across a same-boot endpoint change or switch
+    # back to a previous identity; resetting it can collide with accepted rows.
+    printf '0\n' > "$STATE/dropped" || return 1
+    printf '%s\n%s\n' "$endpoint" "$device_id" > "$STATE/scope.new" &&
+        mv "$STATE/scope.new" "$STATE/scope"
+)
 main() {
     init_state_dirs || exit 1
     # The kernel owns the lock even before the PID is published, and releases
@@ -383,20 +417,13 @@ main() {
     echo $$ > "$STATE/lock/pid" || exit 1
     load_config
     [ "$enabled" = 1 ] && valid_endpoint "$endpoint" && valid_uuid "$device_id" || exit 1
-    prior_device='';[ ! -r "$STATE/device_id" ] || read -r prior_device < "$STATE/device_id"
-    if [ -n "$prior_device" ] && [ "$prior_device" != "$device_id" ];then
-        # Enrollment into another device/account cannot replay the prior device's observations.
-        rm -f "$STATE/queue/"* "$STATE/logs/"* "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot" "$STATE/snapshot.pending"
-        rm -f "$STATE/"*.dirty "$STATE/"*.consuming "$STATE/detail.json" "$STATE/process.json" "$STATE/wifi.json" "$STATE/connectivity.json"
-        echo 0 > "$STATE/sequence";echo 0 > "$STATE/dropped"
-    fi
-    printf '%s\n' "$device_id" > "$STATE/device_id"
     read -r boot_id < /proc/sys/kernel/random/boot_id
     rm -f "$STATE/cpu.previous" "$STATE/process-cpu.previous" "$STATE/process-cpu.previous.new" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/cake-tins.last" "$STATE/irq.previous" "$STATE/irq.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/stations.previous" "$STATE/stations.previous.new" "$STATE/network.previous" "$STATE/parent-usage.previous" "$STATE/agent-usage" "$STATE/agent-usage.new"
     if [ -d "$STATE/snapshot.lock" ];then
         snapshot_owner='';read -r snapshot_owner < "$STATE/snapshot.lock/pid" 2>/dev/null
         if ! number "$snapshot_owner" || ! kill -0 "$snapshot_owner" 2>/dev/null;then rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null;fi
     fi
+    bind_state_scope || exit 1
     if [ ! -d "$STATE/snapshot.lock" ] && [ ! -s "$STATE/snapshot" ] && [ -z "$(pending_snapshot_id)" ];then
         snapshot_mark failed snapshot_interrupted "$(jsonfilter -i "$STATE/snapshot-status.json" -e '@.request_id' 2>/dev/null)"
     fi

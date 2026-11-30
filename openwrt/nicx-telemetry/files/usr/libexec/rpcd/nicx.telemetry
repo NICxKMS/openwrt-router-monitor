@@ -191,12 +191,12 @@ case "$1" in
                 read_input || { reply_error invalid_input;exit 0; }
                 json_get_var kind kind
                 [ "$(uget diagnostics_enabled)" = 1 ] || { reply_error diagnostics_disabled;exit 0; }
-                cloud_diag=$(jsonfilter -i "$STATE/status.json" -e '@.cloud_diagnostics_enabled' 2>/dev/null)
-                case "$cloud_diag" in 1|true);;*)reply_error cloud_diagnostics_disabled;exit 0;;esac
                 if ! mkdir "$STATE/snapshot.lock" 2>/dev/null;then reply_error snapshot_in_progress;exit 0;fi
                 echo $$ > "$STATE/snapshot.lock/pid"
                 snapshot_tmp='';snapshot_source=''
                 trap 'rm -f "$STATE/snapshot.lock/pid" "$snapshot_tmp" "$snapshot_source";rmdir "$STATE/snapshot.lock" 2>/dev/null' EXIT
+                cloud_diag=$(jsonfilter -i "$STATE/status.json" -e '@.cloud_diagnostics_enabled' 2>/dev/null)
+                case "$cloud_diag" in 1|true);;*)reply_error cloud_diagnostics_disabled;exit 0;;esac
                 active_snapshot=$(jsonfilter -i "$STATE/snapshot-status.json" -e '@.state' 2>/dev/null)
                 case "$active_snapshot" in queued|uploading|retrying)reply_error snapshot_in_progress;exit 0;;esac
                 case "$kind" in memory)source_file="$STATE/detail.json";;network)source_file="$STATE/network.json";;wifi)source_file="$STATE/wifi.json";;packages)

@@ -74,6 +74,12 @@ parse_json() {
 }
 next_seq() { read -r seq < "$STATE/sequence"; number "$seq" || seq=0;seq=$((seq+1));echo "$seq" > "$STATE/sequence"; }
 add_drop() { read -r drops < "$STATE/dropped";number "$drops" || drops=0;echo $((drops+${1:-1})) > "$STATE/dropped"; }
+# Conservative bound for compact, locally generated JSON: PostgreSQL adds
+# whitespace after structural colons and commas. Counting string punctuation
+# as well is intentional; retain additional headroom for server redaction.
+json_budget_bytes() {
+    LC_ALL=C awk '{size+=length($0)+1;size+=gsub(/[:,]/,"")} END{printf "%.0f\n",size}' "$1"
+}
 queue_bytes() { du -sk "$STATE/queue" | awk '{print $1*1024}'; }
 trim_queue() {
     bytes=$(queue_bytes)
