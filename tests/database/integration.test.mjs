@@ -71,6 +71,60 @@ test('ingest dedupes, rejects changed replay, protects latest and preserves null
  const daily=await q('select role,sum(rx_bytes)::int bytes from public.bandwidth_buckets group by role order by role');
  assert.deepEqual(daily,[{role:'usbwan',bytes:60},{role:'wan',bytes:200}]);
 });
+test('rollup counters use bounded integers while the history API preserves bigint counts',async()=>{
+ const counts=['sample_count','cpu_count','mem_available_count','temp_count','rx_delta_count','tx_delta_count'];
+ const cols=await q("select column_name,data_type from information_schema.columns where table_schema='public' and table_name='metric_rollups' and column_name=any($1::text[])",[counts]);
+ assert.equal(cols.length,6);assert.ok(cols.every(c=>c.data_type==='integer'));
+ await assert.rejects(q("update public.metric_rollups set cpu_count=sample_count+1 where device_id=$1",[device]),/metric_rollups_count_bounds/);
+ await assert.rejects(q("update public.metric_rollups set sample_count=-1 where device_id=$1",[device]),/metric_rollups_count_bounds/);
+ assert.equal((await q("select pg_get_function_result('public.history(uuid,timestamptz,timestamptz)'::regprocedure) result"))[0].result.includes('sample_count bigint'),true);
+});
+
+test('versioned raw layout is lossless across packed ingestion, replay, latest, billing and historical reads',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'PACKED RAW FIXTURE') returning id",[owner]))[0].id;
+ const secret='9'.repeat(64),session=crypto.randomUUID(),t=new Date(Date.now()-60000);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,secret]);
+ const modes={user:10,nice:0,system:5,idle:85,iowait:0,irq:0,softirq:0,steal:0,guest:0,guest_nice:0};
+ const iface={name:'wan',role:'wan',rx_bytes:'18446744073709551615',tx_bytes:'000001',rx_delta:0,tx_delta:5,elapsed_s:10,reset:false};
+ const sample={...batch(2).samples[0],observed_at:t.toISOString(),interfaces:[iface],detail:{cpu:{modes,window_s:10},cpu_uptime_s:20}};
+ const canonical={...batch(2),device_id:id,boot_id:session,clock_synced:true,samples:[sample]};
+ const encoded={...canonical,samples:[{...sample,interfaces:[['i1',...Object.values(iface)]],detail:{...sample.detail,cpu:{...sample.detail.cpu,modes:['m1',...Object.values(modes)]}}}]};
+ try{
+  await db.exec('set role service_role');
+  const receipt=await rpc('ingest_packed_batch',[secret,encoded]);
+  assert.equal(receipt.accepted,true);assert.equal(receipt.diagnostics_reason,'no_diagnostics');
+  const replay=await rpc('ingest_batch',[secret,canonical]);
+  assert.equal(replay.duplicate,true);assert.equal(replay.diagnostics_reason,'no_diagnostics');
+  await assert.rejects(rpc('ingest_packed_batch',[secret,{...encoded,sent_at:t.toISOString()}]),/replay/i);
+  await db.exec('reset role');
+  const raw=(await q('select detail,interfaces from public.metric_samples where device_id=$1',[id]))[0];
+  assert.deepEqual(raw.detail.cpu.modes,encoded.samples[0].detail.cpu.modes);
+  assert.deepEqual(raw.interfaces,encoded.samples[0].interfaces);
+  const latest=(await q('select detail,interfaces from public.device_latest where device_id=$1',[id]))[0];
+  assert.deepEqual(latest.detail,sample.detail);assert.deepEqual(latest.interfaces,[iface]);
+  const billed=(await q('select sum(rx_bytes)::int rx,sum(tx_bytes)::int tx from public.bandwidth_buckets where device_id=$1',[id]))[0];
+  assert.deepEqual(billed,{rx:0,tx:5});
+  assert.equal((await q('select diagnostics_reason from private.ingest_batches where device_id=$1',[id]))[0].diagnostics_reason,null);
+  const extended={...iface,custom:null};
+  const preserve=(await q('select private.pack_raw_interfaces($1::jsonb) p',[JSON.stringify([extended])]))[0].p;
+  assert.deepEqual(preserve,[extended]);
+  const partial={detail:{cpu:{modes:{user:0,extra:1}}}};
+  assert.deepEqual((await q('select private.pack_raw_detail($1::jsonb) p',[JSON.stringify(partial)]))[0].p,partial.detail);
+  for(const invalid of [null,[],{},[null],['unknown']]){
+   const result=(await q('select public.unpack_sample_interfaces($1::jsonb) p',[JSON.stringify(invalid)]))[0].p;
+   assert.deepEqual(result,invalid);
+  }
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const historical=await rpc('historical_snapshot',[id,new Date(+t-1000),new Date(+t+1000)]);
+  assert.deepEqual(historical.detail,sample.detail);assert.deepEqual(historical.interfaces,[iface]);
+  const history=await rpc('history',[id,new Date(+t-1000),new Date(+t+1000)]);
+  assert.equal(history[0].cpu_window_s,10);
+  await assert.rejects(rpc('ingest_packed_batch',[secret,encoded]),/permission denied/i);
+  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('historical_snapshot',[id,new Date(+t-1000),new Date(+t+1000)]),/device not owned/);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('RLS isolates two owners and denies direct credential access and privileged RPCs',async()=>{
  await db.exec(`set role authenticated; set request.jwt.claim.sub='${other}';`);
  assert.equal((await q('select * from public.devices')).length,0);

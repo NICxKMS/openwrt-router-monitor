@@ -99,6 +99,28 @@ describe('private API',()=>{
     expect((await app.fetch(compressed,env)).status).toBe(200);
     expect(received[1]).toEqual(received[0]);
   });
+  it('uses the packed internal RPC only for worthwhile savings, preserving exact counter strings',async()=>{
+    const modes={user:10,nice:0,system:5,idle:85,iowait:0,irq:0,softirq:0,steal:0,guest:0,guest_nice:0};
+    const iface={name:'wan',role:'wan',rx_bytes:'18446744073709551615',tx_bytes:'000001',rx_delta:0,tx_delta:5,elapsed_s:10,reset:false};
+    const sample={seq:1,uptime_s:10,observed_at:null,cpu_pct:15,load1:null,mem_total_kb:444272,mem_available_kb:100000,temp_c:null,rx_bytes_delta:0,tx_bytes_delta:5,elapsed_s:10,interfaces:[iface],detail:{cpu:{modes,window_s:10},cpu_uptime_s:10,fixture:'x'.repeat(120)}};
+    const payload={...batch,samples:Array.from({length:12},(_,i)=>({...sample,seq:i+1,uptime_s:(i+1)*10}))};
+    const fetcher=vi.fn(async(input:RequestInfo|URL,options?:RequestInit)=>{
+      expect(String(input)).toMatch(/ingest_packed_batch$/);
+      const sent=JSON.parse(String(options?.body)).p_batch;
+      expect(sent.samples[0].interfaces).toEqual([['i1',...Object.values(iface)]]);
+      expect(sent.samples[0].detail.cpu.modes).toEqual(['m1',...Object.values(modes)]);
+      expect(JSON.stringify(sent).length).toBeLessThan(JSON.stringify(payload).length*0.95);
+      return Response.json({accepted:true,config:{}});
+    });
+    expect((await createApp(fetcher).fetch(request('/api/v1/telemetry',payload),env)).status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('rejects reserved CPU storage tags in canonical router telemetry',async()=>{
+    const fetcher=vi.fn();
+    const sample={seq:1,uptime_s:10,observed_at:null,cpu_pct:15,load1:null,mem_total_kb:444272,mem_available_kb:100000,temp_c:null,rx_bytes_delta:0,tx_bytes_delta:5,elapsed_s:10,detail:{cpu:{modes:['m1',0,0,0,100,0,0,0,0,0,0]}}};
+    expect((await createApp(fetcher).fetch(request('/api/v1/telemetry',{...batch,samples:[sample]}),env)).status).toBe(400);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it('bounds gzip input and expansion, rejects invalid streams and limits gzip to telemetry',async()=>{
     const fetcher=vi.fn(),app=createApp(fetcher);
     const gzip=async (value:string)=>new Response(new Blob([value]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
