@@ -10,6 +10,11 @@ import { ActionButton } from '../components/Actions';
 import { IncidentEvidence } from '../components/IncidentEvidence';
 import { MetricTile, SectionHeading, sectionHref } from '../components/Workspace';
 
+function stationTotal(wifi:Record<string,unknown>):number|null {
+  const radios=rows(wifi.radios);
+  return wifi.interfaces_complete!==false&&radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+}
+
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
   if (v === null) return 'accent';
   if (v >= 90) return 'bad';
@@ -221,7 +226,7 @@ function HealthPanel() {
   const detail=object(latest?.detail);
   const connectivity=object(detail.connectivity);
   const radios=rows(object(detail.wifi).radios);
-  const stations=object(detail.wifi).interfaces_complete!==false&&radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const stations=stationTotal(object(detail.wifi));
   const allServices=Object.values(object(detail.services));
   const services=allServices.filter(v=>typeof v==='boolean');
   const stopped=services.filter(v=>v===false).length;
@@ -254,7 +259,7 @@ function QuickHealthSummary() {
   const services = object(detail.services);
   const wifi = object(detail.wifi);
   const radios = rows(wifi.radios);
-  const totalStations = wifi.interfaces_complete!==false&&radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const totalStations = stationTotal(wifi);
   const probeKeys = ['ipv4', 'ipv6', 'gateway', 'dns'].filter((k) => connectivity[k]);
   const serviceEntries = Object.entries(services);
 

@@ -17,14 +17,14 @@ const fixture = vi.hoisted(() => ({
 vi.mock('../lib/client', () => ({
   ownerApi: vi.fn(),
   db: {
-    rpc: (name:string,args:{p_device_id:string;p_from?:string;p_through?:string}) => {
+    rpc: (name:string,args:{p_device_id:string;p_from?:string;p_through?:string;p_as_of?:string}) => {
       if(name==='billing_daily'){
         let data=fixture.bandwidthDaily.filter(r=>r.device_id===args.p_device_id&&String(r.day)>=String(args.p_from)&&String(r.day)<=String(args.p_through));
         const builder={order:()=>builder,range:(from:number,to:number)=>{data=data.slice(from,to+1);return builder;},then:(resolve:(v:unknown)=>unknown)=>Promise.resolve({data,error:null}).then(resolve)};
         return builder;
       }
       if(name!=='billing_usage')return Promise.resolve({data:null,error:null});
-      const now=new Date(),config=(fixture.monitor.device as {config?:Row})?.config??{};
+      const now=args.p_as_of?new Date(args.p_as_of):new Date(),config=(fixture.monitor.device as {config?:Row})?.config??{};
       const day=Number(config.billing_day??1);
       const start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCDate()>=day?now.getUTCMonth():now.getUTCMonth()-1,day)).toISOString().slice(0,10);
       const end=now.toISOString().slice(0,10);
@@ -820,4 +820,14 @@ it('recovers a historical service observation emitted just after the selected in
  fireEvent.click(screen.getByRole('button',{name:'Load service history'}));
  await waitFor(()=>expect(screen.getByText(/minimum 2 MiB · maximum 2 MiB · 1 measurements/)).toBeInTheDocument());
  expect(fixture.sparseReads).toBe(2);
+});
+
+it('uses the inclusive frozen contact instant at a billing month boundary',async()=>{
+ vi.setSystemTime(new Date('2026-12-05T00:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.snapshotAnchor=Date.parse('2026-12-01T00:00:00Z');
+ fixture.monitor.device={id:'dev-1',name:'Router',config:{billing_day:1,billing_timezone:'UTC',monthly_quota_gb:200}};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-30',rx_bytes:70e9,tx_bytes:10e9},{device_id:'dev-1',day:'2026-12-01',rx_bytes:1e9,tx_bytes:0}];
+ render(<Network/>);
+ expect(await screen.findByText('80 GB used of 200 GB')).toBeInTheDocument();
 });

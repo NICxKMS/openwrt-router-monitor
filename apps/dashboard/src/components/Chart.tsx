@@ -50,7 +50,9 @@ function escapeHtml(s: string): string {
 
 interface TimedSample {x:number;sample:Sample;sampleCount?:number;elapsedS:number|null}
 interface SeriesGeometry {sorted:TimedSample[];median:number;gapThreshold:number}
-// History arrays are immutable snapshots. Weak keys let obsolete windows be collected.
+// data.tsx builds fresh history arrays via readHistory and mergeHistoryTail; cached
+// frozen windows are reused without mutation. Callers must replace arrays/rows,
+// not mutate them. Weak keys let obsolete windows be collected.
 const geometryCache=new WeakMap<Sample[],Partial<Record<'time'|'uptime',SeriesGeometry>>>();
 function seriesGeometry(data:Sample[],xMode:'time'|'uptime'):SeriesGeometry{
   const cached=geometryCache.get(data);
@@ -141,6 +143,8 @@ export default function Chart({
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
   const fullSpanRef = useRef<number>(6 * 3600000);
   const zoneRef = useRef(zone);
+  const zoomCbRef = useRef(onZoomStateChange);
+  useEffect(() => { zoomCbRef.current = onZoomStateChange; }, [onZoomStateChange]);
   useEffect(() => { zoneRef.current = zone; }, [zone]);
 
   useEffect(() => {
@@ -161,7 +165,7 @@ export default function Chart({
           setZoomWindow({start:zoom.start,end:zoom.end});
           const isZoomed = zoom.start > 0.5 || zoom.end < 99.5;
           setSavedZoom(zoomScopeKey, isZoomed ? { start: zoom.start, end: zoom.end } : undefined);
-          onZoomStateChange?.(isZoomed, zoomScopeKey);
+          zoomCbRef.current?.(isZoomed, zoomScopeKey);
           const visibleSpan = Math.max(60000, ((zoom.end - zoom.start) / 100) * fullSpanRef.current);
           chart.setOption({
             xAxis: {
@@ -190,7 +194,7 @@ export default function Chart({
       const chart = instance.current;
       if (!chart) return;
       setZoomWindow({start:0,end:100});
-      onZoomStateChange?.(false, zoomScopeKey);
+      zoomCbRef.current?.(false, zoomScopeKey);
       chart.setOption({
         dataZoom: [
           { id: 'x-zoom-inside', start: 0, end: 100 },
@@ -210,7 +214,7 @@ export default function Chart({
       instance.current?.dispose();
       instance.current = null;
     };
-  }, [chartGroup, zoomScopeKey, !!compare, onZoomStateChange,retryVersion]);
+  }, [chartGroup, zoomScopeKey, !!compare,retryVersion]);
 
   useEffect(() => {
     const chart = instance.current;
@@ -235,7 +239,7 @@ export default function Chart({
     try {
       const savedZoom = getSavedZoom(zoomScopeKey);
       setZoomWindow(old=>{const start=savedZoom?.start??0,end=savedZoom?.end??100;return old.start===start&&old.end===end?old:{start,end};});
-      onZoomStateChange?.(Boolean(savedZoom && ((savedZoom.start ?? 0) > 0.5 || (savedZoom.end ?? 100) < 99.5)), zoomScopeKey);
+      zoomCbRef.current?.(Boolean(savedZoom && ((savedZoom.start ?? 0) > 0.5 || (savedZoom.end ?? 100) < 99.5)), zoomScopeKey);
       const isCompare = Boolean(compare);
       const isDaily = metric === 'daily_traffic';
 

@@ -76,6 +76,10 @@ export function snapshotAnchor(device:Device|null):number|null {
   const value=Date.parse(device?.last_seen_at??device?.created_at??'');
   return Number.isFinite(value)?value+1:null;
 }
+/** Convert the exclusive snapshot history boundary back to its inclusive contact instant. */
+export function snapshotClock(anchor:number|null|undefined,fallback:number):number {
+  return anchor==null?fallback:anchor-1;
+}
 export function snapshotRange(anchor:number,hours=6):TimeRange {
   return {from:new Date(anchor-hours*3600000).toISOString(),to:new Date(anchor).toISOString(),live:false,hours};
 }

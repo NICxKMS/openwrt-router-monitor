@@ -174,7 +174,7 @@ def main():
         if name == "unpack":
             command.add_argument("destination", type=Path)
         else:
-            command.add_argument("--channel", choices=("stable", "beta"), default="stable")
+            command.add_argument("--channel", choices=("stable", "beta"), required=True)
     args = parser.parse_args()
     try:
         if not re.fullmatch("[a-f0-9]{40}", args.source_commit):

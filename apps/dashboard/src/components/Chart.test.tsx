@@ -9,6 +9,7 @@ vi.mock('echarts/components',()=>({DataZoomComponent:{},GridComponent:{},Tooltip
 vi.mock('echarts/renderers',()=>({CanvasRenderer:{}}));
 vi.mock('../lib/data',()=>({useMonitor:()=>({zone:'Asia/Kolkata',theme:'dark'})}));
 import Chart from './Chart';
+import type { Sample } from '../lib/model';
 import VolumeChart from './ChartBars';
 beforeEach(()=>{vi.clearAllMocks();mock.instances.length=0;mock.failInit=false;vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
@@ -141,13 +142,13 @@ it('discloses CPU averaging method in each rollup tooltip',()=>{
  expect(option.tooltip.formatter([{axisValue:Date.parse(base.received_at),data:option.series.at(-1).data[0]}])).toContain('sample mean; durations unavailable');
 });
 
-it('preserves sorted observations, missing intervals and metadata when reusing geometry across series',()=>{
+it.each([false,true])('preserves sorted observations, missing intervals and metadata when reusing geometry across series (bucket=%s)',(bucket)=>{
  const data=[
   {received_at:'2026-11-25T00:02:00Z',cpu_pct:20,cpu_min:10,cpu_max:30,sample_count:3,elapsed_s:10},
   {received_at:'2026-11-25T00:00:00Z',cpu_pct:10,cpu_min:5,cpu_max:15,sample_count:2,elapsed_s:10},
   {received_at:'2026-11-25T00:00:10Z',cpu_pct:12,cpu_min:6,cpu_max:18,sample_count:2,elapsed_s:10},
   {received_at:'2026-11-25T00:00:20Z',cpu_pct:14,cpu_min:7,cpu_max:21,sample_count:2,elapsed_s:10},
- ].map(row=>({...row,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null}));
+ ].map(row=>({...row,...(bucket?{bucket:row.received_at,received_at:'2026-11-26T00:00:00Z'}:{}),mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null}));
  render(<Chart data={data} metric="cpu_pct"/>);
  const series=mock.setOption.mock.lastCall?.[0].series;
  expect(series).toHaveLength(3);
@@ -155,4 +156,17 @@ it('preserves sorted observations, missing intervals and metadata when reusing g
  expect(series[2].data.at(-1)).toMatchObject({sampleCount:3,elapsedS:10,showSymbol:true});
  expect(series[0].data[0].value[1]).toBe(5);
  expect(series[1].data[0].value[1]).toBe(15);
+});
+
+it('retains the chart when the zoom callback changes and calls the latest callback',()=>{
+ const first=vi.fn(),second=vi.fn(),data:Sample[]=[];
+ const view=render(<Chart data={data} metric="cpu_pct" group="callback-change" onZoomStateChange={first}/>);
+ view.rerender(<Chart data={data} metric="cpu_pct" group="callback-change" onZoomStateChange={second}/>);
+ expect(mock.instances).toHaveLength(1);
+ expect(mock.dispose).not.toHaveBeenCalled();
+ first.mockClear();second.mockClear();
+ mock.getOption.mockReturnValueOnce({dataZoom:[{start:12,end:84}]});
+ mock.on.mock.calls.find(([name])=>name==='datazoom')?.[1]();
+ expect(first).not.toHaveBeenCalled();
+ expect(second).toHaveBeenCalledWith(true,expect.any(String));
 });

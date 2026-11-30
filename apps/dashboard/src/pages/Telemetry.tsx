@@ -18,7 +18,7 @@ import {
   num,
   object,
   rate,
-  summaryRefreshBucket,
+  summaryRefreshBucket, snapshotClock,
   rows,
   serviceCheckLabel,
   sumTrafficBytes,
@@ -422,11 +422,11 @@ export function Network() {
     const parts=dayFormatter.formatToParts(new Date(value));
     return ['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
   };
-  const asOfDay=localDay(snapshotAnchor??refreshAt);
+  const asOfDay=localDay(snapshotClock(snapshotAnchor,refreshAt));
   const throughDay=dailyScope==='selected'?localDay(Date.parse(range.to)-1):asOfDay;
   // Calendar arithmetic on date labels, not 24-hour local instants (DST safe).
   const fromDay=dailyScope==='selected'?localDay(range.from):new Date(Date.parse(throughDay+'T00:00:00Z')-(Number(dailyScope)-1)*86400000).toISOString().slice(0,10);
-  const summaryBucket=summaryRefreshBucket(snapshotAnchor??refreshAt);
+  const summaryBucket=summaryRefreshBucket(snapshotClock(snapshotAnchor,refreshAt));
   const q = useQuery(
     (signal) => readDailyTraffic(device!.id, fromDay, throughDay,signal),
     [device?.id, dailyScope,billingTimezone,fromDay,throughDay],

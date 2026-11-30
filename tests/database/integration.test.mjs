@@ -785,10 +785,12 @@ test('CPU history weights complete observation windows and labels legacy/mixed m
   assert.deepEqual(tail,hist);
   const raw=await rpc('history',[id,new Date(start),to]);
   assert.equal(raw[0].cpu_mean_method,'observation');
-  await send([make(5,110,50,-1)]);
+  await send([make(5,50,50,-1)]);
   hist=await rpc('history',[id,from,to]);
   assert.equal(hist[1].cpu_mean_method,'sample_mean');
-  assert.equal(Number(hist[1].cpu_pct),55);
+  assert.equal(hist[0].cpu_mean_method,'sample_mean');
+  assert.equal(Number(hist[0].cpu_pct),55);
+  assert.equal(Number(hist[1].cpu_pct),57.5);
   await q('delete from public.metric_samples where device_id=$1',[id]);
   const retained=await rpc('history',[id,from,to]);
   assert.deepEqual(retained,hist);

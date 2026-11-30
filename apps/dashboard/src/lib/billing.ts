@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { db } from './client';
 import { useMonitor, useQuery } from './data';
-import { num, object, resolveTimezone, routerTimezone, rows, summaryRefreshBucket, type Row } from './model';
+import { num, object, resolveTimezone, routerTimezone, rows, summaryRefreshBucket, snapshotClock, type Row } from './model';
 
 export function billingTotals(values:Row[]){
   if(!values.length)return null;
@@ -18,7 +18,7 @@ export function billingTotals(values:Row[]){
  */
 export function useBillingSummary(){
   const {device,liveLatest,refreshAt,snapshotAnchor}=useMonitor();
-  const billingClock=snapshotAnchor??refreshAt;
+  const billingClock=snapshotClock(snapshotAnchor,refreshAt);
   const timezone=resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
   const billingDay=Math.min(31,Math.max(1,num(device?.config.billing_day)??1));
   const quotaGb=num(device?.config.monthly_quota_gb)??0;
@@ -26,7 +26,7 @@ export function useBillingSummary(){
   const parts=formatter.formatToParts(new Date(billingClock));
   const asOfDay=['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
   const query=useQuery(
-    signal=>{const request=db!.rpc('billing_usage',{p_device_id:device!.id,...(snapshotAnchor!=null?{p_as_of:new Date(snapshotAnchor).toISOString()}:{})});return typeof request.abortSignal==='function'?request.abortSignal(signal):request;},
+    signal=>{const request=db!.rpc('billing_usage',{p_device_id:device!.id,...(snapshotAnchor!=null?{p_as_of:new Date(billingClock).toISOString()}:{})});return typeof request.abortSignal==='function'?request.abortSignal(signal):request;},
     [device?.id,billingDay,timezone,asOfDay,snapshotAnchor],[summaryRefreshBucket(billingClock)],
   );
   const ready=query.isCurrent&&!query.loading&&!query.error;

@@ -1,5 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 // Synthetic browser fixtures only. Never bundled or uploaded.
+const telemetryModule=/\/(?:src\/pages\/Telemetry\.tsx|assets\/Telemetry-[^/]+\.js)(?:\?.*)?$/;
 async function signInFixture(page:Page){
   const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',boot='20000000-0000-4000-8000-000000000001';
   const now=new Date().toISOString();
@@ -56,7 +57,7 @@ test('enrollment shows creation and clipboard rejection honestly',async({page})=
 
 test('a rejected lazy page keeps the workspace available',async({page},info)=>{
  await signInFixture(page);
- await page.route('**/src/pages/Telemetry.tsx*',route=>route.abort('failed'));
+ await page.route(telemetryModule,route=>route.abort('failed'));
  if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
  await page.getByRole('link',{name:'Memory',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Section could not load'})).toBeVisible();
@@ -92,7 +93,7 @@ test('section shortcuts mount only after the deferred page is available',async({
  await signInFixture(page);
  let release!:()=>void;
  const barrier=new Promise<void>(resolve=>{release=resolve;});
- await page.route('**/src/pages/Telemetry.tsx*',async route=>{await barrier;await route.continue();});
+ await page.route(telemetryModule,async route=>{await barrier;await route.continue();});
  try {
    if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
    await page.getByRole('link',{name:'Network',exact:true}).click();
