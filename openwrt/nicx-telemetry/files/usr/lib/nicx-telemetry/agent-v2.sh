@@ -203,7 +203,8 @@ v2_ack() {
       json_get_var stream stream;json_get_var seq_value seq;json_get_var disposition status;json_get_var reason reason
       v2_uint "$seq_value" || return 1
       case "$stream" in ''|*[!a-z_]*)return 1;;esac
-      case "$disposition:$reason" in stored:|duplicate:|rejected:admission_time|rejected:pruned_identity|rejected:traffic_overlap) ;;*)return 1;;esac
+      [ "$stream:$reason" != traffic:capacity_priority ] || return 1
+      case "$disposition:$reason" in stored:|duplicate:|rejected:admission_time|rejected:pruned_identity|rejected:traffic_overlap|rejected:capacity_priority) ;;*)return 1;;esac
       printf '%013d.%s %s\n' "$seq_value" "$stream" "$disposition" >> "$STATE/ack.new" || return 1
       json_select .. || return 1
     done

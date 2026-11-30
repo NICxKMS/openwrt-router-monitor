@@ -64,3 +64,12 @@ maintenance separately caps routine logs (8,000), critical logs (2,000)
 and diagnostics (50) per device. WAN overlap guards contain only coalesced
 monotonic coverage ranges; byte totals remain in the authoritative ledger.
 See the progress report for measured storage and release limitations.
+
+
+Daily admission uses separate charged-JSON pools (64 MiB ordinary, 24 MiB
+WAN-containing, 8 MiB control). Cached V2 relation allocation at 160 MiB
+or stale measurement sheds ordinary observations explicitly; at 320 MiB
+new batches retry. Exact replays remain available. The existing Worker
+cron invokes one bounded V2 maintenance cycle only when EXPERIMENTAL_V2=1.
+These are provisional pressure safeguards, not guaranteed physical project
+limits; see docs/v2-progress.md for limitations and benchmark results.

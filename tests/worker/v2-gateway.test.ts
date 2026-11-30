@@ -158,3 +158,11 @@ it('reads monthly views with the owner JWT and writes policy only after authenti
  expect((await app.fetch(new Request(path+'/billing-policy',{method:'PUT',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify({expected_revision:'1',start_day:8,timezone:'Asia/Kolkata'})}),env)).status).toBe(200);
  expect(f).toHaveBeenCalledTimes(3);
 });
+
+it('allows explicit capacity shedding only for non-accounting items',async()=>{
+ const mixed={...receipt,items:[receipt.items[0],{...receipt.items[1],status:'rejected',reason:'capacity_priority'}]};
+ const r=await createApp(async()=>Response.json(mixed)).fetch(request('telemetry',batch),env);
+ expect(r.status).toBe(200);expect(await r.json()).toEqual(mixed);
+ const bad={...receipt,items:[{...receipt.items[0],status:'rejected',reason:'capacity_priority'},receipt.items[1]]};
+ expect((await createApp(async()=>Response.json(bad)).fetch(request('telemetry',batch),env)).status).toBe(503);
+});

@@ -85,8 +85,9 @@ try{
  const rows={};for(const r of sizes)Object.assign(rows,{[String(r.relname)]:Number((await q('select count(*)::int n from monitor_v2.'+r.relname))[0].n)});
  const allocated=sizes.reduce((sum,r)=>sum+Number(r.bytes),0);
  if(compact){
+  const admission=(await q('select admitted_bytes,ordinary_bytes,accounting_bytes,control_bytes from monitor_v2.credentials where device_id=$1',[device]))[0];
   durations.sort((a,b)=>a-b);
-  console.log(JSON.stringify({layout:'compact runtime',windows,total,requests,wireBytes,counts,rows,sizes,allocated,ingestMedianMs:durations[Math.floor(durations.length/2)],ingestP95Ms:durations[Math.floor(durations.length*0.95)]},null,2));
+  console.log(JSON.stringify({layout:'compact runtime',windows,total,requests,wireBytes,counts,rows,sizes,allocated,admission,ingestMedianMs:durations[Math.floor(durations.length/2)],ingestP95Ms:durations[Math.floor(durations.length*0.95)]},null,2));
  }else{
  await db.exec(readFileSync(new URL('../v2/schema/compact-layout-experiment.sql',import.meta.url),'utf8'));
  const compactSizes=await q("select c.relname,pg_total_relation_size(c.oid) bytes from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='compact' and c.relkind='r' order by bytes desc");

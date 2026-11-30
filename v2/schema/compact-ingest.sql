@@ -7,7 +7,7 @@ declare
  fingerprint bytea; item_hash bytea; previous_hash bytea;
  item jsonb; v jsonb; accepted jsonb:='[]'; details jsonb:='[]'; outcomes jsonb:='[]';
  stream_id text; n bigint; src bigint; start_at bigint; revision bigint; status_value text;
- rx numeric; tx numeric; left_start bigint; left_end bigint; right_end bigint; idx integer; batch_bytes integer; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
+ rx numeric; tx numeric; left_start bigint; left_end bigint; right_end bigint; idx integer; batch_bytes integer; ordinary_cost integer; traffic_cost integer; overhead integer; charged_bytes integer; charged_ordinary integer; charged_accounting integer; charged_control integer; shed_ordinary boolean; allocated bigint; measured timestamptz; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
 begin
  if p_batch is null or p_batch->'schema_version' is distinct from '2'::jsonb
  or jsonb_typeof(p_batch->'items') is distinct from 'array'
@@ -26,13 +26,37 @@ begin
   return prior.disposition;
  end if;
  if cred.window_start>ts-interval '1 minute' and cred.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
- -- Expanded JSON admission, not physical storage accounting.
+ -- Distinct daily charged-JSON pools: 64 MiB ordinary payload, 24 MiB
+ -- accounting, 8 MiB control (heartbeat/rejected ordinary-only batches).
+ -- Ordinary-only traffic cannot consume accounting capacity. This is
+ -- not a physical allocation cap or a limit on incoming wire bytes.
  batch_bytes:=octet_length(p_batch::text);today:=(ts at time zone 'UTC')::date;
- if (case when cred.byte_day=today then cred.admitted_bytes else 0 end)+batch_bytes>100663296 then
+ select allocated_bytes,measured_at into allocated,measured from monitor_v2.storage_health where singleton;
+ if allocated is null then raise exception 'storage budget unavailable' using errcode='P0001';end if;
+ if allocated>=335544320 then raise exception 'storage budget hard limit' using errcode='P0001';end if;
+ select coalesce(sum(octet_length(j::text)) filter(where j->>'stream' is distinct from 'traffic'),0)::int,
+  coalesce(sum(octet_length(j::text)) filter(where j->>'stream'='traffic'),0)::int
+ into ordinary_cost,traffic_cost from jsonb_array_elements(p_batch->'items') j;
+ -- Allow for persisted per-item disposition in addition to JSON envelope.
+ overhead:=batch_bytes-ordinary_cost-traffic_cost+128*jsonb_array_length(p_batch->'items');
+ shed_ordinary:=allocated>=167772160 or measured<ts-interval '15 minutes' or
+  (case when cred.byte_day=today then cred.ordinary_bytes else 0 end)+ordinary_cost+
+  (case when traffic_cost=0 then overhead else 0 end)>67108864;
+ charged_ordinary:=case when shed_ordinary then 0 else ordinary_cost+
+  (case when traffic_cost=0 and ordinary_cost>0 then overhead else 0 end) end;
+ charged_accounting:=case when traffic_cost>0 then traffic_cost+overhead else 0 end;
+ charged_control:=case when traffic_cost=0 and (shed_ordinary or ordinary_cost=0) then overhead else 0 end;
+ charged_bytes:=charged_ordinary+charged_accounting+charged_control;
+ if (case when cred.byte_day=today then cred.admitted_bytes else 0 end)+charged_bytes>100663296
+ or (case when cred.byte_day=today then cred.accounting_bytes else 0 end)+charged_accounting>25165824
+ or (case when cred.byte_day=today then cred.control_bytes else 0 end)+charged_control>8388608 then
   raise exception 'daily ingress byte quota' using errcode='P0001';end if;
  update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
  window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end,
- admitted_bytes=case when byte_day=today then admitted_bytes+batch_bytes else batch_bytes end,byte_day=today where device_id=d;
+ admitted_bytes=case when byte_day=today then admitted_bytes+charged_bytes else charged_bytes end,
+ ordinary_bytes=case when byte_day=today then ordinary_bytes+charged_ordinary else charged_ordinary end,
+ accounting_bytes=case when byte_day=today then accounting_bytes+charged_accounting else charged_accounting end,
+ control_bytes=case when byte_day=today then control_bytes+charged_control else charged_control end,byte_day=today where device_id=d;
  select estimated_boot_at into anchor from monitor_v2.boot_anchors where device_id=d and boot_id=b;
  select id into pk from monitor_v2.producers where device_id=d and boot_id=b and producer_id=g;
  if pk is null or anchor is null then raise exception 'producer not registered' using errcode='22023';end if;
@@ -56,6 +80,9 @@ begin
   end if;
   if exists(select 1 from monitor_v2.stream_watermarks w where w.producer_key=pk and w.stream_id=sc and n<=w.pruned_seq) then
    outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','pruned_identity'));continue;
+  end if;
+  if shed_ordinary and stream_id<>'traffic' then
+   outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','capacity_priority'));continue;
   end if;
   -- Anchor cannot move when the service restarts or the same old boot returns.
   effective:=anchor+src*interval '1 millisecond';quality:='estimated';

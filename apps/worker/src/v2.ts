@@ -15,7 +15,7 @@ const registrationReply=z.object({
 const outcome=z.object({
  stream:z.string(),seq:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
  status:z.enum(['stored','duplicate','rejected']),
- reason:z.enum(['admission_time','pruned_identity','traffic_overlap']).optional(),
+ reason:z.enum(['admission_time','pruned_identity','traffic_overlap','capacity_priority']).optional(),
 }).strict().refine(x=>(x.status==='rejected')===(x.reason!==undefined));
 const receipt=z.object({
  schema_version:z.literal(2),device_id:z.uuid(),batch_id:z.uuid(),items:z.array(outcome).max(128),
@@ -35,7 +35,7 @@ function verifyReceipt(body:BatchV2,value:unknown){
  if(reply.device_id!==body.device_id||reply.batch_id!==body.batch_id||reply.items.length!==body.items.length)
   throw new ApiError(503,'invalid_backend_response');
  const expected=new Set(body.items.map(x=>x.stream+':'+x.seq));
- for(const item of reply.items)if(!expected.delete(item.stream+':'+item.seq))
+ for(const item of reply.items)if((item.stream==='traffic'&&item.reason==='capacity_priority')||!expected.delete(item.stream+':'+item.seq))
   throw new ApiError(503,'invalid_backend_response');
  if(expected.size)throw new ApiError(503,'invalid_backend_response');
  return reply;

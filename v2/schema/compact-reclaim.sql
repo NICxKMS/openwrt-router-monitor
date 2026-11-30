@@ -104,3 +104,33 @@ begin
 end $$;
 revoke execute on function monitor_v2.reclaim(uuid,integer) from public,anon,authenticated;
 grant execute on function monitor_v2.reclaim(uuid,integer) to service_role;
+
+create table monitor_v2.maintenance_cursor(
+ singleton boolean primary key default true check(singleton),
+ last_device uuid,
+ last_run_at timestamptz
+);
+alter table monitor_v2.maintenance_cursor enable row level security;
+revoke all on monitor_v2.maintenance_cursor from public,anon,authenticated,service_role;
+grant select,update on monitor_v2.maintenance_cursor to service_role;
+insert into monitor_v2.maintenance_cursor values(true,null,null);
+
+-- Service-only, one bounded device per call. Refresh allocation even if
+-- no device exists. Never block on the scheduler's own concurrent run.
+create function monitor_v2.maintenance() returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare d uuid; previous uuid; allocation bigint; result jsonb:='{}';
+begin
+ select last_device into previous from monitor_v2.maintenance_cursor where singleton for update skip locked;
+ if not found then return jsonb_build_object('busy',true);end if;
+ select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1;
+ if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1;end if;
+ if d is not null then result:=monitor_v2.reclaim(d,5000);end if;
+ select coalesce(sum(pg_total_relation_size(c.oid)),0)::bigint into allocation
+ from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='monitor_v2' and c.relkind='r';
+ update monitor_v2.storage_health set allocated_bytes=allocation,measured_at=statement_timestamp() where singleton;
+ update monitor_v2.maintenance_cursor set last_device=d,last_run_at=statement_timestamp() where singleton;
+ return jsonb_build_object('busy',false,'device_id',d,'allocated_bytes',allocation::text,'reclaim',result);
+end $$;
+revoke execute on function monitor_v2.maintenance() from public,anon,authenticated;
+grant execute on function monitor_v2.maintenance() to service_role;

@@ -546,3 +546,75 @@ test('coalesced coverage matches an independent interval model under out-of-orde
  const after=BigInt((await q('select coalesce(sum(rx_bytes),0)::text n from monitor_v2.traffic_unallocated where device_id=$1',[device]))[0].n);
  assert.equal(after-before,total);
 });
+
+test('ordinary quota shedding preserves WAN reserve and exact mixed receipts',async()=>{
+ const b=uuid(),g=uuid();
+ const make=items=>envelope(items,{boot_id:b,producer_id:g});
+ await db.exec('reset role');
+ await q('update monitor_v2.credentials set ordinary_bytes=67108864,accounting_bytes=0,control_bytes=0,admitted_bytes=67108864 where device_id=$1',[device]);
+ await db.exec('set role service_role');
+ const only=make([item('wifi',1,10000,{detail:{stations:[]}})]);
+ const denied=await ingest(only);
+ assert.equal(denied.items[0].reason,'capacity_priority');
+ const usage=async()=>(await q('select admitted_bytes,ordinary_bytes,accounting_bytes,control_bytes from monitor_v2.credentials where device_id=$1',[device]))[0];
+ let charged=await usage();
+ assert.equal(Number(charged.accounting_bytes),0);
+ assert.ok(Number(charged.control_bytes)>0);
+ const mixed=make([traffic(1,0,10000,'123','0'),cpu(1)]);
+ const ack=await ingest(mixed);
+ assert.deepEqual(ack.items.map(i=>[i.status,i.reason??null]),[['stored',null],['rejected','capacity_priority']]);
+ charged=await usage();
+ assert.ok(Number(charged.accounting_bytes)>0);
+ assert.equal(Number(charged.ordinary_bytes),67108864);
+ assert.deepEqual(await ingest(mixed),ack);
+ assert.deepEqual(await usage(),charged);
+ await db.exec('reset role');
+ await q("update monitor_v2.credentials set control_bytes=8388608,admitted_bytes=ordinary_bytes+accounting_bytes+8388608 where device_id=$1",[device]);
+ await db.exec('set role service_role');
+ await assert.rejects(ingest(make([item('wifi',2,20000,{detail:{stations:[]}})])),/daily ingress byte quota/);
+ const next=await ingest(make([traffic(2,10000,20000,'456','0')]));
+ assert.equal(next.items[0].status,'stored');
+ // Restore budget for independent later fixtures.
+ await db.exec('reset role');
+ await q('update monitor_v2.credentials set ordinary_bytes=0,accounting_bytes=0,control_bytes=0,admitted_bytes=0 where device_id=$1',[device]);
+ await db.exec('set role service_role');
+});
+test('physical allocation soft limit sheds ordinary items, hard limit preserves replay and rejects new writes',async()=>{
+ const b=uuid(),g=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
+ await q('update monitor_v2.storage_health set allocated_bytes=167772160');
+ const batch=make([traffic(1,0,10000,'123','0'),cpu(1)]);
+ const ack=await ingest(batch);
+ assert.deepEqual(ack.items.map(i=>i.status),['stored','rejected']);
+ assert.equal(ack.items[1].reason,'capacity_priority');
+ const before=await count('receipts');
+ await q('update monitor_v2.storage_health set allocated_bytes=335544320');
+ await assert.rejects(ingest(make([traffic(2,10000,20000,'456','0')])),/storage budget hard limit/);
+ assert.deepEqual(await ingest(batch),ack);
+ assert.equal(await count('receipts'),before);
+ await q('update monitor_v2.storage_health set allocated_bytes=0');
+});
+test('maintenance measures allocation, rotates devices and rejects unprivileged callers',async()=>{
+ const second=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'maintenance second')",[second,other]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[second,'c'.repeat(64)]);
+ const run=async()=>(await q('select monitor_v2.maintenance() result'))[0].result;
+ const first=await run(),next=await run(),third=await run();
+ assert.equal(first.busy,false);assert.equal(next.busy,false);
+ assert.notEqual(first.device_id,next.device_id);
+ assert.equal(first.device_id,third.device_id);
+ assert.equal((await q('select allocated_bytes::text n from monitor_v2.storage_health'))[0].n,third.allocated_bytes);
+ assert.ok(BigInt(third.allocated_bytes)>0n);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ await assert.rejects(run(),/permission denied/);
+ await assert.rejects(q('select * from monitor_v2.storage_health'),/permission denied/);
+});
+
+test('stale physical measurement defers ordinary records until maintenance refresh',async()=>{
+ const b=uuid(),g=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
+ await q("update monitor_v2.storage_health set allocated_bytes=0,measured_at=now()-interval '16 minutes'");
+ const first=await ingest(make([traffic(1,0,10000,'7','0'),cpu(1)]));
+ assert.deepEqual(first.items.map(i=>i.status),['stored','rejected']);
+ await q('select monitor_v2.maintenance()');
+ const second=await ingest(make([cpu(2,20000)]));
+ assert.equal(second.items[0].status,'stored');
+});

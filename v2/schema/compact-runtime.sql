@@ -15,8 +15,22 @@ create table monitor_v2.credentials(
  window_start timestamptz not null default now(),
  window_count integer not null default 0 check(window_count between 0 and 10),
  byte_day date not null default (now() at time zone 'UTC')::date,
- admitted_bytes bigint not null default 0 check(admitted_bytes between 0 and 100663296)
+ admitted_bytes bigint not null default 0 check(admitted_bytes between 0 and 100663296),
+ ordinary_bytes bigint not null default 0 check(ordinary_bytes between 0 and 67108864),
+ accounting_bytes bigint not null default 0 check(accounting_bytes between 0 and 25165824),
+ control_bytes bigint not null default 0 check(control_bytes between 0 and 8388608)
 );
+-- Observed physical allocation of V2 relations only. A cached advisory
+-- bound; does not include V1, WAL, other schemas or future allocations.
+create table monitor_v2.storage_health(
+ singleton boolean primary key default true check(singleton),
+ allocated_bytes bigint not null check(allocated_bytes>=0),
+ measured_at timestamptz not null
+);
+alter table monitor_v2.storage_health enable row level security;
+revoke all on monitor_v2.storage_health from public,anon,authenticated,service_role;
+grant select,insert,update on monitor_v2.storage_health to service_role;
+insert into monitor_v2.storage_health values(true,0,statement_timestamp());
 create table monitor_v2.boot_anchors(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  boot_id uuid not null,estimated_boot_at timestamptz not null,

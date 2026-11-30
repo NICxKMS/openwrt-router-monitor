@@ -225,5 +225,25 @@ v2_capture_slow pressure && v2_finish_slow pressure || exit 89
         self.assertEqual(item['detail']['memory_activity']['uptime_s'],10)
         self.assertEqual(item['detail']['softnet']['uptime_s'],11)
 
+    def test_capacity_shedding_ack_preserves_accounting(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 90
+v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":5,"load1":1}' || exit 91
+now_ms=60000;v2_seal || exit 92
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        response={'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],
+                  'items':[{'stream':i['stream'],'seq':i['seq'],'status':'rejected','reason':'capacity_priority'} for i in batch['items']]}
+        (self.state/'response').write_text(json.dumps(response))
+        self.shell('v2_ack && exit 93; test -s "$STATE/pending"')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),2)
+        for item in response['items']:
+            if item['stream']=='traffic':
+                item['status']='stored';del item['reason']
+        (self.state/'response').write_text(json.dumps(response))
+        self.shell('v2_ack || exit 94; test ! -e "$STATE/pending"')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
+        self.assertEqual((self.state/'last_rejected').read_text().strip(),'1')
+
 if __name__=='__main__':
     unittest.main()
