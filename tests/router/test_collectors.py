@@ -102,6 +102,15 @@ class Collectors(unittest.TestCase):
             self.assertEqual(result[3]['rx_delta'],50)
             self.assertEqual(result[1]['tx_delta'],2)
 
+    def test_wireguard_handshakes_never_infer_health_from_idle_peers_or_future_clock(self):
+        def parse(time,lines):return self.run_awk('wg-handshakes.awk',lines,now=time).split()
+        a='A'*43+'=';b='B'*43+'=';c='C'*43+'='
+        lines=f'{a} 1000\n{b} 0\n{c} 600\n'
+        self.assertEqual(parse(1100,lines),['3','2','1','1','100'])
+        self.assertEqual(parse(0,lines),['3','2','1','-','-'])
+        self.assertEqual(parse(900,lines),['3','2','1','-','-'])
+        self.assertEqual(parse(1100,''),['0','0','0','0','-'])
+
     def test_wifi_station_phy_metadata_is_allowlisted_and_unknown_is_not_guessed(self):
         fixture=(ROOT/'tests/router/fixtures/qualcomm/iw-station.txt').read_text()
         rows=[line.split() for line in self.run_awk('wifi-stations.awk',fixture).splitlines()]

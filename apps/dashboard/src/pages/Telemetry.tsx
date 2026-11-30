@@ -824,6 +824,29 @@ export function WiFi() {
   );
 }
 
+function RoutingStatus(){
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail),report=object(detail.routing_status),data=rows(report.rows);
+  if(detail.routing_status_uptime_s===undefined)return null;
+  const status=(r:Row)=>r.pending===true?'Connecting':r.up===true?'Up':r.up===false?'Down':'Unknown';
+  return <Card title="WAN and VPN interface state" description="Netifd runtime status, not a reachability test or evidence of the selected policy route." action={<CollectorLag uptimeKey="routing_status_uptime_s" label="WAN and VPN"/>}>
+    {data.length?<DataTable mobileCards data={data} columns={[
+      {key:'interface',label:'Logical interface'},{key:'device',label:'Device'},{key:'protocol',label:'Protocol'},
+      {key:'up',label:'State',render:(_v,r)=>status(r)},
+      {key:'available',label:'Available',render:v=>v===true?'Yes':v===false?'No':'—'},
+      {key:'uptime_s',label:'Up time',render:v=>fmt(v,' s',0)},
+      {key:'default_ipv4',label:'Reported default routes',render:(_v,r)=>['IPv4','IPv6'].map((family,i)=>family+': '+((i?r.default_ipv6:r.default_ipv4)===true?'Yes':(i?r.default_ipv6:r.default_ipv4)===false?'No':'—')).join(' · ')},
+      {key:'handshake_status',label:'WireGuard handshakes',render:(_v,r)=>r.protocol!=='wireguard'?'—':r.handshake_status!=='observed'?'Unavailable':<div>
+        <div>{fmt(r.peers_ever_handshaken,'',0)} / {fmt(r.peers,'',0)} peers ever</div>
+        <div>{fmt(r.peers_recent_handshake,'',0)} within 180 s</div>
+        <div className="small muted">Youngest: {fmt(r.youngest_handshake_age_s,' s',0)}</div>
+      </div>}
+    ]}/>:<Empty title={report.status==='observed'?'No matching WAN, default-route or WireGuard interfaces':'Interface state unavailable'}/>}
+    {num(report.total_interfaces)!==null&&num(report.total_interfaces)!>data.length&&<p className="small muted">Showing {data.length} of {String(report.total_interfaces)} matching interfaces.</p>}
+    <p className="small muted">WireGuard idle peers may legitimately have old handshakes. Recent counts require a synchronized router clock. WAN and WAN6 can share one physical link. No peer identities, keys or addresses are collected into telemetry.</p>
+  </Card>;
+}
+
 export function Internet() {
   const { latest } = useMonitor();
   const connectivity = object(object(latest?.detail).connectivity);
@@ -857,7 +880,7 @@ export function Internet() {
           sub={latest?.elapsed_s ? `Over ${fmt(latest.elapsed_s, ' s', 1)} interval` : 'Designated WAN uplinks'}
         />
         <Stat
-          label="Active WAN uplinks"
+          label="Observed WAN traffic interfaces"
           value={uplinks.length || '—'}
           sub={uplinks.map((u) => String(u.name)).join(', ') || 'No WAN uplink detected'}
         />
@@ -868,6 +891,7 @@ export function Internet() {
         <a href="#Network" style={{ color: 'var(--accent)', fontWeight: 600 }}>Network</a> page. No active speed test runs from this dashboard.
       </Notice>
 
+      <RoutingStatus />
       <Connectivity />
       <HistoryChart metric="network_mbps" title="WAN link speed (Rx & Tx)" unit=" Mbps" />
       <Interfaces wanOnly />

@@ -190,6 +190,7 @@ procd_service_status() {
     '
 }
 . "$LIB/system-detail.sh"
+. "$LIB/routing-status.sh"
 
 # Read-only, limited to observed network IRQs and network interface queue masks.
 # No affinity setting, debugfs mount, or offload changes.
@@ -569,6 +570,7 @@ collect_detail() {
     mv "$STATE/detail.new" "$STATE/detail.json";: > "$STATE/detail.dirty"
     collect_hardware_detail
     collect_link_errors
+    collect_routing_status
     collect_sqm_config
     collect_adguard_stats
 }
@@ -851,7 +853,7 @@ collect_sample() {
     # Bound both compact bytes and the estimated expanded JSONB text size.
     # The database limit applies to detail, not unrelated top-level fields.
     storage_size=$(json_budget_bytes "$STATE/sample" 1);base_storage_size=$storage_size
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         # Background observations may finish after the core sample timestamp.
@@ -869,6 +871,7 @@ collect_sample() {
             sqm-config)observation_key=sqm_config_uptime_s;;
             adguard-stats)observation_key=adguard_stats_uptime_s;;
             link-errors)observation_key=link_errors_uptime_s;;
+            routing-status)observation_key=routing_status_uptime_s;;
             hardware)observation_key=hardware_uptime_s;;
             steering)observation_key=steering_uptime_s;;
             *)observation_key='';;
@@ -902,11 +905,11 @@ collect_sample() {
     printf '}}\n' >> "$STATE/sample"
     if ! enqueue s "$STATE/sample";then
         # Keep sparse observations eligible when the queue publication fails.
-        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do
+        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
             [ ! -e "$STATE/$part.consuming" ] || : > "$STATE/$part.dirty"
         done
     fi
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do rm -f "$STATE/$part.consuming";done
 }

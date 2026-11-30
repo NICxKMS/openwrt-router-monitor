@@ -41,6 +41,41 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_routing_status_distinguishes_interface_state_and_private_wg_handshakes(self):
+        key='A'*43+'='
+        fixture={'interface':[
+            {'interface':'wan','proto':'dhcp','up':True,'pending':False,'available':True,'uptime':123,'l3_device':'eth0','route':[{'target':'0.0.0.0','mask':0,'nexthop':'192.0.2.1'}]},
+            {'interface':'wan6','proto':'dhcpv6','up':False,'pending':True,'available':True,'l3_device':'eth0'},
+            {'interface':'wg0','proto':'wireguard','up':True,'pending':False,'available':True,'uptime':55,'l3_device':'wg0','data':{'private_key':'secret-never-upload'}},
+            {'interface':'backup','proto':'dhcp','up':True,'route':[{'target':'::','mask':0,'nexthop':'2001:db8::1'}]},
+            {'interface':'lan','proto':'static','up':True,'l3_device':'br-lan','ipv4-address':[{'address':'192.0.2.5'}]}
+        ]}
+        self.write_tool('ubus',"#!/bin/sh\ncat <<'EOF'\n"+json.dumps(fixture)+"\nEOF\n")
+        self.write_tool('wg',"#!/bin/sh\n[ \"$*\" = 'show wg0 latest-handshakes' ] || exit 1\nprintf '%s\\n' '"+key+" 1700000000' '"+'B'*43+"= 0'\n")
+        def collect():
+            output=self.shell('clock_now(){ clock_synced=false; };collect_routing_status;cat "$STATE/routing-status.json"')
+            for private in (key,'secret-never-upload','192.0.2.1','192.0.2.5','2001:db8::1'):
+                self.assertNotIn(private,output)
+            self.assertFalse(list(self.state.glob('routing.*')))
+            return json.loads(output)['routing_status']
+        report=collect()
+        self.assertEqual(report['status'],'observed')
+        self.assertEqual(report['total_interfaces'],4)
+        by={row['interface']:row for row in report['rows']}
+        self.assertTrue(by['wan']['default_ipv4'])
+        self.assertFalse(by['wan']['default_ipv6'])
+        self.assertTrue(by['wan6']['pending'])
+        self.assertFalse(by['wan6']['up'])
+        self.assertNotIn('default_ipv4',by['wan6'])
+        self.assertTrue(by['backup']['default_ipv6'])
+        self.assertEqual(by['wg0']['handshake_status'],'observed')
+        self.assertEqual((by['wg0']['peers'],by['wg0']['peers_ever_handshaken'],by['wg0']['peers_never_handshaken']),(2,1,1))
+        self.assertNotIn('youngest_handshake_age_s',by['wg0'])
+        self.write_tool('wg','#!/bin/sh\nexit 1\n')
+        self.assertEqual(next(r for r in collect()['rows'] if r['interface']=='wg0')['handshake_status'],'query_failed')
+        self.write_tool('ubus','#!/bin/sh\nexit 1\n')
+        self.assertEqual(collect(),{'status':'query_failed','total_interfaces':0,'rows':[]})
+
     def test_adguard_aggregate_loopback_auth_privacy_and_failure(self):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from threading import Thread

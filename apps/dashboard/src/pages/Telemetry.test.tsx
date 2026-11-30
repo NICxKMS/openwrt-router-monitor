@@ -228,6 +228,21 @@ describe('structured telemetry views', () => {
     expect(within(baseline).queryByText('50 Mbps')).not.toBeInTheDocument();
   });
 
+  it('distinguishes reported WAN state from actual reachability and idle WireGuard peers',()=>{
+    fixture.monitor.latest={...sample,detail:{...sample.detail,routing_status_uptime_s:10,routing_status:{status:'observed',total_interfaces:3,rows:[
+      {interface:'wan',protocol:'dhcp',up:true,pending:false,default_ipv4:true,default_ipv6:false},
+      {interface:'wan6',protocol:'dhcpv6',up:false,pending:true},
+      {interface:'wg0',protocol:'wireguard',up:true,handshake_status:'observed',peers:3,peers_ever_handshaken:2,peers_recent_handshake:0}
+    ]}}};
+    render(<Internet/>);
+    const panel=within(screen.getByRole('heading',{name:'WAN and VPN interface state'}).closest('section')!);
+    expect(panel.getByText('Connecting')).toBeInTheDocument();
+    expect(panel.getByText('IPv4: Yes · IPv6: No')).toBeInTheDocument();
+    expect(panel.getByText('2 / 3 peers ever')).toBeInTheDocument();
+    expect(panel.getByText('0 within 180 s')).toBeInTheDocument();
+    expect(panel.getByText('Youngest: —')).toBeInTheDocument();
+  });
+
   it('excludes unavailable connectivity results from measured reachability',()=>{
     fixture.monitor.latest={...sample,detail:{...sample.detail,connectivity:{ipv4:{available:true,reachable:true,latency_ms:20},ipv6:{available:false,reason:'probe_failed_or_incomplete'},gateway:{available:true,reachable:false,loss_pct:100}}}};
     render(<Internet/>);
