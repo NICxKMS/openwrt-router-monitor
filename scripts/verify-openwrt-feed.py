@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--apk-bin", type=Path, required=True)
     parser.add_argument("--feed", type=Path, required=True, help="Verified extracted firmware packages.adb")
     parser.add_argument("--firmware-key", type=Path, required=True)
+    parser.add_argument("--installed-root", type=Path, help="Extracted firmware root with APK installed database and world; simulate against the installed base as well")
     parser.add_argument("--test-monitor-key", type=Path, help="Different SDK test key; never use this result as router trust evidence")
     parser.add_argument("packages", type=Path, nargs=2, help="The independently built agent and LuCI APKs")
     args = parser.parse_args()
@@ -28,6 +29,9 @@ def main():
         root.mkdir()
         keys.mkdir()
         shutil.copyfile(key, keys / "firmware.pem")
+        # The canonical feed must authenticate with the firmware key alone,
+        # before any separate test key is added to the package trust set.
+        subprocess.run([str(binary), "--keys-dir", str(keys), "verify", str(feed)], check=True)
         if args.test_monitor_key:
             shutil.copyfile(args.test_monitor_key, keys / "monitor-test.pem")
             print("TEST ONLY: separate package and firmware keys; this does not prove router trust.", flush=True)
@@ -45,7 +49,23 @@ def main():
         command = [*base, "-X", feed.as_uri(), "add", "--force-non-repository"]
         subprocess.run([*command, "--simulate", *map(str, packages)], check=True)
         subprocess.run([*command, "--scripts=no", "--commit-hooks=no", *map(str, packages)], check=True)
-        print("Signed dependency closure installed in an isolated temporary root; no router modified.")
+        print("Signed dependency closure installed in an isolated temporary root; no router modified.", flush=True)
+        if args.installed_root:
+            installed = args.installed_root.resolve(strict=True)
+            # Only the solver's installed database and world constraints are
+            # copied. Never execute target package hooks or alter an image.
+            base_root = Path(temporary, "installed-base")
+            for relative in ("lib/apk/db/installed", "etc/apk/world"):
+                source = installed / relative
+                if not source.is_file() or source.is_symlink():
+                    parser.error(f"Missing regular installed-base file: {relative}")
+                target = base_root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+            base_args = [str(base_root) if item == str(root) else item for item in base]
+            subprocess.run([*base_args, "-X", feed.as_uri(), "add", "--force-non-repository",
+                            "--simulate", *map(str, packages)], check=True)
+            print("Installed-base dependency simulation passed; no target scripts executed.", flush=True)
 
 
 if __name__ == "__main__":

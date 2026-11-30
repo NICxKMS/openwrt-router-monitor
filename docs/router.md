@@ -81,7 +81,7 @@ python3 scripts/verify-openwrt-feed.py --apk-bin "$SDK/staging_dir/host/bin/apk"
   "$MONITOR_APK" "$LUCI_APK"
 ```
 
-The helper verifies the matching noarch pair, simulates and extracts its complete signed dependency closure in a temporary APK root with scripts disabled. Use `--test-monitor-key` only for an SDK test-key smoke check; this is not proof of router trust. A real installed base and physical router transaction still need separate verification.
+The helper authenticates the canonical index using the firmware key alone, verifies the matching noarch pair, simulates and extracts its complete signed dependency closure in a temporary APK root with scripts disabled. Pass `--installed-root` with an extracted firmware filesystem containing `lib/apk/db/installed` and `etc/apk/world` to additionally simulate installation against its existing package versions and world constraints. Use `--test-monitor-key` only for an SDK test-key smoke check; this is not proof of router trust. An extracted image is not the currently running router: manually installed packages, overlay changes, free space, actual key trust and package hooks still require device verification.
 
 ### Endpoint-bound transient state
 
