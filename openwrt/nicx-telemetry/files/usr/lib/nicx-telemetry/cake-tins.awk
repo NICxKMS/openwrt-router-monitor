@@ -1,8 +1,9 @@
 # iproute2 7.3.0 tc/q_cake.c text output. Keep bounded, separate from fast shaper samples.
 function decimal(v){return v~/^[0-9]+$/&&length(v)<=20?"\"" v "\"":"null"}
 function delay(v, n,u){
-    if(v!~/^[0-9]+([.][0-9]+)?(us|ms|s)$/)return "null"
-    n=v+0;u=v;sub(/^[0-9.]+/,"",u)
+    if(v!~/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9][0-9]?[0-9]?)?(us|ms|s)$/)return "null"
+    n=v+0;u=v;sub(/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9][0-9]?[0-9]?)?/,"",u)
+    if(n<0 || n>1e12)return "null"
     return sprintf("%.3f",u=="us"?n/1000:u=="s"?n*1000:n)
 }
 function flush( i,j,k){

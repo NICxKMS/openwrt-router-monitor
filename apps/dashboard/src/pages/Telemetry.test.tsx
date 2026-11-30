@@ -266,6 +266,8 @@ describe('structured telemetry views', () => {
     const card=screen.getByRole('heading',{name:'SQM and queue disciplines'}).closest('section')!;
     expect(within(card).getByText('25 Mbps')).toBeInTheDocument();
     expect(within(card).getByText('90 Mbps')).toBeInTheDocument();
+    expect(fixture.sparseReads).toBe(0);
+    fireEvent.click(screen.getByRole('button',{name:'Load SQM history'}));
     await waitFor(()=>expect(screen.getByLabelText('CAKE queue history')).toBeInTheDocument());
     const history=screen.getByRole('heading',{name:'Recent CAKE rate changes'}).closest('section')!;
     expect(within(history).getByText('20 Mbps')).toBeInTheDocument();
@@ -808,4 +810,14 @@ it('distinguishes unavailable probes from failures and excludes failed lookup du
  expect(screen.queryByText('999 ms')).toBeNull();
  expect(screen.queryByText('3,000 ms')).toBeNull();
  expect(screen.getByText(/cause is not established/)).toBeVisible();
+});
+
+it('recovers a historical service observation emitted just after the selected interval',async()=>{
+ const end=Date.now()-3600000;
+ fixture.monitor.range={from:new Date(end-60000).toISOString(),to:new Date(end).toISOString(),live:false,hours:0};
+ fixture.shaperHistory=[{device_id:'dev-1',boot_id:'boot1',effective_at:new Date(end+1000).toISOString(),uptime_s:1002,service_resources_uptime_s:1000,service_resources:{rows:[{name:'nicx-telemetry',cpu_pct:2,memory_bytes:2097152,memory_state:'active'}]}}];
+ render(<Memory/>);
+ fireEvent.click(screen.getByRole('button',{name:'Load service history'}));
+ await waitFor(()=>expect(screen.getByText(/minimum 2 MiB · maximum 2 MiB · 1 measurements/)).toBeInTheDocument());
+ expect(fixture.sparseReads).toBe(2);
 });

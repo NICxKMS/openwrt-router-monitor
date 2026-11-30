@@ -633,7 +633,7 @@ wifi_capture() {
     [ "$status" = 0 ] && [ "$size" -le "$limit" ]
 }
 collect_wifi() (
-    local privacy_salt station_ok ifindex station_time sys="${1:-/sys}"
+    local privacy_salt station_ok ifindex survey_index station_time sys="${1:-/sys}"
     trap 'rm -f "$STATE/iw.raw" "$STATE/iw.status" "$STATE/stations.input" "$STATE/stations.anonymized" "$STATE/stations.interval" "$STATE/stations.previous.new" "$STATE/survey.previous.new"' EXIT
     : > "$STATE/survey.previous.new"
     : > "$STATE/stations.previous.new"
@@ -713,6 +713,8 @@ collect_wifi() (
             json_close_object
         done < "$STATE/stations.interval"
         json_close_array
+        survey_index=
+        [ ! -r "$sys/class/net/$interface/ifindex" ] || read -r survey_index < "$sys/class/net/$interface/ifindex"
         if wifi_capture 8192 dev "$interface" survey dump; then
         awk '
         /frequency:/{active=($0~/in use/);if(active)print "frequency",$2}
@@ -721,6 +723,11 @@ collect_wifi() (
         active && /noise:/{print "noise_dbm",$2}' "$STATE/iw.raw" > "$STATE/survey.input"
         else
             : > "$STATE/survey.input"
+        fi
+        ifindex=
+        [ ! -r "$sys/class/net/$interface/ifindex" ] || read -r ifindex < "$sys/class/net/$interface/ifindex"
+        if [ -z "$survey_index" ] || [ "$survey_index" != "$ifindex" ];then
+            ifindex=;: > "$STATE/survey.input"
         fi
         json_add_object survey
         while read -r key value;do

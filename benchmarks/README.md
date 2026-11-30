@@ -28,7 +28,7 @@ agent with the working tree on six sample records, with and without 100
 critical logs, ten paired runs by default, alternating order. It checks
 selected records for equality. It includes shell startup and batch staging,
 not transport. Baseline must be a trusted local commit compatible with the
-current test libraries; it executes that revision's shell code. On WSL2,
+current test libraries; it executes that revision's agent.sh with working-tree common.sh, collectors and test helpers, so the baseline isolates batch staging rather than a complete historical checkout. On WSL2,
 the initial paired run measured 20.74 vs 9.81 ms without logs and 141.66 vs
 31.96 ms with 100 logs. These are fixture elapsed times, not target hardware
 CPU or RAM measurements.

@@ -107,13 +107,14 @@ trim_queue() {
 enqueue() {
     local priority="$1" source_file="$2" target
     case "$priority" in s|l|c);;*)return 1;;esac
+    [ -s "$source_file" ] || { add_drop 1;return 1; }
     next_seq
     target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
     # Publish only a complete queue record. Failed copies must not become poison batches.
     if ! cp "$source_file" "$target.new" || ! mv "$target.new" "$target";then
         rm -f "$target.new";add_drop 1;return 1
     fi
-    trim_queue || return 1
+    trim_queue || :
     # A full higher-priority queue may evict the incoming item itself.
     # The caller must not consume cached sparse observations in that case.
     [ -f "$target" ]

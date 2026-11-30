@@ -247,6 +247,39 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertTrue((self.state/'snapshot.pending').exists())
         self.assertFalse((self.state/'snapshot').exists())
 
+    def test_enqueue_empty_source_and_trim_failure(self):
+        output=self.shell(r'''touch "$STATE/item"
+if enqueue s "$STATE/item";then exit 41;fi
+test "$(cat "$STATE/dropped")" = 1 || exit 42
+echo '{}' > "$STATE/item"
+trim_queue(){ return 1; }
+enqueue s "$STATE/item" || exit 43
+ls "$STATE/queue"
+''')
+        self.assertEqual(len(output.splitlines()),1)
+
+    def test_oversized_and_empty_legacy_queue_records_do_not_block_valid_records(self):
+        queue=self.state/'queue';queue.mkdir()
+        (queue/'0000000001.s').write_text(json.dumps({'seq':1,'detail':'x'*46000}))
+        (queue/'0000000002.s').write_text('')
+        (queue/'0000000003.s').write_text(json.dumps({'seq':3}))
+        (queue/'0000000004.c').write_text(json.dumps({'seq':4,'message':'x'*46000}))
+        (queue/'0000000005.c').write_text(json.dumps({'seq':5}))
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual([r['seq'] for r in body['samples']],[3])
+        self.assertEqual([r['seq'] for r in body['logs']],[5])
+        self.assertEqual(body['dropped_samples'],3)
+        self.assertEqual(list(queue.iterdir()),[])
+
+    def test_valid_record_deferred_for_batch_space_is_not_discarded(self):
+        queue=self.state/'queue';queue.mkdir()
+        for i in (1,2,3):
+            (queue/f'{i:010}.s').write_text(json.dumps({'seq':i,'detail':'x'*30000}))
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual([r['seq'] for r in body['samples']],[1,2])
+        self.assertEqual(body['dropped_samples'],0)
+        self.assertTrue((queue/'0000000003.s').exists())
+
     def test_batch_selection_keeps_limits_order_and_multiline_records(self):
         queue=self.state/'queue';queue.mkdir()
         for i in range(1,15):
@@ -275,7 +308,7 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(body['samples'][0]['seq'],1)
         self.assertTrue(body['logs'])
         self.assertIn('inventory',body);self.assertIn('diagnostics',body)
-        self.assertLess(len(json.dumps(body,ensure_ascii=False).encode()),96*1024)
+        self.assertLess(len((self.state/'pending').read_bytes()),96*1024)
         self.assertLessEqual(len(body['logs']),100)
         self.assertEqual(len(list(queue.iterdir()))+len(body['samples'])+len(body['logs']),104)
         self.assertEqual(len({r['seq'] for r in body['samples']}),len(body['samples']))
@@ -463,8 +496,10 @@ printf '%s\n' "$ud"
         self.assertLessEqual(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
 
     def test_cpu_timestamp_precedes_slow_network_and_oversize_detail_is_not_retried_forever(self):
-        output=self.shell(r"""collect_network() {
-    sleep 0.1;uptime_now
+        output=self.shell(r"""fixture_uptime=100
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network() {
+    fixture_uptime=101;uptime_now
     awk 'BEGIN{printf "{\"interfaces\":[";for(i=0;i<12;i++)printf "%s{\"name\":\"fixture%d\",\"role\":\"other\",\"rx_bytes\":\"100000000000\",\"tx_bytes\":\"100000000000\",\"rx_delta\":null,\"tx_delta\":null,\"elapsed_s\":null,\"reset\":true}",i?",":"",i;print "],\"rx_bytes_delta\":null,\"tx_bytes_delta\":null,\"elapsed_s\":null}"}' > "$STATE/network.json"
 }
 awk 'BEGIN{printf "{\"oversize\":\"";for(i=0;i<12400;i++)printf "x";print "\"}"}' > "$STATE/detail.json"
@@ -474,7 +509,8 @@ collect_sample;cat "$STATE/sample"
 test ! -e "$STATE/detail.dirty" && printf 'not-retried\n'
 """)
         sample,end=json.JSONDecoder().raw_decode(output)
-        self.assertLess(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
+        self.assertEqual(sample['detail']['cpu_uptime_s'],100)
+        self.assertEqual(sample['uptime_s'],101)
         self.assertNotIn('oversize',sample['detail'])
         self.assertIn('not-retried',output[end:])
 
@@ -868,6 +904,7 @@ done
         while output.strip():
             sample,end=decoder.raw_decode(output.lstrip())
             samples.append(sample)
+            self.assertLessEqual(len(output.lstrip()[:end].encode()),13510)
             output=output.lstrip()[end:]
         self.assertEqual(len(samples),18)
         for name in groups:

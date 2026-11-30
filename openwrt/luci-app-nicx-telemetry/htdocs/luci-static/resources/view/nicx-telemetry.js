@@ -360,7 +360,7 @@ return view.extend({
             snapshotBusy=['queued','uploading','retrying'].indexOf(meta.state)>=0;
             if(!snapshotBusy)ownSnapshotActive=false;
             var messages={queued:_('Queued locally; waiting for the next upload.'),uploading:_('Uploading snapshot…'),retrying:_('Waiting to retry: ')+actionError(meta.reason),uploaded:_('Uploaded and accepted by the server.'),failed:_('Snapshot failed: ')+actionError(meta.reason)};
-            var names={memory:_('Memory'),network:_('Network interfaces'),wifi:_('Wireless'),packages:_('Installed packages')};
+            var names={memory:_('Memory'),network:_('Network interfaces'),wifi:_('Wireless'),packages:_('Installed packages'),edma:_('Qualcomm EDMA'),ppe:_('Qualcomm PPE')};
             var text=(names[meta.kind] || _('Snapshot'))+': '+(messages[meta.state] || _('Waiting for status.'));
             snapshotNode.title=meta.request_id; snapshotId.textContent=meta.request_id;
             setActionFeedback(snapshotNode,text,meta.state);

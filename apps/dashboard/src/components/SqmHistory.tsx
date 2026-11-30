@@ -85,23 +85,34 @@ export function probeSeries(raw:Row[],from:number,to:number):Sample[]{
   return data.sort((a,b)=>Date.parse(String(a.bucket))-Date.parse(String(b.bucket)));
 }
 export function SqmHistory(){
+  const [open,setOpen]=useState(false);
+  return <div><button type="button" className="btn" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{open?'Close SQM history':'Load SQM history'}</button>{open&&<History/>}</div>;
+}
+function History(){
   const {device,range,refreshAt}=useMonitor();
   const [selection,setSelection]=useState('');
   const end=range.live?refreshAt:Date.parse(range.to);
   const start=Math.max(Date.parse(range.from),end-HOUR);
   const result=useQuery(async signal=>{
-    if(!device||!db||!Number.isFinite(start)||!Number.isFinite(end)||start>=end)return {data:{raw:[] as Row[],start,end},error:null};
-    const {data,error}=await db.from('metric_samples')
+    if(!device||!db||!Number.isFinite(start)||!Number.isFinite(end)||start>=end)return {data:{raw:[] as Row[],start,end,capped:false},error:null};
+    const read=(lo:number,hi:number,limit:number)=>db!.from('metric_samples')
       .select('effective_at,boot_id,uptime_s,seq,qdiscs:detail->qdiscs,qdisc_status:detail->>qdisc_status,qdisc_uptime_s:detail->qdisc_uptime_s,connectivity:detail->connectivity,connectivity_uptime_s:detail->connectivity_uptime_s')
-      .eq('device_id',device.id).gte('effective_at',new Date(start).toISOString()).lt('effective_at',new Date(end).toISOString())
+      .eq('device_id',device.id).gte('effective_at',new Date(lo).toISOString()).lt('effective_at',new Date(hi).toISOString())
       .or('detail->>qdisc_uptime_s.not.is.null,detail->>connectivity_uptime_s.not.is.null')
       .order('effective_at',{ascending:false}).order('boot_id',{ascending:false}).order('seq',{ascending:false})
-      .limit(LIMIT+1).abortSignal(signal);
-    return {data:{raw:(data??[]) as Row[],start,end},error};
-  },[device?.id,range.live,range.live?'live':range.from,range.live?'live':range.to],[range.live?summaryRefreshBucket(refreshAt):0]);
+      .limit(limit).abortSignal(signal);
+    const main=await read(start,end,LIMIT+1);
+    if(main.error)return {data:null,error:main.error};
+    // Separate bounded trailing read: do not let newer out-of-window samples
+    // displace the main history. Minimum agent cadence is 5s.
+    const trailing=range.live?{data:[],error:null}:await read(end,end+3600000,721);
+    if(trailing.error)return {data:null,error:trailing.error};
+    const raw=[...(trailing.data??[]).slice(0,720),...(main.data??[]).slice(0,LIMIT)] as Row[];
+    return {data:{raw,start,end,capped:(main.data?.length??0)>LIMIT||(trailing.data?.length??0)>720},error:null};
+  },[device?.id,range.live,range.live?Math.min(range.hours*3600000,HOUR):range.from,range.live?'live':range.to],[range.live?summaryRefreshBucket(refreshAt):0]);
   const raw=result.data?.raw??[];
-  const observations=result.data?shaperObservations(raw.slice(0,LIMIT),result.data.start,result.data.end):[];
-  const probes=result.data?probeSeries(raw.slice(0,LIMIT),result.data.start,result.data.end):[];
+  const observations=result.data?shaperObservations(raw,result.data.start,result.data.end):[];
+  const probes=result.data?probeSeries(raw,result.data.start,result.data.end):[];
   const hasRtt=probes.some(p=>p.ipv4_rtt_ms!=null||p.ipv6_rtt_ms!=null||p.gateway_rtt_ms!=null);
   const options=new Map<string,string>();
   for(const o of observations)for(const q of o.queues)options.set(queueKey(q),`${String(q.interface)} · ${String(q.handle)}`);
@@ -120,7 +131,7 @@ export function SqmHistory(){
         {hasRtt&&<Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={probes} metric="sqm_probe_rtt" label="Independent connectivity probe RTT" unit=" ms" height={200} group="sqm-rate" rangeOverride={chartRange}/></Suspense>}
         <p className="small muted">Internet and gateway RTT are independently timed optional probes, not measurements of the selected queue or proof of congestion causation. Queue throughput is the interval change in CAKE's accounted sent bytes, not a speed test or whole-WAN goodput. Queue delay is CAKE's estimate, not Internet RTT. Missing, reset, ambiguous or widely separated counters are not interpolated; recreation with the same handle and increasing counters may be indistinguishable.</p>
       </>:<Empty title="No CAKE queue in these observations">The queries may have failed or the queues may have been removed.</Empty>}
-      {raw.length>LIMIT&&<p className="notice warn">History capped to the latest {LIMIT} reports; earlier observations are not included.</p>}
+      {result.data?.capped&&<p className="notice warn">History read reached its bounded report limit; some observations may be omitted.</p>}
     </QueryState>
   </Card>;
 }

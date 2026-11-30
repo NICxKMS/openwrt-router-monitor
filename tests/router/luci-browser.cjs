@@ -35,7 +35,7 @@ async function main(){
      this.options.push(opt);return opt;
     }};}
     lookupOption(key){return this.options.filter(o=>o.key===key);}
-    render(){return Promise.resolve(E('div',{'class':'cbi-map'},this.options.map(o=>{o.input.readOnly=!!o.readonly;return E('label',{},[o.label,o.input]);})));}
+    render(){return Promise.resolve(E('div',{'class':'cbi-map'},this.options.map(o=>{o.input.readOnly=!!o.readonly;if(!Object.hasOwn(saved,o.key)&&o.default!==undefined){o.input.value=o.default;saved[o.key]=o.default;}return E('label',{},[o.label,o.input]);})));}
    }
    const rpc={declare:({method})=>(...args)=>{
     window.fixture.calls.push(method);

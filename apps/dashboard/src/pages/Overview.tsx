@@ -221,7 +221,7 @@ function HealthPanel() {
   const detail=object(latest?.detail);
   const connectivity=object(detail.connectivity);
   const radios=rows(object(detail.wifi).radios);
-  const stations=radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const stations=object(detail.wifi).interfaces_complete!==false&&radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
   const allServices=Object.values(object(detail.services));
   const services=allServices.filter(v=>typeof v==='boolean');
   const stopped=services.filter(v=>v===false).length;
@@ -254,7 +254,7 @@ function QuickHealthSummary() {
   const services = object(detail.services);
   const wifi = object(detail.wifi);
   const radios = rows(wifi.radios);
-  const totalStations = radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
+  const totalStations = wifi.interfaces_complete!==false&&radios.length&&radios.every(r=>{const n=num(r.stations);return n!==null&&Number.isSafeInteger(n)&&n>=0;})?radios.reduce((sum,r)=>sum+(num(r.stations)??0),0):null;
   const probeKeys = ['ipv4', 'ipv6', 'gateway', 'dns'].filter((k) => connectivity[k]);
   const serviceEntries = Object.entries(services);
 

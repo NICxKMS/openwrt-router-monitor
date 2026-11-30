@@ -9,7 +9,7 @@ import_logs() {
         while IFS= read -r record;do
             parse_json "$record" || continue
             json_get_var severity severity
-            next_seq;json_add_int seq "$seq";json_dump > "$STATE/logitem"
+            next_seq;json_add_int seq "$seq";json_dump > "$STATE/logitem" || { add_drop 1;continue; }
             if [ "$severity" -le 3 ];then enqueue c "$STATE/logitem";else enqueue l "$STATE/logitem";fi
         done < "$chunk"
         rm -f "$chunk"
@@ -52,7 +52,7 @@ seal_batch() {
     if [ -s "$STATE/snapshot.pending" ];then
         mv "$STATE/snapshot.pending" "$STATE/snapshot" || return 1
     fi
-    : > "$STATE/selected" && : > "$STATE/samples.part" && : > "$STATE/logs.part" || return 1
+    : > "$STATE/selected" && : > "$STATE/samples.part" && : > "$STATE/logs.part" && : > "$STATE/rejected.part" || return 1
     local first_sample='' cost limit=80000
     sample_count=0;log_count=0;body_size=2048
     include_snapshot=0
@@ -78,13 +78,23 @@ seal_batch() {
             set -- "$@" "$file"
         done
     done
-    local selection
+    local selection rejected_path rejected_count=0
     selection=$(LC_ALL=C awk -v used="$body_size" -v limit="$limit" \
         -v sample_file="$STATE/samples.part" -v log_file="$STATE/logs.part" \
-        -v selected_file="$STATE/selected" -f "$LIB/batch-select.awk" "$@") || return 1
+        -v selected_file="$STATE/selected" -v rejected_file="$STATE/rejected.part" -v record_limit=45000 -f "$LIB/batch-select.awk" "$@") || return 1
     set -- $selection
     [ "$#" -eq 2 ] || return 1
     sample_count=$1;log_count=$2
+    # Only records outside the local producer contract are discarded. Records
+    # that merely exceed the remaining batch space stay queued for the next seal.
+    while IFS= read -r rejected_path;do
+        case "$rejected_path" in
+            "$STATE/queue/"*) rm -f "$rejected_path" || return 1;rejected_count=$((rejected_count+1));;
+            *) return 1;;
+        esac
+    done < "$STATE/rejected.part"
+    rm -f "$STATE/rejected.part"
+    [ "$rejected_count" -eq 0 ] || add_drop "$rejected_count"
     [ $((sample_count+log_count)) -gt 0 ] || [ "$include_snapshot" = 1 ] || return 1
     clock_now;read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     read -r pending_drops < "$STATE/dropped" || return 1

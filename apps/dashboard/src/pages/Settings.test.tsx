@@ -8,6 +8,7 @@ vi.mock('../lib/client',()=>({ownerApi:mock.api,db:{from:(table:string)=>{const 
 vi.mock('../lib/data',async importOriginal=>({...await importOriginal<typeof import('../lib/data')>(),useMonitor:()=>({device:{id:mock.deviceId,name:'Home',config:{buffer_kb:4096,privacy_addresses:true,log_severity:7,diagnostics_enabled:true,logs_enabled:false,sample_interval:30,...mock.intervals}},tick:0,zone:'Asia/Kolkata',setZone:vi.fn(),theme:'dark',setTheme:vi.fn(),refreshSeconds:30,setRefreshSeconds:vi.fn(),refresh:mock.refresh})}));
 import {Enrollment,Settings} from './Settings';
 import {ActionProvider} from '../components/Actions';
+import {LeaveGuardContext,type LeaveCheck} from '../components/LeaveGuard';
 beforeEach(()=>{mock.deviceId='device-a';mock.intervals={};mock.clients=[];});
 afterEach(()=>{cleanup();vi.clearAllMocks();vi.useRealTimers();});
 it('keeps router-local controls read-only and excludes them from cloud saves',async()=>{mock.api.mockResolvedValue({ok:true});render(<Settings/>);fireEvent.click(screen.getByRole('button',{name:/^Collection & billing/}));expect((screen.getByLabelText('Memory queue limit') as HTMLInputElement).readOnly).toBe(true);expect((screen.getByLabelText('Log severity threshold') as HTMLInputElement).readOnly).toBe(true);expect((screen.getByLabelText('Address privacy') as HTMLInputElement).readOnly).toBe(true);fireEvent.change(screen.getByLabelText('Sample interval (s)'),{target:{value:'20'}});fireEvent.click(screen.getByRole('button',{name:'Save collection settings'}));await waitFor(()=>expect(mock.api).toHaveBeenCalledWith('/api/v1/devices/device-a/config',{sample_interval:20},'POST',expect.anything()));expect(screen.getByText(/Enabling either here also requires permission/)).toBeTruthy();});
@@ -53,4 +54,21 @@ it('preserves collection edits across category switches and supports explicit di
  expect(screen.getByLabelText('Sample interval (s)')).toHaveValue(30);
  expect(screen.getByRole('button',{name:'Save collection settings'})).toBeDisabled();
  expect(mock.api).not.toHaveBeenCalled();
+});
+
+it('keeps an acknowledged client name as the leave baseline even when the read still returns the old name',async()=>{
+ mock.clients=[{client_id:'client_123',name:'Old name'}];
+ mock.api.mockResolvedValue({ok:true});
+ let check:LeaveCheck=()=>null;
+ const register=(value:LeaveCheck)=>{check=value;return ()=>{};};
+ render(<LeaveGuardContext.Provider value={register}><ActionProvider><Settings/></ActionProvider></LeaveGuardContext.Provider>);
+ fireEvent.click(screen.getByRole('button',{name:/^Client names/}));
+ const input=await screen.findByLabelText('Name for client_123');
+ fireEvent.change(input,{target:{value:'New name'}});
+ expect(check()).toContain('unsaved');
+ fireEvent.click(screen.getByRole('button',{name:'Save'}));
+ await waitFor(()=>expect(check()).toBeNull());
+ expect(input).toHaveValue('New name');
+ fireEvent.change(input,{target:{value:'Further edit'}});
+ expect(check()).toContain('unsaved');
 });

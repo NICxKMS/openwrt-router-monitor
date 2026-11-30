@@ -267,7 +267,8 @@ export function Memory() {
   const reclaimableTotal =
     cachedKb !== null && sreclaimKb !== null ? (cachedKb + sreclaimKb) * 1024 : null;
   const activity = object(detail.memory_activity);
-  const oomKills = Object.keys(activity).length ? num(rows(activity.vm).find(r=>r.name==='oom_kill')?.total) : num(vmstat.oom_kill);
+  const activityOom = num(rows(activity.vm).find(r=>r.name==='oom_kill')?.total);
+  const oomKills = activityOom ?? num(vmstat.oom_kill);
 
   const categories = memoryCategories(latest);
 
@@ -280,7 +281,7 @@ export function Memory() {
         <Stat
           label="OOM kills since boot"
           value={oomKills !== null ? fmt(oomKills,'',0) : '—'}
-          sub={Object.keys(activity).length ? 'Latest VM activity report' : 'Slow VM diagnostic snapshot'}
+          sub={activityOom!==null ? 'Latest VM activity report' : 'Slow VM diagnostic snapshot'}
           tone={oomKills !== null && oomKills > 0 ? 'bad' : 'default'}
         />
       </div>

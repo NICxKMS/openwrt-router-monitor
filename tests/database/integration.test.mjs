@@ -750,7 +750,8 @@ test('service resource history uses existing owner-scoped raw samples without sc
 
 test('historical billing omits a mixed cutoff bucket instead of counting later traffic',async()=>{
  const id=(await q("insert into public.devices(owner_id,name,config) values($1,'CUTOFF TEST',jsonb_build_object('billing_timezone','UTC','billing_day',1)) returning id",[owner]))[0].id;
- const start=Math.floor((Date.now()-3600000)/900000)*900000;
+ const anchor=new Date(Date.now()-2*86400000);
+ const start=Date.UTC(anchor.getUTCFullYear(),anchor.getUTCMonth(),anchor.getUTCDate(),12,0);
  try{
   await q("insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s,latest_interval_end) values($1,$2,'wan','wan',100,50,60,$3),($1,$4,'wan','wan',900,450,60,$5)",[id,new Date(start-900000),new Date(start-60000),new Date(start),new Date(start+600000)]);
   const early=await rpc('billing_usage',[id,new Date(start+120000)]);
@@ -790,5 +791,24 @@ test('CPU history weights complete observation windows and labels legacy/mixed m
   await q('delete from public.metric_samples where device_id=$1',[id]);
   const retained=await rpc('history',[id,from,to]);
   assert.deepEqual(retained,hist);
+ }finally{await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('legacy billing cutoff excludes possible cross-boundary contributions',async()=>{
+ const id=crypto.randomUUID(),credential='7'.repeat(64),session=crypto.randomUUID();
+ const t=new Date(Date.now()-2*86400000), start=Date.UTC(t.getUTCFullYear(),t.getUTCMonth(),t.getUTCDate(),12,0);
+ await q("insert into public.devices(id,owner_id,name,config) values($1,$2,'LEGACY BILLING',jsonb_build_object('billing_timezone','UTC','billing_day',1))",[id,owner]);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ try{
+  await q("insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s) values($1,$2,'wan','wan',100,50,60)",[id,new Date(start)]);
+  const payload=batch(1,{device_id:id,boot_id:session,clock_synced:true});
+  Object.assign(payload.samples[0],{uptime_s:1000,observed_at:new Date(start+901000).toISOString(),interfaces:[{name:'wan',role:'wan',rx_bytes:'1000',tx_bytes:'1000',rx_delta:900,tx_delta:900,elapsed_s:900,reset:false}]});
+  await rpc('ingest_batch',[credential,payload]);
+  await db.exec("select set_config('request.jwt.claim.sub','"+owner+"',false)");
+  const early=await rpc('billing_usage',[id,new Date(start+900000)]);
+  assert.equal(early.current[0].rx_bytes,null);
+  assert.ok(Number(early.current[0].cutoff_omitted_buckets)>0);
+  const later=await rpc('billing_usage',[id,new Date(start+1800000)]);
+  assert.equal(Number(later.current[0].rx_bytes),1000);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });

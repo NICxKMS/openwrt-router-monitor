@@ -41,6 +41,7 @@ export function Settings() {
   const appliedConfig = useRef<Row>({});
   const savedName=useRef(device?.name||'');
   const clientPanel=useRef<HTMLDivElement>(null);
+  const savedClients=useRef(new Map<string,string>());
   useLayoutEffect(() => {
     context.current = { deviceId, generation: context.current.generation + 1 };
     return () => { context.current.generation++; };
@@ -69,6 +70,7 @@ export function Settings() {
     setToken('');
     setConfirmation('');
     setConfirmRotation(false);
+    savedClients.current.clear();
   }, [device?.id]);
 
   const clients = useQuery(
@@ -83,13 +85,20 @@ export function Settings() {
     [clientRevision],
   );
 
+  useEffect(()=>{
+    for(const row of clients.data??[]){
+      const id=String(row.client_id);
+      if(savedClients.current.get(id)===String(row.name??''))savedClients.current.delete(id);
+    }
+  },[clients.data]);
+
   const path = `/api/v1/devices/${device!.id}`;
   const changed = Object.entries(cloudConfig(config)).some(([key,value])=>!Object.is(value,appliedConfig.current[key]));
   const nameChanged=name!==savedName.current;
   useLeaveGuard(()=>{
     if(rotation.pending)return 'Credential rotation is still in progress. Leaving could lose the new credential.';
     if(token)return 'The new device credential has not been dismissed. Leaving will permanently remove it from this view.';
-    const clientChanged=Array.from(clientPanel.current?.querySelectorAll<HTMLInputElement>('input')??[]).some(input=>input.value!==input.defaultValue);
+    const clientChanged=Array.from(clientPanel.current?.querySelectorAll<HTMLInputElement>('input')??[]).some(input=>input.value!==(input.dataset.clientId?savedClients.current.get(input.dataset.clientId)??input.defaultValue:input.defaultValue));
     return changed||nameChanged||clientChanged?'You have unsaved router or client settings. Leaving will discard those edits.':null;
   });
   const expectedUpload=Math.min(Number(config.upload_interval??60),Number(config.sample_interval??10)*10);
@@ -324,11 +333,11 @@ export function Settings() {
                     success="Client name updated."
                     onSubmit={async (form, action, values) => {
                       await mutate(`${path}/client-names/${encodeURIComponent(String(row.client_id))}`, { name: values.get('name') }, 'PUT', action.signal, false);
-                      const input=form.querySelector<HTMLInputElement>('input[name=name]');if(input)input.defaultValue=String(values.get('name')??'');
+                      savedClients.current.set(String(row.client_id),String(values.get('name')??''));
                       setClientRevision((r) => r + 1);
                     }}
                   >
-                    <Input name="name" defaultValue={String(v || '')} maxLength={80} required aria-label={`Name for ${row.client_id}`} />
+                    <Input name="name" data-client-id={String(row.client_id)} defaultValue={savedClients.current.get(String(row.client_id))??String(v || '')} maxLength={80} required aria-label={`Name for ${row.client_id}`} />
                     <ActionSubmit pendingLabel="Saving…">Save</ActionSubmit>
                   </ActionForm>
                 ),

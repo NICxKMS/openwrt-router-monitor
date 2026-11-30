@@ -188,7 +188,8 @@ begin
  portions as (
   select w.label,b.role,b.bucket,b.rx_bytes,b.tx_bytes,b.coverage_s,b.uncertain_intervals,
    case when b.latest_interval_end is not null then b.latest_interval_end>p_as_of
-        else b.bucket+interval '15 minutes'>p_as_of and p_as_of<now() end as cutoff_omitted,
+        -- Legacy intervals may finish up to 900s after the bucket ends.
+        else b.bucket+interval '30 minutes'>p_as_of and p_as_of<now() end as cutoff_omitted,
    extract(epoch from least(b.bucket+interval '15 minutes',w.hi)-greatest(b.bucket,w.lo))::numeric/900 as fraction
   from windows w join public.bandwidth_buckets b on b.device_id=p_device_id
    and b.bucket>=w.lo-interval '15 minutes' and b.bucket<w.hi

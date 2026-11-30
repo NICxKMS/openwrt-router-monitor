@@ -185,11 +185,14 @@ class Collectors(unittest.TestCase):
             self.assertEqual(good['cpu_pct'],35)
             self.assertEqual(good['cores']['cpu0'],35)
             self.assertEqual(good['modes']['softirq'],5)
-            self.assertIsNone(collect(32,b+'cpu1 0 0 0 100 0 0 0 0 0 0\n')['cpu_pct'])
-            self.assertIsNone(collect(42,b)['cpu_pct'])
-            self.assertIsNone(collect(52,b.replace('860 25','870 24'))['cpu_pct'])
-            self.assertIsNone(collect(62,b.replace('120 0','oops 0'))['cpu_pct'])
-            self.assertIsNone(collect(1,a)['cpu_pct'])
+            c=b.replace('120 0 60 860 25','140 0 70 920 30')
+            d=c.replace('140 0 70 920 30','160 0 80 980 35')
+            self.assertIsNone(collect(32,c+'cpu1 0 0 0 100 0 0 0 0 0 0\n')['cpu_pct'])
+            self.assertIsNone(collect(42,d)['cpu_pct'])
+            self.assertIsNone(collect(52,d.replace('980 35','990 34'))['cpu_pct'])
+            self.assertIsNone(collect(62,d.replace('160 0','oops 0'))['cpu_pct'])
+            collect(72,a)
+            self.assertIsNone(collect(1,b)['cpu_pct'])
 
     def test_memory_activity_real_intervals_resets_and_zram(self):
         with tempfile.TemporaryDirectory() as d:
@@ -230,6 +233,8 @@ class Collectors(unittest.TestCase):
             self.assertEqual(reset['slab']['unreclaimable_delta_kb'],-10)
             impossible=collect(60,2,20000000,90)
             self.assertIsNone(next(v for v in impossible['psi'] if v['resource']=='memory' and v['scope']=='some')['interval_pct'])
+            small=collect(90,3,20000400,90)
+            self.assertAlmostEqual(next(v for v in small['psi'] if v['resource']=='memory' and v['scope']=='some')['interval_pct'],0.0013)
             self.assertIsNone(collect(1,1,10,90)['window_s'])
 
     def test_native_service_parent_cpu_and_conditional_memory(self):
@@ -542,7 +547,7 @@ sqm.unrelated.interface='secret'
     def test_cake_tins_parse_pinned_text_layout_and_do_not_invent_values(self):
         fixture=("qdisc cake 1: dev wan root bandwidth 30Mbit diffserv4\n"
                  " Bulk Best Effort Video Voice\n pkts 1 2 3 4\n bytes 10 9007199254740993 30 40\n"
-                 " drops 0 1 2 3\n marks 0 2 3 4\n av_delay 900us 2ms 3ms 4ms\n pk_delay 1ms bad 3ms 4ms\n"
+                 " drops 0 1 2 3\n marks 0 2 3 4\n av_delay 900us 2ms 1e+03ms 4ms\n pk_delay 1ms bad 3ms 4ms\n"
                  "qdisc cake 2: dev ifb root besteffort\n Tin 0\n pkts 5\n marks 0\n"
                  "qdisc fq_codel 3: dev lan root\n pkts 999\n")
         report=json.loads(self.run_awk('cake-tins.awk',fixture))
@@ -551,6 +556,7 @@ sqm.unrelated.interface='secret'
         self.assertEqual([t['name'] for t in a['tins']],['Bulk','Best Effort','Video','Voice'])
         self.assertEqual(a['tins'][1]['bytes'],'9007199254740993')
         self.assertEqual(a['tins'][0]['avg_delay_ms'],0.9)
+        self.assertEqual(a['tins'][2]['avg_delay_ms'],1000)
         self.assertIsNone(a['tins'][1]['peak_delay_ms'])
         self.assertEqual(b['tins'],[{'name':'Tin 0','packets':'5','ecn_marks':'0'}])
         many=json.loads(self.run_awk('cake-tins.awk',('qdisc cake 1: dev wan root\n Tin 0\n pkts 5\n')*6))
