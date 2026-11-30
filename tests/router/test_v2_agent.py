@@ -245,5 +245,44 @@ now_ms=60000;v2_seal || exit 92
         self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
         self.assertEqual((self.state/'last_rejected').read_text().strip(),'1')
 
+    def test_diagnostic_poll_preserves_receipt_and_consent(self):
+        result=self.shell(r"""
+remote_v2_diagnostics=0
+printf '{"fixture":"ack"}\n' > "$STATE/response"
+v2_send(){ return 99; }
+v2_after_upload || exit 95
+test ! -e "$STATE/diagnostic-job" || exit 96
+remote_v2_diagnostics=1
+v2_now(){ now_ms=120000; }
+v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system"}}\n' > "$STATE/response"; }
+v2_after_upload || exit 97
+cat "$STATE/response"
+cat "$STATE/diagnostic-job"
+v2_now(){ now_ms=180000; }
+v2_send(){ return 1; }
+v2_after_upload || exit 98
+cat "$STATE/response"
+""")
+        self.assertEqual(result.splitlines(),['{"fixture":"ack"}','00000000-0000-4000-8000-000000000099 system','{"fixture":"ack"}'])
+
+    def test_diagnostic_capture_is_bounded_and_revoked_consent_purges(self):
+        self.shell(r"""
+remote_v2_diagnostics=1
+printf 'diagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
+collect_hardware_detail(){ printf '{"fixture":true}\n' > "$STATE/hardware.json"; }
+v2_capture_diagnostic && v2_finish_diagnostic || exit 99
+""")
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['detail']['request_id'],'00000000-0000-4000-8000-000000000099')
+        self.assertEqual(item['detail']['snapshot'],{'fixture':True})
+        self.shell(r"""
+printf 'diagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+v2_now;now_ms=$((now_ms+15000));v2_seal || exit 100
+v2_purge_diagnostics || exit 101
+test ! -s "$STATE/pending" || exit 102
+""")
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
+
 if __name__=='__main__':
     unittest.main()

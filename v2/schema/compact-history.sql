@@ -175,3 +175,13 @@ language sql stable security invoker set search_path=pg_catalog as $$
 $$;
 revoke execute on function monitor_v2.observation_detail(uuid,bigint,text,bigint) from public,anon;
 grant execute on function monitor_v2.observation_detail(uuid,bigint,text,bigint) to authenticated,service_role;
+
+-- Result follows the original observation identity and ordinary RLS. An
+-- expired raw result is null, never mistaken for an empty successful report.
+create function monitor_v2.diagnostic_result(p_device uuid,p_id uuid) returns jsonb
+language sql stable security invoker set search_path=pg_catalog as $$
+ select monitor_v2.observation_detail(p_device,r.producer_key,'diagnostics',r.result_seq)
+ from monitor_v2.diagnostic_requests r where r.device_id=p_device and r.id=p_id and r.completed_at is not null
+$$;
+revoke execute on function monitor_v2.diagnostic_result(uuid,uuid) from public,anon;
+grant execute on function monitor_v2.diagnostic_result(uuid,uuid) to authenticated,service_role;

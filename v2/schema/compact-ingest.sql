@@ -129,6 +129,19 @@ begin
   idx:=null;sid:=null;
   if sc>=18 and (status_value<>'valid' or start_at is not null or item?'values') then
    raise exception 'invalid event metadata' using errcode='22023';end if;
+  if sc=21 then
+   -- Match exactly one unexpired request, claimed by the current producer,
+   -- with a capture source at or after claim. Duplicate identities were
+   -- handled earlier. This update rolls back if any later insert fails.
+   update monitor_v2.diagnostic_requests r set completed_at=ts,result_seq=n
+    where r.device_id=d and r.id=(item->'detail'->>'request_id')::uuid
+    and r.kind=item->'detail'->>'kind' and r.producer_key=pk and r.claimed_ms<=src
+    and r.completed_at is null and r.expires_at>ts
+    and exists(select 1 from monitor_v2.device_live l where l.device_id=d and l.active_producer_key=pk);
+   if not found then
+    outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','diagnostic_request'));continue;
+   end if;
+  end if;
   if sc=18 then
    structural_kind:=item->'detail'->>'kind';structural_payload:=item->'detail'->'payload';
    if structural_kind is null or structural_kind not in ('cadence','timezone','capabilities','package_dependencies','sqm_config','inventory')

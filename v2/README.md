@@ -73,3 +73,11 @@ new batches retry. Exact replays remain available. The existing Worker
 cron invokes one bounded V2 maintenance cycle only when EXPERIMENTAL_V2=1.
 These are provisional pressure safeguards, not guaranteed physical project
 limits; see docs/v2-progress.md for limitations and benchmark results.
+
+Experimental diagnostic lifecycle: owner creates one bounded job at a
+time; active producer claims it and submits a matching snapshot before
+ten-minute expiry. Remote diagnostics are disabled by default and require
+both diagnostics_enabled=1 and v2_remote_diagnostics=1 on the router.
+Only system, PPE and EDMA read-only captures are supported; local consent
+is loaded on service restart. The V2 dashboard lists requests and lazily
+reads retained results. No live deployment or router validation implied.

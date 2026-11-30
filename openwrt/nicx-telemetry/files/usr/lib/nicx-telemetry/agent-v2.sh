@@ -37,7 +37,7 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped"
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at"
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
@@ -50,7 +50,7 @@ v2_init() {
     read -r producer_id < "$STATE/producer";valid_uuid "$producer_id" || return 1
     read -r seq < "$STATE/sequence" || return 1
     v2_uint "$seq" || return 1
-    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new"
+    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new"
     # A seal interrupted before publication must not pin its candidate files.
     [ -s "$STATE/pending" ] || rm -f "$STATE/selected"
 }
@@ -204,7 +204,8 @@ v2_ack() {
       v2_uint "$seq_value" || return 1
       case "$stream" in ''|*[!a-z_]*)return 1;;esac
       [ "$stream:$reason" != traffic:capacity_priority ] || return 1
-      case "$disposition:$reason" in stored:|duplicate:|rejected:admission_time|rejected:pruned_identity|rejected:traffic_overlap|rejected:capacity_priority) ;;*)return 1;;esac
+      [ "$reason" != diagnostic_request ] || [ "$stream" = diagnostics ] || return 1
+      case "$disposition:$reason" in stored:|duplicate:|rejected:admission_time|rejected:pruned_identity|rejected:traffic_overlap|rejected:capacity_priority|rejected:diagnostic_request) ;;*)return 1;;esac
       printf '%013d.%s %s\n' "$seq_value" "$stream" "$disposition" >> "$STATE/ack.new" || return 1
       json_select .. || return 1
     done
@@ -467,6 +468,84 @@ v2_structural_finish() {
     v2_structural_emit cadence "$payload" || v2_drop
 }
 
+# Poll only following successful transport, with explicit local opt-in.
+# Restore the immutable upload acknowledgement even if polling fails.
+v2_after_upload() {
+    [ "$remote_v2_diagnostics" = 1 ] || return 0
+    local previous=0 id kind seen=''
+    v2_now
+    [ ! -r "$STATE/diagnostic-poll-at" ] || read -r previous < "$STATE/diagnostic-poll-at"
+    v2_uint "$previous" || previous=0
+    [ "$((now_ms-previous))" -ge 60000 ] || return 0
+    printf '%s\n' "$now_ms" > "$STATE/diagnostic-poll-at"
+    mv "$STATE/response" "$STATE/upload-response" || return 1
+    printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","uptime_ms":%s}\n' "$device_id" "$boot_id" "$producer_id" "$now_ms" > "$STATE/diagnostic-poll"
+    if v2_send diagnostic-poll "$STATE/diagnostic-poll";then
+      id=$(jsonfilter -i "$STATE/response" -e '@.request.id' 2>/dev/null)
+      kind=$(jsonfilter -i "$STATE/response" -e '@.request.kind' 2>/dev/null)
+      [ ! -r "$STATE/diagnostic-seen" ] || read -r seen < "$STATE/diagnostic-seen"
+      if valid_uuid "$id" && [ "$id" != "$seen" ];then
+        case "$kind" in system|ppe|edma)
+          # One job file. Do not replace a job being collected.
+          if [ ! -s "$STATE/diagnostic-job" ];then
+            printf '%s %s\n' "$id" "$kind" > "$STATE/diagnostic-job.new" &&
+              mv "$STATE/diagnostic-job.new" "$STATE/diagnostic-job"
+          fi;;
+        esac
+      fi
+    fi
+    mv "$STATE/upload-response" "$STATE/response" || return 1
+    printf '200\n' > "$STATE/http.code"
+}
+v2_capture_diagnostic() {
+    local id kind
+    [ "$remote_v2_diagnostics" = 1 ] || return 1
+    read -r id kind < "$STATE/diagnostic-job" || return 1
+    valid_uuid "$id" || return 1
+    rm -f "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new"
+    case "$kind" in
+      system)
+        rm -f "$STATE/hardware.json"
+        if collect_hardware_detail && [ -s "$STATE/hardware.json" ];then
+          head -c 12001 "$STATE/hardware.json" > "$STATE/diagnostic-capture.new"
+        fi;;
+      ppe|edma)
+        . "$LIB/qualcomm-snapshot.sh"
+        (ulimit -f 32;collect_qualcomm_snapshot "$kind") > "$STATE/diagnostic-capture.new" 2>/dev/null || rm -f "$STATE/diagnostic-capture.new";;
+      *)return 1;;
+    esac
+    if [ ! -s "$STATE/diagnostic-capture.new" ] || [ "$(wc -c < "$STATE/diagnostic-capture.new")" -gt 12000 ] ||
+       [ "$(json_budget_bytes "$STATE/diagnostic-capture.new")" -gt 15000 ] ||
+       ! parse_json_file "$STATE/diagnostic-capture.new";then
+      printf '{"status":"unavailable_or_oversize"}\n' > "$STATE/diagnostic-capture.new" || return 1
+    fi
+    mv "$STATE/diagnostic-capture.new" "$STATE/diagnostic-capture"
+}
+v2_finish_diagnostic() {
+    local id kind snapshot observation_wall=null
+    read -r id kind < "$STATE/diagnostic-job" || return 1
+    IFS= read -r snapshot < "$STATE/diagnostic-capture" || return 1
+    valid_uuid "$id" || return 1
+    case "$kind" in system|ppe|edma);;*)return 1;;esac
+    v2_now
+    v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":$snapshot}" || return 1
+    printf '%s\n' "$id" > "$STATE/diagnostic-seen.new" && mv "$STATE/diagnostic-seen.new" "$STATE/diagnostic-seen" || return 1
+    rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
+}
+v2_purge_diagnostics() {
+    local file
+    if [ -s "$STATE/pending" ] && grep -Eq '\.diagnostics\.' "$STATE/selected";then
+      while read -r file;do
+        [ ! -f "$STATE/spool/$file" ] || { rm -f "$STATE/spool/$file" || return 1;v2_drop; }
+      done < "$STATE/selected"
+      rm -f "$STATE/pending" "$STATE/selected" || return 1
+    fi
+    for file in "$STATE/spool/"*.diagnostics.*;do
+      [ ! -f "$file" ] || { rm -f "$file" || return 1;v2_drop; }
+    done
+    rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/diagnostic-job.new"
+}
+
 v2_main() {
     # Use a separate RAM namespace, but share the agent kernel lock.
     local root="$STATE" last_error= last_http=0
@@ -486,7 +565,7 @@ v2_main() {
       fi
       printf '%s %s %s %s %s\n' "$stream" "$span" "$points" "$max_bytes" "$class" >> "$STATE/limits"
     done < "$LIB/v2-streams.tsv"
-    printf 'structural 60000 8 16384 n\nlogs 60000 100 2048 n\ncritical 15000 16 2048 c\n' >> "$STATE/limits"
+    printf 'structural 60000 8 16384 n\nlogs 60000 100 2048 n\ncritical 15000 16 2048 c\ndiagnostics 15000 2 16384 o\n' >> "$STATE/limits"
     privacy_addresses=0
     mkdir -p "$root/lock" || exit 1
     printf '%s\n' "$$" > "$root/lock/pid" || exit 1
@@ -504,13 +583,26 @@ v2_main() {
         [ ! -f "$file" ] || { rm -f "$file";v2_drop; }
       done
     fi
+    remote_v2_diagnostics=0
+    if [ "$diagnostics_enabled" = 1 ] && [ "$(uget v2_remote_diagnostics)" = 1 ];then
+      remote_v2_diagnostics=1
+    else
+      v2_purge_diagnostics || exit 1
+    fi
     while :;do
       v2_now;now=$now_ms
       if [ -n "$slow_pid" ] && ! kill -0 "$slow_pid" 2>/dev/null;then
         if wait "$slow_pid";then
-          if [ "$slow_stream" = structural ];then v2_structural_finish;else v2_finish_slow "$slow_stream" || v2_drop;fi
-        else v2_drop;fi
+          if [ "$slow_stream" = structural ];then v2_structural_finish;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture";v2_drop; };else v2_finish_slow "$slow_stream" || v2_drop;fi
+        else
+          [ "$slow_stream" != diagnostics ] || rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
+          v2_drop
+        fi
         slow_pid='';slow_stream=''
+      fi
+      if [ -z "$slow_pid" ] && [ "$remote_v2_diagnostics" = 1 ] && [ -s "$STATE/diagnostic-job" ];then
+        slow_stream=diagnostics
+        (v2_capture_diagnostic) </dev/null & slow_pid=$!
       fi
       if [ -z "$slow_pid" ] && [ "$now" -ge "$next_structural" ];then
         slow_stream=structural
@@ -552,7 +644,7 @@ v2_main() {
       fi
       heartbeat=0;[ "$now_ms" -lt "$heartbeat_due" ] || heartbeat=1
       if [ -z "$send_pid" ] && [ "$now_ms" -ge "$next_send" ] && v2_seal "$heartbeat";then
-        (v2_register && v2_send telemetry "$STATE/pending") & send_pid=$!
+        (v2_register && v2_send telemetry "$STATE/pending" && v2_after_upload) & send_pid=$!
       fi
       if [ "$now_ms" -ge "$next_status" ];then v2_status "$root";next_status=$((now_ms+10000));fi
       sleep 1

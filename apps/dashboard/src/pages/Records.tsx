@@ -1,3 +1,4 @@
+import { V2Diagnostics } from '../components/V2Diagnostics';
 import { useEffect, useState } from 'react';
 import { db, ownerApi } from '../lib/client';
 import { useMonitor, useQuery } from '../lib/data';
@@ -291,7 +292,8 @@ function QualcommSnapshot({value}:{value:unknown}){
 }
 
 export function Diagnostics() {
-  const { device, range } = useMonitor();
+  const { device, range, refreshAt } = useMonitor();
+  if(import.meta.env.VITE_EXPERIMENTAL_V2==='1'&&device)return <V2Diagnostics key={device.id} deviceId={device.id} refreshBucket={summaryRefreshBucket(refreshAt)}/>;
   return <DiagnosticRecords key={JSON.stringify([device?.id,timeRangeKey(range)])}/>;
 }
 

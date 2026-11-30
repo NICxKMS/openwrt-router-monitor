@@ -19,6 +19,11 @@ const envelope=(items,extra={})=>({schema_version:2,device_id:device,boot_id:boo
 const item=(stream,seq,source_ms,extra={})=>({stream,seq,source_ms,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',...extra});
 const cpu=(seq=1,src=10000)=>item('cpu',seq,src,{interval_start_ms:src-10000,values:{cpu_pct:30,load1:0.1},detail:{cores:[20,40]}});
 const traffic=(seq,start,end,rx='18446744073709551615',tx='0')=>item('traffic',seq,end,{interval_start_ms:start,values:{rx_bytes_delta:rx,tx_bytes_delta:tx}});
+const claimFixture=async batch=>{
+ await register(batch);registered.add(batch.boot_id+':'+batch.producer_id);
+ const pk=(await q('select id from monitor_v2.producers where device_id=$1 and boot_id=$2 and producer_id=$3',[device,batch.boot_id,batch.producer_id]))[0].id;
+ for(const i of batch.items.filter(i=>i.stream==='diagnostics'))await q("insert into monitor_v2.diagnostic_requests(device_id,id,kind,created_at,expires_at,producer_key,claimed_ms) values($1,$2,$3,now(),now()+interval '10 minutes',$4,0)",[device,i.detail.request_id,i.detail.kind,pk]);
+};
 const count=async table=>(await q('select count(*)::int n from monitor_v2.'+table))[0].n;
 before(async()=>{
  db=new PGlite();
@@ -364,6 +369,7 @@ test('structural heartbeats share immutable boot-scoped versions; logs stay out 
  const critical=item('critical',1,21000,{detail:{severity:2,service:'kernel',message:'fixture critical'}});
  const diagnostic=item('diagnostics',1,22000,{detail:{kind:'ppe',request_id:uuid(),snapshot:{supported:false}}});
  const first=envelope([structural(1,{packages:['fixture']}),log,critical,diagnostic],{boot_id:b,producer_id:g});
+ await claimFixture(first);
  const ack=await ingest(first);
  assert.ok(ack.items.every(x=>x.status==='stored'));
  const next=envelope([structural(2,{packages:['fixture']}),structural(3,{packages:['changed']})],{boot_id:b,producer_id:g});
@@ -447,12 +453,13 @@ test('bounded diagnostic count cap preserves newest records and exact receipts',
  const b=uuid(),g=uuid();
  const diag=n=>item('diagnostics',n,10000+n,{detail:{kind:'ppe',request_id:uuid(),snapshot:{fixture:n}}});
  const first=envelope([diag(1),diag(2)],{boot_id:b,producer_id:g});
+ await claimFixture(first);
  const ack=await ingest(first);
  for(let n=3;n<=55;n+=2){
   await db.exec('reset role');
   await q('update monitor_v2.credentials set window_count=0 where device_id=$1',[device]);
   await db.exec('set role service_role');
-  await ingest(envelope([diag(n),...(n<55?[diag(n+1)]:[])],{boot_id:b,producer_id:g}));
+  const batch=envelope([diag(n),...(n<55?[diag(n+1)]:[])],{boot_id:b,producer_id:g});await claimFixture(batch);await ingest(batch);
  }
  const key=(await q('select id from monitor_v2.producers where boot_id=$1',[b]))[0].id;
  const rows=async()=>(await q('select seq from monitor_v2.observations where producer_key=$1 and stream_id=21 order by seq',[key])).map(r=>Number(r.seq));
@@ -617,4 +624,57 @@ test('stale physical measurement defers ordinary records until maintenance refre
  await q('select monitor_v2.maintenance()');
  const second=await ingest(make([cpu(2,20000)]));
  assert.equal(second.items[0].status,'stored');
+});
+
+test('owner diagnostic request is idempotent, claimed by active producer and completes exactly once',async()=>{
+ const b=uuid(),g=uuid(),id=uuid();
+ const make=items=>envelope(items,{boot_id:b,producer_id:g});
+ const hello=make([]);await register(hello);registered.add(b+':'+g);
+ // Older test fixtures deliberately bypass owner admission. Age those
+ // requests for this independent lifecycle test.
+ await q("update monitor_v2.diagnostic_requests set created_at=now()-interval '2 days',expires_at=now()-interval '1 day' where device_id=$1",[device]);
+ const request=async(who=owner,req=id,kind='ppe')=>(await q('select monitor_v2.request_diagnostic($1,$2,$3,$4) result',[who,device,req,kind]))[0].result;
+ const poll=async(credential=token,producerId=g)=>(await q('select monitor_v2.poll_diagnostic($1,$2,$3,$4,$5) result',[credential,device,b,producerId,20000]))[0].result;
+ await assert.rejects(request(other),/device not owned/);
+ const job=await request();assert.deepEqual(await request(),job);
+ await assert.rejects(request(owner,id,'edma'),/changed diagnostic request/);
+ await assert.rejects(request(owner,uuid()),/diagnostic request quota/);
+ await assert.rejects(poll('b'.repeat(64)),/invalid credential/);
+ assert.deepEqual(await poll(),{request:job});
+ const diag=(seq,source=30000,kind='ppe',request_id=id)=>item('diagnostics',seq,source,{detail:{kind,request_id,snapshot:{supported:false}}});
+ const bad=await ingest(make([diag(1,10000),diag(2,30000,'edma'),diag(3,30000,'ppe',uuid())]));
+ assert.ok(bad.items.every(i=>i.reason==='diagnostic_request'));
+ const result=make([diag(4)]);
+ const ack=await ingest(result);assert.equal(ack.items[0].status,'stored');
+ assert.deepEqual(await ingest(result),ack);
+ assert.equal((await ingest(make([diag(4)]))).items[0].status,'duplicate');
+ assert.deepEqual(await poll(),{request:null});
+ assert.equal((await ingest(make([diag(5)]))).items[0].reason,'diagnostic_request');
+ const status=async()=>(await q('select monitor_v2.diagnostic_status($1) result',[device]))[0].result;
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ const row=(await status()).find(x=>x.id===id);
+ assert.equal(row.status,'completed');assert.equal(Number(row.result_seq),4);
+ assert.deepEqual((await q('select monitor_v2.diagnostic_result($1,$2) result',[device,id]))[0].result.snapshot,{supported:false});
+ await assert.rejects(request(),/permission denied/);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ assert.deepEqual(await status(),[]);
+ assert.equal((await q('select monitor_v2.diagnostic_result($1,$2) result',[device,id]))[0].result,null);
+});
+test('diagnostics reject retired claims and expired jobs; active generation may reclaim',async()=>{
+ const b=uuid(),g=uuid(),next=uuid(),id=uuid();
+ const make=(items,producer_id=g)=>envelope(items,{boot_id:b,producer_id});
+ await register(make([]));registered.add(b+':'+g);
+ await q('select monitor_v2.request_diagnostic($1,$2,$3,$4)',[owner,device,id,'system']);
+ const poll=async producerId=>(await q('select monitor_v2.poll_diagnostic($1,$2,$3,$4,$5) result',[token,device,b,producerId,20000]))[0].result;
+ await poll(g);
+ await register(make([],next));registered.add(b+':'+next);
+ await assert.rejects(poll(g),/producer not active/);
+ const diag=(seq)=>item('diagnostics',seq,30000,{detail:{kind:'system',request_id:id,snapshot:{fixture:true}}});
+ assert.equal((await ingest(make([diag(1)]))).items[0].reason,'diagnostic_request');
+ assert.equal((await poll(next)).request.id,id);
+ await q("update monitor_v2.diagnostic_requests set created_at=now()-interval '20 minutes',expires_at=now()-interval '1 minute' where device_id=$1 and id=$2",[device,id]);
+ assert.equal((await ingest(make([diag(1)],next))).items[0].reason,'diagnostic_request');
+ assert.deepEqual(await poll(next),{request:null});
+ const status=(await q('select monitor_v2.diagnostic_status($1) result',[device]))[0].result;
+ assert.equal(status.find(x=>x.id===id).status,'expired');
 });

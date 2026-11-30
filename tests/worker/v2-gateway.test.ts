@@ -166,3 +166,25 @@ it('allows explicit capacity shedding only for non-accounting items',async()=>{
  const bad={...receipt,items:[{...receipt.items[0],status:'rejected',reason:'capacity_priority'},receipt.items[1]]};
  expect((await createApp(async()=>Response.json(bad)).fetch(request('telemetry',batch),env)).status).toBe(503);
 });
+
+it('authenticates owner requests and active-device polling with allowlisted kinds',async()=>{
+ const owner='00000000-0000-4000-8000-000000000099',id=crypto.randomUUID();
+ const job={id,kind:'ppe',expires_at:'2026-11-30T18:40:00Z'};
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  const path=String(url);
+  if(path.endsWith('/auth/v1/user'))return Response.json({id:owner});
+  const args=JSON.parse(String(init?.body));
+  if(path.endsWith('/request_diagnostic')){
+   expect(args).toEqual({p_owner:owner,p_device:device,p_id:id,p_kind:'ppe'});
+   return Response.json(job);
+  }
+  expect(path.endsWith('/poll_diagnostic')).toBe(true);
+  expect(args).toEqual({p_token_hash:await sha256(token),p_device:device,p_boot:boot,p_producer:producer,p_uptime_ms:60000});
+  return Response.json({request:job});
+ });
+ const app=createApp(f),path='devices/'+device+'/diagnostic-requests';
+ expect((await app.fetch(request(path,{id,kind:'ppe'},'fixture.owner.session.jwt'),env)).status).toBe(200);
+ expect((await app.fetch(request(path,{id,kind:'shell'},'fixture.owner.session.jwt'),env)).status).toBe(400);
+ const poll={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000};
+ expect(await (await app.fetch(request('diagnostic-poll',poll),env)).json()).toEqual({request:job});
+});
