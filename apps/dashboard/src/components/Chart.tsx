@@ -124,6 +124,7 @@ export default function Chart({
   const instance = useRef<ECharts | null>(null);
   const { zone, theme, device, range:monitorRange } = useMonitor();
   const range=metric==='daily_traffic'?undefined:rangeOverride??monitorRange;
+  const rangeFrom=range?.from,rangeTo=range?.to;
   const [error, setError] = useState('');
   const chartGroup = group || (compare ? 'compare' : metric === 'daily_traffic' ? 'daily' : 'telemetry');
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
@@ -210,8 +211,8 @@ export default function Chart({
       const isCompare = Boolean(compare);
       const isDaily = metric === 'daily_traffic';
 
-      const rangeFromMs = range ? Date.parse(range.from) : NaN;
-      const rangeToMs = range ? Date.parse(range.to) : NaN;
+      const rangeFromMs = rangeFrom ? Date.parse(rangeFrom) : NaN;
+      const rangeToMs = rangeTo ? Date.parse(rangeTo) : NaN;
       const timestamps = data.map((d) => Date.parse(String(d.bucket || d.observed_at || d.received_at))).filter(Number.isFinite);
       const hasPointsInsideRange =
         Number.isFinite(rangeFromMs) &&
@@ -625,7 +626,7 @@ export default function Chart({
     } catch {
       setError('Chart could not load. Refresh to retry.');
     }
-  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
+  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, rangeFrom, rangeTo, chartGroup, zoomScopeKey]);
 
   return (
     <>

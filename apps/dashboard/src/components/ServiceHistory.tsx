@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { db } from '../lib/client';
 import { useMonitor, useQuery } from '../lib/data';
 import { fmt, num, object, rows, summaryRefreshBucket, type Row, type Sample } from '../lib/model';
@@ -50,10 +50,10 @@ function History({focus}:{focus:'cpu'|'memory'}){
     return {data:{raw:(data??[]) as Row[],start,end},error};
   },[device?.id,range.live,range.live?'live':range.from,range.live?'live':range.to],[range.live?summaryRefreshBucket(refreshAt):0]);
   const raw=result.data?.raw??[];
-  const observations=result.data?sparseObservations(raw.slice(0,LIMIT),'service_resources_uptime_s',result.data.start,result.data.end):[];
-  const names=Array.from(new Set(observations.flatMap(o=>rows(object(o.row.service_resources).rows).flatMap(r=>typeof r.name==='string'?[r.name]:[])))).sort();
+  const observations=useMemo(()=>result.data?sparseObservations(result.data.raw.slice(0,LIMIT),'service_resources_uptime_s',result.data.start,result.data.end):[],[result.data]);
+  const names=useMemo(()=>Array.from(new Set(observations.flatMap(o=>rows(object(o.row.service_resources).rows).flatMap(r=>typeof r.name==='string'?[r.name]:[])))).sort(),[observations]);
   const name=names.includes(selection)?selection:names.includes('nicx-telemetry')?'nicx-telemetry':names[0]??'';
-  const data=serviceSeries(observations,name);
+  const data=useMemo(()=>serviceSeries(observations,name),[observations,name]);
   const metric=focus==='cpu'?'service_cpu_pct':'service_memory_mib';
   const unit=focus==='cpu'?'%':' MiB';
   const values=data.map(d=>d[metric]).filter((v):v is number=>typeof v==='number');

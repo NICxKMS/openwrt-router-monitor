@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronDown, Search, type LucideIcon } from 'lucide-react';
 
-export const sectionId = (title: string) => 'section-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
+import { sectionId } from '../lib/sectionId';
+export { sectionId } from '../lib/sectionId';
 
 /** In-page navigation does not change the router, time range, or browser route. */
 export function SectionIndex({ sections }: { sections: readonly (readonly [string, string])[] }) {

@@ -89,3 +89,15 @@ it('retains unknown days, measured zero, and small volumes next to GiB values', 
   expect(tooltip([{axisValue: '2026-11-25', value: series[1].data[0]}])).toContain('97.7 KiB');
   expect(tooltip([{axisValue: '2026-11-27', value: null}])).toContain('—');
 });
+
+it('does not rebuild chart options for an equivalent range object',()=>{
+  const data:React.ComponentProps<typeof Chart>['data']=[];
+  const range={from:'2026-11-25T00:00:00Z',to:'2026-11-25T01:00:00Z',hours:1,live:true};
+  const view=render(<Chart data={data} metric="cpu_pct" rangeOverride={range}/>);
+  const calls=mock.setOption.mock.calls.length;
+  view.rerender(<Chart data={data} metric="cpu_pct" rangeOverride={{...range}}/>);
+  expect(mock.setOption).toHaveBeenCalledTimes(calls);
+  view.rerender(<Chart data={data} metric="cpu_pct" rangeOverride={{...range,to:'2026-11-25T01:01:00Z'}}/>);
+  expect(mock.setOption.mock.calls.length).toBeGreaterThan(calls);
+  expect(mock.instances).toHaveLength(1);
+});
