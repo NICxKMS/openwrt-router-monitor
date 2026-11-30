@@ -35,8 +35,8 @@ for package in nicx-telemetry luci-app-nicx-telemetry;do
   # Direct recipe builds avoid compiling curl, libc, LuCI and other existing
   # dependencies again. Use only for these audited script/asset-only recipes.
   for step in clean compile;do
-    NICX_MONITOR_RELEASE_VERSION="${version%-r1}" make -r -C "$sdk/package/$package" \
-      TOPDIR="$sdk" BUILD_SUBDIR="package/$package" BUILD_KEY_APK_SEC="$private_key" BUILD_KEY_APK_PUB="$public_key" CONFIG_SIGN_EACH_PACKAGE=y "$step"
+    (umask 022; NICX_MONITOR_RELEASE_VERSION="${version%-r1}" make -r -C "$sdk/package/$package" \
+      TOPDIR="$sdk" BUILD_SUBDIR="package/$package" BUILD_KEY_APK_SEC="$private_key" BUILD_KEY_APK_PUB="$public_key" CONFIG_SIGN_EACH_PACKAGE=y "$step")
   done
   matches=$(find "$sdk/bin/packages" -type f -name "$package-$version.apk")
   [ "$(printf '%s\n' "$matches" | grep -c .)" -eq 1 ] || { echo "Expected exactly one $package APK" >&2;exit 1; }

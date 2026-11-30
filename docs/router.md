@@ -71,17 +71,17 @@ Hardware acceptance still includes follow-up service-state/Wi-Fi fixes, firmware
 
 ## This workspace
 
-The package dashboard runs from this repository with `python3 -B scripts/install-packages.py --router ROUTER_IP`. It discovers compatible signed assets from [JIDU6111 firmware releases](https://github.com/NICxKMS/openwrt-jidu6111/releases). Pass `--feed /path/to/signed-feed` for a local feed, including the published legacy `router` feed. The installer verifies the board, full kernel and signing key and simulates the package plan before installation. The observed JIDU6111 installation runs both monitor APKs at 1.0.0-r2 on kernel 6.18.60. New source needs a compatible signed build before installation.
+The package dashboard runs from this repository with `python3 -B scripts/install-packages.py --router ROUTER_IP`. It discovers compatible signed dependency assets from [JIDU6111 firmware releases](https://github.com/NICxKMS/openwrt-jidu6111/releases). The monitor release supplies the independent APK pair; use the exact compatible firmware dependency feed, verify the pair's signatures and review the simulated transaction before installation. The older 6.18.60 Stable feed lacks coreutils-stat and cannot resolve the current pair without a compatible supplemental dependency. Do not substitute packages from a different kernel/firmware feed.
 
-When building through direct make command-line module overrides instead of menuconfig, explicitly build the stat dependency too:
+For an independently built candidate, validate signatures and dependency closure using the matching verified firmware feed extracted locally:
 
 ```sh
-make package/feeds/packages/coreutils/compile CONFIG_PACKAGE_coreutils-stat=m
-make package/index package/merge-index
+python3 scripts/verify-openwrt-feed.py --apk-bin "$SDK/staging_dir/host/bin/apk" \
+  --feed "$FEED/packages.adb" --firmware-key "$TRUSTED_PUBLIC_KEY" \
+  "$MONITOR_APK" "$LUCI_APK"
 ```
 
-From the monitoring project, run `python3 scripts/verify-openwrt-feed.py --source /path/to/openwrt` to check the signed feed and install the selected dependency archives into an isolated temporary APK root with package scripts disabled before offering the feed to a router.
-
+The helper verifies the matching noarch pair, simulates and extracts its complete signed dependency closure in a temporary APK root with scripts disabled. Use `--test-monitor-key` only for an SDK test-key smoke check; this is not proof of router trust. A real installed base and physical router transaction still need separate verification.
 
 ### Endpoint-bound transient state
 
