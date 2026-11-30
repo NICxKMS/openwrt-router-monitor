@@ -249,6 +249,16 @@ write_status() {
     case "$2" in ''|null)json_add_null parent_rss_kb;;*)json_add_int parent_rss_kb "$2";;esac
     case "$3" in ''|null)json_add_null parent_peak_rss_kb;;*)json_add_int parent_peak_rss_kb "$3";;esac
     json_add_string usage_scope 'agent parent only; CPU share of total machine; curl and collectors excluded'
+    local agent_uptime agent_cpu agent_core agent_mem agent_memstate uptime rest agent_age
+    if [ -s "$STATE/agent-usage" ] && read -r agent_uptime agent_cpu agent_core agent_mem agent_memstate < "$STATE/agent-usage";then
+        uptime_now
+        agent_age=$(awk -v now="$uptime" -v before="$agent_uptime" 'BEGIN{if(now>=before)printf "%.0f",now-before;else print "null"}')
+        json_add_double service_usage_uptime_s "$agent_uptime"
+        [ "$agent_age" = null ] || json_add_int service_usage_age_s "$agent_age"
+        case "$agent_cpu" in null|'')json_add_null service_cpu_pct;;*)json_add_double service_cpu_pct "$agent_cpu";;esac
+        case "$agent_mem" in null|'')json_add_null service_memory_bytes;;*)json_add_double service_memory_bytes "$agent_mem";;esac
+        json_add_string service_memory_state "$agent_memstate"
+    fi
     json_add_int queue_bytes "$(queue_bytes)";json_add_int queue_limit_bytes "$queue_limit"
     read -r drops < "$STATE/dropped";json_add_int dropped_items "$drops"
     if [ -r "$STATE/log-dropped" ];then read -r log_dropped < "$STATE/log-dropped";json_add_int dropped_logs "$log_dropped";fi
@@ -335,7 +345,7 @@ main() {
     fi
     printf '%s\n' "$device_id" > "$STATE/device_id"
     read -r boot_id < /proc/sys/kernel/random/boot_id
-    rm -f "$STATE/cpu.previous" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/irq.previous" "$STATE/irq.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/network.previous" "$STATE/parent-usage.previous"
+    rm -f "$STATE/cpu.previous" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/irq.previous" "$STATE/irq.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/network.previous" "$STATE/parent-usage.previous" "$STATE/agent-usage" "$STATE/agent-usage.new"
     if [ -d "$STATE/snapshot.lock" ];then
         snapshot_owner='';read -r snapshot_owner < "$STATE/snapshot.lock/pid" 2>/dev/null
         if ! number "$snapshot_owner" || ! kill -0 "$snapshot_owner" 2>/dev/null;then rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null;fi

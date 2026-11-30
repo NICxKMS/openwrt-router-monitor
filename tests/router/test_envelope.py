@@ -313,6 +313,24 @@ write_status;cat "$STATE/status.json"
         self.assertGreater(status['parent_rss_kb'],0);self.assertGreaterEqual(status['parent_peak_rss_kb'],status['parent_rss_kb'])
         self.assertIsNone(status['parent_cpu_pct']);self.assertIn('parent only',status['usage_scope'])
 
+    def test_status_exposes_service_accounting_separately_from_parent(self):
+        output=self.shell(r"""
+sample_interval=10;upload_interval=30;retry_delay=0;logs_enabled=0;privacy_addresses=0
+uptime_now(){ uptime=100; }
+printf '80 0.5 2 4096 partial\n' > "$STATE/agent-usage"
+write_status;cat "$STATE/status.json"
+: > "$STATE/agent-usage"
+write_status;cat "$STATE/status.json"
+""")
+        first,end=json.JSONDecoder().raw_decode(output)
+        second=json.loads(output[end:])
+        self.assertEqual(first['service_cpu_pct'],0.5)
+        self.assertEqual(first['service_memory_bytes'],4096)
+        self.assertEqual(first['service_memory_state'],'partial')
+        self.assertEqual(first['service_usage_age_s'],20)
+        self.assertNotIn('service_cpu_pct',second)
+        self.assertIn('parent_rss_kb',second)
+
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"
 last_success=100.5;retry_delay=0;upload_pid=''

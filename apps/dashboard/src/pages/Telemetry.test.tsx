@@ -485,6 +485,19 @@ describe('deep system telemetry', () => {
     expect(screen.getByRole('row', { name: 'User — 7%' })).toBeInTheDocument();
   });
 
+  it('shows verified monitor CPU but does not claim a partial cgroup memory charge is complete',()=>{
+    const service={name:'nicx-telemetry',cpu_pct:1.25,window_s:60,memory_bytes:4096,memory_state:'partial'};
+    fixture.monitor.latest={...sample,detail:{...sample.detail,service_resources:{agent_membership_verified:true,rows:[service]}}};
+    const {rerender}=render(<CPU/>);
+    const panel=screen.getByRole('heading',{name:'Monitoring service overhead'}).closest('section')!;
+    expect(within(panel).getByText('1.25%')).toBeInTheDocument();
+    expect(within(panel).getByText('Partial controller coverage')).toBeInTheDocument();
+    expect(within(panel).queryByText('4 KiB')).not.toBeInTheDocument();
+    fixture.monitor.latest={...sample,detail:{...sample.detail,service_resources:{agent_membership_verified:false,rows:[service]}}};
+    rerender(<CPU/>);
+    expect(within(panel).getByText('Monitor service accounting unavailable')).toBeInTheDocument();
+  });
+
   it('ranks native services by scanned PSS when charged memory is inactive and does not add the measurements', () => {
     fixture.monitor = { latest: { ...sample, detail: { ...sample.detail,
       service_resources: { reported_services: 2, discovered_services: 3, omitted_or_unverified: 1, rows: [

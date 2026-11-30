@@ -37,6 +37,16 @@ function counters(path,    line,a,k,n){
 }
 function get(k){return k in v?v[k]:"null"}
 function delta(name,k,    n){n=get(k);return n!="null"&&((name,k) in old)&&n+0>=old[name,k]?n-old[name,k]:"null"}
+function register(pid,name,instance){
+    discovered[name]=1
+    if(instance=="")instance=membership(pid,name)
+    if(instance==""){unverified[name]++;return 0}
+    if(!((name,instance) in seen)){
+        seen[name,instance]=1;leaves[name]++
+        if(number(root "/services/" name "/" instance "/memory.current")!="null")leaf_readable[name]++
+    }
+    return 1
+}
 function emit(name,    path,id,end,t,elapsed,usage,user,sysuse,pct,whole,memory,peak,swap,memstate,anon,file,kernel,slab,oom,oomkill,k,subtree){
     path=root "/services/" name
     id=identity(path);if(id=="")return
@@ -70,6 +80,11 @@ function emit(name,    path,id,end,t,elapsed,usage,user,sysuse,pct,whole,memory,
     if(usage=="null"&&memory=="null")return
     printf "%s{\"name\":\"%s\",\"cpu_pct\":%s,\"core_equivalent_pct\":%s,\"window_s\":%s,\"usage_usec\":%s,\"user_usec\":%s,\"system_usec\":%s,\"memory_state\":\"%s\",\"memory_bytes\":%s,\"peak_bytes\":%s,\"swap_bytes\":%s,\"anon_bytes\":%s,\"file_bytes\":%s,\"kernel_bytes\":%s,\"slab_bytes\":%s,\"oom\":%s,\"oom_kill\":%s,\"verified_instances\":%d,\"memory_instances\":%d}",sep,name,whole,pct,elapsed,usage,user,sysuse,memstate,memory,peak,swap,anon,file,kernel,slab,oom,oomkill,leaves[name],leaf_readable[name]+0
     sep=",";reported++
+    if(name=="nicx-telemetry"&&self_verified&&membership(self_pid,name)!=self_instance)self_verified=0
+    if(name=="nicx-telemetry"&&self_verified&&self_file!=""){
+        printf "%s %s %s %s %s\n",t,whole,pct,memory,memstate > self_file
+        close(self_file)
+    }
     if(usage!="null")printf "%s %s %s %s %s %s %s\n",name,id,t,cpus,usage,user,sysuse > (state ".new")
 }
 BEGIN{
@@ -81,16 +96,17 @@ BEGIN{
     }
     close(state)
     cpus=online();cpu_count=gsub(/:/,":",cpus)
+    if(self_file!=""){printf "%s","" > self_file;close(self_file)}
+    # Verify actual agent membership, not only a service name supplied by ubus.
+    if(self_pid~/^[0-9]+$/){
+        self_instance=membership(self_pid,"nicx-telemetry")
+        if(self_instance!="")self_verified=register(self_pid,"nicx-telemetry",self_instance)
+    }
     printf "%s","" > (state ".new")
 }
 NF>=2 && $1~/^[0-9]+$/ && safe($2) && ++scanned<=256 {
-    name=$2;discovered[name]=1
-    instance=membership($1,name)
-    if(instance==""){unverified[name]++;next}
-    if(!((name,instance) in seen)){
-        seen[name,instance]=1;leaves[name]++
-        if(number(root "/services/" name "/" instance "/memory.current")!="null")leaf_readable[name]++
-    }
+    if(self_verified && $1==self_pid && $2=="nicx-telemetry")next
+    register($1,$2)
 }
 END{
     printf "{\"service_resources\":{\"scope\":\"procd_parent\",\"online_cores\":%d,\"rows\":[",cpu_count
@@ -98,10 +114,11 @@ END{
     # Deterministic alphabetical selection, no duplicate parent/leaf totals.
     for(i=0;i<24;i++){
         best=""
-        for(name in leaves)if(!(name in done)&&(best==""||name<best))best=name
+        if(i==0&&self_verified)best="nicx-telemetry"
+        else for(name in leaves)if(!(name in done)&&(best==""||name<best))best=name
         if(best=="")break
         done[best]=1;emit(best)
     }
-    printf "],\"discovered_services\":%d,\"reported_services\":%d,\"omitted_or_unverified\":%d,\"mapping_limit_reached\":%s}}\n",known,reported,known-reported,(scanned>256?"true":"false")
+    printf "],\"discovered_services\":%d,\"reported_services\":%d,\"omitted_or_unverified\":%d,\"mapping_limit_reached\":%s,\"agent_membership_verified\":%s}}\n",known,reported,known-reported,(scanned>256?"true":"false"),(self_verified?"true":"false")
     close(state ".new")
 }

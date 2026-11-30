@@ -78,8 +78,9 @@ collect_service_roots() (
 )
 collect_native_services() (
     local proc="${1:-/proc}" root="${2:-/sys/fs/cgroup}" fragment
+    : > "$STATE/agent-usage.new"
     if [ -r "$root/cgroup.controllers" ] &&
-       timeout 4 awk -v proc="$proc" -v root="$root" -v state="$STATE/service-resources.previous" -f "$LIB/service-resources.awk" "$STATE/service-roots" > "$STATE/service-resources.raw" 2>/dev/null &&
+       timeout 4 awk -v proc="$proc" -v root="$root" -v self_pid="$$" -v self_file="$STATE/agent-usage.new" -v state="$STATE/service-resources.previous" -f "$LIB/service-resources.awk" "$STATE/service-roots" > "$STATE/service-resources.raw" 2>/dev/null &&
        [ -s "$STATE/service-resources.raw" ] && [ "$(wc -c < "$STATE/service-resources.raw")" -le 11000 ];then
         mv "$STATE/service-resources.previous.new" "$STATE/service-resources.previous"
         read -r fragment < "$STATE/service-resources.raw"
@@ -87,9 +88,11 @@ collect_native_services() (
         printf '%s,"service_resources_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/service-resources.new"
     else
         rm -f "$STATE/service-resources.previous" "$STATE/service-resources.previous.new"
+        : > "$STATE/agent-usage.new"
         uptime_now
-        printf '{"service_resources":{"scope":"procd_parent","rows":[],"reason":"unavailable_or_timeout"},"service_resources_uptime_s":%s}\n' "$uptime" > "$STATE/service-resources.new"
+        printf '{"service_resources":{"scope":"procd_parent","rows":[],"agent_membership_verified":false,"reason":"unavailable_or_timeout"},"service_resources_uptime_s":%s}\n' "$uptime" > "$STATE/service-resources.new"
     fi
+    mv "$STATE/agent-usage.new" "$STATE/agent-usage"
     mv "$STATE/service-resources.new" "$STATE/service-resources.json";: > "$STATE/service-resources.dirty"
     rm -f "$STATE/service-resources.raw"
 )

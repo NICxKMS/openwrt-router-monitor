@@ -105,6 +105,10 @@ function statusFields(s) {
         drops: known(s.dropped_items) + ' / ' + known(s.dropped_logs),
         cadence: known(s.effective_sample_interval, ' s') + ' / ' + known(s.effective_upload_interval, ' s'),
         memory: known(s.parent_rss_kb, ' KiB') + ' / ' + known(s.parent_peak_rss_kb, ' KiB'),
+        serviceCpu: typeof s.service_cpu_pct === 'number' ? s.service_cpu_pct.toFixed(2) + '%' : '—',
+        serviceMemory: s.service_memory_state === 'active' ? kib(s.service_memory_bytes) : '—',
+        serviceAge: known(s.service_usage_age_s, ' s'),
+        serviceCoverage: s.service_memory_state === 'active' ? _('Observed instances accounted') : s.service_memory_state === 'partial' ? _('Partial coverage') : s.service_memory_state === 'inactive' ? _('Controller inactive') : _('Not verified'),
         cpu: typeof s.parent_cpu_pct === 'number' ? s.parent_cpu_pct.toFixed(2) + '%' : '—',
         clock: !s.running ? '—' : s.clock_synced ? _('Synchronized') : _('Unverified'),
         pressure: !s.running ? '—' : s.adaptive_sampling ? _('Reduced collection: %s').format(s.pressure_reason || _('system pressure')) : _('Normal collection'),
@@ -115,7 +119,7 @@ function makeStatusPanel(initial) {
     var labels = {
         state: _('Agent state'), queue: _('RAM queue / limit'), uploads: _('Successful / failed uploads'),
         drops: _('Dropped items / log occurrences'), cadence: _('Sample / upload cadence'),
-        memory: _('Parent RSS / peak'), cpu: _('Parent CPU share'), clock: _('Router clock'),
+        memory: _('Parent RSS / peak'), cpu: _('Parent CPU share'), serviceCpu: _('Service CPU share'), serviceMemory: _('Charged service RAM'), serviceCoverage: _('Service RAM coverage'), serviceAge: _('Service observation age'), clock: _('Router clock'),
         pressure: _('Adaptive sampling'), connection: _('Upload state')
     };
     var fields = statusFields(initial), cells = {};
@@ -127,7 +131,7 @@ function makeStatusPanel(initial) {
     return {
         node: E('section', {'class':'cbi-section nicx-section'}, [
             E('h3', {}, _('Agent health')), panel, announcement,
-            E('p', {'class':'cbi-value-description'}, _('CPU and RSS here measure the agent parent only, excluding curl and collector children. The cloud dashboard shows detailed process and memory accounting.'))
+            E('p', {'class':'cbi-value-description'}, _('Parent CPU and RSS exclude curl and collector children. Native service counters include descendants charged to the verified cgroup; complete memory accounting requires an active controller. Measurements update at different intervals.'))
         ]),
         update: function(result) {
             var next = statusFields(result);

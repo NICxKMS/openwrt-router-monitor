@@ -200,6 +200,40 @@ class Collectors(unittest.TestCase):
             leaf.mkdir(parents=True)
             self.assertIsNone(collect(70,2000000)['cpu_pct'])
 
+    def test_monitor_cgroup_is_prioritized_only_with_verified_self_membership(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';cg=root/'cg'
+            proc.mkdir();(cg/'services').mkdir(parents=True)
+            (cg/'cgroup.controllers').write_text('cpu memory\n')
+            (cg/'services'/'cgroup.subtree_control').write_text('memory\n')
+            (proc/'uptime').write_text('10 0\n')
+            (proc/'stat').write_text('cpu0 1 0 1 10 0 0 0 0 0 0\n')
+            mapping=[]
+            for pid,name in [(100,'nicx-telemetry')]+[(101+i,f'a{i:02d}') for i in range(25)]:
+                task=proc/str(pid);task.mkdir()
+                (task/'stat').write_text(f'{pid} (task) S '+' '.join(['0']*18+['100'])+'\n')
+                (task/'cgroup').write_text(f'0::/services/{name}/instance1\n')
+                service=cg/'services'/name;leaf=service/'instance1';leaf.mkdir(parents=True)
+                (service/'cpu.stat').write_text('usage_usec 1000000\n')
+                (service/'memory.current').write_text('4096\n')
+                (service/'cgroup.subtree_control').write_text('memory\n')
+                (leaf/'memory.current').write_text('4096\n')
+                if pid!=100:mapping.append(f'{pid} {name} -\n')
+            state=root/'previous';status=root/'agent'
+            def sample():
+                return json.loads(self.run_awk('service-resources.awk',''.join(mapping),proc=proc,root=cg,state=state,self_pid=100,self_file=status))['service_resources']
+            first=sample()
+            self.assertTrue(first['agent_membership_verified'])
+            self.assertEqual(first['rows'][0]['name'],'nicx-telemetry')
+            self.assertEqual(len(first['rows']),24)
+            self.assertEqual(status.read_text().split(),['10','null','null','4096','active'])
+            (proc/'100'/'cgroup').write_text('0::/services/unrelated/instance1\n')
+            second=sample()
+            self.assertFalse(second['agent_membership_verified'])
+            self.assertEqual(second['discovered_services'],25)
+            self.assertEqual(status.read_text(),'')
+            self.assertNotIn('nicx-telemetry',[r['name'] for r in second['rows']])
+
     def test_process_cpu_uses_machine_ticks_and_ignores_reused_pid(self):
         with tempfile.TemporaryDirectory() as d:
             state = str(pathlib.Path(d) / 'previous')

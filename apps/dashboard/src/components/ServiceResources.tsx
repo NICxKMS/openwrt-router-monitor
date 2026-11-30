@@ -66,6 +66,20 @@ export function ServiceResources({ detail, focus }: { detail: Row; focus: 'cpu' 
   </Card>;
 }
 
+export function MonitorResources({detail}:{detail:Row}){
+  const report=object(detail.service_resources);
+  if(report.agent_membership_verified===undefined)return null;
+  const row=report.agent_membership_verified===true?rows(report.rows).find(r=>r.name==='nicx-telemetry'):undefined;
+  return <Card title="Monitoring service overhead" description="Native service cgroup accounting, including collectors and upload subprocesses charged to the service. No separate process scan." action={<CollectorLag uptimeKey="service_resources_uptime_s" label="Monitor service"/>}>
+    {row?<><dl className="fields">
+      <div><dt>Whole-router CPU share</dt><dd>{fmt(row.cpu_pct,'%',2)}</dd></div>
+      <div><dt>CPU observation interval</dt><dd>{fmt(row.window_s,' s',1)}</dd></div>
+      <div><dt>Charged service RAM</dt><dd>{row.memory_state==='active'?bytes(num(row.memory_bytes)):'—'}</dd></div>
+      <div><dt>Memory coverage</dt><dd>{memoryState(row.memory_state)}</dd></div>
+    </dl><p className="small muted">Charges include descendants and may include kernel memory and file cache. Partial memory charges are not presented as a complete service total.</p></>:<Empty title="Monitor service accounting unavailable">The agent's own procd cgroup membership or counters could not be verified.</Empty>}
+  </Card>;
+}
+
 const labels: Record<string, string> = {
   pss: 'Process proportional memory (PSS)',
   psi: 'CPU pressure interface',
