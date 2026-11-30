@@ -212,6 +212,22 @@ test ! -e "$STATE/detail.dirty" && printf 'not-retried\n'
         self.assertNotIn('oversize',sample['detail'])
         self.assertIn('not-retried',output[end:])
 
+    def test_memory_activity_is_sparse_and_adaptive(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+for fixture_uptime in 10 20 40 50 70 100;do
+    adaptive_active=0;[ "$fixture_uptime" -lt 50 ] || adaptive_active=1
+    collect_sample;cat "$STATE/sample"
+done
+""")
+        decoder=json.JSONDecoder();reports=[]
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip());output=output.lstrip()[end:]
+            if 'memory_activity' in sample['detail']:reports.append(sample['detail']['memory_activity'])
+        self.assertEqual([r['uptime_s'] for r in reports],[10,40,100])
+        self.assertEqual([r['window_s'] for r in reports],[None,30,60])
+
     def test_capabilities_distinguish_compiled_inactive_and_unknown(self):
         proc=self.state/'fixture-proc';cg=self.state/'fixture-cg'
         for directory in (proc/'self',proc/'pressure',proc/'sys'/'kernel',proc/'sys'/'vm',cg/'services'):

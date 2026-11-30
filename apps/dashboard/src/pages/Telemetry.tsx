@@ -42,6 +42,7 @@ import {
 import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
 import { ProcessGroups } from '../components/ProcessGroups';
 import { KernelCapabilityDetails, ServiceResources } from '../components/ServiceResources';
+import { MemoryActivity } from '../components/MemoryActivity';
 import { LocalSearch, SectionHeading } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
@@ -262,12 +263,8 @@ export function Memory() {
   const totalKb = num(latest?.mem_total_kb);
   const availKb = num(latest?.mem_available_kb);
   const usedPct = totalKb && availKb !== null ? ((totalKb - availKb) / totalKb) * 100 : null;
-  const memInfo = object(detail.meminfo);
-  const cachedKb = num(memInfo.cached_kb) ?? num(latest?.cached_kb);
-  const sreclaimKb = num(memInfo.sreclaimable_kb) ?? num(latest?.sreclaimable_kb);
-  const reclaimableTotal =
-    cachedKb !== null || sreclaimKb !== null ? ((cachedKb ?? 0) + (sreclaimKb ?? 0)) * 1024 : null;
-  const oomKills = num(vmstat.oom_kill);
+  const activity = object(detail.memory_activity);
+  const oomKills = Object.keys(activity).length ? num(rows(activity.vm).find(r=>r.name==='oom_kill')?.total) : num(vmstat.oom_kill);
 
   const categories = memoryCategories(latest);
 
@@ -278,9 +275,9 @@ export function Memory() {
         <Stat label="Memory in use" value={fmt(usedPct, '%')} sub={totalKb && availKb !== null ? mib(totalKb - availKb) : 'Unavailable'} tone={memTone(usedPct)} />
         <Stat label="Available RAM" value={mib(availKb)} sub="Includes memory kernel can reclaim" />
         <Stat
-          label="OOM & cache"
-          value={oomKills !== null ? `${oomKills} OOM` : bytes(reclaimableTotal)}
-          sub={reclaimableTotal !== null ? `${bytes(reclaimableTotal)} cache + reclaimable slab` : 'VM counters at 5m cadence'}
+          label="OOM kills since boot"
+          value={oomKills !== null ? String(oomKills) : '—'}
+          sub={Object.keys(activity).length ? 'Latest VM activity report' : 'Slow VM diagnostic snapshot'}
           tone={oomKills !== null && oomKills > 0 ? 'bad' : 'default'}
         />
       </div>
@@ -288,6 +285,8 @@ export function Memory() {
       <MemorySummaryStrip sample={latest} />
 
       <HistoryChart metric="mem_available_mib" title="Available memory" unit=" MiB" allowMemoryToggle />
+
+      <MemoryActivity detail={detail} />
 
       <MemoryBreakdown memory={memDetail} />
 
@@ -319,8 +318,8 @@ export function Memory() {
         </Card>
 
         <Card
-          title="Memory pressure & VM counters"
-          description="Pressure-stall counters and virtual-memory totals sampled at detail cadence."
+          title="Slow pressure & VM snapshot"
+          description="Legacy diagnostic snapshot sampled at the detail cadence, separate from recent memory activity."
           action={<CollectorLag uptimeKey="detail_uptime_s" label="Memory detail" />}
         >
           {Object.keys(vmstat).length || Object.keys(psi).length ? (

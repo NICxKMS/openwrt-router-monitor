@@ -402,6 +402,26 @@ describe('deep system telemetry', () => {
     expect(screen.getByText(/Not reported:.*Per-CPU memory/)).toBeInTheDocument();
   });
 
+  it('shows observed memory pressure, signed slab changes and physical ZRAM independently', () => {
+    fixture.monitor = { latest: { ...sample, detail: { ...sample.detail,
+      memory_activity: { uptime_s: 3590, window_s: 30,
+        vm: [{name:'oom_kill',total:4,delta:0,per_s:0},{name:'pgscan_direct',total:10,delta:null,per_s:null}],
+        psi: [{resource:'memory',scope:'some',interval_pct:2.5,avg10:1,avg60:0.5}],
+        slab: {unreclaimable_kb: 49152,unreclaimable_delta_kb:-2048,reclaimable_kb:10240,reclaimable_delta_kb:1024},
+        swap: {total_kb:102400,free_kb:92160},
+        zram: [{name:'zram0',original_bytes:10485760,compressed_bytes:2097152,allocated_bytes:4194304,effective_ratio:2.5}],
+      },
+    } }, history: [], zone: 'Asia/Kolkata' };
+    render(<Memory />);
+    const card=within(screen.getByRole('heading',{name:'Recent memory activity'}).closest('section')!);
+    expect(card.getByText(/Measurement window: 30 s/)).toBeInTheDocument();
+    expect(card.getByRole('row',{name:/At least one task stalled/})).toHaveTextContent('2.5%');
+    expect(card.getByRole('row',{name:/^Unreclaimable slab/})).toHaveTextContent('-2 MiB');
+    expect(card.getAllByRole('row',{name:/^Direct reclaim pages scanned/})[0]).toHaveTextContent('—');
+    const zram=within(screen.getByRole('heading',{name:'ZRAM efficiency'}).closest('section')!);
+    expect(zram.getByRole('row',{name:/^zram0/})).toHaveTextContent('10 MiB4 MiB2.5×');
+  });
+
   it('keeps valid per-core modes when the aggregate interval is invalid', () => {
     fixture.monitor = { latest: { ...sample, detail: { ...sample.detail,
       cpu: { cores: { cpu0: 20 }, modes: {}, core_modes: { cpu0: [7, 0, 0, 80, 0, 0, 13, 0, 0, 0] } },

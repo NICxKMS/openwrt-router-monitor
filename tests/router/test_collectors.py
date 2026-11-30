@@ -50,6 +50,47 @@ class Collectors(unittest.TestCase):
             self.assertIsNone(collect(62,b.replace('120 0','oops 0'))['cpu_pct'])
             self.assertIsNone(collect(1,a)['cpu_pct'])
 
+    def test_memory_activity_real_intervals_resets_and_zram(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';(proc/'pressure').mkdir(parents=True)
+            zram=root/'zram0';zram.mkdir()
+            (zram/'mm_stat').write_text(' 4096  1024  2048 0 8192 1 2 3 4\n')
+            (zram/'io_stat').write_text('0 1 2 3\n')
+            state=root/'previous'
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def collect(t,scans,stall,slab):
+                (proc/'vmstat').write_text(f'pgscan_direct {scans}\npswpin 0\noom_kill 1\npgmajfault bad\n')
+                (proc/'meminfo').write_text(f'Slab: 120 kB\nSReclaimable: 20 kB\nSUnreclaim: {slab} kB\nSwapTotal: 100 kB\nSwapFree: 40 kB\n')
+                (proc/'pressure'/'memory').write_text(f'some avg10=2.00 avg60=1.00 avg300=0.50 total={stall}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+                (proc/'pressure'/'cpu').write_text('some avg10=5.00 avg60=0.00 avg300=0.00 total=10\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+                data=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'state={state}','-v',f'uptime={t}','-f',str(LIB/'memory-activity.awk'),str(zram/'mm_stat')],text=True))['memory_activity']
+                pathlib.Path(str(state)+'.new').replace(state)
+                return data
+            first=collect(10,100,100000,80)
+            self.assertIsNone(first['window_s'])
+            self.assertTrue(all(v['delta'] is None for v in first['vm']))
+            second=collect(30,140,1100000,100)
+            self.assertEqual(second['window_s'],20)
+            vm={v['name']:v for v in second['vm']}
+            self.assertEqual(vm['pgscan_direct']['delta'],40)
+            self.assertEqual(vm['pgscan_direct']['per_s'],2)
+            self.assertEqual(vm['pswpin']['delta'],0)
+            self.assertNotIn('pgmajfault',vm)
+            psi={(v['resource'],v['scope']):v for v in second['psi']}
+            self.assertEqual(psi['memory','some']['interval_pct'],5)
+            self.assertNotIn(('cpu','full'),psi)
+            self.assertEqual(second['slab']['unreclaimable_delta_kb'],20)
+            self.assertEqual(second['zram'][0]['compression_ratio'],4)
+            self.assertEqual(second['zram'][0]['effective_ratio'],2)
+            self.assertEqual(second['zram'][0]['failed_writes'],1)
+            reset=collect(50,1,10,90)
+            self.assertIsNone(next(v for v in reset['vm'] if v['name']=='pgscan_direct')['delta'])
+            self.assertIsNone(next(v for v in reset['psi'] if v['resource']=='memory' and v['scope']=='some')['interval_pct'])
+            self.assertEqual(reset['slab']['unreclaimable_delta_kb'],-10)
+            impossible=collect(60,2,20000000,90)
+            self.assertIsNone(next(v for v in impossible['psi'] if v['resource']=='memory' and v['scope']=='some')['interval_pct'])
+            self.assertIsNone(collect(1,1,10,90)['window_s'])
+
     def test_native_service_parent_cpu_and_conditional_memory(self):
         with tempfile.TemporaryDirectory() as d:
             root=pathlib.Path(d);proc=root/'proc';cg=root/'cg';proc.mkdir();cg.mkdir()

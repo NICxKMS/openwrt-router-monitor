@@ -491,11 +491,32 @@ collect_connectivity() {
     json_add_string interpretation 'Reachability hints; ICMP may be filtered; DNS includes local caching; jitter is max minus min of two probes.'
     json_close_object;uptime_now;json_add_double connectivity_uptime_s "$uptime";json_dump > "$STATE/connectivity.new";mv "$STATE/connectivity.new" "$STATE/connectivity.json";: > "$STATE/connectivity.dirty"
 }
+# Sample cheap pressure and VM counters at a separate adaptive cadence.
+# The ordinary sample loop owns this baseline; no second daemon or blocking slow walk.
+collect_memory_activity() (
+    local proc="${1:-/proc}" sys="${2:-/sys}" now
+    uptime_now;now=${uptime%%.*}
+    if timeout 2 awk -v proc="$proc" -v state="$STATE/memory-activity.previous" -v uptime="$uptime" -f "$LIB/memory-activity.awk" "$sys"/block/zram[0-9]*/mm_stat > "$STATE/memory-activity.new" 2>/dev/null &&
+       [ -s "$STATE/memory-activity.new" ] && [ "$(wc -c < "$STATE/memory-activity.new")" -le 7000 ];then
+        mv "$STATE/memory-activity.previous.new" "$STATE/memory-activity.previous"
+    else
+        rm -f "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new"
+        printf '{"memory_activity":{"uptime_s":%s,"window_s":null,"reason":"unavailable_or_timeout"}}\n' "$uptime" > "$STATE/memory-activity.new"
+    fi
+    mv "$STATE/memory-activity.new" "$STATE/memory-activity.json";: > "$STATE/memory-activity.dirty"
+    printf '%s\n' "$now" > "$STATE/memory-activity.last"
+)
 collect_sample() {
-    local cpu_uptime cpu_fragment base_sample_size
+    local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence
     uptime_now;cpu_uptime=$uptime
     awk -v state="$STATE/cpu.previous" -v uptime="$cpu_uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json"
     awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json"
+    activity_now=${cpu_uptime%%.*};activity_last=
+    [ ! -r "$STATE/memory-activity.last" ] || read -r activity_last < "$STATE/memory-activity.last"
+    set_cadence 30 120;activity_cadence=$scheduled_interval
+    if ! number "$activity_last" || [ "$activity_now" -lt "$activity_last" ] || [ $((activity_now-activity_last)) -ge "$activity_cadence" ];then
+        collect_memory_activity
+    fi
     collect_network
     clock_now
     read -r load rest < /proc/loadavg
@@ -530,7 +551,7 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in kernel-capabilities detail process service-resources wifi connectivity hardware packages;do
+    for part in kernel-capabilities memory-activity detail process service-resources wifi connectivity hardware packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         size=${#fragment}
@@ -547,5 +568,5 @@ collect_sample() {
     enqueue s "$STATE/sample"
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming" "$STATE/hardware.consuming" "$STATE/packages.consuming" "$STATE/service-resources.consuming" "$STATE/kernel-capabilities.consuming"
+    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming" "$STATE/hardware.consuming" "$STATE/packages.consuming" "$STATE/service-resources.consuming" "$STATE/kernel-capabilities.consuming" "$STATE/memory-activity.consuming"
 }
