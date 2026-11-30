@@ -232,3 +232,31 @@ fixture. All six variants allocated 45,989,888 bytes and compressed 864
 rows, with identical decoded JSONB and indexes. No storage setting was
 changed: this fixture demonstrates no size benefit, and does not establish
 algorithm performance on hosted data.
+
+## Greenfield storage and bandwidth comparisons
+
+- node benchmarks/benchmark-compact-raw.mjs 25920 <exported-native-sample.json>:
+  real versioned SQL codec functions, synthetic changing counters and native
+  host collector shapes, exact decoded equivalence. Allocated bytes baseline
+  67,674,112, interfaces-only 60,588,032, combined 53,321,728. Logical bytes
+  110,450,419 to 104,022,259. These are fresh isolated PGlite allocations,
+  not a prediction for hosted storage or unique historical observations.
+- node benchmarks/benchmark-rollup-receipt-layout.mjs: 69,640 fully timed
+  rollup rows (full four-resolution retention fixture) allocated 21,659,648
+  vs 20,488,192 bytes using six narrow counters. 11,520 ordinary receipts
+  allocated 2,220,032 vs 2,105,344 bytes without repeated reason text.
+- node benchmarks/benchmark-ingest.mjs 20 --packed-raw: actual prior RPC
+  versus new packed RPC, decoded raw rows, rollups, billing, receipt response
+  and exact logical accounting checked. Six samples: 10,508/9,596 bytes,
+  4.22/5.41 ms; twelve plus 100 logs: 51,215/49,391 bytes, 8.47/10.63 ms.
+  Write counts unchanged at 10/12. The second fixture forces packing to
+  test overhead; the real Worker skips it because savings are below 5%.
+- TMPDIR=/dev/shm python3 benchmarks/benchmark-batch.py 06cb0ff --runs 10
+  --measure-staging: six 1,600-byte sample fixtures with 0/100 critical logs,
+  identical selected records; staging allocation at pending rename
+  28,672/16,384 and 114,688/102,400 bytes. Excludes queue originals and
+  process heap; instrumented timings include du overhead.
+- python3 benchmarks/benchmark-diagnostic-download.py <exported-native-sample.json>:
+  21 synthetic diagnostic records wrapping native collector detail, full
+  JSON 254,164 bytes, metadata 5,671 bytes, metadata plus one detail 17,620.
+  These are uncompressed JSON body sizes, not measured provider egress.

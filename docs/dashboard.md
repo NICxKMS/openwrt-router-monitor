@@ -108,3 +108,12 @@ geometry once per array identity. Series projection keeps metric-specific
 nulls, isolated symbols and per-point metadata. Filtered latency-probe series
 and boot comparisons prepare their own timelines so the original cadence
 and uptime semantics are unchanged. No downsampling or data omission.
+
+### Diagnostic bandwidth
+
+The initial diagnostics query now selects metadata only. Visited records
+load their full payload individually, retaining expansion state and supporting
+manual refresh. Export fetches the exact displayed IDs with device scope and
+fails if any record has expired. This supersedes the earlier full-payload
+list optimization; opening or exporting every record can transfer all
+payloads plus list metadata. Archive operations remain separate.

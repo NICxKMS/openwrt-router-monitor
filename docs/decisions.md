@@ -67,3 +67,13 @@ The migration adjusts the logical byte budget for existing rows' new null
 fields. Both history RPCs keep the existing owner check and invoker privileges.
 Summaries describe returned observations/buckets, not exact wall-clock coverage.
 No extra index, row, request, write statement, or raw data rewrite.
+
+### Greenfield storage architecture
+
+Adopt the measured compact raw layout, bounded rollup counters, selective
+diagnostic downloads, and direct queue staging described in
+[storage architecture](storage-architecture.md). Keep PostgreSQL, existing
+security and retention model, and readable APIs rather than replace them
+with a bespoke compressed-block or multi-store system. New storage-only
+tags are reserved; replay hashing remains canonical. Migrations and
+candidate deployment remain separate from live environments.

@@ -142,3 +142,11 @@ dependency graphs now publish on change or at a 300-second heartbeat checked
 at collection time. This lowers logical stored bytes; physical page savings
 depend on PostgreSQL's existing TOAST compression and page layout. No database
 compression settings or retention limits were changed in this cycle.
+
+The greenfield storage contract is documented in [storage architecture](storage-architecture.md).
+New raw CPU-mode and interface fields use versioned lossless internal codecs;
+readable latest/historical snapshots and billing decode them. Direct raw table
+queries are storage-format reads. Rollup counts are stored as bounded integers
+with the original bigint history response types. Ordinary receipts omit the
+redundant reason string but preserve its API semantics. The matched Worker
+may use the service-only packed ingestion RPC; apply its migration first.

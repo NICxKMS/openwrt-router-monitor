@@ -402,3 +402,35 @@ An isolated six-variant PGlite benchmark found identical allocated size
 864 compressed detail rows per variant. Retain current compression settings;
 no evidence supports rewriting tables or adding storage machinery. No live
 changes, uploads of fixture telemetry, schema changes or deployments.
+
+### Greenfield storage and bandwidth architecture pass
+
+All seven previously listed storage/bandwidth priorities received an
+implementation or measurement-based decision. See storage-architecture.md
+for the design, compatibility boundary, and deployment constraints. Tagged
+interface and CPU-mode storage reduced the native-shaped 25,920-row
+fixture from 67,674,112 to 53,321,728 allocated bytes (21.2%); unknown and
+partial objects remain unmodified. Packed Worker RPC restores canonical
+input before hashing and checks; forced ingestion benchmark shows added
+read/CPU overhead, no additional writes. Six samples saved 912 bytes
+(8.7%); log-heavy batch saved 3.6%, below the real selector threshold.
+Rollup narrow counters saved 1,171,456 allocated bytes over 69,640 rows;
+ordinary receipt null reasons saved 114,688 over 11,520 rows. Existing
+hosted Preview and Stable have 6,802/8,139 rollups, maximum sample_count
+8,636 in each, zero invalid counts. Read-only audit, not candidate migration.
+
+Direct pending staging saved 12 KiB of tmpfs allocation at publication in
+both six-sample fixtures (0/100 critical logs). This does not reduce the
+minimum allocation of individual queued records; no packed spool rewrite.
+Unchanged SQM structural reports follow change/30-minute heartbeat policy;
+default 300-second scan detects changes at the existing cadence. Diagnostic
+metadata-only list reduced a synthetic 21-record JSON response from
+254,164 to 5,671 bytes (97.8%); one expansion brings total to 17,620 bytes.
+Exports retrieve exact current page IDs and fail on retention race. The
+actual data distribution and HTTP compression affect realized bandwidth.
+
+Decisions: retain existing four resolutions, retention, indexes, security,
+TOAST settings and separate diagnostic archives; no wholesale database
+reset, replatforming or schema squash. No live writes, migrations, deploys
+or router changes. Actual hosted savings, query plans/advisors and Worker
+CPU must be validated on approved Beta candidate.

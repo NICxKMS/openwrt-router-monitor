@@ -269,3 +269,11 @@ report is repaired by a later periodic publication. The heartbeat is evaluated
 on collection, so slower/adaptive cadence may extend it. Historical ranges
 without an included graph may lack relationship detail, and the live graph can
 be older than current process gauges. Memory/CPU sampling is unchanged.
+
+The sample batch selector now stages samples directly into pending.new,
+eliminating the duplicate samples.part allocation. The queue remains
+authoritative until pending publication succeeds. SQM configuration
+(structural UCI settings, not observed shaper rates) is rechecked at its
+existing cadence but only published on a change, status transition, restart
+or 30-minute heartbeat. The timestamp reflects the published observation;
+historical windows without a report may lack configuration detail.
