@@ -153,8 +153,9 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     [`eq.${boot}`, firmwareHistory(20)],
     [`eq.${comparisonBoot}`, firmwareHistory(35)],
   ]);
-  const history = Array.from({ length: 24 }, (_, idx) => {
-    const minsAgo = (23 - idx) * 15;
+  const profileRows=process.env.NICX_PROFILE==='1'?960:24;
+  const history = Array.from({ length: profileRows }, (_, idx) => {
+    const minsAgo = (profileRows-1-idx)*360/profileRows;
     const cpu = 18 + Math.round(Math.sin(idx / 3) * 14 + idx * 0.4);
     return {
       bucket: iso(minsAgo), received_at: iso(minsAgo), observed_at: iso(minsAgo), uptime_s: 86400 - minsAgo * 60,
@@ -311,6 +312,37 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
   await expect(page.getByRole('heading',{name:'Network health',exact:true})).toBeVisible();
   const billingPreview=page.locator('section').filter({has:page.getByRole('heading',{name:'Internet usage this cycle',exact:true})});
   await expect(billingPreview).toContainText('70 GB');
+  if(process.env.NICX_PROFILE==='1'){
+    const cdp=await page.context().newCDPSession(page);
+    await cdp.send('Performance.enable');
+    const snapshot=async()=>{
+      const metrics=Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(m=>[m.name,m.value]));
+      const memory=await cdp.send('Runtime.getHeapUsage');
+      return {task:metrics.TaskDuration,script:metrics.ScriptDuration,layout:metrics.LayoutDuration,heap:memory.usedSize,nodes:metrics.Nodes};
+    };
+    const trends=page.getByRole('group',{name:'Overview performance metric'});
+    await trends.getByRole('button',{name:'All trends'}).click();
+    await expect(page.locator('.chart canvas').first()).toBeVisible();
+    await expect(page.locator('.chart')).toHaveCount(4);
+    await page.getByRole('button',{name:'Pause',exact:true}).click();
+    await page.waitForTimeout(400);
+    const rounds=[];
+    for(let i=0;i<5;i++){
+      await cdp.send('HeapProfiler.collectGarbage');
+      const before=await snapshot(),start=performance.now();
+      for(let j=0;j<3;j++){
+        await page.getByRole('button',{name:'Refresh observations'}).click();
+        await expect(page.getByRole('button',{name:'Refresh observations'})).toBeEnabled();
+        await page.waitForTimeout(150);
+      }
+      const elapsed=performance.now()-start;
+      await cdp.send('HeapProfiler.collectGarbage');
+      const after=await snapshot();
+      rounds.push({elapsedMs:elapsed,taskMs:(after.task-before.task)*1000,scriptMs:(after.script-before.script)*1000,layoutMs:(after.layout-before.layout)*1000,heapBytes:after.heap,nodes:after.nodes});
+    }
+    console.log('NICX_PERF '+JSON.stringify({profile:testInfo.project.name,rows:history.length,rounds}));
+    return;
+  }
   const tasks=page.getByRole('navigation',{name:'Common router tasks'});
   await tasks.getByRole('link',{name:'Daily usage',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Network',level:1,exact:true})).toBeVisible();

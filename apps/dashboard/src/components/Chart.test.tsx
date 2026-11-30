@@ -9,6 +9,7 @@ vi.mock('echarts/components',()=>({DataZoomComponent:{},GridComponent:{},Tooltip
 vi.mock('echarts/renderers',()=>({CanvasRenderer:{}}));
 vi.mock('../lib/data',()=>({useMonitor:()=>({zone:'Asia/Kolkata',theme:'dark'})}));
 import Chart from './Chart';
+import VolumeChart from './ChartBars';
 beforeEach(()=>{vi.clearAllMocks();mock.instances.length=0;mock.failInit=false;vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 it('configures the tooltip and crosshair header in the display timezone',()=>{render(<Chart data={[]} metric="cpu_pct"/>);const option=mock.setOption.mock.calls[0][0];const ts=Date.parse('2026-11-25T00:00:00Z');const formatted=option.xAxis.axisPointer.label.formatter({value:ts});expect(formatted).toContain('5:30:00');expect(formatted).toContain('25 Nov 2026');const tooltipHtml=option.tooltip.formatter([{axisValue:ts,seriesName:'CPU',marker:'<span></span>',value:[ts,42]}]);expect(tooltipHtml).toContain('5:30:00');expect(tooltipHtml).toContain('25 Nov 2026');});
@@ -30,7 +31,7 @@ it('omits redundant min/max CPU series on raw single-sample windows and plots ba
   const rawSample = {received_at: '2026-11-25T01:00:00Z', cpu_pct: 22, cpu_min: 22, cpu_max: 22, sample_count: 1, rx_delta_count:1, tx_delta_count:1, mem_available_kb: null, temp_c: null, rx_bytes_delta: 5_242_880, tx_bytes_delta: 1_048_576, elapsed_s: 10};
   render(<Chart data={[rawSample]} metric="cpu_pct" />);
   expect(mock.setOption.mock.lastCall?.[0].series).toHaveLength(1);
-  render(<Chart data={[rawSample]} metric="network_mib" />);
+  render(<VolumeChart data={[rawSample]} metric="network_mib" />);
   const volSeries = mock.setOption.mock.lastCall?.[0].series;
   expect(volSeries).toHaveLength(2);
   expect(volSeries[0].type).toBe('bar');
@@ -38,7 +39,7 @@ it('omits redundant min/max CPU series on raw single-sample windows and plots ba
 });
 
 it('aggregates daily_traffic rows per billing calendar day into a dual bar chart', () => {
-  render(<Chart data={[]} metric="daily_traffic" billingTimezone="Asia/Kolkata" dailyRows={[
+  render(<VolumeChart data={[]} metric="daily_traffic" billingTimezone="Asia/Kolkata" dailyRows={[
     {day: '2026-11-25', interface_name: 'eth0', role: 'wan', rx_bytes: 1_048_576 * 100, tx_bytes: 1_048_576 * 20},
     {day: '2026-11-25', interface_name: 'usb0', role: 'usbwan', rx_bytes: 1_048_576 * 50, tx_bytes: 1_048_576 * 10},
   ]} />);
@@ -58,7 +59,9 @@ it('keeps an isolated point visible in a dense series', () => {
   render(<Chart data={data} metric="cpu_pct" />);
   const series = mock.setOption.mock.lastCall?.[0].series[0];
   expect(series.showSymbol).toBe(true);
-  expect(series.data[0].symbolSize).toBe(0);
+  expect(series.symbol).toBe('none');
+  expect(series.data[0].symbol).toBeUndefined();
+  expect(series.data[14].symbol).toBe('circle');
   expect(series.data[14].symbolSize).toBe(5);
 });
 
@@ -72,9 +75,9 @@ it('keeps uptime labels after zooming a comparison', () => {
 it('retains unknown days, measured zero, and small volumes next to GiB values', () => {
   const mixed = { received_at: '2026-11-25T00:00:00Z', cpu_pct: null, mem_available_kb: null,
     temp_c: null, rx_bytes_delta: 1024 ** 3, tx_bytes_delta: 100000, elapsed_s: 10 };
-  render(<Chart data={[mixed]} metric="network_mib" />);
+  render(<VolumeChart data={[mixed]} metric="network_mib" />);
   expect(mock.setOption.mock.lastCall?.[0].series[1].data[0].value[1]).toBe(100000 / 1024 ** 3);
-  render(<Chart data={[]} metric="daily_traffic" dailyRows={[
+  render(<VolumeChart data={[]} metric="daily_traffic" dailyRows={[
     {day: '2026-11-25', rx_bytes: mixed.rx_bytes_delta, tx_bytes: mixed.tx_bytes_delta},
     {day: '2026-11-26', rx_bytes: null, tx_bytes: 0},
     {day: '2026-11-27', rx_bytes: 0, tx_bytes: null},
@@ -136,4 +139,20 @@ it('discloses CPU averaging method in each rollup tooltip',()=>{
  render(<Chart data={[{...base,cpu_mean_method:'sample_mean'}]} metric="cpu_pct"/>);
  option=mock.setOption.mock.lastCall?.[0];
  expect(option.tooltip.formatter([{axisValue:Date.parse(base.received_at),data:option.series.at(-1).data[0]}])).toContain('sample mean; durations unavailable');
+});
+
+it('preserves sorted observations, missing intervals and metadata when reusing geometry across series',()=>{
+ const data=[
+  {received_at:'2026-11-25T00:02:00Z',cpu_pct:20,cpu_min:10,cpu_max:30,sample_count:3,elapsed_s:10},
+  {received_at:'2026-11-25T00:00:00Z',cpu_pct:10,cpu_min:5,cpu_max:15,sample_count:2,elapsed_s:10},
+  {received_at:'2026-11-25T00:00:10Z',cpu_pct:12,cpu_min:6,cpu_max:18,sample_count:2,elapsed_s:10},
+  {received_at:'2026-11-25T00:00:20Z',cpu_pct:14,cpu_min:7,cpu_max:21,sample_count:2,elapsed_s:10},
+ ].map(row=>({...row,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null}));
+ render(<Chart data={data} metric="cpu_pct"/>);
+ const series=mock.setOption.mock.lastCall?.[0].series;
+ expect(series).toHaveLength(3);
+ expect(series[2].data.map((p:any)=>Array.isArray(p)?p[1]:p.value[1])).toEqual([10,12,14,null,20]);
+ expect(series[2].data.at(-1)).toMatchObject({sampleCount:3,elapsedS:10,showSymbol:true});
+ expect(series[0].data[0].value[1]).toBe(5);
+ expect(series[1].data[0].value[1]).toBe(15);
 });

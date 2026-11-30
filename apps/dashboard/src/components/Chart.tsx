@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw } from 'lucide-react';
 import { Button } from './ui/primitives';
 import * as echarts from 'echarts/core';
-import { BarChart, LineChart } from 'echarts/charts';
+import { LineChart } from 'echarts/charts';
 import { DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
@@ -10,7 +10,7 @@ import { useMonitor } from '../lib/data';
 import { getSavedZoom, setSavedZoom, subscribeZoomReset, resetChartZoom } from '../lib/chartZoom';
 import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample, type TimeRange } from '../lib/model';
 
-echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
+echarts.use([LineChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
 export type ChartMode =
   | 'sqm_rate_comparison'
@@ -40,6 +40,7 @@ interface SeriesPointMeta {
   sampleCount?: number;
   elapsedS?: number | null;
   symbolSize?: number;
+  symbol?: string;
   showSymbol?: boolean;
 }
 
@@ -47,46 +48,50 @@ function escapeHtml(s: string): string {
   return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }
 
-function seriesPoints(
-  data: Sample[],
-  extract: (d: Sample) => number | null,
-  xMode: 'time' | 'uptime' = 'time',
-): (SeriesPointMeta | [number, null])[] {
-  const sorted = data
-    .map((d) => {
-      const x = xMode === 'uptime' ? (typeof d.uptime_s === 'number' ? d.uptime_s : NaN) : Date.parse(String(d.bucket || d.observed_at || d.received_at));
-      return {
-        x,
-        y: extract(d),
-        sampleCount: num(d.sample_count) ?? undefined,
-        cpuMeanMethod: d.cpu_mean_method,
-        elapsedS: num(d.elapsed_s),
-      };
-    })
-    .filter((v) => Number.isFinite(v.x));
+interface TimedSample {x:number;sample:Sample;sampleCount?:number;elapsedS:number|null}
+interface SeriesGeometry {sorted:TimedSample[];median:number;gapThreshold:number}
+// History arrays are immutable snapshots. Weak keys let obsolete windows be collected.
+const geometryCache=new WeakMap<Sample[],Partial<Record<'time'|'uptime',SeriesGeometry>>>();
+function seriesGeometry(data:Sample[],xMode:'time'|'uptime'):SeriesGeometry{
+  const cached=geometryCache.get(data);
+  if(cached?.[xMode])return cached[xMode]!;
+  const sorted=data.map(sample=>({
+    sample,
+    x:xMode==='uptime'?(typeof sample.uptime_s==='number'?sample.uptime_s:NaN):Date.parse(String(sample.bucket||sample.observed_at||sample.received_at)),
+    sampleCount:num(sample.sample_count)??undefined,
+    elapsedS:num(sample.elapsed_s),
+  })).filter(v=>Number.isFinite(v.x));
   if(sorted.some((p,i)=>i>0&&p.x<sorted[i-1].x))sorted.sort((a,b)=>a.x-b.x);
+  const intervals:number[]=[];
+  for(let i=1;i<sorted.length;i++){const delta=sorted[i].x-sorted[i-1].x;if(delta>0)intervals.push(delta);}
+  intervals.sort((a,b)=>a-b);
+  const median=intervals[Math.floor(intervals.length/2)]||0;
+  const gapThreshold=median>0?(xMode==='uptime'?median*3:Math.max(median*2.5,35000)):0;
+  const geometry={sorted,median,gapThreshold};
+  geometryCache.set(data,{...cached,[xMode]:geometry});
+  return geometry;
+}
 
-  const intervals = sorted
-    .slice(1)
-    .map((p, i) => p.x - sorted[i].x)
-    .filter((v) => v > 0)
-    .sort((a, b) => a - b);
-  const median = intervals[Math.floor(intervals.length / 2)] || 0;
-  const gapThreshold = median > 0 ? (xMode === 'uptime' ? median * 3 : Math.max(median * 2.5, 35000)) : 0;
-
+function seriesPoints(
+  data:Sample[],
+  extract:(d:Sample)=>number|null,
+  xMode:'time'|'uptime'='time',
+):(SeriesPointMeta|[number,null])[]{
+  const {sorted,median,gapThreshold}=seriesGeometry(data,xMode);
+  const values=sorted.map(p=>extract(p.sample));
   const out: (SeriesPointMeta | [number, null])[] = [];
   for (let i = 0; i < sorted.length; i++) {
     const curr = sorted[i];
     if (i > 0 && gapThreshold && curr.x - sorted[i - 1].x > gapThreshold) {
       out.push([sorted[i - 1].x + (median || 10000), null]);
     }
-    const prevValid = i > 0 && sorted[i - 1].y !== null && (!gapThreshold || curr.x - sorted[i - 1].x <= gapThreshold);
-    const nextValid = i < sorted.length - 1 && sorted[i + 1].y !== null && (!gapThreshold || sorted[i + 1].x - curr.x <= gapThreshold);
-    const isolated = curr.y !== null && !prevValid && !nextValid;
+    const prevValid = i > 0 && values[i-1] !== null && (!gapThreshold || curr.x - sorted[i - 1].x <= gapThreshold);
+    const nextValid = i < sorted.length - 1 && values[i+1] !== null && (!gapThreshold || sorted[i + 1].x - curr.x <= gapThreshold);
+    const isolated = values[i] !== null && !prevValid && !nextValid;
     out.push({
-      value: [curr.x, curr.y],
+      value: [curr.x, values[i]],
       sampleCount: curr.sampleCount,
-      cpuMeanMethod: curr.cpuMeanMethod,
+      cpuMeanMethod: curr.sample.cpu_mean_method,
       elapsedS: curr.elapsedS,
       ...(isolated ? { showSymbol: true, symbolSize: 5 } : {}),
     });
@@ -236,17 +241,14 @@ export default function Chart({
 
       const rangeFromMs = range ? Date.parse(range.from) : NaN;
       const rangeToMs = range ? Date.parse(range.to) : NaN;
-      const timestamps = data.map((d) => Date.parse(String(d.bucket || d.observed_at || d.received_at))).filter(Number.isFinite);
+      const timestamps=seriesGeometry(data,'time').sorted;
       const hasPointsInsideRange =
         Number.isFinite(rangeFromMs) &&
         Number.isFinite(rangeToMs) &&
-        (!timestamps.length || timestamps.some((ts) => ts >= rangeFromMs - 60000 && ts <= rangeToMs + 60000));
+        (!timestamps.length || timestamps.some(({x})=>x>=rangeFromMs-60000&&x<=rangeToMs+60000));
       const hasValidRangeBounds = !isCompare && !isDaily && hasPointsInsideRange && rangeToMs > rangeFromMs;
 
-      const extent = timestamps.reduce(
-        ([min, max], timestamp) => [Math.min(min, timestamp), Math.max(max, timestamp)],
-        [Infinity, -Infinity],
-      );
+      const extent=[timestamps[0]?.x??Infinity,timestamps.at(-1)?.x??-Infinity];
       const fullSpanMs = hasValidRangeBounds
         ? rangeToMs - rangeFromMs
         : timestamps.length > 1
@@ -267,13 +269,13 @@ export default function Chart({
           name,
           type: 'line' as const,
           showSymbol: true,
-          symbol: 'circle',
+          symbol: validCount>12?'none':'circle',
           symbolSize: 5,
           connectNulls: false,
           lineStyle: { width: opts.width ?? (opts.dashed ? 1.25 : 2), type: opts.dashed ? ('dashed' as const) : ('solid' as const) },
           itemStyle: { color },
           ...(opts.area ? { areaStyle: { color: palette.areaFill } } : {}),
-          data: pts.map((point) => !Array.isArray(point) && validCount > 12 && !point.showSymbol ? { ...point, symbolSize: 0 } : point),
+          data: validCount>12?pts.map(point=>!Array.isArray(point)&&point.showSymbol?{...point,symbol:'circle'}:point):pts,
         };
       };
 

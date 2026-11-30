@@ -26,6 +26,7 @@ import { ActionButton } from './Actions';
 import type { ChartMode, CompareData } from './Chart';
 
 const Chart = lazy(() => import('./Chart'));
+const VolumeChart = lazy(() => import('./ChartBars'));
 const NO_SAMPLES:Sample[]=[];
 
 export function Export({ data, name = 'observations' }: { data: unknown[]; name?: string }) {
@@ -214,6 +215,7 @@ export function HistoryChart({
         ? 'Bytes transferred in each interval bucket. Bars show volume consumed, not speed.'
         : 'Observed history. Use the range slider to zoom; gaps mark missing intervals.';
 
+  const Renderer = activeMetric === 'network_mib' || activeMetric === 'daily_traffic' ? VolumeChart : Chart;
   return (
     <Card title={title} description={description || defaultDesc} action={controls}>
       {summaryContent && (
@@ -223,7 +225,7 @@ export function HistoryChart({
       )}
       {hasValues ? (
         <Suspense fallback={<div className="loading" role="status">Loading chart…</div>}>
-          <Chart
+          <Renderer
             data={history}
             metric={activeMetric}
             label={title}
@@ -242,7 +244,7 @@ export function HistoryChart({
 export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=false, fromDay, throughDay }: { rows: Row[]; billingTimezone: string; imported?:boolean; fromDay?:string; throughDay?:string }) {
   return (
     <Suspense fallback={<div className="loading" role="status">Loading chart…</div>}>
-      <Chart data={NO_SAMPLES} dailyRows={dailyRows} dailyFrom={fromDay} dailyThrough={throughDay} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
+      <VolumeChart data={NO_SAMPLES} dailyRows={dailyRows} dailyFrom={fromDay} dailyThrough={throughDay} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
     </Suspense>
   );
 }

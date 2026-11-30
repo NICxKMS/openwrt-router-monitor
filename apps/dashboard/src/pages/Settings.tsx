@@ -275,7 +275,7 @@ export function Settings() {
         description="Change these in the router's local monitor setup. The dashboard does not report their current local values."
       >
         <div className="form-grid">
-          {['Memory queue limit', 'Log severity threshold', 'Address privacy'].map((label) => (
+          {['Memory queue limit', 'Log severity threshold'].map((label) => (
             <label key={label}>
               {label}
               <Input readOnly value="Managed on the router" aria-readonly="true" />
@@ -283,7 +283,7 @@ export function Settings() {
           ))}
         </div>
         <p className="muted small" style={{ marginTop: 12 }}>
-          These fields are not sent with cloud configuration updates. The cloud additionally redacts addresses before storage.
+          These fields are not sent with cloud configuration updates. Current agents redact log addresses before upload; the cloud also redacts before storage.
         </p>
       </Card>
 
