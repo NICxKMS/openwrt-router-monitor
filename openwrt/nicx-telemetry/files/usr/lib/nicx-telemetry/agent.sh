@@ -137,15 +137,27 @@ upload_transport() {
         echo '1 credentials' > "$STATE/upload.done.new"
         mv "$STATE/upload.done.new" "$STATE/upload.done";return 1
     fi
-    trap '[ -z "$transport_pid" ] || kill "$transport_pid" 2>/dev/null; rm -f "$STATE/auth"; exit 1' INT TERM
-    local body_bytes
+    trap '[ -z "$transport_pid" ] || kill "$transport_pid" 2>/dev/null; rm -f "$STATE/auth" "$STATE/pending.gz"; exit 1' INT TERM
+    local body_bytes original_bytes compressed_bytes body_path="$STATE/pending" encoding=identity
+    local transport_content_type=application/json
     body_bytes=$(wc -c < "$STATE/pending") || body_bytes=0
-    https --request POST --data-binary "@$STATE/pending" "$endpoint/api/v1/telemetry" > "$STATE/http.code" &
+    original_bytes=$body_bytes
+    # Negotiate only after an acknowledged upload in this agent session.
+    # Never mutate the canonical pending body used for replay.
+    if [ "${telemetry_gzip:-0}" = 1 ] && [ "$body_bytes" -ge 1024 ] &&
+       command -v gzip >/dev/null 2>&1 &&
+       timeout 3 gzip -c "$STATE/pending" > "$STATE/pending.gz" 2>/dev/null &&
+       compressed_bytes=$(wc -c < "$STATE/pending.gz") &&
+       [ "$compressed_bytes" -gt 0 ] && [ "$compressed_bytes" -le $((body_bytes*4/5)) ];then
+        body_path="$STATE/pending.gz";body_bytes=$compressed_bytes
+        encoding=gzip;transport_content_type=application/gzip
+    fi
+    https --request POST --data-binary "@$body_path" "$endpoint/api/v1/telemetry" > "$STATE/http.code" &
     transport_pid=$!
     wait "$transport_pid";result=$?
     read -r status < "$STATE/http.code"
-    rm -f "$STATE/auth" "$STATE/http.code"
-    printf '%s %s %s\n' "$result" "${status:-000}" "$body_bytes" > "$STATE/upload.done.new"
+    rm -f "$STATE/auth" "$STATE/http.code" "$STATE/pending.gz"
+    printf '%s %s %s %s %s\n' "$result" "${status:-000}" "$body_bytes" "$encoding" "$original_bytes" > "$STATE/upload.done.new"
     mv "$STATE/upload.done.new" "$STATE/upload.done"
 }
 upload_failure() {
@@ -153,9 +165,9 @@ upload_failure() {
 }
 finish_upload() {
     failed_uploads=$(( ${failed_uploads:-0} + 1 ))
-    local body_bytes=0
+    local body_bytes=0 encoding=identity supported_encoding original_bytes=0
     result=1;status=''
-    [ ! -r "$STATE/upload.done" ] || read -r result status body_bytes < "$STATE/upload.done"
+    [ ! -r "$STATE/upload.done" ] || read -r result status body_bytes encoding original_bytes < "$STATE/upload.done"
     number "$body_bytes" || body_bytes=0
     attempted_body_bytes=$((${attempted_body_bytes:-0}+body_bytes))
     rm -f "$STATE/upload.done"
@@ -189,13 +201,25 @@ finish_upload() {
         if [ "${sealed_inventory:-0}" = 1 ];then inventory_sent=1;fi
         sealed_inventory=0
         acknowledged_body_bytes=$((${acknowledged_body_bytes:-0}+body_bytes))
+        if [ "$encoding" = gzip ] && number "$original_bytes" && [ "$original_bytes" -ge "$body_bytes" ];then
+            acknowledged_body_bytes_saved=$((${acknowledged_body_bytes_saved:-0}+original_bytes-body_bytes))
+        fi
         failed_uploads=$((failed_uploads-1));successful_uploads=$(( ${successful_uploads:-0} + 1 ))
         read -r acknowledged < "$STATE/pending.drops";read -r current < "$STATE/dropped"
         echo $((current-acknowledged)) > "$STATE/dropped"
         rm -f "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot.pending" "$STATE/transport-error"
+        json_get_var supported_encoding telemetry_encoding
+        telemetry_gzip=0;[ "$supported_encoding" != gzip ] || telemetry_gzip=1
         apply_remote_config;rm -f "$STATE/response"
         uptime_now;last_success=$uptime;last_error='';return 0
     fi
+    # Compression rejection must not discard a valid pending batch.
+    case "$encoding:$status" in gzip:400|gzip:413|gzip:415)
+        telemetry_gzip=0
+        rm -f "$STATE/response" "$STATE/transport-error"
+        upload_failure compression_rejected
+        return 1;;
+    esac
     # Raw curl messages / response bodies are never sent to syslog or exposed in LuCI.
     case "$status" in
         400|413)
@@ -332,7 +356,7 @@ terminate_roots() {
 cleanup() {
     terminate_children
     snapshot_mark retrying telemetry_stopped "$(pending_snapshot_id)"
-    rm -f "$STATE/logpipe" "$STATE/auth" "$STATE/lock/pid"
+    rm -f "$STATE/logpipe" "$STATE/auth" "$STATE/pending.gz" "$STATE/lock/pid"
     rmdir "$STATE/lock" 2>/dev/null
 }
 terminate_children() {
@@ -385,6 +409,7 @@ collect_worker_health() (
     json_close_array
     json_add_double attempted_body_bytes "${attempted_body_bytes:-0}"
     json_add_double acknowledged_body_bytes "${acknowledged_body_bytes:-0}"
+    json_add_double acknowledged_body_bytes_saved "${acknowledged_body_bytes_saved:-0}"
     json_add_int successful_uploads "${successful_uploads:-0}"
     json_add_int failed_uploads "${failed_uploads:-0}"
     json_close_object;uptime_now;json_add_double monitor_health_uptime_s "$uptime"
@@ -404,10 +429,10 @@ bind_state_scope() (
     trap 'rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null' EXIT
     printf '%s\n' "$$" > "$STATE/snapshot.lock/pid" || return 1
     rm -f "$STATE/queue/"* "$STATE/logs/"* "$STATE/"*.json "$STATE/"*.dirty "$STATE/"*.consuming \
-        "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/selected" \
+        "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/pending.gz" "$STATE/selected" \
         "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
         "$STATE/auth" "$STATE/transport-error" "$STATE/http.code" "$STATE/upload.done" \
-        "$STATE/log-dropped" "$STATE/device_id" "$STATE/package-dependencies.cache" || return 1
+        "$STATE/log-dropped" "$STATE/device_id" "$STATE/package-dependencies.cache" "$STATE/packages.last" || return 1
     # Preserve monotonic sequence across a same-boot endpoint change or switch
     # back to a previous identity; resetting it can collide with accepted rows.
     printf '0\n' > "$STATE/dropped" || return 1
@@ -423,7 +448,7 @@ main() {
     agent_owner_alive "$STATE" && exit 1
     init_state || exit 1
     # Only the locked main process publishes queue records; discard interrupted copies.
-    rm -f "$STATE/queue/"*.new "$STATE/queue-sizes" "$STATE/queue-evict"
+    rm -f "$STATE/queue/"*.new "$STATE/queue-sizes" "$STATE/queue-evict" "$STATE/pending.gz" "$STATE/packages.last"
     mkdir -p "$STATE/lock" || exit 1
     trap cleanup EXIT;trap 'exit 0' INT TERM
     echo $$ > "$STATE/lock/pid" || exit 1
@@ -457,7 +482,7 @@ main() {
     printf '%s\n' "$privacy_addresses" > "$STATE/privacy_addresses"
     # Worker summaries describe this agent session only.
     rm -f "$STATE"/worker-* "$STATE/monitor-health.json" "$STATE/monitor-health.dirty"
-    attempted_body_bytes=0;acknowledged_body_bytes=0
+    attempted_body_bytes=0;acknowledged_body_bytes=0;acknowledged_body_bytes_saved=0;telemetry_gzip=0
     collect_inventory
     observe_worker detail collect_detail & detail_pid=$!
     process_pid=;wifi_pid=;probe_pid=;qdisc_pid=

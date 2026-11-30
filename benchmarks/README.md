@@ -209,3 +209,26 @@ logical bytes, all new fields null). Warmed paired medians: 6 samples 3.58 to
 complete bucket before tuple alignment/page overhead; JSON logical accounting
 has more overhead. No additional write statements. Local PGlite, not hosted
 throughput. The extra read/write work is accepted for measurement accuracy.
+
+## Upload compression and package graph storage
+
+Run python3 benchmarks/benchmark-upload-gzip.py <exported-agent-sample.json>
+with a synthetic native fixture; optional --router <authorized-ssh-host> sends
+only that fixture to gzip over SSH, without modifying the installed agent.
+Five runs each on the JIDU6111 verified exact decompression: base 6600/683 B,
+mixed 17814/3474 B, rich 40242/3736 B. The rich fixture repeats a large sparse
+report and may overestimate achievable savings; SSH wall times include
+connection overhead and are not compressor CPU timings.
+
+Run node benchmarks/benchmark-package-storage.mjs 25920 to compare a stable
+synthetic 12-service graph every six versus 30 ten-second samples. Graph
+reports fell 4320 to 864; logical bytes 55,458,534 to 46,980,966. Allocated
+relation sizes were identical (45,981,696 bytes) under PGlite. Do not claim
+physical disk savings from this result.
+
+Run node benchmarks/benchmark-toast-layout.mjs 25920 to compare explicit
+PGLZ/LZ4 and 2040/1280/1024-byte tuple targets against an already compact
+fixture. All six variants allocated 45,989,888 bytes and compressed 864
+rows, with identical decoded JSONB and indexes. No storage setting was
+changed: this fixture demonstrates no size benefit, and does not establish
+algorithm performance on hosted data.

@@ -104,6 +104,34 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(collect(),{'package_dependencies':[],'package_dependency_omitted':None})
         self.assertFalse(cache.exists())
 
+    def test_package_graph_unchanged_reports_are_throttled_but_changes_are_immediate(self):
+        (self.state/'installed').write_text('P:pkg-a\nV:1.0-r1\nD:pkg-b\n\nP:pkg-b\nV:1.0-r1\n\n')
+        (self.state/'service-roots').write_text('100 a pkg-a-1.0-r1\n200 b pkg-b-1.0-r1\n')
+        result=self.shell(r"""
+uptime_now(){ uptime="$now"; }
+check(){ collect_package_dependencies "$STATE/installed"; if [ -f "$STATE/packages.dirty" ];then echo published;else echo skipped;fi; }
+now=100;check
+# Suppression must not remove an unsent report.
+now=160;check
+rm -f "$STATE/packages.dirty"
+now=220;check
+now=399;check
+now=400;check
+rm -f "$STATE/packages.dirty"
+# A changed running package set bypasses the heartbeat.
+printf '100 a pkg-a-1.0-r1\n' > "$STATE/service-roots"
+now=460;check
+rm -f "$STATE/packages.dirty"
+# A failed source replaces an existing valid graph immediately.
+rm "$STATE/installed"
+now=470;check
+rm -f "$STATE/packages.dirty"
+now=480;check
+# Reset/restart or monotonic rollback forces publication.
+now=10;check
+""")
+        self.assertEqual(result.splitlines(),['published','published','skipped','skipped','published','published','published','skipped','published'])
+
     def test_package_graph_small_database_is_not_cached(self):
         (self.state/'installed').write_text('P:pkg-a\nV:1.0-r1\n\n')
         (self.state/'service-roots').write_text('100 a pkg-a-1.0-r1\n')
@@ -707,6 +735,48 @@ rm -f "$STATE/pending";upload_pid=123;critical_upload_due 120 && echo yes || ech
 upload_pid='';rm -f "$STATE/queue/000000001.c";critical_upload_due 120 && echo yes || echo no
 ''')
         self.assertEqual(output.splitlines(),['no','yes','no','no','no','no'])
+
+    def test_gzip_negotiation_and_plain_retry_preserve_pending_body(self):
+        self.write_tool('curl',"""#!/usr/bin/env python3
+import os,sys,gzip
+from pathlib import Path
+a=sys.argv[1:];s=Path(os.environ['NICX_STATE'])
+body=Path(a[a.index('--data-binary')+1][1:]).read_bytes()
+ctype=a[a.index('--header')+1]
+if ctype.endswith('application/gzip'): body=gzip.decompress(body)
+assert body==(s/'expected').read_bytes()
+with (s/'encodings').open('a') as f:f.write(ctype+'\\n')
+Path(a[a.index('--output')+1]).write_text((s/'reply').read_text())
+print((s/'code').read_text().strip(),end='')
+""")
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
+        payload=json.dumps({'fixture':'repetitive telemetry '*200})+'\n'
+        (self.state/'expected').write_text(payload)
+        output=self.shell(r"""
+credential="$STATE/credential";endpoint=https://fixture.workers.dev
+prepare(){ cp "$STATE/expected" "$STATE/pending";echo 0 > "$STATE/pending.drops"; }
+prepare;echo '{"accepted":true,"telemetry_encoding":"gzip"}' > "$STATE/reply";echo 200 > "$STATE/code";upload_batch
+test "$telemetry_gzip" = 1 || exit 10
+prepare;echo '{}' > "$STATE/reply";echo 415 > "$STATE/code";upload_batch
+cmp "$STATE/pending" "$STATE/expected" || exit 11
+test "$telemetry_gzip" = 0 || exit 12
+test ! -e "$STATE/pending.gz" || exit 13
+echo '{"accepted":true}' > "$STATE/reply";echo 200 > "$STATE/code";upload_batch
+test ! -e "$STATE/pending" || exit 14
+# A later successful compressed upload contributes only acknowledged savings.
+prepare;echo '{"accepted":true,"telemetry_encoding":"gzip"}' > "$STATE/reply";upload_batch
+prepare;upload_batch
+test ! -e "$STATE/pending.gz" || exit 15
+cat "$STATE/encodings"
+echo "$attempted_body_bytes:$acknowledged_body_bytes:$acknowledged_body_bytes_saved"
+""")
+        lines=output.splitlines()
+        self.assertEqual(lines[:5],['Content-Type: application/json','Content-Type: application/gzip','Content-Type: application/json','Content-Type: application/json','Content-Type: application/gzip'])
+        attempted,accepted,saved=map(int,lines[5].split(':'))
+        self.assertEqual(accepted+saved,4*len(payload))
+        self.assertGreater(saved,0)
+        self.assertGreater(attempted,accepted)
+        self.assertLess(attempted,5*len(payload))
 
     def test_background_upload_does_not_block_collection_and_acknowledges(self):
         self.write_tool('curl', '''#!/usr/bin/env python3

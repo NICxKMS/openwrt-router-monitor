@@ -29,7 +29,7 @@ export function ProcessGroups({ detail }: { detail: Row }) {
       {visibleGroups.map(g=><ProcessGroup key={JSON.stringify([g.kind,g.name])} group={g} groups={groups} dependencies={dependencies}/>)}
       {(num(detail.process_group_omitted_count) ?? 0) > 0 && <p className="small muted">{String(detail.process_group_omitted_count)} other processes included in scanned totals; {mib(num(detail.process_group_omitted_rss_kb))} RSS, {mib(num(detail.process_group_omitted_pss_kb))} measured PSS.</p>}
     </div> : <Empty title={groups.length&&search?"No matching services":"No service memory snapshot"}>{groups.length&&search?"Try a different search or clear the filter.":undefined}</Empty>}
-    <p className="small muted">USS estimates private resident memory from private clean and dirty pages (excluding separately reported huge pages). PSS apportions shared libraries and mappings across their users. Kernel, firmware and unmapped cache are not included. Independently running package dependencies are shown separately; they must not be charged twice.</p>
+    <p className="small muted">USS estimates private resident memory from private clean and dirty pages (excluding separately reported huge pages). PSS apportions shared libraries and mappings across their users. Kernel, firmware and unmapped cache are not included. Independently running package dependencies are shown separately; they must not be charged twice. Package relationships are structural snapshots, published on change or periodically; they may be older than the process measurements.</p>
   </Card>;
 }
 

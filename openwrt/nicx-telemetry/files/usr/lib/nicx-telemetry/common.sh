@@ -168,7 +168,7 @@ https() {
     valid_endpoint "$endpoint" || return 1
     exec curl --disable --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 20 \
         --max-filesize 16384 --max-redirs 0 --config "$STATE/auth" \
-        --header 'Content-Type: application/json' --output "$STATE/response" \
+        --header "Content-Type: ${transport_content_type:-application/json}" --output "$STATE/response" \
         --write-out '%{http_code}' "$@" 2> "$STATE/transport-error"
 }
 pressure_update() {

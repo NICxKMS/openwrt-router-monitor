@@ -171,7 +171,21 @@ collect_package_dependencies() (
         printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new" || exit 1
     fi
     [ ! -e "$cache.new" ] || rm -f "$cache.new"
-    mv "$STATE/packages.new" "$STATE/packages.json" && : > "$STATE/packages.dirty"
+    # The package graph is structural metadata, not a sampled counter.
+    # Keep detecting changes on every scan; avoid repeating identical graphs.
+    # Retain dirty state on a skipped publication and periodically re-emit to
+    # recover from lost samples and keep bounded historical lookback useful.
+    local last='' graph_stamp
+    uptime_now;graph_stamp=${uptime%%.*}
+    [ ! -r "$STATE/packages.last" ] || read -r last < "$STATE/packages.last"
+    if number "$graph_stamp" && number "$last" && [ "$graph_stamp" -ge "$last" ] &&
+       [ $((graph_stamp-last)) -lt 300 ] && cmp -s "$STATE/packages.new" "$STATE/packages.json";then
+        rm -f "$STATE/packages.new"
+        exit 0
+    fi
+    if mv "$STATE/packages.new" "$STATE/packages.json" && : > "$STATE/packages.dirty";then
+        printf '%s\n' "$graph_stamp" > "$STATE/packages.last"
+    fi
 )
 
 # One bounded reader, no pipeline or unbounded list of rates.

@@ -87,8 +87,9 @@ export function CollectorHealth({detail}:{detail:Row}){
   const labels:Record<string,string>={detail:'System detail',process:'Service and process scan',wifi:'Wireless',probe:'Connectivity probes',qdisc:'Queue disciplines'};
   return <Card title="Collector health" description="Latest completed worker runs and session totals. Elapsed time includes waiting for commands and is not CPU usage." action={<CollectorLag uptimeKey="monitor_health_uptime_s" label="Collector health"/>}>
     <dl className="fields">
-      <div><dt>Attempted JSON request bodies</dt><dd>{bytes(num(health.attempted_body_bytes))}</dd></div>
-      <div><dt>Acknowledged JSON request bodies</dt><dd>{bytes(num(health.acknowledged_body_bytes))}</dd></div>
+      <div><dt>Attempted request bodies</dt><dd>{bytes(num(health.attempted_body_bytes))}</dd></div>
+      <div><dt>Acknowledged request bodies</dt><dd>{bytes(num(health.acknowledged_body_bytes))}</dd></div>
+      {num(health.acknowledged_body_bytes_saved)!==null&&<div><dt>Acknowledged compression savings</dt><dd>{bytes(num(health.acknowledged_body_bytes_saved))}</dd></div>}
       <div><dt>Successful / failed uploads</dt><dd>{fmt(health.successful_uploads,'',0)} / {fmt(health.failed_uploads,'',0)}</dd></div>
     </dl>
     {workers.length?<DataTable mobileCards data={workers} columns={[
@@ -98,7 +99,7 @@ export function CollectorHealth({detail}:{detail:Row}){
       {key:'duration',label:'Last elapsed',render:(_v,r)=>{const a=num(r.started_uptime_s),b=num(r.finished_uptime_s);return fmt(a!==null&&b!==null&&b>=a?b-a:null,' s',2);}},
       {key:'exit_code',label:'Last exit'}
     ]}/>:<Empty title="No completed workers yet"/>}
-    <p className="small muted">Session counters reset when the agent restarts. A successful worker exit can still contain unavailable measurements. Body sizes include retries when attempted, but exclude headers, TLS, response traffic and other network overhead; they are not measured wire usage.</p>
+    <p className="small muted">Session counters reset when the agent restarts. A successful worker exit can still contain unavailable measurements. Body sizes reflect the prepared compressed or plain upload, include retries when attempted, but exclude headers, TLS, response traffic and other network overhead; they are not measured wire usage.</p>
   </Card>;
 }
 

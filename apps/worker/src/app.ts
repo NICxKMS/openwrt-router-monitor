@@ -35,7 +35,7 @@ export function createApp(fetcher:Fetcher=fetch){
   });
   const ingest=async(c:Context<{Bindings:Env}>)=>{
     const token=deviceToken(c.req.header('Authorization'));
-    const body=parse(batchSchema,await readJson(c.req.raw,MAX_BODY_BYTES));
+    const body=parse(batchSchema,await readJson(c.req.raw,MAX_BODY_BYTES,true));
     // Server defense in depth: agent already redacts; never persist credential-like fields.
     for(const log of body.logs){log.message=redact(log.message);log.service=redact(log.service);}
     for(const sample of body.samples){if(sample.detail)sample.detail=sanitizeJson(sample.detail) as Record<string,unknown>;}
@@ -46,7 +46,7 @@ export function createApp(fetcher:Fetcher=fetch){
     if(typeof result?.accepted!=='boolean')throw new ApiError(503,'invalid_backend_response');
     if(!result.accepted)throw new ApiError(503,result.reason==='storage_budget'?'storage_budget_exceeded':'batch_not_accepted');
     const config=configSchema.safeParse(result.config);
-    return c.json({accepted:result.accepted,duplicate:result.duplicate??false,diagnostics_accepted:typeof result.diagnostics_accepted==='boolean'?result.diagnostics_accepted:null,diagnostics_reason:['storage_budget','cloud_diagnostics_disabled','stored','no_diagnostics','historical_unknown'].includes(result.diagnostics_reason??'')?result.diagnostics_reason:undefined,diagnostics_request_id:typeof result.diagnostics_request_id==='string'&&idSchema.safeParse(result.diagnostics_request_id).success?result.diagnostics_request_id:null,config:config.success?config.data:{},server_time:new Date().toISOString()});
+    return c.json({accepted:result.accepted,telemetry_encoding:'gzip',duplicate:result.duplicate??false,diagnostics_accepted:typeof result.diagnostics_accepted==='boolean'?result.diagnostics_accepted:null,diagnostics_reason:['storage_budget','cloud_diagnostics_disabled','stored','no_diagnostics','historical_unknown'].includes(result.diagnostics_reason??'')?result.diagnostics_reason:undefined,diagnostics_request_id:typeof result.diagnostics_request_id==='string'&&idSchema.safeParse(result.diagnostics_request_id).success?result.diagnostics_request_id:null,config:config.success?config.data:{},server_time:new Date().toISOString()});
   };
   app.post('/api/v1/telemetry',ingest);
   app.get('/api/v1/device/config',async c=>{

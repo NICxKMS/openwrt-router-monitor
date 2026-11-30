@@ -85,6 +85,33 @@ describe('private API',()=>{
     expect((await app.fetch(new Request(env.APP_ORIGIN+'/api/v1/health',{headers:{Origin:beta.APP_ORIGIN}}),env)).status).toBe(403);
   });
   it('hashes credentials and uses one transactional ingestion call',async()=>{let sent:any;const fetcher=vi.fn(async (_url:any,options:any)=>{sent=JSON.parse(options.body);return Response.json({accepted:true,duplicate:false,config:{sample_interval:10}});});const r=await createApp(fetcher).fetch(request('/api/v1/telemetry',batch),env);expect(r.status).toBe(200);expect(sent.p_token_hash).toBe(await sha256(token));expect(JSON.stringify(sent)).not.toContain(token);expect(fetcher).toHaveBeenCalledTimes(1);expect(r.headers.get('Cache-Control')).toBe('no-store');});
+  it('negotiates lossless gzip telemetry and preserves the canonical ingestion body',async()=>{
+    const payload={...batch,logs:[{seq:1,uptime_s:10,observed_at:null,severity:5,service:'fixture',message:'test message',count:1}]};
+    const received:unknown[]=[];
+    const fetcher=vi.fn(async (_url:RequestInfo|URL,options?:RequestInit)=>{
+      received.push(JSON.parse(String(options?.body)));return Response.json({accepted:true,config:{}});
+    });
+    const app=createApp(fetcher);
+    const plain=await app.fetch(request('/api/v1/telemetry',payload),env);
+    expect((await plain.json() as any).telemetry_encoding).toBe('gzip');
+    const gz=await new Response(new Blob([JSON.stringify(payload)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    const compressed=new Request('https://router.nicx.me/api/v1/telemetry',{method:'POST',headers:{'Content-Type':'application/gzip',Authorization:'Bearer '+token},body:gz});
+    expect((await app.fetch(compressed,env)).status).toBe(200);
+    expect(received[1]).toEqual(received[0]);
+  });
+  it('bounds gzip input and expansion, rejects invalid streams and limits gzip to telemetry',async()=>{
+    const fetcher=vi.fn(),app=createApp(fetcher);
+    const gzip=async (value:string)=>new Response(new Blob([value]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    const send=(body:ArrayBuffer,path='/api/v1/telemetry',headers:Record<string,string>={})=>app.fetch(new Request('https://router.nicx.me'+path,{method:'POST',headers:{'Content-Type':'application/gzip',Authorization:'Bearer '+token,...headers},body}),env);
+    expect((await send(await gzip('x'.repeat(100000)))).status).toBe(413);
+    expect((await send(new ArrayBuffer(100000))).status).toBe(413);
+    expect((await send(new ArrayBuffer(20))).status).toBe(400);
+    const valid=await gzip(JSON.stringify(batch));
+    expect((await send(valid.slice(0,-6))).status).toBe(400);
+    expect((await send(valid,'/api/v1/devices/enroll')).status).toBe(415);
+    expect((await send(valid,'/api/v1/telemetry',{'Content-Encoding':'gzip'})).status).toBe(415);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it('rejects oversized streaming bodies without trusting content length',async()=>{const r=await createApp(vi.fn()).fetch(request('/api/v1/telemetry',{...batch,extra:'x'.repeat(100000)}),env);expect(r.status).toBe(413);});
   it('sanitizes logs and rejects arbitrary remote commands',async()=>{let sent:any;const fetcher=vi.fn(async(_u:any,o:any)=>{sent=JSON.parse(o.body);return Response.json({accepted:true,duplicate:false,config:{}});});const log={seq:1,uptime_s:1,observed_at:null,severity:3,service:'test',message:'password=secret 192.168.1.1',count:1};expect((await createApp(fetcher).fetch(request('/api/v1/telemetry',{...batch,logs:[log]}),env)).status).toBe(200);expect(sent.p_batch.logs[0].message).not.toContain('secret');expect(sent.p_batch.logs[0].message).not.toContain('192.168');});
   it('retries a conflicting settings save while preserving the concurrent settings',async()=>{

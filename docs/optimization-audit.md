@@ -371,3 +371,34 @@ running. This is a short existing-agent observation, not a controlled baseline
 or candidate overhead comparison. Candidate hardware measurement requires
 installation of the exact matching firmware and agent after owner approval.
 No router settings, hosted data, deployment or PR changes were made.
+
+### Upload bandwidth and repeated structural metadata
+
+Negotiated gzip is restricted to telemetry via application/gzip, with explicit
+96 KiB compressed and expanded input bounds; other API routes remain JSON-only.
+The Worker decodes to canonical JSON before existing schema, redaction and
+logical-size checks. Router fallback preserves the original pending body and
+receipt identity. Tests verify lossless ingestion equivalence, oversized
+expansion/input rejection, invalid/truncated streams, unsupported API routes,
+plain retry and acknowledged savings. Actual JIDU6111 gzip fixture reductions
+were 89.65% (6600/683 B), 80.50% (17814/3474 B), and 90.72% (40242/3736 B).
+These are synthetic body sizes, not measured WAN totals or production uploads;
+the rich fixture repeats a diagnostic report and can overstate savings. No new
+runtime package dependency; temporary RAM copy and compressor work add bounded
+overhead. Cloudflare hosted behavior still requires candidate Beta validation.
+
+Stable package dependency graphs now publish on change or a five-minute
+heartbeat (checked at the next scan), preserving dirty state, immediate
+unavailability and restart behavior. Synthetic 25,920-row fixture with
+12-service graph showed 80% fewer graph reports and 8,477,568 fewer logical
+bytes (55,458,534 to 46,980,966), but identical physical allocated size.
+This is a deliberate trade-off for structural metadata, not downsampling of
+resource gauges. Historical graph availability can be lower in short windows.
+
+Read-only hosted audit confirmed both databases default to PGLZ. Preview
+8,507 of 25,399 raw detail rows were compressed; Stable 8,938 of 25,798.
+An isolated six-variant PGlite benchmark found identical allocated size
+45,989,888 bytes under PGLZ/LZ4 and tuple targets 2040/1280/1024, with
+864 compressed detail rows per variant. Retain current compression settings;
+no evidence supports rewriting tables or adding storage machinery. No live
+changes, uploads of fixture telemetry, schema changes or deployments.

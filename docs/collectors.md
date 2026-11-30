@@ -154,7 +154,7 @@ The native service scan verifies the agent parent PID belongs to the pinned proc
 
 ### Worker health and upload body accounting
 
-The existing five scheduled background workers publish a small atomic RAM-only record on completion. A sparse health snapshot every 60 seconds (120 seconds under adaptive pressure) reports last elapsed wall time, completed runs, nonzero exits, and last exit code, plus cumulative upload attempts and acknowledged JSON body bytes. These counters reset on agent restart. A successful worker exit can still report unavailable submetrics; interrupted workers may not publish a completion record. Elapsed time includes command waits and is not CPU time. Body bytes are the prepared request body size for completed transport attempts after credential checks, not measured transmitted bytes; retries count again, and headers, TLS, responses and unrelated traffic are excluded. No extra upload, daemon, schema change or process scan is required. Small health and qdisc reports are admitted before larger diagnostics to reduce starvation. Queue files are copied to temporary names then atomically published, and process CPU baselines reset on restart.
+The existing five scheduled background workers publish a small atomic RAM-only record on completion. A sparse health snapshot every 60 seconds (120 seconds under adaptive pressure) reports last elapsed wall time, completed runs, nonzero exits, and last exit code, plus cumulative upload attempts and acknowledged request-body bytes. These counters reset on agent restart. A successful worker exit can still report unavailable submetrics; interrupted workers may not publish a completion record. Elapsed time includes command waits and is not CPU time. Body bytes are the prepared compressed or plain request body size for completed transport attempts after credential checks, not measured transmitted bytes; retries count again, and headers, TLS, responses and unrelated traffic are excluded. No extra upload, daemon, schema change or process scan is required. Small health and qdisc reports are admitted before larger diagnostics to reduce starvation. Queue files are copied to temporary names then atomically published, and process CPU baselines reset on restart.
 
 ### Wireless association interval statistics
 
@@ -247,3 +247,25 @@ netifd queries remain fresh on every collection. Baseline and public cache
 are individually atomically replaced; if parsing or publication fails the
 baseline is cleared and an unavailable network sample is published instead
 of reusing prior deltas (or the sample fails if even that cannot be written).
+
+### Upload compression and structural metadata
+
+The agent starts with JSON uploads and learns gzip support only from a
+successful acknowledged telemetry response in its current session. It uses
+the existing optional gzip command for bodies of at least 1024 bytes, with a
+three-second timeout and at least 20% savings. The canonical pending JSON
+remains immutable. A temporary compressed copy is removed after transport
+and on cleanup/startup/scope change; failures to compress use plain JSON.
+Compressed 400/413/415 responses preserve the pending body and disable gzip
+until a subsequent successful response advertises it again. Acknowledged
+compression savings count the original-minus-compressed body bytes of
+successful compressed uploads only; they do not measure total WAN bytes.
+
+The package graph is checked at every existing process scan, but an identical
+serialized report is published only after 300 seconds or on restart. Changes
+and transitions to unavailable publish immediately. The throttle preserves
+unsent dirty state; it does not establish cloud acknowledgment, and a lost
+report is repaired by a later periodic publication. The heartbeat is evaluated
+on collection, so slower/adaptive cadence may extend it. Historical ranges
+without an included graph may lack relationship detail, and the live graph can
+be older than current process gauges. Memory/CPU sampling is unchanged.

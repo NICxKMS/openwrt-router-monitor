@@ -134,3 +134,11 @@ valid CPU observations in a bucket carry validated duration provenance; older
 or incomplete buckets stay unknown. Logical budget accounting includes the
 added keys on existing rows. The API exposes the complete bucket duration and
 interval-weighted mean separately from the ordinary sample-weighted mean.
+
+Upload gzip affects router-to-Worker bodies only; the Worker restores the
+original JSON before validation, sanitization and database ingestion. It does
+not change stored row format, receipt identity or retention. Repeated package
+dependency graphs now publish on change or at a 300-second heartbeat checked
+at collection time. This lowers logical stored bytes; physical page savings
+depend on PostgreSQL's existing TOAST compression and page layout. No database
+compression settings or retention limits were changed in this cycle.
