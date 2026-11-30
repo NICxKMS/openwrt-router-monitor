@@ -87,3 +87,16 @@ The initial five paired WSL2 runs measured 724.49 ms versus 41.94 ms median
 Supabase timings, WAL measurements or physical disk savings. Integration
 tests independently count singleton budget updates and exercise rollback,
 empty deletes and foreign-key cascades.
+
+## Local database bulk-ingestion comparison
+
+Run `node benchmarks/benchmark-ingest.mjs 10`. It loads the migration
+chain preceding bulk ingestion into a disposable PGlite instance, alternates
+baseline and optimized SQL inside rolled-back transactions, and measures the
+complete ingestion RPC for a six-sample upload and a 12-sample/100-log burst.
+Raw observations, logs, rollups, billing buckets and receipts must agree;
+the logical budget must match the recomputed fixture row sizes. Budget-row
+writes are counted in a separate untimed run. Initial medians were
+7.55/6.98 ms for the ordinary batch and 18.17/11.18 ms for the burst.
+The corresponding budget updates were 16/10 and 123/12. These are local
+PGlite timings, not hosted latency, WAL or physical storage measurements.

@@ -104,3 +104,20 @@ helper is private and executable only by privileged roles. The migration
 requires brief table DDL locks when applied; no backfill or table rewrite.
 Hosted advisors and physical WAL, lock-duration and relation-size comparison
 remain deployment validation tasks; no hosted database has been modified.
+
+### Bulk ingestion accounting (local validation)
+
+`20261130122132_bulk_ingestion_writes.sql` batches raw INSERTs and log INSERTs,
+reads boot origin/watermarks from the locked boot-session upsert, and publishes
+one final receipt. The device and credential locks, rate limits, existing
+retention filtering, duplicate precedence, ordered alert evaluation and
+rollup/latest-state logic remain. Private transition-table helpers have no
+anonymous/authenticated execution grant. Local paired runs measured 7.55 to
+6.98 ms (six samples) and 18.17 to 11.18 ms (12 samples plus 100 logs), with
+budget writes falling from 16 to 10 and 123 to 12 respectively. The fixture
+checks exact logical accounting and equivalent retained data. Regression
+coverage includes duplicate identities within one request, stale watermarks,
+alert behavior, receipt writes and rollback after a malformed log. Hosted
+concurrency, WAL, physical size and advisor checks remain deployment tasks;
+no hosted database has been modified. The migration needs brief DDL locks,
+not a data backfill or table rewrite.

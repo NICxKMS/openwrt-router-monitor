@@ -54,3 +54,11 @@ This reduces repeated singleton tuple writes, particularly when deleting a
 backlog, without changing logical live-byte estimates. Physical database
 size, WAL and autovacuum behavior still require hosted measurements; existing
 allocated files do not shrink merely because this migration is applied.
+
+Raw samples and logs now insert in bounded sets (at most 12 and 100 rows,
+respectively), and their INSERT accounting uses transition relations to
+sum only actually inserted rows. Duplicate or discarded identities do not
+increase the logical budget. Alert evaluation and sparse latest-state merge
+still traverse newly accepted observations in order. The receipt is inserted
+once with its final diagnostic outcome in the same transaction. No retention,
+collection, schema payload or budget threshold changes are made.

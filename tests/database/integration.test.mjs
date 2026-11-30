@@ -521,6 +521,46 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
  }
 });
 
+test('bulk ingestion preserves duplicate precedence, watermarks, alert order and final receipts',async()=>{
+ const id=crypto.randomUUID(),credential='d'.repeat(64),session=crypto.randomUUID();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BULK INGEST FIXTURE']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ const start=Math.floor((Date.now()-120000)/60000)*60000;
+ const sample=(seq,uptime,cpu)=>({...batch(seq).samples[0],uptime_s:uptime,cpu_pct:cpu,observed_at:new Date(start+uptime*1000).toISOString()});
+ const log=(seq,message)=>({seq,uptime_s:seq,observed_at:null,severity:3,service:'kernel',message,count:1,first_at:null,last_at:null});
+ const b=batch(5,{device_id:id,boot_id:session,clock_synced:true,samples:[sample(4,40,40),sample(3,30,30),sample(3,20,20),sample(4,40,80),sample(5,50,50)],logs:[log(9,'ordinary'),log(9,'out of memory'),log(8,'ath11k restart')]});
+ await db.exec(`create temporary table ingest_writes(relation_name text,operation text);
+ create function pg_temp.track_ingest_write() returns trigger language plpgsql as $$begin
+ insert into ingest_writes values(tg_table_name,tg_op);return null;end$$;
+ create trigger test_ingest_write after insert or update on private.ingest_batches for each row execute function pg_temp.track_ingest_write();
+ create trigger test_ingest_write after insert on public.metric_samples for each statement execute function pg_temp.track_ingest_write();
+ create trigger test_ingest_write after insert on public.system_logs for each statement execute function pg_temp.track_ingest_write();`);
+ try{
+  assert.equal((await rpc('ingest_batch',[credential,b])).accepted,true);
+  assert.deepEqual(await q('select seq::int,uptime_s,cpu_pct from public.metric_samples where device_id=$1 order by seq',[id]),[{seq:3,uptime_s:20,cpu_pct:20},{seq:4,uptime_s:40,cpu_pct:40},{seq:5,uptime_s:50,cpu_pct:50}]);
+  assert.deepEqual(await q('select seq::int,message from public.system_logs where device_id=$1 order by seq',[id]),[{seq:8,message:'ath11k restart'},{seq:9,message:'ordinary'}]);
+  assert.deepEqual((await q('select rule_key from public.alerts where device_id=$1',[id])).map(x=>x.rule_key),['ath11k:'+session]);
+  assert.deepEqual(await q('select relation_name,operation from ingest_writes order by relation_name,operation'),[
+   {relation_name:'ingest_batches',operation:'INSERT'},{relation_name:'metric_samples',operation:'INSERT'},{relation_name:'system_logs',operation:'INSERT'}]);
+  assert.equal((await rpc('ingest_batch',[credential,b])).duplicate,true);
+  await q('update public.boot_sessions set discarded_through_seq=5,discarded_log_through_seq=9 where device_id=$1',[id]);
+  const late={...b,batch_id:crypto.randomUUID(),samples:[sample(2,10,99),sample(6,60,60)],logs:[log(7,'out of memory'),log(10,'normal')]};
+  await rpc('ingest_batch',[credential,late]);
+  assert.deepEqual((await q('select seq::int from public.metric_samples where device_id=$1 order by seq',[id])).map(x=>x.seq),[3,4,5,6]);
+  assert.deepEqual((await q('select seq::int from public.system_logs where device_id=$1 order by seq',[id])).map(x=>x.seq),[8,9,10]);
+  const before=(await q('select live_bytes from private.storage_budget'))[0].live_bytes;
+  const invalid={...late,batch_id:crypto.randomUUID(),samples:[sample(7,70,70)],logs:[{...log(11,'invalid'),severity:9}]};
+  await assert.rejects(rpc('ingest_batch',[credential,invalid]),/check constraint/i);
+  assert.equal((await q('select live_bytes from private.storage_budget'))[0].live_bytes,before);
+  assert.equal((await q('select count(*)::int n from public.metric_samples where device_id=$1 and seq=7',[id]))[0].n,0);
+  assert.equal((await q('select count(*)::int n from private.ingest_batches where device_id=$1 and batch_id=$2',[id,invalid.batch_id]))[0].n,0);
+  assert.equal((await q("select has_function_privilege('authenticated','private.account_storage_inserted_rows()','execute') allowed"))[0].allowed,false);
+ }finally{
+  await db.exec('drop trigger test_ingest_write on private.ingest_batches;drop trigger test_ingest_write on public.metric_samples;drop trigger test_ingest_write on public.system_logs;drop function pg_temp.track_ingest_write();drop table ingest_writes;');
+  await q('delete from public.devices where id=$1',[id]);
+ }
+});
+
 test('minute maintenance checks alerts but only runs retention every five minutes or under pressure',async()=>{
  await q("update private.maintenance_state set last_retention_at=now(),last_run_at=now() where singleton");
  const offline=(await q("insert into public.devices(owner_id,name,last_seen_at) values($1,'OFFLINE TICK',now()-interval '1 hour') returning id",[owner]))[0].id;
