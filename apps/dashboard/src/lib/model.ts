@@ -10,6 +10,7 @@ export interface Device {
   dropped_samples?: number;
   dropped_logs?: number;
   storage_degraded_at?: string | null;
+  notification_enabled_at?: string | null;
   storage_mode?: 'normal' | 'degraded' | 'blocked' | null;
   config: Record<string, unknown>;
 }

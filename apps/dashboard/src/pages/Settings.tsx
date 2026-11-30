@@ -250,7 +250,6 @@ export function Settings() {
             {[
               ['logs_enabled', 'Permit locally enabled logs', true],
               ['diagnostics_enabled', 'Permit locally enabled diagnostics', false],
-              ...(import.meta.env.VITE_MONITOR_CHANNEL==='beta'?[]:[['notifications_enabled','Opt in to Telegram alerts',false]]),
             ].map(([key, label, fallback]) => (
               <label className="check" key={String(key)}>
                 <input
@@ -266,11 +265,11 @@ export function Settings() {
             Cloud permission can stop logs or diagnostics. Enabling either here also requires permission in the router's local setup. Faster sampling
             than the local limits is not enabled remotely.
           </Notice>
-          <p className="small muted">Telegram also requires the administrator to configure a private destination. Only new incidents after opt-in are eligible; dashboard alerts remain enabled independently.</p>
           <div className="settings-save"><span className="small muted">{changed?'Unsaved collection settings':'No unsaved changes'}</span><div className="button-group"><Button disabled={!changed} onClick={()=>setConfig({...appliedConfig.current})}>Discard changes</Button><ActionSubmit variant="default" disabled={!changed} pendingLabel="Saving settings…">Save collection settings</ActionSubmit></div></div>
         </ActionForm>
       </Card>
 
+      {import.meta.env.VITE_MONITOR_CHANNEL!=='beta'&&<NotificationPreference key={deviceId}/>}
       <Card
         title="Router-local controls"
         description="Change these in the router's local monitor setup. The dashboard does not report their current local values."
@@ -432,6 +431,24 @@ export function Settings() {
       </div>
     </>
   );
+}
+
+function NotificationPreference(){
+  const {device,refresh}=useMonitor();
+  const [confirmed,setConfirmed]=useState<boolean|null>(null);
+  const enabled=confirmed??Boolean(device?.notification_enabled_at);
+  return <Card title="Telegram notifications" description="Optional cloud delivery. Dashboard incidents remain available regardless of this setting.">
+    <p className="small muted">Requires a private destination configured by the administrator. Only new incidents after opt-in are eligible. Already leased messages may finish after opting out.</p>
+    <p>{enabled?'Enabled for new incidents':'Disabled'}</p>
+    <ActionButton pendingLabel="Saving notification preference…" successMessage="Notification preference saved."
+      disabled={Boolean(device?.revoked_at)}
+      onAction={async action=>{
+        const result=await ownerApi('/api/v1/devices/'+device!.id+'/notifications',{enabled:!enabled},'POST',action.signal);
+        action.signal.throwIfAborted();
+        if(typeof result.enabled!=='boolean')throw new Error('Notification preference not confirmed');
+        setConfirmed(result.enabled);refresh(true);
+      }}>{enabled?'Disable Telegram alerts':'Enable Telegram alerts'}</ActionButton>
+  </Card>;
 }
 
 function Usage({ config, zone }: { config: Row; zone: string }) {

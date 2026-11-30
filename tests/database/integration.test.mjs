@@ -104,7 +104,7 @@ test('service operations and notification retry/claim work; maintenance keeps ad
  await rpc('maintenance',[]);
  assert.equal((await q('select sum(sample_count)::int n from public.metric_rollups where resolution_s=60'))[0].n,2);
  const usage=await rpc('resource_usage',[]); assert.ok(usage.database_bytes>0);
- await db.exec(`update public.devices set last_seen_at=now()-interval '10 minutes',config=config||jsonb_build_object('notifications_enabled',true)::jsonb where id='${device}'`);
+ await db.exec(`update public.devices set last_seen_at=now()-interval '10 minutes',notification_enabled_at=now() where id='${device}'`);
  await rpc('maintenance',[]);
  assert.equal((await q("select count(*)::int n from public.alerts where rule_key='offline' and resolved_at is null"))[0].n,1);
  const notifications=await rpc('claim_notification_attempts',[20,owner]); assert.ok(notifications.length>=1);
@@ -847,16 +847,21 @@ test('frozen history chooses retained raw and rollup tiers independently of wall
 });
 test('notification eligibility is opt-in, owner-scoped, age-limited and never replays pre-opt-in incidents',async()=>{
  const a=(await q("insert into public.devices(owner_id,name) values($1,'NOTIFY A') returning id",[owner]))[0].id;
- const b=(await q("insert into public.devices(owner_id,name,config) values($1,'NOTIFY B',jsonb_build_object('notifications_enabled',true)) returning id",[other]))[0].id;
+ const b=(await q("insert into public.devices(owner_id,name,notification_enabled_at) values($1,'NOTIFY B',now()) returning id",[other]))[0].id;
  const count=async(id)=>(await q('select count(*)::int n from private.notification_queue where device_id=$1',[id]))[0].n;
  const open=async(id,key)=>q("select private.set_alert($1,$2,true,'fixture')",[id,key]);
  try{
   await open(a,'before');
   assert.equal(await count(a),0);
   assert.equal((await q('select count(*)::int n from public.alerts where device_id=$1',[a]))[0].n,1);
-  await q("update public.devices set config=config||jsonb_build_object('notifications_enabled',true)::jsonb where id=$1",[a]);
+  await rpc('set_notification_preference',[a,owner,true]);
   await q("select private.set_alert($1,'before',false,'recovered')",[a]);
   assert.equal(await count(a),0);
+  const enabledAt=(await q('select notification_enabled_at,config from public.devices where id=$1',[a]))[0];
+  await rpc('set_notification_preference',[a,owner,true]);
+  assert.deepEqual((await q('select notification_enabled_at,config from public.devices where id=$1',[a]))[0],enabledAt);
+  assert.equal('notifications_enabled' in enabledAt.config,false);
+  await assert.rejects(rpc('set_notification_preference',[a,other,false]),{code:'42501'});
   await open(a,'eligible');
   await open(a,'expired');
   await q("update private.notification_queue set created_at=now()-interval '25 hours' where device_id=$1 and alert_id=(select id from public.alerts where device_id=$1 and rule_key='expired')",[a]);
@@ -869,14 +874,15 @@ test('notification eligibility is opt-in, owner-scoped, age-limited and never re
   const otherRows=await rpc('claim_notification_attempts',[50,other]);
   assert.deepEqual(otherRows.map(n=>n.device_id),[b]);
   assert.deepEqual(await rpc('claim_notification_attempts',[50]),[]);
-  await q("update public.devices set config=config||jsonb_build_object('notifications_enabled',false)::jsonb where id=$1",[a]);
+  await rpc('set_notification_preference',[a,owner,false]);
   await open(a,'disabled');
   assert.equal(await count(a),2);
-  await q("update public.devices set config=config||jsonb_build_object('notifications_enabled',true)::jsonb where id=$1",[a]);
+  await rpc('set_notification_preference',[a,owner,true]);
   await q("update private.notification_queue set claimed_until=null,available_at=now() where device_id=$1",[a]);
   assert.ok((await rpc('claim_notification_attempts',[50,owner])).every(n=>n.device_id!==a));
   await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'`);
   await assert.rejects(rpc('claim_notification_attempts',[50,owner]),/permission denied/);
+  await assert.rejects(rpc('set_notification_preference',[a,owner,true]),/permission denied/);
  }finally{await db.exec('reset role');await q('delete from public.devices where id in ($1,$2)',[a,b]);}
 });
 

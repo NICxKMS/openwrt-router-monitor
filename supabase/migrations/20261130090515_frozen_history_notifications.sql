@@ -78,23 +78,20 @@ grant execute on function public.raw_retention(uuid) to authenticated;
 -- A server-side timestamp prevents old or previously disabled incidents from
 -- becoming deliverable when the owner later enables notifications.
 alter table public.devices add column notification_enabled_at timestamptz;
-create function private.track_notification_opt_in() returns trigger
-language plpgsql set search_path=pg_catalog as $$
-begin
- if new.config->'notifications_enabled' is distinct from 'true'::jsonb then
-  new.notification_enabled_at:=null;
- elsif tg_op='INSERT' then new.notification_enabled_at:=now();
- elsif old.config->'notifications_enabled' is distinct from 'true'::jsonb or old.notification_enabled_at is null then
-  new.notification_enabled_at:=now();
- else new.notification_enabled_at:=old.notification_enabled_at;
- end if;
- return new;
+-- Keep notification preferences outside the strict agent configuration.
+-- Only the authenticated Worker, after checking the owner, can change this.
+create function public.set_notification_preference(p_device_id uuid,p_owner uuid,p_enabled boolean)
+returns jsonb language plpgsql security invoker set search_path=pg_catalog,public as $$
+declare enabled_at timestamptz;begin
+ if p_enabled is null then raise exception 'invalid preference' using errcode='22023';end if;
+ update public.devices set notification_enabled_at=case when p_enabled then coalesce(notification_enabled_at,now()) else null end
+ where id=p_device_id and owner_id=p_owner and revoked_at is null
+ returning notification_enabled_at into enabled_at;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ return jsonb_build_object('enabled',enabled_at is not null);
 end $$;
-create trigger notification_opt_in before insert or update of config on public.devices
- for each row execute function private.track_notification_opt_in();
-revoke execute on function private.track_notification_opt_in() from public,anon,authenticated;
--- An existing true opt-in cannot predate the new explicit delivery contract.
-update public.devices set config=config where config->'notifications_enabled'='true'::jsonb;
+revoke execute on function public.set_notification_preference(uuid,uuid,boolean) from public,anon,authenticated;
+grant execute on function public.set_notification_preference(uuid,uuid,boolean) to service_role;
 create function private.guard_notification_insert() returns trigger
 language plpgsql set search_path=pg_catalog,public,private as $$
 begin

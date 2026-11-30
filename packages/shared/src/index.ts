@@ -55,14 +55,13 @@ export const configSchema = z.object({
   log_severity:z.number().int().min(0).max(7).optional(),
   privacy_addresses:z.boolean().optional(),
   diagnostics_enabled:z.boolean().optional(),
-  notifications_enabled:z.boolean().optional(),
   retention_raw_days:z.number().int().min(1).max(7).optional(),
   retention_logs_days:z.number().int().min(1).max(14).optional(),
   monthly_quota_gb:z.number().min(0).max(100000).optional(),
   billing_day:z.number().int().min(1).max(31).optional(),
   billing_timezone:z.string().max(80).refine(value=>{if(value==="router")return true;try{new Intl.DateTimeFormat("en",{timeZone:value});return /^[A-Za-z0-9_+/-]+$/.test(value)}catch{return false}}, "Invalid billing timezone").optional(),
 }).strict();
-export const defaultConfig = Object.freeze({sample_interval:10,upload_interval:60,wifi_interval:30,process_interval:60,detail_interval:300,buffer_kb:2048,logs_enabled:true,log_severity:5,privacy_addresses:false,diagnostics_enabled:false,notifications_enabled:false,retention_raw_days:3,retention_logs_days:7,monthly_quota_gb:0,billing_day:1,billing_timezone:"router"});
+export const defaultConfig = Object.freeze({sample_interval:10,upload_interval:60,wifi_interval:30,process_interval:60,detail_interval:300,buffer_kb:2048,logs_enabled:true,log_severity:5,privacy_addresses:false,diagnostics_enabled:false,retention_raw_days:3,retention_logs_days:7,monthly_quota_gb:0,billing_day:1,billing_timezone:"router"});
 export type DeviceConfig = z.infer<typeof configSchema>;
 
 export const interfaceSchema = z.object({

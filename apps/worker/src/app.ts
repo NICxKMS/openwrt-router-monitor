@@ -82,6 +82,13 @@ export function createApp(fetcher:Fetcher=fetch){
     }
     throw new ApiError(409,'config_changed_retry');
   });
+  app.post('/api/v1/devices/:id/notifications',async c=>{
+    if(c.env.PREVIEW_FALLBACK_ORIGIN)throw new ApiError(403,'preview_notifications_disabled');
+    const db=new Database(c.env,fetcher),user=await db.user(bearer(c.req.header('Authorization'))),id=parse(idSchema,c.req.param('id'));
+    const {enabled}=parse(z.object({enabled:z.boolean()}).strict(),await readJson(c.req.raw,1024));
+    await db.ownedDevice(id,user.id);
+    return c.json(await db.rpc('set_notification_preference',{p_device_id:id,p_owner:user.id,p_enabled:enabled}));
+  });
   app.post('/api/v1/devices/:id/rotate',async c=>{
     const db=new Database(c.env,fetcher),user=await db.user(bearer(c.req.header('Authorization'))),id=parse(idSchema,c.req.param('id'));await db.ownedDevice(id,user.id);
     const token=issueToken('nxd_');await db.rpc('rotate_device_token',{p_device_id:id,p_owner_id:user.id,p_token_hash:await sha256(token)});return c.json({token});

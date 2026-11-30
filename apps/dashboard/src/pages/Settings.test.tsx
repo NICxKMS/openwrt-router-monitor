@@ -84,13 +84,13 @@ it('reads actual retained raw observations only on request',async()=>{
  expect(screen.getByText('123')).toBeVisible();
  expect(mock.rpc).toHaveBeenCalledWith('raw_retention',{p_device_id:'device-a'});
 });
-it('requires explicit Telegram opt-in and saves only the changed cloud setting',async()=>{
- mock.api.mockResolvedValue({ok:true});
+it('keeps Telegram opt-in separate from agent configuration',async()=>{
+ mock.api.mockResolvedValue({enabled:true});
  render(<ActionProvider><Settings/></ActionProvider>);
  fireEvent.click(screen.getByRole('button',{name:/^Collection & billing/}));
- const checkbox=screen.getByLabelText('Opt in to Telegram alerts');
- expect(checkbox).not.toBeChecked();
- fireEvent.click(checkbox);
- fireEvent.click(screen.getByRole('button',{name:'Save collection settings'}));
- await waitFor(()=>expect(mock.api).toHaveBeenCalledWith('/api/v1/devices/device-a/config',{notifications_enabled:true},'POST',expect.anything()));
+ expect(screen.getByRole('button',{name:'Save collection settings'})).toBeDisabled();
+ fireEvent.click(screen.getByRole('button',{name:'Enable Telegram alerts'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Disable Telegram alerts'})).toBeVisible());
+ expect(mock.api).toHaveBeenCalledWith('/api/v1/devices/device-a/notifications',{enabled:true},'POST',expect.anything());
+ expect(screen.getByRole('button',{name:'Save collection settings'})).toBeDisabled();
 });
