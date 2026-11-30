@@ -80,15 +80,60 @@ add_drop() { read -r drops < "$STATE/dropped";number "$drops" || drops=0;echo $(
 json_budget_bytes() {
     LC_ALL=C awk -v detail_only="${2:-0}" 'detail_only && !started {p=index($0,"\"detail\":");if(!p)next;$0=substr($0,p+9);started=1} {size+=length($0)+1;size+=gsub(/[:,]/,"")} END{printf "%.0f\n",size}' "$1"
 }
-queue_bytes() { du -sk "$STATE/queue" | awk '{print $1*1024}'; }
+queue_bytes() {
+    local usage
+    usage=$(du -sk "$STATE/queue") || return 1
+    usage=${usage%%[[:space:]]*}
+    number "$usage" || return 1
+    printf '%s\n' "$((usage*1024))"
+}
 trim_queue() {
-    bytes=$(queue_bytes)
-    for priority in l s c; do
-        for file in "$STATE/queue"/*."$priority"; do
-            [ "$bytes" -gt "$queue_limit" ] || return 0
+    # Do not keep a cached byte counter: allocation sizes and recovered files
+    # may differ after a restart. Only scan individual records under pressure.
+    local priority file removed=0 before
+    bytes=$(queue_bytes) || { bytes=$queue_limit;return 1; }
+    [ "$bytes" -gt "$queue_limit" ] || return 0
+    # Usually a single eviction restores the bound. Avoid a full allocation
+    # plan in that common case, but switch to bulk trimming for a backlog.
+    local first=''
+    for priority in l s c;do
+        for file in "$STATE/queue/"*."$priority";do
             [ -f "$file" ] || continue
-            rm -f "$file"; bytes=$(queue_bytes);add_drop 1
+            first=$file;break 2
         done
+    done
+    [ -n "$first" ] && rm -f "$first" && [ ! -e "$first" ] || return 1
+    add_drop 1
+    bytes=$(queue_bytes) || { bytes=$queue_limit;return 1; }
+    while [ "$bytes" -gt "$queue_limit" ];do
+        before=$bytes
+        if ! du -ak "$STATE/queue" > "$STATE/queue-sizes";then
+            rm -f "$STATE/queue-sizes";return 1
+        fi
+        # Globs give the existing priority and filename order. The planner
+        # uses measured allocated blocks, not logical JSON lengths.
+        if ! (
+            for priority in l s c;do
+                for file in "$STATE/queue/"*."$priority";do
+                    [ ! -f "$file" ] || printf '%s\n' "$file"
+                done
+            done
+        ) | LC_ALL=C awk -v root="$STATE/queue" -v limit="$queue_limit" -f "$LIB/queue-evict.awk" "$STATE/queue-sizes" - > "$STATE/queue-evict";then
+            rm -f "$STATE/queue-sizes" "$STATE/queue-evict";return 1
+        fi
+        set --
+        while IFS= read -r file;do
+            [ ! -f "$file" ] || set -- "$@" "$file"
+        done < "$STATE/queue-evict"
+        rm -f "$STATE/queue-sizes" "$STATE/queue-evict"
+        [ "$#" -gt 0 ] || return 1
+        # A partial rm failure must count only actual removals.
+        rm -f "$@"
+        removed=0
+        for file do [ -e "$file" ] || removed=$((removed+1));done
+        [ "$removed" -eq 0 ] || add_drop "$removed"
+        bytes=$(queue_bytes) || { bytes=$queue_limit;return 1; }
+        [ "$bytes" -le "$queue_limit" ] || [ "$bytes" -lt "$before" ] || return 1
     done
 }
 enqueue() {

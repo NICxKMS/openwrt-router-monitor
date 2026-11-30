@@ -32,3 +32,17 @@ current test libraries; it executes that revision's shell code. On WSL2,
 the initial paired run measured 20.74 vs 9.81 ms without logs and 141.66 vs
 31.96 ms with 100 logs. These are fixture elapsed times, not target hardware
 CPU or RAM measurements.
+
+## Host queue-trimming comparison
+
+Run `python3 benchmarks/benchmark-queue.py c46e0db` with the same
+BusyBox test shell. The script builds a fresh 240-file fixture for each
+run (80 routine logs, 80 samples, 80 critical logs; 4 KiB each), forces
+one, 60 or 120 file evictions, and checks both retained filenames and
+drop counts for equality. Ten paired runs alternate baseline and new
+order. Fixture creation is excluded; shell startup and final allocation
+verification are included. Baseline source must be trusted.
+
+The WSL2 fixture measured old/new medians of 4.76/4.60 ms for one
+eviction, 53.93/8.71 ms for 60 and 97.60/10.37 ms for 120. These are local
+elapsed times, not physical router CPU or memory measurements.

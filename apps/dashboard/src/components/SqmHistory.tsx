@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { db } from '../lib/client';
 import { useMonitor, useQuery } from '../lib/data';
 import { fmt, num, object, rows, summaryRefreshBucket, type Row, type Sample } from '../lib/model';
@@ -85,6 +85,14 @@ export function probeSeries(raw:Row[],from:number,to:number):Sample[]{
   return data.sort((a,b)=>Date.parse(String(a.bucket))-Date.parse(String(b.bucket)));
 }
 export function SqmHistory(){
+  const [open,setOpen]=useState(false);
+  return <Card title="Recent CAKE rate changes" description="Compare sampled shaping bandwidth, queue throughput and independent probe RTT over the last hour of the selected range.">
+    <button className="btn" type="button" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{open?'Close CAKE history':'Load CAKE history'}</button>
+    {open&&<History/>}
+  </Card>;
+}
+
+function History(){
   const {device,range,refreshAt}=useMonitor();
   const [selection,setSelection]=useState('');
   const end=range.live?refreshAt:Date.parse(range.to);
@@ -100,18 +108,19 @@ export function SqmHistory(){
     return {data:{raw:(data??[]) as Row[],start,end},error};
   },[device?.id,range.live,range.live?'live':range.from,range.live?'live':range.to],[range.live?summaryRefreshBucket(refreshAt):0]);
   const raw=result.data?.raw??[];
-  const observations=result.data?shaperObservations(raw.slice(0,LIMIT),result.data.start,result.data.end):[];
-  const probes=result.data?probeSeries(raw.slice(0,LIMIT),result.data.start,result.data.end):[];
+  const observations=useMemo(()=>result.data?shaperObservations(result.data.raw.slice(0,LIMIT),result.data.start,result.data.end):[],[result.data]);
+  const probes=useMemo(()=>result.data?probeSeries(result.data.raw.slice(0,LIMIT),result.data.start,result.data.end):[],[result.data]);
   const hasRtt=probes.some(p=>p.ipv4_rtt_ms!=null||p.ipv6_rtt_ms!=null||p.gateway_rtt_ms!=null);
   const options=new Map<string,string>();
   for(const o of observations)for(const q of o.queues)options.set(queueKey(q),`${String(q.interface)} · ${String(q.handle)}`);
   const key=options.has(selection)?selection:options.keys().next().value??'';
-  const data=shaperSeries(observations,key);
+  const data=useMemo(()=>shaperSeries(observations,key),[observations,key]);
   const values=data.map(d=>d.shaper_rate_mbps).filter((v):v is number=>typeof v==='number');
   const hasThroughput=data.some(d=>d.qdisc_throughput_mbps!=null);
   const hasDelay=data.some(d=>d.qdisc_avg_delay_ms!=null||d.qdisc_peak_delay_ms!=null);
   const chartRange=result.data&&Number.isFinite(result.data.start)&&Number.isFinite(result.data.end)?{from:new Date(result.data.start).toISOString(),to:new Date(result.data.end).toISOString(),live:range.live,hours:Math.min(range.hours,1)}:range;
-  return <Card title="Recent CAKE rate changes" description="Last hour within the selected time range. Compare sampled bandwidth settings, queue-accounted throughput and queue delay; intermediate changes may be missed. Live history refreshes about every two minutes.">
+  return <>
+    <p className="small muted">Intermediate changes may be missed. Live history refreshes about every two minutes while this panel is open.</p>
     <QueryState {...result} empty={!observations.length} emptyTitle="No recent shaper observations" emptyMessage="Raw rate history begins with compatible telemetry; older or pruned observations are unavailable.">
       {options.size>0?<><label className="small">Queue <select aria-label="CAKE queue history" value={key} onChange={e=>setSelection(e.target.value)}>{Array.from(options,([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
         {values.length?<div className="chart-summary"><span>Observed minimum <strong>{fmt(Math.min(...values),' Mbps',2)}</strong></span><span>Observed maximum <strong>{fmt(Math.max(...values),' Mbps',2)}</strong></span><span>Rate observations <strong>{values.length}</strong></span></div>:<Empty title="No finite shaping rates">Unlimited, unavailable and missing rates are not zero.</Empty>}
@@ -122,5 +131,5 @@ export function SqmHistory(){
       </>:<Empty title="No CAKE queue in these observations">The queries may have failed or the queues may have been removed.</Empty>}
       {raw.length>LIMIT&&<p className="notice warn">History capped to the latest {LIMIT} reports; earlier observations are not included.</p>}
     </QueryState>
-  </Card>;
+  </>;
 }

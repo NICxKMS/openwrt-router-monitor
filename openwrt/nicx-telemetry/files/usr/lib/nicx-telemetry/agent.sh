@@ -272,7 +272,9 @@ write_status() {
         case "$agent_mem" in null|'')json_add_null service_memory_bytes;;*)json_add_double service_memory_bytes "$agent_mem";;esac
         json_add_string service_memory_state "$agent_memstate"
     fi
-    json_add_int queue_bytes "$(queue_bytes)";json_add_int queue_limit_bytes "$queue_limit"
+    local measured_queue_bytes
+    if measured_queue_bytes=$(queue_bytes);then json_add_int queue_bytes "$measured_queue_bytes";else json_add_null queue_bytes;fi
+    json_add_int queue_limit_bytes "$queue_limit"
     read -r drops < "$STATE/dropped";json_add_int dropped_items "$drops"
     if [ -r "$STATE/log-dropped" ];then read -r log_dropped < "$STATE/log-dropped";json_add_int dropped_logs "$log_dropped";fi
     json_add_boolean pending "$([ -s "$STATE/pending" ] && echo 1 || echo 0)"
@@ -407,7 +409,7 @@ main() {
     agent_owner_alive "$STATE" && exit 1
     init_state || exit 1
     # Only the locked main process publishes queue records; discard interrupted copies.
-    rm -f "$STATE/queue/"*.new
+    rm -f "$STATE/queue/"*.new "$STATE/queue-sizes" "$STATE/queue-evict"
     mkdir -p "$STATE/lock" || exit 1
     trap cleanup EXIT;trap 'exit 0' INT TERM
     echo $$ > "$STATE/lock/pid" || exit 1

@@ -93,6 +93,41 @@ cat "$STATE/pending"
             size=sum(p.stat().st_size for p in retained)
             self.assertLessEqual(size,8192)
 
+    def test_pressure_eviction_preserves_priority_and_measured_allocation(self):
+        with tempfile.TemporaryDirectory() as d:
+            queue=pathlib.Path(d,'queue');queue.mkdir()
+            for suffix in ('l','s','c'):
+                for i in range(1,21):
+                    (queue/f'{i:010}.{suffix}').write_bytes(b'x'*4096)
+            r=self.shell(r"""
+init_state
+initial=$(queue_bytes);queue_limit=$((initial-25*4096))
+trim_queue || exit 41
+test "$bytes" -le "$queue_limit" || exit 42
+cat "$STATE/dropped"
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(int(r.stdout.strip()),25)
+            self.assertEqual(len(list(queue.glob('*.l'))),0)
+            self.assertEqual([p.name for p in sorted(queue.glob('*.s'))],[f'{i:010}.s' for i in range(6,21)])
+            self.assertEqual(len(list(queue.glob('*.c'))),20)
+            self.assertFalse(pathlib.Path(d,'queue-sizes').exists())
+            self.assertFalse(pathlib.Path(d,'queue-evict').exists())
+
+    def test_queue_measurement_failure_does_not_evict_or_report_zero(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+init_state;echo '{}' > "$STATE/queue/0000000001.s"
+du(){ return 1; }
+if queue_bytes;then exit 41;fi
+if trim_queue;then exit 42;fi
+test "$bytes" = "$queue_limit" || exit 43
+test -s "$STATE/queue/0000000001.s" || exit 44
+cat "$STATE/dropped"
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(r.stdout.strip(),'0')
+
     def test_credentials_never_curl_command_line(self):
         with tempfile.TemporaryDirectory() as d:
             cred=pathlib.Path(d,'credential');cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)

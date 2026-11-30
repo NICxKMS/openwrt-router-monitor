@@ -265,10 +265,15 @@ describe('structured telemetry views', () => {
     const card=screen.getByRole('heading',{name:'SQM and queue disciplines'}).closest('section')!;
     expect(within(card).getByText('25 Mbps')).toBeInTheDocument();
     expect(within(card).getByText('90 Mbps')).toBeInTheDocument();
+    expect(fixture.sparseReads).toBe(0);
+    fireEvent.click(screen.getByRole('button',{name:'Load CAKE history'}));
     await waitFor(()=>expect(screen.getByLabelText('CAKE queue history')).toBeInTheDocument());
+    expect(fixture.sparseReads).toBe(1);
     const history=screen.getByRole('heading',{name:'Recent CAKE rate changes'}).closest('section')!;
     expect(within(history).getByText('20 Mbps')).toBeInTheDocument();
     expect(within(history).getByText('25 Mbps')).toBeInTheDocument();
+    fireEvent.click(within(history).getByRole('button',{name:'Close CAKE history'}));
+    expect(within(history).queryByLabelText('CAKE queue history')).not.toBeInTheDocument();
   });
 
   it('shows last observed PHY metadata without presenting it as fixed capability',()=>{

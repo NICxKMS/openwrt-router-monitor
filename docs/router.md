@@ -94,3 +94,5 @@ The existing JSON expansion estimate, oldest-sample reservation, log priority,
 12-sample/100-log limits and immutable pending-body publication remain in
 effect. A read or staging failure does not remove queue files. Selection
 uses only local immutable queue records and does not persist new state.
+
+Queue trimming uses measured filesystem allocations. Normal admission measures the directory total once; under pressure, the common single-eviction case remeasures immediately; only if still over budget does an allocation snapshot plan oldest-first eviction by routine log, sample and critical log priority. A final directory measurement verifies the bound, with further passes only when necessary. No persistent size cache is introduced. Measurement errors are reported as unavailable in local status, and pressure handling uses a conservative full-queue assumption.

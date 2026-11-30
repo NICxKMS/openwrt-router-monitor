@@ -43,3 +43,5 @@ The browser can consume more egress than ingestion: an illustrative1,000-row×15
 ## Router RAM and failures
 
 The default total state allocation is2 MiB:1.5 MiB queue plus a reserved work/pending/log allowance. Linux tmpfs files consume RAM and disk blocks matter more than byte lengths. Runtime process RSS, child peaks and page sharing must be measured on the JIDU6111. Beta 4 parent-only status measured 1,648 KiB RSS; a low-single-digit-MiB whole-tree performance claim remains unverified. RAM queues disappear on power failure or reboot; persistent telemetry flash writes are intentionally avoided.
+
+The detailed CAKE history and service history panels fetch only while explicitly opened. Current queue, shaping-rate and service summaries remain visible without these queries. Closing a history panel cancels its in-flight request and stops its periodic refresh. Parsed historical observations are memoized across unrelated dashboard updates.
