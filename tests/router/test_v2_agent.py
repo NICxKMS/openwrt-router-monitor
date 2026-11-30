@@ -132,5 +132,98 @@ v2_structural_emit timezone '{"zone":"UTC"}' || exit 57
         self.assertNotIn('first_at',log['detail'])
         self.assertEqual(len([i for i in items if i['stream']=='structural']),2)
 
+
+    def test_slow_worker_fairness_and_skipped_slots(self):
+        result=self.shell(r'''
+printf 'cpu 60000 10000 0\nwifi 120000 30000 0\nsqm 60000 15000 0\nhardware 300000 300000 0\n' > "$STATE/policies"
+v2_choose_slow 300000 || exit 70
+echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
+v2_choose_slow 330000 || exit 71
+echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
+v2_choose_slow 360000 || exit 72
+echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
+v2_choose_slow 390000 || exit 73
+echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
+cat "$STATE/skipped"
+''')
+        self.assertEqual(result.splitlines(),['wifi','sqm','hardware','wifi','2'])
+
+    def test_batch_reserves_other_streams_and_preserves_caps(self):
+        self.shell(r'''
+printf 'cpu 60000 12 4096 k\nmemory 60000 12 1024 k\ntraffic 60000 12 4096 a\nwifi 120000 8 12288 n\nhardware 300000 4 12288 o\n' > "$STATE/limits"
+# Large core backlog would exhaust the old strictly priority-ordered seal.
+blob=$(printf '%03000d' 0)
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13;do
+  v2_emit cpu 10000 0 valid ",\"values\":{\"cpu_pct\":0,\"load1\":0},\"detail\":{\"fixture\":\"$blob\"}" || exit 74
+done
+blob=$(printf '%010000d' 0)
+for i in 1 2 3 4 5 6 7 8 9;do
+  v2_emit wifi 30000 null partial ",\"detail\":{\"fixture\":\"$blob\"}" || exit 75
+done
+v2_emit hardware 30000 null partial ',"detail":{"fixture":true}' || exit 76
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 77
+v2_emit memory 300000 null valid ',"values":{"mem_total_kb":100,"mem_available_kb":50}' || exit 78
+now_ms=300000;v2_seal || exit 79
+''')
+        batch=json.loads((self.state/'pending').read_text())
+        streams=[i['stream'] for i in batch['items']]
+        self.assertEqual(streams[0],'traffic')
+        self.assertIn('hardware',streams)
+        self.assertNotIn('memory',streams)
+        self.assertLessEqual(streams.count('cpu'),12)
+        self.assertLessEqual(streams.count('wifi'),8)
+        self.assertLessEqual(len(batch['items']),128)
+        for stream in set(streams):
+            ids=[i['seq'] for i in batch['items'] if i['stream']==stream]
+            self.assertEqual(ids,sorted(ids))
+        self.assertEqual(len((self.state/'selected').read_text().splitlines()),len(streams))
+
+    def test_bulk_eviction_preserves_priority_and_pinned_records(self):
+        self.shell(r'''
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 80
+now_ms=60000;v2_seal || exit 81
+printf 'hardware 300000 4 12288 o\n' >> "$STATE/limits"
+v2_emit cpu 20000 10000 valid ',"values":{"cpu_pct":1,"load1":0}' || exit 83
+queue_limit=$(du -sk "$STATE/spool");queue_limit=${queue_limit%%[!0-9]*};limit=$((queue_limit*1024));queue_limit=1572864
+for i in 1 2 3 4 5 6;do v2_emit hardware 30000 null partial ',"detail":{}' || exit 82;done
+queue_limit=$limit;v2_trim || exit 84
+''')
+        retained=[json.loads(p.read_text())['stream'] for p in (self.state/'spool').glob('*')]
+        self.assertIn('traffic',retained)
+        self.assertIn('cpu',retained)
+        self.assertNotIn('hardware',retained)
+        self.assertEqual(int((self.state/'lost').read_text()),6)
+
+
+    def test_pressure_defers_optional_slots_but_not_core(self):
+        result=self.shell(r'''
+printf 'pressure 60000 30000 0\nprocess_memory 120000 120000 0\n' > "$STATE/policies"
+v2_mark_attempt pressure 0 0;v2_mark_attempt process_memory 0 0
+adaptive_active=1
+v2_choose_slow 120000 || exit 85
+echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
+v2_choose_slow 120000 && exit 86
+adaptive_active=0
+v2_choose_slow 120000 || exit 87
+echo "$slow_choice"
+adaptive_active=1
+v2_choose_slow 240000 || exit 88
+echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
+''')
+        self.assertEqual(result.splitlines(),['pressure','process_memory','process_memory'])
+
+    def test_pressure_payload_preserves_both_observation_times(self):
+        self.shell(r'''
+printf 'pressure 60000 12 8192 k\n' >> "$STATE/limits"
+collect_memory_activity(){ printf '{"memory_activity":{"uptime_s":10,"window_s":null}}\n' > "$STATE/memory-activity.json"; }
+collect_softnet(){ printf '{"softnet":{"uptime_s":11,"window_s":null,"cores":[]}}\n' > "$STATE/softnet.json"; }
+uptime_now(){ uptime=12; }
+v2_capture_slow pressure && v2_finish_slow pressure || exit 89
+''')
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['source_ms'],12000)
+        self.assertEqual(item['detail']['memory_activity']['uptime_s'],10)
+        self.assertEqual(item['detail']['softnet']['uptime_s'],11)
+
 if __name__=='__main__':
     unittest.main()

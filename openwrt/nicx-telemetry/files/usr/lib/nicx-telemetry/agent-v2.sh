@@ -25,7 +25,7 @@ v2_drop() {
     local count=0
     [ ! -r "$STATE/lost" ] || read -r count < "$STATE/lost"
     v2_uint "$count" || count=0
-    [ "$count" -ge 999999999 ] || count=$((count+1))
+    count=$((count+${1:-1}));[ "$count" -le 999999999 ] || count=999999999
     printf '%s\n' "$count" > "$STATE/lost.new" && mv "$STATE/lost.new" "$STATE/lost"
 }
 v2_init() {
@@ -37,7 +37,7 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected"
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped"
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
@@ -75,29 +75,70 @@ v2_policy() {
 v2_slot() {
     # Absolute phase. At most one attempt per tick, even after a suspension.
     local span="$1" step="$2" count="$3" t="$4" phase w i
-    if [ "$count" -eq 0 ];then slot=$((t/step*step));else
+    if [ "$count" -eq 0 ];then ordinal=$((t/step));slot=$((ordinal*step));else
       w=$((t/span));phase=$((t%span));i=$((phase*count/span))
       # floor(i*span/count) can be <=phase even when inverse division rounds down.
       if [ "$((i+1))" -lt "$count" ] && [ "$(((i+1)*span/count))" -le "$phase" ];then i=$((i+1));fi
-      slot=$((w*span+i*span/count))
+      slot=$((w*span+i*span/count));ordinal=$((w*count+i))
     fi
+}
+# Keep skipped schedule slots distinct from lost queued records.
+v2_mark_attempt() {
+    local stream="$1" slot="$2" ordinal="$3" prior='' prior_slot='' skipped=0 cumulative=0
+    if [ -r "$STATE/schedule/$stream.last" ];then
+      read -r prior_slot prior < "$STATE/schedule/$stream.last"
+    fi
+    if v2_uint "$prior" && [ "$ordinal" -gt "$prior" ];then skipped=$((ordinal-prior-1));fi
+    if [ "$skipped" -gt 0 ];then
+      [ ! -r "$STATE/skipped" ] || read -r cumulative < "$STATE/skipped"
+      v2_uint "$cumulative" || cumulative=0
+      cumulative=$((cumulative+skipped));[ "$cumulative" -le 999999999 ] || cumulative=999999999
+      printf '%s\n' "$cumulative" > "$STATE/skipped.new" && mv "$STATE/skipped.new" "$STATE/skipped" || return 1
+    fi
+    printf '%s %s\n' "$slot" "$ordinal" > "$STATE/schedule/$stream.last"
+}
+# Earliest last-served slot wins; never-attempted families first. Fixed
+# registry order breaks ties only. Busy jobs are not spawned or queued.
+v2_choose_slow() {
+    local now="$1" stream span step count previous prior ordinal slot rank
+    slow_choice='';slow_rank=10000000000001
+    while read -r stream span step count;do
+      case "$stream" in cpu|memory|traffic|temperature)continue;;esac
+      v2_slot "$span" "$step" "$count" "$now"
+      previous='';prior=''
+      [ ! -r "$STATE/schedule/$stream.last" ] || read -r previous prior < "$STATE/schedule/$stream.last"
+      [ "$slot" != "$previous" ] || continue
+      # Under sustained pressure defer every other optional planned attempt.
+      # Preserve the original ordinal, so skipped attempts remain observable.
+      if [ "${adaptive_active:-0}" = 1 ] && v2_uint "$prior";then
+        case "$stream" in process_memory|hardware|filesystem)
+          [ "$((ordinal-prior))" -ge 2 ] || continue;;
+        esac
+      fi
+      rank=-1;! v2_uint "$previous" || rank=$previous
+      if [ "$rank" -lt "$slow_rank" ];then
+        slow_choice=$stream;slow_rank=$rank;slow_slot=$slot;slow_ordinal=$ordinal
+      fi
+    done < "$STATE/policies"
+    [ -n "$slow_choice" ]
 }
 v2_trim() {
     # Reserve space for the sealed body separately. Never evict a selected file.
-    local usage file class found
+    local usage file
     usage=$(du -sk "$STATE/spool") || return 1;usage=${usage%%[!0-9]*};v2_uint "$usage" || return 1
-    while [ "$((usage*1024))" -gt "$queue_limit" ];do
-      found=0
-      for class in o n k a c;do
-        for file in "$STATE/spool/"*."$class";do
-          [ -f "$file" ] || continue
-          if [ -s "$STATE/pending" ] && grep -Fxq "${file##*/}" "$STATE/selected";then continue;fi
-          rm -f "$file" || return 1;v2_drop;found=1;break 2
-        done
-      done
-      [ "$found" = 1 ] || return 1
-      usage=$(du -sk "$STATE/spool") || return 1;usage=${usage%%[!0-9]*};v2_uint "$usage" || return 1
-    done
+    [ "$((usage*1024))" -gt "$queue_limit" ] || return 0
+    local pinned=/dev/null dropped_now=0
+    [ ! -s "$STATE/pending" ] || pinned="$STATE/selected"
+    du -ak "$STATE/spool" > "$STATE/v2-queue-sizes" || return 1
+    # Build eviction plan in AWK from the same allocation snapshot.
+    LC_ALL=C awk -v root="$STATE/spool" -v limit="$queue_limit" -v pinned="$pinned" -f "$LIB/v2-queue-evict.awk" "$STATE/v2-queue-sizes" > "$STATE/v2-queue-evict" || return 1
+    while IFS= read -r file;do
+      if rm -f "$file";then dropped_now=$((dropped_now+1));else break;fi
+    done < "$STATE/v2-queue-evict"
+    rm -f "$STATE/v2-queue-sizes" "$STATE/v2-queue-evict"
+    [ "$dropped_now" -eq 0 ] || v2_drop "$dropped_now"
+    usage=$(du -sk "$STATE/spool") || return 1;usage=${usage%%[!0-9]*}
+    v2_uint "$usage" && [ "$((usage*1024))" -le "$queue_limit" ]
 }
 v2_emit() {
     # stream, actual source_ms, interval start/null, status, typed/detail JSON tail.
@@ -121,7 +162,7 @@ v2_emit() {
 }
 v2_seal() {
     [ ! -s "$STATE/pending" ] || return 0
-    local file name stream due class batch_id count=0 cost=2048 item_cost max_points used limit row heartbeat="${1:-0}"
+    local file due batch_id count=0 row heartbeat="${1:-0}"
     if [ "$heartbeat" != 1 ];then
       local ready=0 padded_now
       padded_now=$(printf '%013d' "$now_ms")
@@ -137,27 +178,12 @@ v2_seal() {
     : > "$STATE/pending.new" || return 1
     read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","batch_id":"%s","sent_uptime_ms":%s,"items":[' "$device_id" "$boot_id" "$producer_id" "$batch_id" "$now_ms" > "$STATE/pending.new" || return 1
-    # Oldest first within priority; reserve one accounting point first.
-    # Limit to 80k estimated expanded bytes, 128 items and registry per-stream caps.
-    for class in a c k n o;do
-      for file in "$STATE/spool/"*."$class";do
-        [ -f "$file" ] || continue
-        name=${file##*/};row=${name#*.};stream=${row%%.*};row=${row#*.};due=${row%%.*}
-        # Padded decimal filenames must not be parsed as octal.
-        due=$(printf '%s' "$due" | sed 's/^0*//');due=${due:-0}
-        [ "$due" -le "$now_ms" ] || continue
-        [ "$count" -lt 128 ] || break 2
-        max_points=$(awk -v s="$stream" '$1==s{print $3;exit}' "$STATE/limits")
-        used=$(awk -F. -v s="$stream" '$2==s{n++}END{print n+0}' "$STATE/selected.new")
-        [ "$used" -lt "$max_points" ] || continue
-        item_cost=$(json_budget_bytes "$file") || return 1
-        [ "$((cost+item_cost+4))" -le 80000 ] || continue
-        [ "$count" -eq 0 ] || printf ',' >> "$STATE/pending.new"
-        cat "$file" >> "$STATE/pending.new" || return 1
-        printf '%s\n' "$name" >> "$STATE/selected.new" || return 1
-        cost=$((cost+item_cost+4));count=$((count+1))
-      done
-    done
+    # Single scan of locally generated, immutable spool files.
+    set -- "$STATE/spool/"*
+    if [ -f "$1" ];then
+      count=$(LC_ALL=C awk -v limits="$STATE/limits" -v now="$now_ms" -v bodyfile="$STATE/pending.new" -v selected="$STATE/selected.new" -f "$LIB/v2-batch-select.awk" "$@") || return 1
+      v2_uint "$count" || return 1
+    fi
     [ "$count" -gt 0 ] || [ "$heartbeat" = 1 ] || { rm -f "$STATE/pending.new" "$STATE/selected.new";return 1; }
     printf ']}\n' >> "$STATE/pending.new" &&
       mv "$STATE/selected.new" "$STATE/selected" && mv "$STATE/pending.new" "$STATE/pending"
@@ -217,7 +243,7 @@ v2_register() {
     printf '1\n' > "$STATE/registered"
 }
 v2_capture() {
-    local stream="$1" source start_ms=null quality=valid value load total available duration frag rx tx previous_wall wall previous_src
+    local stream="$1" source start_ms=null quality=valid value load total available duration frag rx tx previous_wall wall previous_src queued
     v2_now;source=$now_ms;clock_now;observation_wall=$observed_at
     case "$stream" in
       cpu)
@@ -227,6 +253,7 @@ v2_capture() {
         [ "$start_ms" != null ] || value=null
         read -r load _ < /proc/loadavg;case "$load" in ''|*[!0-9.]*|*.*.*)load=null;;esac
         [ "$value" != null ] || quality=partial
+        v2_cpu_pct=$value
         read -r frag < "$STATE/cpu.json"
         v2_emit cpu "$source" "$start_ms" "$quality" ",\"values\":{\"cpu_pct\":$value,\"load1\":$load},\"detail\":{\"cpu\":$frag}";;
       memory)
@@ -235,6 +262,13 @@ v2_capture() {
         if [ "$total" = null ] || [ "$total" = 0 ];then total=null;available=null;fi
         [ "$available" != null ] || quality=partial
         read -r frag < "$STATE/memory.json"
+        # Reuse the existing hysteresis and PSS-protection flag. Core sampling
+        # and traffic accounting remain independent of optional deferral.
+        queued=$(du -sk "$STATE/spool") || queued=0
+        queued=${queued%%[!0-9]*};v2_uint "$queued" || queued=0
+        local pressure_total=$total
+        if [ "$available" = null ];then pressure_total=0;fi
+        pressure_update "${v2_cpu_pct:-null}" "$available" "$pressure_total" "$((queued*1024))" "$queue_limit"
         v2_emit memory "$source" null "$quality" ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":$available},\"detail\":$frag";;
       traffic)
         collect_network || return 1
@@ -268,12 +302,23 @@ v2_capture() {
 }
 # One slow job at a time. Only the main process queues completed results.
 v2_capture_slow() {
-    local stream="$1" path stamp fragment value cpu pid name kind total available lost
+    local stream="$1" path stamp fragment value cpu pid name kind total available lost skipped softnet pressure_bytes
     rm -f "$STATE/slow.result" "$STATE/slow.new"
     case "$stream" in
       pressure)
-        rm -f "$STATE/memory-activity.json";collect_memory_activity || return 1
-        path="$STATE/memory-activity.json";stamp='@.memory_activity.uptime_s';;
+        rm -f "$STATE/memory-activity.json" "$STATE/softnet.json"
+        collect_memory_activity || return 1
+        collect_softnet || return 1
+        IFS= read -r fragment < "$STATE/memory-activity.json" || return 1
+        IFS= read -r softnet < "$STATE/softnet.json" || return 1
+        uptime_now
+        softnet=${softnet#\{};softnet=${softnet%\}}
+        printf '%s,%s,"source_uptime_s":%s}\n' "${fragment%\}}" "$softnet" "$uptime" > "$STATE/v2-pressure.json"
+        pressure_bytes=$(json_budget_bytes "$STATE/v2-pressure.json") || return 1
+        if [ "$pressure_bytes" -gt 7800 ];then
+          printf '%s,"softnet_omitted":"combined_byte_budget","source_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/v2-pressure.json"
+        fi
+        path="$STATE/v2-pressure.json";stamp='@.source_uptime_s';;
       connectivity)rm -f "$STATE/connectivity.json";collect_connectivity || return 1;path="$STATE/connectivity.json";stamp='@.connectivity_uptime_s';;
       wifi)rm -f "$STATE/wifi.json";collect_wifi || return 1;path="$STATE/wifi.json";stamp='@.wifi_uptime_s';;
       sqm)rm -f "$STATE/qdisc.json";collect_qdiscs || return 1;path="$STATE/qdisc.json";stamp='@.qdisc_uptime_s';;
@@ -319,7 +364,8 @@ v2_capture_slow() {
       agent_health)
         lost=0;[ ! -r "$STATE/lost" ] || read -r lost < "$STATE/lost";v2_uint "$lost" || lost=0
         total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
-        uptime_now;printf '{"queue_allocated_kb":%s,"local_loss_count":%s,"source_uptime_s":%s}\n' "$total" "$lost" "$uptime" > "$STATE/v2-health.json"
+        skipped=0;[ ! -r "$STATE/skipped" ] || read -r skipped < "$STATE/skipped";v2_uint "$skipped" || skipped=0
+        uptime_now;printf '{"queue_allocated_kb":%s,"local_loss_count":%s,"skipped_slots":%s,"adaptive_active":%s,"source_uptime_s":%s}\n' "$total" "$lost" "$skipped" "${adaptive_active:-0}" "$uptime" > "$STATE/v2-health.json"
         path="$STATE/v2-health.json";stamp='@.source_uptime_s';;
       *)return 1;;
     esac
@@ -337,12 +383,14 @@ v2_finish_slow() {
     rc=$?;rm -f "$STATE/slow.result";return "$rc"
 }
 v2_status() {
-    local root="$1" lost=0 queued=0 ack=0
+    local root="$1" lost=0 queued=0 ack=0 skipped=0
     [ ! -r "$STATE/lost" ] || read -r lost < "$STATE/lost"
     [ ! -r "$STATE/last_ack" ] || read -r ack < "$STATE/last_ack"
+    [ ! -r "$STATE/skipped" ] || read -r skipped < "$STATE/skipped"
+    v2_uint "$skipped" || skipped=0
     queued=$(du -sk "$STATE/spool");queued=${queued%%[!0-9]*}
     v2_uint "$lost" || lost=0;v2_uint "$ack" || ack=0;v2_uint "$queued" || queued=0
-    printf '{"running":true,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"dropped_samples":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$boot_id" "$device_id" "$((queued*1024))" "$lost" "$ack" "${last_error:-}" > "$root/status.new" &&
+    printf '{"running":true,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$boot_id" "$device_id" "$((queued*1024))" "$lost" "$ack" "${last_error:-}" > "$root/status.new" &&
       mv "$root/status.new" "$root/status.json"
 }
 
@@ -428,7 +476,7 @@ v2_main() {
     read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
     v2_init || exit 1
     : > "$STATE/limits";: > "$STATE/policies"
-    local stream sample publish min max points max_bytes class span step count slot previous now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 heartbeat_due=0 heartbeat=0
+    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 heartbeat_due=0 heartbeat=0
     while read -r stream sample publish min max points max_bytes class;do
       if v2_policy "$stream" "$sample" "$publish" "$min" "$max" >> "$STATE/policies";then
         read -r _ span step < "$STATE/schedule/$stream.policy"
@@ -469,20 +517,19 @@ v2_main() {
         next_structural=$(((now/300000+1)*300000))
       fi
       while read -r stream span step count;do
+        case "$stream" in cpu|memory|traffic|temperature);;*)continue;;esac
         v2_slot "$span" "$step" "$count" "$now";previous=''
-        [ ! -r "$STATE/schedule/$stream.last" ] || read -r previous < "$STATE/schedule/$stream.last"
+        [ ! -r "$STATE/schedule/$stream.last" ] || read -r previous prior < "$STATE/schedule/$stream.last"
         [ "$slot" != "$previous" ] || continue
-        case "$stream" in
-          cpu|memory|traffic|temperature)
-            printf '%s\n' "$slot" > "$STATE/schedule/$stream.last"
-            v2_capture "$stream" </dev/null || v2_drop;;
-          *)
-            [ -z "$slow_pid" ] || continue
-            printf '%s\n' "$slot" > "$STATE/schedule/$stream.last"
-            slow_stream=$stream
-            (v2_capture_slow "$stream") </dev/null & slow_pid=$!;;
-        esac
+        if v2_mark_attempt "$stream" "$slot" "$ordinal";then v2_capture "$stream" </dev/null || v2_drop;else v2_drop;fi
       done < "$STATE/policies"
+      if [ -z "$slow_pid" ];then v2_now;now=$now_ms;fi
+      if [ -z "$slow_pid" ] && v2_choose_slow "$now";then
+        if v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal";then
+          slow_stream=$slow_choice
+          (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
+        else v2_drop;fi
+      fi
       v2_import_logs
       v2_now
       if [ -n "$send_pid" ] && ! kill -0 "$send_pid" 2>/dev/null;then
