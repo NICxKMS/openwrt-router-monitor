@@ -546,6 +546,7 @@ collect_worker_health;cat "$STATE/monitor-health.json"
         self.assertEqual(health['attempted_body_bytes'],6)
         self.assertEqual(health['acknowledged_body_bytes'],3)
         self.assertEqual(status['failed_uploads'],1);self.assertEqual(status['successful_uploads'],1)
+        self.assertGreaterEqual(float(status['status_uptime_s']),float(status['last_success_uptime_s']))
         self.assertGreater(status['parent_rss_kb'],0);self.assertGreaterEqual(status['parent_peak_rss_kb'],status['parent_rss_kb'])
         self.assertIsNone(status['parent_cpu_pct']);self.assertIn('parent only',status['usage_scope'])
 
@@ -688,6 +689,19 @@ cat "$STATE/dropped"
 """)
         self.assertEqual(output.strip(),'1')
         self.assertEqual(list((self.state/'queue').iterdir()),[])
+
+    def test_rpc_status_returns_router_uptime_and_preserves_cached_fields(self):
+        (self.state/'lock').mkdir()
+        (self.state/'lock'/'pid').write_text(str(os.getpid())+'\n')
+        (self.state/'status.json').write_text(json.dumps({'running':True,'status_uptime_s':'10','last_success_uptime_s':'9','snapshot':{'request_id':'fixture','state':'uploaded'}}))
+        result=self.rpc('status',{})
+        self.assertTrue(result['running'])
+        self.assertEqual(result['status_uptime_s'],'10')
+        self.assertEqual(result['last_success_uptime_s'],'9')
+        self.assertEqual(result['snapshot']['state'],'uploaded')
+        self.assertGreater(float(result['router_uptime_s']),10)
+        (self.state/'status.json').write_text('{invalid')
+        self.assertEqual(self.rpc('status',{})['error'],'local_state_unavailable')
 
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"

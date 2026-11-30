@@ -94,3 +94,32 @@ The existing JSON expansion estimate, oldest-sample reservation, log priority,
 12-sample/100-log limits and immutable pending-body publication remain in
 effect. A read or staging failure does not remove queue files. Selection
 uses only local immutable queue records and does not persist new state.
+
+## Local monitoring control center
+
+The LuCI interface is a small native control center, not a second historical dashboard.
+
+- **Overview:** independent agent state and acknowledged upload health, monotonic last-upload and status ages, queue occupancy, effective sample/upload intervals and expandable runtime counters. A failed status read leaves settings accessible and labels retained readings as non-current. The UI does not assume a running agent is connected. A local status age greater than 35 seconds or an upload age greater than the larger of 90 seconds and three effective upload intervals plus 30 seconds is an attention condition, not proof of an ISP failure. Older agents without monotonic status fields show unknown freshness.
+- **Connection:** saved origin and device identity, first-time setup guidance and separate re-enrollment and credential replacement actions. The origin is read-only in the settings form; an explicit enrollment is required to change the origin/identity. Default enrollment suggestion is the production service at https://router.nicx.me; the operator confirms the actual destination before submitting. Existing identity changes warn about discarded buffered data. Unsubmitted settings edits block enrollment, rotation and restart. The native Save & Apply and Reset controls still apply to the single settings form.
+- **Settings:** native LuCI service, collection, privacy/diagnostics and reachability tabs stay mounted across section switches. Collection descriptions explain resource tradeoffs and the reserved buffer space. Optional values are retained when their controlling option is disabled. Effective intervals can differ from local intervals because of cloud policy and adaptive protection.
+- **Diagnostics:** one latest-request state and selectable request ID, bounded snapshot choices with descriptions, local and cloud permission checks, and disabled requests during an active snapshot or unavailable/stale status. Legacy agents fall back to the locally cached permission setting; server-side checks remain authoritative. An uncertain request waits for status reconciliation. Telemetry restart is separate from snapshot requests and does not restart networking.
+
+The agent includes monotonic status generation time, local sampling/upload floors and local diagnostic permission in its existing status record. The status RPC validates and reads that record and adds router uptime. There are no new background processes, persistent files, cloud requests, RPC methods, dependencies or changes to the uploaded telemetry envelope. Visible idle polling remains every ten seconds and active-snapshot polling every five seconds; manual refresh is coalesced and hidden-tab polling is skipped.
+
+### Control-center validation
+
+The redesign was reviewed in two implementation/critique passes followed by rendered fixture screenshots. The second visual pass removed repeated instructions and snapshot feedback, tightened mobile action groups, and moved snapshots ahead of service recovery. The native form and RPC unit fixtures cover health classification, status failures, snapshot reconciliation and enrollment. A separate browser fixture exercises the actual view JavaScript and scoped CSS with a simulated LuCI form/RPC environment at 1200, 390 and 320 CSS pixels:
+
+```sh
+NICX_CHROMIUM_PATH=/path/to/chromium node tests/router/luci-browser.cjs
+```
+
+All 77 router host tests and all three browser fixture profiles passed on the development host. These are not authenticated tests against the installed Vantage theme or real native LuCI Save & Apply. The candidate must still be built and signed against the matching firmware feed, and tested on the router before release. Form edits survive section switches, not arbitrary page/browser termination. Queue and agent resource figures retain their existing scopes; the additional status serialization has not been benchmarked on hardware.
+
+### Follow-up review and configuration safety
+
+The view estimates elapsed router uptime from the browser's monotonic clock between successful status reads. Returning from a hidden tab invalidates the old reading and requires a fresh status response before snapshot controls are restored. An unrelated previous snapshot result cannot erase a newly failed request's message.
+
+Enrollment reloads the committed UCI configuration and updates the read-only identity fields without staging a duplicate identity change. Native saves cannot overlap a managed action; a failed enrollment configuration reload requires reloading LuCI before another write. Before enrollment, credential replacement or telemetry restart, check pending server-side UCI changes as well as unsubmitted form edits. Saved-but-unapplied telemetry changes block the operation. This protects the current page; independent sessions and direct shell changes remain subject to the authoritative RPC and UCI behavior.
+
+Regression validation: 77 router host tests and three Chromium fixture profiles, including hidden-tab recovery, failed-snapshot feedback retention and saved-but-unapplied settings protection. Native authenticated LuCI Save & Apply and installed-theme acceptance are still required.
