@@ -378,6 +378,22 @@ esac
                 self.assertEqual(radio['stations'],1)
                 self.assertEqual(radio['clients'],[])
 
+    def test_qdisc_snapshot_after_header_is_deferred(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":11}' > "$STATE/qdisc.json"
+: > "$STATE/qdisc.dirty"
+fixture_uptime=10;collect_sample;cat "$STATE/sample"
+test -e "$STATE/qdisc.dirty" || exit 42
+fixture_uptime=20;collect_sample;cat "$STATE/sample"
+test ! -e "$STATE/qdisc.dirty" || exit 43
+""")
+        decoder=json.JSONDecoder();first,end=decoder.raw_decode(output)
+        second=json.loads(output[end:])
+        self.assertNotIn('qdisc_uptime_s',first['detail'])
+        self.assertEqual(second['detail']['qdisc_uptime_s'],11)
+
     def test_qdisc_worker_reports_current_rate_and_failure_without_stale_data(self):
         self.write_tool('tc', """#!/bin/sh
 case "$*" in

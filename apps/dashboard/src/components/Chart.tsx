@@ -6,7 +6,7 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
 import { useMonitor } from '../lib/data';
 import { getSavedZoom, setSavedZoom, subscribeZoomReset } from '../lib/chartZoom';
-import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample } from '../lib/model';
+import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample, type TimeRange } from '../lib/model';
 
 echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
@@ -100,6 +100,7 @@ export default function Chart({
   height,
   group,
   onZoomStateChange,
+  rangeOverride,
 }: {
   data: Sample[];
   dailyRows?: Row[];
@@ -114,11 +115,12 @@ export default function Chart({
   height?: number;
   group?: string;
   onZoomStateChange?: (zoomed: boolean, scopeKey: string) => void;
+  rangeOverride?: TimeRange;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const instance = useRef<ECharts | null>(null);
   const { zone, theme, device, range:monitorRange } = useMonitor();
-  const range=metric==='daily_traffic'?undefined:monitorRange;
+  const range=metric==='daily_traffic'?undefined:rangeOverride??monitorRange;
   const [error, setError] = useState('');
   const chartGroup = group || (compare ? 'compare' : metric === 'daily_traffic' ? 'daily' : 'telemetry');
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
@@ -410,6 +412,7 @@ export default function Chart({
         ];
       } else {
         const key = metric as keyof Sample;
+        if(metric==='shaper_rate_mbps')yBounds={min:0,max:null};
         series = [
           makeLine(
             label,

@@ -43,6 +43,7 @@ import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
 import { ProcessGroups } from '../components/ProcessGroups';
 import { KernelCapabilityDetails, ServiceResources } from '../components/ServiceResources';
 import { MemoryActivity } from '../components/MemoryActivity';
+import { SqmHistory } from '../components/SqmHistory';
 import { LocalSearch, SectionHeading } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
@@ -551,6 +552,7 @@ export function Network() {
           {key:'backlog_bytes',label:'Queued bytes',render:bytes},{key:'backlog_packets',label:'Queued packets'},{key:'ecn_marks',label:'ECN marks (fq_codel)'},
         ]}/> : <Empty title="No supported queue counters" >{object(latest?.detail).qdisc_status==='query_failed'?'The kernel query failed; no current shaper reading.':object(latest?.detail).qdisc_status==='observed'?'No CAKE/fq_codel queue was observed.':'tc or a supported queue may be unavailable.'}</Empty>}
       </Card>
+      {device && object(latest?.detail).qdisc_uptime_s!==undefined && <SqmHistory />}
       <Card
         title="Daily internet usage"
         description={`Local calendar days in ${billingTimezone}. Independent of the short live chart range; only observed quarter-hour data is included. Missing coverage can understate totals.`}

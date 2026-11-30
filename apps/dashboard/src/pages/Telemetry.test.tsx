@@ -10,6 +10,7 @@ const fixture = vi.hoisted(() => ({
   clientNames: [] as { device_id: string; client_id: string; name: string }[],
   bandwidthDaily: [] as Row[],
   importedDays: [] as Row[],
+  shaperHistory: [] as Row[],
 }));
 
 vi.mock('../lib/client', () => ({
@@ -31,7 +32,7 @@ vi.mock('../lib/client', () => ({
       return Promise.resolve({data:{cycle_start:start,cycle_end:end,current:totals,previous:[]},error:null});
     },
     from: (table: string) => {
-      let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_history_days' ? fixture.importedDays : [];
+      let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_history_days' ? fixture.importedDays : table==='metric_samples'?fixture.shaperHistory:[];
       const builder = {
         select: () => builder,
         eq: (column: string, value: string) => {
@@ -46,6 +47,9 @@ vi.mock('../lib/client', () => ({
           data = data.filter((row) => String(row[column]) <= value);
           return builder;
         },
+        lt: (column: string, value: string) => {data=data.filter(row=>String(row[column])<value);return builder;},
+        not: (column: string) => {if(column==='detail->>qdisc_uptime_s')data=data.filter(row=>row.qdisc_uptime_s!=null);return builder;},
+        abortSignal: () => builder,
         order: () => builder,
         limit: (count: number) => {
           data = data.slice(0, count);
@@ -132,6 +136,7 @@ beforeEach(() => {
   fixture.clientNames = [{ device_id: 'dev-1', client_id: 'salt_client_abc', name: 'Workstation' }];
   fixture.bandwidthDaily = [];
   fixture.importedDays = [];
+  fixture.shaperHistory = [];
   fixture.monitor = {
     device: { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: {} },
     latest: sample,
@@ -188,6 +193,24 @@ describe('structured telemetry views', () => {
     expect(screen.getByText('5,180 MHz · 80 MHz')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('Workstation')).toBeInTheDocument());
     expect(screen.getAllByText('-52 dBm').length).toBeGreaterThan(0);
+  });
+
+  it('shows applied CAKE rate and selected queue history, not capacity as bandwidth',async()=>{
+    const now=Date.now();
+    const q={kind:'cake',interface:'ifb4wan',handle:'1:',bandwidth_bps:25000000,capacity_estimate_bps:90000000,rate_mode:'limited'};
+    fixture.monitor.latest={...sample,detail:{...sample.detail,qdiscs:[q],qdisc_status:'observed',qdisc_uptime_s:3600}};
+    fixture.monitor.range={from:new Date(now-3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours:1};
+    fixture.monitor.refreshAt=now;
+    fixture.shaperHistory=[{device_id:'dev-1',boot_id:'boot1',effective_at:new Date(now-20000).toISOString(),uptime_s:3580,qdisc_uptime_s:3580,qdisc_status:'observed',qdiscs:[{...q,bandwidth_bps:20000000}]},
+      {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(now-10000).toISOString(),uptime_s:3590,qdisc_uptime_s:3590,qdisc_status:'observed',qdiscs:[q]}];
+    render(<Network/>);
+    const card=screen.getByRole('heading',{name:'SQM and queue disciplines'}).closest('section')!;
+    expect(within(card).getByText('25 Mbps')).toBeInTheDocument();
+    expect(within(card).getByText('90 Mbps')).toBeInTheDocument();
+    await waitFor(()=>expect(screen.getByLabelText('CAKE queue history')).toBeInTheDocument());
+    const history=screen.getByRole('heading',{name:'Recent CAKE rate changes'}).closest('section')!;
+    expect(within(history).getByText('20 Mbps')).toBeInTheDocument();
+    expect(within(history).getByText('25 Mbps')).toBeInTheDocument();
   });
 
   it('does not present lifetime survey counters as recent utilization', () => {

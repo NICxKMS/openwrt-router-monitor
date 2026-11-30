@@ -690,3 +690,18 @@ test('historical billing includes a completed imported day before a later cutove
   assert.equal(Number(partial.current[0].unallocated_history_days),1);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });
+
+test('owner-scoped shaper history projects sparse qdisc observations without exposing other devices',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SQM HISTORY TEST') returning id",[owner]))[0].id;
+ const qdiscs=[{kind:'cake',interface:'wan',handle:'1:',bandwidth_bps:25000000,rate_mode:'limited'}];
+ const now=Date.now();
+ try{
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,1,$3,30,$4)',[id,boot,new Date(now-10000),JSON.stringify({qdisc_uptime_s:29,qdisc_status:'observed',qdiscs,unrelated:'not selected'})]);
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,2,$3,35,$4)',[id,boot,new Date(now-5000),JSON.stringify({cpu:{cores:{cpu0:1}}})]);
+  const projected=()=>q("select detail->'qdiscs' as qdiscs,detail->>'qdisc_status' as qdisc_status,detail->'qdisc_uptime_s' as qdisc_uptime_s from public.metric_samples where device_id=$1 and effective_at >= $2 and effective_at < $3 and detail->>'qdisc_uptime_s' is not null order by effective_at desc limit 481",[id,new Date(now-3600000),new Date(now)]);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  assert.deepEqual(await projected(),[{qdiscs,qdisc_status:'observed',qdisc_uptime_s:29}]);
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  assert.deepEqual(await projected(),[]);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});

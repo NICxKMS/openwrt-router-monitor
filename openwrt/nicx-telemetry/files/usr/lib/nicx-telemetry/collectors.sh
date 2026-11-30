@@ -646,7 +646,7 @@ collect_softnet() (
     mv "$STATE/softnet.new" "$STATE/softnet.json";: > "$STATE/softnet.dirty"
 )
 collect_sample() {
-    local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence
+    local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence sample_uptime qdisc_time
     uptime_now;cpu_uptime=$uptime
     awk -v state="$STATE/cpu.previous" -v uptime="$cpu_uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json"
     awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json"
@@ -658,6 +658,7 @@ collect_sample() {
         collect_softnet
     fi
     collect_network
+    sample_uptime=$uptime
     clock_now
     read -r load rest < /proc/loadavg
     temp=null
@@ -694,6 +695,17 @@ collect_sample() {
     for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
+        if [ "$part" = qdisc ];then
+            # The independent worker may publish after the sample header was observed.
+            # Defer that snapshot instead of claiming a future observation in history.
+            qdisc_time=${fragment##*\"qdisc_uptime_s\":}
+            awk -v t="$qdisc_time" -v u="$sample_uptime" 'BEGIN{if(t!~/^[0-9]+([.][0-9]+)?$/)exit 2;exit (t+0>u+0)}'
+            case $? in
+                0);;
+                1): > "$STATE/$part.dirty";continue;;
+                *)add_drop 1;continue;;
+            esac
+        fi
         size=${#fragment}
         if [ "$size" -gt 12500 ] || [ $((base_sample_size+size+4)) -gt 13500 ];then
             add_drop 1

@@ -51,6 +51,7 @@ export interface Sample {
   rx_delta_count?: number | null;
   tx_delta_count?: number | null;
   traffic_window_exact?: boolean;
+  shaper_rate_mbps?: number | null;
 }
 export interface TimeRange { from: string; to: string; live: boolean; hours: number }
 
