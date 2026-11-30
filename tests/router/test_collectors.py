@@ -20,6 +20,14 @@ class Collectors(unittest.TestCase):
             args += ['-v', f'{key}={value}']
         return subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
 
+    def test_ping_summary_distinguishes_loss_from_missing_and_single_reply(self):
+        def parse(summary):return self.run_awk('ping-summary.awk',summary).split()
+        self.assertEqual(parse('2 packets transmitted, 2 packets received, 0% packet loss\nround-trip min/avg/max = 1.0/2.0/3.0 ms\n'),['reachable','2','2','0.000','2.000','2.000'])
+        self.assertEqual(parse('2 packets transmitted, 1 received, 50% packet loss, time 1000ms\nrtt min/avg/max/mdev = 12.0/12.0/12.0/0.0 ms\n'),['reachable','2','1','50.000','12.000','-'])
+        self.assertEqual(parse('2 packets transmitted, 0 packets received, 100% packet loss\n'),['unreachable','2','0','100.000','-','-'])
+        self.assertEqual(parse('ping: permission denied\n')[0],'unknown')
+        self.assertEqual(parse('2 packets transmitted, 3 received, 0% packet loss\n')[0],'unknown')
+
     def test_softnet_cpu_ids_wrap_reset_and_queue_gauges(self):
         with tempfile.TemporaryDirectory() as d:
             state=pathlib.Path(d)/'previous'

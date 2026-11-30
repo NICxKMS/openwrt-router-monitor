@@ -41,6 +41,44 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_connectivity_disabled_is_timestamped_and_failed_probe_is_unknown(self):
+        self.write_tool('ping','#!/bin/sh\nexit 2\n')
+        output=self.shell(r"""
+uptime_now(){ uptime=20; }
+collect_connectivity;cat "$STATE/connectivity.json"
+uget(){ case "$1" in probes_enabled)echo 1;;esac; }
+# Use the fixture explicitly instead of a BusyBox applet; do not contact network.
+timeout(){ printf '%s\n' 'ping: permission denied';return 2; }
+collect_connectivity;cat "$STATE/connectivity.json"
+""")
+        first,end=json.JSONDecoder().raw_decode(output);second=json.loads(output[end:])
+        self.assertEqual(first['connectivity_uptime_s'],20)
+        self.assertEqual(first['connectivity']['reason'],'optional probes disabled')
+        ipv4=second['connectivity']['ipv4']
+        self.assertFalse(ipv4['available'])
+        self.assertNotIn('reachable',ipv4)
+        self.assertNotIn('loss_pct',ipv4)
+        self.assertEqual(ipv4['observation_uptime_s'],20)
+
+    def test_connectivity_records_measured_loss_and_rtt_without_running_network(self):
+        self.write_tool('ping','#!/bin/sh\nexit 2\n')
+        output=self.shell(r"""
+uget(){ case "$1" in probes_enabled)echo 1;;esac; }
+uptime_now(){ uptime=20; }
+timeout(){
+    case "$2" in
+        ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
+        *)return 2;;
+    esac
+}
+collect_connectivity;cat "$STATE/connectivity.json"
+""")
+        probe=json.loads(output)['connectivity']['ipv4']
+        self.assertTrue(probe['available'])
+        self.assertTrue(probe['reachable'])
+        self.assertEqual((probe['packets_sent'],probe['packets_received'],probe['loss_pct'],probe['latency_ms']),(2,1,50,20))
+        self.assertNotIn('jitter_ms',probe)
+
     def test_sealed_replay_is_identical_and_contains_wire_fields(self):
         output=self.shell('''device_id=11111111-1111-4111-8111-111111111111;boot_id=22222222-2222-4222-8222-222222222222
 printf '%s\\n' '{"seq":1,"uptime_s":10,"observed_at":null,"cpu_pct":null,"load1":0,"mem_total_kb":100,"mem_available_kb":50,"temp_c":null,"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/item"

@@ -13,6 +13,7 @@ echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipCompo
 export type ChartMode =
   | 'sqm_rate_comparison'
   | 'sqm_queue_delay'
+  | 'sqm_probe_rtt'
   | 'cpu_pct'
   | 'mem_available_mib'
   | 'mem_used_pct'
@@ -361,6 +362,13 @@ export default function Chart({
             { area: true },
           ),
         ];
+      } else if (metric === 'sqm_probe_rtt') {
+        effectiveUnit=' ms';yBounds={min:0,max:null};showLegend=true;
+        series=([
+          ['ipv4_rtt_ms','IPv4 RTT',palette.primary],
+          ['ipv6_rtt_ms','IPv6 RTT',palette.secondary],
+          ['gateway_rtt_ms','Gateway RTT',palette.mutedLine]
+        ] as const).filter(([key])=>data.some(d=>num(d[key])!==null)).map(([key,name,color])=>makeLine(name,color,seriesPoints(data.filter(d=>key in d),d=>num(d[key]))));
       } else if (metric === 'sqm_rate_comparison' || metric === 'sqm_queue_delay') {
         const delay=metric==='sqm_queue_delay';
         effectiveUnit=delay?' ms':' Mbps';

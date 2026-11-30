@@ -824,7 +824,9 @@ export function Internet() {
   const probeEntries = (['ipv4', 'ipv6', 'gateway', 'dns'] as const)
     .map((k) => [k, object(connectivity[k])] as const)
     .filter(([, p]) => Object.keys(p).length > 0);
-  const reachableCount = probeEntries.filter(([, p]) => p.reachable === true).length;
+  const measuredProbes=probeEntries.filter(([,p])=>p.available!==false&&typeof p.reachable==="boolean");
+  const reachableCount = measuredProbes.filter(([, p]) => p.reachable === true).length;
+  const unknownCount=probeEntries.length-measuredProbes.length;
   const rxMbps = rate(latest?.rx_bytes_delta, latest?.elapsed_s);
   const txMbps = rate(latest?.tx_bytes_delta, latest?.elapsed_s);
   const uplinks = rows(latest?.interfaces).filter((i) => i.role === 'wan' || i.role === 'usbwan');
@@ -834,9 +836,9 @@ export function Internet() {
       <div className="stats">
         <Stat
           label="Probe health"
-          value={probeEntries.length ? `${reachableCount} / ${probeEntries.length}` : '—'}
-          sub={probeEntries.length ? 'Probes reachable' : connectivity.reason === 'optional probes disabled' ? 'Optional probes disabled' : 'No probe results reported'}
-          tone={probeEntries.length && reachableCount < probeEntries.length ? 'warn' : probeEntries.length ? 'good' : 'default'}
+          value={measuredProbes.length ? `${reachableCount} / ${measuredProbes.length}` : '—'}
+          sub={probeEntries.length ? `Measured probes reachable${unknownCount?` · ${unknownCount} unknown`:''}` : connectivity.reason === 'optional probes disabled' ? 'Optional probes disabled' : 'No probe results reported'}
+          tone={measuredProbes.length && reachableCount < measuredProbes.length ? 'warn' : measuredProbes.length&&!unknownCount ? 'good' : 'default'}
         />
         <Stat
           label="WAN Download (Rx)"
@@ -1246,10 +1248,10 @@ function Connectivity() {
                     <strong>{label}</strong>
                     <span
                       className={`badge ${
-                        !present ? '' : probe.reachable === true ? 'good' : probe.reachable === false ? 'bad' : ''
+                        !present || probe.available===false ? '' : probe.reachable === true ? 'good' : probe.reachable === false ? 'bad' : ''
                       }`}
                     >
-                      {!present ? 'Not reported' : probe.reachable === true ? 'Reachable' : probe.reachable === false ? 'Unreachable' : 'Unknown'}
+                      {!present ? 'Not reported' : probe.available===false?'Unavailable':probe.reachable === true ? 'Reachable' : probe.reachable === false ? 'Unreachable' : 'Unknown'}
                     </span>
                   </div>
                   <strong className="probe-latency">{fmt(probe.latency_ms, ' ms')}</strong>

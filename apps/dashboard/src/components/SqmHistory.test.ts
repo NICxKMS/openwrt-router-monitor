@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/client',()=>({db:null}));
 vi.mock('../lib/data',()=>({useMonitor:vi.fn(),useQuery:vi.fn()}));
-import { queueKey, shaperObservations, shaperSeries } from './SqmHistory';
+import { queueKey, shaperObservations, shaperSeries, probeSeries } from './SqmHistory';
 const t=Date.parse('2026-11-30T04:00:00Z');
 const q={interface:'ifb4wan',handle:'1:',kind:'cake',bandwidth_bps:25000000,rate_mode:'limited'};
 const row=(offset:number,uptime:number,collector:number,queues:unknown,boot='a',status='observed')=>({effective_at:new Date(t+offset*1000).toISOString(),boot_id:boot,uptime_s:uptime,qdisc_uptime_s:collector,qdiscs:queues,qdisc_status:status});
@@ -23,6 +23,19 @@ describe('raw shaper history',()=>{
     expect(data.filter(d=>d.qdisc_throughput_mbps!=null).map(d=>d.qdisc_throughput_mbps)).toEqual([1,1,1]);
     expect(data.find(d=>d.bucket===new Date(t+25000).toISOString())?.qdisc_avg_delay_ms).toBe(0.5);
     expect(data.find(d=>d.bucket===new Date(t+40000).toISOString())?.qdisc_throughput_mbps).toBeNull();
+  });
+
+  it('keeps independently timed probe RTT and explicit gaps separate from queue measurements',()=>{
+    const raw=[
+      {...row(40,40,40,[q]),connectivity_uptime_s:39,connectivity:{ipv4:{available:true,reachable:true,latency_ms:25,observation_uptime_s:32},gateway:{available:true,reachable:true,latency_ms:2,observation_uptime_s:36}}},
+      {...row(70,70,70,[q]),connectivity_uptime_s:69,connectivity:{ipv4:{available:false,observation_uptime_s:62}}},
+      {...row(100,100,100,[q]),connectivity_uptime_s:99,connectivity:{ipv4:{available:true,reachable:true,latency_ms:33}}}
+    ];
+    const data=probeSeries(raw,t,t+180000);
+    const v4=data.filter(d=>'ipv4_rtt_ms' in d);
+    expect(v4.map(d=>d.ipv4_rtt_ms)).toEqual([25,null,null]);
+    expect(v4[0].bucket).toBe(new Date(t+32000).toISOString());
+    expect(data.find(d=>d.gateway_rtt_ms===2)?.bucket).toBe(new Date(t+36000).toISOString());
   });
 
 });

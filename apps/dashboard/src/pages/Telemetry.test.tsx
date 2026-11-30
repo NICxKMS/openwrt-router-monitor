@@ -51,6 +51,7 @@ vi.mock('../lib/client', () => ({
         },
         lt: (column: string, value: string) => {data=data.filter(row=>String(row[column])<value);return builder;},
         not: (column: string) => {if(column.startsWith('detail->>'))data=data.filter(row=>row[column.slice(9)]!=null);return builder;},
+        or: () => {data=data.filter(row=>row.qdisc_uptime_s!=null||row.connectivity_uptime_s!=null);return builder;},
         abortSignal: () => builder,
         order: () => builder,
         limit: (count: number) => {
@@ -76,7 +77,7 @@ vi.mock('../lib/data', async (importOriginal) => ({
 // Page tests verify telemetry around the chart. Canvas rendering runs in Playwright.
 vi.mock('../components/Chart', () => ({ default: () => null }));
 
-import { CPU, DNS, Memory, Network, Overview, WiFi } from './Telemetry';
+import { CPU, DNS, Internet, Memory, Network, Overview, WiFi } from './Telemetry';
 import { ActionProvider } from '../components/Actions';
 import { Interfaces } from '../components/Shared';
 
@@ -225,6 +226,16 @@ describe('structured telemetry views', () => {
     rerender(<Network/>);
     expect(within(baseline).queryByText('25 Mbps')).not.toBeInTheDocument();
     expect(within(baseline).queryByText('50 Mbps')).not.toBeInTheDocument();
+  });
+
+  it('excludes unavailable connectivity results from measured reachability',()=>{
+    fixture.monitor.latest={...sample,detail:{...sample.detail,connectivity:{ipv4:{available:true,reachable:true,latency_ms:20},ipv6:{available:false,reason:'probe_failed_or_incomplete'},gateway:{available:true,reachable:false,loss_pct:100}}}};
+    render(<Internet/>);
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    expect(screen.getByText('Measured probes reachable · 1 unknown')).toBeInTheDocument();
+    const panel=within(screen.getByRole('heading',{name:'Internet reachability'}).closest('section')!);
+    expect(panel.getByText('Unavailable')).toBeInTheDocument();
+    expect(panel.getByText('Unreachable')).toBeInTheDocument();
   });
 
   it('shows applied CAKE rate and selected queue history, not capacity as bandwidth',async()=>{

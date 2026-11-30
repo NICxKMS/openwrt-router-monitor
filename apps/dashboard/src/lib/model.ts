@@ -55,6 +55,9 @@ export interface Sample {
   qdisc_throughput_mbps?: number | null;
   qdisc_avg_delay_ms?: number | null;
   qdisc_peak_delay_ms?: number | null;
+  ipv4_rtt_ms?: number | null;
+  ipv6_rtt_ms?: number | null;
+  gateway_rtt_ms?: number | null;
   service_cpu_pct?: number | null;
   service_memory_mib?: number | null;
 }

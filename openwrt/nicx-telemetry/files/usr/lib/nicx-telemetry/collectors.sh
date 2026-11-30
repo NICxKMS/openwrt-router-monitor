@@ -638,34 +638,53 @@ collect_wifi() (
     mv "$STATE/stations.previous.new" "$STATE/stations.previous"
     mv "$STATE/survey.previous.new" "$STATE/survey.previous"
 )
-collect_connectivity() {
-    [ "$(uget probes_enabled)" = 1 ] || { echo '{"connectivity":{"reason":"optional probes disabled"}}' > "$STATE/connectivity.new";mv "$STATE/connectivity.new" "$STATE/connectivity.json";: > "$STATE/connectivity.dirty";return; }
+collect_connectivity() (
+    local family target tool rc start elapsed
     json_init;json_add_object connectivity
-    for family in ipv4 ipv6 gateway;do
-        case "$family" in
-            ipv4)target=$(uget probe_ipv4);target=${target:-1.1.1.1};case "$target" in *[!0-9.]*|'')continue;;esac;tool=ping;;
-            ipv6)target=$(uget probe_ipv6);target=${target:-2606:4700:4700::1111};case "$target" in *[!a-fA-F0-9:]*|'')continue;;esac;tool=ping6;;
-            gateway)target=$(ip -4 route show default 2>/dev/null | awk 'NR==1{print $3}');case "$target" in *[!0-9.]*|'')continue;;esac;tool=ping;;
-        esac
-        command -v "$tool" >/dev/null || continue
-        timeout 5 "$tool" -n -c 2 -W 1 "$target" > "$STATE/probe.input" 2>/dev/null
-        json_add_object "$family";json_add_boolean available 1
-        loss=$(awk -F '%' '/packet loss/{n=split($1,a," ");print a[n]}' "$STATE/probe.input")
-        case "$loss" in ''|*[!0-9.]*)json_add_boolean reachable 0;;*)json_add_double loss_pct "$loss";json_add_boolean reachable "$([ "$loss" = 100 ] && echo 0 || echo 1)";;esac
-        set -- $(awk -F '= ' '/min\/avg\/max/{split($2,a,"/");print a[2],a[3]-a[1]}' "$STATE/probe.input")
-        if [ "$#" -eq 2 ];then json_add_double latency_ms "$1";json_add_double jitter_ms "$2";fi
-        json_close_object
-    done
-    # No user/domain queries: fixed public health name only; resolution success, coarse timing.
-    if command -v nslookup >/dev/null;then
-        uptime_now;start=$uptime
-        if timeout 3 nslookup example.com >/dev/null 2>&1;then reachable=1;else reachable=0;fi
-        uptime_now;elapsed=$(awk -v a="$start" -v b="$uptime" 'BEGIN{print (b-a)*1000}')
-        json_add_object dns;json_add_boolean available 1;json_add_boolean reachable "$reachable";json_add_double latency_ms "$elapsed";json_close_object
+    if [ "$(uget probes_enabled)" != 1 ];then
+        json_add_string reason 'optional probes disabled'
+    else
+        for family in ipv4 ipv6 gateway;do
+            case "$family" in
+                ipv4)target=$(uget probe_ipv4);target=${target:-1.1.1.1};case "$target" in *[!0-9.]*|'')continue;;esac;tool=ping;;
+                ipv6)target=$(uget probe_ipv6);target=${target:-2606:4700:4700::1111};case "$target" in *[!a-fA-F0-9:]*|'')continue;;esac;tool=ping6;;
+                gateway)target=$(ip -4 route show default 2>/dev/null | awk 'NR==1{print $3}');case "$target" in *[!0-9.]*|'')continue;;esac;tool=ping;;
+            esac
+            command -v "$tool" >/dev/null || continue
+            LC_ALL=C timeout 5 "$tool" -n -c 2 -W 1 "$target" > "$STATE/probe.input" 2>/dev/null;rc=$?
+            uptime_now
+            json_add_object "$family";json_add_double observation_uptime_s "$uptime"
+            set -- $(awk -f "$LIB/ping-summary.awk" "$STATE/probe.input")
+            if { [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; } && [ "$#" -eq 6 ] && [ "$1" != unknown ];then
+                json_add_boolean available 1
+                if [ "$1" = reachable ];then json_add_boolean reachable 1;else json_add_boolean reachable 0;fi
+                json_add_int packets_sent "$2";json_add_int packets_received "$3";json_add_double loss_pct "$4"
+                [ "$5" = - ] || json_add_double latency_ms "$5"
+                [ "$6" = - ] || json_add_double jitter_ms "$6"
+            else
+                json_add_boolean available 0
+                json_add_string reason 'probe_failed_or_incomplete'
+            fi
+            json_close_object
+        done
+        # No user/domain queries: fixed public health name only.
+        if command -v nslookup >/dev/null;then
+            uptime_now;start=$uptime
+            timeout 3 nslookup example.com >/dev/null 2>&1;rc=$?
+            uptime_now;elapsed=$(awk -v a="$start" -v b="$uptime" 'BEGIN{print (b-a)*1000}')
+            json_add_object dns;json_add_double observation_uptime_s "$uptime"
+            case "$rc" in
+                0)json_add_boolean available 1;json_add_boolean reachable 1;json_add_double latency_ms "$elapsed";;
+                1|124|143)json_add_boolean available 1;json_add_boolean reachable 0;;
+                *)json_add_boolean available 0;json_add_string reason 'probe_failed_or_incomplete';;
+            esac
+            json_close_object
+        fi
+        json_add_string interpretation 'Reachability hints; ICMP may be filtered; DNS includes local caching; spread is max minus min of two successful replies.'
     fi
-    json_add_string interpretation 'Reachability hints; ICMP may be filtered; DNS includes local caching; jitter is max minus min of two probes.'
+    rm -f "$STATE/probe.input"
     json_close_object;uptime_now;json_add_double connectivity_uptime_s "$uptime";json_dump > "$STATE/connectivity.new";mv "$STATE/connectivity.new" "$STATE/connectivity.json";: > "$STATE/connectivity.dirty"
-}
+)
 # Sample cheap pressure and VM counters at a separate adaptive cadence.
 # The ordinary sample loop owns this baseline; no second daemon or blocking slow walk.
 collect_memory_activity() (
