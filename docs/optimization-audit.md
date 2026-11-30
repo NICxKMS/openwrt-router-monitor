@@ -217,3 +217,21 @@ reads. No change to other page queries, SQL, retention or sampling. The request
 count is a local simulation, not a hosted cost measurement; delayed history
 without a latest-row change waits until full reconciliation. The freshness
 deadline uses the existing reported/configured cadence. No new persistent cache.
+
+### Reduce diagnostic-page polling and initial rendering
+
+Diagnostic records now use the existing 120-second summary refresh bucket
+instead of every global telemetry tick. With a 30-second global refresh,
+steady-state scheduled diagnostic list reads decline from 120 to 30 per
+hour while the live first page remains open. Component tests verify one
+initial request, no additional reads at 30/60/90 seconds, and one at the
+120-second boundary. They also check freezing successful loaded bounds,
+current-scope exports and expanded records after refresh. Snapshot bodies
+mount only after first expansion; package-list text is deferred until its
+own expansion. User actions and manual refresh bypass the schedule. The
+full payload is retained in the response for export: no per-record network
+request or new RPC. Visited record bodies remain mounted to preserve action
+state. Offset pagination remains subject to concurrent retention deletions;
+automatic detection of a new snapshot can take roughly two minutes plus
+poll scheduling and network delay. No hosted request or browser CPU/RAM
+measurements are claimed.

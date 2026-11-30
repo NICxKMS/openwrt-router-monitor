@@ -77,3 +77,17 @@ short raw-history windows are unchanged. Older-boot or delayed observations
 that do not change the latest row may appear on the next successful full
 reconciliation, or immediately following explicit manual refresh. A stale
 router that resumes reporting may incur one serial latest/history request.
+
+### Diagnostic record refresh and rendering
+
+The received diagnostics list automatically checks on two-minute refresh
+buckets while showing the rolling first page (or less often if the global
+refresh interval is longer). Manual refresh and successful archive actions
+still request the records immediately. The last-check time is displayed.
+Paging freezes the bounds of the actual successful first-page request, not
+the newer rolling chart window. Device or window changes reset page-local
+state immediately and cancel superseded reads. Snapshot bodies mount on
+first expansion and remain mounted if subsequently collapsed so actions
+retain their state; large package-list text mounts only while expanded.
+Complete payloads are still fetched and available for page exports. No
+changes to logs/alerts cadence, server storage or diagnostic retention.

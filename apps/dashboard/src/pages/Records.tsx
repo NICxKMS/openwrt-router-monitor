@@ -15,6 +15,7 @@ import {
   ruleCategoryLabel,
   rows,
   sentenceCase,
+  summaryRefreshBucket,
   timeRangeKey,
   type Row,
   type Sample,
@@ -290,23 +291,20 @@ function QualcommSnapshot({value}:{value:unknown}){
 }
 
 export function Diagnostics() {
-  const { device, zone, range, tick } = useMonitor();
+  const { device, range } = useMonitor();
+  return <DiagnosticRecords key={JSON.stringify([device?.id,timeRangeKey(range)])}/>;
+}
+
+function DiagnosticRecords() {
+  const { device, zone, range, refreshAt } = useMonitor();
   const [page, setPage] = useState(0);
   const [revision, setRevision] = useState(0);
   const [links, setLinks] = useState<Record<string, { url: string; expiresAt: number }>>({});
   const [pagingRange, setPagingRange] = useState<TimeRange | null>(null);
-  const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
+  const [openIds, setOpenIds] = useState<Map<string,boolean>>(() => new Map());
   const [openPkgIds, setOpenPkgIds] = useState<Set<string>>(() => new Set());
   const queryRange = pagingRange || range;
   const rangeIdentity = timeRangeKey(range);
-
-  useEffect(() => {
-    setPage(0);
-    setPagingRange(null);
-    setLinks({});
-    setOpenIds(new Set());
-    setOpenPkgIds(new Set());
-  }, [device?.id, rangeIdentity]);
 
   const toggleOpen = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string, isOpen: boolean) => {
     setter((prev) => {
@@ -318,20 +316,25 @@ export function Diagnostics() {
     });
   };
 
-  const q = useQuery(
-    () =>
-      db!
+  const result = useQuery(
+    async (signal) => {
+      if(!device)return {data:{rows:[] as Row[],range:queryRange},error:null};
+      const request=db!
         .from('diagnostics')
         .select('id,device_id,boot_id,created_at,object_path,payload')
-        .eq('device_id', device!.id)
+        .eq('device_id', device.id)
         .gte('created_at', queryRange.from)
         .lte('created_at', queryRange.to)
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })
-        .range(page * 20, page * 20 + 20),
+        .range(page * 20, page * 20 + 20);
+      const {data,error}=await (typeof request.abortSignal==='function'?request.abortSignal(signal):request);
+      return {data:{rows:(data??[]) as Row[],range:queryRange},error};
+    },
     [device?.id, rangeIdentity, page],
-    [revision, range.live && !pagingRange ? tick : 0, queryRange.from, queryRange.to],
+    [revision, range.live && !pagingRange ? summaryRefreshBucket(refreshAt) : 0],
   );
+  const q={...result,data:result.data?.rows??null};
 
   return (
     <>
@@ -348,6 +351,7 @@ export function Diagnostics() {
         <p className="record-state">
           Records last checked {date(q.refreshedAt, zone, true)}
           {q.loading || q.refreshing ? ' · checking cloud records…' : ''}
+          {range.live&&!pagingRange?' · automatic check every two minutes (or slower at your refresh setting)':''}
         </p>
         <QueryState
           {...q}
@@ -360,17 +364,23 @@ export function Diagnostics() {
             const payload = object(row.payload);
             const link = links[id];
             const hardwareKind=payload.kind==='ppe'||payload.kind==='edma'?String(payload.kind).toUpperCase():null;
-            const packagesText = typeof payload.packages === 'string' ? payload.packages : null;
-            const otherPayload = Object.fromEntries(
+            const expanded=openIds.get(id)===true;
+            // Mount only visited records; closing one must not unmount its pending action.
+            const mounted=openIds.has(id);
+            const packagesText = mounted && typeof payload.packages === 'string' ? payload.packages : null;
+            const otherPayload = mounted ? Object.fromEntries(
               Object.entries(payload).filter(([k]) => k !== 'packages' && k !== 'request_id'),
-            );
+            ) : {};
 
             return (
               <details
                 className="record"
                 key={id}
-                open={openIds.has(id)}
-                onToggle={(e) => toggleOpen(setOpenIds, id, e.currentTarget.open)}
+                open={expanded}
+                onToggle={(e) => {
+                  const open=e.currentTarget.open;
+                  setOpenIds(prev=>prev.get(id)===open||(!open&&!prev.has(id))?prev:new Map(prev).set(id,open));
+                }}
               >
                 <summary>
                   <span>
@@ -384,6 +394,7 @@ export function Diagnostics() {
                     {typeof payload.request_id === 'string' ? ` · Req ${payload.request_id.slice(0, 8)}` : ''}
                   </span>
                 </summary>
+                {mounted && <>
                 {typeof payload.request_id === 'string' && (
                   <p className="record-state">
                     Router request <code>{String(payload.request_id)}</code>
@@ -402,7 +413,7 @@ export function Diagnostics() {
                     <summary style={{ cursor: 'pointer', color: 'var(--accent)', fontSize: 13 }}>
                       Installed packages ({packagesText.split('\n').filter(Boolean).length} lines)
                     </summary>
-                    <pre className="pkg-list">{packagesText}</pre>
+                    {openPkgIds.has(id) && <pre className="pkg-list">{packagesText}</pre>}
                   </details>
                 )}
                 <p className="record-state">
@@ -441,6 +452,7 @@ export function Diagnostics() {
                   )}
                   {link && <PreparedArchiveLink id={id} link={link} zone={zone} />}
                 </div>
+                </>}
               </details>
             );
           })}
@@ -460,9 +472,9 @@ export function Diagnostics() {
             Previous
           </Button>
           <Button
-            disabled={(q.data?.length || 0) <= 20 || q.loading}
+            disabled={(q.data?.length || 0) <= 20 || q.loading || q.refreshing}
             onClick={() => {
-              if (!pagingRange) setPagingRange(range);
+              if (!pagingRange && result.data) setPagingRange(result.data.range);
               setPage((p) => p + 1);
             }}
           >
