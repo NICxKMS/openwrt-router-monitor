@@ -11,7 +11,7 @@
     "dev": "pnpm --filter @nicx/dashboard dev --host 127.0.0.1",
     "dev:worker": "pnpm --filter @nicx/worker dev",
     "test": "vitest run",
-    "test:v2": "vitest run tests/shared/v2-streams.test.ts && node --test tests/database/v2-foundation.test.mjs",
+    "test:v2": "vitest run tests/shared/v2-*.test.ts && node --test tests/database/v2-*.test.mjs",
     "test:router": "python3 -m unittest discover -s tests/router -v",
     "test:database": "node tests/database/integration.test.mjs && node tests/database/schema.test.mjs",
     "typecheck": "pnpm -r typecheck",

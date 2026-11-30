@@ -1,40 +1,59 @@
-# V2 implementation — isolated foundation
+# V2 implementation — isolated database and scheduling checkpoint
 
-Branch `codex/monitor-v2` starts at the approved-design candidate `18dcb8e`.
-The completed optimization series is preserved separately in draft PR #12
-(head `cc55ff7`, dependent on #11). The parent histories diverge and the
-merge preview has conflicts. No combined validation or merge readiness is
-claimed. Reconcile all parent fixes before integration/release, including
-newer PR lifecycle guidance, privacy and frozen Beta behavior.
+Branch codex/monitor-v2 starts at the design candidate 18dcb8e.
+Optimization PR #12 depends on #11; their conflicting histories must be
+reconciled before integrated release. No combined validation claimed.
 
-This is the first implemented slice of `docs/v2-final-plan.md`, not the V2
-runtime. No current router, Worker, dashboard or migration chain invokes it.
+This checkpoint is an isolated implementation, not a deployable V2 runtime.
+No existing router, Worker, dashboard, or live migration invokes it.
 
-- `packages/shared/src/v2/streams.ts`: proposed Balanced registry for 17
-  periodic families and four event classes; pure validated interval/count
-  window functions and finite coalesced deadline preview. Per-window slot
-  helper advances missed slots, but is not yet a complete runtime scheduler
-  across windows, actual collector jobs, or policy revisions. Preview counts
-  nominal windows, not HTTP requests, actual bytes or event bursts. Item
-  byte limits and per-batch point bounds are provisional, not measured.
-- `schema/foundation.sql`: disposable schema experiment with independent
-  device/boot/producer/stream identities, typed hot fields, immutable
-  readable detail blocks and separate receipt metadata. No exposed Data API
-  configuration or real service RPC; roles are tested using PGlite. Owner
-  reads use explicit grants and RLS. Core and event identity consistency,
-  event offsets, payload validity and accepted-only block creation must be
-  enforced in the eventual transaction; table constraints alone are not a
-  complete ingestion boundary. Receipt deletion/watermark policy and exact
-  ledger overlap prevention are not implemented. No live migrations.
-- `pnpm test:v2`: run six stream-policy and five schema tests. This is a
-  targeted local test, not an end-to-end native-agent or hosted benchmark.
+## Selected compact candidate
 
-Next: evaluate a complete mixed-stream schema with realistic block directory,
-structural metadata, typed observations, full FK/index footprint and steady
-retention. Implement canonical V2 validation, atomic accepted-only admission,
-credential/rate limits, fingerprints/receipt replay, independent watermarks,
-traffic interval coverage and exact ledger, rollups and owner read contracts.
-Only then wire scheduler, router transport, Worker and UI. Verify real
-PostgreSQL/Supabase concurrent connections, advisors and exposed-schema
-configuration before generating deployable migrations. Preserve V1 until
-V2 parity, migration/restore rehearsal and owner-approved Beta validation.
+Load schema/compact-runtime.sql, compact-billing.sql, compact-live.sql,
+compact-history.sql, compact-ingest.sql and compact-reclaim.sql, in that
+order, in a disposable database only. Numeric internal producer keys,
+unified observation directory, immutable readable detail blocks, inline
+fingerprints, independent receipt retention, serialized admission and
+per-stream replay floors. The earlier foundation.sql, ingest.sql,
+reclaim.sql and compact-layout-experiment.sql are comparison prototypes,
+not additional migrations.
+
+The traffic ledger separates short-lived overlap guards from exact
+quarter-hour totals, boundary-crossing intervals and clock-unallocated
+bytes. monthly_usage_summary accepts calendar_month or billing_cycle,
+with a shared timezone and revisioned custom day (1–31, clamped per
+month). Selection does not mutate the ledger or policy. Current/previous
+periods return retained observations, not historical as-of snapshots.
+The isolated default timezone is Asia/Kolkata; runtime router timezone
+discovery and owner gateway/UI are pending. ISP quota/reset remains tied
+to billing-cycle view.
+
+Core metric history: full observations 3 days; hourly 30 days; daily
+180 days; weekly 2 years; monthly 5 years; yearly 10 years. UTC calendar
+boundaries, ISO Monday weeks, real month/year lengths; separate billing
+retention 400 days. Retention deletes expired fine buckets independently,
+not by destructive aggregation of previously rounded averages.
+Only core metric rollups are implemented; broader collector summaries,
+rate-aware caps and actual steady-state resource budgets need validation.
+
+Shared stream registry, strict V2 observation envelope and reference
+monotonic scheduler implement independent count/interval policies and
+coalesced publication previews. They do not yet drive actual collectors
+or upload jobs. Limits and defaults are provisional until hardware tests.
+
+## Validation
+
+pnpm test:v2: 16 shared tests and 27 isolated database tests across
+selected and comparison prototypes. Typecheck passed. Previous one-day
+compact benchmark (before the latest live and calendar rollup changes)
+processed 56,016 observations in 1,440 requests, 32.40 MB allocated.
+Do not extrapolate that as a validated complete lifecycle budget.
+Rebenchmark the complete candidate before selecting final schema.
+
+Next: harden clock provenance, active producer registration and read
+contracts, structural versions, event admission/alerts, per-stream
+retention and storage guards, then actual router queue/scheduler, edge
+gateway and dashboard. Real PostgreSQL concurrent connections, provider
+advisors/API exposure, firmware-matched package, private migration and
+restore rehearsal and approved Beta soak remain release gates. Do not
+apply these SQL files to any hosted environment or delete live data.

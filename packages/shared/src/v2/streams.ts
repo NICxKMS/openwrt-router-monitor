@@ -12,7 +12,7 @@ export const streams = {
   cpu: {sampleS:10,publishS:60,minSampleS:5,maxSampleS:300,maxPoints:12,maxItemBytes:4096,priority:'core',source:'proc_stat',retentionDays:3},
   memory: {sampleS:10,publishS:60,minSampleS:5,maxSampleS:300,maxPoints:12,maxItemBytes:1024,priority:'core',source:'meminfo',retentionDays:3},
   traffic: {sampleS:10,publishS:60,minSampleS:5,maxSampleS:300,maxPoints:12,maxItemBytes:4096,priority:'accounting',source:'network',retentionDays:3},
-  pressure: {sampleS:30,publishS:60,minSampleS:15,maxSampleS:900,maxPoints:12,maxItemBytes:4096,priority:'core',source:'pressure_vmstat_softnet',retentionDays:3},
+  pressure: {sampleS:30,publishS:60,minSampleS:15,maxSampleS:900,maxPoints:12,maxItemBytes:8192,priority:'core',source:'pressure_vmstat_softnet',retentionDays:3},
   temperature: {sampleS:30,publishS:60,minSampleS:10,maxSampleS:900,maxPoints:12,maxItemBytes:2048,priority:'normal',source:'thermal',retentionDays:3},
   connectivity: {sampleS:30,publishS:60,minSampleS:15,maxSampleS:900,maxPoints:12,maxItemBytes:4096,priority:'core',source:'probes',retentionDays:3},
   wifi: {sampleS:30,publishS:120,minSampleS:30,maxSampleS:900,maxPoints:8,maxItemBytes:12288,priority:'normal',source:'wireless',retentionDays:3},

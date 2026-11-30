@@ -1,0 +1,303 @@
+import {test,before,after,beforeEach} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+let db;
+const uuid=()=>crypto.randomUUID();
+const owner=uuid(),other=uuid(),device=uuid(),boot=uuid(),producer=uuid(),restart=uuid(),token='a'.repeat(64);
+const q=async(sql,params=[]) => (await db.query(sql,params)).rows;
+const registered=new Set();
+const register=async(batch,credential=token)=>(await q('select monitor_v2.register_producer($1,$2,$3,$4,$5) result',[credential,batch.device_id,batch.boot_id,batch.producer_id,batch.sent_uptime_ms]))[0].result;
+const ingest=async(batch,credential=token)=>{
+ const key=batch.boot_id+':'+batch.producer_id;
+ if(credential===token&&!registered.has(key)){
+  await register(batch,credential);registered.add(key);
+ }
+ return (await q('select monitor_v2.ingest($1,$2::jsonb) result',[credential,JSON.stringify(batch)]))[0].result;
+};
+const envelope=(items,extra={})=>({schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:uuid(),sent_uptime_ms:60000,items,...extra});
+const item=(stream,seq,source_ms,extra={})=>({stream,seq,source_ms,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',...extra});
+const cpu=(seq=1,src=10000)=>item('cpu',seq,src,{interval_start_ms:src-10000,values:{cpu_pct:30,load1:0.1},detail:{cores:[20,40]}});
+const traffic=(seq,start,end,rx='18446744073709551615',tx='0')=>item('traffic',seq,end,{interval_start_ms:start,values:{rx_bytes_delta:rx,tx_bytes_delta:tx}});
+const count=async table=>(await q('select count(*)::int n from monitor_v2.'+table))[0].n;
+before(async()=>{
+ db=new PGlite();
+ await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
+ await q('insert into auth.users values($1),($2)',[owner,other]);
+ for(const file of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-ingest.sql','compact-reclaim.sql'])await db.exec(readFileSync(new URL('../../v2/schema/'+file,import.meta.url),'utf8'));
+ await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,token]);
+});
+beforeEach(async()=>{await db.exec('reset role');await q('update monitor_v2.credentials set window_count=0');await db.exec('set role service_role')});
+after(async()=>{await db?.close()});
+test('atomic mixed stream ingestion, accepted-only blocks, exact replay',async()=>{
+ const batch=envelope([cpu(),item('wifi',1,30000,{detail:{stations:[]}}),item('memory',1,10000,{values:{mem_total_kb:444272,mem_available_kb:120000}}),traffic(1,0,10000)]);
+ const ack=await ingest(batch);
+ assert.deepEqual(ack.items.map(x=>x.status),['stored','stored','stored','stored']);
+ assert.deepEqual(await ingest(batch),ack);
+ assert.equal(await count('observations'),4);
+ assert.equal(await count('observation_blocks'),1);
+ const block=(await q('select items from monitor_v2.observation_blocks'))[0].items;
+ assert.deepEqual(block.map(x=>x.stream),['cpu','wifi']);
+ assert.equal((await q('select rx_bytes::text n from monitor_v2.traffic_intervals'))[0].n,'18446744073709551615');
+ await assert.rejects(ingest({...batch,sent_uptime_ms:61000}),/changed batch replay/);
+ const partial=await ingest(envelope([cpu(),item('wifi',2,60000,{detail:{stations:[]}})]));
+ assert.deepEqual(partial.items.map(x=>x.status),['duplicate','stored']);
+ assert.equal((await q('select items from monitor_v2.observation_blocks where id=(select id from monitor_v2.receipts where batch_id=$1)',[partial.batch_id]))[0].items.length,1);
+});
+test('same-boot producer restarts and delayed stream observations',async()=>{
+ const reply=await ingest(envelope([cpu(),traffic(1,5000,15000),traffic(2,10000,20000),item('wifi',1,10000,{detail:{stations:[]}})],{producer_id:restart}));
+ assert.deepEqual(reply.items.map(x=>x.status),['stored','rejected','stored','stored']);
+ assert.equal(reply.items[1].reason,'traffic_overlap');
+ assert.equal(await count('traffic_intervals'),2);
+ // A delayed observation of a different family is not blocked by higher seq.
+ const late=await ingest(envelope([item('wifi',0,5000,{detail:{stations:[]}})]));
+ assert.equal(late.items[0].status,'stored');
+});
+test('changed item identity or malformed core row aborts all writes',async()=>{
+ const before=[await count('receipts'),await count('observations'),await count('observation_blocks'),await count('traffic_intervals')];
+ await assert.rejects(ingest(envelope([traffic(30,20000,30000),{...cpu(),values:{cpu_pct:60,load1:0.1}}])),/changed item replay/);
+ await assert.rejects(ingest(envelope([traffic(31,20000,30000),item('memory',55,20000,{values:{mem_total_kb:10,mem_available_kb:20}})])),/check constraint/);
+ assert.deepEqual([await count('receipts'),await count('observations'),await count('observation_blocks'),await count('traffic_intervals')],before);
+});
+test('invalid credentials and non-service roles cannot ingest',async()=>{
+ await assert.rejects(ingest(envelope([]),'b'.repeat(64)),/invalid credential/);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ await assert.rejects(ingest(envelope([])),/permission denied/);
+ await assert.rejects(q('select fingerprint from monitor_v2.observations'),/permission denied/);
+ assert.equal(await count('traffic_intervals'),2);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ assert.equal(await count('traffic_intervals'),0);
+});
+test('stale boot anchors reject new items',async()=>{
+ await db.exec('reset role');
+ await q("update monitor_v2.boot_anchors set estimated_boot_at=now()-interval '9 days' where device_id=$1 and boot_id=$2",[device,boot]);
+ await db.exec('set role service_role');
+ assert.equal((await ingest(envelope([cpu(50,20000)]))).items[0].reason,'admission_time');
+});
+test('rate limit applies to new requests, not exact replay',async()=>{
+ const b=envelope([]);
+ const ack=await ingest(b);
+ for(let i=0;i<9;i++)await ingest(envelope([]));
+ await assert.rejects(ingest(envelope([])),/rate limited/);
+ assert.deepEqual(await ingest(b),ack);
+});
+
+
+test('bounded compact retention preserves receipts, blocks and traffic until eligible',async()=>{
+ const b=uuid(),g=uuid();
+ const batch=envelope([cpu(100,10000),item('wifi',100,20000,{detail:{stations:[]}}),traffic(100,0,10000)],{boot_id:b,producer_id:g});
+ const ack=await ingest(batch);
+ assert.deepEqual(ack.items.map(x=>x.status),['stored','stored','stored']);
+ const rk=(await q('select id from monitor_v2.receipts where batch_id=$1',[batch.batch_id]))[0].id;
+ const reclaim=async limit=>(await q('select monitor_v2.reclaim($1,$2) result',[device,limit]))[0].result;
+ await db.exec('reset role');
+ await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where id=$1",[rk]);
+ await db.exec('set role service_role');
+ const first=await reclaim(1);
+ assert.equal(first.observations,1);assert.equal(first.blocks,0);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observation_blocks where id=$1',[rk]))[0].n,1);
+ for(let i=0;i<4;i++)await reclaim(1);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observation_blocks where id=$1',[rk]))[0].n,0);
+ assert.deepEqual(await ingest(batch),ack);
+ assert.equal((await q('select count(*)::int n from monitor_v2.traffic_intervals where boot_id=$1',[b]))[0].n,1);
+ assert.equal((await ingest(envelope([cpu(100,20000)],{boot_id:b,producer_id:g}))).items[0].reason,'pruned_identity');
+ await db.exec('reset role');
+ await q("update monitor_v2.receipts set received_at=now()-interval '9 days' where id=$1",[rk]);
+ await db.exec('set role service_role');await reclaim(1);
+ assert.equal((await q('select count(*)::int n from monitor_v2.receipts where id=$1',[rk]))[0].n,0);
+ assert.equal((await ingest(batch)).items[0].reason,'pruned_identity');
+});
+test('compact ownership filters live details and restricts receipt internals',async()=>{
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.ok((await q('select count(seq)::int n from monitor_v2.observations'))[0].n>0);
+ assert.ok(await count('observation_blocks')>0);
+ await assert.rejects(q('select disposition from monitor_v2.receipts'),/permission denied/);
+ await assert.rejects(q("update monitor_v2.observations set cpu_pct=99"),/permission denied/);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ assert.equal((await q('select count(seq)::int n from monitor_v2.observations'))[0].n,0);
+ assert.equal(await count('observation_blocks'),0);
+});
+
+test('billing retains exact contained sums and separately reports boundary and clock uncertainty',async()=>{
+ const b=uuid(),g=uuid(),date=new Date(Date.now()-600000);
+ const end=new Date(Math.floor(date.getTime()/900000)*900000);
+ const observedAt=ms=>new Date(+end+ms).toISOString();
+ const items=[
+  {...traffic(1,0,10000,'100','0'),observed_at:observedAt(-2000)},
+  {...traffic(2,10000,20000,'40','50'),observed_at:observedAt(8000)},
+  {...traffic(3,20000,30000,'60',null),observed_at:observedAt(18000)},
+  traffic(4,30000,40000,'99',null),
+ ];
+ const batch=envelope(items,{boot_id:b,producer_id:g});
+ const ack=await ingest(batch);
+ assert.ok(ack.items.every(x=>x.status==='stored'));
+ const summary=async(from,to)=>(await q('select monitor_v2.traffic_summary($1,$2,$3) result',[device,from,to]))[0].result;
+ let s=await summary(new Date(+end-900000),new Date(+end));
+ assert.equal(s.rx_bytes_exact,'100');assert.equal(s.tx_bytes_exact,'0');
+ assert.equal(s.rx_possible_additional,'40');assert.equal(s.tx_possible_additional,'50');
+ s=await summary(new Date(+end),new Date(+end+900000));
+ assert.equal(s.rx_bytes_exact,'60');assert.equal(s.tx_bytes_exact,null);
+ assert.equal(s.rx_possible_additional,'40');
+ s=await summary(new Date(+end-900000),new Date(+end+900000));
+ assert.equal(s.rx_bytes_exact,'200');assert.equal(s.tx_bytes_exact,'50');
+ assert.ok(BigInt(s.unallocated_all_retained.rx_bytes)>=99n);
+ const original=s;
+ assert.deepEqual(await ingest(batch),ack);
+ assert.deepEqual(await summary(new Date(+end-900000),new Date(+end+900000)),original);
+ // Guard pruning does not remove the authoritative aggregate.
+ await db.exec('reset role');
+ await q("update monitor_v2.boot_anchors set estimated_boot_at=now()-interval '9 days' where boot_id=$1",[b]);
+ await db.exec('set role service_role');
+ const reclaim=async()=>(await q('select monitor_v2.reclaim($1,5000) result',[device]))[0].result;
+ assert.ok((await reclaim()).traffic_guards>=4);
+ assert.equal((await q('select count(*)::int n from monitor_v2.traffic_intervals where boot_id=$1',[b]))[0].n,0);
+ assert.deepEqual(await summary(new Date(+end-900000),new Date(+end+900000)),original);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(summary(new Date(+end-900000),new Date(+end+900000)),/device not owned/);
+});
+
+test('calendar tiers use UTC, ISO weeks and real month/year boundaries',async()=>{
+ await db.exec("set time zone 'America/New_York'");
+ const rows=await q("select date_trunc('week','2024-03-01T01:00:00Z'::timestamptz,'UTC')::text week, monitor_v2.tier_bucket_end('month','2024-02-01T00:00:00Z') at time zone 'UTC' as feb, monitor_v2.tier_bucket_end('year','2024-01-01T00:00:00Z') at time zone 'UTC' as year_end, monitor_v2.tier_bucket_end('day','2024-03-10T00:00:00Z') at time zone 'UTC' as dst_day");
+ assert.equal(new Date(rows[0].week).toISOString(),'2024-02-26T00:00:00.000Z');
+ assert.equal(new Date(rows[0].feb).toISOString(),'2024-03-01T00:00:00.000Z');
+ assert.equal(new Date(rows[0].year_end).toISOString(),'2025-01-01T00:00:00.000Z');
+ assert.equal(new Date(rows[0].dst_day).toISOString(),'2024-03-11T00:00:00.000Z');
+ await db.exec("set time zone 'UTC'");
+});
+test('every tier receives late observations once, with weighted statistics and null counts',async()=>{
+ const b=uuid(),g=uuid(),base=Math.floor((Date.now()-3600000)/3600000)*3600000;
+ const iso=offset=>new Date(base+offset).toISOString();
+ const batch=envelope([
+ {...cpu(1,10000),observed_at:iso(10000),values:{cpu_pct:10,load1:1}},
+ {...cpu(2,30000),observed_at:iso(30000),interval_start_ms:10000,values:{cpu_pct:40,load1:2}},
+ item('cpu',3,40000,{observed_at:iso(40000),status:'unavailable',values:{cpu_pct:null,load1:null}}),
+ ],{boot_id:b,producer_id:g});
+ const before=await q("select resolution,bucket,sample_count,gauge_count,gauge_sum,cpu_duration_ms,cpu_weighted_sum from monitor_v2.metric_rollups where device_id=$1 and stream_id=1",[device]);
+ const ack=await ingest(batch);
+ assert.ok(ack.items.every(x=>x.status==='stored'));
+ const after=await q("select resolution,bucket,sample_count,gauge_count,gauge_sum,cpu_duration_ms,cpu_weighted_sum from monitor_v2.metric_rollups where device_id=$1 and stream_id=1",[device]);
+ for(const tier of ['hour','day','week','month','year']){
+  const bucket=(await q("select date_trunc($1,$2::timestamptz,'UTC') b",[tier,iso(10000)]))[0].b;
+  const find=rows=>rows.find(x=>x.resolution===tier&&+new Date(x.bucket)===+new Date(bucket));
+  const a=find(after),old=find(before);
+  assert.equal(a.sample_count-(old?.sample_count??0),3);
+  assert.equal(a.gauge_count-(old?.gauge_count??0),2);
+  assert.equal(a.gauge_sum-(old?.gauge_sum??0),50);
+  assert.equal(Number(a.cpu_duration_ms)-Number(old?.cpu_duration_ms??0),30000);
+  assert.equal(a.cpu_weighted_sum-(old?.cpu_weighted_sum??0),900000);
+ }
+ assert.deepEqual(await ingest(batch),ack);
+ assert.deepEqual(await q("select resolution,bucket,sample_count,gauge_count,gauge_sum,cpu_duration_ms,cpu_weighted_sum from monitor_v2.metric_rollups where device_id=$1 and stream_id=1",[device]),after);
+ const hour=async(since=null,epoch=null)=>(await q("select monitor_v2.rollup_history($1,'cpu','hour',$2,$3,$4,$5) result",[device,iso(0),iso(3600000),since,epoch]))[0].result;
+ const first=await hour();assert.equal(first.rows.length,1);
+ const late=envelope([{...cpu(4,20000),observed_at:iso(20000),values:{cpu_pct:100,load1:0}}],{boot_id:b,producer_id:g});
+ await ingest(late);
+ const delta=await hour(first.revision,first.retention_epoch);
+ assert.equal(delta.rows.length,1);
+ assert.equal(delta.rows[0].sample_count,first.rows[0].sample_count+1);
+ assert.equal(delta.rows[0].max,100);
+ assert.equal((await hour(delta.revision,delta.retention_epoch)).rows.length,0);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(hour(),/device not owned/);
+});
+test('retention drops expired fine buckets and preserves coarser buckets',async()=>{
+ // Populate synthetic historic summaries for every tier using the same
+ // aggregate fields, without pretending to ingest beyond the 8-day horizon.
+ await db.exec('reset role');
+ await q("insert into monitor_v2.metric_rollups select device_id,stream_id,resolution,date_trunc(resolution,now()-interval '3 years','UTC'),commit_revision,sample_count,valid_status_count,gauge_min,gauge_max,gauge_sum,gauge_count,secondary_min,secondary_max,secondary_sum,secondary_count,cpu_duration_ms,cpu_weighted_sum,rx_sum,tx_sum,rx_count,tx_count,rx_interval_ms,tx_interval_ms from (select distinct on(resolution) * from monitor_v2.metric_rollups where device_id=$1 and stream_id=1 order by resolution,bucket desc) r",[device]);
+ const before=await q("select resolution from monitor_v2.metric_rollups where device_id=$1 and bucket<now()-interval '2 years' order by resolution",[device]);
+ assert.deepEqual(before.map(x=>x.resolution),['day','hour','month','week','year']);
+ await db.exec('set role service_role');
+ const result=(await q('select monitor_v2.reclaim($1,5000) result',[device]))[0].result;
+ assert.ok(result.rollups>=3);
+ const after=await q("select resolution from monitor_v2.metric_rollups where device_id=$1 and bucket<now()-interval '2 years' order by resolution",[device]);
+ assert.deepEqual(after.map(x=>x.resolution),['month','year']);
+});
+
+test('custom billing day, month clamping, leap year and local timezone boundaries',async()=>{
+ const bounds=async(ref,day,zone)=>(await q('select monitor_v2.billing_bounds($1,$2,$3) result',[ref,day,zone]))[0].result;
+ let b=await bounds('2026-11-30T12:00:00Z',8,'Asia/Kolkata');
+ assert.equal(b.start_date,'2026-11-08');assert.equal(b.end_date,'2026-12-08');
+ assert.equal(new Date(b.start_at).toISOString(),'2026-11-07T18:30:00.000Z');
+ assert.equal((await bounds('2026-12-07T18:29:59Z',8,'Asia/Kolkata')).start_date,'2026-11-08');
+ assert.equal((await bounds('2026-12-07T18:30:00Z',8,'Asia/Kolkata')).start_date,'2026-12-08');
+ b=await bounds('2024-03-01T12:00:00Z',31,'UTC');
+ assert.equal(b.start_date,'2024-02-29');assert.equal(b.end_date,'2024-03-31');assert.equal(b.previous_start_date,'2024-01-31');
+ b=await bounds('2025-02-28T12:00:00Z',31,'UTC');
+ assert.equal(b.start_date,'2025-02-28');assert.equal(b.end_date,'2025-03-31');
+ b=await bounds('2026-03-15T12:00:00Z',1,'America/New_York');
+ assert.equal(new Date(b.start_at).toISOString(),'2026-03-01T05:00:00.000Z');
+ assert.equal(new Date(b.end_at).toISOString(),'2026-04-01T04:00:00.000Z');
+ await assert.rejects(bounds('2026-11-30T00:00:00Z',32,'UTC'),/invalid billing calendar/);
+ await assert.rejects(bounds('2026-11-30T00:00:00Z',8,'Invalid/Timezone'),/invalid billing calendar/);
+});
+test('owner-scoped revisioned billing settings do not rewrite traffic or old policy',async()=>{
+ const change=async(who,rev,day,zone)=>(await q('select monitor_v2.set_billing_policy($1,$2,$3,$4,$5) result',[who,device,rev,day,zone]))[0].result;
+ const summary=async(rev=null)=>(await q("select monitor_v2.monthly_usage_summary($1,'billing_cycle',now(),$2) result",[device,rev]))[0].result;
+ const original=await q("select coalesce(sum(rx_bytes),0)::text rx,coalesce(sum(tx_bytes),0)::text tx from monitor_v2.traffic_buckets where device_id=$1",[device]);
+ assert.equal((await summary()).start_day,1);
+ await assert.rejects(change(other,0,8,'Asia/Kolkata'),/device not owned/);
+ assert.equal((await change(owner,0,8,'Asia/Kolkata')).revision,'1');
+ assert.equal((await change(owner,1,8,'Asia/Kolkata')).revision,'1');
+ await assert.rejects(change(owner,0,9,'UTC'),/revision conflict/);
+ assert.equal((await summary()).start_day,8);
+ assert.equal((await change(owner,1,15,'UTC')).revision,'2');
+ assert.equal((await summary()).start_day,15);
+ assert.equal((await summary(1)).start_day,8);
+ assert.equal((await summary(0)).start_day,1);
+ assert.deepEqual(await q("select coalesce(sum(rx_bytes),0)::text rx,coalesce(sum(tx_bytes),0)::text tx from monitor_v2.traffic_buckets where device_id=$1",[device]),original);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await summary()).start_day,15);
+ await assert.rejects(change(owner,2,8,'UTC'),/permission denied/);
+ await assert.rejects(q("insert into monitor_v2.billing_policies values($1,99,8,'UTC',now())",[device]),/permission denied/);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(summary(),/device not owned/);
+ assert.equal((await q('select count(*)::int n from monitor_v2.billing_policies'))[0].n,0);
+});
+
+test('monthly and billing-cycle views share one ledger, independent of selection',async()=>{
+ const separate=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'monthly fixture')",[separate,owner]);
+ // Explicit policy revision so fixed reference dates remain deterministic.
+ await q("insert into monitor_v2.billing_policies values($1,1,8,'Asia/Kolkata','2026-10-01T00:00:00Z')",[separate]);
+ const entries=[
+  ['2026-10-31T19:00:00Z','100','10'], // Nov 1 local
+  ['2026-11-07T18:15:00Z','200','20'], // Nov 7 local
+  ['2026-11-07T18:30:00Z','300','30'], // Nov 8 local
+  ['2026-11-30T18:15:00Z','400','40'], // Nov 30 local
+  ['2026-11-30T18:30:00Z','500','50'], // Dec 1 local
+  ['2026-12-07T18:15:00Z','600','60'], // Dec 7 local
+  ['2026-12-07T18:30:00Z','700','70'], // Dec 8 local
+ ];
+ for(const [at,rx,tx] of entries)await q(
+  'insert into monitor_v2.traffic_buckets(device_id,bucket,rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms) values($1,$2,$3,$4,1,1,10000,10000)',
+  [separate,at,rx,tx]);
+ const summary=async(mode,ref='2026-11-30T12:00:00Z',rev=null)=>(await q(
+  'select monitor_v2.monthly_usage_summary($1,$2,$3,$4) result',[separate,mode,ref,rev]))[0].result;
+ const calendar=await summary('calendar_month');
+ const billing=await summary('billing_cycle');
+ assert.deepEqual([calendar.mode,calendar.start_day,calendar.billing_start_day,calendar.start_date,calendar.end_date],
+  ['calendar_month',1,8,'2026-11-01','2026-12-01']);
+ assert.deepEqual([billing.mode,billing.start_day,billing.billing_start_day,billing.start_date,billing.end_date],
+  ['billing_cycle',8,8,'2026-11-08','2026-12-08']);
+ assert.equal(calendar.current.rx_bytes_exact,'1000');
+ assert.equal(calendar.current.tx_bytes_exact,'100');
+ assert.equal(billing.current.rx_bytes_exact,'1800');
+ assert.equal(billing.current.tx_bytes_exact,'180');
+ assert.equal(billing.previous.rx_bytes_exact,'300');
+ assert.equal((await summary('billing_cycle','2026-12-07T18:30:00Z')).current.rx_bytes_exact,'700');
+ assert.equal((await summary('calendar_month')).policy_revision,'1');
+ assert.equal((await summary('calendar_month')).billing_start_day,8);
+ assert.equal((await q("select count(*)::int n from monitor_v2.traffic_buckets where device_id=$1",[separate]))[0].n,7);
+ await assert.rejects(summary('invalid'),/invalid monthly usage mode/);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await summary('calendar_month')).current.rx_bytes_exact,'1000');
+ assert.equal((await summary('billing_cycle')).current.rx_bytes_exact,'1800');
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(summary('calendar_month'),/device not owned/);
+ await assert.rejects(summary('billing_cycle'),/device not owned/);
+ await db.exec('reset role;set role anon');
+ await assert.rejects(summary('calendar_month'),/permission denied/);
+});
