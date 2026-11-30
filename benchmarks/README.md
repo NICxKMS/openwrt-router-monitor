@@ -59,3 +59,16 @@ samples check that both copies of the memory counters agree. Initial WSL2
 medians were 9.33/5.69 ms for the process fallback and 105.11/59.83 ms for
 12 core samples, baseline/optimized. These are fixture elapsed times, not
 router CPU, memory or forwarding benchmarks.
+
+
+## Host log import comparison
+
+Run `python3 benchmarks/benchmark-logs.py 3a5c42d` with the same native
+BusyBox/jshn test environment. Ten alternating paired runs import one, 12
+or 48 redacted JSON records, using at most 12 records per spool file.
+The benchmark checks identical record content, priority and order, ignoring
+the intentionally changed sequence spacing (now one allocation per log).
+Initial WSL2 medians were 9.69/7.13 ms, 48.55/42.68 ms and
+180.23/163.03 ms respectively, baseline/optimized. Fixture preparation is
+excluded; shell startup, import and queue checks are included.
+These are host elapsed times, not router CPU or RAM measurements.

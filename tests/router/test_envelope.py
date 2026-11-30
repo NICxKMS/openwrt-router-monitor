@@ -1273,6 +1273,30 @@ echo '{"running":true}' > "$STATE/base";attach_snapshot_status "$STATE/base"
         self.assertEqual(status['snapshot']['reason'],'invalid_payload_discarded')
         self.assertFalse((self.state/'pending').exists())
 
+    def test_log_import_uses_one_sequence_and_atomic_publication(self):
+        self.shell(r"""
+printf '%s\n' '{"severity":2,"service":"kernel","message":"critical"}' '{"severity":5,"service":"daemon","message":"notice"}' '{"severity":9}' 'not json' > "$STATE/logs/1.ready"
+echo 100 > "$STATE/sequence"
+import_logs
+test ! -e "$STATE/logitem" && test ! -e "$STATE/logs/1.ready" || exit 41
+""")
+        queue=self.state/'queue'
+        self.assertEqual(sorted(p.name for p in queue.iterdir()),['0000000101.c','0000000102.l'])
+        self.assertEqual(json.loads((queue/'0000000101.c').read_text())['seq'],101)
+        self.assertEqual(json.loads((queue/'0000000102.l').read_text())['seq'],102)
+        self.assertEqual((self.state/'sequence').read_text().strip(),'102')
+        self.assertEqual((self.state/'dropped').read_text().strip(),'2')
+
+    def test_failed_log_publication_counts_drop_and_preserves_other_records(self):
+        self.shell(r"""
+printf '%s\n' '{"severity":2,"message":"failed"}' '{"severity":5,"message":"retained"}' > "$STATE/logs/1.ready"
+mv(){ case "$1" in *.c.new)return 1;;esac;command mv "$@"; }
+import_logs
+test ! -e "$STATE/queue/0000000001.c.new" || exit 41
+""")
+        self.assertEqual([p.name for p in (self.state/'queue').iterdir()],['0000000002.l'])
+        self.assertEqual((self.state/'dropped').read_text().strip(),'1')
+
     def test_critical_log_survives_notice_storm(self):
         (self.state/'logs').mkdir()
         data=('Wed Nov 25 10:00:00 2026 daemon.notice daemon: storm\n'*100)+ 'Wed Nov 25 10:00:01 2026 kern.crit kernel: OOM killed worker\n__NICX_TICK__\n'

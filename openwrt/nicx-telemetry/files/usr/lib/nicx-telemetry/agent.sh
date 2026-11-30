@@ -4,13 +4,27 @@
 . "$LIB/collectors.sh"
 
 import_logs() {
-    for chunk in "$STATE/logs"/*.ready;do
+    local chunk record severity priority target
+    for chunk in "$STATE/logs/"*.ready;do
         [ -s "$chunk" ] || continue
         while IFS= read -r record;do
-            parse_json "$record" || continue
+            if ! parse_json "$record";then add_drop 1;continue;fi
             json_get_var severity severity
-            next_seq;json_add_int seq "$seq";json_dump > "$STATE/logitem"
-            if [ "$severity" -le 3 ];then enqueue c "$STATE/logitem";else enqueue l "$STATE/logitem";fi
+            case "$severity" in
+                0|1|2|3)priority=c;;
+                4|5|6|7)priority=l;;
+                *)add_drop 1;continue;;
+            esac
+            # This process is the sole sequence allocator and queue writer.
+            # Use the payload sequence for its filename too, without copying
+            # a separate logitem file or incrementing the sequence twice.
+            next_seq || { add_drop 1;continue; }
+            target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
+            json_add_int seq "$seq"
+            if ! json_dump > "$target.new" || ! mv "$target.new" "$target";then
+                rm -f "$target.new";add_drop 1;continue
+            fi
+            trim_queue
         done < "$chunk"
         rm -f "$chunk"
     done
