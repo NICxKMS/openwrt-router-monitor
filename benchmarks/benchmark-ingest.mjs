@@ -7,7 +7,8 @@ const runs=Number(process.argv[2]??10);
 if(!Number.isInteger(runs)||runs<1||runs>20)throw new Error('Usage: node benchmarks/benchmark-ingest.mjs [1–20 runs]');
 const db=new PGlite();
 const root=new URL('../supabase/migrations/',import.meta.url);
-const migration='20261130122132_bulk_ingestion_writes.sql';
+const compactMemory=process.argv.includes('--compact-memory');
+const migration=compactMemory?'20261130123150_compact_duplicate_memory_gauges.sql':'20261130122132_bulk_ingestion_writes.sql';
 const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',boot='20000000-0000-4000-8000-000000000001';
 const q=async(sql,params=[])=>(await db.query(sql,params)).rows;
 const budget=async()=>Number((await q('select live_bytes from private.storage_budget'))[0].live_bytes);
@@ -31,6 +32,10 @@ try{
  const observed=Math.floor((Date.now()-120000)/900000)*900000+60000;
  for(const [sampleCount,logCount] of [[6,0],[12,100]]){
   const samples=Array.from({length:sampleCount},(_,i)=>({seq:i+1,uptime_s:(i+1)*10,observed_at:new Date(observed+i*10000).toISOString(),cpu_pct:40+i,mem_total_kb:444272,mem_available_kb:180000,rx_bytes_delta:100,tx_bytes_delta:50,elapsed_s:10,detail:{fixture:'x'.repeat(1200)},interfaces:[{name:'wan',role:'wan',rx_delta:100,tx_delta:50,elapsed_s:10,reset:false}]}));
+  if(compactMemory)for(const sample of samples){
+   const gauges={mem_total_kb:444272,mem_available_kb:180000,mem_free_kb:80000,cached_kb:70000,slab_kb:40000,sreclaimable_kb:10000,sunreclaim_kb:30000};
+   Object.assign(sample,gauges);sample.detail.meminfo=gauges;
+  }
   const logs=Array.from({length:logCount},(_,i)=>({seq:sampleCount+i+1,uptime_s:120,severity:5,service:'fixture',message:'x'.repeat(220)+i,count:1}));
   const batch={schema_version:1,device_id:device,boot_id:boot,batch_id:'30000000-0000-4000-8000-000000000001',clock_synced:true,samples,logs};
   const times={old:[],new:[]},counts={};
@@ -40,6 +45,13 @@ try{
     await db.exec('begin');
     try{
      if(variant==='new')await db.exec(optimized);
+     // Warm the function plans for both variants before the compaction timing.
+     // Roll back all warm-up data and accounting, not the migration itself.
+     if(compactMemory){
+      await db.exec('savepoint warm');
+      await q('select public.ingest_batch($1,$2) result',[token,batch]);
+      await db.exec('rollback to savepoint warm;release savepoint warm');
+     }
      // Count writes in a separate, untimed comparison; avoid instrumentation bias.
      if(i===runs)await db.exec(`create temporary table writes(dummy bool);
        create function pg_temp.track_budget() returns trigger language plpgsql as $$begin insert into writes values(true);return null;end$$;
@@ -61,6 +73,14 @@ try{
      let expected=0;
      for(const table of tables)expected+=Number((await q('select coalesce(sum(octet_length(to_jsonb(r)::text)::bigint+256),0) n from '+table+' r'))[0].n);
      assert.equal(await budget(),expected);
+     if(compactMemory){
+      const latest=(await q('select detail from public.device_latest'))[0];
+      assert.deepEqual(latest.detail.meminfo,samples.at(-1).detail.meminfo);
+      if(variant==='new')for(const r of raw){
+       assert.deepEqual(r.detail.meminfo,{_from_sample_columns:true});
+       r.detail.meminfo=samples[Number(r.seq)-1].detail.meminfo;
+      }
+     }
      results[variant]={raw,retainedLogs,rollups,buckets,result};
     }finally{await db.exec('rollback');}
     assert.equal(await budget(),baseline);

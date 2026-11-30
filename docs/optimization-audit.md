@@ -121,3 +121,19 @@ alert behavior, receipt writes and rollback after a malformed log. Hosted
 concurrency, WAL, physical size and advisor checks remain deployment tasks;
 no hosted database has been modified. The migration needs brief DDL locks,
 not a data backfill or table rewrite.
+
+### Duplicate memory storage (local validation)
+
+`20261130123150_compact_duplicate_memory_gauges.sql` compacts only complete
+exact duplicate numeric memory observations. The original typed columns are
+retained; latest and historical snapshot paths reconstruct the object. No
+schema column/index changes, backfill, or retention reduction. The 25,920-row
+synthetic fixture measured 53.98 to 43.86 MiB of allocated raw relation bytes
+(18.7% reduction), including unchanged indexes. This result depends on tuple
+packing and payload distribution. Warmed ingestion medians increased from
+5.30 to 5.52 ms and 10.15 to 10.55 ms in the normal/burst fixtures; accept
+this small local CPU/time trade-off for measured space savings. The original
+cold-plan comparison was less favorable, so the warmed test is documented
+explicitly. The owner-scoped historical snapshot remains security invoker;
+the new private helper is not executable by anonymous/authenticated roles.
+Hosted advisors, WAL, physical allocation and concurrency remain unverified.

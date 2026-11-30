@@ -100,3 +100,23 @@ writes are counted in a separate untimed run. Initial medians were
 7.55/6.98 ms for the ordinary batch and 18.17/11.18 ms for the burst.
 The corresponding budget updates were 16/10 and 123/12. These are local
 PGlite timings, not hosted latency, WAL or physical storage measurements.
+
+## Raw storage layout comparison
+
+`node benchmarks/benchmark-storage-layout.mjs 25920` populates two fresh
+local PGlite relations with identical schema and indexes, using synthetic
+four-core, two-interface telemetry with periodic larger detail objects. It
+compares the duplicate memory representation against lossless compaction.
+For 25,920 rows the measured total allocation was 56,598,528 versus
+45,989,888 bytes (18.7% smaller); index bytes remained 3,473,408. The logical
+budget estimate was 48,283,014 versus 44,861,574 bytes. Fresh relation
+packing, TOAST and data distribution affect results; this is not a hosted
+storage forecast. Repeated runs reproduced the relation sizes.
+
+`node benchmarks/benchmark-ingest.mjs 20 --compact-memory` compares the
+previous and compact ingestion paths with exact matching memory gauges,
+warming each function before timing. Initial medians were 5.30/5.52 ms
+(six samples) and 10.15/10.55 ms (12 samples plus 100 logs). It verifies
+retained observations after expanding the marker, latest memory, billing,
+rollups, receipts and exact logical accounting. The small extra processing
+cost is a deliberate space/time trade-off. Neither test contacts Supabase.

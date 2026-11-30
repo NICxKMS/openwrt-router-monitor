@@ -105,3 +105,18 @@ Live history windows over three hours and up to 30 days use incremental overlap 
 ### Quota alert evidence
 
 The monthly quota is evaluated against observed traffic, not the ISP's authoritative meter. A breach persists when the current ledger becomes incomplete. A small private table stores one known peak and breach threshold per device when a breach has been established; unchanged evidence does not trigger another write. Explicitly raising the quota above both the retained peak and current observed usage clears that old breach. Raising it below the retained peak does not. An older breach without recoverable evidence remains conservative until the cycle ends, quota is disabled, or a new observation establishes evidence. No missing traffic is invented.
+
+### Compact raw memory observations
+
+New ingestion stores the seven typed memory gauges once when the incoming
+`detail.meminfo` is exactly the same complete numeric object as the seven
+sample columns. In this case the raw JSON contains the reserved internal
+marker `{"_from_sample_columns":true}` at `detail.meminfo`. Direct raw-table
+consumers should use the seven typed columns for these marked rows. Live
+latest-state and historical snapshot RPCs expand the marker into the original
+object; historical expansion uses the source observation's columns, not a
+later anchor's values. Nonmatching, incomplete, null-containing or extended
+legacy observations are not compacted. Older stored rows are not rewritten.
+The router wire format, retention, rollups and owner isolation are unchanged.
+As normal retention replaces legacy rows, the heap may reuse space; allocated
+hosted files do not necessarily shrink immediately.

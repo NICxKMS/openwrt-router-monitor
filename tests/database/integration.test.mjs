@@ -521,6 +521,41 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
  }
 });
 
+test('duplicate memory gauges compact only on exact match and expand at the correct observation',async()=>{
+ const id=crypto.randomUUID(),credential='7'.repeat(64),session=crypto.randomUUID();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'COMPACT MEMORY']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ const t=Math.floor((Date.now()-120000)/60000)*60000;
+ const memory={mem_total_kb:444272,mem_available_kb:180000,mem_free_kb:80000,cached_kb:70000,slab_kb:40000,sreclaimable_kb:10000,sunreclaim_kb:30000};
+ const marker={_from_sample_columns:true};
+ const make=(seq,gauges,detail)=>({...batch(seq).samples[0],...gauges,observed_at:new Date(t+seq*10000).toISOString(),detail});
+ const compact=async sample=>(await q('select private.compact_sample_detail($1) d',[sample]))[0].d;
+ assert.deepEqual(await compact(make(1,memory,{meminfo:memory,foo:true})),{meminfo:marker,foo:true});
+ for(const info of [{...memory,extra:1},{...memory,cached_kb:1},{...memory,cached_kb:null},{...memory,cached_kb:'70000'}]){
+  assert.deepEqual(await compact(make(1,memory,{meminfo:info})),{meminfo:info});
+ }
+ const send=async(samples)=>rpc('ingest_batch',[credential,batch(samples.at(-1).seq,{device_id:id,boot_id:session,clock_synced:true,samples})]);
+ try{
+  await send([make(1,memory,{meminfo:memory,foo:true})]);
+  const raw=(await q('select * from public.metric_samples where device_id=$1 and seq=1',[id]))[0];
+  assert.deepEqual(raw.detail,{meminfo:marker,foo:true});
+  for(const [key,value] of Object.entries(memory))assert.equal(Number(raw[key]),value);
+  assert.deepEqual((await q('select detail from public.device_latest where device_id=$1',[id]))[0].detail,{meminfo:memory,foo:true});
+  const changed={...memory,cached_kb:90000};
+  await send([make(2,changed,{bar:true})]);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  const snapshot=await rpc('historical_snapshot',[id,new Date(t),new Date(t+25000)]);
+  assert.equal(Number(snapshot.seq),2);assert.deepEqual(snapshot.detail.meminfo,memory);
+  await db.exec('reset role');
+  await send([make(3,changed,{meminfo:changed})]);
+  assert.deepEqual((await q('select detail from public.device_latest where device_id=$1',[id]))[0].detail.meminfo,changed);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  assert.deepEqual((await rpc('historical_snapshot',[id,new Date(t),new Date(t+35000)])).detail.meminfo,changed);
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('historical_snapshot',[id,new Date(t),new Date(t+35000)]),/owned/i);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('bulk ingestion preserves duplicate precedence, watermarks, alert order and final receipts',async()=>{
  const id=crypto.randomUUID(),credential='d'.repeat(64),session=crypto.randomUUID();
  await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BULK INGEST FIXTURE']);
