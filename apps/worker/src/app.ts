@@ -14,7 +14,7 @@ export function createApp(fetcher:Fetcher=fetch){
     const origin=c.req.header('Origin');
     c.header('Cache-Control','no-store');c.header('X-Content-Type-Options','nosniff');c.header('Referrer-Policy','no-referrer');c.header('X-Frame-Options','DENY');c.header('X-Request-ID',crypto.randomUUID());
     if(new URL(c.req.url).protocol!=='https:'&&!['localhost','127.0.0.1'].includes(new URL(c.req.url).hostname))throw new ApiError(400,'https_required');
-    if(origin && origin!==c.env.APP_ORIGIN)throw new ApiError(403,'origin_not_allowed');
+    if(origin && origin!==c.env.APP_ORIGIN && origin!==c.env.PREVIEW_FALLBACK_ORIGIN)throw new ApiError(403,'origin_not_allowed');
     if(origin){c.header('Access-Control-Allow-Origin',origin);c.header('Vary','Origin');}
     if(c.req.method==='OPTIONS'){c.header('Access-Control-Allow-Methods','GET,POST,PUT,PATCH,DELETE,OPTIONS');c.header('Access-Control-Allow-Headers','Authorization,Content-Type');return c.body(null,204);}
     if(c.env.API_RATE_LIMITER){

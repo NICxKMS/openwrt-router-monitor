@@ -90,14 +90,14 @@ def main():
     if release.channel != os.environ["CHANNEL"]:
         raise ValueError("Release and deployment channel mismatch")
     config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
-    target = config if release.channel == "stable" else config["env"]["beta"]
+    target = config if release.channel == "stable" else config["previews"]
     url = target["vars"]["SUPABASE_URL"]
     project = urlsplit(url).hostname.split(".")[0]
     if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url) or (release.channel == "beta" and url == config["vars"]["SUPABASE_URL"]):
         raise ValueError("Invalid or non-isolated database target")
     dashboard = Path(os.environ["RUNNER_TEMP"]) / "bundle/dashboard"
     javascript = list(dashboard.rglob("*.js"))
-    other_url = (config["env"]["beta"] if release.channel == "stable" else config)["vars"]["SUPABASE_URL"]
+    other_url = (config["previews"] if release.channel == "stable" else config)["vars"]["SUPABASE_URL"]
     if not any(url.encode() in p.read_bytes() for p in javascript) or any(other_url.encode() in p.read_bytes() for p in javascript):
         raise ValueError("Release dashboard database target mismatch")
     fingerprint = (Path(os.environ["RUNNER_TEMP"]) / "release/SIGNING_KEY_SHA256").read_text().strip()

@@ -130,7 +130,7 @@ def database_for_build(config, channel):
     production = config["vars"]["SUPABASE_URL"]
     if channel == "stable":
         return production
-    database = config.get("env", {}).get("beta", {}).get("vars", {}).get("SUPABASE_URL", "")
+    database = config.get("previews", {}).get("vars", {}).get("SUPABASE_URL", "")
     if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", database) or database == production:
         raise ValueError("Beta requires an HTTPS Supabase project distinct from Production")
     return database
@@ -144,7 +144,6 @@ def build(destination, source_commit, channel, release_tag=None):
     database = database_for_build(json.loads(config_path.read_text()), channel)
     if release_tag is not None and ReleaseVersion.parse(release_tag).channel != channel:
         raise ValueError("Release tag and bundle channel differ")
-    wrangler_env = "beta" if channel == "beta" else ""
     with tempfile.TemporaryDirectory(prefix="nicx-monitor-bundle-") as work:
         scratch = Path(work)
         env = build_environment(scratch, database, key)
@@ -158,7 +157,7 @@ def build(destination, source_commit, channel, release_tag=None):
                        cwd=MONITOR, env=env, check=True)
         subprocess.run(["pnpm", "--filter", "@nicx/worker", "exec", "wrangler", "versions", "upload",
                         "--config", str(config_path), "--dry-run", "--outdir", str(worker),
-                        "--assets", str(dashboard), "--env", wrangler_env],
+                        "--assets", str(dashboard)],
                        cwd=MONITOR, env=env, check=True)
         pack(destination, worker / "index.js", dashboard, source_commit, release_tag, database)
 

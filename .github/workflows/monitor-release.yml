@@ -114,17 +114,34 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           jq -n '{SUPABASE_SECRET_KEY:env.SUPABASE_SECRET_KEY}' > "$scratch/secrets.json"
           unset SUPABASE_SECRET_KEY
-          env_name=''
           origin=https://router.nicx.me
           if [[ "$CHANNEL" = beta ]]; then
-            env_name=beta
-            origin=https://router-beta.nicx.me
+            origin=$(python3 -B scripts/preview-config.py --bundle "$RUNNER_TEMP/bundle" --output "$scratch/wrangler.json")
+            pnpm --filter @nicx/worker exec wrangler deploy --config "$scratch/wrangler.json" --dry-run --outdir "$scratch/dryrun"
+            cmp "$RUNNER_TEMP/bundle/worker.js" "$scratch/dryrun/worker.js"
+            pnpm --filter @nicx/worker exec wrangler preview --config "$scratch/wrangler.json" --name beta --ignore-base-config --secrets-file "$scratch/secrets.json" --tag "$RELEASE_TAG" --message "Release $RELEASE_TAG"
+          else
+            cd apps/worker
+            pnpm exec wrangler deploy "$RUNNER_TEMP/bundle/worker.js" --config wrangler.jsonc --no-bundle --assets "$RUNNER_TEMP/bundle/dashboard" --secrets-file "$scratch/secrets.json" --message "Release $RELEASE_TAG" --dry-run
+            pnpm exec wrangler deploy "$RUNNER_TEMP/bundle/worker.js" --config wrangler.jsonc --no-bundle --assets "$RUNNER_TEMP/bundle/dashboard" --secrets-file "$scratch/secrets.json" --message "Release $RELEASE_TAG"
+            cd ../..
           fi
-          cd apps/worker
-          pnpm exec wrangler deploy "$RUNNER_TEMP/bundle/worker.js" --config wrangler.jsonc --no-bundle --assets "$RUNNER_TEMP/bundle/dashboard" --env "$env_name" --secrets-file "$scratch/secrets.json" --message "Release $RELEASE_TAG" --dry-run
-          pnpm exec wrangler deploy "$RUNNER_TEMP/bundle/worker.js" --config wrangler.jsonc --no-bundle --assets "$RUNNER_TEMP/bundle/dashboard" --env "$env_name" --secrets-file "$scratch/secrets.json" --message "Release $RELEASE_TAG"
-          cd ../..
-          MONITOR_URL="$origin" node scripts/cloud-smoke.mjs
+          # Wait for the initial Preview DNS and certificate provisioning.
+          # The fallback URL is also checked, so a routing error cannot be hidden.
+          urls=("$origin")
+          if [[ "$CHANNEL" = beta ]]; then
+            urls=("https://beta-nicx-router-monitor.nicx.workers.dev" "$origin")
+          fi
+          for url in "${urls[@]}"; do
+            for attempt in {1..12}; do
+              if MONITOR_URL="$url" node scripts/cloud-smoke.mjs; then
+                break
+              fi
+              if [[ "$attempt" = 12 ]]; then exit 1; fi
+              sleep 10
+            done
+            curl --fail --silent --show-error --max-time 15 -H "Origin: $url" "$url/api/v1/health" >/dev/null
+          done
           curl --fail --silent --show-error --retry 4 --max-time 15 --compressed "$origin/?release=$RELEASE_TAG" -o "$scratch/index.html"
           cmp "$scratch/index.html" "$RUNNER_TEMP/bundle/dashboard/index.html"
           printf 'Deployed %s to %s\n' "$RELEASE_TAG" "$origin" >> "$GITHUB_STEP_SUMMARY"
