@@ -37,6 +37,7 @@ export class Database {
         let message='',code='';try{const data=await response.json() as {message?:string;code?:string};message=data.message??'';code=data.code??'';}catch{}
         if(/unauthorized|invalid (?:device )?credential|invalid.token|revoked|expired.enrollment/i.test(message)||response.status===401)throw new ApiError(401,'unauthorized');
         if(/rate.limit|quota|too.many|storage.budget|storage.limit|device limit/i.test(message)||response.status===429)throw new ApiError(429,'rate_limited');
+        if(code==='40001')throw new ApiError(409,'config_changed_retry');
         if(['22023','23514','22P02','22007','22008'].includes(code))throw new ApiError(400,'validation_failed');
         if(response.status===404&&code==='PGRST202'&&path.startsWith('/rest/v1/rpc/'))throw new ApiError(503,'backend_rpc_unavailable');
         if(/not.found/i.test(message))throw new ApiError(404,'not_found');
@@ -49,8 +50,8 @@ export class Database {
     }catch(error){if(error instanceof ApiError)throw error;const message=error instanceof Error?error.message:'';const reason=/redirect/i.test(message)?'redirect_mode':/Illegal invocation|receiver|incorrect.*this/i.test(message)?'fetch_receiver':/timeout|AbortSignal/i.test(message)?'timeout_signal':/header|ByteString|character/i.test(message)?'header_value':/URL/i.test(message)?'url_value':/JSON|json/i.test(message)?'json_response':/fetch|network|connection/i.test(message)?'network':'unknown';console.warn(JSON.stringify({event:'supabase_transport_failed',kind:error instanceof Error?error.name:'unknown',reason}));throw new ApiError(503,'backend_unavailable');}
   }
   rpc<T=unknown>(name:string,args:Record<string,unknown>={}):Promise<T>{return this.call('/rest/v1/rpc/'+name,{method:'POST',body:JSON.stringify(args)});}
-  v2Rpc<T=unknown>(name:'register_producer'|'ingest',args:Record<string,unknown>):Promise<T>{
-    return this.call('/rest/v1/rpc/'+name,{method:'POST',headers:{'Content-Profile':'monitor_v2','Accept-Profile':'monitor_v2'},body:JSON.stringify(args)});
+  v2Rpc<T=unknown>(name:'register_producer'|'ingest'|'monthly_usage_summary'|'set_billing_policy',args:Record<string,unknown>,authToken?:string):Promise<T>{
+    return this.call('/rest/v1/rpc/'+name,{method:'POST',headers:{'Content-Profile':'monitor_v2','Accept-Profile':'monitor_v2'},body:JSON.stringify(args)},authToken);
   }
   async user(token:string):Promise<{id:string}>{
     if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');

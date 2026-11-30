@@ -131,3 +131,30 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
  }finally{await db.close();}
 });
+
+it('reads monthly views with the owner JWT and writes policy only after authenticating owner',async()=>{
+ const jwt='fixture.owner.session.jwt';
+ const owner='00000000-0000-4000-8000-000000000099';
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  const h=new Headers(init?.headers);
+  if(String(url).endsWith('/auth/v1/user')){
+   expect(h.get('Authorization')).toBe('Bearer '+jwt);
+   return Response.json({id:owner});
+  }
+  expect(h.get('Content-Profile')).toBe('monitor_v2');
+  const args=JSON.parse(String(init?.body));
+  if(String(url).endsWith('/monthly_usage_summary')){
+   expect(h.get('Authorization')).toBe('Bearer '+jwt);
+   expect(args).toEqual({p_device:device,p_mode:'billing_cycle',p_revision:'1'});
+  }else{
+   expect(h.get('Authorization')).toBeNull();
+   expect(args).toEqual({p_owner:owner,p_device:device,p_expected:'1',p_day:8,p_zone:'Asia/Kolkata'});
+  }
+  return Response.json({ok:true});
+ });
+ const app=createApp(f);
+ const path='https://router.nicx.me/api/v2/devices/'+device;
+ expect((await app.fetch(new Request(path+'/monthly-usage?mode=billing_cycle&revision=1',{headers:{Authorization:'Bearer '+jwt}}),env)).status).toBe(200);
+ expect((await app.fetch(new Request(path+'/billing-policy',{method:'PUT',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify({expected_revision:'1',start_day:8,timezone:'Asia/Kolkata'})}),env)).status).toBe(200);
+ expect(f).toHaveBeenCalledTimes(3);
+});

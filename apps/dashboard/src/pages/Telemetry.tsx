@@ -1,3 +1,4 @@
+import { V2MonthlyUsage } from '../components/V2MonthlyUsage';
 import { ServiceHistory } from '../components/ServiceHistory';
 import { useState } from 'react';
 import { Info } from 'lucide-react';
@@ -413,6 +414,7 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 export function Network() {
   const { device, range, latest, history, liveLatest, refreshAt } = useMonitor();
   const [dailyScope,setDailyScope]=useState("30");
+  const v2Billing=import.meta.env.VITE_EXPERIMENTAL_V2==='1';
   const billingTimezone = resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
   const localDay=(value:string|number)=> {
     const parts=new Intl.DateTimeFormat('en-CA',{timeZone:billingTimezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(value));
@@ -454,8 +456,8 @@ export function Network() {
   const observedDays=new Set(dailyRows.map(row=>String(row.day)));
   const missingDays=dailyCalendarDays(fromDay,throughDay).filter(day=>!observedDays.has(day)).length;
   const cycleQuery = useQuery(
-    () => db!.rpc('billing_usage', {p_device_id:device!.id}),
-    [device?.id,billingDay,billingTimezone],
+    () => v2Billing?Promise.resolve({data:null,error:null}):db!.rpc('billing_usage', {p_device_id:device!.id}),
+    [device?.id,billingDay,billingTimezone,v2Billing],
     [summaryBucket,asOfDay],
   );
   const cycleReady = cycleQuery.isCurrent && !cycleQuery.loading && !cycleQuery.error;
@@ -491,7 +493,7 @@ export function Network() {
           value={windowTraffic ? bytes(windowTraffic.total) : '—'}
           sub={windowTraffic ? `↓ ${bytes(windowTraffic.rx)} · ↑ ${bytes(windowTraffic.tx)}${windowTraffic.total === null || windowTraffic.partial ? ' · incomplete observed data' : ''}` : 'No WAN deltas in window'}
         />
-        {quotaGb > 0 ? (
+        {quotaGb > 0 && !v2Billing ? (
           <Stat
             label="Billing cycle consumed"
             value={cycleBytes !== null ? fmt(cycleBytes / 1e9, ' GB', 2) : '—'}
@@ -507,7 +509,7 @@ export function Network() {
         )}
       </div>
 
-      <Card anchor="Billing cycle" className="billing-card" title={quotaGb > 0 ? "Monthly internet quota" : "Monthly internet usage"}
+      {v2Billing ? (device&&<V2MonthlyUsage key={device.id} deviceId={device.id} refreshBucket={summaryBucket}/>) : <Card anchor="Billing cycle" className="billing-card" title={quotaGb > 0 ? "Monthly internet quota" : "Monthly internet usage"}
         description={`Billing cycle ${cycleStartStr} → ${cycleEndStr} (end exclusive), ${billingTimezone}. Decimal GB matches ISP quota units.`}>
         <div className="billing-total">
           <strong>{fmt(cycleBytes === null ? null : cycleBytes / 1e9, ' GB', 2)}{quotaGb > 0 ? ` used of ${quotaGb} GB` : ' observed in this cycle'}</strong>
@@ -534,7 +536,7 @@ export function Network() {
             {currentTotals.unallocatedDays>0&&<p className="notice warn">{currentTotals.unallocatedDays} imported interface-day records cannot be fully assigned to this billing cycle; totals may be incomplete.</p>}
           </> : <Empty title="No billing-cycle observations">Totals begin when the new bandwidth ledger receives telemetry.</Empty>}
         {previousTotals && <div className="previous-billing"><div><span>Previous billing cycle</span><strong>{fmt(previousTotals.total===null?null:previousTotals.total/1e9,' GB',2)}</strong></div><span className="small muted">{String(billing.previous_start??'—')} → {cycleStartStr} (end exclusive){previousTotals.unallocatedDays>0?' · Imported boundary data could not be allocated':''}{previousTotals.importedDays>0?' · Includes reconciled imports':''}</span></div>}
-      </Card>
+      </Card>}
 
       <div className="two-col">
         <HistoryChart metric="network_mbps" title="Internet speed (Rx & Tx)" unit=" Mbps" />

@@ -167,9 +167,10 @@ grant execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,t
 
 create function monitor_v2.observation_detail(p_device uuid,p_producer bigint,p_stream text,p_seq bigint) returns jsonb
 language sql stable security invoker set search_path=pg_catalog as $$
- select b.items->o.detail_offset->'detail'
+ select case when o.structural_id is not null then jsonb_build_object('kind',sv.kind,'payload',sv.payload) else b.items->o.detail_offset->'detail' end
  from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
- join monitor_v2.observation_blocks b on b.id=o.block_key
+ left join monitor_v2.observation_blocks b on b.id=o.block_key
+ left join monitor_v2.structural_versions sv on sv.id=o.structural_id
  where p.device_id=p_device and p.id=p_producer and o.stream_id=monitor_v2.stream_code(p_stream) and o.seq=p_seq
 $$;
 revoke execute on function monitor_v2.observation_detail(uuid,bigint,text,bigint) from public,anon;

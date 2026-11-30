@@ -37,11 +37,14 @@ export const balanced = Object.fromEntries(Object.entries(streams).map(([id,d])=
 ])) as Record<StreamId,SchedulePolicy>;
 
 export const eventStreams = {
-  structural: {heartbeatS:1800,priority:'normal'},
-  logs: {publishS:60,priority:'normal'},
-  critical: {publishS:15,priority:'critical'},
-  diagnostics: {priority:'optional'},
+  structural: {heartbeatS:1800,priority:'normal',maxPoints:8,maxItemBytes:16384},
+  logs: {publishS:60,priority:'normal',maxPoints:100,maxItemBytes:2048},
+  critical: {publishS:15,priority:'critical',maxPoints:16,maxItemBytes:2048},
+  diagnostics: {priority:'optional',maxPoints:2,maxItemBytes:16384},
 } as const;
+
+export const allStreams={...streams,...eventStreams};
+export type ObservationStreamId=keyof typeof allStreams;
 
 function integer(n:number,min:number,max:number):boolean {
   return Number.isSafeInteger(n)&&n>=min&&n<=max;

@@ -27,7 +27,7 @@ with a shared timezone and revisioned custom day (1–31, clamped per
 month). Selection does not mutate the ledger or policy. Current/previous
 periods return retained observations, not historical as-of snapshots.
 The isolated default timezone is Asia/Kolkata; runtime router timezone
-discovery and owner gateway/UI are pending. ISP quota/reset remains tied
+discovery and experimental owner gateway/UI are implemented; automatic router timezone discovery remains pending. ISP quota/reset remains tied
 to billing-cycle view.
 
 Core metric history: full observations 3 days; hourly 30 days; daily
@@ -35,7 +35,7 @@ Core metric history: full observations 3 days; hourly 30 days; daily
 boundaries, ISO Monday weeks, real month/year lengths; separate billing
 retention 400 days. Retention deletes expired fine buckets independently,
 not by destructive aggregation of previously rounded averages.
-Only core metric rollups are implemented; broader collector summaries,
+Logs, critical events and diagnostic snapshots are accepted as independent seven-day event records; structural heartbeats deduplicate boot-scoped versions. Only core metric rollups are implemented; broader collector summaries,
 rate-aware caps and actual steady-state resource budgets need validation.
 
 Shared stream registry, strict V2 observation envelope and reference
@@ -45,8 +45,7 @@ or upload jobs. Limits and defaults are provisional until hardware tests.
 
 ## Validation
 
-pnpm test:v2: 16 shared tests and 27 isolated database tests across
-selected and comparison prototypes. Typecheck passed. Previous one-day
+See the current progress report for test counts and validation. Typecheck passed. Previous one-day
 compact benchmark (before the latest live and calendar rollup changes)
 processed 56,016 observations in 1,440 requests, 32.40 MB allocated.
 Do not extrapolate that as a validated complete lifecycle budget.

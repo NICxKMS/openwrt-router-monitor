@@ -13,7 +13,9 @@ create table monitor_v2.credentials(
  token_hash text not null unique check(token_hash~'^[0-9a-f]{64}$'),
  revoked boolean not null default false,
  window_start timestamptz not null default now(),
- window_count integer not null default 0 check(window_count between 0 and 10)
+ window_count integer not null default 0 check(window_count between 0 and 10),
+ byte_day date not null default (now() at time zone 'UTC')::date,
+ admitted_bytes bigint not null default 0 check(admitted_bytes between 0 and 100663296)
 );
 create table monitor_v2.boot_anchors(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
@@ -48,15 +50,26 @@ create table monitor_v2.observation_blocks(
 -- parity tested; never reorder or reuse a code for a new stream.
 create function monitor_v2.stream_code(p text) returns smallint
 language sql immutable security invoker set search_path=pg_catalog as $$
- select array_position(array['cpu','memory','traffic','pressure','temperature','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health'],p)::smallint
+ select array_position(array['cpu','memory','traffic','pressure','temperature','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health','structural','logs','critical','diagnostics'],p)::smallint
 $$;
 create function monitor_v2.stream_name(p smallint) returns text
 language sql immutable security invoker set search_path=pg_catalog as $$
- select (array['cpu','memory','traffic','pressure','temperature','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health'])[p]
+ select (array['cpu','memory','traffic','pressure','temperature','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health','structural','logs','critical','diagnostics'])[p]
 $$;
+-- Boot-scoped structural state: repeated heartbeats reference one immutable
+-- version. Equality is verified on a matching digest, not assumed.
+create table monitor_v2.structural_versions(
+ id bigint generated always as identity primary key,
+ device_id uuid not null,boot_id uuid not null,
+ kind text not null check(kind in ('cadence','timezone','capabilities','package_dependencies','sqm_config','inventory')),
+ fingerprint bytea not null check(octet_length(fingerprint)=32),
+ payload jsonb not null check(jsonb_typeof(payload)='object' and octet_length(payload::text)<=16384),
+ unique(device_id,boot_id,kind,fingerprint),
+ foreign key(device_id,boot_id) references monitor_v2.boot_anchors on delete cascade
+);
 create table monitor_v2.observations(
  producer_key bigint not null references monitor_v2.producers(id) on delete cascade,
- stream_id smallint not null check(stream_id between 1 and 17),
+ stream_id smallint not null check(stream_id between 1 and 21),
  seq bigint not null check(seq between 0 and 9007199254740991),
  source_ms bigint not null check(source_ms between 0 and 10000000000000),
  interval_start_ms bigint check(interval_start_ms>=0 and interval_start_ms<source_ms),
@@ -66,6 +79,7 @@ create table monitor_v2.observations(
  status smallint not null check(status between 1 and 5),
  receipt_key bigint not null,detail_offset smallint check(detail_offset between 0 and 127),
  block_key bigint generated always as (case when detail_offset is not null then receipt_key end) stored references monitor_v2.observation_blocks(id),
+ structural_id bigint references monitor_v2.structural_versions(id),
  fingerprint bytea not null check(octet_length(fingerprint)=32),
  cpu_pct double precision check(cpu_pct between 0 and 100),
  load1 double precision check(load1>=0 and load1<'Infinity'::float8),
@@ -83,11 +97,14 @@ create table monitor_v2.observations(
  check(stream_id=5 or temp_c is null),
  check((rx_bytes_delta is null and tx_bytes_delta is null and cpu_pct is null) or interval_start_ms is not null),
  check(status in (1,2) or (cpu_pct is null and load1 is null and mem_total_kb is null and mem_available_kb is null and temp_c is null and rx_bytes_delta is null and tx_bytes_delta is null)),
- check(stream_id in (1,2,3,5) or detail_offset is not null)
+ check(stream_id in (1,2,3,5,18) or detail_offset is not null),
+ check((stream_id=18)=(structural_id is not null)),
+ check(structural_id is null or detail_offset is null)
 );
 create index observation_time on monitor_v2.observations(producer_key,stream_id,effective_at,seq);
 create index observation_receipt on monitor_v2.observations(receipt_key);
 create index observation_block on monitor_v2.observations(block_key) where block_key is not null;
+create index observation_structural on monitor_v2.observations(structural_id) where structural_id is not null;
 create table monitor_v2.stream_watermarks(
  producer_key bigint not null references monitor_v2.producers(id) on delete cascade,
  stream_id smallint not null,pruned_seq bigint not null,
@@ -110,7 +127,7 @@ create table monitor_v2.traffic_intervals(
 do $$
 declare t text;
 begin
- foreach t in array array['devices','credentials','boot_anchors','producers','receipts','observation_blocks','observations','stream_watermarks','traffic_intervals'] loop
+ foreach t in array array['devices','credentials','boot_anchors','producers','receipts','observation_blocks','observations','structural_versions','stream_watermarks','traffic_intervals'] loop
  execute format('alter table monitor_v2.%I enable row level security',t);
  execute format('revoke all on monitor_v2.%I from public,anon,authenticated,service_role',t);
  end loop;
@@ -121,7 +138,9 @@ grant select on monitor_v2.devices,monitor_v2.producers,monitor_v2.receipts,moni
 revoke select on monitor_v2.receipts from authenticated;
 grant select(id,producer_key,device_id,received_at) on monitor_v2.receipts to authenticated;
 grant select,insert,update on monitor_v2.devices,monitor_v2.credentials to service_role;
-grant select,insert on monitor_v2.receipts to service_role;
+grant select,insert on monitor_v2.receipts,monitor_v2.structural_versions to service_role;
+grant delete on monitor_v2.structural_versions to service_role;
+grant select(id,device_id,boot_id,kind,payload) on monitor_v2.structural_versions to authenticated;
 grant select,insert on monitor_v2.boot_anchors,monitor_v2.producers,monitor_v2.observation_blocks,monitor_v2.observations,monitor_v2.traffic_intervals to service_role;
 grant select,insert,update on monitor_v2.stream_watermarks to service_role;
 grant delete on monitor_v2.receipts,monitor_v2.observation_blocks,monitor_v2.observations to service_role;
@@ -133,8 +152,9 @@ create policy producer_owner on monitor_v2.producers for select to authenticated
 create policy receipt_owner on monitor_v2.receipts for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=receipts.device_id));
 create policy observation_owner on monitor_v2.observations for select to authenticated using(exists(select 1 from monitor_v2.producers p where p.id=observations.producer_key));
 create policy block_owner on monitor_v2.observation_blocks for select to authenticated using(exists(select 1 from monitor_v2.receipts r where r.id=observation_blocks.id));
+create policy structural_owner on monitor_v2.structural_versions for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=structural_versions.device_id));
 create policy traffic_owner on monitor_v2.traffic_intervals for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_intervals.device_id));
 -- Fingerprints are internal. Grant only the columns needed for readable
 -- history; owners cannot inspect hashes through direct table access.
 revoke select on monitor_v2.observations from authenticated;
-grant select(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,block_key,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta) on monitor_v2.observations to authenticated;
+grant select(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,block_key,structural_id,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta) on monitor_v2.observations to authenticated;

@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {jsonObject,jsonStorageBytes,MAX_BODY_BYTES} from '../index';
-import {streams,type StreamId} from './streams';
+import {streams,allStreams,type ObservationStreamId,type StreamId} from './streams';
 
 const integer=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const monotonic=integer.max(1e13);
@@ -13,6 +13,8 @@ const base={
 const detail=jsonObject.optional();
 const coreStreams=['cpu','memory','traffic','temperature'] as const;
 const extraStreams=Object.keys(streams).filter(id=>!coreStreams.includes(id as typeof coreStreams[number])) as [Exclude<StreamId,typeof coreStreams[number]>,...Exclude<StreamId,typeof coreStreams[number]>[]];
+export const structuralKinds=['cadence','timezone','capabilities','package_dependencies','sqm_config','inventory'] as const;
+const logFields={severity:z.number().int().min(0).max(7),service:z.string().max(80),message:z.string().min(1).max(1024)};
 const typed=<T extends z.ZodRawShape>(shape:T)=>z.object(shape).strict();
 export const observationSchema=z.union([
  typed({...base,stream:z.literal('cpu'),values:typed({cpu_pct:z.number().min(0).max(100).nullable(),load1:z.number().finite().nonnegative().nullable()}),detail}),
@@ -20,9 +22,14 @@ export const observationSchema=z.union([
  typed({...base,stream:z.literal('traffic'),values:typed({rx_bytes_delta:uint64.nullable(),tx_bytes_delta:uint64.nullable()}),detail}),
  typed({...base,stream:z.literal('temperature'),values:typed({temp_c:z.number().min(-100).max(200).nullable()}),detail}),
  typed({...base,stream:z.enum(extraStreams),detail:jsonObject}),
+ typed({...base,stream:z.literal('structural'),detail:typed({kind:z.enum(structuralKinds),payload:jsonObject})}),
+ typed({...base,stream:z.literal('logs'),detail:typed(logFields)}),
+ typed({...base,stream:z.literal('critical'),detail:typed({...logFields,severity:z.number().int().min(0).max(3)})}),
+ typed({...base,stream:z.literal('diagnostics'),detail:typed({kind:z.enum(['system','ppe','edma']),request_id:z.uuid(),snapshot:jsonObject})}),
 ]).superRefine((item,ctx)=>{
  const fail=(message:string)=>ctx.addIssue({code:'custom',message});
  if(item.interval_start_ms!==null&&item.interval_start_ms>=item.source_ms)fail('Invalid observation interval');
+ if(item.stream in allStreams && !(item.stream in streams) && (item.status!=='valid'||item.interval_start_ms!==null))fail('Events require a valid instantaneous observation');
  if('values' in item){
   const values=item.values as Record<string,unknown>;
   const hasValues=Object.values(values).some(v=>v!==null);
@@ -32,7 +39,7 @@ export const observationSchema=z.union([
   if((values.cpu_pct!=null||values.rx_bytes_delta!=null||values.tx_bytes_delta!=null)&&item.interval_start_ms===null)fail('Counter measurement needs interval');
   if(typeof values.mem_available_kb==='number'&&(typeof values.mem_total_kb!=='number'||values.mem_available_kb>values.mem_total_kb))fail('Invalid memory total');
  }
- if(jsonStorageBytes(item)>streams[item.stream].maxItemBytes)fail('Stream item exceeds byte budget');
+ if(jsonStorageBytes(item)>allStreams[item.stream].maxItemBytes)fail('Stream item exceeds byte budget');
 });
 
 export const batchV2Schema=z.object({
@@ -40,14 +47,14 @@ export const batchV2Schema=z.object({
  sent_uptime_ms:monotonic,items:z.array(observationSchema).max(128),
 }).strict().superRefine((batch,ctx)=>{
  const fail=(message:string)=>ctx.addIssue({code:'custom',message});
- const ids=new Set<string>(),counts=new Map<StreamId,number>();
+ const ids=new Set<string>(),counts=new Map<ObservationStreamId,number>();
  for(const item of batch.items){
   const id=item.stream+':'+item.seq;
   if(ids.has(id))fail('Duplicate item in batch');
   ids.add(id);
   if(item.source_ms>batch.sent_uptime_ms)fail('Observation after batch seal');
   const count=(counts.get(item.stream)||0)+1;counts.set(item.stream,count);
-  if(count>streams[item.stream].maxPoints)fail('Stream batch point limit');
+  if(count>allStreams[item.stream].maxPoints)fail('Stream batch point limit');
  }
  if(jsonStorageBytes(batch)>MAX_BODY_BYTES)fail('Expanded batch exceeds byte budget');
 });

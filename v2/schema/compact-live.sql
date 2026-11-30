@@ -76,7 +76,7 @@ begin
     when 5 then jsonb_build_object('temp_c',o.temp_c) end,
    b.items->o.detail_offset->'detail'
   from monitor_v2.observations o left join monitor_v2.observation_blocks b on b.id=o.block_key
-  where o.receipt_key=p_commit
+  where o.receipt_key=p_commit and o.stream_id<=17
   order by o.stream_id,o.source_ms desc,o.seq desc
   on conflict(device_id,stream_id) do update set
    producer_key=excluded.producer_key,seq=excluded.seq,source_ms=excluded.source_ms,interval_start_ms=excluded.interval_start_ms,

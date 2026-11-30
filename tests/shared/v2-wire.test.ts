@@ -29,3 +29,14 @@ describe('V2 observation envelope',()=>{
   expect(batchV2Schema.safeParse({...batch,unexpected:true}).success).toBe(false);
  });
 });
+
+it('admits bounded event classes and rejects invalid severity, state kind and event intervals',()=>{
+ const common={...base,interval_start_ms:null};
+ const log={...common,stream:'logs',detail:{severity:5,service:'kernel',message:'hello'}};
+ const critical={...log,stream:'critical',detail:{...log.detail,severity:2}};
+ const structural={...common,stream:'structural',detail:{kind:'timezone',payload:{zone:'Asia/Kolkata'}}};
+ const diagnostic={...common,stream:'diagnostics',detail:{kind:'edma',request_id:id,snapshot:{rows:[]}}};
+ expect(batchV2Schema.safeParse({...batch,items:[log,critical,structural,diagnostic]}).success).toBe(true);
+ for(const bad of [{...critical,detail:log.detail},{...structural,detail:{kind:'unknown',payload:{}}},{...diagnostic,interval_start_ms:0},{...log,status:'skipped'}])
+  expect(observationSchema.safeParse(bad).success).toBe(false);
+});

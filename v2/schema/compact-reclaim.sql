@@ -1,7 +1,7 @@
 -- Selected compact prototype reclamation. Run only against compact-runtime.sql.
 create function monitor_v2.reclaim(p_device uuid,p_limit integer default 1000) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); observations integer; blocks integer; receipts integer; guards integer; buckets integer; boundary_rows integer; unallocated_days integer; rollups integer;
+declare ts timestamptz:=statement_timestamp(); observations integer; blocks integer; receipts integer; guards integer; buckets integer; boundary_rows integer; unallocated_days integer; rollups integer; versions integer;
 begin
  if p_limit is null or p_limit not between 1 and 5000 then raise exception 'invalid reclaim limit';end if;
  perform 1 from monitor_v2.credentials where device_id=p_device for update;
@@ -11,7 +11,7 @@ begin
  with victims as materialized (
   select o.producer_key,o.stream_id,o.seq
   from monitor_v2.receipts r join monitor_v2.observations o on o.receipt_key=r.id
-  where r.device_id=p_device and r.received_at<ts-interval '3 days'
+  where r.device_id=p_device and r.received_at<ts-(case when o.stream_id in (19,20,21) then interval '7 days' else interval '3 days' end)
   order by r.received_at,r.id,o.stream_id,o.seq limit p_limit
  ), floors as (
   insert into monitor_v2.stream_watermarks(producer_key,stream_id,pruned_seq)
@@ -31,6 +31,13 @@ begin
  )
  delete from monitor_v2.observation_blocks b using victims v where b.id=v.id;
  get diagnostics blocks=row_count;
+ with victims as (
+  select sv.id from monitor_v2.structural_versions sv where sv.device_id=p_device
+  and not exists(select 1 from monitor_v2.observations o where o.structural_id=sv.id)
+  order by sv.id limit p_limit
+ )
+ delete from monitor_v2.structural_versions sv using victims v where sv.id=v.id;
+ get diagnostics versions=row_count;
  with victims as (
   select r.id from monitor_v2.receipts r
   where r.device_id=p_device and r.received_at<ts-interval '8 days'
@@ -75,7 +82,7 @@ begin
  delete from monitor_v2.metric_rollups r using victims v where r.device_id=p_device and (r.stream_id,r.resolution,r.bucket)=(v.stream_id,v.resolution,v.bucket);
  get diagnostics rollups=row_count;
  if observations+blocks+rollups+buckets+boundary_rows+unallocated_days>0 then update monitor_v2.device_live set retention_epoch=retention_epoch+1,state_revision=state_revision+1 where device_id=p_device;end if;
- return jsonb_build_object('observations',observations,'blocks',blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups);
+ return jsonb_build_object('observations',observations,'blocks',blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups,'structural_versions',versions);
 end $$;
 revoke execute on function monitor_v2.reclaim(uuid,integer) from public,anon,authenticated;
 grant execute on function monitor_v2.reclaim(uuid,integer) to service_role;

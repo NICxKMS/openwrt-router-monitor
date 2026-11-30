@@ -1,0 +1,89 @@
+import {useState} from 'react';
+import {monthlyUsageSchema,type UsageTotals} from '@nicx/shared/v2/billing';
+import {ownerApi} from '../lib/client';
+import {useQuery} from '../lib/data';
+import {actionError} from '../lib/async';
+import {Button,Card,QueryState} from './ui/primitives';
+
+type Mode='calendar_month'|'billing_cycle';
+type Totals=UsageTotals;
+
+// Keep byte arithmetic exact through formatting, even beyond JS safe ints.
+export function decimalGB(value:string|null){
+ if(value===null)return '—';
+ const rounded=(BigInt(value)+5000000n)/10000000n;
+ return (rounded/100n).toLocaleString('en-IN')+'.'+String(rounded%100n).padStart(2,'0')+' GB';
+}
+function combined(rx:string|null,tx:string|null){
+ return rx===null||tx===null?null:String(BigInt(rx)+BigInt(tx));
+}
+function Usage({value}:{value:Totals}){
+ return <>
+  <div className="billing-total"><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
+  <div className="billing-breakdown">
+   <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong></div>
+   <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong></div>
+  </div>
+  {(value.rx_possible_additional!==null||value.tx_possible_additional!==null)&&<p className="notice warn">Possible additional boundary usage: download {decimalGB(value.rx_possible_additional)}, upload {decimalGB(value.tx_possible_additional)}. Exact attribution is unavailable.</p>}
+ </>;
+}
+function initialMode(device:string):Mode{
+ try{return localStorage.getItem('nicx-v2-usage:'+device)==='billing_cycle'?'billing_cycle':'calendar_month';}catch{return 'calendar_month';}
+}
+export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
+ const [mode,setMode]=useState<Mode>(()=>initialMode(deviceId));
+ const [reference,setReference]=useState<string|null>(null);
+ const [revision,setRevision]=useState<string|null>(null);
+ const [refresh,setRefresh]=useState(0);
+ const [edit,setEdit]=useState<{day:number;zone:string;revision:string}|null>(null);
+ const [saving,setSaving]=useState(false);
+ const [error,setError]=useState('');
+ const query=useQuery(async signal=>{
+  const params=new URLSearchParams({mode});
+  if(reference)params.set('reference',reference);
+  if(revision!==null)params.set('revision',revision);
+  return {data:monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal)),error:null};
+ },[deviceId,mode,reference,revision],[refresh,reference===null?refreshBucket:0]);
+ const summary=query.data;
+ function choose(next:Mode){
+  setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');
+  try{localStorage.setItem('nicx-v2-usage:'+deviceId,next);}catch{}
+ }
+ async function save(){
+  if(!edit||saving)return;
+  setSaving(true);setError('');
+  try{
+   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,start_day:edit.day,timezone:edit.zone},'PUT');
+   setEdit(null);setReference(null);setRevision(null);setRefresh(v=>v+1);
+  }catch(e){setError(actionError(e));setRefresh(v=>v+1);setEdit(null);}
+  finally{setSaving(false);}
+ }
+ return <Card anchor="Billing cycle" title="Monthly internet usage" className="billing-card" description="Calendar month or custom ISP billing cycle. Both views use the same traffic ledger.">
+  <div role="group" aria-label="Usage period">
+   <Button aria-pressed={mode==='calendar_month'} disabled={saving} onClick={()=>choose('calendar_month')}>Calendar month</Button>
+   <Button aria-pressed={mode==='billing_cycle'} disabled={saving} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
+  </div>
+  <QueryState loading={query.loading} error={query.error} refreshError={query.refreshError}>
+   {summary&&<>
+    <p>{summary.start_date} → {summary.end_date} (end exclusive) · {summary.timezone}</p>
+    <div role="group" aria-label="Period navigation">
+     <Button disabled={saving||!!edit} onClick={()=>{setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
+     <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
+     <Button disabled={saving||!!edit||reference===null} onClick={()=>{setReference(null);setRevision(null);}}>Current period</Button>
+    </div>
+    <Usage value={summary.current}/>
+    <div className="previous-billing"><span>Previous period ({summary.previous_start_date} → {summary.start_date})</span><strong>{decimalGB(combined(summary.previous.rx_bytes_exact,summary.previous.tx_bytes_exact))}</strong></div>
+    {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}.</p>}
+    <p className="small muted">Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
+    {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision});}}>Edit billing settings</Button>}
+   </>}
+  </QueryState>
+  {edit&&<form onSubmit={e=>{e.preventDefault();void save();}}>
+   <label>Billing start day <input type="number" min={1} max={31} step={1} required value={edit.day} disabled={saving} onChange={e=>setEdit({...edit,day:e.currentTarget.valueAsNumber})}/></label>
+   <label>Billing timezone <input required maxLength={128} value={edit.zone} disabled={saving} onChange={e=>setEdit({...edit,zone:e.currentTarget.value})}/></label>
+   <Button type="submit" disabled={saving||!Number.isInteger(edit.day)||edit.day<1||edit.day>31||!edit.zone.trim()}>Save billing settings</Button>
+   <Button type="button" disabled={saving} onClick={()=>setEdit(null)}>Cancel</Button>
+  </form>}
+  {error&&<p role="alert" className="notice danger">{error}</p>}
+ </Card>;
+}
