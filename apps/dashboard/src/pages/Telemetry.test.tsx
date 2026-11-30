@@ -226,6 +226,18 @@ it('shows observation-weighted history summaries rather than averaging bucket me
  expect(cpu).toHaveTextContent('Max 100%');
 });
 
+it('shows CPU duration-weighted statistics separately and hides them when provenance is missing',()=>{
+ fixture.monitor.history=[{...sample,cpu_pct:0,cpu_window_s:10,sample_count:1},{...sample,cpu_pct:90,cpu_window_s:30,sample_count:1}];
+ const view=render(<CPU/>);
+ expect(screen.getByText('Interval-weighted avg')).toHaveTextContent('67.5%');
+ expect(screen.getByText('Sample avg')).toHaveTextContent('45%');
+ expect(screen.getByText(/Summed duration is 40 s/)).toBeInTheDocument();
+ fixture.monitor.history=[{...sample,cpu_pct:0,cpu_window_s:10,sample_count:1},{...sample,cpu_pct:90,sample_count:1}];
+ view.rerender(<CPU/>);
+ expect(screen.queryByText('Interval-weighted avg')).toBeNull();
+ expect(screen.getByText('Sample avg')).toHaveTextContent('45%');
+});
+
 describe('structured telemetry views', () => {
   it('surfaces open alerts and core KPIs on Overview', () => {
     render(

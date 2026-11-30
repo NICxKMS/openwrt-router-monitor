@@ -37,3 +37,18 @@ not measure a time interval; historical CPU rollups do not retain verified CPU
 measurement durations. Do not substitute network counter elapsed time for CPU
 coverage or infer missing periods. Full time weighting requires a separately
 validated interval contract and must not silently reinterpret legacy aggregates.
+
+### Raw CPU interval statistic
+
+Retained raw samples now expose `cpu_window_s` through history, extracted from
+the existing CPU detail only when the aggregate gauge exists and both duration
+and observation uptime are JSON numbers, duration is 0.001–3600 seconds and
+CPU uptime is between that duration and the sample uptime. Rollups and tail
+reads return null because they do not retain CPU interval provenance. The UI
+shows a separate duration-weighted average only when every non-null plotted
+CPU reading has a valid raw duration. No network elapsed-time substitution,
+backfill or additional persistent fields. This is an average of measured
+interval values, not a wall-clock-coverage estimate or exact tick-weighted
+reconstruction. Intervals may overlap or cross the window boundary, and
+unobserved periods are not imputed. The one-hour limit is a conservative
+validation bound, not an assumed collection cadence.

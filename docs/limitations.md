@@ -45,3 +45,10 @@ summaries describe returned buckets, whose edge coverage can extend outside
 the requested range. Used-RAM percentage history uses the displayed total RAM
 and is an estimate if managed memory changed over that window. No missing
 intervals are imputed.
+
+For short windows served by retained raw samples, the dashboard can also
+show a separate duration-weighted CPU average using the recorded CPU interval.
+It is unavailable for rollups, stripped detail, or invalid/missing duration
+metadata on any valid CPU reading. The summed duration is not unique coverage:
+interval overlaps, clock alignment and range-edge clipping are not resolved.
+The sample average remains available independently.

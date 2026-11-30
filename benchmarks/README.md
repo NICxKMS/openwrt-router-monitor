@@ -185,3 +185,14 @@ both implementations before 100 alternating pairs. Initial medians
 2,160 rows 1.184/0.507/0.168; 2,880-row stress fixture 1.604/0.684/0.224.
 These measure JavaScript transformation only, not ECharts painting or
 end-to-end browser performance.
+
+## Raw CPU duration extraction cost
+
+`node benchmarks/benchmark-cpu-history.mjs 20` compares the previous and
+new actual history RPCs using a disposable PGlite database with 25,920
+synthetic samples and sparse diagnostic detail. The original returned
+fields match exactly; the added duration is checked on every result.
+Median local elapsed time across 20 alternating pairs was 3.31/3.71 ms for
+90 rows and 15.40/19.75 ms for 1,080 rows. Extracting JSON metadata incurs
+read-side work; there is no extra stored column or ingestion write. These
+are not hosted timings or a claimed query-speed improvement.

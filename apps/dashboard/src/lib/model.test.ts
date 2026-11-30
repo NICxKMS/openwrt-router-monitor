@@ -32,6 +32,7 @@ import {
   sumTrafficBytes,
   sumWindowTraffic,
   summarizeGauge,
+  summarizeCpuIntervals,
   toLocalDateTimeInput,
   fromLocalDateTimeInput,
   uptime,
@@ -274,5 +275,17 @@ describe('historical gauge summaries',()=>{
   });
   it('uses raw single observations including zero',()=>{
     expect(summarizeGauge([point({temp_c:0,sample_count:1}),point({temp_c:20,sample_count:1})],'temp_c')).toEqual({min:0,max:20,avg:10,latest:20,points:2,observationCount:2,extremaExact:true});
+  });
+});
+
+describe('raw CPU interval statistics',()=>{
+  const point=(cpu_pct:number|null,cpu_window_s:number|null,sample_count=1):Sample=>({cpu_pct,cpu_window_s,sample_count,elapsed_s:999,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null});
+  it('weights actual CPU durations, excluding unavailable CPU readings and preserving zero',()=>{
+    expect(summarizeCpuIntervals([point(0,10),point(90,30),point(null,null)])).toEqual({avg:67.5,duration:40});
+  });
+  it('refuses missing, implausible or aggregate durations rather than inferring timing',()=>{
+    for(const p of [point(10,null),point(10,0),point(10,3601),point(10,20,2),point(101,10)])
+      expect(summarizeCpuIntervals([point(50,10),p])).toBeNull();
+    expect(summarizeCpuIntervals([point(null,null)])).toBeNull();
   });
 });

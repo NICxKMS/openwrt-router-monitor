@@ -290,6 +290,40 @@ test('history exposes valid counts and true extrema for raw, rollup and incremen
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });
 
+test('raw CPU durations require valid same-sample monotonic provenance',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU WINDOW FIXTURE') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ try{
+  const fixtures=[
+   [0,{cpu:{window_s:10},cpu_uptime_s:99}],
+   [90,{cpu:{window_s:30},cpu_uptime_s:100}],
+   [30,{cpu:{window_s:'10'},cpu_uptime_s:100}],
+   [30,{cpu:{window_s:10},cpu_uptime_s:101}],
+   [30,{cpu:{window_s:10},cpu_uptime_s:5}],
+   [30,{cpu:{window_s:0},cpu_uptime_s:99}],
+   [30,{cpu:{window_s:3601},cpu_uptime_s:99}],
+   [null,{cpu:{window_s:10},cpu_uptime_s:99}],
+   [30,null],
+   [30,{cpu:{window_s:10}}],
+  ];
+  for(const [i,[cpu,detail]] of fixtures.entries()){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,detail) values($1,$2,$3,$4,100,$5,$6)',[id,boot,i+1,time(i+1),cpu,detail===null?null:JSON.stringify(detail)]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,i+1]);
+  }
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const raw=await rpc('history',[id,time(0),time(60)]);
+  assert.deepEqual(raw.map(r=>r.cpu_window_s),[10,30,...Array(8).fill(null)]);
+  assert.equal(raw[0].cpu_pct,0);
+  const rollup=await rpc('history',[id,time(-21600),time(60)]);
+  assert.equal(rollup.length,1);assert.equal(rollup[0].cpu_window_s,null);
+  const tail=await rpc('history_tail',[id,time(-21600),time(60),time(0)]);
+  assert.deepEqual(tail,rollup);
+  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('history',[id,time(0),time(60)]),/device not owned/);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('known old boot cannot replace latest; distinct boot inventory and log events are retained',async()=>{
  const boot2=crypto.randomUUID();
  await rpc('ingest_batch',[token,batch(1,{boot_id:boot2,inventory:{firmware:'fixture-only'},logs:[{seq:1,uptime_s:10,observed_at:null,severity:2,service:'kernel',message:'Out of memory: fixture',count:3},{seq:2,uptime_s:10,observed_at:null,severity:3,service:'ath11k',message:'firmware crashed',count:1}]})]);

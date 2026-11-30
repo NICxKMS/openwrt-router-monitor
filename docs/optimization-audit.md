@@ -300,3 +300,20 @@ cannot reconstruct those durations. Do not silently reweight legacy data or
 add persistent aggregate fields without an explicit validated design. The
 remaining performance work should be driven by these measurements rather than
 additional speculative caching or shell changes.
+
+### Raw CPU duration-weighted statistics
+
+Migration 20261130143701 exposes validated CPU durations from existing raw
+JSON detail. Raw history, rollup fallback, incremental history, missing or
+malformed duration metadata and cross-owner authorization are covered in
+integration tests. The dashboard preserves sample averages and shows a
+separate duration-weighted mean only for fully timed valid CPU observations.
+The 10-second 0% and 30-second 90% fixture produces a sample mean of 45%
+and duration-weighted mean of 67.5%. Duration is not unique wall-clock
+coverage; gaps, overlaps and edge intervals are not resolved. No persistent
+storage changes or ingestion work. Local PGlite benchmark (20 paired runs)
+measured a read-side cost of 3.31 to 3.71 ms for 90 rows and 15.40 to 19.75 ms
+for 1,080 rows. Accuracy justifies this bounded extra work, not a performance
+speedup. Long-term CPU duration aggregation remains unimplemented, pending
+an explicit coverage and storage design. Hosted plans and advisors remain
+unverified. Deploy the RPC and dashboard together in Beta after approval.
