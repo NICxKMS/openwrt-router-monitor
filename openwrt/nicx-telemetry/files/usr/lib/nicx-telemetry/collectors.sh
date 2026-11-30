@@ -118,8 +118,7 @@ collect_processes() {
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
     fi
     if [ "$(wc -c < "$STATE/process-memory.json")" -gt 10500 ];then
-        timeout 6 awk -v read_pss="$read_pss" -v summary_only=1 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null ||
-            printf '{"process_accounting":{"reason":"scan exceeded size limit"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
+        printf '{"process_accounting":{"reason":"scan exceeded size limit"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
     fi
     timeout 3 cat /proc/stat /proc/[0-9]*/stat 2>/dev/null | head -c 262144 |
         awk -v state="$STATE/process-cpu.previous" -f "$LIB/process-cpu.awk" |
@@ -851,7 +850,20 @@ collect_sample() {
     # Bound both compact bytes and the estimated expanded JSONB text size.
     # The database limit applies to detail, not unrelated top-level fields.
     storage_size=$(json_budget_bytes "$STATE/sample" 1);base_storage_size=$storage_size
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do
+    # Rotate the first eligible collector once per core sample. A continuous
+    # stream of earlier groups must not indefinitely crowd out a larger group.
+    # The cursor is parent-local, independent of log/queue sequence increments.
+    local sparse_groups sparse_offset
+    sparse_groups='monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages'
+    set -- $sparse_groups
+    sparse_offset=${sparse_cursor:-0}
+    [ "$sparse_offset" -lt "$#" ] || sparse_offset=0
+    sparse_cursor=$(( (sparse_offset+1) % $# ))
+    while [ "$sparse_offset" -gt 0 ];do
+        set -- "$@" "$1";shift
+        sparse_offset=$((sparse_offset-1))
+    done
+    for part in "$@";do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         # Background observations may finish after the core sample timestamp.
@@ -902,11 +914,11 @@ collect_sample() {
     printf '}}\n' >> "$STATE/sample"
     if ! enqueue s "$STATE/sample";then
         # Keep sparse observations eligible when the queue publication fails.
-        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do
+        for part in $sparse_groups;do
             [ ! -e "$STATE/$part.consuming" ] || : > "$STATE/$part.dirty"
         done
     fi
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    for part in $sparse_groups;do rm -f "$STATE/$part.consuming";done
 }

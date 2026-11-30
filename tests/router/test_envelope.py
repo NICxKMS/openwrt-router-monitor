@@ -610,6 +610,37 @@ test ! -e "$STATE/service-resources.dirty" || exit 43
         self.assertNotIn('dense',data['detail'])
         self.assertLess(len(json.dumps(data['detail']).encode()),16384)
 
+    def test_large_sparse_groups_get_a_turn_under_continuous_contention(self):
+        # Every group would fit alone, but not all together. Keep earlier
+        # producers continuously dirty, and ensure the last group gets a turn.
+        groups=('monitor-health','qdisc','kernel-capabilities','memory-activity',
+                'softnet','detail','process','service-resources','wifi',
+                'connectivity','sqm-config','adguard-stats','cake-tins','link-errors','hardware','steering','packages')
+        for name in groups:
+            (self.state/f'{name}.json').write_text(json.dumps({name:'x'*8500},separators=(',',':'))+'\n')
+        output=self.shell(r"""
+uptime_now(){ uptime=100; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+echo 100 > "$STATE/memory-activity.last"
+for i in $(seq 1 17);do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors hardware steering packages;do
+        : > "$STATE/$part.dirty"
+    done
+    collect_sample;cat "$STATE/sample"
+done
+""")
+        samples=[]
+        decoder=json.JSONDecoder()
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip())
+            samples.append(sample)
+            output=output.lstrip()[end:]
+        self.assertEqual(len(samples),17)
+        for name in groups:
+            self.assertTrue(any(name in s['detail'] for s in samples),name)
+        self.assertTrue(all(len(json.dumps(s['detail']).encode())<=16384 for s in samples))
+        self.assertTrue(all(len(json.dumps(s,separators=(',',':')).encode())<=13510 for s in samples))
+
     def test_failed_sample_publication_retains_sparse_observations(self):
         self.shell(r"""
 printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":1}' > "$STATE/qdisc.json"
