@@ -72,3 +72,18 @@ Initial WSL2 medians were 9.69/7.13 ms, 48.55/42.68 ms and
 180.23/163.03 ms respectively, baseline/optimized. Fixture preparation is
 excluded; shell startup, import and queue checks are included.
 These are host elapsed times, not router CPU or RAM measurements.
+
+## Local database retention accounting benchmark
+
+Run `node benchmarks/benchmark-storage-deletes.mjs 5 5000` from the repo
+root. It applies the actual migration chain in a disposable in-memory
+PGlite database (excluding hosted cron), then alternates baseline and
+statement-level delete accounting inside rolled-back transactions. Each run
+inserts 5,000 synthetic raw samples with varying JSON detail sizes, then
+measures only the DELETE statement. The script checks that all samples are
+removed and the logical storage budget returns exactly to its original value.
+The initial five paired WSL2 runs measured 724.49 ms versus 41.94 ms median
+(94.2% lower). These are local WASM PostgreSQL elapsed times, not hosted
+Supabase timings, WAL measurements or physical disk savings. Integration
+tests independently count singleton budget updates and exercise rollback,
+empty deletes and foreign-key cascades.

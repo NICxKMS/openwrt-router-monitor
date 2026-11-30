@@ -90,3 +90,17 @@ Device metadata and the open-alert list are refreshed at approximately one-minut
 ## Review follow-up
 
 Optional and missing RAM counters are explicitly named as unreported. The measured composition and unattributed difference do not imply every kernel counter was available. Overview announces unknown alert status even when there is no cached list. Telegram delivery now leases at most five messages at once, sends to the configured chat sequentially with at least 1.1 seconds between request starts, and processes at most three such batches per cron invocation; storage cleanup remains separately concurrent. The quota-evidence migration protects against incomplete ledgers while recognizing deliberate threshold increases. SQL timezone lookup and offline migration accept case-insensitive valid IANA spellings. LuCI validates empty enrollment names without consuming the token; the mode-rejection test now uses a correctly bound credential.
+
+### Bulk retention accounting (local validation)
+
+The migration `20261130121714_batch_storage_deletes.sql` preserves existing
+per-row insert/update accounting and replaces deletion accounting for the
+five high-volume relations with one statement-level transition-table sum.
+A 5,000-row local fixture reduced median DELETE time from 724.49 to 41.94 ms
+(five alternating paired runs). The regression tests verify exact logical
+byte deltas, no-op deletion, rollback and device deletion cascades. No new
+API, grants, table, retention change or background service. The trigger
+helper is private and executable only by privileged roles. The migration
+requires brief table DDL locks when applied; no backfill or table rewrite.
+Hosted advisors and physical WAL, lock-duration and relation-size comparison
+remain deployment validation tasks; no hosted database has been modified.

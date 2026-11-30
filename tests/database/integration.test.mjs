@@ -435,6 +435,57 @@ test('unchanged logical size leaves storage accounting row untouched',async()=>{
   assert.equal(Number((await q('select live_bytes from private.storage_budget'))[0].live_bytes),Number(before.live_bytes)+1);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });
+test('bulk storage deletion accounts exact logical bytes once and remains transactional',async()=>{
+ const id=crypto.randomUUID(),session=crypto.randomUUID();
+ const budget=async()=>Number((await q('select live_bytes from private.storage_budget where singleton'))[0].live_bytes);
+ const count=async()=>Number((await q('select count(*) n from budget_delete_writes'))[0].n);
+ const size=async(table)=>Number((await q(`select coalesce(sum(octet_length(to_jsonb(r)::text)::bigint+256),0) n from ${table} r where device_id=$1`,[id]))[0].n);
+ const tables=['public.metric_samples','public.system_logs','public.metric_rollups','public.bandwidth_buckets','private.ingest_batches'];
+ const original=await budget();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BULK DELETE FIXTURE']);
+ const deviceBudget=await budget();
+ await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail)
+  select $1,$2,n,now(),n*10,jsonb_build_object('fixture',repeat('x',n%100)) from generate_series(1,300) n`,[id,session]);
+ await q(`insert into public.system_logs(device_id,boot_id,seq,uptime_s,severity,service,message,count)
+  select $1,$2,n,n*10,5,'fixture',repeat('x',n%50),1 from generate_series(1,50) n`,[id,session]);
+ await q(`insert into public.metric_rollups(device_id,resolution_s,bucket,sample_count,cpu_count,mem_available_count,temp_count)
+  select $1,60,now()+n*interval '1 minute',1,0,0,0 from generate_series(1,20) n`,[id]);
+ await q(`insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes)
+  select $1,now()+n*interval '15 minutes','wan','fixture',n from generate_series(1,20) n`,[id]);
+ await q(`insert into private.ingest_batches(device_id,batch_id,payload_hash)
+  select $1,gen_random_uuid(),'fixture' from generate_series(1,20)`,[id]);
+ const sizes=await Promise.all(tables.map(size));
+ assert.equal(await budget(),deviceBudget+sizes.reduce((a,b)=>a+b,0));
+ await db.exec(`create temporary table budget_delete_writes(dummy bool);
+ create function pg_temp.track_budget_delete() returns trigger language plpgsql as $$begin
+ insert into budget_delete_writes values(true);return null;end$$;
+ create trigger test_budget_delete after update on private.storage_budget for each row execute function pg_temp.track_budget_delete();`);
+ try{
+  const before=await budget();
+  await q('delete from public.metric_samples where device_id=$1 and seq<0',[id]);
+  assert.equal(await count(),0);assert.equal(await budget(),before);
+  await db.exec('begin');
+  await q('delete from public.metric_samples where device_id=$1',[id]);
+  assert.equal(await count(),1);assert.equal(await budget(),before-sizes[0]);
+  await db.exec('rollback');
+  assert.equal(await count(),0);assert.equal(await budget(),before);
+  for(let i=0;i<tables.length;i++){
+   const start=await budget(),writes=await count();
+   await q(`delete from ${tables[i]} where device_id=$1`,[id]);
+   assert.equal(await budget(),start-sizes[i],tables[i]);
+   assert.equal(await count(),writes+1,tables[i]);
+  }
+  assert.equal(await budget(),deviceBudget);
+  // Cascading deletion must also account for the affected child rows.
+  await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s)
+   select $1,$2,n,now(),n*10 from generate_series(1,30) n`,[id,session]);
+  await q('delete from public.devices where id=$1',[id]);
+  assert.equal(await budget(),original);
+ }finally{
+  await db.exec('drop trigger test_budget_delete on private.storage_budget;drop function pg_temp.track_budget_delete();drop table budget_delete_writes;');
+  await q('delete from public.devices where id=$1',[id]);
+ }
+});
 test('batch aggregation writes each bucket once and preserves raw, sparse latest, and duplicate semantics',async()=>{
  const id=crypto.randomUUID(),credential='f'.repeat(64),session=crypto.randomUUID();
  await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BATCH WRITE FIXTURE']);
