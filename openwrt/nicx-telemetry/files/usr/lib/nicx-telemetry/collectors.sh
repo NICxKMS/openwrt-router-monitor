@@ -7,33 +7,49 @@ agent_version() {
     else printf 'unknown';fi
 }
 collect_network() {
-    local logical device index link changes rx tx seen_devices=""
+    local logical device index link changes rx tx status rc seen_devices="" discovery_failed=0
     : > "$STATE/network.input" || return 1
     set --
     for logical in wan usbwan lan;do
-        device=$(timeout 2 ubus call "network.interface.$logical" status 2>/dev/null | head -c 8192 | jsonfilter -e '@.l3_device' 2>/dev/null)
-        case "$device" in ''|.|..|*[!a-zA-Z0-9_.:-]*)continue;;esac
-        [ "${#device}" -le 15 ] || continue
-        set -- "$@" "$logical" "$device"
+        # Retain the ubus exit status instead of treating a failed pipe as
+        # an absent interface. A missing ubus object returns status 4.
+        if status=$(set -o pipefail; timeout 2 ubus call "network.interface.$logical" status 2>/dev/null | head -c 8193);then
+            if [ "${#status}" -le 8192 ] &&
+               device=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null);then
+                case "$device" in ''|.|..|*[!a-zA-Z0-9_.:-]*)device='';;esac
+                if [ -n "$device" ] && [ "${#device}" -le 15 ];then
+                    set -- "$@" "$logical" "$device";continue
+                fi
+            fi
+            # A successful down-interface reply is not a discovery failure.
+            if [ "${#status}" -le 8192 ] &&
+               [ "$(printf '%s' "$status" | jsonfilter -e '@.up' 2>/dev/null)" = false ];then continue;fi
+        else
+            rc=$?
+            [ "$rc" != 4 ] || continue
+        fi
+        [ "$logical" = lan ] || discovery_failed=1
     done
     uptime_now
     while [ "$#" -gt 0 ];do
         logical=$1;device=$2;shift 2
-        [ -r "/sys/class/net/$device/ifindex" ] || continue
-        read -r index < "/sys/class/net/$device/ifindex" || continue
+        [ -r "/sys/class/net/$device/ifindex" ] || { [ "$logical" = lan ] || discovery_failed=1;continue; }
+        read -r index < "/sys/class/net/$device/ifindex" || { [ "$logical" = lan ] || discovery_failed=1;continue; }
         link=unknown;changes=unknown
         [ ! -r "/sys/class/net/$device/iflink" ] || read -r link < "/sys/class/net/$device/iflink"
         [ ! -r "/sys/class/net/$device/carrier_changes" ] || read -r changes < "/sys/class/net/$device/carrier_changes"
         index="$index:$link:$changes"
-        read -r rx < "/sys/class/net/$device/statistics/rx_bytes" || continue
-        read -r tx < "/sys/class/net/$device/statistics/tx_bytes" || continue
+        read -r rx < "/sys/class/net/$device/statistics/rx_bytes" || { [ "$logical" = lan ] || discovery_failed=1;continue; }
+        read -r tx < "/sys/class/net/$device/statistics/tx_bytes" || { [ "$logical" = lan ] || discovery_failed=1;continue; }
+        case "$rx" in ''|*[!0-9]*)[ "$logical" = lan ] || discovery_failed=1;continue;;esac
+        case "$tx" in ''|*[!0-9]*)[ "$logical" = lan ] || discovery_failed=1;continue;;esac
         # Avoid double counting an accidental shared WAN/USB device.
         case " $seen_devices " in *" $device "*)continue;;esac
         seen_devices="$seen_devices $device"
         printf '%s %s %s %s %s %s\n' "$device" "$logical" "$index" "$uptime" "$rx" "$tx" >> "$STATE/network.input"
     done
     # RPC snapshots may read this cache while the next sample refreshes it.
-    if awk -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
+    if awk -v discovery_failed="$discovery_failed" -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
        mv "$STATE/network.previous.new" "$STATE/network.previous" &&
        mv "$STATE/network.new" "$STATE/network.json";then
         return 0

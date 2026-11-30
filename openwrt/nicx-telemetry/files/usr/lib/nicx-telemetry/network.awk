@@ -23,7 +23,7 @@ END {
     # An uplink lost since the previous sample leaves the whole-router
     # interval incomplete, even if the remaining interface is continuous.
     for(name in oldrole)if((oldrole[name]=="wan" || oldrole[name]=="usbwan") && !(name in current_uplink))bad=1
-    if(!uplinks || bad || sr>9007199254740991 || st>9007199254740991){r="null";t="null";e="null"}else {r=sprintf("%.0f",sr);t=sprintf("%.0f",st)}
+    if(!uplinks || discovery_failed || bad || sr>9007199254740991 || st>9007199254740991){r="null";t="null";e="null"}else {r=sprintf("%.0f",sr);t=sprintf("%.0f",st)}
     printf "{\"interfaces\":[%s],\"rx_bytes_delta\":%s,\"tx_bytes_delta\":%s,\"elapsed_s\":%s}\n",list,r,t,e
     printf "%s",nextstate > (state ".new");if(close(state ".new")!=0)exit 1
 }

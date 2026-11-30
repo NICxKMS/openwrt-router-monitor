@@ -357,6 +357,32 @@ printf '%s\n' "$ud"
 ''')
         self.assertEqual(output.strip(),'1')
 
+    def test_network_discovery_failure_is_not_an_absent_uplink(self):
+        self.write_tool('ubus',"""#!/bin/sh
+case "$2" in
+ network.interface.wan)echo '{"l3_device":"lo","up":true}';;
+ network.interface.usbwan)case "$FIXTURE_USB" in missing)exit 4;;down)echo '{"up":false}';;broken)echo '{"up":true}';;*)exit 7;;esac;;
+ *)exit 4;;
+esac
+""")
+        result=self.shell(r"""
+uptime_now(){ uptime=${now:-10}; }
+for scenario in missing down timeout timeout broken missing;do
+ export FIXTURE_USB="$scenario"
+ now=$((${now:-0}+10))
+ collect_network
+ cat "$STATE/network.json"
+done
+""")
+        readings=[json.loads(line) for line in result.splitlines()]
+        self.assertEqual(len(readings),6)
+        self.assertIsNone(readings[0]['rx_bytes_delta'])
+        self.assertIsNotNone(readings[1]['rx_bytes_delta'])
+        for reading in readings[2:5]:
+            self.assertIsNone(reading['rx_bytes_delta'])
+            self.assertIsNotNone(reading['interfaces'][0]['rx_delta'])
+        self.assertIsNotNone(readings[5]['rx_bytes_delta'])
+
     def test_network_failed_scan_clears_stale_deltas_and_partial_baseline(self):
         previous={'interfaces':[], 'rx_bytes_delta':42, 'tx_bytes_delta':7, 'elapsed_s':10}
         (self.state/'network.json').write_text(json.dumps(previous))

@@ -239,8 +239,10 @@ When a previously observed uplink disappears, combined WAN gauges are null
 for that transition; continuous surviving-interface deltas remain available.
 A reappearing interface needs a new baseline. A missing interface is not a
 measurement of zero traffic. Subsequent stable observed sets can produce
-valid aggregates, but repeated discovery failure cannot be distinguished
-from a genuinely absent interface by this collector. The bounded per-role
+valid aggregates, but only successful observations or confirmed absence qualify as complete.
+The collector preserves ubus status: code 4 or a successful down reply without
+a routed device indicates absence; timeouts, malformed replies and failed
+uplink counter reads suppress the aggregate until discovery recovers. The bounded per-role
 netifd queries remain fresh on every collection. Baseline and public cache
 are individually atomically replaced; if parsing or publication fails the
 baseline is cleared and an unavailable network sample is published instead

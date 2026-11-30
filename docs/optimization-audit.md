@@ -317,3 +317,57 @@ for 1,080 rows. Accuracy justifies this bounded extra work, not a performance
 speedup. Long-term CPU duration aggregation remains unimplemented, pending
 an explicit coverage and storage design. Hosted plans and advisors remain
 unverified. Deploy the RPC and dashboard together in Beta after approval.
+
+### Integrated remaining-priority review — 2026-11-30
+
+The long-term CPU duration migration adds two nullable doubles to existing
+rollups without extra insert/update statements or indexes, preserves older
+buckets as unknown, and reconciles the logical budget for added null fields.
+Regression fixtures verify raw and long-term reads, incomplete bucket handling,
+legacy preservation, valid zero, null CPU, and matching tail reads. Warmed
+local ingestion comparisons (20 pairs) measured 3.58/3.93 ms for six samples
+and 7.88/8.12 ms for twelve samples plus 100 logs, with unchanged budget write
+counts (10/12). Four existing rollup rows gained exactly 200 logical bytes.
+Existing raw history duration extraction remains a read-side cost. This is
+an accuracy improvement rather than an ingestion speedup.
+
+Network discovery now retains ubus exit status and recognizes successful
+down replies. A missing object returns 4 (confirmed on the running JIDU6111);
+other failures, malformed replies and invalid/missing uplink counters suppress
+combined deltas instead of presenting incomplete totals. Existing per-interface
+continuity and bounded queries remain. On the real installed router, ten
+alternating discovery sweeps using the same returned mappings measured median
+10 ms old targeted, 20 ms status-aware targeted, 10 ms full-dump selector
+prototype. Uptime timer resolution is 10 ms, so this does not establish a
+speed benefit for a full dump. Keep targeted calls to avoid larger responses
+and privacy/whole-dump failure coupling. No change to live agent or network.
+
+Read-only hosted audit: Stable database 82,237,107 bytes; Preview 66,934,451
+bytes, including system relations. Raw samples account for 59,940,864 and
+47,915,008 bytes respectively (including 5,898,240 and 8,986,624 index bytes).
+Estimated live raw rows 25,786/25,399. Stable metric_samples_pkey has 63,071
+scans and metric_samples_time 317; indexes have distinct identity/time roles.
+Both environments flag alerts_time, notification_queue_device and
+diagnostics_archive_path as unused, but these support chronological alerts,
+foreign-key deletion and archive lookup; retain them (40 KiB total Stable).
+Both show ten intentional RLS-without-policy informational notices and a
+leaked-password protection warning; no authentication settings changed.
+Representative read-only three-hour raw projection uses metric_samples_time
+and an incremental sort (27 KiB peak), with 1080/1076 rows and one execution
+of 264.462/223.142 ms respectively; these are existing-schema hosted plans,
+not benchmarked candidate RPCs or a controlled repeated latency comparison.
+Stable latest migration 20261129172712; Preview's corresponding migration
+record is 20261129181124 named nicx_20261129172712_historical_billing_as_of.
+Do not infer schema divergence solely from different recorded timestamps.
+Candidate migrations not deployed. Reconcile migration names/history in Beta
+before rollout and rerun advisors and plans against the candidate.
+
+A read-only live router observation used the existing authorized SSH path,
+no service stop or writes: installed agent 1.1.0_beta4-r1, kernel 6.18.60,
+28 observations/28.82 s, system busy 3.088%, estimated agent tree CPU 1.201%,
+median MemAvailable 126196 KiB, peak observed summed RSS 11932 KiB, maximum
+queue allocation 20 KiB, PSS unavailable. Monitoring was confirmed still
+running. This is a short existing-agent observation, not a controlled baseline
+or candidate overhead comparison. Candidate hardware measurement requires
+installation of the exact matching firmware and agent after owner approval.
+No router settings, hosted data, deployment or PR changes were made.
