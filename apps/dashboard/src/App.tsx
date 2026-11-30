@@ -34,14 +34,16 @@ import {
 } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { MonitorProvider, useMonitor } from './lib/data';
-import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, latestSeen } from './lib/model';
+import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, latestSeen, type TimeRange } from './lib/model';
 import { Button, Card, Empty, Input, Notice } from './components/ui/primitives';
 import { ObservationTime } from './components/Shared';
 import { SectionIndex, useNavigationDrawer } from './components/Workspace';
 import { ActionButton, ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
 import { assertResult, withTimeout } from './lib/async';
-import { Overview } from './pages/Overview';
+const Overview=lazy(()=>import('./pages/Overview').then(m=>({default:m.Overview})));
 import { Enrollment } from './components/Enrollment';
+import { InvestigationContext } from './components/IncidentEvidence';
+import { LeaveGuardContext, type LeaveCheck } from './components/LeaveGuard';
 
 // Load detailed route groups only when the user visits them; chart rendering
 // remains independently lazy. No new dependencies or data subscriptions.
@@ -58,30 +60,29 @@ const Alerts=lazy(()=>import('./pages/Records').then(m=>({default:m.Alerts})));
 const Settings=lazy(()=>import('./pages/Settings').then(m=>({default:m.Settings})));
 
 const pages = [
-  { name: 'Overview', group: 'Telemetry', subtitle: 'Live system vitals, active incidents, and WAN throughput.', icon: LayoutDashboard, component: Overview },
-  { name: 'CPU & system', group: 'Telemetry', subtitle: 'Processor load, per-core balance, processes, thermals, and kernel limits.', icon: Cpu, component: CPU },
-  { name: 'Memory', group: 'Telemetry', subtitle: 'RAM utilization, reclaimable kernel pools, pressure stalls, and VM events.', icon: Database, component: Memory },
-  { name: 'Network', group: 'Telemetry', subtitle: 'Bandwidth speed (Mbps), WAN uplinks, daily usage, and monthly quota.', icon: Network, component: NetworkPage },
-  { name: 'Wi-Fi', group: 'Telemetry', subtitle: 'Radio channel survey, signal quality, and anonymized client stations.', icon: Wifi, component: WiFi },
-  { name: 'Internet & ISP', group: 'Telemetry', subtitle: 'Router-originated IPv4, IPv6, gateway, DNS probes, and WAN speed.', icon: Globe, component: Internet },
-  { name: 'DNS & adblock', group: 'Telemetry', subtitle: 'Resolver health, adblock service checks, and daemon status.', icon: ShieldCheck, component: DNS },
-  { name: 'Logs', group: 'Diagnostics', subtitle: 'Grouped system and kernel logs with severity and service filters.', icon: Terminal, component: Logs },
-  { name: 'Diagnostics', group: 'Diagnostics', subtitle: 'Cloud-received diagnostic snapshots and private gzip archives.', icon: HardDrive, component: Diagnostics },
-  { name: 'Firmware comparison', group: 'Diagnostics', subtitle: 'Compare retained uptime windows across firmware boots.', icon: FileClock, component: Firmware },
-  { name: 'Alerts', group: 'Operations', subtitle: 'Open incidents, event history, and sustained threshold rules.', icon: Bell, component: Alerts },
-  { name: 'Settings', group: 'Operations', subtitle: 'Display preferences, collection intervals, client labels, and credentials.', icon: SettingsIcon, component: Settings },
+  { name: 'Overview', group: 'Workspace', subtitle: 'Router status, Internet usage and the information you need to investigate issues.', icon: LayoutDashboard, component: Overview },
+  { name: 'CPU & system', group: 'System resources', subtitle: 'Processor load, per-core balance, processes, thermals, and kernel limits.', icon: Cpu, component: CPU },
+  { name: 'Memory', group: 'System resources', subtitle: 'RAM utilization, reclaimable kernel pools, pressure stalls, and VM events.', icon: Database, component: Memory },
+  { name: 'Network', group: 'Internet & network', subtitle: 'Bandwidth speed (Mbps), WAN uplinks, daily usage, and monthly quota.', icon: Network, component: NetworkPage },
+  { name: 'Wi-Fi', group: 'Internet & network', subtitle: 'Radio channel survey, signal quality, and anonymized client stations.', icon: Wifi, component: WiFi },
+  { name: 'Internet & ISP', group: 'Internet & network', subtitle: 'Router-originated IPv4, IPv6, gateway, DNS probes, and WAN speed.', icon: Globe, component: Internet },
+  { name: 'DNS & adblock', group: 'Internet & network', subtitle: 'Resolver health, adblock service checks, and daemon status.', icon: ShieldCheck, component: DNS },
+  { name: 'Logs', group: 'Troubleshoot', subtitle: 'Grouped system and kernel logs with severity and service filters.', icon: Terminal, component: Logs },
+  { name: 'Diagnostics', group: 'Troubleshoot', subtitle: 'Cloud-received diagnostic snapshots and private gzip archives.', icon: HardDrive, component: Diagnostics },
+  { name: 'Firmware comparison', group: 'Troubleshoot', subtitle: 'Compare retained uptime windows across firmware boots.', icon: FileClock, component: Firmware },
+  { name: 'Alerts', group: 'Troubleshoot', subtitle: 'Open incidents, event history, and sustained threshold rules.', icon: Bell, component: Alerts },
+  { name: 'Settings', group: 'Manage', subtitle: 'Display preferences, collection intervals, client labels, and credentials.', icon: SettingsIcon, component: Settings },
 ] as const;
 
-const navGroups = ['Telemetry', 'Diagnostics', 'Operations'] as const;
+const navGroups = ['Workspace', 'Internet & network', 'System resources', 'Troubleshoot', 'Manage'] as const;
 const sectionLinks: Partial<Record<(typeof pages)[number]['name'], readonly (readonly [string,string])[]>> = {
-  'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
-  Memory: [['History','Available memory'],['RAM accounting','Linux RAM accounting'],['Processes','Top processes (RSS)'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
-  Network: [['Billing cycle','Billing cycle'],['Speed','Internet speed (Rx & Tx)'],['Daily usage','Daily internet usage'],['SQM','SQM and queue disciplines']],
-  'Wi-Fi': [['Radios','Radios and channel state'],['Connected devices','Associated stations'],['Capabilities','Wireless & acceleration capabilities']],
+  'CPU & system': [['Utilization','Processor utilization'],['CPU cores','CPU cores'],['Top CPU tasks','Top tasks by CPU'],['Interrupts','Network interrupt distribution'],['Thermals','Thermal zones'],['Storage','Filesystem capacity'],['Firewall','Firewall & connection tracking']],
+  Memory: [['History','Available memory'],['Services','Service and process memory'],['Processes','Top processes (RSS)'],['RAM accounting','Linux RAM accounting'],['Reservations','Firmware memory reservations'],['Kernel memory','Kernel memory categories'],['Pressure','Memory pressure & VM counters']],
+  Network: [['Billing cycle','Billing cycle'],['Daily usage','Daily internet usage'],['Speed','Internet speed (Rx & Tx)'],['SQM','SQM and queue disciplines']],
+  'Wi-Fi': [['Connected devices','Associated stations'],['Radios','Radios and channel state'],['Capabilities','Wireless & acceleration capabilities']],
   'Internet & ISP': [['Reachability','Internet reachability'],['Speed','WAN link speed (Rx & Tx)']],
   'DNS & adblock': [['Resolver','DNS resolver health'],['Ad blocking','Ad blocking (AdBlock Fast)'],['Services','All monitored router services']],
   Alerts: [['Incidents','Alerts'],['Rules','Threshold rules']],
-  Settings: [['Appearance','Display preferences'],['Router','Router identity'],['Collection & billing','Agent collection and retention'],['Cloud budget','Monitoring budget'],['Client names','Client names'],['Security','Credentials and removal']],
 };
 class PageBoundary extends Component<{children:ReactNode},{failed:boolean}>{
   state={failed:false};
@@ -90,7 +91,7 @@ class PageBoundary extends Component<{children:ReactNode},{failed:boolean}>{
 }
 
 function readPage() {
-  try { return pages.find(p=>p.name===decodeURIComponent(location.hash.slice(1)))?.name || 'Overview'; }
+  try { return pages.find(p=>p.name===decodeURIComponent(location.hash.slice(1).split('/')[0]))?.name || 'Overview'; }
   catch { return 'Overview'; }
 }
 
@@ -159,11 +160,11 @@ function Brand() {
   return (
     <div className="brand">
       <div className="brand-icon">
-        <Router size={18} />
+        <Activity size={23} strokeWidth={2.6} />
       </div>
       <div>
         <strong>Nicx<span> Monitor</span></strong>
-        <small>Network workspace</small>
+        <small>Network operations</small>
       </div>
     </div>
   );
@@ -197,13 +198,13 @@ function Login({ initialError }: { initialError: string }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const dismissLogin = useRef<(() => void) | null>(null);
-  useEffect(() => () => dismissLogin.current?.(), []);
+  useEffect(() => {document.title='Sign in · Nicx Monitor';return ()=>dismissLogin.current?.();}, []);
 
   return (
     <main className="auth-wrap auth-layout">
       <div className="auth-story">
         <Brand />
-        <div><p className="eyebrow">PRIVATE ROUTER WORKSPACE</p><h1>Your network.<br/>In focus.</h1><p>Observe performance, diagnose problems and understand your internet usage from one place.</p></div>
+        <div><p className="eyebrow">PRIVATE ROUTER WORKSPACE</p><p className="auth-headline">Your network.<br/>In focus.</p><p>Observe performance, diagnose problems and understand your internet usage from one place.</p></div>
         <div className="auth-points"><span><Activity size={19}/> Live telemetry and history</span><span><ShieldCheck size={19}/> Outbound-only monitoring</span><span><Database size={19}/> Detailed memory and traffic accounting</span></div>
       </div>
       <Card className="auth-card">
@@ -229,7 +230,7 @@ function Login({ initialError }: { initialError: string }) {
         >
           <label>
             Email address
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus />
+            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required />
           </label>
           <label>
             Password
@@ -239,7 +240,6 @@ function Login({ initialError }: { initialError: string }) {
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               required
-              minLength={8}
             /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18}/>:<Eye size={18}/>}</button></span>
           </label>
           {initialError && (
@@ -283,39 +283,79 @@ function Shell() {
   } = state;
 
   const [page, setPage] = useState(readPage);
+  const leaveCheck=useRef<LeaveCheck|null>(null);
+  const acceptedHash=useRef(location.hash);
+  const registerLeaveCheck=useCallback((check:LeaveCheck)=>{
+    leaveCheck.current=check;
+    return ()=>{if(leaveCheck.current===check)leaveCheck.current=null;};
+  },[]);
+  const allowLeave=useCallback(()=>{
+    const reason=leaveCheck.current?.();
+    return !reason||window.confirm(reason+'\n\nLeave anyway?');
+  },[]);
+  const [returnContext,setReturnContext]=useState<{deviceId:string;range:TimeRange;href:string}|null>(null);
+  const investigation=device&&returnContext?.deviceId===device.id?returnContext:null;
+  useEffect(()=>{setReturnContext(null);},[device?.id]);
+  const investigate=(next:TimeRange,href:string)=>{
+    if(!device)return;
+    const previous={deviceId:device.id,range,href:location.hash||'#Overview'};
+    setReturnContext(old=>old?.deviceId===device.id?old:previous);
+    setRange(next);location.hash=href;
+  };
+  const restoreInvestigation=()=>{
+    if(!investigation)return;
+    setRange(investigation.range.live?nowRange(investigation.range.hours):investigation.range);
+    location.hash=investigation.href;
+    setReturnContext(null);
+  };
   const [menu, setMenu] = useState(false);
   const closeMenu = useCallback(() => setMenu(false), []);
   const { drawer, trigger } = useNavigationDrawer(menu, closeMenu);
   const [custom, setCustom] = useState(false);
+  const [rangeControlsOpen,setRangeControlsOpen]=useState(false);
   const [from, setFrom] = useState(() => toLocalDateTimeInput(range.from,zone));
   const [to, setTo] = useState(() => toLocalDateTimeInput(range.to,zone));
   const [rangeError, setRangeError] = useState('');
   useEffect(()=>{setCustom(false);},[zone]);
 
   useEffect(() => {
-    const pop = () => { setPage(readPage()); closeMenu(); };
+    const pop = () => {
+      const next=readPage();
+      if(next!==page&&!allowLeave()){
+        history.replaceState(history.state,'',acceptedHash.current||'#'+encodeURIComponent(page));
+        return;
+      }
+      acceptedHash.current=location.hash;
+      setPage(next);closeMenu();
+    };
     window.addEventListener('hashchange', pop);
     return () => window.removeEventListener('hashchange', pop);
-  }, [closeMenu]);
+  }, [closeMenu,page,allowLeave]);
 
   useEffect(() => {
     window.scrollTo?.(0, 0);
+    document.title=page+' · Nicx Monitor';
+    setRangeControlsOpen(false);setCustom(false);
   }, [page]);
 
   const current = pages.find((p) => p.name === page) || pages[0];
   const Page = current.component;
+  const independentPage=page==='Settings'||page==='Alerts'||page==='Firmware comparison';
   const seenAt=latestSeen(device,liveLatest);
   const seen = seenAt ? Date.parse(seenAt) : null;
   const freshness = freshnessCadence(device?.config??{},liveLatest);
   const online = seen!==null && Date.now()-seen<freshness.deadlineMs;
+  const canGoForward=!range.live&&Date.parse(range.to)<Date.now();
+  const windowLabel=range.live?range.hours===0.25?'15m':range.hours===168?'7d':range.hours===720?'30d':range.hours+'h':'Historical';
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
 
   const shift = (direction: number) => {
     const span = Date.parse(range.to) - Date.parse(range.from);
+    const end=direction>0?Math.min(Date.now(),Date.parse(range.to)+span):Date.parse(range.to)-span;
     setRange({
       ...range,
-      from: new Date(Date.parse(range.from) + direction * span).toISOString(),
-      to: new Date(Date.parse(range.to) + direction * span).toISOString(),
+      from: new Date(end-span).toISOString(),
+      to: new Date(end).toISOString(),
       live: false,
     });
   };
@@ -333,6 +373,8 @@ function Shell() {
   };
 
   return (
+    <LeaveGuardContext.Provider value={registerLeaveCheck}>
+    <InvestigationContext.Provider value={investigate}>
     <div className="app-shell">
       <a
         className="skip-link"
@@ -362,10 +404,7 @@ function Shell() {
                     aria-current={page === p.name ? 'page' : undefined}
                     className={page === p.name ? 'active' : ''}
                     title={p.name === 'Alerts' && openAlerts.length > 0 ? `${openAlerts.length} open alerts` : undefined}
-                    onClick={() => {
-                      setPage(p.name);
-                      setMenu(false);
-                    }}
+                    onClick={()=>{if(page===p.name)closeMenu();}}
                   >
                     <p.icon size={16} />
                     <span>{p.name}</span>
@@ -389,6 +428,7 @@ function Shell() {
             variant="ghost"
             pendingLabel="Signing out…"
             successMessage="Signed out of this browser."
+            beforeAction={allowLeave}
             onAction={async () => {
               const result = await db!.auth.signOut();
               if (result.error) throw result.error;
@@ -407,7 +447,7 @@ function Shell() {
             <span className="mobile-brand">Nicx Monitor</span>
             <div className="router-picker">
               <Router size={16} />
-              <select aria-label="Current router" value={device?.id || ''} onChange={(e) => selectDevice(e.target.value)}>
+              <select aria-label="Current router" value={device?.id || ''} onChange={(e) => {if(allowLeave())selectDevice(e.target.value);else e.target.value=device?.id||'';}}>
                 {!devices.length && <option value="">No routers enrolled</option>}
                 {devices.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -415,7 +455,7 @@ function Shell() {
                   </option>
                 ))}
               </select>
-              <Enrollment />
+              <Enrollment secondary={devices.length>0}/>
             </div>
           </div>
           <div className="topbar-actions">
@@ -437,18 +477,18 @@ function Shell() {
           <div className="page-heading">
             <div className="heading-main">
               <div className="page-icon"><current.icon size={25} aria-hidden="true"/></div>
-              <div><span className="eyebrow page-kicker">{current.group} / {range.live?'Live workspace':'Historical workspace'}</span><h1>{current.name}</h1>
+              <div><span className="eyebrow page-kicker">{current.group} / {independentPage?'Management':range.live?'Live workspace':'Historical workspace'}</span><h1>{current.name}</h1>
               <p className="muted">{current.subtitle}</p></div>
             </div>
-            {device && <ObservationTime />}
+            {device && !independentPage && <ObservationTime />}
           </div>
 
           {device && (
             <div className="control-dock">
               <div className="device-strip">
-                <span className={`badge ${device.revoked_at ? 'bad' : online ? 'good' : 'warn'}`}>
+                <span className={`badge ${device.revoked_at ? 'bad' : paused?'warn':online ? 'good' : 'warn'}`}>
                   <span className="status-dot" />
-                  {device.revoked_at ? 'Revoked' : online ? 'Receiving' : `Offline (${relativeAge(seenAt)})`}
+                  {device.revoked_at ? 'Revoked' : paused?'Updates paused':online ? 'Receiving' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
                 </span>
                 <strong>{device.name}</strong>
                 <span className="muted small device-model">{device.model || 'Model not reported'}</span>
@@ -468,15 +508,18 @@ function Shell() {
                 <span className="small muted last-refresh">Checked {date(lastRefreshAt, zone)}</span>
               </div>
 
-              <section className="time-toolbar" aria-label="Shared time and refresh controls">
+              <section className={`time-toolbar ${rangeControlsOpen||custom?'range-expanded':''}`} aria-label="Shared time and refresh controls">
+                {!independentPage ? <>
+                <button type="button" className="button mobile-range-toggle" aria-expanded={rangeControlsOpen||custom} aria-controls="range-advanced" onClick={()=>{setRangeControlsOpen(v=>!v);if(custom){setCustom(false);setRangeControlsOpen(false);}}}><Clock size={15} aria-hidden="true"/><span>Time range · {windowLabel}</span><ChevronDown size={14} aria-hidden="true"/></button>
+                <div className="range-advanced" id="range-advanced">
                 <div className="segmented" aria-label="Time window">
                   {[0.25, 1, 6, 24, 168, 720].map((h) => (
                     <button
                       aria-pressed={range.live && range.hours === h}
                       key={h}
                       onClick={() => {
-                        setRange(nowRange(h));
-                        setCustom(false);
+                        setReturnContext(null);setRange(nowRange(h));
+                        setCustom(false);setRangeControlsOpen(false);
                       }}
                     >
                       {h === 0.25 ? '15m' : h === 168 ? '7d' : h === 720 ? '30d' : h + 'h'}
@@ -490,7 +533,7 @@ function Shell() {
                   <Button aria-label="Previous time window" title="Previous window" onClick={() => shift(-1)}>
                     <ChevronLeft size={16} />
                   </Button>
-                  <Button aria-label="Next time window" title="Next window" disabled={range.live} onClick={() => shift(1)}>
+                  <Button aria-label="Next time window" title="Next window" disabled={!canGoForward} onClick={() => shift(1)}>
                     <ChevronRight size={16} />
                   </Button>
                 </div>
@@ -499,10 +542,11 @@ function Shell() {
                     ? `Last ${range.hours === 0.25 ? '15 minutes' : range.hours === 168 ? '7 days' : range.hours === 720 ? '30 days' : range.hours + ' hours'}`
                     : `${date(range.from, zone, true)} to ${date(range.to, zone, true)}`}
                 </span>
+                </div></> : <span className="small muted management-caption">{page==='Firmware comparison'?'Select boot sessions and uptime windows below.':page==='Alerts'?'Current incidents and retained alert history.':'Router configuration and display preferences.'}</span>}
                 <div className="strip-spacer" />
                 <div className="toolbar-right">
-                  <Button aria-pressed={paused} onClick={() => setPaused(!paused)}>
-                    {paused ? <Play size={14} /> : <Pause size={14} />} {paused ? 'Resume' : 'Pause'}
+                  <Button aria-pressed={paused} onClick={() => setPaused(!paused)} title={paused?'Resume automatic updates':'Pause automatic updates'}>
+                    {paused ? <Play size={14} /> : <Pause size={14} />} <span>{paused ? 'Resume' : 'Pause'}</span>
                   </Button>
                   <ActionButton
                     aria-label="Refresh observations"
@@ -516,7 +560,7 @@ function Shell() {
                 </div>
               </section>
 
-              {custom && (
+              {custom && !independentPage && (
                 <form
                   className="custom-range"
                   onSubmit={(e) => {
@@ -526,22 +570,22 @@ function Shell() {
                       setRangeError('Choose valid, unambiguous times in '+zone+'. During a daylight-saving transition, use UTC in Settings if needed.');
                       return;
                     }
-                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)-Date.parse(start)>400*86400000){
-                      setRangeError('Choose an end time after the start time, within 400 days.');
+                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)>Date.now()||Date.parse(end)-Date.parse(start)>400*86400000){
+                      setRangeError('Choose an end time after the start, no later than now, with a maximum range of 400 days.');
                       return;
                     }
                     setRangeError('');
-                    setRange({ from:start,to:end,live:false,hours:0 });
-                    setCustom(false);
+                    setReturnContext(null);setRange({ from:start,to:end,live:false,hours:0 });
+                    setCustom(false);setRangeControlsOpen(false);
                   }}
                 >
                   <label>
                     From ({zone})
-                    <Input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} required />
+                    <Input type="datetime-local" value={from} onChange={(e) => {setFrom(e.target.value);setRangeError('');}} aria-invalid={!!rangeError} aria-describedby={rangeError?'custom-range-error':undefined} required />
                   </label>
                   <label>
                     To ({zone})
-                    <Input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} required />
+                    <Input type="datetime-local" value={to} onChange={(e) => {setTo(e.target.value);setRangeError('');}} aria-invalid={!!rangeError} aria-describedby={rangeError?'custom-range-error':undefined} required />
                   </label>
                   <div className="button-group">
                     <Button variant="default" type="submit">
@@ -552,24 +596,26 @@ function Shell() {
                     </Button>
                   </div>
                   {rangeError && (
-                    <p role="alert" className="small error-text">
+                    <p id="custom-range-error" role="alert" className="small error-text">
                       {rangeError}
                     </p>
                   )}
                 </form>
               )}
 
-              {!range.live && (
+              {!range.live && !independentPage && (
                 <div className="history-banner" role="status">
                   <Clock size={15} />
                   <span>
-                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Gauges show the last retained raw observation; detailed panels use the latest retained collector fragments from the same boot within this range.
+                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Showing retained observations, not current readings. Current alerts and billing remain independent.
                   </span>
+                  {investigation&&<Button variant="outline" onClick={restoreInvestigation}>Restore previous view</Button>}
                   <Button
                     variant="outline"
                     onClick={() => {
+                      setReturnContext(null);
                       setRange(nowRange(6));
-                      setCustom(false);
+                      setCustom(false);setRangeControlsOpen(false);
                     }}
                   >
                     Return to Live
@@ -602,7 +648,7 @@ function Shell() {
               </Card>
             ) : (
               <>
-                {latest && range.live && !online && !device.revoked_at && page !== 'Settings' && (
+                {latest && range.live && !paused && !online && !device.revoked_at && !independentPage && (
                   <div className="notice warn" role="status">
                     <strong>Router offline or delayed:</strong> Last contact was{' '}
                     {seenAt ? `${relativeAge(seenAt)} (${date(seenAt, zone, true)})` : 'never recorded'}.
@@ -618,7 +664,7 @@ function Shell() {
                     </span>
                   </div>
                 )}
-                {!latest && page !== 'Settings' && (
+                {!latest && !independentPage && (
                   <Notice>
                     {range.live
                       ? 'This router has not sent a recent observation. Check enrollment and outbound connectivity on the router.'
@@ -637,7 +683,15 @@ function Shell() {
             <span>UTC storage, {zone} display, missing metrics stay unknown</span>
           </footer>
         </main>
+        <nav className="mobile-shortcuts" aria-label="Quick navigation">
+          {(['Overview','Network','Wi-Fi','Alerts'] as const).map(name=>{
+            const item=pages.find(p=>p.name===name)!;
+            return <button key={name} type="button" aria-label={'Quick access: '+name} aria-current={page===name?'page':undefined} onClick={()=>{location.hash=encodeURIComponent(name);}}><item.icon size={19} aria-hidden="true"/><span>{name}</span></button>;
+          })}
+        </nav>
       </div>
     </div>
+    </InvestigationContext.Provider>
+    </LeaveGuardContext.Provider>
   );
 }

@@ -231,3 +231,17 @@ it('never exposes the previous router alerts when the newly selected router aler
  expect(screen.getByText('Availability unknown')).toBeTruthy();
  expect(screen.getByText('CPU 3')).toBeTruthy();
 });
+
+it('retries a failed section locally without requiring a global refresh',async()=>{
+ const query=vi.fn().mockResolvedValueOnce({data:null,error:{message:'Temporary failure'}}).mockResolvedValueOnce({data:[{v:7}],error:null});
+ function LocalProbe(){
+  const q=useQuery<{v:number}[]>(query,['local']);
+  return <><span>{q.error||q.data?.[0]?.v||'Loading'}</span><button onClick={q.retry}>Retry local read</button></>;
+ }
+ render(<LocalProbe/>);
+ await waitFor(()=>expect(screen.getByText('Temporary failure')).toBeTruthy());
+ act(()=>screen.getByText('Retry local read').click());
+ await waitFor(()=>expect(screen.getByText('7')).toBeTruthy());
+ expect(query).toHaveBeenCalledTimes(2);
+ expect(mock.rpc).not.toHaveBeenCalled();
+});

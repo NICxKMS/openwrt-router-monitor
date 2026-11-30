@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 import React from 'react';
-import {cleanup,render} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-const mock=vi.hoisted(()=>({setOption:vi.fn(),dispose:vi.fn(),connect:vi.fn(),on:vi.fn(),getOption:vi.fn(),instances:[] as Array<{group?:string}>}));
-vi.mock('echarts/core',()=>({use:vi.fn(),connect:mock.connect,init:()=>{const inst={group:undefined as string|undefined,setOption:mock.setOption,dispose:mock.dispose,resize:vi.fn(),on:mock.on,getOption:mock.getOption};mock.instances.push(inst);return inst;}}));
+const mock=vi.hoisted(()=>({setOption:vi.fn(),dispose:vi.fn(),connect:vi.fn(),on:vi.fn(),getOption:vi.fn(),dispatchAction:vi.fn(),failInit:false,instances:[] as Array<{group?:string}>}));
+vi.mock('echarts/core',()=>({use:vi.fn(),connect:mock.connect,init:()=>{if(mock.failInit)throw Error("fixture chart error");const inst={group:undefined as string|undefined,setOption:mock.setOption,dispose:mock.dispose,resize:vi.fn(),on:mock.on,getOption:mock.getOption,dispatchAction:mock.dispatchAction};mock.instances.push(inst);return inst;}}));
 vi.mock('echarts/charts',()=>({LineChart:{},BarChart:{}}));
 vi.mock('echarts/components',()=>({DataZoomComponent:{},GridComponent:{},TooltipComponent:{},LegendComponent:{},AxisPointerComponent:{}}));
 vi.mock('echarts/renderers',()=>({CanvasRenderer:{}}));
 vi.mock('../lib/data',()=>({useMonitor:()=>({zone:'Asia/Kolkata',theme:'dark'})}));
 import Chart from './Chart';
-beforeEach(()=>{vi.clearAllMocks();mock.instances.length=0;vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});});
+beforeEach(()=>{vi.clearAllMocks();mock.instances.length=0;mock.failInit=false;vi.stubGlobal('ResizeObserver',class{observe(){}disconnect(){}});});
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 it('configures the tooltip and crosshair header in the display timezone',()=>{render(<Chart data={[]} metric="cpu_pct"/>);const option=mock.setOption.mock.calls[0][0];const ts=Date.parse('2026-11-25T00:00:00Z');const formatted=option.xAxis.axisPointer.label.formatter({value:ts});expect(formatted).toContain('5:30:00');expect(formatted).toContain('25 Nov 2026');const tooltipHtml=option.tooltip.formatter([{axisValue:ts,seriesName:'CPU',marker:'<span></span>',value:[ts,42]}]);expect(tooltipHtml).toContain('5:30:00');expect(tooltipHtml).toContain('25 Nov 2026');});
 it('connects overview telemetry charts in one group and isolates firmware comparison charts',()=>{render(<><Chart data={[]} metric="cpu_pct"/><Chart data={[]} metric="temp_c"/><Chart data={[]} metric="cpu_pct" compare={{baseline:[],comparison:[],metric:'cpu_pct'}}/></>);expect(mock.instances[0].group).toBe('telemetry');expect(mock.instances[1].group).toBe('telemetry');expect(mock.instances[2].group).toBe('compare');expect(mock.connect).toHaveBeenCalledWith('telemetry');expect(mock.connect).toHaveBeenCalledWith('compare');});
@@ -88,4 +88,42 @@ it('retains unknown days, measured zero, and small volumes next to GiB values', 
   const tooltip = mock.setOption.mock.lastCall?.[0].tooltip.formatter;
   expect(tooltip([{axisValue: '2026-11-25', value: series[1].data[0]}])).toContain('97.7 KiB');
   expect(tooltip([{axisValue: '2026-11-27', value: null}])).toContain('—');
+});
+
+
+it('offers keyboard-operable zoom and pan controls with bounded windows',()=>{
+ render(<Chart data={[]} metric="cpu_pct" label="CPU navigation" group="navigation-test"/>);
+ fireEvent.click(screen.getByText('Chart navigation'));
+ mock.getOption.mockReturnValue({dataZoom:[{start:0,end:100}]});
+ fireEvent.click(screen.getByRole('button',{name:'CPU navigation zoom in'}));
+ expect(mock.dispatchAction).toHaveBeenLastCalledWith({type:'dataZoom',dataZoomId:'x-zoom-inside',start:25,end:75});
+ mock.getOption.mockReturnValue({dataZoom:[{start:25,end:75}]});
+ React.act(()=>mock.on.mock.calls.find(([name])=>name==='datazoom')?.[1]());
+ fireEvent.click(screen.getByRole('button',{name:'CPU navigation earlier data'}));
+ expect(mock.dispatchAction).toHaveBeenLastCalledWith({type:'dataZoom',dataZoomId:'x-zoom-inside',start:0,end:50});
+ fireEvent.click(screen.getByRole('button',{name:'CPU navigation reset zoom'}));
+ expect(mock.setOption.mock.lastCall?.[0].dataZoom[0]).toMatchObject({start:0,end:100});
+});
+it('retries a failed chart initialization locally',()=>{
+ mock.failInit=true;
+ render(<Chart data={[]} metric="cpu_pct" label="Recovery fixture"/>);
+ expect(screen.getByRole('alert').textContent).toContain('Retry this chart');
+ mock.failInit=false;
+ fireEvent.click(screen.getByRole('button',{name:'Retry chart'}));
+ expect(screen.queryByRole('alert')).toBeNull();
+ expect(mock.instances).toHaveLength(1);
+});
+
+it('allows panning to small remaining gaps at either edge',()=>{
+ render(<Chart data={[]} metric="cpu_pct" label="Edge" group="edge-test"/>);
+ const emit=(start:number,end:number)=>{mock.getOption.mockReturnValue({dataZoom:[{start,end}]});React.act(()=>mock.on.mock.calls.find(([name])=>name==='datazoom')?.[1]());};
+ emit(.5,1.5);
+ expect(screen.getByRole<HTMLButtonElement>('button',{name:'Edge earlier data'}).disabled).toBe(false);
+ emit(0,1);
+ expect(screen.getByRole<HTMLButtonElement>('button',{name:'Edge earlier data'}).disabled).toBe(true);
+ emit(98.5,99.5);
+ fireEvent.click(screen.getByRole('button',{name:'Edge later data'}));
+ expect(mock.dispatchAction).toHaveBeenLastCalledWith({type:'dataZoom',dataZoomId:'x-zoom-inside',start:99,end:100});
+ emit(99,100-1e-10);
+ expect(screen.getByRole<HTMLButtonElement>('button',{name:'Edge later data'}).disabled).toBe(true);
 });

@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Download, RotateCcw } from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Download } from 'lucide-react';
 import { useMonitor } from '../lib/data';
 import {
   bucketCadenceLabel,
@@ -18,13 +18,11 @@ import {
   sumWindowTraffic,
   trafficDelta,
   observedTrafficDelta,
-  timeRangeKey,
   type Row,
   type Sample,
 } from '../lib/model';
 import { Button, Card, Empty } from './ui/primitives';
 import { ActionButton } from './Actions';
-import { resetChartZoom } from '../lib/chartZoom';
 import type { ChartMode, CompareData } from './Chart';
 
 const Chart = lazy(() => import('./Chart'));
@@ -35,6 +33,7 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
     <div className="button-group">
       <ActionButton
         disabled={!data.length}
+        aria-label={`Export CSV: ${name.replaceAll('-',' ')}`}
         pendingLabel="Preparing CSV…"
         successMessage="CSV file prepared and handed to your browser. Check its downloads; completion is not tracked."
         onAction={() => download(data as Row[], name, 'csv')}
@@ -43,6 +42,7 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
       </ActionButton>
       <ActionButton
         disabled={!data.length}
+        aria-label={`Export JSON: ${name.replaceAll('-',' ')}`}
         pendingLabel="Preparing JSON…"
         successMessage="JSON file prepared and handed to your browser. Check its downloads; completion is not tracked."
         onAction={() => download(data as Row[], name, 'json')}
@@ -54,13 +54,9 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
 }
 
 function summarizeValues(values: (number | null)[]) {
-  const valid = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-  if (!valid.length) return null;
-  const min = Math.min(...valid);
-  const max = Math.max(...valid);
-  const avg = valid.reduce((a, b) => a + b, 0) / valid.length;
-  const latest = valid.at(-1) ?? null;
-  return { min, max, avg, latest, count: valid.length };
+  let min=Infinity,max=-Infinity,sum=0,count=0,latest:number|null=null;
+  for(const v of values){if(typeof v!=='number'||!Number.isFinite(v))continue;min=Math.min(min,v);max=Math.max(max,v);sum+=v;count++;latest=v;}
+  return count?{min,max,avg:sum/count,latest,count}:null;
 }
 
 export function HistoryChart({
@@ -78,9 +74,8 @@ export function HistoryChart({
   height?: number;
   allowMemoryToggle?: boolean;
 }) {
-  const { history, latest, device, range } = useMonitor();
+  const { history, latest } = useMonitor();
   const [memMode, setMemMode] = useState<'mem_available_mib' | 'mem_used_pct'>('mem_available_mib');
-  const [zoomScope, setZoomScope] = useState<string | null>(null);
   const memTotalKb = num(latest?.mem_total_kb);
 
   const activeMetric: ChartMode | keyof Sample =
@@ -90,13 +85,10 @@ export function HistoryChart({
         ? 'mem_available_mib'
         : metric;
 
-  const handleZoomChange = useCallback((zoomed: boolean, scopeKey: string) => {
-    setZoomScope(zoomed ? scopeKey : null);
-  }, []);
+  const cadence = useMemo(()=>bucketCadenceLabel(history),[history]);
+  const trafficTotals = useMemo(()=>activeMetric === 'network_mbps' || activeMetric === 'network_mib' ? sumWindowTraffic(history) : null,[history,activeMetric]);
 
-  const cadence = bucketCadenceLabel(history);
-  const trafficTotals = activeMetric === 'network_mbps' || activeMetric === 'network_mib' ? sumWindowTraffic(history) : null;
-
+  const summaryContent=useMemo(()=>{
   let summaryContent: ReactNode = null;
   if (history.length) {
     if (activeMetric === 'cpu_pct') {
@@ -168,6 +160,7 @@ export function HistoryChart({
               <>
                 <span>Interval mean ↑ <strong>{formatMbps(tx.avg)}</strong></span>
                 <span>Peak ↑ <strong>{formatMbps(tx.max)}</strong></span>
+                {tx.latest !== null && <span>Latest ↑ <strong>{formatMbps(tx.latest)}</strong></span>}
               </>
             )}
             {trafficTotals && (
@@ -188,20 +181,18 @@ export function HistoryChart({
     }
   }
 
-  const hasValues = history.some(d => {
+  return summaryContent;
+  },[history,activeMetric,memTotalKb,trafficTotals,cadence]);
+
+  const hasValues = useMemo(()=>history.some(d => {
     if (activeMetric === 'network_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null || rate(trafficDelta(d,'tx'),d.elapsed_s)!==null;
     if (activeMetric === 'network_mib') return observedTrafficDelta(d,'rx')!==null || observedTrafficDelta(d,'tx')!==null;
     if (activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct') return num(d.mem_available_kb)!==null;
     if (activeMetric==='rx_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null;
     return num(d[activeMetric as keyof Sample])!==null;
-  });
+  }),[history,activeMetric]);
   const controls = (
     <div className="chart-actions">
-      {hasValues && zoomScope === `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:telemetry` && (
-        <Button type="button" variant="ghost" className="sm" onClick={() => resetChartZoom(zoomScope)}>
-          <RotateCcw size={13} /> Reset zoom
-        </Button>
-      )}
       {allowMemoryToggle && memTotalKb && memTotalKb > 0 ? (
         <div className="segmented compact-seg" role="group" aria-label="Memory unit">
           <button type="button" aria-pressed={memMode === 'mem_available_mib'} onClick={() => setMemMode('mem_available_mib')}>
@@ -231,7 +222,7 @@ export function HistoryChart({
         </div>
       )}
       {hasValues ? (
-        <Suspense fallback={<div className="loading">Loading chart…</div>}>
+        <Suspense fallback={<div className="loading" role="status">Loading chart…</div>}>
           <Chart
             data={history}
             metric={activeMetric}
@@ -239,7 +230,6 @@ export function HistoryChart({
             unit={unit}
             memTotalKb={memTotalKb}
             height={height}
-            onZoomStateChange={handleZoomChange}
           />
         </Suspense>
       ) : (
@@ -251,7 +241,7 @@ export function HistoryChart({
 
 export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=false, fromDay, throughDay }: { rows: Row[]; billingTimezone: string; imported?:boolean; fromDay?:string; throughDay?:string }) {
   return (
-    <Suspense fallback={<div className="loading">Loading chart…</div>}>
+    <Suspense fallback={<div className="loading" role="status">Loading chart…</div>}>
       <Chart data={NO_SAMPLES} dailyRows={dailyRows} dailyFrom={fromDay} dailyThrough={throughDay} billingTimezone={billingTimezone} metric="daily_traffic" label={imported?"Imported UTC daily consumption":"Daily internet consumption"} height={220} group={imported?"imported-daily":"daily"} />
     </Suspense>
   );
@@ -259,7 +249,7 @@ export function DailyTrafficChart({ rows: dailyRows, billingTimezone, imported=f
 
 export function ComparisonChart({ compare, title }: { compare: CompareData; title: string }) {
   return (
-    <Suspense fallback={<div className="loading">Loading comparison chart…</div>}>
+    <Suspense fallback={<div className="loading" role="status">Loading comparison chart…</div>}>
       <Chart data={compare.baseline} metric={compare.metric} label={title} compare={compare} height={260} />
     </Suspense>
   );
@@ -357,14 +347,26 @@ export function DataTable({
   data,
   columns,
   mobileCards = false,
+  pageSize,
+  tableLabel,
 }: {
   data: Row[];
+  tableLabel?:string;
+  pageSize?:number;
   mobileCards?: boolean;
   columns: { key: string; label: string; render?: (value: unknown, row: Row) => ReactNode }[];
 }) {
   const wrapper=useRef<HTMLDivElement>(null);
   const [scrollable,setScrollable]=useState(false);
-  const [regionName,setRegionName]=useState('Observations');
+  const [inferredName,setRegionName]=useState('Observations');
+  const regionName=tableLabel??inferredName;
+  const [page,setPage]=useState(0);
+  const size=pageSize&&pageSize>0?pageSize:Math.max(1,data.length);
+  const pageCount=Math.max(1,Math.ceil(data.length/size));
+  const currentPage=Math.min(page,pageCount-1);
+  const start=currentPage*size;
+  const visibleRows=pageSize?data.slice(start,start+size):data;
+  useEffect(()=>{if(page!==currentPage)setPage(currentPage);},[page,currentPage]);
   useEffect(()=>{
     const node=wrapper.current;if(!node)return;
     const update=()=>{setScrollable(node.scrollWidth>node.clientWidth+1);setRegionName(node.closest('section')?.querySelector('h2')?.textContent||'Observations');};
@@ -372,12 +374,13 @@ export function DataTable({
     const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(update);
     observer?.observe(node);if(node.firstElementChild)observer?.observe(node.firstElementChild);
     return ()=>observer?.disconnect();
-  },[data,columns,mobileCards]);
+  },[mobileCards]);
   const seen = new Map<string,number>();
-  const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??row.name??index);const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
+  const keyFor=(row:Row,index:number)=>{const base=String(row.id??row.client_id??row.pid??(row.day!=null?JSON.stringify([row.day,row.interface_name,row.role]):row.bucket!=null?JSON.stringify([row.bucket,row.boot_id,row.seq]):row.name??index));const n=seen.get(base)??0;seen.set(base,n+1);return JSON.stringify([base,n]);};
   return (
-    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table":undefined}>
-      <table role="table">
+    <>
+    <div className={`table-wrap${mobileCards?' mobile-card-table':''}`} ref={wrapper} tabIndex={scrollable?0:undefined} role={scrollable?"region":undefined} aria-label={scrollable?regionName+" table, scroll horizontally for more columns":undefined}>
+      <table role="table" aria-label={regionName}>
         <thead role="rowgroup">
           <tr role="row">
             {columns.map((c) => (
@@ -388,7 +391,7 @@ export function DataTable({
           </tr>
         </thead>
         <tbody role="rowgroup">
-          {data.map((row, i) => (
+          {visibleRows.map((row, i) => (
             <tr role="row" key={keyFor(row,i)}>
               {columns.map((c) => (
                 <td key={c.key} role="cell" data-label={c.label}><div className="cell-value">
@@ -406,6 +409,12 @@ export function DataTable({
         </tbody>
       </table>
     </div>
+    {pageCount>1&&<div className="pagination local-pagination" role="group" aria-label={regionName+' table pages'}>
+      <span className="small muted" aria-live="polite">Rows {start+1}–{Math.min(start+size,data.length)} of {data.length}</span>
+      <Button className="sm" disabled={currentPage===0} onClick={()=>setPage(currentPage-1)} aria-label={'Previous page: '+regionName}>Previous</Button>
+      <Button className="sm" disabled={currentPage>=pageCount-1} onClick={()=>setPage(currentPage+1)} aria-label={'Next page: '+regionName}>Next</Button>
+    </div>}
+    </>
   );
 }
 
@@ -493,10 +502,11 @@ export function ObservationTime() {
           Est. clock
         </span>
       )}
-      <span className="muted small">
+      <span className="muted small observation-full">
         {range.live ? 'Last observation' : 'Historical snapshot'} {date(stamp, zone, true)}
         {age !== '—' && range.live ? ` (${age})` : ''}
       </span>
+      <span className="muted small observation-compact" title={date(stamp,zone,true)}>{range.live?'Last observation '+age:'Historical snapshot '+date(stamp,zone,true)}</span>
     </span>
   );
 }

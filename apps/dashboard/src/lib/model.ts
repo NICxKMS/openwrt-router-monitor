@@ -454,6 +454,26 @@ export function memoryCategories(sample: Partial<Sample> | null): Row[] {
   }));
 }
 
+// Keep missing directions unknown, and do not sum coverage across simultaneous interfaces.
+export function dailyUsageSummary(records:Row[]):Row[]{
+  const grouped=new Map<string,Row[]>();
+  for(const row of records){
+    const day=String(row.day??'');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day))continue;
+    const list=grouped.get(day);if(list)list.push(row);else grouped.set(day,[row]);
+  }
+  return [...grouped.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>{
+    const traffic=sumTrafficBytes(items.map(r=>({rx_bytes_delta:num(r.rx_bytes),tx_bytes_delta:num(r.tx_bytes)})));
+    return {day,rx_bytes:traffic?.rx??null,tx_bytes:traffic?.tx??null,total:traffic?.total??null,records:items.length};
+  });
+}
+
+export function probeState(raw:unknown):'reachable'|'failed'|'unavailable'{
+  const probe=object(raw);
+  if(probe.available===false)return 'unavailable';
+  return probe.reachable===true?'reachable':probe.reachable===false?'failed':'unavailable';
+}
+
 export function wifiBand(freqMhz: unknown): string {
   const f = typeof freqMhz === 'number' ? freqMhz : null;
   if (f === null) return '';
@@ -539,6 +559,22 @@ export const ALERT_METRICS: Record<
     hint: 'Percentage of nf_conntrack_max currently allocated.',
   },
 };
+
+export function incidentEvidence(ruleKey:unknown,openedAt:unknown,now=Date.now()):{page:string;section?:string;range:TimeRange}|null{
+  const event=typeof openedAt==='string'?Date.parse(openedAt):NaN;
+  if(!Number.isFinite(event)||event>now)return null;
+  const key=typeof ruleKey==='string'?ruleKey:'';
+  // Alert timestamps are detection/receipt times, not necessarily the instant of the fault.
+  const end=Math.min(now,event+30*60000);
+  const range={from:new Date(event-90*60000).toISOString(),to:new Date(end).toISOString(),live:false,hours:0};
+  if(key.startsWith('oom:'))return {page:'Memory',section:'Available memory',range};
+  if(key.startsWith('ath11k:'))return {page:'Wi-Fi',section:'Radios and channel state',range};
+  if(key.startsWith('reachability:'))return {page:'Internet & ISP',section:'Internet reachability',range};
+  if(key==='monthly_quota')return {page:'Network',section:'Daily internet usage',range};
+  if(key.startsWith('reboot:'))return {page:'CPU & system',section:'Processor utilization',range};
+  // Unknown threshold rules and heartbeat failures: inspect logs, not an invented cause.
+  return {page:'Logs',range};
+}
 
 export function ruleCategoryLabel(ruleKey: unknown): string {
   if (typeof ruleKey !== 'string') return 'Rule';

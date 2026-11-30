@@ -1,6 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronDown, Search, type LucideIcon } from 'lucide-react';
 
+export function sectionHref(page:string,title:string){return '#'+encodeURIComponent(page)+'/'+encodeURIComponent(title);}
+
+function revealSection(target:HTMLElement){
+  for(let parent=target.parentElement;parent;parent=parent.parentElement){if(parent instanceof HTMLDetailsElement)parent.open=true;}
+  target.scrollIntoView({block:"start"});target.focus({preventScroll:true});
+}
+
 export const sectionId = (title: string) => 'section-' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
 
 /** In-page navigation does not change the router, time range, or browser route. */
@@ -8,19 +15,32 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
   const id = useId();
   const [available,setAvailable]=useState<string[]>([]);
   useEffect(()=>{
-    const update=()=>{const next=sections.filter(([,title])=>document.getElementById(sectionId(title))).map(([,title])=>title);setAvailable(old=>old.join('|')===next.join('|')?old:next);};
-    update();
-    const observer=new MutationObserver(update);
+    let handledHash='',frame=0;
+    const update=()=>{
+      const next=sections.filter(([,title])=>document.getElementById(sectionId(title))).map(([,title])=>title);
+      setAvailable(old=>old.join('|')===next.join('|')?old:next);
+      const hash=location.hash;
+      if(hash===handledHash)return;
+      let title='';
+      try{title=decodeURIComponent(hash.slice(1).split('/')[1]??'');}catch{return;}
+      if(!title){handledHash=hash;return;}
+      if(!sections.some(([,candidate])=>candidate===title))return;
+      const target=document.getElementById(sectionId(title));
+      if(target){handledHash=hash;revealSection(target);}
+    };
+    const schedule=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;update();});};
+    schedule();
+    const observer=new MutationObserver(schedule);
     observer.observe(document.querySelector('.page-content')??document.body,{childList:true,subtree:true});
-    return ()=>observer.disconnect();
+    window.addEventListener('hashchange',schedule);
+    return ()=>{observer.disconnect();window.removeEventListener('hashchange',schedule);if(frame)cancelAnimationFrame(frame);};
   },[sections]);
   const jump = (title: string) => {
     const target = document.getElementById(sectionId(title));
     if (!target) return;
-    target.scrollIntoView({ block: 'start' });
-    target.focus({ preventScroll: true });
+    revealSection(target);
   };
-  return <div className="section-index">
+  return <nav className="section-index" aria-label="On this page">
     <span className="section-index-label">On this page</span>
     <div className="section-index-links">
       {sections.map(([label, title]) => <button key={title} type="button" disabled={!available.includes(title)} onClick={() => jump(title)}>{label}</button>)}
@@ -32,7 +52,7 @@ export function SectionIndex({ sections }: { sections: readonly (readonly [strin
         {sections.map(([label, title]) => <option value={title} key={title} disabled={!available.includes(title)}>{label}</option>)}
       </select>
     </div>
-  </div>;
+  </nav>;
 }
 
 export function MetricTile({ icon: Icon, label, value, detail, tone = 'neutral', progress, destination, linkLabel }: {
@@ -45,7 +65,7 @@ export function MetricTile({ icon: Icon, label, value, detail, tone = 'neutral',
     <div className="metric-number">{value}</div>
     {progress != null && Number.isFinite(progress) && <div className="metric-track" aria-hidden="true"><div style={{ width: Math.max(0, Math.min(100, progress)) + '%' }} /></div>}
     <div className="metric-detail">{detail}</div>
-    <a className="metric-link" href={'#' + encodeURIComponent(destination)}>{linkLabel}<ArrowUpRight size={14} aria-hidden="true" /></a>
+    <a className="metric-link" href={'#' + encodeURIComponent(destination)}><span>{linkLabel}</span><ArrowUpRight size={14} aria-hidden="true" /></a>
   </article>;
 }
 
@@ -94,4 +114,9 @@ export function useNavigationDrawer(open: boolean, close: () => void) {
 
 export function DisclosureLabel({ children }: { children: ReactNode }) {
   return <><ChevronDown className="disclosure-chevron" size={17} aria-hidden="true" />{children}</>;
+}
+
+/** Keep technical evidence searchable and reachable through existing section links. */
+export function DiagnosticDisclosure({title,description,children}:{title:string;description:string;children:ReactNode}){
+ return <details className="diagnostic-disclosure"><summary><span><strong>{title}</strong><small>{description}</small></span><ChevronDown size={18} aria-hidden="true"/></summary><div className="diagnostic-body">{children}</div></details>;
 }

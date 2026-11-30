@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Copy } from 'lucide-react';
+import { copyText } from '../lib/async';
 import { db, ownerApi } from '../lib/client';
 import { useMonitor, useQuery } from '../lib/data';
 import {
@@ -22,12 +24,14 @@ import {
 } from '../lib/model';
 import { Button, Card, Empty, Input, Notice, QueryState } from '../components/ui/primitives';
 import { ComparisonChart, DataTable, Export, Fields } from '../components/Shared';
+import { IncidentEvidence } from '../components/IncidentEvidence';
 import { ActionButton, ActionForm, ActionStatus, ActionSubmit, useAction } from '../components/Actions';
 
 const severity = ['Emergency', 'Alert', 'Critical', 'Error', 'Warning', 'Notice', 'Info', 'Debug'];
 
 export function Logs() {
   const { device, range, tick, zone } = useMonitor();
+  const [advancedFilters,setAdvancedFilters]=useState(false);
   const [level, setLevel] = useState('7');
   const [service, setService] = useState('');
   const [search, setSearch] = useState('');
@@ -65,15 +69,17 @@ export function Logs() {
     [range.live && !pagingRange ? tick : 0, queryRange.from, queryRange.to],
   );
 
-  const data = (q.data || []).slice(0, 50) as Row[];
+  const data = useMemo(()=>(q.data||[]).slice(0,50) as Row[],[q.data]);
+  const warningCount=data.filter(row=>num(row.severity)!==null&&Number(row.severity)<=4).length;
   const hasFilters = applied.level !== '7' || applied.service !== '' || applied.search !== '';
+  const draftChanged=level!==applied.level||service!==applied.service||search!==applied.search;
 
   const applyQuick = (next: Partial<typeof applied>) => {
-    const merged = { level, service, search, ...next };
-    setLevel(merged.level);
-    setService(merged.service);
-    setSearch(merged.search);
-    setApplied(merged);
+    const merged = { ...applied, ...next };
+    if(next.level!==undefined)setLevel(next.level);
+    if(next.service!==undefined)setService(next.service);
+    if(next.search!==undefined)setSearch(next.search);
+    setCursors([]);setPagingRange(null);setApplied(merged);
   };
 
   return (
@@ -82,7 +88,7 @@ export function Logs() {
       description="Grouped messages · server-receipt date filter · newest first"
       action={<Export data={!q.isCurrent || q.loading || q.error ? [] : data} name="system-logs" />}
     >
-      <div className="record-overview"><div><span>Entries on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?data.length:'—'}</strong></div><div><span>Importance</span><strong>{severity[Number(applied.level)] ?? 'All'}</strong></div><div><span>Time scope</span><strong>{pagingRange?'Fixed for paging':'Selected window'}</strong></div></div>
+      <div className="log-summary"><span><strong>{q.isCurrent&&!q.loading&&!q.error?data.length:'—'}</strong> groups on page</span><span><strong>{q.isCurrent&&!q.loading&&!q.error?warningCount:'—'}</strong> warning or higher</span><span>{pagingRange?'Window fixed while paging':'Selected window'}</span></div>
       <div className="filter-chips" role="group" aria-label="Quick log filters">
         {[
           ['All (Debug+)', '7'],
@@ -101,7 +107,7 @@ export function Logs() {
           </button>
         ))}
         {[
-          ['OOM / alloc', 'out of memory'],
+          ['Out of memory', 'out of memory'],
           ['ath11k', 'ath11k'],
           ['WAN / link', 'link'],
         ].map(([label, term]) => (
@@ -115,7 +121,7 @@ export function Logs() {
             {label}
           </button>
         ))}
-        {hasFilters && (
+        {(hasFilters||draftChanged) && (
           <Button
             type="button"
             variant="ghost"
@@ -131,9 +137,11 @@ export function Logs() {
         className="filters"
         onSubmit={(e) => {
           e.preventDefault();
-          setApplied({ level, service, search });
+          setCursors([]);setPagingRange(null);setApplied({ level, service, search });
         }}
       >
+        <div className="log-advanced-toggle"><Button aria-expanded={advancedFilters} aria-controls="log-extra-filters" onClick={()=>setAdvancedFilters(v=>!v)}>{advancedFilters?'Hide advanced filters':'Advanced filters'}</Button></div>
+        <div id="log-extra-filters" className="log-extra-filters" hidden={!advancedFilters}>
         <label>
           Minimum importance
           <select value={level} onChange={(e) => setLevel(e.target.value)}>
@@ -148,6 +156,7 @@ export function Logs() {
           Service
           <Input value={service} onChange={(e) => setService(e.target.value)} placeholder="Exact service name" maxLength={64} />
         </label>
+        </div>
         <label className="grow">
           Message contains
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search messages" maxLength={200} />
@@ -156,6 +165,8 @@ export function Logs() {
           {q.loading ? 'Loading logs…' : 'Apply filters'}
         </Button>
       </form>
+      {draftChanged&&<p className="small muted log-filter-note">Filter edits are not applied yet. Select Apply filters to search the selected time window.</p>}
+      {hasFilters&&<div className="applied-filters" aria-label="Applied log filters"><span className="small muted">Showing</span>{applied.level!=='7'&&<span className="badge">{severity[Number(applied.level)]} and higher</span>}{applied.service&&<span className="badge">Service: {applied.service}</span>}{applied.search&&<span className="badge">Message: {applied.search}</span>}</div>}
 
       <QueryState
         {...q}
@@ -214,7 +225,7 @@ export function Logs() {
             {
               key: 'message',
               label: 'Message',
-              render: (v) => <span className="log-msg">{String(v ?? '')}</span>,
+              render: (v,row) => <div className="log-message-cell"><span className="log-msg">{String(v??'')}</span><ActionButton variant="ghost" className="sm log-copy" aria-label="Copy log message" actionKey={'copy-log:'+String(row.id)} pendingLabel="Copying…" successMessage="Log message copied." onAction={()=>copyText(String(v??''))}><Copy size={14} aria-hidden="true"/> Copy</ActionButton></div>,
             },
             {
               key: 'count',
@@ -238,6 +249,7 @@ export function Logs() {
       </QueryState>
 
       <div className="pagination">
+        {pagingRange&&<Button className="sm" onClick={()=>{setCursors([]);setPagingRange(null);}}>Back to newest</Button>}
         <span className="muted small">
           Page {cursors.length + 1} · exports include this page{pagingRange ? ' · window fixed while paging' : ''}
         </span>
@@ -384,6 +396,7 @@ export function Diagnostics() {
                     {typeof payload.request_id === 'string' ? ` · Req ${payload.request_id.slice(0, 8)}` : ''}
                   </span>
                 </summary>
+                {openIds.has(id)&&<>
                 {typeof payload.request_id === 'string' && (
                   <p className="record-state">
                     Router request <code>{String(payload.request_id)}</code>
@@ -402,7 +415,7 @@ export function Diagnostics() {
                     <summary style={{ cursor: 'pointer', color: 'var(--accent)', fontSize: 13 }}>
                       Installed packages ({packagesText.split('\n').filter(Boolean).length} lines)
                     </summary>
-                    <pre className="pkg-list">{packagesText}</pre>
+                    {openPkgIds.has(id)&&<PackageList text={packagesText}/>}
                   </details>
                 )}
                 <p className="record-state">
@@ -441,6 +454,7 @@ export function Diagnostics() {
                   )}
                   {link && <PreparedArchiveLink id={id} link={link} zone={zone} />}
                 </div>
+                </>}
               </details>
             );
           })}
@@ -472,6 +486,13 @@ export function Diagnostics() {
       </Card>
     </>
   );
+}
+
+function PackageList({text}:{text:string}){
+ const [search,setSearch]=useState('');
+ const lines=useMemo(()=>text.split('\n').filter(Boolean),[text]);
+ const matches=useMemo(()=>lines.filter(line=>line.toLowerCase().includes(search.trim().toLowerCase())),[lines,search]);
+ return <div className="package-search"><label>Filter installed packages<Input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Package name or version"/></label><p className="small muted">{matches.length} of {lines.length} lines</p><pre className="pkg-list">{matches.join('\n')||'No matching packages'}</pre></div>;
 }
 
 function PreparedArchiveLink({ id, link, zone }: { id: string; link: { url: string; expiresAt: number }; zone: string }) {
@@ -517,7 +538,7 @@ export function Alerts() {
         .from('alerts')
         .select('id,device_id,rule_key,severity,message,opened_at,resolved_at,acknowledged_at')
         .eq('device_id', device!.id)
-        .order('opened_at', { ascending: false })
+        .order('opened_at', { ascending: false }).order('id',{ascending:false})
         .range(page * 50, page * 50 + 50);
       if (status === 'open') query = query.is('resolved_at', null);
       return query;
@@ -529,9 +550,9 @@ export function Alerts() {
   return (
     <>
     <div className="record-overview incident-overview">
-      <div><span>Open incidents (recent)</span><strong>{alertsAvailable?openAlerts.length:'—'}</strong></div>
-      <div><span>Critical in recent list</span><strong className="critical-number">{alertsAvailable?openAlerts.filter(a=>a.severity==='critical').length:'—'}</strong></div>
-      <div><span>Awaiting acknowledgment</span><strong>{alertsAvailable?openAlerts.filter(a=>!a.acknowledged_at).length:'—'}</strong></div>
+      <div><span>Open incidents (loaded)</span><strong>{alertsAvailable?openAlerts.length:'—'}</strong></div>
+      <div><span>Critical (loaded)</span><strong className="critical-number">{alertsAvailable?openAlerts.filter(a=>a.severity==='critical').length:'—'}</strong></div>
+      <div><span>Awaiting acknowledgment (loaded)</span><strong>{alertsAvailable?openAlerts.filter(a=>!a.acknowledged_at).length:'—'}</strong></div>
     </div>
     <Card
       title="Alerts"
@@ -603,8 +624,8 @@ export function Alerts() {
             {
               key: 'id',
               label: 'Action',
-              render: (v, row) =>
-                !row.acknowledged_at && (
+              render: (v, row) => <div className="incident-actions"><IncidentEvidence ruleKey={row.rule_key} openedAt={row.opened_at}/>{
+                !row.resolved_at && !row.acknowledged_at && (
                   <ActionButton
                     actionKey={`ack:${v}`}
                     pendingLabel="Acknowledging…"
@@ -617,7 +638,7 @@ export function Alerts() {
                   >
                     Acknowledge
                   </ActionButton>
-                ),
+                )}</div>,
             },
           ]}
         />

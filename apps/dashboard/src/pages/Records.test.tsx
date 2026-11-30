@@ -23,7 +23,8 @@ it('keeps opened diagnostic accordions expanded when live polling refreshes rows
   const firstDetails = document.querySelector('details.record') as HTMLDetailsElement;
   fireEvent.click(firstDetails.querySelector('summary')!);
   expect(firstDetails.open).toBe(true);
-  fireEvent.click(screen.getAllByText(/Installed packages/)[0]);
+  fireEvent.click(await screen.findByText(/Installed packages/));
+  await screen.findByText('base-files - 1');
   let resolve!: (value: { data: unknown[]; error: null }) => void;
   fixture.response = new Promise((done) => { resolve = done; });
   fixture.monitor = { ...fixture.monitor, tick: 1, range: { ...initialRange, from: '2026-11-24T20:00:30Z', to: '2026-11-25T02:00:30Z' } };
@@ -37,7 +38,7 @@ it('keeps opened diagnostic accordions expanded when live polling refreshes rows
 for(const [name,Page] of [['logs',Logs],['diagnostics',Diagnostics]] as const){
  it(`blocks stale ${name} exports from the first commit of a window change`,async()=>{
   const commits:boolean[][]=[];
-  const exportButtons=()=>['CSV','JSON'].map(format=>screen.getByRole<HTMLButtonElement>('button',{name:format}));
+  const exportButtons=()=>['CSV','JSON'].map(format=>screen.getByRole<HTMLButtonElement>('button',{name:new RegExp("^Export "+format+":")}));
   const page=()=> <React.Profiler id={name} onRender={()=>commits.push(exportButtons().map(button=>button.disabled))}><Page/></React.Profiler>;
   const view=render(page());
   await waitFor(()=>expect(exportButtons()[0]).not.toBeDisabled());
@@ -69,8 +70,33 @@ it('renders hardware counter domains, missing sources and reporting bounds',asyn
   bm:{status:'unavailable',rows:[]}
  }}}}],error:null});
  render(<Diagnostics/>);
- await screen.findByText(/Qualcomm PPE/);
- expect(screen.getByText(/299 rows not included/)).toBeInTheDocument();
+ fireEvent.click(await screen.findByText(/Qualcomm PPE/));
+ expect(await screen.findByText(/299 rows not included/)).toBeInTheDocument();
  expect(screen.getByText(/Interface unavailable/)).toBeInTheDocument();
  expect(screen.getByText('299',{exact:true})).toBeInTheDocument();
+});
+
+it('quick log filters do not submit unrelated uncommitted search text',async()=>{
+ render(<Logs/>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Next 50'})).not.toBeDisabled());
+ fireEvent.change(screen.getByLabelText('Message contains'),{target:{value:'unsubmitted draft'}});
+ expect(screen.getByText(/Filter edits are not applied yet/)).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Error+'}));
+ await waitFor(()=>expect(fixture.queries).toHaveBeenCalledWith('system_logs','lte','severity',3));
+ expect(fixture.queries).not.toHaveBeenCalledWith('system_logs','ilike','message','%unsubmitted draft%');
+ expect(screen.getByLabelText('Message contains')).toHaveValue('unsubmitted draft');
+});
+
+
+it('does not mount diagnostic payloads before expansion and filters package contents locally',async()=>{
+ render(<Diagnostics/>);
+ await waitFor(()=>expect(document.querySelectorAll('details.record')).toHaveLength(20));
+ expect(screen.queryByText(/Installed packages/)).toBeNull();
+ fireEvent.click(document.querySelector('details.record summary')!);
+ fireEvent.click(await screen.findByText(/Installed packages/));
+ const search=await screen.findByLabelText('Filter installed packages');
+ fireEvent.change(search,{target:{value:'nonexistent'}});
+ expect(screen.getByText('No matching packages')).toBeTruthy();
+ fireEvent.change(search,{target:{value:'base-files'}});
+ expect(screen.getByText('base-files - 1')).toBeTruthy();
 });

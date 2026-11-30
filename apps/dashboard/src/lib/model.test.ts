@@ -26,6 +26,7 @@ import {
   relativeAge,
   retainedSampleEstimate,
   ruleCategoryLabel,
+  incidentEvidence,
   safeCsv,
   sentenceCase,
   serviceCheckLabel,
@@ -257,4 +258,14 @@ it('keeps missing dates in a calendar across month and daylight-saving boundarie
  expect(dailyCalendarDays('bad','2026-11-03')).toEqual([]);
  expect(dailyCalendarDays('2026-11-03','2026-10-31')).toEqual([]);
  expect(dailyCalendarDays('2024-01-01','2026-11-03')).toEqual([]);
+});
+
+
+it('routes incident investigations to retained evidence without inventing a cause or future readings',()=>{
+ const now=Date.parse('2026-11-29T12:00:00Z'),event='2026-11-29T11:50:00Z';
+ expect(incidentEvidence('oom:boot',event,now)).toEqual({page:'Memory',section:'Available memory',range:{from:'2026-11-29T10:20:00.000Z',to:'2026-11-29T12:00:00.000Z',live:false,hours:0}});
+ expect(incidentEvidence('reachability:dns',event,now)?.page).toBe('Internet & ISP');
+ expect(incidentEvidence('opaque-threshold-id',event,now)?.page).toBe('Logs');
+ expect(incidentEvidence('offline','bad date',now)).toBeNull();
+ expect(incidentEvidence('offline','2026-11-30T00:00:00Z',now)).toBeNull();
 });

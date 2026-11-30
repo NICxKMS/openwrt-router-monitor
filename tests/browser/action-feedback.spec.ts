@@ -41,9 +41,9 @@ test('real pending and completed feedback remains visible on screen',async({page
  await page.getByLabel('Friendly name',{exact:true}).first().fill('RENAMED SYNTHETIC FIXTURE');await page.getByRole('button',{name:'Save router name'}).click();
  const pending=page.getByRole('button',{name:'Saving name…'});await expect(pending).toBeDisabled();await pending.dispatchEvent('click');await expect.poll(()=>writes).toBe(1);
  let panel=await visibleActivity(page);await expect(panel.getByText('Saving the router name…',{exact:true})).toBeVisible();
- release();await expect(panel.getByText('Router name saved in the cloud.',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Save router name'})).toBeEnabled();
+ release();await expect(panel.getByText('Router name saved in the cloud.',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Save router name'})).toBeDisabled();
  await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));panel=await visibleActivity(page);await expect(panel.getByText('Router name saved in the cloud.',{exact:true})).toBeVisible();
- fail=true;await page.getByRole('button',{name:'Save router name'}).click();await expect(panel.getByRole('alert')).toContainText('Refresh to check whether the action completed before retrying.');await visibleActivity(page);expect(writes).toBe(2);
+ fail=true;await page.getByLabel('Friendly name',{exact:true}).first().fill('SECOND SYNTHETIC NAME');await page.getByRole('button',{name:'Save router name'}).click();await expect(panel.getByRole('alert')).toContainText('Refresh to check whether the action completed before retrying.');await visibleActivity(page);expect(writes).toBe(2);
  await page.screenshot({path:`test-results/${info.project.name}-action-feedback-fixture.png`,fullPage:true});
 });
 test('enrollment shows creation and clipboard rejection honestly',async({page})=>{
@@ -63,7 +63,7 @@ test('a rejected lazy page keeps the workspace available',async({page},info)=>{
  await expect(page.getByRole('button',{name:'Reload application'})).toBeVisible();
  if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
  await page.getByRole('link',{name:'Overview',exact:true}).click();
- await expect(page.getByRole('heading',{name:'At a glance',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Router vitals',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Section could not load'})).toHaveCount(0);
 });
 

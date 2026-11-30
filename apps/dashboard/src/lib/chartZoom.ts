@@ -6,7 +6,12 @@ export function getSavedZoom(scopeKey: string) {
 }
 
 export function setSavedZoom(scopeKey: string, zoom?: { start?: number; end?: number }) {
-  if (zoom) sharedZoomByKey.set(scopeKey, zoom);
+  if (zoom) {
+    sharedZoomByKey.delete(scopeKey);
+    sharedZoomByKey.set(scopeKey, zoom);
+    // Custom ranges otherwise grow without bound over long-lived sessions.
+    while(sharedZoomByKey.size>64)sharedZoomByKey.delete(sharedZoomByKey.keys().next().value!);
+  }
   else sharedZoomByKey.delete(scopeKey);
 }
 
