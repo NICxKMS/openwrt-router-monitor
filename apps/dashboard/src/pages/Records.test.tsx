@@ -5,7 +5,30 @@ import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {TimeRange} from '../lib/model';
 const fixture=vi.hoisted(()=>({monitor:{} as Record<string,unknown>,queries:vi.fn(),response:null as Promise<{data:unknown[]|null;error:{message:string}|null}>|null}));
-vi.mock('../lib/client',()=>({ownerApi:vi.fn(),db:{from:(table:string)=>{const data=Array.from({length:table==='system_logs'?51:21},(_,index)=>({id:`row-${index}`,device_id:'device-a',boot_id:'boot-a',received_at:'2026-11-25T01:00:00Z',created_at:'2026-11-25T01:00:00Z',severity:5,service:'fixture',message:'Synthetic test observation',count:1,payload:{fixture:true,packages:'base-files - 1'},object_path:null}));const builder:Record<string,unknown>={then:(resolve:(value:unknown)=>unknown,reject:(error:unknown)=>unknown)=>(fixture.response||Promise.resolve({data,error:null})).then(resolve,reject)};for(const method of ['select','eq','gte','lte','order','limit','or','ilike','range'])builder[method]=(...args:unknown[])=>{fixture.queries(table,method,...args);return builder;};return builder;}}}));
+vi.mock('../lib/client',()=>({ownerApi:vi.fn(),db:{from:(table:string)=>{
+ const data=Array.from({length:table==='system_logs'?51:21},(_,index)=>({id:'row-'+index,device_id:'device-a',boot_id:'boot-a',received_at:'2026-11-25T01:00:00Z',created_at:'2026-11-25T01:00:00Z',severity:5,service:'fixture',message:'Synthetic test observation',count:1,payload:{fixture:true,packages:'base-files - 1'},object_path:null}));
+ let selection='',id:string|undefined,ids:string[]|undefined;
+ const builder:Record<string,unknown>={
+  then:(resolve:(value:unknown)=>unknown,reject:(error:unknown)=>unknown)=>(fixture.response||Promise.resolve({data,error:null})).then(response=>{
+    if(table!=='diagnostics'||!response.data)return response;
+    let records=response.data as Record<string,unknown>[];
+    if(id)records=records.filter(r=>r.id===id);
+    if(ids)records=records.filter(r=>ids!.includes(String(r.id)));
+    if(selection.includes('kind:payload')){
+      records=records.map(({payload,...row})=>({...row,kind:(payload as Record<string,unknown>)?.kind,request_id:(payload as Record<string,unknown>)?.request_id}));
+    }
+    return {...response,data:records};
+  }).then(resolve,reject)
+ };
+ for(const method of ['select','eq','in','gte','lte','order','limit','or','ilike','range','abortSignal'])builder[method]=(...args:unknown[])=>{
+  fixture.queries(table,method,...args);
+  if(method==='select')selection=String(args[0]);
+  if(method==='eq'&&args[0]==='id')id=String(args[1]);
+  if(method==='in'&&args[0]==='id')ids=args[1] as string[];
+  return builder;
+ };
+ return builder;
+}}}));
 vi.mock('../lib/data',async importOriginal=>({...await importOriginal<typeof import('../lib/data')>(),useMonitor:()=>fixture.monitor}));
 import {Diagnostics,Logs} from './Records';
 const initialRange:TimeRange={from:'2026-11-24T20:00:00Z',to:'2026-11-25T02:00:00Z',live:true,hours:6};
@@ -31,7 +54,9 @@ it('keeps opened diagnostic accordions expanded when live polling refreshes rows
   fixture.monitor = { ...fixture.monitor, tick: 1, refreshAt:Date.parse('2026-11-25T02:02:00Z'), range: { ...initialRange, from: '2026-11-24T20:02:00Z', to: '2026-11-25T02:02:00Z' } };
   view.rerender(<Diagnostics />);
   resolve({ data: [{ id: 'row-0', device_id: 'device-a', boot_id: 'boot-a', created_at: '2026-11-25T01:00:00Z', object_path: null, payload: { packages: 'refreshed-package - 2' } }], error: null });
-  await screen.findByText('refreshed-package - 2');
+  await waitFor(()=>expect(screen.getAllByText(/Received in cloud/)).toHaveLength(1));
+  expect(screen.getByText('base-files - 1')).toBeInTheDocument();
+  expect(fixture.queries.mock.calls.filter(([table,method,projection])=>table==='diagnostics'&&method==='select'&&projection==='id,payload')).toHaveLength(1);
   expect((document.querySelector('details.record') as HTMLDetailsElement).open).toBe(true);
   expect((screen.getByText(/Installed packages/).closest('details') as HTMLDetailsElement).open).toBe(true);
 });
@@ -84,6 +109,7 @@ it('limits automatic diagnostic reads to two-minute buckets and freezes actual l
  await waitFor(()=>expect(screen.getByRole('button',{name:'Next'})).not.toBeDisabled());
  const reads=()=>fixture.queries.mock.calls.filter(([table,method])=>table==='diagnostics'&&method==='select').length;
  expect(reads()).toBe(1);
+ expect(fixture.queries).toHaveBeenCalledWith('diagnostics','select','id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id');
  expect(document.querySelectorAll('.record .pkg-list')).toHaveLength(0);
  expect(screen.queryByText(/Installed packages/)).toBeNull();
  expect(screen.getByRole('button',{name:'JSON'})).not.toBeDisabled();
@@ -96,7 +122,7 @@ it('limits automatic diagnostic reads to two-minute buckets and freezes actual l
  }
  fireEvent.click(screen.getByRole('button',{name:'Next'}));
  await waitFor(()=>expect(reads()).toBe(2));
- expect(fixture.queries).toHaveBeenLastCalledWith('diagnostics','range',20,40);
+ expect(fixture.queries.mock.calls.filter(([table,method])=>table==='diagnostics'&&method==='range').at(-1)).toEqual(['diagnostics','range',20,40]);
  expect(fixture.queries.mock.calls.filter(([table,method])=>table==='diagnostics'&&method==='gte').at(-1)).toEqual(['diagnostics','gte','created_at',initialRange.from]);
  expect(fixture.queries.mock.calls.filter(([table,method])=>table==='diagnostics'&&method==='lte').at(-1)).toEqual(['diagnostics','lte','created_at',initialRange.to]);
 });
@@ -112,4 +138,19 @@ it('checks diagnostics once at the next two-minute boundary rather than every te
   await waitFor(()=>expect(reads()).toBe(seconds===120?2:1));
  }
  expect(fixture.queries.mock.calls.filter(([table,method])=>table==='diagnostics'&&method==='lte').at(-1)).toEqual(['diagnostics','lte','created_at','2026-11-25T02:02:00.000Z']);
+});
+
+it('fetches complete diagnostic payloads only on expansion or export, and rejects expired exports',async()=>{
+ render(<Diagnostics/>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'JSON'})).not.toBeDisabled());
+ const selected=()=>fixture.queries.mock.calls.filter(([table,method])=>table==='diagnostics'&&method==='select').map(call=>call[2]);
+ expect(selected()).toEqual(['id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id']);
+ fireEvent.click(document.querySelector('details.record summary')!);
+ await screen.findByText(/Installed packages/);
+ expect(selected()).toEqual(['id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id','id,payload']);
+ fixture.response=Promise.resolve({data:[{id:'row-0',device_id:'device-a',payload:{fixture:true}}],error:null});
+ fireEvent.click(screen.getByRole('button',{name:'JSON'}));
+ await screen.findByText('A diagnostic snapshot expired. Refresh the page before exporting.');
+ expect(fixture.queries).toHaveBeenCalledWith('diagnostics','in','id',Array.from({length:20},(_,i)=>'row-'+i));
+ expect(selected().at(-1)).toBe('id,device_id,boot_id,created_at,object_path,payload');
 });

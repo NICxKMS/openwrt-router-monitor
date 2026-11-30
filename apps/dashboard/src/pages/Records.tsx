@@ -302,26 +302,15 @@ function DiagnosticRecords() {
   const [links, setLinks] = useState<Record<string, { url: string; expiresAt: number }>>({});
   const [pagingRange, setPagingRange] = useState<TimeRange | null>(null);
   const [openIds, setOpenIds] = useState<Map<string,boolean>>(() => new Map());
-  const [openPkgIds, setOpenPkgIds] = useState<Set<string>>(() => new Set());
   const queryRange = pagingRange || range;
   const rangeIdentity = timeRangeKey(range);
-
-  const toggleOpen = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string, isOpen: boolean) => {
-    setter((prev) => {
-      if (prev.has(id) === isOpen) return prev;
-      const next = new Set(prev);
-      if (isOpen) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  };
 
   const result = useQuery(
     async (signal) => {
       if(!device)return {data:{rows:[] as Row[],range:queryRange},error:null};
       const request=db!
         .from('diagnostics')
-        .select('id,device_id,boot_id,created_at,object_path,payload')
+        .select('id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id')
         .eq('device_id', device.id)
         .gte('created_at', queryRange.from)
         .lte('created_at', queryRange.to)
@@ -335,6 +324,20 @@ function DiagnosticRecords() {
     [revision, range.live && !pagingRange ? summaryRefreshBucket(refreshAt) : 0],
   );
   const q={...result,data:result.data?.rows??null};
+  const exportRows=!q.isCurrent||q.loading||q.error?[]:(q.data||[]).slice(0,20);
+  // Export the exact visible page, not a new rolling selection. Retention
+  // may remove rows between listing and export; fail rather than truncate.
+  const loadExport=async(signal:AbortSignal)=>{
+    const ids=exportRows.map(r=>String(r.id));
+    if(!device||!ids.length)throw new Error('No diagnostic snapshots on this page');
+    const {data,error}=await db!.from('diagnostics').select('id,device_id,boot_id,created_at,object_path,payload')
+      .eq('device_id',device.id).in('id',ids).abortSignal(signal);
+    if(error)throw error;
+    const byId=new Map((data??[]).map(row=>[String(row.id),row as Row]));
+    if(ids.some(id=>!byId.has(id)))throw new Error('A diagnostic snapshot expired. Refresh the page before exporting.');
+    return ids.map(id=>byId.get(id)!);
+  };
+
 
   return (
     <>
@@ -345,7 +348,7 @@ function DiagnosticRecords() {
       <Card
         title="Received diagnostic snapshots"
         description="Cloud receipt and private archive creation are separate stages."
-        action={<Export data={!q.isCurrent || q.loading || q.error ? [] : (q.data || []).slice(0, 20)} name="diagnostics" />}
+        action={<Export data={exportRows} loadData={loadExport} name="diagnostics" />}
       >
         <div className="record-overview"><div><span>Snapshots on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?Math.min(20,q.data?.length??0):'—'}</strong></div><div><span>Archive ready on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?(q.data||[]).slice(0,20).filter(row=>row.object_path).length:'—'}</strong></div><div><span>Collection source</span><strong>Router initiated</strong></div></div>
         <p className="record-state">
@@ -361,16 +364,11 @@ function DiagnosticRecords() {
         >
           {(q.data || []).slice(0, 20).map((row: Row) => {
             const id = String(row.id);
-            const payload = object(row.payload);
             const link = links[id];
-            const hardwareKind=payload.kind==='ppe'||payload.kind==='edma'?String(payload.kind).toUpperCase():null;
+            const hardwareKind=row.kind==='ppe'||row.kind==='edma'?String(row.kind).toUpperCase():null;
             const expanded=openIds.get(id)===true;
             // Mount only visited records; closing one must not unmount its pending action.
             const mounted=openIds.has(id);
-            const packagesText = mounted && typeof payload.packages === 'string' ? payload.packages : null;
-            const otherPayload = mounted ? Object.fromEntries(
-              Object.entries(payload).filter(([k]) => k !== 'packages' && k !== 'request_id'),
-            ) : {};
 
             return (
               <details
@@ -391,31 +389,11 @@ function DiagnosticRecords() {
                   </span>
                   <span className="muted small">
                     Boot <code>{String(row.boot_id).slice(0, 8)}</code>
-                    {typeof payload.request_id === 'string' ? ` · Req ${payload.request_id.slice(0, 8)}` : ''}
+                    {typeof row.request_id === 'string' ? ' · Req '+row.request_id.slice(0,8) : ''}
                   </span>
                 </summary>
                 {mounted && <>
-                {typeof payload.request_id === 'string' && (
-                  <p className="record-state">
-                    Router request <code>{String(payload.request_id)}</code>
-                  </p>
-                )}
-                {hardwareKind?<QualcommSnapshot value={payload.snapshot}/>:<Fields value={otherPayload} />}
-                {packagesText && (
-                  <details
-                    style={{ marginTop: 10 }}
-                    open={openPkgIds.has(id)}
-                    onToggle={(e) => {
-                      e.stopPropagation();
-                      toggleOpen(setOpenPkgIds, id, e.currentTarget.open);
-                    }}
-                  >
-                    <summary style={{ cursor: 'pointer', color: 'var(--accent)', fontSize: 13 }}>
-                      Installed packages ({packagesText.split('\n').filter(Boolean).length} lines)
-                    </summary>
-                    {openPkgIds.has(id) && <pre className="pkg-list">{packagesText}</pre>}
-                  </details>
-                )}
+                <DiagnosticPayload deviceId={device!.id} id={id} hardwareKind={hardwareKind}/>
                 <p className="record-state">
                   {row.object_path
                     ? 'Private archive stored. Prepare a short-lived link to download it.'
@@ -484,6 +462,28 @@ function DiagnosticRecords() {
       </Card>
     </>
   );
+}
+
+
+function DiagnosticPayload({deviceId,id,hardwareKind}:{deviceId:string;id:string;hardwareKind:string|null}){
+  const [packagesOpen,setPackagesOpen]=useState(false);
+  const q=useQuery(async signal=>{
+    const request=db!.from('diagnostics').select('id,payload').eq('device_id',deviceId).eq('id',id).limit(1);
+    const {data,error}=await (typeof request.abortSignal==='function'?request.abortSignal(signal):request);
+    if(!error&&!(data??[]).some(row=>String(row.id)===id))return {data:null,error:{message:'This diagnostic snapshot is no longer retained.'}};
+    return {data:(data??[]).find(row=>String(row.id)===id)?.payload??null,error};
+  },[deviceId,id]);
+  const payload=object(q.data);
+  const packagesText=typeof payload.packages==='string'?payload.packages:null;
+  const otherPayload=Object.fromEntries(Object.entries(payload).filter(([key])=>key!=='packages'&&key!=='request_id'));
+  return <QueryState {...q} empty={!q.data} emptyTitle="Snapshot unavailable">
+    {typeof payload.request_id==='string'&&<p className="record-state">Router request <code>{payload.request_id}</code></p>}
+    {hardwareKind?<QualcommSnapshot value={payload.snapshot}/>:<Fields value={otherPayload}/>}
+    {packagesText&&<details style={{marginTop:10}} open={packagesOpen} onToggle={e=>{e.stopPropagation();setPackagesOpen(e.currentTarget.open);}}>
+      <summary style={{cursor:'pointer',color:'var(--accent)',fontSize:13}}>Installed packages ({packagesText.split('\n').filter(Boolean).length} lines)</summary>
+      {packagesOpen&&<pre className="pkg-list">{packagesText}</pre>}
+    </details>}
+  </QueryState>;
 }
 
 function PreparedArchiveLink({ id, link, zone }: { id: string; link: { url: string; expiresAt: number }; zone: string }) {

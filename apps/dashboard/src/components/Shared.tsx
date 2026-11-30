@@ -32,14 +32,18 @@ import type { ChartMode, CompareData } from './Chart';
 const Chart = lazy(() => import('./Chart'));
 const NO_SAMPLES:Sample[]=[];
 
-export function Export({ data, name = 'observations' }: { data: unknown[]; name?: string }) {
+export function Export({ data, name = 'observations', loadData }: { data: unknown[]; name?: string; loadData?: (signal:AbortSignal)=>Promise<Row[]> }) {
+  const prepare=async(signal:AbortSignal,type:'csv'|'json')=>{
+    const records=loadData?await loadData(signal):data as Row[];
+    signal.throwIfAborted();download(records,name,type);
+  };
   return (
     <div className="button-group">
       <ActionButton
         disabled={!data.length}
         pendingLabel="Preparing CSV…"
         successMessage="CSV file prepared and handed to your browser. Check its downloads; completion is not tracked."
-        onAction={() => download(data as Row[], name, 'csv')}
+        onAction={({signal}) => prepare(signal,'csv')}
       >
         <Download size={14} /> CSV
       </ActionButton>
@@ -47,7 +51,7 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
         disabled={!data.length}
         pendingLabel="Preparing JSON…"
         successMessage="JSON file prepared and handed to your browser. Check its downloads; completion is not tracked."
-        onAction={() => download(data as Row[], name, 'json')}
+        onAction={({signal}) => prepare(signal,'json')}
       >
         JSON
       </ActionButton>
