@@ -427,6 +427,47 @@ class Collectors(unittest.TestCase):
             self.assertEqual(data['process_accounting']['pss_measured'],0)
             self.assertIsNone(data['process_accounting']['measured_pss_kb'])
 
+    def test_process_memory_report_fits_budget_without_losing_scan_totals(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            mapping=root/'services'
+            # Maximal valid names and package versions create a report that
+            # would exceed the wire budget even without individual children.
+            mapping.write_text(''.join(f'{100+i*8} svc{i:02d}'+ 'x'*75 +
+                                       ' pkg'+str(i).zfill(2)+'y'*155+'\n' for i in range(32)))
+            paths=[]
+            rss_total=pss_total=0
+            for i in range(260):
+                pid=100+i
+                parent=1 if i%8==0 else 100+(i//8)*8
+                name=f'task{i:03d}'+'z'*73
+                rss=1000+i
+                pss=500+i
+                proc=root/str(pid);proc.mkdir()
+                status=proc/'status'
+                status.write_text(f'Name:\t{name}\nPid:\t{pid}\nPPid:\t{parent}\nVmRSS:\t{rss} kB\n')
+                (proc/'stat').write_text(f'{pid} ({name}) S '+' '.join(['0']*18+['100'])+'\n')
+                (proc/'smaps_rollup').write_text(f'Pss: {pss} kB\nPrivate_Clean: 10 kB\nPrivate_Dirty: 20 kB\n')
+                paths.append(status)
+                if i<256:
+                    rss_total+=rss
+                    pss_total+=pss
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            raw=subprocess.check_output(args+['-v','read_pss=1','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)])
+            self.assertLessEqual(len(raw),10500)
+            report=json.loads(raw)
+            self.assertEqual(report['process_accounting'], {'observed':260,'scanned':256,'pss_measured':256,'omitted':4,'rss_kb':rss_total,'measured_pss_kb':pss_total})
+            groups=report['process_groups']
+            self.assertGreater(len(groups),0)
+            self.assertLess(len(groups),32)
+            self.assertEqual(sum(g['count'] for g in groups)+report['process_group_omitted_count'],256)
+            self.assertEqual(sum(g['rss_kb'] for g in groups)+report['process_group_omitted_rss_kb'],rss_total)
+            self.assertEqual(sum(g['pss_kb'] for g in groups)+report['process_group_omitted_pss_kb'],pss_total)
+            self.assertEqual(len(report['processes']),8)
+            self.assertTrue(all(g['pss_count']==g['count'] for g in groups))
+            self.assertEqual([g['rss_kb'] for g in groups],sorted([g['rss_kb'] for g in groups],reverse=True))
+            self.assertLessEqual(sum(len(g['members']) for g in groups),64)
+
     def test_running_package_dependency_graph_is_bounded_and_nonadditive(self):
         with tempfile.TemporaryDirectory() as d:
             root=pathlib.Path(d)
