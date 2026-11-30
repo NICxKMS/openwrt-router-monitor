@@ -526,9 +526,68 @@ attempted_body_bytes=200;acknowledged_body_bytes=100
 collect_worker_health;cat "$STATE/monitor-health.json"
 """)
         report=json.loads(output)['monitor_health']
-        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17}])
+        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17,'state':'unknown','next_due_uptime_s':None,'launched':None,'unrecorded_runs':None}])
         self.assertEqual(report['attempted_body_bytes'],200)
         self.assertEqual(report['acknowledged_body_bytes'],100)
+
+    def test_worker_health_includes_running_waiting_and_unrecorded_runs(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=100; }
+detail_launches=1;detail_pid=101;next_detail=400
+process_launches=2;process_pid=102;next_process=90
+wifi_launches=3;wifi_pid=;next_wifi=130
+probe_launches=0;probe_pid=;next_probe=108
+qdisc_launches=1;qdisc_pid=;next_qdisc=99
+child_alive(){ case "$1" in 101|102)return 0;;*)return 1;;esac; }
+printf '%s\n' '1 0 20 21 0' > "$STATE/worker-process"
+printf '%s\n' '2 1 60 62 7' > "$STATE/worker-wifi"
+printf '%s\n' 'invalid record' > "$STATE/worker-qdisc"
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        workers={r['name']:r for r in json.loads(output)['monitor_health']['workers']}
+        self.assertEqual(len(workers),5)
+        self.assertEqual((workers['detail']['state'],workers['detail']['completed'],workers['detail']['unrecorded_runs']),('running',0,0))
+        self.assertEqual((workers['process']['state'],workers['process']['unrecorded_runs']),('running',0))
+        self.assertEqual((workers['wifi']['state'],workers['wifi']['unrecorded_runs'],workers['wifi']['exit_code']),('waiting',1,7))
+        self.assertEqual((workers['probe']['state'],workers['probe']['launched'],workers['probe']['exit_code']),('waiting',0,None))
+        self.assertEqual((workers['qdisc']['state'],workers['qdisc']['completed'],workers['qdisc']['unrecorded_runs']),('due',None,None))
+        self.assertEqual(workers['qdisc']['next_due_uptime_s'],99)
+
+    def test_worker_health_observes_real_child_and_completion(self):
+        output=self.shell(r"""
+wifi_launches=1;next_wifi=100000000
+fixture_wait(){
+    local attempt=0
+    while [ ! -e "$STATE/release-worker" ] && [ "$attempt" -lt 100 ];do
+        sleep 0.05;attempt=$((attempt+1))
+    done
+    test -e "$STATE/release-worker"
+}
+observe_worker wifi fixture_wait & wifi_pid=$!
+collect_worker_health;cat "$STATE/monitor-health.json"
+: > "$STATE/release-worker"
+wait "$wifi_pid" || exit 40
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        decoder=json.JSONDecoder()
+        first,end=decoder.raw_decode(output)
+        second=json.loads(output[end:])
+        self.assertEqual(first['monitor_health']['workers'][0]['state'],'running')
+        self.assertEqual(first['monitor_health']['workers'][0]['unrecorded_runs'],0)
+        completed=second['monitor_health']['workers'][0]
+        self.assertEqual((completed['completed'],completed['exit_code'],completed['unrecorded_runs']),(1,0,0))
+
+    def test_worker_health_rejects_malformed_timestamp(self):
+        output=self.shell(r"""
+wifi_launches=1;next_wifi=100000000
+printf '%s\n' '1 0 10.2.3 12 0' > "$STATE/worker-wifi"
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        worker=json.loads(output)['monitor_health']['workers'][0]
+        self.assertIsNone(worker['completed'])
+        self.assertIsNone(worker['exit_code'])
+        self.assertIsNone(worker['started_uptime_s'])
+        self.assertIsNone(worker['unrecorded_runs'])
 
     def test_atomic_enqueue_copy_failure_does_not_publish_partial_record(self):
         output=self.shell(r"""

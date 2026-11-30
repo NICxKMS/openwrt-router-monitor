@@ -196,3 +196,8 @@ Each core sample rotates the first extended collector in the existing bounded ad
 ### Worker deadline handling
 
 An overdue Wi-Fi, connectivity or qdisc worker retains its due deadline while its previous invocation is still running. A new deadline is set only after the next worker is launched, using the current adaptive cadence. The process and slow-detail workers remain mutually exclusive; if both are overdue, the earlier deadline wins. This avoids skipping a full interval solely because an observation took longer than expected. It does not guarantee real-time deadlines or cancel a running diagnostic. No additional subprocess, periodic probe or configured increase in collection frequency is introduced.
+
+
+### Collector lifecycle coverage
+
+The health report includes all five scheduled workers, even before their first successful completion. Parent-local launch counters and existing child liveness checks distinguish running, due and waiting workers at the health observation. A missing completion record is counted separately from recorded nonzero exits; a malformed record has unknown totals. A worker finishing during the health snapshot can temporarily reduce the estimated missing-completion count. The dashboard shows last completion age relative to that health observation, not the present browser clock. These are session-local diagnostics, not a watchdog, live polling, or proof of individual submetric availability. No additional daemon, persistent file or upload request is needed.

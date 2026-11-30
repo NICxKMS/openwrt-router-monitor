@@ -85,7 +85,7 @@ export function CollectorHealth({detail}:{detail:Row}){
   if(!Object.keys(health).length)return null;
   const workers=rows(health.workers);
   const labels:Record<string,string>={detail:'System detail',process:'Service and process scan',wifi:'Wireless',probe:'Connectivity probes',qdisc:'Queue disciplines'};
-  return <Card title="Collector health" description="Latest completed worker runs and session totals. Elapsed time includes waiting for commands and is not CPU usage." action={<CollectorLag uptimeKey="monitor_health_uptime_s" label="Collector health"/>}>
+  return <Card title="Collector health" description="Worker activity at the last health observation and session totals. Elapsed time includes command waits, not CPU usage." action={<CollectorLag uptimeKey="monitor_health_uptime_s" label="Collector health"/>}>
     <dl className="fields">
       <div><dt>Attempted JSON request bodies</dt><dd>{bytes(num(health.attempted_body_bytes))}</dd></div>
       <div><dt>Acknowledged JSON request bodies</dt><dd>{bytes(num(health.acknowledged_body_bytes))}</dd></div>
@@ -93,12 +93,16 @@ export function CollectorHealth({detail}:{detail:Row}){
     </dl>
     {workers.length?<DataTable mobileCards data={workers} columns={[
       {key:'name',label:'Worker',render:v=>labels[String(v)]??String(v)},
+      {key:'state',label:'Observed state',render:v=>(({running:'Running',due:'Due',waiting:'Waiting',unknown:'Unknown'} as Record<string,string>)[String(v)]??'Unknown')},
+      {key:'launched',label:'Started'},
       {key:'completed',label:'Completed runs'},
+      {key:'unrecorded_runs',label:'Unrecorded completions'},
+      {key:'age',label:'Last completion age',render:(_v,r)=>{const end=num(r.finished_uptime_s),at=num(detail.monitor_health_uptime_s);return fmt(end!==null&&at!==null&&at>=end?at-end:null,' s',1);}},
       {key:'exit_failures',label:'Nonzero exits'},
       {key:'duration',label:'Last elapsed',render:(_v,r)=>{const a=num(r.started_uptime_s),b=num(r.finished_uptime_s);return fmt(a!==null&&b!==null&&b>=a?b-a:null,' s',2);}},
       {key:'exit_code',label:'Last exit'}
-    ]}/>:<Empty title="No completed workers yet"/>}
-    <p className="small muted">Session counters reset when the agent restarts. A successful worker exit can still contain unavailable measurements. Body sizes include retries when attempted, but exclude headers, TLS, response traffic and other network overhead; they are not measured wire usage.</p>
+    ]}/>:<Empty title="No worker observations yet"/>}
+    <p className="small muted">Session counters reset when the agent restarts. Unrecorded completions may indicate interruption or failed publication, not a known exit code. State and completion age refer to the health snapshot, not live polling. A successful worker exit can still contain unavailable measurements. Body sizes include retries when attempted, but exclude headers, TLS, response traffic and other network overhead; they are not measured wire usage.</p>
   </Card>;
 }
 

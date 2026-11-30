@@ -296,7 +296,7 @@ child_alive() {
     [ -r "/proc/$1/stat" ] || return 1
     IFS= read -r proc_line < "/proc/$1/stat" || return 1
     proc_fields=${proc_line##*) };set -- $proc_fields
-    [ "$2" = "$$" ] && kill -0 "${proc_line%% *}" 2>/dev/null
+    [ "$2" = "$$" ] && [ "$1" != Z ] && [ "$1" != X ] && kill -0 "${proc_line%% *}" 2>/dev/null
 }
 terminate_roots() {
     child_roots="$*"
@@ -358,16 +358,57 @@ observe_worker() (
         mv "$STATE/worker-$name.new" "$STATE/worker-$name"
     return "$rc"
 )
+worker_uptime_valid() {
+    case "$1" in ''|*[!0-9.]*|.*|*.|*.*.*)return 1;;esac
+    number "${1%%.*}"
+}
 collect_worker_health() (
-    local name runs failures started finished rc
+    local name runs failures started finished rc pid launches due active unrecorded state
+    uptime_now;local observed_seconds="${uptime%%.*}"
     json_init;json_add_object monitor_health;json_add_array workers
     for name in detail process wifi probe qdisc;do
-        [ -r "$STATE/worker-$name" ] || continue
-        read -r runs failures started finished rc < "$STATE/worker-$name" || continue
-        number "$runs" && number "$failures" && number "$rc" || continue
-        json_add_object '';json_add_string name "$name";json_add_int completed "$runs"
-        json_add_int exit_failures "$failures";json_add_int exit_code "$rc"
-        json_add_double started_uptime_s "$started";json_add_double finished_uptime_s "$finished"
+        case "$name" in
+            detail)pid=${detail_pid:-};launches=${detail_launches:-};due=${next_detail:-};;
+            process)pid=${process_pid:-};launches=${process_launches:-};due=${next_process:-};;
+            wifi)pid=${wifi_pid:-};launches=${wifi_launches:-};due=${next_wifi:-};;
+            probe)pid=${probe_pid:-};launches=${probe_launches:-};due=${next_probe:-};;
+            qdisc)pid=${qdisc_pid:-};launches=${qdisc_launches:-};due=${next_qdisc:-};;
+        esac
+        # Check liveness before reading the completion record. A run finishing
+        # during this observation can only reduce the estimated missing count.
+        active=0;state=unknown
+        if child_alive "$pid";then active=1;state=running
+        elif number "$due";then
+            if [ "$due" -le "$observed_seconds" ];then state=due;else state=waiting;fi
+        fi
+        runs=;failures=;started=;finished=;rc=
+        if [ -r "$STATE/worker-$name" ];then
+            read -r runs failures started finished rc < "$STATE/worker-$name" || runs=
+            if ! number "$runs" || ! number "$failures" || ! number "$rc" ||
+               [ "$failures" -gt "$runs" ] || [ "$rc" -gt 255 ] ||
+               ! worker_uptime_valid "$started" || ! worker_uptime_valid "$finished";then
+                runs=;failures=;started=;finished=;rc=
+            fi
+        elif number "$launches";then
+            runs=0;failures=0
+        else
+            # No scheduled state or completion observation available.
+            continue
+        fi
+        json_add_object '';json_add_string name "$name";json_add_string state "$state"
+        if number "$runs";then json_add_int completed "$runs";json_add_int exit_failures "$failures"
+        else json_add_null completed;json_add_null exit_failures;fi
+        if number "$rc";then json_add_int exit_code "$rc";json_add_double started_uptime_s "$started";json_add_double finished_uptime_s "$finished"
+        else json_add_null exit_code;json_add_null started_uptime_s;json_add_null finished_uptime_s;fi
+        if number "$due";then json_add_int next_due_uptime_s "$due";else json_add_null next_due_uptime_s;fi
+        if number "$launches";then
+            json_add_int launched "$launches"
+            if number "$runs" && [ "$launches" -ge "$runs" ];then
+                unrecorded=$((launches-runs-active))
+                [ "$unrecorded" -ge 0 ] || unrecorded=0
+                json_add_int unrecorded_runs "$unrecorded"
+            else json_add_null unrecorded_runs;fi
+        else json_add_null launched;json_add_null unrecorded_runs;fi
         json_close_object
     done
     json_close_array
@@ -410,22 +451,22 @@ schedule_workers() {
         if [ "$now" -ge "$next_detail" ] &&
            { [ "$now" -lt "$next_process" ] || [ "$next_detail" -le "$next_process" ]; };then
             wait "$detail_pid" 2>/dev/null
-            observe_worker detail collect_detail & detail_pid=$!
+            observe_worker detail collect_detail & detail_pid=$!;detail_launches=$((${detail_launches:-0}+1))
             set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval))
         elif [ "$now" -ge "$next_process" ];then
             wait "$process_pid" 2>/dev/null
-            observe_worker process collect_processes & process_pid=$!
+            observe_worker process collect_processes & process_pid=$!;process_launches=$((${process_launches:-0}+1))
             set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval))
         fi
     fi
     if [ "$now" -ge "$next_wifi" ] && ! child_alive "$wifi_pid";then
         wait "$wifi_pid" 2>/dev/null
-        observe_worker wifi collect_wifi & wifi_pid=$!
+        observe_worker wifi collect_wifi & wifi_pid=$!;wifi_launches=$((${wifi_launches:-0}+1))
         set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval))
     fi
     if [ "$now" -ge "$next_probe" ] && ! child_alive "$probe_pid";then
         wait "$probe_pid" 2>/dev/null
-        observe_worker probe collect_connectivity & probe_pid=$!
+        observe_worker probe collect_connectivity & probe_pid=$!;probe_launches=$((${probe_launches:-0}+1))
         set_cadence 30 120;next_probe=$((now+scheduled_interval))
     fi
     if [ "$now" -ge "$next_qdisc" ] && ! child_alive "$qdisc_pid";then
@@ -433,7 +474,7 @@ schedule_workers() {
         qdisc_interval=15
         [ ! -r "$STATE/qdisc.interval" ] || read -r qdisc_interval < "$STATE/qdisc.interval"
         case "$qdisc_interval" in 15|60);;*)qdisc_interval=15;;esac
-        observe_worker qdisc collect_qdiscs & qdisc_pid=$!
+        observe_worker qdisc collect_qdiscs & qdisc_pid=$!;qdisc_launches=$((${qdisc_launches:-0}+1))
         set_cadence "$qdisc_interval" 120;next_qdisc=$((now+scheduled_interval))
     fi
 }
@@ -482,8 +523,9 @@ main() {
     # Worker summaries describe this agent session only.
     rm -f "$STATE"/worker-* "$STATE/monitor-health.json" "$STATE/monitor-health.dirty"
     attempted_body_bytes=0;acknowledged_body_bytes=0
+    detail_launches=0;process_launches=0;wifi_launches=0;probe_launches=0;qdisc_launches=0
     collect_inventory
-    observe_worker detail collect_detail & detail_pid=$!
+    observe_worker detail collect_detail & detail_pid=$!;detail_launches=$((${detail_launches:-0}+1))
     process_pid=;wifi_pid=;probe_pid=;qdisc_pid=
     start_logs
     uptime_now;now=${uptime%%.*}
