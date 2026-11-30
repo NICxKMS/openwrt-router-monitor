@@ -16,6 +16,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', help='Local git revision containing the previous agent.sh')
     parser.add_argument('--runs', type=int, default=10)
+    parser.add_argument('--measure-staging', action='store_true', help='Measure allocated staging bytes; timings include instrumentation')
     args = parser.parse_args()
     if not 1 <= args.runs <= 100:
         parser.error('--runs must be between 1 and 100')
@@ -29,6 +30,7 @@ def main():
         (fixture.state / 'old-agent.sh').write_bytes(previous)
         for count in (0, 100):
             durations = {'old': [], 'new': []}
+            staging = {'old': [], 'new': []}
             for i in range(args.runs):
                 selected = {}
                 for variant in (('old', 'new') if i % 2 == 0 else ('new', 'old')):
@@ -42,10 +44,22 @@ def main():
                         (queue / f'{seq:010}.s').write_text(json.dumps({'seq': seq, 'detail': {'fixture': 'x' * 1600}}) + '\n')
                     for seq in range(7, 7 + count):
                         (queue / f'{seq:010}.c').write_text(json.dumps({'seq': seq, 'message': 'x' * 380}) + '\n')
+                    instrumentation = r'''mv(){
+ if [ "$1" = "$STATE/pending.new" ];then
+  for f in "$STATE/pending.new" "$STATE/samples.part" "$STATE/logs.part" "$STATE/selected";do
+   [ ! -f "$f" ] || du -sk "$f"
+  done | awk '{n+=$1}END{print n*1024}' > "$STATE/staging-bytes"
+ fi
+ command mv "$@"
+}
+''' if args.measure_staging else ''
                     start = time.perf_counter()
                     output = fixture.shell(('. "$STATE/old-agent.sh"; ' if variant == 'old' else '') +
-                        'boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"')
+                        'boot_id=22222222-2222-4222-8222-222222222222\n'+instrumentation+
+                        'seal_batch || exit 41;cat "$STATE/pending"')
                     durations[variant].append((time.perf_counter() - start) * 1000)
+                    if args.measure_staging:
+                        staging[variant].append(int((fixture.state/'staging-bytes').read_text()))
                     batch = json.loads(output)
                     selected[variant] = (batch['samples'], batch['logs'])
                 if selected['old'] != selected['new']:
@@ -53,6 +67,7 @@ def main():
             print(json.dumps({'critical_logs': count, 'paired_runs': args.runs,
                 'old_median_ms': round(statistics.median(durations['old']), 2),
                 'new_median_ms': round(statistics.median(durations['new']), 2),
+                **({'old_staging_bytes':int(statistics.median(staging['old'])),'new_staging_bytes':int(statistics.median(staging['new']))} if args.measure_staging else {}),
                 'samples': len(selected['new'][0]), 'logs': len(selected['new'][1])}))
     finally:
         fixture.doCleanups()

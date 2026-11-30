@@ -29,9 +29,8 @@ import_logs() {
         rm -f "$chunk"
     done
 }
-write_pending() {
-    printf '{"schema_version":1,"device_id":"%s","boot_id":"%s","batch_id":"%s","clock_synced":%s,"sent_at":%s,"samples":[' "$device_id" "$boot_id" "$batch_id" "$clock_synced" "$observed_at" || return 1
-    cat "$STATE/samples.part" && printf '],"logs":[' && cat "$STATE/logs.part" &&
+write_pending_tail() {
+    printf '],"logs":[' && cat "$STATE/logs.part" &&
         printf '],"dropped_samples":%s' "$pending_drops" || return 1
     if [ "${inventory_sent:-0}" = 0 ] && [ -s "$STATE/inventory.json" ];then
         printf ',"inventory":' && cat "$STATE/inventory.json" || return 1
@@ -46,7 +45,7 @@ seal_batch() {
     if [ -s "$STATE/snapshot.pending" ];then
         mv "$STATE/snapshot.pending" "$STATE/snapshot" || return 1
     fi
-    : > "$STATE/selected" && : > "$STATE/samples.part" && : > "$STATE/logs.part" || return 1
+    : > "$STATE/selected" && : > "$STATE/logs.part" || return 1
     local first_sample='' cost limit=80000
     sample_count=0;log_count=0;body_size=2048
     include_snapshot=0
@@ -72,17 +71,25 @@ seal_batch() {
             set -- "$@" "$file"
         done
     done
-    local selection
-    selection=$(LC_ALL=C awk -v used="$body_size" -v limit="$limit" \
-        -v sample_file="$STATE/samples.part" -v log_file="$STATE/logs.part" \
-        -v selected_file="$STATE/selected" -f "$LIB/batch-select.awk" "$@") || return 1
-    set -- $selection
-    [ "$#" -eq 2 ] || return 1
-    sample_count=$1;log_count=$2
-    [ $((sample_count+log_count)) -gt 0 ] || return 1
+    # Stage sample JSON directly into the eventual immutable body rather than
+    # holding a duplicate samples.part file. All selected queue records remain
+    # untouched until the final atomic rename has succeeded.
     clock_now;read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     read -r pending_drops < "$STATE/dropped" || return 1
-    if ! write_pending > "$STATE/pending.new" ||
+    if ! printf '{"schema_version":1,"device_id":"%s","boot_id":"%s","batch_id":"%s","clock_synced":%s,"sent_at":%s,"samples":[' "$device_id" "$boot_id" "$batch_id" "$clock_synced" "$observed_at" > "$STATE/pending.new";then
+        rm -f "$STATE/pending.new";return 1
+    fi
+    local selection
+    if ! selection=$(LC_ALL=C awk -v used="$body_size" -v limit="$limit" \
+        -v sample_file="$STATE/pending.new" -v log_file="$STATE/logs.part" \
+        -v selected_file="$STATE/selected" -f "$LIB/batch-select.awk" "$@");then
+        rm -f "$STATE/pending.new";return 1
+    fi
+    set -- $selection
+    if [ "$#" -ne 2 ];then rm -f "$STATE/pending.new";return 1;fi
+    sample_count=$1;log_count=$2
+    if [ $((sample_count+log_count)) -le 0 ];then rm -f "$STATE/pending.new";return 1;fi
+    if ! write_pending_tail >> "$STATE/pending.new" ||
         ! printf '%s\n' "$pending_drops" > "$STATE/pending.drops";then
         rm -f "$STATE/pending.new" "$STATE/pending.drops"
         return 1
@@ -432,7 +439,7 @@ bind_state_scope() (
         "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/pending.gz" "$STATE/selected" \
         "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
         "$STATE/auth" "$STATE/transport-error" "$STATE/http.code" "$STATE/upload.done" \
-        "$STATE/log-dropped" "$STATE/device_id" "$STATE/package-dependencies.cache" "$STATE/packages.last" || return 1
+        "$STATE/log-dropped" "$STATE/device_id" "$STATE/package-dependencies.cache" "$STATE/packages.last" "$STATE/sqm-config.last" "$STATE/sqm-config.sent-at" || return 1
     # Preserve monotonic sequence across a same-boot endpoint change or switch
     # back to a previous identity; resetting it can collide with accepted rows.
     printf '0\n' > "$STATE/dropped" || return 1

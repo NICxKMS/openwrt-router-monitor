@@ -428,9 +428,18 @@ collect_sqm_config() (
         [ "$config" = null ] || status=observed
     fi
     rm -f "$STATE/sqm-config.raw"
-    uptime_now
-    printf '{"sqm_config":%s,"sqm_config_status":"%s","sqm_config_uptime_s":%s}\n' "$config" "$status" "$uptime" > "$STATE/sqm-config.new"
-    mv "$STATE/sqm-config.new" "$STATE/sqm-config.json";: > "$STATE/sqm-config.dirty"
+    local stamp last=''
+    uptime_now;stamp=${uptime%%.*}
+    printf '{"sqm_config":%s,"sqm_config_status":"%s"}\n' "$config" "$status" > "$STATE/sqm-config.structural.new" || exit 1
+    [ ! -r "$STATE/sqm-config.sent-at" ] || read -r last < "$STATE/sqm-config.sent-at"
+    if number "$stamp" && number "$last" && [ "$stamp" -ge "$last" ] &&
+       [ $((stamp-last)) -lt 1800 ] && cmp -s "$STATE/sqm-config.structural.new" "$STATE/sqm-config.last";then
+        rm -f "$STATE/sqm-config.structural.new";exit 0
+    fi
+    printf '{"sqm_config":%s,"sqm_config_status":"%s","sqm_config_uptime_s":%s}\n' "$config" "$status" "$uptime" > "$STATE/sqm-config.new" &&
+        mv "$STATE/sqm-config.new" "$STATE/sqm-config.json" && : > "$STATE/sqm-config.dirty" &&
+        mv "$STATE/sqm-config.structural.new" "$STATE/sqm-config.last" &&
+        printf '%s\n' "$stamp" > "$STATE/sqm-config.sent-at"
 )
 # Local opt-in only. Credentials never appear in UCI, command arguments or reports.
 collect_adguard_stats() (
@@ -663,7 +672,7 @@ collect_detail() {
 }
 collect_inventory() {
     collect_kernel_flags
-    rm -f "$STATE/kernel-capabilities.last" "$STATE/kernel-capabilities.sent-at"
+    rm -f "$STATE/kernel-capabilities.last" "$STATE/kernel-capabilities.sent-at" "$STATE/sqm-config.last" "$STATE/sqm-config.sent-at"
     collect_router_timezone
     board=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192)
     json_init;json_add_string agent_version "$(agent_version)"

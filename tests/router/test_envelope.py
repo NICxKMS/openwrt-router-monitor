@@ -358,13 +358,13 @@ mv() {
 }
 cat() {
     case "$NICX_SEAL_FAULT:$1" in
-        body_write:*/samples.part)printf '{';return 1;;
+        body_write:*/logs.part)printf '{';return 1;;
     esac
     command cat "$@"
 }
 awk() {
     case "$NICX_SEAL_FAULT:$*" in
-        part_write:*batch-select.awk*)printf '{' >> "$STATE/samples.part";return 1;;
+        part_write:*batch-select.awk*)printf '{' >> "$STATE/pending.new";return 1;;
     esac
     command awk "$@"
 }
@@ -846,6 +846,31 @@ esac
         self.assertIsNone(b['sqm_config'])
         self.assertEqual(b['sqm_config_status'],'query_failed')
         self.assertFalse((self.state/'sqm-config.raw').exists())
+
+    def test_sqm_config_metadata_repeats_only_on_change_or_heartbeat(self):
+        self.write_tool('uci',"""#!/bin/sh
+case "$*" in
+ '-q show sqm') printf "sqm.wan=queue\\nsqm.wan.interface='wan'\\nsqm.wan.upload='27000'\\n";;
+ *) exit 1;;
+esac
+""")
+        result=self.shell(r"""
+uptime_now(){ uptime="$now"; }
+check(){ collect_sqm_config; if [ -f "$STATE/sqm-config.dirty" ];then echo published;else echo skipped;fi; }
+now=100;check
+now=400;check
+rm -f "$STATE/sqm-config.dirty"
+now=700;check
+now=1899;check
+now=1900;check
+rm -f "$STATE/sqm-config.dirty"
+printf '#!/bin/sh\nexit 1\n' > "$STATE/bin/uci"
+now=1910;check
+rm -f "$STATE/sqm-config.dirty"
+now=1920;check
+now=10;check
+""")
+        self.assertEqual(result.splitlines(),['published','published','skipped','skipped','published','published','skipped','published'])
 
     def test_service_resource_observation_after_sample_is_deferred(self):
         output=self.shell(r"""
