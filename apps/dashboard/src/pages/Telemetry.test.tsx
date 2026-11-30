@@ -568,13 +568,17 @@ describe('deep system telemetry', () => {
   });
 
   it('shows worker elapsed time and distinguishes body totals from wire traffic',()=>{
-    fixture.monitor.latest={...sample,detail:{...sample.detail,monitor_health:{
-      workers:[{name:'wifi',completed:3,exit_failures:1,exit_code:7,started_uptime_s:12,finished_uptime_s:14.5}],
+    fixture.monitor.latest={...sample,detail:{...sample.detail,monitor_health_uptime_s:20,monitor_health:{
+      workers:[{name:'wifi',state:'waiting',launched:4,completed:3,unrecorded_runs:1,exit_failures:1,exit_code:7,started_uptime_s:12,finished_uptime_s:14.5},{name:'process',state:'running',launched:1,completed:0,unrecorded_runs:0,exit_code:null}],
       attempted_body_bytes:4096,acknowledged_body_bytes:2048,successful_uploads:1,failed_uploads:2
     }}};
     render(<CPU/>);
     const panel=within(screen.getByRole('heading',{name:'Collector health'}).closest('section')!);
     expect(panel.getByText('2.5 s')).toBeInTheDocument();
+    expect(panel.getByText('5.5 s')).toBeInTheDocument();
+    expect(panel.getByText('Running')).toBeInTheDocument();
+    expect(panel.getByText('Waiting')).toBeInTheDocument();
+    expect(panel.getByText('Unrecorded completions')).toBeInTheDocument();
     expect(panel.getByText('4 KiB')).toBeInTheDocument();
     expect(panel.getByText('2 KiB')).toBeInTheDocument();
     expect(panel.getByText(/not measured wire usage/)).toBeInTheDocument();

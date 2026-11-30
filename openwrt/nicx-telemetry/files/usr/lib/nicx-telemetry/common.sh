@@ -81,17 +81,31 @@ json_budget_bytes() {
 }
 queue_bytes() { du -sk "$STATE/queue" | awk '{print $1*1024}'; }
 trim_queue() {
+    local priority file allocation removed=0 blocks
     bytes=$(queue_bytes)
+    number "$bytes" || return 1
+    [ "$bytes" -gt "$queue_limit" ] || return 0
+    # Only the agent mutates published queue records. Subtract each victim's
+    # actual allocated blocks instead of walking the entire queue per removal.
+    # Recheck directory allocation afterwards; it is filesystem-dependent.
     for priority in l s c; do
         for file in "$STATE/queue"/*."$priority"; do
-            [ "$bytes" -gt "$queue_limit" ] || return 0
+            [ "$bytes" -gt "$queue_limit" ] || break 2
             [ -f "$file" ] || continue
-            rm -f "$file"; bytes=$(queue_bytes);add_drop 1
+            blocks=$(stat -c '%b' "$file") || break 2
+            number "$blocks" || break 2
+            allocation=$((blocks*512))
+            rm -f "$file" || break 2
+            bytes=$((bytes-allocation))
+            removed=$((removed+1))
         done
     done
+    [ "$removed" -eq 0 ] || add_drop "$removed"
+    bytes=$(queue_bytes)
+    number "$bytes" && [ "$bytes" -le "$queue_limit" ]
 }
 enqueue() {
-    priority=$1; source_file=$2
+    local priority="$1" source_file="$2" target
     case "$priority" in s|l|c);;*)return 1;;esac
     next_seq
     target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
@@ -99,7 +113,10 @@ enqueue() {
     if ! cp "$source_file" "$target.new" || ! mv "$target.new" "$target";then
         rm -f "$target.new";add_drop 1;return 1
     fi
-    trim_queue
+    trim_queue || return 1
+    # A full higher-priority queue may evict the incoming item itself.
+    # The caller must not consume cached sparse observations in that case.
+    [ -f "$target" ]
 }
 make_curl_config() {
     [ -f "$credential" ] && [ ! -L "$credential" ] || return 1

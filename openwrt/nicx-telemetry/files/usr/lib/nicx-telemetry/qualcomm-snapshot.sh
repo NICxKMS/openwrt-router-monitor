@@ -17,7 +17,7 @@ collect_qualcomm_snapshot() (
         if [ -r "$path" ];then
             # Bound even a dense table. Failed or truncated reads are not parsed.
             result='{"status":"read_failed_or_oversize","rows":[]}'
-            if (ulimit -f 32; LC_ALL=C timeout 2 cat "$path") > "$work/raw" 2>/dev/null;then
+            if (ulimit -f 32; LC_ALL=C timeout -k 1 2 cat "$path") > "$work/raw" 2>/dev/null;then
                 size=$(wc -c < "$work/raw")
                 if [ "$size" -le 16384 ];then
                     parsed=$(LC_ALL=C awk -v source="$name" -f "$LIB/$parser" "$work/raw") && [ -n "$parsed" ] && result=$parsed

@@ -163,13 +163,30 @@ collect_connectivity;cat "$STATE/connectivity.json"
         self.assertNotIn('loss_pct',ipv4)
         self.assertEqual(ipv4['observation_uptime_s'],20)
 
+    @unittest.skipUnless(os.environ.get('NICX_BUSYBOX'), 'requires native BusyBox timeout')
+    def test_wifi_capture_kills_term_resistant_command(self):
+        # Run the actual BusyBox timeout applet against a single local process
+        # that ignores TERM. The collector must return unavailable, then recover.
+        self.write_tool('timeout', '#!/bin/sh\nexec "'+os.environ['NICX_BUSYBOX']+'" timeout "$@"\n')
+        self.write_tool('iw', '#!/usr/bin/env python3\nimport signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nprint("partial",flush=True)\ntime.sleep(30)\n')
+        started=time.monotonic()
+        result=self.shell(r"""
+wifi_capture 8192 dev && exit 40
+cat "$STATE/iw.status"
+""")
+        self.assertLess(time.monotonic()-started,7)
+        self.assertNotEqual(result.strip(),'0')
+        self.write_tool('iw', '#!/bin/sh\nprintf "%s\\n" "complete"\n')
+        self.assertIn('complete',self.shell('wifi_capture 8192 dev || exit 41;cat "$STATE/iw.raw"'))
+
     def test_connectivity_records_measured_loss_and_rtt_without_running_network(self):
         self.write_tool('ping','#!/bin/sh\nexit 2\n')
         output=self.shell(r"""
 uget(){ case "$1" in probes_enabled)echo 1;;esac; }
 uptime_now(){ uptime=20; }
 timeout(){
-    case "$2" in
+    [ "$1" = -k ] && [ "$2" = 1 ] || return 2
+    case "$4" in
         ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
         *)return 2;;
     esac
@@ -550,6 +567,43 @@ write_status;cat "$STATE/status.json"
         self.assertNotIn('service_cpu_pct',second)
         self.assertIn('parent_rss_kb',second)
 
+    def test_busy_workers_keep_due_deadlines_and_resume_after_completion(self):
+        self.shell(r"""
+now=100
+next_detail=1000;next_process=1000;next_qdisc=1000
+next_wifi=90;next_probe=95
+detail_pid=;process_pid=;qdisc_pid=;wifi_pid=101;probe_pid=102
+wifi_interval=30;adaptive_active=0
+child_alive(){ case "$1" in 101|102)return 0;;*)return 1;;esac; }
+observe_worker(){ printf '%s\n' "$1" >> "$STATE/started"; }
+schedule_workers
+test "$next_wifi" -eq 90 && test "$next_probe" -eq 95 || exit 40
+test ! -e "$STATE/started" || exit 41
+wifi_pid=;probe_pid=;now=101
+schedule_workers
+wait "$wifi_pid";wait "$probe_pid"
+test "$next_wifi" -eq 131 && test "$next_probe" -eq 131 || exit 42
+test "$(sort "$STATE/started" | tr '\n' ' ')" = 'probe wifi ' || exit 43
+""")
+
+    def test_heavy_worker_scheduler_prioritizes_older_deadline(self):
+        self.shell(r"""
+now=100
+next_detail=99;next_process=90;next_wifi=1000;next_probe=1000;next_qdisc=1000
+detail_pid=;process_pid=;wifi_pid=;probe_pid=;qdisc_pid=
+detail_interval=300;process_interval=60;adaptive_active=0
+child_alive(){ [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+observe_worker(){ printf '%s\n' "$1" >> "$STATE/started"; }
+schedule_workers
+test "$next_process" -eq 160 && test "$next_detail" -eq 99 || exit 40
+wait "$process_pid"
+now=101;adaptive_active=1
+schedule_workers
+wait "$detail_pid"
+test "$next_detail" -eq 701 || exit 41
+test "$(tr '\n' ' ' < "$STATE/started")" = 'process detail ' || exit 42
+""")
+
     def test_worker_health_counts_completed_runs_and_nonzero_exits(self):
         output=self.shell(r"""
 fixture_time=10
@@ -562,9 +616,68 @@ attempted_body_bytes=200;acknowledged_body_bytes=100
 collect_worker_health;cat "$STATE/monitor-health.json"
 """)
         report=json.loads(output)['monitor_health']
-        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17}])
+        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17,'state':'unknown','next_due_uptime_s':None,'launched':None,'unrecorded_runs':None}])
         self.assertEqual(report['attempted_body_bytes'],200)
         self.assertEqual(report['acknowledged_body_bytes'],100)
+
+    def test_worker_health_includes_running_waiting_and_unrecorded_runs(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=100; }
+detail_launches=1;detail_pid=101;next_detail=400
+process_launches=2;process_pid=102;next_process=90
+wifi_launches=3;wifi_pid=;next_wifi=130
+probe_launches=0;probe_pid=;next_probe=108
+qdisc_launches=1;qdisc_pid=;next_qdisc=99
+child_alive(){ case "$1" in 101|102)return 0;;*)return 1;;esac; }
+printf '%s\n' '1 0 20 21 0' > "$STATE/worker-process"
+printf '%s\n' '2 1 60 62 7' > "$STATE/worker-wifi"
+printf '%s\n' 'invalid record' > "$STATE/worker-qdisc"
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        workers={r['name']:r for r in json.loads(output)['monitor_health']['workers']}
+        self.assertEqual(len(workers),5)
+        self.assertEqual((workers['detail']['state'],workers['detail']['completed'],workers['detail']['unrecorded_runs']),('running',0,0))
+        self.assertEqual((workers['process']['state'],workers['process']['unrecorded_runs']),('running',0))
+        self.assertEqual((workers['wifi']['state'],workers['wifi']['unrecorded_runs'],workers['wifi']['exit_code']),('waiting',1,7))
+        self.assertEqual((workers['probe']['state'],workers['probe']['launched'],workers['probe']['exit_code']),('waiting',0,None))
+        self.assertEqual((workers['qdisc']['state'],workers['qdisc']['completed'],workers['qdisc']['unrecorded_runs']),('due',None,None))
+        self.assertEqual(workers['qdisc']['next_due_uptime_s'],99)
+
+    def test_worker_health_observes_real_child_and_completion(self):
+        output=self.shell(r"""
+wifi_launches=1;next_wifi=100000000
+fixture_wait(){
+    local attempt=0
+    while [ ! -e "$STATE/release-worker" ] && [ "$attempt" -lt 100 ];do
+        sleep 0.05;attempt=$((attempt+1))
+    done
+    test -e "$STATE/release-worker"
+}
+observe_worker wifi fixture_wait & wifi_pid=$!
+collect_worker_health;cat "$STATE/monitor-health.json"
+: > "$STATE/release-worker"
+wait "$wifi_pid" || exit 40
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        decoder=json.JSONDecoder()
+        first,end=decoder.raw_decode(output)
+        second=json.loads(output[end:])
+        self.assertEqual(first['monitor_health']['workers'][0]['state'],'running')
+        self.assertEqual(first['monitor_health']['workers'][0]['unrecorded_runs'],0)
+        completed=second['monitor_health']['workers'][0]
+        self.assertEqual((completed['completed'],completed['exit_code'],completed['unrecorded_runs']),(1,0,0))
+
+    def test_worker_health_rejects_malformed_timestamp(self):
+        output=self.shell(r"""
+wifi_launches=1;next_wifi=100000000
+printf '%s\n' '1 0 10.2.3 12 0' > "$STATE/worker-wifi"
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        worker=json.loads(output)['monitor_health']['workers'][0]
+        self.assertIsNone(worker['completed'])
+        self.assertIsNone(worker['exit_code'])
+        self.assertIsNone(worker['started_uptime_s'])
+        self.assertIsNone(worker['unrecorded_runs'])
 
     def test_atomic_enqueue_copy_failure_does_not_publish_partial_record(self):
         output=self.shell(r"""
@@ -682,6 +795,50 @@ test ! -e "$STATE/service-resources.dirty" || exit 43
         data=json.loads(self.shell('collect_sample;cat "$STATE/sample"'))
         self.assertNotIn('dense',data['detail'])
         self.assertLess(len(json.dumps(data['detail']).encode()),16384)
+
+    def test_large_sparse_groups_get_a_turn_under_continuous_contention(self):
+        # Every group would fit alone, but not all together. Keep earlier
+        # producers continuously dirty, and ensure the last group gets a turn.
+        groups=('monitor-health','qdisc','kernel-capabilities','memory-activity',
+                'softnet','detail','process','service-resources','wifi',
+                'connectivity','sqm-config','adguard-stats','cake-tins','link-errors','routing-status','hardware','steering','packages')
+        for name in groups:
+            (self.state/f'{name}.json').write_text(json.dumps({name:'x'*8500},separators=(',',':'))+'\n')
+        output=self.shell(r"""
+uptime_now(){ uptime=100; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+echo 100 > "$STATE/memory-activity.last"
+for i in $(seq 1 18);do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
+        : > "$STATE/$part.dirty"
+    done
+    collect_sample;cat "$STATE/sample"
+done
+""")
+        samples=[]
+        decoder=json.JSONDecoder()
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip())
+            samples.append(sample)
+            output=output.lstrip()[end:]
+        self.assertEqual(len(samples),18)
+        for name in groups:
+            self.assertTrue(any(name in s['detail'] for s in samples),name)
+        self.assertTrue(all(len(json.dumps(s['detail']).encode())<=16384 for s in samples))
+        self.assertTrue(all(len(json.dumps(s,separators=(',',':')).encode())<=13510 for s in samples))
+
+    def test_immediately_evicted_sample_retains_sparse_observation(self):
+        self.shell(r"""
+printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":1}' > "$STATE/qdisc.json"
+: > "$STATE/qdisc.dirty"
+printf '%04000d' 1 > "$STATE/item"
+enqueue c "$STATE/item" || exit 40
+queue_limit=$(queue_bytes)
+collect_sample
+test -e "$STATE/qdisc.dirty" && test ! -e "$STATE/qdisc.consuming" || exit 41
+test -f "$STATE/queue/0000000001.c" || exit 42
+test "$(cat "$STATE/dropped")" -eq 1 || exit 43
+""")
 
     def test_failed_sample_publication_retains_sparse_observations(self):
         self.shell(r"""
