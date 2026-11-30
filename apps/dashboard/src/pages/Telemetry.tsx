@@ -536,6 +536,7 @@ export function Network() {
       </div>
 
       <SoftwarePacketProcessing />
+      <PacketSteering />
       <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
           {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
@@ -1030,6 +1031,23 @@ function Processes() {
       )}
     </Card>
   </>);
+}
+
+function PacketSteering() {
+  const {latest}=useMonitor();
+  const steering=object(object(latest?.detail).steering);
+  const irqs=rows(steering.irqs), queues=rows(steering.queues);
+  return <Card title="Packet steering configuration" description="Read-only kernel configuration. CPU masks describe eligible CPUs, not observed traffic distribution." action={<CollectorLag uptimeKey="steering_uptime_s" label="Steering"/>}>
+    {irqs.length || queues.length ? <>
+      {irqs.length>0 && <DataTable mobileCards data={irqs.map(r=>({...r,id:String(r.irq)}))} columns={[
+        {key:'irq',label:'IRQ'},{key:'smp_affinity_list',label:'Requested CPU list'},{key:'effective_affinity_list',label:'Effective CPU list'}
+      ]}/>}
+      {queues.length>0 && <DataTable mobileCards data={queues.map(r=>({...r,id:String(r.interface)+':'+String(r.queue)}))} columns={[
+        {key:'interface',label:'Interface'},{key:'queue',label:'Queue'},{key:'rps_cpus',label:'RPS mask (hex)'},{key:'xps_cpus',label:'XPS mask (hex)'}
+      ]}/>}
+      <p className="small muted">A zero mask means no CPUs are configured for that steering mechanism, not zero traffic. Missing masks are unavailable. {fmt(steering.queue_files_reported,'',0)} of {fmt(steering.queue_files_seen,'',0)} readable queue files reported.</p>
+    </> : <Empty title="Steering configuration unavailable">Requires readable kernel IRQ and queue attributes.</Empty>}
+  </Card>;
 }
 
 function SoftwarePacketProcessing() {

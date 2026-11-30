@@ -78,7 +78,7 @@ The first integration change transmits CPU states, cores, scheduler and actual o
 | Native service CPU / charged memory | Parent cgroup counters with verified procd PID membership, interval deltas, conditional memory and coverage | Expand instance/pressure/I/O details, benchmark, validate both firmware profiles and opt-in activation |
 | Capability inventory | Allowlisted running config, firmware marker/radio, separate runtime capability state | Expand driver and optional-tool probes; validate on physical firmware |
 | PSI / VM / zram / slab | Sparse adaptive 30-second activity with interval deltas, ZRAM efficiency and net slab changes; slow allocator snapshots retained | Historical rollups, faster pressure-alert input, per-cache trends and hardware overhead |
-| Networking | Existing traffic, IRQ and queues; explicit-ID softnet and NET_RX/NET_TX softirq intervals | Affinity, RPS/XPS, conntrack and qdisc semantics; physical validation |
+| Networking | Existing traffic, IRQ and queues; explicit-ID softnet and NET_RX/NET_TX softirq intervals | IRQ affinity and RPS/XPS snapshots; conntrack and qdisc refinement; physical validation |
 | PPE / EDMA / Wi-Fi | Standard wireless, recent survey utilization, explicit incomplete station counts; limited IRQ | Verify pinned source and actual output; bounded on-demand hardware reads and association intervals |
 | Monitor health | Parent-only resource reporting | Service cgroup CPU and memory, collector durations/errors and wire/storage overhead |
 | Cloud / dashboard / LuCI | Sparse service and capability reports; CPU latest-cache freshness fix; dashboard service table | Audit time-weighted histories, retention and request/write cost; integrate both pending UI PRs and the final metric model |
@@ -118,3 +118,10 @@ A small `memory_activity` group samples allowlisted VM counters, system PSI, sla
 - Wi-Fi enumeration and station dumps require a successful bounded command, not merely partial stdout. A failed station dump has no count; successful empty dumps report zero. More than four interfaces are explicitly incomplete. Signal means are weighted by the number of measured stations. Client detail is still limited to 24 anonymized records.
 - Channel utilization is calculated from active/busy time differences on the same observed interface identity and frequency. Missing data, nonpositive active deltas, reset, channel change or interface recreation invalidate the interval. Cumulative survey counters are decimal strings; the UI never substitutes a lifetime ratio for recent activity. A rebind or reset entirely between observations may escape detection. Association-lifetime retry counts are labeled as such, not current errors.
 - PPE/EDMA tables remain uncollected; no offload ratio or flow count is inferred. No debugfs access, configuration writes, kernel activation or physical router changes were made. The new metrics are latest sparse detail, not historical rollups.
+
+
+### IRQ identity and steering
+
+Network IRQ snapshots use explicit CPU IDs from the interrupt header, with a measured interval. Invalid rows are omitted rather than reusing prior values; first observations, counter decreases, and invalid elapsed time have no delta. Up to eight CPU columns and 24 allowlisted IRQ rows are reported. IRQ remapping and rebind between observations may escape detection.
+
+A separate sparse `steering` group at the slow detail cadence reports requested/effective CPU lists for those IRQs and up to 48 readable RPS/XPS queue masks with coverage counts. A zero mask is a valid configuration, not a traffic measurement; no affinity or queue settings are written. Reports are bounded to 8,000 bytes and subject to the existing sample admission limits. No private driver addresses or raw interrupt files are uploaded.

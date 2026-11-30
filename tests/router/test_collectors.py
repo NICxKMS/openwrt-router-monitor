@@ -340,13 +340,30 @@ class Collectors(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             state=str(pathlib.Path(d)/'irq')
             fixture=" CPU0 CPU1 CPU2 CPU3\n101: 100 20 30 40 GIC 0001:01:00.0 DP_EXT_IRQ\n97: 10 0 0 1 GIC 0001:01:00.0 ce1\n55: 1 2 3 4 GIC private-name\n"
-            first=json.loads(self.run_awk('irq-detail.awk',fixture,state=state))
+            first=json.loads(self.run_awk('irq-detail.awk',fixture,state=state,now=10))
             self.assertEqual(first['irq_rows'][0]['delta'],[None,None,None,None])
             pathlib.Path(state+'.new').replace(state)
-            second=json.loads(self.run_awk('irq-detail.awk',fixture.replace('100 20 30 40','120 25 30 1'),state=state))
+            second=json.loads(self.run_awk('irq-detail.awk',fixture.replace('100 20 30 40','120 25 30 1'),state=state,now=40))
             self.assertEqual(second['irq_rows'][0]['delta'],[20,5,0,None])
             self.assertNotIn('private-name',json.dumps(second))
             self.assertNotIn('0001:',json.dumps(second))
+
+    def test_irq_cpu_identity_and_invalid_row_never_reuses_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'irq')
+            def sample(t, fixture):
+                result=json.loads(self.run_awk('irq-detail.awk',fixture,state=state,now=t))
+                pathlib.Path(state+'.new').replace(state)
+                return result
+            sample(10,'CPU0 CPU2\n101: 10 100 GIC DP_EXT_IRQ\n')
+            result=sample(40,'CPU2 CPU0\n101: 110 15 GIC DP_EXT_IRQ\n97: 3 bad GIC ce1\n')
+            self.assertEqual(result['irq_cpu_ids'],[2,0])
+            self.assertEqual(result['irq_rows'][0]['delta'],[10,5])
+            self.assertEqual(result['irq_invalid'],1)
+            self.assertEqual(len(result['irq_rows']),1)
+            self.assertEqual(result['irq_window_s'],30)
+            reset=sample(1,'CPU2 CPU0\n101: 120 20 GIC DP_EXT_IRQ\n')
+            self.assertEqual(reset['irq_rows'][0]['delta'],[None,None])
 
     def test_memory_and_pressure(self):
         r = json.loads(self.run_awk('memory.awk', 'MemTotal: 500000 kB\nMemFree: 12000 kB\nMemAvailable: 140000 kB\nSlab: 12000 kB\nSReclaimable: 8000 kB\nSUnreclaim: 4000 kB\nCached: 30000 kB\n'))

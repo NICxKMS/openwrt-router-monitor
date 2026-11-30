@@ -378,6 +378,26 @@ esac
                 self.assertEqual(radio['stations'],1)
                 self.assertEqual(radio['clients'],[])
 
+    def test_steering_reads_masks_and_only_allowlisted_irq_rows(self):
+        proc=self.state/'proc';sys=self.state/'sys'
+        for irq in ('101','55'):
+            folder=proc/'irq'/irq;folder.mkdir(parents=True)
+            (folder/'smp_affinity_list').write_text('0-3\n')
+            (folder/'effective_affinity_list').write_text('2\n')
+        queue=sys/'class/net/br-lan/queues/rx-0';queue.mkdir(parents=True)
+        (queue/'rps_cpus').write_text('0\n')
+        queue=sys/'class/net/eth0/queues/tx-0';queue.mkdir(parents=True)
+        (queue/'xps_cpus').write_text('f\n')
+        queue=sys/'class/net/eth0/queues/rx-0';queue.mkdir(parents=True)
+        (queue/'rps_cpus').write_text('invalid\n')
+        (self.state/'irq.json').write_text('{"irq_rows":[{"irq":101,"action":"DP_EXT_IRQ"}]}\n')
+        output=json.loads(self.shell('collect_steering "$STATE/proc" "$STATE/sys"'))['steering']
+        self.assertEqual(output['irqs'],[{'irq':101,'smp_affinity_list':'0-3','effective_affinity_list':'2'}])
+        self.assertEqual(output['queue_files_seen'],3)
+        self.assertEqual(output['queue_files_reported'],2)
+        self.assertEqual(output['queues'][0]['rps_cpus'],'0')
+        self.assertEqual(output['queues'][1]['xps_cpus'],'f')
+
     def test_wifi_failed_station_dump_is_not_zero(self):
         self.write_tool('iw', """#!/bin/sh
 case "$*" in

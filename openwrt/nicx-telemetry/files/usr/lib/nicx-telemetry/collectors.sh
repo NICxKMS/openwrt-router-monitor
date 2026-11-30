@@ -188,12 +188,51 @@ procd_service_status() {
 }
 . "$LIB/system-detail.sh"
 
+# Read-only, limited to observed network IRQs and network interface queue masks.
+# No affinity setting, debugfs mount, or offload changes.
+collect_steering() (
+    local proc="${1:-/proc}" sys="${2:-/sys}" irq value field path iface queue count=0 scanned=0 limit=48
+    json_init;json_add_object steering
+    json_add_array irqs
+    # IRQ numbers come from the allowlisted parsed hardware report.
+    for irq in $(awk -F '[:,]' '{for(i=1;i<NF;i++)if($i~/"irq"$/ && $(i+1)~/^[0-9]+$/)print $(i+1)}' "$STATE/irq.json");do
+        number "$irq" || continue
+        json_add_object '';json_add_int irq "$irq"
+        for field in smp_affinity_list effective_affinity_list;do
+            value=
+            [ -r "$proc/irq/$irq/$field" ] && read -r value < "$proc/irq/$irq/$field"
+            case "$value" in ''|*[!0-9,-]*)continue;;esac
+            [ "${#value}" -le 128 ] && json_add_string "$field" "$value"
+        done
+        json_close_object
+    done
+    json_close_array
+    json_add_array queues
+    for path in "$sys"/class/net/*/queues/rx-*/rps_cpus "$sys"/class/net/*/queues/tx-*/xps_cpus;do
+        [ -r "$path" ] || continue
+        scanned=$((scanned+1))
+        [ "$count" -lt "$limit" ] || continue
+        field=${path##*/};queue=${path%/*};queue=${queue##*/};iface=${path%/queues/*};iface=${iface##*/}
+        case "$iface:$queue" in *[!a-zA-Z0-9_.:-]*)continue;;esac
+        [ "${#iface}" -le 15 ] && [ "${#queue}" -le 16 ] || continue
+        read -r value < "$path" || continue
+        case "$value" in ''|*[!0-9a-fA-F,]*)continue;;esac
+        [ "${#value}" -le 128 ] || continue
+        count=$((count+1))
+        json_add_object '';json_add_string interface "$iface";json_add_string queue "$queue"
+        json_add_string "$field" "$value";json_close_object
+    done
+    json_close_array;json_add_int queue_files_seen "$scanned";json_add_int queue_files_reported "$count"
+    json_close_object;uptime_now;json_add_double steering_uptime_s "$uptime"
+    json_dump
+)
 collect_hardware_detail() {
-    local fragment qdisc
+    local fragment qdisc irq_time
+    uptime_now;irq_time=$uptime
     : > "$STATE/irq.previous.new"
-    if [ -r /proc/interrupts ] && timeout 2 awk -v state="$STATE/irq.previous" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
+    if [ -r /proc/interrupts ] && timeout 2 awk -v state="$STATE/irq.previous" -v now="$irq_time" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
         [ ! -f "$STATE/irq.previous.new" ] || mv "$STATE/irq.previous.new" "$STATE/irq.previous"
-    else printf '{"irq_rows":[]}\n' > "$STATE/irq.json";fi
+    else rm -f "$STATE/irq.previous" "$STATE/irq.previous.new";printf '{"irq_rows":[]}\n' > "$STATE/irq.json";fi
     qdisc=null
     if command -v tc >/dev/null && (ulimit -f 64;timeout 3 tc -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
         qdisc=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw")
@@ -202,6 +241,13 @@ collect_hardware_detail() {
     read -r fragment < "$STATE/irq.json";uptime_now
     printf '{"hardware":%s,"qdiscs":%s,"hardware_uptime_s":%s}\n' "$fragment" "$qdisc" "$uptime" > "$STATE/hardware.new"
     mv "$STATE/hardware.new" "$STATE/hardware.json";: > "$STATE/hardware.dirty"
+    if collect_steering > "$STATE/steering.new" && [ -s "$STATE/steering.new" ] && [ "$(wc -c < "$STATE/steering.new")" -le 8000 ];then
+        mv "$STATE/steering.new" "$STATE/steering.json";: > "$STATE/steering.dirty"
+    else
+        uptime_now
+        printf '{"steering":{"reason":"unavailable_or_oversize","irqs":[],"queues":[]},"steering_uptime_s":%s}\n' "$uptime" > "$STATE/steering.new"
+        mv "$STATE/steering.new" "$STATE/steering.json";: > "$STATE/steering.dirty"
+    fi
 }
 # OpenWrt stores the IANA zone in zonename; its POSIX TZ string is not
 # necessarily an IANA identifier. Refresh with the slow detail collector.
@@ -619,7 +665,7 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity hardware packages;do
+    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         size=${#fragment}
