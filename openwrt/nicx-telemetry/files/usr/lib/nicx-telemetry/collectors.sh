@@ -113,13 +113,9 @@ collect_processes() {
         printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new"
         mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
     fi
-    if ! timeout 6 awk -v read_pss="$read_pss" -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
-       ! timeout 2 awk -v read_pss=0 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
+    if ! timeout 6 awk -v read_pss="$read_pss" -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
+       ! timeout 2 awk -v read_pss=0 -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
-    fi
-    if [ "$(wc -c < "$STATE/process-memory.json")" -gt 10500 ];then
-        timeout 6 awk -v read_pss="$read_pss" -v summary_only=1 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null ||
-            printf '{"process_accounting":{"reason":"scan exceeded size limit"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
     fi
     timeout 3 cat /proc/stat /proc/[0-9]*/stat 2>/dev/null | head -c 262144 |
         awk -v state="$STATE/process-cpu.previous" -f "$LIB/process-cpu.awk" |
@@ -804,7 +800,7 @@ collect_softnet() (
     mv "$STATE/softnet.new" "$STATE/softnet.json";: > "$STATE/softnet.dirty"
 )
 collect_sample() {
-    local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence sample_uptime observation_time observation_key storage_size base_storage_size fragment_storage
+    local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence sample_uptime observation_key storage_size base_storage_size fragment_storage admission memory_fragment available_kb total_kb
     uptime_now;cpu_uptime=$uptime
     awk -v state="$STATE/cpu.previous" -v uptime="$cpu_uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json"
     awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json"
@@ -823,7 +819,10 @@ collect_sample() {
     [ -r /sys/class/thermal/thermal_zone0/temp ] && temp=$(awk '{if($1>=-40000 && $1<=150000)print $1/1000;else print "null"}' /sys/class/thermal/thermal_zone0/temp)
     next_seq
     printf '{"seq":%s,"uptime_s":%s,"observed_at":%s,"load1":%s,"temp_c":%s,' "$seq" "$uptime" "$observed_at" "$load" "$temp" > "$STATE/sample"
-    for part in memory network;do read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}};printf '%s,' "$fragment" >> "$STATE/sample";done
+    read -r memory_fragment < "$STATE/memory.json"
+    fragment=${memory_fragment#\{};fragment=${fragment%\}};printf '%s,' "$fragment" >> "$STATE/sample"
+    read -r fragment < "$STATE/network.json"
+    fragment=${fragment#\{};fragment=${fragment%\}};printf '%s,' "$fragment" >> "$STATE/sample"
     # Reuse the same CPU reading for the top-level gauge and detailed modes.
     # cpu.awk always emits cpu_pct first, followed by the bounded CPU object.
     read -r cpu_fragment < "$STATE/cpu.json"
@@ -832,7 +831,7 @@ collect_sample() {
         '{"cpu_pct":'*',"'*'}')printf '"cpu_pct":%s,"detail":{"cpu":{%s,"cpu_uptime_s":%s,' "$cpu" "${cpu_fragment#*,}" "$cpu_uptime" >> "$STATE/sample";;
         *)cpu=null;printf '"cpu_pct":null,"detail":{"cpu":null,"cpu_uptime_s":null,' >> "$STATE/sample";;
     esac
-    printf '"meminfo":' >> "$STATE/sample";cat "$STATE/memory.json" >> "$STATE/sample"
+    printf '"meminfo":%s\n' "$memory_fragment" >> "$STATE/sample"
     # Alert duration and freshness checks need the locally effective collection cadence.
     # Keep it in the base sample even when extended collector data exceeds its bound.
     set_cadence 30 120;connectivity_cadence=$scheduled_interval
@@ -854,7 +853,7 @@ collect_sample() {
     # The database limit applies to detail, not unrelated top-level fields.
     storage_size=$(json_budget_bytes "$STATE/sample" 1);base_storage_size=$storage_size
     for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
-        [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
+        [ -f "$STATE/$part.dirty" ] && [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         # Background observations may finish after the core sample timestamp.
         # All timestamped sparse groups must preserve causal ordering.
@@ -876,23 +875,18 @@ collect_sample() {
             steering)observation_key=steering_uptime_s;;
             *)observation_key='';;
         esac
-        if [ -n "$observation_key" ];then
-            case "$fragment" in
-                *\"$observation_key\":*)
-                    observation_time=${fragment##*\"$observation_key\":}
-                    # These collectors put the top-level observation timestamp last.
-                    awk -v t="$observation_time" -v u="$sample_uptime" 'BEGIN{gsub(/^[[:space:]]+|[[:space:]]+$/ ,"",t);if(t!~/^[0-9]+([.][0-9]+)?$/)exit 2;exit (t+0>u+0)}'
-                    case $? in
-                        0);;
-                        1): > "$STATE/$part.dirty";continue;;
-                        *)add_drop 1;continue;;
-                    esac;;
-            esac
-        fi
-        size=${#fragment}
-        # Use the exact cached generation already read above. Reading the
-        # file again could estimate a newer generation than the admitted data.
-        fragment_storage=$(printf '%s\n' "$fragment" | json_budget_bytes /dev/stdin)
+        # One pass checks observation ordering and storage cost on exactly the
+        # generation read above. No second file read or separate timestamp awk.
+        admission=$(printf '%s\n' "$fragment" | LC_ALL=C awk -v key="$observation_key" -v uptime="$sample_uptime" -f "$LIB/sparse-admission.awk") || {
+            : > "$STATE/$part.dirty";continue
+        }
+        set -- $admission
+        case "$1" in
+            future): > "$STATE/$part.dirty";continue;;
+            invalid)add_drop 1;continue;;
+            ready)size=$2;fragment_storage=$3;;
+            *): > "$STATE/$part.dirty";continue;;
+        esac
         if [ "$size" -gt 12500 ] || [ $((base_sample_size+size+4)) -gt 13500 ] || [ $((base_storage_size+fragment_storage+4)) -gt 16000 ];then
             add_drop 1
         elif [ $((sample_size+size+4)) -le 13500 ] && [ $((storage_size+fragment_storage+4)) -le 16000 ];then
@@ -909,7 +903,18 @@ collect_sample() {
             [ ! -e "$STATE/$part.consuming" ] || : > "$STATE/$part.dirty"
         done
     fi
-    set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
-    pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    # The compact memory object contains only numeric/null allowlisted keys.
+    # Reuse it rather than parsing the same file again for pressure accounting.
+    available_kb=${memory_fragment#*\"mem_available_kb\":}
+    available_kb=${available_kb%%[,\}]*}
+    total_kb=${memory_fragment#*\"mem_total_kb\":}
+    total_kb=${total_kb%%[,\}]*}
+    number "$available_kb" || available_kb=0
+    number "$total_kb" || total_kb=0
+    pressure_update "$cpu" "$available_kb" "$total_kb" "${bytes:-0}" "$queue_limit"
+    set --
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
+        [ ! -f "$STATE/$part.consuming" ] || set -- "$@" "$STATE/$part.consuming"
+    done
+    [ "$#" -eq 0 ] || rm -f "$@"
 }

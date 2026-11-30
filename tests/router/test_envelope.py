@@ -450,6 +450,15 @@ done
         self.assertEqual(changed['kernel_capabilities']['task_delay']['state'],'active')
         self.assertTrue((self.state/'kernel-capabilities.dirty').exists())
 
+    def test_pressure_reuses_same_memory_values_as_sample(self):
+        output=self.shell(r"""
+pressure_update(){ printf '%s %s\n' "$2" "$3"; }
+collect_sample;cat "$STATE/sample"
+""")
+        observed,body=output.split('\n',1)
+        sample=json.loads(body)
+        self.assertEqual(list(map(int,observed.split())),[sample['mem_available_kb'],sample['mem_total_kb']])
+
     def test_each_sample_reports_local_and_adaptive_collection_cadence(self):
         output=self.shell('''sample_interval=120;effective_sample_interval=120;detail_interval=300;adaptive_active=0
 collect_sample;cat "$STATE/sample"

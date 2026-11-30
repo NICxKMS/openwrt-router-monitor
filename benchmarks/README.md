@@ -46,3 +46,16 @@ verification are included. Baseline source must be trusted.
 The WSL2 fixture measured old/new medians of 4.76/4.60 ms for one
 eviction, 53.93/8.71 ms for 60 and 97.60/10.37 ms for 120. These are local
 elapsed times, not physical router CPU or memory measurements.
+
+## Host collector comparison
+
+Run `python3 benchmarks/benchmark-collectors.py ecd0ced` with the native
+BusyBox/jshn test environment. Ten alternating paired runs compare the
+64-process synthetic PSS fixture that exceeds the full report budget, and
+12 core samples with no dirty sparse reports (network and slow collectors
+stubbed, host /proc counters read). Fixture creation is excluded. The
+memory summaries must match the previous implementation exactly; core
+samples check that both copies of the memory counters agree. Initial WSL2
+medians were 9.33/5.69 ms for the process fallback and 105.11/59.83 ms for
+12 core samples, baseline/optimized. These are fixture elapsed times, not
+router CPU, memory or forwarding benchmarks.

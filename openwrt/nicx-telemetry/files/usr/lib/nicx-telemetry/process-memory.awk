@@ -78,17 +78,23 @@ function group(pid,    cur,depth,root) {
     return "process:" n[root]
 }
 function child(pid) {
-    printf "{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s,\"uss_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid]),val(uss[pid])
+    output=output sprintf("{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s,\"uss_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid]),val(uss[pid]))
 }
 function member(pid) {
-    printf "{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s,\"pss_anon_kb\":%s,\"pss_file_kb\":%s,\"pss_shmem_kb\":%s,\"swap_pss_kb\":%s,\"uss_kb\":%s,\"private_hugetlb_kb\":%s,\"swap_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid]),val(anon[pid]),val(file[pid]),val(shmem[pid]),val(swap[pid]),val(uss[pid]),val(huge[pid]),val(swapped[pid])
+    output=output sprintf("{\"pid\":%s,\"ppid\":%s,\"name\":\"%s\",\"rss_kb\":%s,\"pss_kb\":%s,\"pss_anon_kb\":%s,\"pss_file_kb\":%s,\"pss_shmem_kb\":%s,\"swap_pss_kb\":%s,\"uss_kb\":%s,\"private_hugetlb_kb\":%s,\"swap_kb\":%s}",pid,pp[pid],n[pid],val(r[pid]),val(p[pid]),val(anon[pid]),val(file[pid]),val(shmem[pid]),val(swap[pid]),val(uss[pid]),val(huge[pid]),val(swapped[pid]))
 }
 END {
     for(i=1;i<=count;i++) {
         pid=ids[i];g=group(pid);groups[pid]=g;gc[g]++;gr[g]+=r[pid]
         if(pid in p && p[pid]!=""){gp[g]+=p[pid];gm[g]++}
     }
-    printf "{\"process_accounting\":{\"observed\":%d,\"scanned\":%d,\"pss_measured\":%d,\"omitted\":%d,\"rss_kb\":%.0f,\"measured_pss_kb\":%s},\"process_groups\":[",observed,count,measured,omitted,total_rss,(measured?val(total_pss):"null")
+    render(summary_only)
+    if (max_bytes>0 && length(output)+1>max_bytes && !summary_only) render(1)
+    print output
+}
+function render(summary,    i,j,k,g,pid,best,label,members,shown_count,shown_rss,shown_pss,shown,top) {
+    output=""
+    output=output sprintf("{\"process_accounting\":{\"observed\":%d,\"scanned\":%d,\"pss_measured\":%d,\"omitted\":%d,\"rss_kb\":%.0f,\"measured_pss_kb\":%s},\"process_groups\":[",observed,count,measured,omitted,total_rss,(measured?val(total_pss):"null"))
     # Largest groups first. Bound displayed groups/members independently of totals.
     # Group rows remain complete even where child display is truncated.
     for(j=1;j<=32;j++) {
@@ -96,22 +102,22 @@ END {
         for(g in gc) if(!(g in shown) && (best==""||gr[g]>gr[best]||(gr[g]==gr[best]&&g<best))) best=g
         if(best=="") break
         shown[best]=1;label=best;sub(/^[^:]+:/,"",label)
-        printf "%s{\"name\":\"%s\",\"kind\":\"%s\",\"package\":%s,\"count\":%d,\"pss_count\":%d,\"rss_kb\":%.0f,\"pss_kb\":%s,\"members\":[",(j==1?"":","),label,(best~/^service:/?"service":"process"),(best~/^service:/&&label in pkg?"\"" pkg[label] "\"":"null"),gc[best],gm[best]+0,gr[best],(gm[best]?val(gp[best]):"null")
+        output=output sprintf("%s{\"name\":\"%s\",\"kind\":\"%s\",\"package\":%s,\"count\":%d,\"pss_count\":%d,\"rss_kb\":%.0f,\"pss_kb\":%s,\"members\":[",(j==1?"":","),label,(best~/^service:/?"service":"process"),(best~/^service:/&&label in pkg?"\"" pkg[label] "\"":"null"),gc[best],gm[best]+0,gr[best],(gm[best]?val(gp[best]):"null"))
         k=0
-        for(i=1;i<=count && !summary_only && k<12 && members<64;i++) {
+        for(i=1;i<=count && !summary && k<12 && members<64;i++) {
             pid=ids[i];if(groups[pid]!=best)continue
-            printf "%s",k?",":"";child(pid);k++;members++
+            output=output sprintf("%s",k?",":"");child(pid);k++;members++
         }
-        printf "]}"
+        output=output sprintf("]}")
         shown_count+=gc[best];shown_rss+=gr[best];shown_pss+=gp[best]
     }
-    printf "],\"process_group_omitted_count\":%d,\"process_group_omitted_rss_kb\":%.0f,\"process_group_omitted_pss_kb\":%s,\"processes\":[",count-shown_count,total_rss-shown_rss,(measured?val(total_pss-shown_pss):"null")
+    output=output sprintf("],\"process_group_omitted_count\":%d,\"process_group_omitted_rss_kb\":%.0f,\"process_group_omitted_pss_kb\":%s,\"processes\":[",count-shown_count,total_rss-shown_rss,(measured?val(total_pss-shown_pss):"null"))
     # Keep a concise largest-process list without a second smaps walk.
     for(j=1;j<=8;j++) {
         best=""
         for(i=1;i<=count;i++) { pid=ids[i];if(!(pid in top)&&(best==""||r[pid]>r[best]))best=pid }
         if(best=="")break
-        top[best]=1;printf "%s",j==1?"":",";member(best)
+        top[best]=1;output=output sprintf("%s",j==1?"":",");member(best)
     }
-    print "]}"
+    output=output "]}"
 }

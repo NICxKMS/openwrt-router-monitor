@@ -193,3 +193,15 @@ The existing station dump now parses last-reported HT/VHT/HE/EHT MCS, explicitly
 The existing slow detail worker issues one bounded, read-only netifd `ubus call network.interface dump` (3 seconds, 32 KiB). It projects only logical interface, allowlisted protocol, L3 device, up/pending/available flags, uptime and whether the returned route array reports an IPv4/IPv6 default. Designated wan/wan6/usbwan/usbwan6, native WireGuard and other interfaces with a reported default route are prioritized in that order, at most 12 rows. The total matching count discloses truncation. Missing route arrays are unknown, not false. No raw routes, addresses, next hops or configuration are uploaded. Netifd up is not proof of Internet access, and a default route in this report is not proof of kernel policy route selection. Existing WAN byte accounting is unchanged; custom default-route interfaces are not silently added to billing totals.
 
 If optional wg is installed, up to four up WireGuard interfaces are queried using only `wg show INTERFACE latest-handshakes` (2 seconds, 16 KiB, at most 256 peers per interface). Public peer keys are used transiently to reject duplicate rows and then discarded, never uploaded. No dump, private/preshared key, allowed IP, endpoint or other configuration query is made. The report exposes counts of current peers with nonzero or zero handshake times; with a synchronized clock and no future timestamps it additionally reports counts within 180 seconds and youngest handshake age. These are snapshot observations, not a health verdict: idle peers may legitimately have no recent handshake. Failure clears the previous report. No new mandatory package, network probe, database migration or cloud request. Full mwan3/PBR policy decisions, per-peer throughput and tunnel-specific reachability remain separate future work.
+
+The core sample checks dirty markers before attempting to claim a sparse
+report, and cleans existing consumed markers in one operation. Its timestamp
+and expanded-size checks share one pass over the exact captured fragment.
+Memory pressure accounting uses the same compact memory report as the
+uploaded sample. Process memory reporting selects its existing summary-only
+fallback from the already measured process data when the full report exceeds
+10,500 bytes; it does not repeat the PSS scan for output formatting. The
+RSS-only fallback after a timed-out scan and the outer sample payload limits
+remain unchanged. The temporary rendered report is bounded by the existing
+process/group/member caps; an oversized summary can still be rejected by the
+outer payload budget.

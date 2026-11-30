@@ -436,6 +436,40 @@ class Collectors(unittest.TestCase):
             self.assertEqual(data['process_accounting']['pss_measured'],0)
             self.assertIsNone(data['process_accounting']['measured_pss_kb'])
 
+    def test_process_memory_size_fallback_reuses_observed_totals_and_group_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);mapping=root/'services';paths=[]
+            mapping.write_text(''.join(f'{pid} service{pid} package{pid}-1.0-r1\n' for pid in range(100,164,2)))
+            for pid in range(100,164):
+                name='long_process_name_'+str(pid)
+                proc=root/str(pid);proc.mkdir()
+                status=proc/'status';paths.append(str(status))
+                status.write_text(f'Name: {name}\nPid: {pid}\nPPid: {1 if pid%2==0 else pid-1}\nVmRSS: {pid*10} kB\n')
+                (proc/'stat').write_text(f'{pid} ({name}) S '+' '.join(['0']*18+['100'])+'\n')
+                (proc/'smaps_rollup').write_text(f'Pss: {pid*5} kB\n')
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def read(*options):
+                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(LIB/'process-memory.awk'),str(mapping),*paths],text=True)
+            full=read();summary=read('-v','summary_only=1');bounded=read('-v','max_bytes=10500')
+            self.assertGreater(len(full.encode()),10500)
+            self.assertLess(len(summary.encode()),10500)
+            self.assertEqual(json.loads(bounded),json.loads(summary))
+            f=json.loads(full);b=json.loads(bounded)
+            self.assertEqual(f['process_accounting'],b['process_accounting'])
+            self.assertEqual(f['processes'],b['processes'])
+            self.assertEqual([g['name'] for g in f['process_groups']],[g['name'] for g in b['process_groups']])
+            self.assertTrue(all(not g['members'] for g in b['process_groups']))
+
+    def test_sparse_admission_checks_timestamp_and_exact_expanded_cost(self):
+        def check(data,key='stamp',uptime=10):
+            return self.run_awk('sparse-admission.awk',data+'\n',key=key,uptime=uptime).strip()
+        fragment='"data":{"message":"a:b,c"},"stamp": 10.0 '
+        self.assertEqual(check(fragment),f'ready {len(fragment)} {len(fragment)+1+fragment.count(":")+fragment.count(",")}')
+        self.assertEqual(check('"stamp":11'),'future')
+        self.assertEqual(check('"stamp":null'),'invalid')
+        self.assertEqual(check('"stamp":1,"another":2'),'invalid')
+        self.assertEqual(check('"legacy":true'),'ready 13 15')
+
     def test_running_package_dependency_graph_is_bounded_and_nonadditive(self):
         with tempfile.TemporaryDirectory() as d:
             root=pathlib.Path(d)
