@@ -117,12 +117,14 @@ upload_transport() {
         mv "$STATE/upload.done.new" "$STATE/upload.done";return 1
     fi
     trap '[ -z "$transport_pid" ] || kill "$transport_pid" 2>/dev/null; rm -f "$STATE/auth"; exit 1' INT TERM
+    local body_bytes
+    body_bytes=$(wc -c < "$STATE/pending") || body_bytes=0
     https --request POST --data-binary "@$STATE/pending" "$endpoint/api/v1/telemetry" > "$STATE/http.code" &
     transport_pid=$!
     wait "$transport_pid";result=$?
     read -r status < "$STATE/http.code"
     rm -f "$STATE/auth" "$STATE/http.code"
-    printf '%s %s\n' "$result" "$status" > "$STATE/upload.done.new"
+    printf '%s %s %s\n' "$result" "${status:-000}" "$body_bytes" > "$STATE/upload.done.new"
     mv "$STATE/upload.done.new" "$STATE/upload.done"
 }
 upload_failure() {
@@ -130,8 +132,11 @@ upload_failure() {
 }
 finish_upload() {
     failed_uploads=$(( ${failed_uploads:-0} + 1 ))
+    local body_bytes=0
     result=1;status=''
-    [ ! -r "$STATE/upload.done" ] || read -r result status < "$STATE/upload.done"
+    [ ! -r "$STATE/upload.done" ] || read -r result status body_bytes < "$STATE/upload.done"
+    number "$body_bytes" || body_bytes=0
+    attempted_body_bytes=$((${attempted_body_bytes:-0}+body_bytes))
     rm -f "$STATE/upload.done"
     if [ "$result" -eq 0 ] && [ "$status" = 200 ];then
         parse_json "$(cat "$STATE/response")" 2>/dev/null || { upload_failure invalid_response;return 1; }
@@ -162,6 +167,7 @@ finish_upload() {
         # On restart an old pending batch may lack the current inventory.
         if [ "${sealed_inventory:-0}" = 1 ];then inventory_sent=1;fi
         sealed_inventory=0
+        acknowledged_body_bytes=$((${acknowledged_body_bytes:-0}+body_bytes))
         failed_uploads=$((failed_uploads-1));successful_uploads=$(( ${successful_uploads:-0} + 1 ))
         read -r acknowledged < "$STATE/pending.drops";read -r current < "$STATE/dropped"
         echo $((current-acknowledged)) > "$STATE/dropped"
@@ -323,6 +329,45 @@ start_logs() {
     TZ=UTC0 logread -f > "$STATE/logpipe" 2>/dev/null & logread_pid=$!
     (while sleep 5;do printf '__NICX_TICK__\n';done) > "$STATE/logpipe" & tick_pid=$!
 }
+# One private record per scheduled worker, no extra daemon or polling process.
+# Exit failures are wrapper-level failures, not all unavailable submetrics.
+observe_worker() (
+    local name="$1" started finished runs=0 failures=0 old_start old_end old_rc rc
+    case "$name" in detail|process|wifi|probe|qdisc);;*)return 2;;esac
+    shift
+    if [ -r "$STATE/worker-$name" ];then
+        read -r runs failures old_start old_end old_rc < "$STATE/worker-$name"
+    fi
+    number "$runs" || runs=0;number "$failures" || failures=0
+    uptime_now;started=$uptime
+    "$@";rc=$?
+    uptime_now;finished=$uptime
+    [ "$rc" -eq 0 ] || failures=$((failures+1))
+    printf '%s %s %s %s %s\n' "$((runs+1))" "$failures" "$started" "$finished" "$rc" > "$STATE/worker-$name.new" &&
+        mv "$STATE/worker-$name.new" "$STATE/worker-$name"
+    return "$rc"
+)
+collect_worker_health() (
+    local name runs failures started finished rc
+    json_init;json_add_object monitor_health;json_add_array workers
+    for name in detail process wifi probe qdisc;do
+        [ -r "$STATE/worker-$name" ] || continue
+        read -r runs failures started finished rc < "$STATE/worker-$name" || continue
+        number "$runs" && number "$failures" && number "$rc" || continue
+        json_add_object '';json_add_string name "$name";json_add_int completed "$runs"
+        json_add_int exit_failures "$failures";json_add_int exit_code "$rc"
+        json_add_double started_uptime_s "$started";json_add_double finished_uptime_s "$finished"
+        json_close_object
+    done
+    json_close_array
+    json_add_double attempted_body_bytes "${attempted_body_bytes:-0}"
+    json_add_double acknowledged_body_bytes "${acknowledged_body_bytes:-0}"
+    json_add_int successful_uploads "${successful_uploads:-0}"
+    json_add_int failed_uploads "${failed_uploads:-0}"
+    json_close_object;uptime_now;json_add_double monitor_health_uptime_s "$uptime"
+    json_dump > "$STATE/monitor-health.new" &&
+        mv "$STATE/monitor-health.new" "$STATE/monitor-health.json" && : > "$STATE/monitor-health.dirty"
+)
 main() {
     init_state_dirs || exit 1
     # The kernel owns the lock even before the PID is published, and releases
@@ -331,6 +376,8 @@ main() {
     flock -n 9 || exit 1
     agent_owner_alive "$STATE" && exit 1
     init_state || exit 1
+    # Only the locked main process publishes queue records; discard interrupted copies.
+    rm -f "$STATE/queue/"*.new
     mkdir -p "$STATE/lock" || exit 1
     trap cleanup EXIT;trap 'exit 0' INT TERM
     echo $$ > "$STATE/lock/pid" || exit 1
@@ -345,7 +392,7 @@ main() {
     fi
     printf '%s\n' "$device_id" > "$STATE/device_id"
     read -r boot_id < /proc/sys/kernel/random/boot_id
-    rm -f "$STATE/cpu.previous" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/irq.previous" "$STATE/irq.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/network.previous" "$STATE/parent-usage.previous" "$STATE/agent-usage" "$STATE/agent-usage.new"
+    rm -f "$STATE/cpu.previous" "$STATE/process-cpu.previous" "$STATE/process-cpu.previous.new" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/irq.previous" "$STATE/irq.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/network.previous" "$STATE/parent-usage.previous" "$STATE/agent-usage" "$STATE/agent-usage.new"
     if [ -d "$STATE/snapshot.lock" ];then
         snapshot_owner='';read -r snapshot_owner < "$STATE/snapshot.lock/pid" 2>/dev/null
         if ! number "$snapshot_owner" || ! kill -0 "$snapshot_owner" 2>/dev/null;then rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null;fi
@@ -369,26 +416,33 @@ main() {
     prior_privacy=0;[ ! -r "$STATE/privacy_addresses" ] || read -r prior_privacy < "$STATE/privacy_addresses"
     if [ "$logs_enabled" = 0 ] || { [ "$prior_privacy" = 1 ] && [ "$privacy_addresses" = 0 ]; };then purge_logs;fi
     printf '%s\n' "$privacy_addresses" > "$STATE/privacy_addresses"
+    # Worker summaries describe this agent session only.
+    rm -f "$STATE"/worker-* "$STATE/monitor-health.json" "$STATE/monitor-health.dirty"
+    attempted_body_bytes=0;acknowledged_body_bytes=0
     collect_inventory
-    collect_detail & detail_pid=$!
+    observe_worker detail collect_detail & detail_pid=$!
     process_pid=;wifi_pid=;probe_pid=;qdisc_pid=
     start_logs
     uptime_now;now=${uptime%%.*}
-    next_sample=0;next_wifi=$((now+5));next_process=$((now+2));next_detail=$((now+detail_interval));next_probe=$((now+8));next_qdisc=0;next_upload=0;next_status=0;retry_delay=0
+    next_sample=0;next_wifi=$((now+5));next_process=$((now+2));next_detail=$((now+detail_interval));next_probe=$((now+8));next_qdisc=0;next_upload=0;next_status=0;next_health=0;retry_delay=0
     backoff=5;last_error='';last_success=''
     while :;do
         uptime_now;now=${uptime%%.*}
-        if [ "$now" -ge "$next_detail" ] && ! child_alive "$detail_pid" && ! child_alive "$process_pid";then wait "$detail_pid" 2>/dev/null;collect_detail & detail_pid=$!;set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval));fi
-        if [ "$now" -ge "$next_process" ] && ! child_alive "$process_pid" && ! child_alive "$detail_pid";then wait "$process_pid" 2>/dev/null;collect_processes & process_pid=$!;set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval));fi
-        [ "$now" -lt "$next_wifi" ] || { if ! child_alive "$wifi_pid";then wait "$wifi_pid" 2>/dev/null;collect_wifi & wifi_pid=$!;fi;set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval)); }
-        [ "$now" -lt "$next_probe" ] || { if ! child_alive "$probe_pid";then wait "$probe_pid" 2>/dev/null;collect_connectivity & probe_pid=$!;fi;set_cadence 30 120;next_probe=$((now+scheduled_interval)); }
+        if [ "$now" -ge "$next_detail" ] && ! child_alive "$detail_pid" && ! child_alive "$process_pid";then wait "$detail_pid" 2>/dev/null;observe_worker detail collect_detail & detail_pid=$!;set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval));fi
+        if [ "$now" -ge "$next_process" ] && ! child_alive "$process_pid" && ! child_alive "$detail_pid";then wait "$process_pid" 2>/dev/null;observe_worker process collect_processes & process_pid=$!;set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval));fi
+        [ "$now" -lt "$next_wifi" ] || { if ! child_alive "$wifi_pid";then wait "$wifi_pid" 2>/dev/null;observe_worker wifi collect_wifi & wifi_pid=$!;fi;set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval)); }
+        [ "$now" -lt "$next_probe" ] || { if ! child_alive "$probe_pid";then wait "$probe_pid" 2>/dev/null;observe_worker probe collect_connectivity & probe_pid=$!;fi;set_cadence 30 120;next_probe=$((now+scheduled_interval)); }
         if [ "$now" -ge "$next_qdisc" ] && ! child_alive "$qdisc_pid";then
             wait "$qdisc_pid" 2>/dev/null
             qdisc_interval=15
             [ ! -r "$STATE/qdisc.interval" ] || read -r qdisc_interval < "$STATE/qdisc.interval"
             case "$qdisc_interval" in 15|60);;*)qdisc_interval=15;;esac
-            collect_qdiscs & qdisc_pid=$!
+            observe_worker qdisc collect_qdiscs & qdisc_pid=$!
             set_cadence "$qdisc_interval" 120;next_qdisc=$((now+scheduled_interval))
+        fi
+        if [ "$now" -ge "$next_health" ];then
+            collect_worker_health
+            set_cadence 60 240;next_health=$((now+scheduled_interval))
         fi
         [ "$now" -lt "$next_sample" ] || { collect_sample;next_sample=$((now+effective_sample_interval)); }
         import_logs

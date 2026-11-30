@@ -307,8 +307,12 @@ echo '{}' > "$STATE/pending";echo 0 > "$STATE/pending.drops"
 echo '{"accepted":false}' > "$STATE/reply";upload_batch
 echo '{"accepted":true}' > "$STATE/reply";upload_batch
 write_status;cat "$STATE/status.json"
+collect_worker_health;cat "$STATE/monitor-health.json"
 ''')
-        status=json.loads(output)
+        status,end=json.JSONDecoder().raw_decode(output)
+        health=json.loads(output[end:])['monitor_health']
+        self.assertEqual(health['attempted_body_bytes'],6)
+        self.assertEqual(health['acknowledged_body_bytes'],3)
         self.assertEqual(status['failed_uploads'],1);self.assertEqual(status['successful_uploads'],1)
         self.assertGreater(status['parent_rss_kb'],0);self.assertGreaterEqual(status['parent_peak_rss_kb'],status['parent_rss_kb'])
         self.assertIsNone(status['parent_cpu_pct']);self.assertIn('parent only',status['usage_scope'])
@@ -330,6 +334,32 @@ write_status;cat "$STATE/status.json"
         self.assertEqual(first['service_usage_age_s'],20)
         self.assertNotIn('service_cpu_pct',second)
         self.assertIn('parent_rss_kb',second)
+
+    def test_worker_health_counts_completed_runs_and_nonzero_exits(self):
+        output=self.shell(r"""
+fixture_time=10
+uptime_now(){ uptime=$fixture_time; }
+fixture_ok(){ fixture_time=12;return 0; }
+fixture_bad(){ fixture_time=17;return 7; }
+observe_worker wifi fixture_ok
+observe_worker wifi fixture_bad
+attempted_body_bytes=200;acknowledged_body_bytes=100
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        report=json.loads(output)['monitor_health']
+        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17}])
+        self.assertEqual(report['attempted_body_bytes'],200)
+        self.assertEqual(report['acknowledged_body_bytes'],100)
+
+    def test_atomic_enqueue_copy_failure_does_not_publish_partial_record(self):
+        output=self.shell(r"""
+printf 'complete' > "$STATE/item"
+cp(){ printf 'partial' > "$2";return 1; }
+enqueue s "$STATE/item" && exit 42
+cat "$STATE/dropped"
+""")
+        self.assertEqual(output.strip(),'1')
+        self.assertEqual(list((self.state/'queue').iterdir()),[])
 
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"

@@ -711,7 +711,7 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc sqm-config hardware steering packages;do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         if [ "$part" = qdisc ];then
@@ -739,5 +739,5 @@ collect_sample() {
     enqueue s "$STATE/sample"
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc sqm-config hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config hardware steering packages;do rm -f "$STATE/$part.consuming";done
 }

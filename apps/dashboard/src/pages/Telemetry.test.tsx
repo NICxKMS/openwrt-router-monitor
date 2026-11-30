@@ -485,6 +485,19 @@ describe('deep system telemetry', () => {
     expect(screen.getByRole('row', { name: 'User — 7%' })).toBeInTheDocument();
   });
 
+  it('shows worker elapsed time and distinguishes body totals from wire traffic',()=>{
+    fixture.monitor.latest={...sample,detail:{...sample.detail,monitor_health:{
+      workers:[{name:'wifi',completed:3,exit_failures:1,exit_code:7,started_uptime_s:12,finished_uptime_s:14.5}],
+      attempted_body_bytes:4096,acknowledged_body_bytes:2048,successful_uploads:1,failed_uploads:2
+    }}};
+    render(<CPU/>);
+    const panel=within(screen.getByRole('heading',{name:'Collector health'}).closest('section')!);
+    expect(panel.getByText('2.5 s')).toBeInTheDocument();
+    expect(panel.getByText('4 KiB')).toBeInTheDocument();
+    expect(panel.getByText('2 KiB')).toBeInTheDocument();
+    expect(panel.getByText(/not measured wire usage/)).toBeInTheDocument();
+  });
+
   it('shows verified monitor CPU but does not claim a partial cgroup memory charge is complete',()=>{
     const service={name:'nicx-telemetry',cpu_pct:1.25,window_s:60,memory_bytes:4096,memory_state:'partial'};
     fixture.monitor.latest={...sample,detail:{...sample.detail,service_resources:{agent_membership_verified:true,rows:[service]}}};

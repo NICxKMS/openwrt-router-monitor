@@ -90,7 +90,10 @@ enqueue() {
     case "$priority" in s|l|c);;*)return 1;;esac
     next_seq
     target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
-    cp "$source_file" "$target"
+    # Publish only a complete queue record. Failed copies must not become poison batches.
+    if ! cp "$source_file" "$target.new" || ! mv "$target.new" "$target";then
+        rm -f "$target.new";add_drop 1;return 1
+    fi
     trim_queue
 }
 make_curl_config() {

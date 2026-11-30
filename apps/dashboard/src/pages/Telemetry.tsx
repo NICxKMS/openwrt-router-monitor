@@ -41,7 +41,7 @@ import {
 } from '../components/Shared';
 import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
 import { ProcessGroups } from '../components/ProcessGroups';
-import { KernelCapabilityDetails, MonitorResources, ServiceResources } from '../components/ServiceResources';
+import { CollectorHealth, KernelCapabilityDetails, MonitorResources, ServiceResources } from '../components/ServiceResources';
 import { MemoryActivity } from '../components/MemoryActivity';
 import { SqmHistory } from '../components/SqmHistory';
 import { LocalSearch, SectionHeading } from '../components/Workspace';
@@ -110,6 +110,7 @@ export function CPU() {
       <CpuBreakdown detail={detail} />
       <SectionHeading title="Processes" description="Inspect service CPU, charged memory and individual processes."/>
       <MonitorResources detail={detail} />
+      <CollectorHealth detail={detail} />
       <ServiceResources detail={detail} focus="cpu" />
       <Processes />
       <SectionHeading title="Hardware & system health" description="Temperature, storage, connection tracking and capabilities."/>
