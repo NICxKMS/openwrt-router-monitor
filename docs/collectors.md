@@ -201,3 +201,8 @@ An overdue Wi-Fi, connectivity or qdisc worker retains its due deadline while it
 ### Collector lifecycle coverage
 
 The health report includes all five scheduled workers, even before their first successful completion. Parent-local launch counters and existing child liveness checks distinguish running, due and waiting workers at the health observation. A missing completion record is counted separately from recorded nonzero exits; a malformed record has unknown totals. A worker finishing during the health snapshot can temporarily reduce the estimated missing-completion count. The dashboard shows last completion age relative to that health observation, not the present browser clock. These are session-local diagnostics, not a watchdog, live polling, or proof of individual submetric availability. No additional daemon, persistent file or upload request is needed.
+
+
+### Diagnostic command deadlines
+
+Timed collector commands and the Qualcomm snapshot file reads use BusyBox timeout with a one-second SIGTERM grace period followed by SIGKILL. Existing soft deadlines, output limits and unavailable-result handling remain in place. This protects against a diagnostic executable that ignores SIGTERM, without adding a persistent watchdog. It does not bound the total runtime of a multi-command worker, guarantee termination of uninterruptible kernel I/O, or supervise arbitrary descendant processes. Commands that change service state are outside this diagnostic policy.

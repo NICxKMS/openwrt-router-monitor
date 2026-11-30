@@ -109,13 +109,30 @@ collect_connectivity;cat "$STATE/connectivity.json"
         self.assertNotIn('loss_pct',ipv4)
         self.assertEqual(ipv4['observation_uptime_s'],20)
 
+    @unittest.skipUnless(os.environ.get('NICX_BUSYBOX'), 'requires native BusyBox timeout')
+    def test_wifi_capture_kills_term_resistant_command(self):
+        # Run the actual BusyBox timeout applet against a single local process
+        # that ignores TERM. The collector must return unavailable, then recover.
+        self.write_tool('timeout', '#!/bin/sh\nexec "'+os.environ['NICX_BUSYBOX']+'" timeout "$@"\n')
+        self.write_tool('iw', '#!/usr/bin/env python3\nimport signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nprint("partial",flush=True)\ntime.sleep(30)\n')
+        started=time.monotonic()
+        result=self.shell(r"""
+wifi_capture 8192 dev && exit 40
+cat "$STATE/iw.status"
+""")
+        self.assertLess(time.monotonic()-started,7)
+        self.assertNotEqual(result.strip(),'0')
+        self.write_tool('iw', '#!/bin/sh\nprintf "%s\\n" "complete"\n')
+        self.assertIn('complete',self.shell('wifi_capture 8192 dev || exit 41;cat "$STATE/iw.raw"'))
+
     def test_connectivity_records_measured_loss_and_rtt_without_running_network(self):
         self.write_tool('ping','#!/bin/sh\nexit 2\n')
         output=self.shell(r"""
 uget(){ case "$1" in probes_enabled)echo 1;;esac; }
 uptime_now(){ uptime=20; }
 timeout(){
-    case "$2" in
+    [ "$1" = -k ] && [ "$2" = 1 ] || return 2
+    case "$4" in
         ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
         *)return 2;;
     esac
