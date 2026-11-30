@@ -488,7 +488,7 @@ function Shell() {
               <div className="device-strip">
                 <span className={`badge ${device.revoked_at ? 'bad' : paused?'warn':online ? 'good' : 'warn'}`}>
                   <span className="status-dot" />
-                  {device.revoked_at ? 'Revoked' : paused?'Updates paused':online ? 'Receiving' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
+                  {device.revoked_at ? 'Revoked' : paused?'Updates paused':online ? 'Recent contact' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
                 </span>
                 <strong>{device.name}</strong>
                 <span className="muted small device-model">{device.model || 'Model not reported'}</span>
@@ -499,7 +499,7 @@ function Shell() {
                   >
                     <AlertTriangle size={12} />
                     {device.storage_degraded_at
-                      ? 'Storage guard active'
+                      ? 'Storage guard recorded'
                       : `Dropped ${Number(device.dropped_samples || 0)}s / ${Number(device.dropped_logs || 0)}l`}
                   </span>
                 )}

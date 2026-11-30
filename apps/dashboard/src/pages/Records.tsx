@@ -282,7 +282,7 @@ export function Logs() {
 function QualcommSnapshot({value}:{value:unknown}){
   const snapshot=object(value);
   const sources=object(snapshot.sources);
-  const statusLabels:Record<string,string>={observed:'Observed',observed_partial:'Some counter fields missing',observed_sparse:'Sparse hardware report',unavailable:'Interface unavailable',invalid_response:'Unrecognized or invalid response',unrecognized:'No recognized counters',read_failed_or_oversize:'Read failed or exceeded limit'};
+  const statusLabels:Record<string,string>={observed:'Observed',observed_partial:'Some counter fields missing',observed_sparse:'Sparse hardware report',unavailable:'Interface unavailable',invalid_response:'Unrecognized or invalid response',unrecognized:'No recognized counters',read_failed_or_oversize:'Read failed or exceeded limit',deadline_exceeded:'Snapshot time budget reached',report_budget_exceeded:'Snapshot size budget reached'};
   return <div className="stack">
     <p className="small muted">Read-only snapshot taken on the router between uptime {fmt(snapshot.started_uptime_s,' s',2)} and {fmt(snapshot.finished_uptime_s,' s',2)}. Hardware indexes are not Linux interface indexes. Counters can reset or wrap; queue pending and buffer usage are gauges. Missing rows are not zero; these data do not measure acceleration ratios.</p>
     {Object.entries(sources).map(([name,source])=>{

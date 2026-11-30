@@ -106,7 +106,7 @@ export function Overview() {
         <div className="notice warn" role="status">
           <strong>Telemetry notice:</strong>{' '}
           {device.storage_degraded_at
-            ? `Cloud storage budget guard activated (${date(device.storage_degraded_at, zone, true)}); low-priority detail and logs may be skipped.`
+            ? `Last recorded cloud storage guard activation (${date(device.storage_degraded_at, zone, true)}); detail and logs may have been skipped; current guard state is not reported.`
             : `Cumulative router/cloud drops recorded: ${Number(device.dropped_samples || 0)} samples, ${Number(device.dropped_logs || 0)} logs.`}
         </div>
       )}
