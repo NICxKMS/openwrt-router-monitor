@@ -102,3 +102,11 @@ NICX_CHROMIUM_PATH=/path/to/chromium node tests/router/luci-browser.cjs
 ```
 
 All 77 router host tests and all three browser fixture profiles passed on the development host. These are not authenticated tests against the installed Vantage theme or real native LuCI Save & Apply. The candidate must still be built and signed against the matching firmware feed, and tested on the router before release. Form edits survive section switches, not arbitrary page/browser termination. Queue and agent resource figures retain their existing scopes; the additional status serialization has not been benchmarked on hardware.
+
+### Follow-up review and configuration safety
+
+The view estimates elapsed router uptime from the browser's monotonic clock between successful status reads. Returning from a hidden tab invalidates the old reading and requires a fresh status response before snapshot controls are restored. An unrelated previous snapshot result cannot erase a newly failed request's message.
+
+Enrollment reloads the committed UCI configuration and updates the read-only identity fields without staging a duplicate identity change. Native saves cannot overlap a managed action; a failed enrollment configuration reload requires reloading LuCI before another write. Before enrollment, credential replacement or telemetry restart, check pending server-side UCI changes as well as unsubmitted form edits. Saved-but-unapplied telemetry changes block the operation. This protects the current page; independent sessions and direct shell changes remain subject to the authoritative RPC and UCI behavior.
+
+Regression validation: 77 router host tests and three Chromium fixture profiles, including hidden-tab recovery, failed-snapshot feedback retention and saved-but-unapplied settings protection. Native authenticated LuCI Save & Apply and installed-theme acceptance are still required.

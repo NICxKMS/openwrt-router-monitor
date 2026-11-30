@@ -71,7 +71,7 @@ const rpc={declare:({method})=>(...args)=>{
   if(method==='enroll'){sent=args;return new Promise(resolve=>respond=resolve);}
   if(method==='status')return Promise.resolve(nextStatus);
 }};
-const uci={get:(_config,_section,key)=>saved[key]||({diagnostics_enabled:'1',enabled:'1'}[key]||''),set:(_config,_section,key,value)=>saved[key]=value};
+const uci={get:(_config,_section,key)=>saved[key]||({diagnostics_enabled:'1',enabled:'1'}[key]||''),set:()=>{throw Error('Unexpected staged identity write');},unload(){},load:()=>Promise.resolve(),changes:()=>Promise.resolve({})};
 const ui={showModal(){},hideModal(){}};
 const poll={add:callback=>pollStatus=callback};
 const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','window',source)(
@@ -97,12 +97,12 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','windo
   elements.find(node=>node.attrs['aria-label']==='Device name').value='Fixture router';
   elements.find(node=>node.attrs['aria-label']==='One-use enrollment token').value='a'.repeat(40);
   const enrollment=submit.attrs.click();
-  await Promise.resolve();
+  await Promise.resolve();await Promise.resolve();
   origin.value='https://edited.workers.dev';
-  respond({ok:true,device_id:'device'});
+  saved.endpoint=sent[0];saved.device_id='device';respond({ok:true,device_id:'device'});
   await enrollment;
   if(sent[2]!=='Fixture router'||sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
-    throw Error('submitted, staged and displayed origins differ');
+    throw Error('submitted, committed and displayed origins differ');
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''
         subprocess.check_call(['node','-e',script,str(VIEW)])
@@ -112,13 +112,15 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','windo
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 String.prototype.format=function(...values){return this.replace(/%s/g,()=>values.shift());};
 const prefix=source.slice(0,source.indexOf('return view.extend('));
-const health=new Function('rpc','ui','E','_',prefix+';return healthState;')({declare:()=>()=>{}},{},()=>{},s=>s);
+const {healthState:health,agedStatus}=new Function('rpc','ui','E','_',prefix+';return {healthState,agedStatus};')({declare:()=>()=>{}},{},()=>{},s=>s);
 const good={running:true,router_uptime_s:'1000.5',status_uptime_s:'995',last_success_uptime_s:'980',successful_uploads:4,effective_upload_interval:30,clock_synced:true,queue_bytes:1024,queue_limit_bytes:1048576};
 function check(status,tone,title,config={}){
  const result=health(status,config);
  if(result.tone!==tone||result.title!==title)throw Error(JSON.stringify(result));
 }
 check(good,'good','Recent acknowledged upload');
+check(agedStatus(good,1000,121000),'warn','Agent status is stale');
+if(good.router_uptime_s!=='1000.5')throw Error('mutated original status');
 check({...good,status_uptime_s:'900'},'warn','Agent status is stale');
 check({...good,last_success_uptime_s:'800'},'warn','Uploads are overdue');
 check({...good,last_error:'authentication_rejected'},'bad','Credential attention required');

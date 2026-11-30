@@ -39,11 +39,13 @@ async function main(){
    }
    const rpc={declare:({method})=>(...args)=>{
     window.fixture.calls.push(method);
+    if(method==='status'&&window.fixture.holdStatus)return new Promise(resolve=>window.fixture.releaseStatus=resolve);
     if(method==='status')return window.fixture.status?Promise.resolve(window.fixture.status):Promise.reject(Error('offline'));
+    if(method==='snapshot'&&window.fixture.snapshotFailure)return Promise.resolve({ok:false,error:'snapshot_too_large'});
     if(method==='snapshot')return Promise.resolve({ok:true,kind:args[0],request_id:'fixture-request',state:'queued',boot_id:'fixture',requested_uptime_s:1000});
     return Promise.resolve({ok:true});
    }};
-   const uci={get:(_c,_s,k)=>saved[k],set:(_c,_s,k,v)=>saved[k]=v,load:()=>Promise.resolve()};
+   const uci={get:(_c,_s,k)=>saved[k],set:(_c,_s,k,v)=>saved[k]=v,load:()=>Promise.resolve(),changes:()=>Promise.resolve(window.fixture.changes||{})};
    let modal;
    const ui={showModal:(title,children)=>{modal=E('dialog',{},[E('h3',{},title),...children]);document.body.append(modal);modal.showModal();},hideModal:()=>{modal?.remove();}};
    const poll={add:fn=>window.fixture.poll=fn};
@@ -55,6 +57,20 @@ async function main(){
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
   assert.equal(await page.getByText('20 s ago',{exact:true}).count(),1);
   assert.equal(await page.locator('.nicx-queue').evaluate(el=>el.value),1.5625);
+  await page.evaluate(()=>{
+   window.fixture.holdStatus=true;
+   Object.defineProperty(document,'hidden',{configurable:true,value:true});
+   document.dispatchEvent(new Event('visibilitychange'));
+   Object.defineProperty(document,'hidden',{configurable:true,value:false});
+   document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.getByRole('heading',{name:/Refreshing status after returning/}).waitFor();
+  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Snapshot: Memory'}).isDisabled(),true);
+  await page.evaluate(()=>{window.fixture.holdStatus=false;window.fixture.releaseStatus(window.fixture.status);});
+  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+
   await page.screenshot({path:'/tmp/nicx-luci-'+name+'-overview.png',fullPage:true});
   await nav.getByRole('button',{name:'Settings',exact:true}).click();
   await page.getByRole('textbox',{name:'System samples (seconds)'}).fill('20');
@@ -67,6 +83,21 @@ async function main(){
   assert.equal(await page.getByRole('textbox',{name:'System samples (seconds)'}).inputValue(),'20');
   await page.getByRole('textbox',{name:'System samples (seconds)'}).fill('10');
   await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await page.evaluate(()=>{window.fixture.changes={'nicx-telemetry':[['set','main','sample_interval','20']]};});
+  await page.getByRole('button',{name:'Restart telemetry',exact:true}).click();
+  await page.getByText(/saved but not applied/).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.includes('restart')),false);
+  await page.evaluate(()=>{window.fixture.changes={};});
+  await page.evaluate(async()=>{
+    window.fixture.status={...window.fixture.status,snapshot:{request_id:'older-request',kind:'memory',state:'uploaded',boot_id:'fixture',requested_uptime_s:900}};
+    await window.fixture.poll();await window.fixture.poll();
+    window.fixture.snapshotFailure=true;
+  });
+  await page.getByRole('button',{name:'Snapshot: Wi-Fi',exact:true}).click();
+  await page.getByText(/cached snapshot exceeds the safe upload limit/).waitFor();
+  await page.evaluate(async()=>{await window.fixture.poll();await window.fixture.poll();});
+  await page.getByText(/cached snapshot exceeds the safe upload limit/).waitFor();
+  await page.evaluate(()=>{window.fixture.snapshotFailure=false;});
   await page.getByRole('button',{name:'Snapshot: Memory',exact:true}).click();
   await page.getByText('fixture-request',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Snapshot: Wi-Fi',exact:true}).isDisabled(),true);

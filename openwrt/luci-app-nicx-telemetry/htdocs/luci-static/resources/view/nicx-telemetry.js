@@ -31,13 +31,15 @@ function actionError(error) {
         enrollment_config_write_failed: _('The router could not save the new enrollment settings. The previous enrollment was kept. Use a fresh token to try again.'),
         enrollment_credential_write_failed: _('The router could not store the new enrollment credential. Use a fresh enrollment token to try again.'),
         enrollment_rollback_failed: _('The router could not restore its previous enrollment. Re-enroll with a fresh token before restarting telemetry.'),
+        unapplied_settings: _('Telemetry settings have been saved but not applied. Apply or revert the pending LuCI changes before changing the connection or restarting.'),
+        settings_unconfirmed: _('Could not check pending LuCI changes. Reload the page and try again.'),
         credential_operation_in_progress: _('Another credential action is running. Wait for it to finish before trying again.'),
         credential_write_failed: _('The router could not save this credential. The previous credential was kept.'),
         invalid_device_credential: _('The credential format is invalid. Paste the complete credential returned by dashboard rotation.'),
         restart_failed: _('Telemetry could not restart. Check the saved configuration and the running status above.'),
         telemetry_stopped: _('Telemetry stopped before an acknowledgment. Start it again to retry this request.'),
         request_unconfirmed: _('The router did not confirm this action. Check the connection and status before trying again.'),
-        authentication_rejected: _('Credentials were rejected. Replace the rotated credential; this snapshot will retry.'),
+        authentication_rejected: _('Credentials were rejected. Check the saved connection or replace the rotated credential.'),
         credentials_unavailable: _('The device credential is missing or has unsafe permissions. Repair it before retrying.'),
         upload_failed: _('The upload connection failed. Waiting for the scheduled retry.'),
         server_rate_limited: _('The server requested a pause. Waiting for the scheduled retry.'),
@@ -112,6 +114,11 @@ function ageText(seconds) {
 function validOrigin(value) {
     return typeof value==='string'&&value.length<=253&&/^https:\/\/[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z][a-zA-Z0-9.-]*$/.test(value)&&value.indexOf('..')<0&&value.indexOf('localhost')<0;
 }
+function agedStatus(s,observedAt,now) {
+    if(!s)return null;
+    var elapsed=Math.max(0,(now-observedAt)/1000), uptime=finite(s.router_uptime_s);
+    return Object.assign({},s,{router_uptime_s:uptime===null?null:uptime+elapsed});
+}
 function healthState(s,config) {
     config=config||{};
     if(!s||typeof s.running!=='boolean')return {tone:'unknown',title:_('Status unavailable'),detail:_('The router did not return agent status. Settings remain available.')};
@@ -161,15 +168,24 @@ function makeStatusPanel(initial,config) {
         if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,_('%s% of queue capacity occupied').format((q/limit*100).toFixed(1)));}else set(barLabel,_('Queue occupancy unavailable'));
     }
     update(initial);
-    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced]),update:update,unavailable:function(){banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced]),update:update,unavailable:function(message){banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
 return view.extend({
     load: function() { return Promise.all([uci.load('nicx-telemetry'), status().catch(function(){return null;})]); },
     render: function(data) {
         var writable=typeof L.hasViewPermission!=='function'||L.hasViewPermission();
-        var busy=false,statusGeneration=0,actionButtons=[];
+        var busy=false,statusGeneration=0,configurationUnverified=false,actionButtons=[];
         var m = new form.Map('nicx-telemetry', _('Monitoring settings'), _('Use Save & Apply to activate local changes. The dashboard can adjust collection within local limits. Monitoring does not control router networking.'));
+        if(typeof m.save==='function'){
+            var nativeSave=m.save;
+            m.save=function(){
+                if(busy||configurationUnverified)return Promise.reject(new Error(_('Wait for the current action to finish, or reload LuCI to verify the saved configuration.')));
+                busy=true;syncActions();
+                var map=this,args=arguments;
+                return Promise.resolve().then(function(){return nativeSave.apply(map,args);}).finally(function(){busy=false;syncActions();});
+            };
+        }
         var s = m.section(form.NamedSection, 'main', 'telemetry', _('Collection settings'));
         s.tab('connection', _('Service'));
         s.tab('cadence', _('Collection'));
@@ -205,12 +221,22 @@ return view.extend({
         o = s.taboption('probes', form.Value, 'probe_ipv6', _('IPv6 probe address'));o.datatype = 'ip6addr';o.depends('probes_enabled','1');o.retain=true;
 
         var config={enabled:uci.get('nicx-telemetry','main','enabled')};
-        var currentStatus=data[1];
+        var currentStatus=data[1], observedAt=performance.now(), needsFreshStatus=false;
+        function displayedStatus(){return agedStatus(currentStatus,observedAt,performance.now());}
         var dashboard,originText,identityText,connectionHint,recovery,setup;
         function configured(){return Boolean(uci.get('nicx-telemetry','main','device_id'));}
-        function unsaved(){return (s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?'':o.cfgvalue('main'));});}
-        function canChange(feedback){if(!writable||busy)return false;if(unsaved()){setActionFeedback(feedback,_('Save & Apply or Reset your settings before changing the connection or restarting.'),'error');return false;}return true;}
-        function syncActions(){actionButtons.forEach(function(button){button.disabled=!writable||busy||(button===tokenButton&&!configured());});syncSnapshotButtons();}
+        function unsaved(){return (s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?(o.default==null?'':o.default):o.cfgvalue('main'));});}
+        function canChange(feedback){if(!writable||busy)return false;if(configurationUnverified){setActionFeedback(feedback,_('Reload LuCI to verify the saved connection before continuing.'),'error');return false;}if(unsaved()){setActionFeedback(feedback,_('Save & Apply or Reset your settings before changing the connection or restarting.'),'error');return false;}return true;}
+        function syncActions(){actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured());});syncSnapshotButtons();}
+        function afterAppliedSettings(operation) {
+            // The form can be clean after Save while server-side UCI deltas are still pending.
+            // Never commit identity or restart against that ambiguous configuration.
+            return uci.changes().then(function(changes){
+                if(changes&&changes['nicx-telemetry']&&changes['nicx-telemetry'].length)
+                    return {ok:false,error:'unapplied_settings'};
+                return operation();
+            },function(){return {ok:false,error:'settings_unconfirmed'};});
+        }
         function runManaged(button,feedback,operation,pending,success){
             if(busy||!writable||button.disabled)return Promise.resolve({ok:false,ignored:true});
             var result=runAction(button,feedback,operation,pending,success);busy=true;statusGeneration++;syncActions();
@@ -222,7 +248,7 @@ return view.extend({
             var feedback = feedbackNode();
             var button = E('button', {'type':'button', 'class':'cbi-button cbi-button-action', 'click':function() {
                 if(label===_('Restart telemetry')&&!canChange(feedback))return;
-                return runManaged(button, feedback, operation, pending, success);
+                return runManaged(button, feedback, label===_('Restart telemetry')?function(){return afterAppliedSettings(operation);}:operation, pending, success);
             }}, label);
             actionButtons.push(button);
             return {button:button, feedback:feedback, row:E('div', {'class':'nicx-action'}, [button,feedback])};
@@ -250,22 +276,33 @@ return view.extend({
                 if(!window.confirm(_('Connect to %s? Enrollment can create a new device and replace the local credential.').format(submittedOrigin)))return Promise.resolve();
                 var token = tokenInput.value;tokenInput.value='';cancel.disabled=true;enrollButton.disabled=true;endpointInput.disabled=true;nameInput.disabled=true;tokenInput.disabled=true;
                 return runManaged(submit,[modalFeedback,enrollFeedback],function() {
-                    return enroll(submittedOrigin,token,submittedName).finally(function(){token='';});
+                    return afterAppliedSettings(function(){return enroll(submittedOrigin,token,submittedName);}).finally(function(){token='';});
                 },_('Enrolling router…'),function(result) {
                     return result.restart_required ? _('Enrollment saved. Restart telemetry to use the new device ID.') : (result.restarted ? _('Router enrolled; telemetry restarted with the new device ID.') : _('Router enrolled. Enable telemetry and Save & Apply to start.'));
                 }).then(function(result) {
                     if(result.ok) {
-                        uci.set('nicx-telemetry','main','endpoint',submittedOrigin);
-                        uci.set('nicx-telemetry','main','device_id',result.device_id);
-                        ['endpoint','device_id'].forEach(function(key) {
-                            var option=m.lookupOption(key,'main')[0];
-                            var widget=option && option.getUIElement('main');
-                            if(widget)widget.setValue(key==='endpoint'?submittedOrigin:result.device_id);
-                            if(option&&typeof option.cfgvalue==='function')option.cfgvalue('main',key==='endpoint'?submittedOrigin:result.device_id);
+                        configurationUnverified=true;
+                        // Enrollment committed on the router. Reload, never stage an additional identity delta.
+                        return Promise.resolve().then(function(){
+                            uci.unload('nicx-telemetry');
+                            return uci.load('nicx-telemetry');
+                        }).then(function(){
+                            ['endpoint','device_id'].forEach(function(key) {
+                                var option=m.lookupOption(key,'main')[0];
+                                var value=uci.get('nicx-telemetry','main',key);
+                                var widget=option && option.getUIElement('main');
+                                if(widget)widget.setValue(value||'');
+                                if(option&&typeof option.cfgvalue==='function')option.cfgvalue('main',value);
+                            });
+                            updateConnection();configurationUnverified=false;
+                        }).catch(function(){
+                            setActionFeedback(enrollFeedback,_('Enrollment succeeded, but saved settings could not be reloaded. Reload LuCI before saving or changing the connection.'),'error');
+                            configurationUnverified=true;
+                        }).finally(function(){
+                            currentStatus=null;needsFreshStatus=true;health.unavailable();latestSnapshot=null;ownSnapshotActive=false;snapshotBusy=false;
+                            snapshotNode.textContent=_('Waiting for status from the new enrollment.');snapshotId.textContent='';snapshotNode.title='';
+                            ui.hideModal();syncActions();refreshStatus();
                         });
-                        updateConnection();
-                        currentStatus=null;health.unavailable();latestSnapshot=null;ownSnapshotActive=false;snapshotBusy=false;snapshotNode.textContent=_('Waiting for status from the new enrollment.');snapshotId.textContent='';snapshotNode.title='';syncSnapshotButtons();
-                        ui.hideModal();syncActions();
                     }
                 }).finally(function(){cancel.disabled=false;enrollButton.disabled=false;endpointInput.disabled=false;nameInput.disabled=false;tokenInput.disabled=false;});
             }},_('Enroll'));
@@ -287,7 +324,7 @@ return view.extend({
             var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
                 if(!/^[a-zA-Z0-9_-]{43,128}$/.test(tokenInput.value)){setActionFeedback(modalFeedback,_('Paste the complete new device credential.'),'error');return Promise.resolve();}
                 var token=tokenInput.value;tokenInput.value='';cancel.disabled=true;tokenButton.disabled=true;tokenInput.disabled=true;
-                return runManaged(submit,[modalFeedback,tokenFeedback],function(){return setToken(token).finally(function(){token='';});},_('Saving the new credential…'),_('Credential saved. The next upload will use it.'))
+                return runManaged(submit,[modalFeedback,tokenFeedback],function(){return afterAppliedSettings(function(){return setToken(token);}).finally(function(){token='';});},_('Saving the new credential…'),_('Credential saved. The next upload will use it.'))
                     .then(function(result){if(result.ok)ui.hideModal();})
                     .finally(function(){cancel.disabled=false;tokenButton.disabled=false;tokenInput.disabled=false;});
             }},_('Replace credential'));
@@ -302,11 +339,12 @@ return view.extend({
         function syncSnapshotButtons(){
             var local=currentStatus&&typeof currentStatus.local_diagnostics_enabled==='boolean'?currentStatus.local_diagnostics_enabled:uci.get('nicx-telemetry','main','diagnostics_enabled')==='1';
             var cloud=currentStatus&&currentStatus.cloud_diagnostics_enabled===true;
-            var now=finite(currentStatus&&currentStatus.router_uptime_s),stamp=finite(currentStatus&&currentStatus.status_uptime_s);
+            var shown=displayedStatus(),now=finite(shown&&shown.router_uptime_s),stamp=finite(shown&&shown.status_uptime_s);
             var stale=now!==null&&stamp!==null&&(now<stamp||now-stamp>35);
-            var allowed=local&&cloud&&currentStatus.running===true&&!stale;
-            permissionNode.textContent=!local?_('Local permission off: enable requested snapshots in Privacy & diagnostics and Save & Apply.'):!currentStatus||currentStatus.running!==true?_('Agent status unavailable or stopped.'):stale?_('Agent status is stale. Wait for a fresh status read before requesting a snapshot.'):!cloud?_('Cloud permission not confirmed: enable diagnostics in dashboard Settings and wait for configuration refresh.'):_('Local and cloud permissions confirmed.');
-            snapshotButtons.forEach(function(button){button.disabled=!writable||busy||snapshotBusy||!allowed;});
+            var allowed=local&&cloud&&currentStatus.running===true&&!stale&&!needsFreshStatus;
+            var permissionText=needsFreshStatus?_('Refreshing status before allowing snapshot requests.'):!local?_('Local permission off: enable requested snapshots in Privacy & diagnostics and Save & Apply.'):!currentStatus||currentStatus.running!==true?_('Agent status unavailable or stopped.'):stale?_('Agent status is stale. Wait for a fresh status read before requesting a snapshot.'):!cloud?_('Cloud permission not confirmed: enable diagnostics in dashboard Settings and wait for configuration refresh.'):_('Local and cloud permissions confirmed.');
+            if(permissionNode.textContent!==permissionText)permissionNode.textContent=permissionText;
+            snapshotButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||snapshotBusy||!allowed;});
         }
         function showSnapshot(meta){
             if(!acceptSnapshotStatus(latestSnapshot,meta,ownSnapshotActive))return;
@@ -319,7 +357,6 @@ return view.extend({
             var text=(names[meta.kind] || _('Snapshot'))+': '+(messages[meta.state] || _('Waiting for status.'));
             snapshotNode.title=meta.request_id; snapshotId.textContent=meta.request_id;
             setActionFeedback(snapshotNode,text,meta.state);
-            Object.keys(snapshotFeedback).forEach(function(kind){setActionFeedback(snapshotFeedback[kind],'','');});
             syncSnapshotButtons();
         }
         function showSnapshotStatus(result){
@@ -342,7 +379,9 @@ return view.extend({
             var descriptions={memory:_('Cached memory and kernel detail'),network:_('Cached interface counters'),wifi:_('Cached radio and anonymized client detail'),packages:_('Bounded installed-package list')};
             var feedback=feedbackNode();snapshotFeedback[kind]=feedback;
             var button=E('button',{'type':'button','class':'cbi-button','click':function(){
+                syncSnapshotButtons();
                 if(snapshotBusy||busy||button.disabled)return;
+                Object.keys(snapshotFeedback).forEach(function(key){setActionFeedback(snapshotFeedback[key],'','');});
                 var requestBoot=snapshotBoot;
                 return runManaged(button,feedback,function(){
                     snapshotBusy=true;syncSnapshotButtons();
@@ -351,7 +390,7 @@ return view.extend({
                     if(result.ignored)return;
                     if(result.ok){
                         if(snapshotBoot && result.boot_id && snapshotBoot!==result.boot_id)return;
-                        ownSnapshotActive=true;showSnapshot(result);
+                        ownSnapshotActive=true;setActionFeedback(feedback,'','');showSnapshot(result);
                     }
                     else if(requestBoot===snapshotBoot){ownSnapshotActive=false;snapshotUnconfirmed=result.error==='request_unconfirmed';snapshotBusy=result.error==='snapshot_in_progress'||snapshotUnconfirmed;}
                 }).finally(syncSnapshotButtons);
@@ -370,12 +409,30 @@ return view.extend({
                 if(generation!==statusGeneration)return;
                 if(!result||typeof result.running!=='boolean')throw Error('status unavailable');
                 config.enabled=uci.get('nicx-telemetry','main','enabled');
-                currentStatus=result;health.update(result);showSnapshotStatus(result);syncSnapshotButtons();
+                currentStatus=result;observedAt=performance.now();needsFreshStatus=false;health.update(result);showSnapshotStatus(result);syncSnapshotButtons();
             }).catch(function(){if(generation===statusGeneration){currentStatus=null;health.unavailable();syncSnapshotButtons();}}).finally(function(){refreshPending=null;});
             return refreshPending;
         }
+        function refreshDisplay(){
+            if(currentStatus&&!needsFreshStatus)health.update(displayedStatus());
+            syncSnapshotButtons();
+        }
+        function onVisibility(){
+            if(document.hidden){
+                needsFreshStatus=true;statusGeneration++;
+                syncSnapshotButtons();
+            }else{
+                health.unavailable(_('Refreshing status after returning to this page.'));
+                syncSnapshotButtons();
+                // Any read initiated before hiding is invalidated; wait for it before fetching.
+                Promise.resolve(refreshPending).then(refreshStatus);
+            }
+        }
+        if(typeof document!=='undefined')document.addEventListener('visibilitychange',onVisibility);
         poll.add(function(){
             if (typeof document !== 'undefined' && document.hidden) return Promise.resolve();
+            refreshDisplay();
+            if(needsFreshStatus)return refreshStatus();
             if (!snapshotBusy && ++idlePolls % 2 !== 0) return Promise.resolve();
             return refreshStatus();
         },5);
@@ -413,7 +470,7 @@ return view.extend({
             updateConnection();
             var diagnostics=E('div',{},[diagnostic,E('section',{'class':'nicx-section'},[E('h3',{},_('Service recovery')),E('p',{'class':'nicx-muted'},_('Restart only telemetry using saved settings; networking is not restarted.')),restartAction.row])]);
             var panels=[overview,connection,settings,diagnostics],buttons=[];
-            function select(index){panels.forEach(function(panel,i){panel.hidden=i!==index;buttons[i].setAttribute('aria-current',i===index?'page':'false');});if(index===1&&originText&&!busy)updateConnection();if(index===3)syncSnapshotButtons();}
+            function select(index){panels.forEach(function(panel,i){panel.hidden=i!==index;buttons[i].setAttribute('aria-current',i===index?'page':'false');});if(index===1&&originText&&!busy)updateConnection();refreshDisplay();}
             var nav=E('nav',{'class':'nicx-nav','aria-label':_('Monitoring sections')},[_('Overview'),_('Connection'),_('Settings'),_('Diagnostics')].map(function(label,index){
                 var button=E('button',{'type':'button','class':'cbi-button','click':function(){select(index);}},label);buttons.push(button);return button;
             }));
