@@ -21,17 +21,18 @@ function maxdelay(    i,v,m) {
 }
 function flush() {
  if(kind==""||dev==""||sent=="")return
- printf "%s{\"kind\":\"%s\",\"interface\":\"%s\",\"handle\":\"%s\",\"bytes\":\"%s\",\"packets\":\"%s\",\"drops\":%s,\"overlimits\":%s,\"requeues\":%s,\"backlog_bytes\":%s,\"backlog_packets\":%s,\"ecn_marks\":%s,\"bandwidth_bps\":%s,\"rate_mode\":\"%s\",\"capacity_estimate_bps\":%s,\"max_tin_avg_delay_ms\":%s,\"max_tin_peak_delay_ms\":%s}",(out++?",":""),kind,dev,handle,sent,packets,counter(drops),counter(overlimits),counter(requeues),counter(backlog_bytes),counter(backlog_packets),counter(ecn_marks),bandwidth,mode,capacity,avgdelay,peakdelay
+ printf "%s{\"kind\":\"%s\",\"interface\":\"%s\",\"handle\":\"%s\",\"attachment\":\"%s\",\"bytes\":\"%s\",\"packets\":\"%s\",\"drops\":%s,\"overlimits\":%s,\"requeues\":%s,\"backlog_bytes\":%s,\"backlog_packets\":%s,\"ecn_marks\":%s,\"bandwidth_bps\":%s,\"rate_mode\":\"%s\",\"capacity_estimate_bps\":%s,\"max_tin_avg_delay_ms\":%s,\"max_tin_peak_delay_ms\":%s}",(out++?",":""),kind,dev,handle,attachment,sent,packets,counter(drops),counter(overlimits),counter(requeues),counter(backlog_bytes),counter(backlog_packets),counter(ecn_marks),bandwidth,mode,capacity,avgdelay,peakdelay
 }
 BEGIN {printf "["}
 $1=="qdisc" {
  flush();kind=dev=handle=sent=backlog_bytes=backlog_packets=ecn_marks=""
- bandwidth=capacity=avgdelay=peakdelay="null";mode="unknown"
+ bandwidth=capacity=avgdelay=peakdelay="null";mode="unknown";attachment="unknown"
  if(out>=12)exit
  if($2!="cake"&&$2!="fq_codel")next
  if($3!~/^[0-9a-fA-F]+:$/)next
  for(i=4;i<NF;i++)if($i=="dev"&&$(i+1)~/^[a-zA-Z0-9_.:-]+$/&&length($(i+1))<=32)dev=$(i+1)
  kind=$2;handle=$3
+ for(i=4;i<=NF;i++)if($i=="root"||$i=="parent"){attachment=$i;break}
  if(kind=="cake"){
     for(i=4;i<=NF;i++){
         if($i=="bandwidth"&&i<NF){bandwidth=rate($(i+1));if(bandwidth!="null")mode="limited"}

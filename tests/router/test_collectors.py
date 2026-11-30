@@ -331,6 +331,37 @@ class Collectors(unittest.TestCase):
             self.assertEqual(a['unresolved_references'],1)
             self.assertFalse(a['limited'])
 
+    def test_sqm_config_allowlisted_baseline_zero_and_unknown(self):
+        fixture="""sqm.@queue[0]=queue
+sqm.@queue[0].interface='wan'
+sqm.@queue[0].enabled='1'
+sqm.@queue[0].download='30000'
+sqm.@queue[0].upload='0'
+sqm.@queue[0].qdisc='cake'
+sqm.@queue[0].script='piece_of_cake.qos'
+sqm.@queue[0].ingress_extra='secret raw value'
+sqm.other=queue
+sqm.other.interface='eth0'
+sqm.other.enabled='maybe'
+sqm.other.download='bad'
+sqm.other.upload='12345'
+sqm.other.upload='67890'
+sqm.other.script='bad script'
+sqm.unrelated=other
+sqm.unrelated.interface='secret'
+"""
+        report=json.loads(self.run_awk('sqm-config.awk',fixture))
+        self.assertEqual(report['queue_count'],2)
+        a,b=report['queues']
+        self.assertEqual(a,{'section':'@queue[0]','interface':'wan','enabled':True,'ingress_kbps':30000,'egress_kbps':0,'qdisc':'cake','script':'piece_of_cake.qos'})
+        self.assertEqual(b['interface'],'eth0')
+        for key in ('enabled','ingress_kbps','egress_kbps','script'):
+            self.assertIsNone(b[key])
+        self.assertNotIn('secret',json.dumps(report))
+        capped=json.loads(self.run_awk('sqm-config.awk',''.join(f'sqm.q{i}=queue\n' for i in range(15))))
+        self.assertEqual((capped['queue_count'],capped['reported_count']), (15,12))
+        self.assertEqual(capped['queues'][0]['section'],'q0')
+
     def test_qdisc_allowlist_and_counters(self):
         source="qdisc cake 8001: dev wan root bandwidth 30Mbit\n Sent 1200 bytes 12 pkt (dropped 0, overlimits 5 requeues 2)\nqdisc fq_codel 8002: dev ifb4wan root\n Sent 99 bytes 1 pkt (dropped 1, overlimits 0 requeues 0)\nqdisc mq 0: dev eth0 root\n Sent 200 bytes 2 pkt (dropped 3, overlimits 4 requeues 5)\n"
         values=json.loads(self.run_awk('qdisc-detail.awk',source))

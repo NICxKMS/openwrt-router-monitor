@@ -539,6 +539,7 @@ export function Network() {
       <SoftwarePacketProcessing />
       <PacketSteering />
       <ConntrackEvents />
+      <SqmBaseline />
       <Card title="SQM and queue disciplines" description="Actual CAKE shaping settings, independent of the SQM autorate controller. Totals accumulate since qdisc creation; backlog and rates are sampled. Queue delay is not Internet RTT." action={<CollectorLag uptimeKey={object(latest?.detail).qdisc_uptime_s!==undefined?"qdisc_uptime_s":"hardware_uptime_s"} label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
           {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},
@@ -1041,6 +1042,32 @@ function Processes() {
       )}
     </Card>
   </>);
+}
+
+function SqmBaseline() {
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail);
+  const config=object(detail.sqm_config);
+  const queues=rows(config.queues);
+  const observed=rows(detail.qdiscs);
+  const configuredRate=(v:unknown)=>num(v)===0?'Disabled':num(v)!==null&&num(v)!>0?fmt(num(v)!/1000,' Mbps',2):'—';
+  if(detail.sqm_config_status===undefined)return null;
+  return <Card title="SQM configuration baseline" description="Observed UCI SQM settings, not autorate minimum/maximum bounds or current shaper bandwidth. Ingress and egress refer to the configured interface, not necessarily Internet download and upload." action={<CollectorLag uptimeKey="sqm_config_uptime_s" label="SQM configuration"/>}>
+    {queues.length ? <>
+      <DataTable mobileCards data={queues.map((q,i)=>{
+        const matches=observed.filter(r=>r.interface===q.interface&&r.kind==='cake'&&q.qdisc==='cake'&&r.attachment==='root');
+        return {...q,id:String(q.section??i),applied_egress:matches.length===1?matches[0].bandwidth_bps:null};
+      })} columns={[
+        {key:'interface',label:'Configured interface'},{key:'enabled',label:'Configured state',render:v=>v===true?'Enabled':v===false?'Disabled':'Unknown'},
+        {key:'ingress_kbps',label:'Configured ingress',render:configuredRate},
+        {key:'egress_kbps',label:'Configured egress',render:configuredRate},
+        {key:'applied_egress',label:'Observed root CAKE rate',render:v=>num(v)!==null?fmt(num(v)!/1e6,' Mbps',2):'—'},
+        {key:'qdisc',label:'Queue discipline'},{key:'script',label:'SQM script'}
+      ]}/>
+      <p className="small muted">Only a unique root CAKE queue on the exact configured interface is matched. Ingress IFB mapping is not guessed. A difference may be normal with autorate or a configuration change; it does not prove a fault or that an external controller is running.</p>
+      {num(config.queue_count)!==null&&num(config.queue_count)!>queues.length&&<p className="small muted">Showing {queues.length} of {String(config.queue_count)} configured queues.</p>}
+    </>:<Empty title={detail.sqm_config_status==='observed'?'No configured SQM queues':'SQM configuration unavailable'}>No queue settings were observed. Kernel queue statistics remain independent.</Empty>}
+  </Card>;
 }
 
 function ConntrackEvents() {

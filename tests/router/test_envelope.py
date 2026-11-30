@@ -378,6 +378,22 @@ esac
                 self.assertEqual(radio['stations'],1)
                 self.assertEqual(radio['clients'],[])
 
+    def test_sqm_config_worker_does_not_retain_old_configuration_on_failure(self):
+        self.write_tool('uci',"""#!/bin/sh
+case "$*" in
+ '-q show sqm') printf "sqm.wan=queue\\nsqm.wan.interface='wan'\\nsqm.wan.upload='27000'\\n";;
+ *) exit 1;;
+esac
+""")
+        a=json.loads(self.shell('collect_sqm_config;cat "$STATE/sqm-config.json"'))
+        self.assertEqual(a['sqm_config_status'],'observed')
+        self.assertEqual(a['sqm_config']['queues'][0]['egress_kbps'],27000)
+        self.write_tool('uci','#!/bin/sh\nexit 1\n')
+        b=json.loads(self.shell('collect_sqm_config;cat "$STATE/sqm-config.json"'))
+        self.assertIsNone(b['sqm_config'])
+        self.assertEqual(b['sqm_config_status'],'query_failed')
+        self.assertFalse((self.state/'sqm-config.raw').exists())
+
     def test_qdisc_snapshot_after_header_is_deferred(self):
         output=self.shell(r"""
 uptime_now(){ uptime=$fixture_uptime; }

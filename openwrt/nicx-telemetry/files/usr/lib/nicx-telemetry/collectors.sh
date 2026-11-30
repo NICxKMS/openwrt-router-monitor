@@ -275,6 +275,21 @@ collect_qdiscs() (
     case "$qdisc" in null|'[]')printf '60\n';;*)printf '15\n';;esac > "$STATE/qdisc.interval.new"
     mv "$STATE/qdisc.interval.new" "$STATE/qdisc.interval"
 )
+# SQM baseline, independent of actual tc state and external controller limits.
+collect_sqm_config() (
+    local config=null status=query_failed
+    if ! command -v uci >/dev/null;then
+        status=unavailable
+    elif (ulimit -f 16;LC_ALL=C timeout 2 uci -q show sqm) > "$STATE/sqm-config.raw" 2>/dev/null;then
+        config=$(awk -f "$LIB/sqm-config.awk" "$STATE/sqm-config.raw") || config=null
+        [ -n "$config" ] || config=null
+        [ "$config" = null ] || status=observed
+    fi
+    rm -f "$STATE/sqm-config.raw"
+    uptime_now
+    printf '{"sqm_config":%s,"sqm_config_status":"%s","sqm_config_uptime_s":%s}\n' "$config" "$status" "$uptime" > "$STATE/sqm-config.new"
+    mv "$STATE/sqm-config.new" "$STATE/sqm-config.json";: > "$STATE/sqm-config.dirty"
+)
 # OpenWrt stores the IANA zone in zonename; its POSIX TZ string is not
 # necessarily an IANA identifier. Refresh with the slow detail collector.
 collect_router_timezone() {
@@ -451,6 +466,7 @@ collect_detail() {
     json_dump > "$STATE/detail.new"
     mv "$STATE/detail.new" "$STATE/detail.json";: > "$STATE/detail.dirty"
     collect_hardware_detail
+    collect_sqm_config
 }
 collect_inventory() {
     collect_kernel_flags
@@ -692,7 +708,7 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc hardware steering packages;do
+    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc sqm-config hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         if [ "$part" = qdisc ];then
@@ -720,5 +736,5 @@ collect_sample() {
     enqueue s "$STATE/sample"
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc sqm-config hardware steering packages;do rm -f "$STATE/$part.consuming";done
 }

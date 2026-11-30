@@ -195,6 +195,22 @@ describe('structured telemetry views', () => {
     expect(screen.getAllByText('-52 dBm').length).toBeGreaterThan(0);
   });
 
+  it('compares SQM configured egress only with a unique root CAKE on the same interface',()=>{
+    const config={queue_count:1,queues:[{section:'wan',interface:'wan',enabled:true,ingress_kbps:0,egress_kbps:30000,qdisc:'cake'}]};
+    const q={kind:'cake',interface:'wan',handle:'1:',bandwidth_bps:25000000,rate_mode:'limited',attachment:'root'};
+    fixture.monitor.latest={...sample,detail:{...sample.detail,sqm_config_status:'observed',sqm_config:config,qdiscs:[q,{...q,interface:'ifb4wan',bandwidth_bps:99000000},{...q,handle:'2:',attachment:'parent',bandwidth_bps:10000000}]}};
+    const {rerender}=render(<Network/>);
+    const baseline=screen.getByRole('heading',{name:'SQM configuration baseline'}).closest('section')!;
+    expect(within(baseline).getByText('Disabled')).toBeInTheDocument();
+    expect(within(baseline).getByText('30 Mbps')).toBeInTheDocument();
+    expect(within(baseline).getByText('25 Mbps')).toBeInTheDocument();
+    expect(within(baseline).queryByText('99 Mbps')).not.toBeInTheDocument();
+    fixture.monitor.latest={...sample,detail:{...sample.detail,sqm_config_status:'observed',sqm_config:config,qdiscs:[q,{...q,handle:'3:',bandwidth_bps:50000000}]}};
+    rerender(<Network/>);
+    expect(within(baseline).queryByText('25 Mbps')).not.toBeInTheDocument();
+    expect(within(baseline).queryByText('50 Mbps')).not.toBeInTheDocument();
+  });
+
   it('shows applied CAKE rate and selected queue history, not capacity as bandwidth',async()=>{
     const now=Date.now();
     const q={kind:'cake',interface:'ifb4wan',handle:'1:',bandwidth_bps:25000000,capacity_estimate_bps:90000000,rate_mode:'limited'};
