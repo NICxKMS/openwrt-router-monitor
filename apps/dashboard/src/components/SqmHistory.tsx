@@ -8,25 +8,53 @@ import { sparseObservations } from '../lib/sparse-history';
 const Chart=lazy(()=>import('./Chart'));
 const LIMIT=480;
 const HOUR=3600000;
-type Observation={time:number;boot:string;queues:Row[]};
+type Observation={time:number;boot:string;uptime:number;queues:Row[]};
 
 export function shaperObservations(raw:Row[],from:number,to:number):Observation[]{
   return sparseObservations(raw,'qdisc_uptime_s',from,to).map(({time,boot,row})=>({
-    time,boot,queues:row.qdisc_status==='observed'?rows(row.qdiscs).filter(q=>q.kind==='cake'&&typeof q.interface==='string'&&typeof q.handle==='string'):[]
+    time,boot,uptime:num(row.qdisc_uptime_s)!,queues:row.qdisc_status==='observed'?rows(row.qdiscs).filter(q=>q.kind==='cake'&&typeof q.interface==='string'&&typeof q.handle==='string'):[]
   }));
 }
 
 export function queueKey(q:Row){return JSON.stringify([q.interface,q.handle]);}
+// Exact subtraction before conversion: long-lived byte counters can exceed JS safe integers.
+function unsignedCounter(v:unknown):bigint|null{
+  if(typeof v==='number')return Number.isSafeInteger(v)&&v>=0?BigInt(v):null;
+  if(typeof v!=='string'||!/^\d{1,20}$/.test(v))return null;
+  const n=BigInt(v);
+  return n<=18446744073709551615n?n:null;
+}
+function queueThroughput(before:Row|undefined,after:Row|undefined,seconds:number):number|null{
+  if(!before||!after||!Number.isFinite(seconds)||seconds<=0||seconds>120||before.attachment!==after.attachment)return null;
+  const a=unsignedCounter(before.bytes),b=unsignedCounter(after.bytes);
+  const pa=unsignedCounter(before.packets),pb=unsignedCounter(after.packets);
+  if(a===null||b===null||pa===null||pb===null||b<a||pb<pa||b-a>BigInt(Number.MAX_SAFE_INTEGER))return null;
+  return Number(b-a)*8/seconds/1e6;
+}
+function nonnegative(v:unknown):number|null{
+  const n=num(v);return n!==null&&n>=0?n:null;
+}
 export function shaperSeries(observations:Observation[],key:string):Sample[]{
   const data:Sample[]=[];
-  const point=(time:number,value:number|null):Sample=>({bucket:new Date(time).toISOString(),cpu_pct:null,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null,shaper_rate_mbps:value});
+  const point=(time:number,value:number|null,throughput:number|null=null,avg:number|null=null,peak:number|null=null):Sample=>({
+    bucket:new Date(time).toISOString(),cpu_pct:null,mem_available_kb:null,temp_c:null,
+    rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null,shaper_rate_mbps:value,
+    qdisc_throughput_mbps:throughput,qdisc_avg_delay_ms:avg,qdisc_peak_delay_ms:peak
+  });
   let previous:Observation|undefined;
+  let priorQueue:Row|undefined;
   for(const o of observations){
-    if(previous&&previous.boot!==o.boot)data.push(point((previous.time+o.time)/2,null));
-    const q=o.queues.find(q=>queueKey(q)===key);
+    const seconds=previous?o.uptime-previous.uptime:0;
+    const sameBoot=previous?.boot===o.boot;
+    const coherent=!!previous&&sameBoot&&seconds>0&&seconds<=120&&Math.abs((o.time-previous.time)/1000-seconds)<=5;
+    if(previous&&!coherent)data.push(point((previous.time+o.time)/2,null));
+    const matches=o.queues.filter(q=>queueKey(q)===key);
+    const q=matches.length===1?matches[0]:undefined;
     const bps=num(q?.bandwidth_bps);
-    data.push(point(o.time,bps!==null&&bps>0&&q?.rate_mode!=='unlimited'?bps/1e6:null));
-    previous=o;
+    data.push(point(o.time,bps!==null&&bps>0&&q?.rate_mode!=='unlimited'?bps/1e6:null,
+      coherent?queueThroughput(priorQueue,q,seconds):null,
+      nonnegative(q?.max_tin_avg_delay_ms),nonnegative(q?.max_tin_peak_delay_ms)));
+    previous=o;priorQueue=q;
   }
   return data;
 }
@@ -53,12 +81,16 @@ export function SqmHistory(){
   const key=options.has(selection)?selection:options.keys().next().value??'';
   const data=shaperSeries(observations,key);
   const values=data.map(d=>d.shaper_rate_mbps).filter((v):v is number=>typeof v==='number');
+  const hasThroughput=data.some(d=>d.qdisc_throughput_mbps!=null);
+  const hasDelay=data.some(d=>d.qdisc_avg_delay_ms!=null||d.qdisc_peak_delay_ms!=null);
   const chartRange=result.data&&Number.isFinite(result.data.start)&&Number.isFinite(result.data.end)?{from:new Date(result.data.start).toISOString(),to:new Date(result.data.end).toISOString(),live:range.live,hours:Math.min(range.hours,1)}:range;
-  return <Card title="Recent CAKE rate changes" description="Last hour within the selected time range. Sampled kernel bandwidth settings, not achieved speed; intermediate changes may be missed. Live history refreshes about every two minutes.">
+  return <Card title="Recent CAKE rate changes" description="Last hour within the selected time range. Compare sampled bandwidth settings, queue-accounted throughput and queue delay; intermediate changes may be missed. Live history refreshes about every two minutes.">
     <QueryState {...result} empty={!observations.length} emptyTitle="No recent shaper observations" emptyMessage="Raw rate history begins with compatible telemetry; older or pruned observations are unavailable.">
       {options.size>0?<><label className="small">Queue <select aria-label="CAKE queue history" value={key} onChange={e=>setSelection(e.target.value)}>{Array.from(options,([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
-        {values.length?<><div className="chart-summary"><span>Observed minimum <strong>{fmt(Math.min(...values),' Mbps',2)}</strong></span><span>Observed maximum <strong>{fmt(Math.max(...values),' Mbps',2)}</strong></span><span>Rate observations <strong>{values.length}</strong></span></div>
-          <Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={data} metric="shaper_rate_mbps" label="Sampled CAKE bandwidth" unit=" Mbps" height={220} group="sqm-rate" rangeOverride={chartRange}/></Suspense></>:<Empty title="No finite shaping rates">Unlimited, unavailable and missing rates are not zero.</Empty>}
+        {values.length?<div className="chart-summary"><span>Observed minimum <strong>{fmt(Math.min(...values),' Mbps',2)}</strong></span><span>Observed maximum <strong>{fmt(Math.max(...values),' Mbps',2)}</strong></span><span>Rate observations <strong>{values.length}</strong></span></div>:<Empty title="No finite shaping rates">Unlimited, unavailable and missing rates are not zero.</Empty>}
+        {(values.length>0||hasThroughput)&&<Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={data} metric="sqm_rate_comparison" label="CAKE rate and queue throughput" unit=" Mbps" height={220} group="sqm-rate" rangeOverride={chartRange}/></Suspense>}
+        {hasDelay&&<Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={data} metric="sqm_queue_delay" label="CAKE queue delay" unit=" ms" height={200} group="sqm-rate" rangeOverride={chartRange}/></Suspense>}
+        <p className="small muted">Queue throughput is the interval change in CAKE's accounted sent bytes, not a speed test or whole-WAN goodput. Queue delay is CAKE's estimate, not Internet RTT. Missing, reset, ambiguous or widely separated counters are not interpolated; recreation with the same handle and increasing counters may be indistinguishable.</p>
       </>:<Empty title="No CAKE queue in these observations">The queries may have failed or the queues may have been removed.</Empty>}
       {raw.length>LIMIT&&<p className="notice warn">History capped to the latest {LIMIT} reports; earlier observations are not included.</p>}
     </QueryState>

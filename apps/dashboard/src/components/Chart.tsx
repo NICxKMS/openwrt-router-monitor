@@ -11,6 +11,8 @@ import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, t
 echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
 export type ChartMode =
+  | 'sqm_rate_comparison'
+  | 'sqm_queue_delay'
   | 'cpu_pct'
   | 'mem_available_mib'
   | 'mem_used_pct'
@@ -358,6 +360,17 @@ export default function Chart({
             }),
             { area: true },
           ),
+        ];
+      } else if (metric === 'sqm_rate_comparison' || metric === 'sqm_queue_delay') {
+        const delay=metric==='sqm_queue_delay';
+        effectiveUnit=delay?' ms':' Mbps';
+        yBounds={min:0,max:null};showLegend=true;
+        series=delay?[
+          makeLine('Highest tin average delay',palette.primary,seriesPoints(data,d=>num(d.qdisc_avg_delay_ms))),
+          makeLine('Highest tin peak delay',palette.secondary,seriesPoints(data,d=>num(d.qdisc_peak_delay_ms)))
+        ]:[
+          makeLine('Applied CAKE bandwidth',palette.primary,seriesPoints(data,d=>num(d.shaper_rate_mbps))),
+          makeLine('Queue-accounted throughput',palette.secondary,seriesPoints(data,d=>num(d.qdisc_throughput_mbps)))
         ];
       } else if (metric === 'network_mbps') {
         effectiveUnit = ' Mbps';

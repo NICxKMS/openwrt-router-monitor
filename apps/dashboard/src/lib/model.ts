@@ -52,6 +52,9 @@ export interface Sample {
   tx_delta_count?: number | null;
   traffic_window_exact?: boolean;
   shaper_rate_mbps?: number | null;
+  qdisc_throughput_mbps?: number | null;
+  qdisc_avg_delay_ms?: number | null;
+  qdisc_peak_delay_ms?: number | null;
   service_cpu_pct?: number | null;
   service_memory_mib?: number | null;
 }

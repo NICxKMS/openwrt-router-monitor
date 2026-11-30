@@ -16,4 +16,13 @@ describe('raw shaper history',()=>{
     const data=shaperSeries(shaperObservations(raw,t,t+60000),queueKey(q));
     expect(data.map(d=>d.shaper_rate_mbps)).toEqual([25,null,null,null,50]);
   });
+  it('subtracts exact large counters, rejects resets, missing observations and clock jumps',()=>{
+    const at=(t:number,bytes:string,packets:string,extra:Record<string,unknown>={})=>row(t,t,t,[{...q,bytes,packets,...extra}]);
+    const raw=[at(10,'9007199254740993','100'),at(25,'9007199256615993','200',{max_tin_avg_delay_ms:0.5,max_tin_peak_delay_ms:2}),at(40,'2','1'),at(55,'1875002','100'),row(70,70,70,[]),at(85,'3750002','200'),at(100,'5625002','300'),row(200,115,115,[{...q,bytes:'7500002',packets:'400'}]),at(300,'9375002','500')];
+    const data=shaperSeries(shaperObservations(raw,t,t+360000),queueKey(q));
+    expect(data.filter(d=>d.qdisc_throughput_mbps!=null).map(d=>d.qdisc_throughput_mbps)).toEqual([1,1,1]);
+    expect(data.find(d=>d.bucket===new Date(t+25000).toISOString())?.qdisc_avg_delay_ms).toBe(0.5);
+    expect(data.find(d=>d.bucket===new Date(t+40000).toISOString())?.qdisc_throughput_mbps).toBeNull();
+  });
+
 });
