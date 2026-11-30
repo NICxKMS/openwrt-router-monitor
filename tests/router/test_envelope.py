@@ -641,6 +641,19 @@ done
         self.assertTrue(all(len(json.dumps(s['detail']).encode())<=16384 for s in samples))
         self.assertTrue(all(len(json.dumps(s,separators=(',',':')).encode())<=13510 for s in samples))
 
+    def test_immediately_evicted_sample_retains_sparse_observation(self):
+        self.shell(r"""
+printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":1}' > "$STATE/qdisc.json"
+: > "$STATE/qdisc.dirty"
+printf '%04000d' 1 > "$STATE/item"
+enqueue c "$STATE/item" || exit 40
+queue_limit=$(queue_bytes)
+collect_sample
+test -e "$STATE/qdisc.dirty" && test ! -e "$STATE/qdisc.consuming" || exit 41
+test -f "$STATE/queue/0000000001.c" || exit 42
+test "$(cat "$STATE/dropped")" -eq 1 || exit 43
+""")
+
     def test_failed_sample_publication_retains_sparse_observations(self):
         self.shell(r"""
 printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":1}' > "$STATE/qdisc.json"

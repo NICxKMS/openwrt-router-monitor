@@ -93,6 +93,43 @@ cat "$STATE/pending"
             size=sum(p.stat().st_size for p in retained)
             self.assertLessEqual(size,8192)
 
+    def test_queue_reports_when_incoming_sample_is_evicted(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+init_state
+printf '%04000d' 1 > "$STATE/item"
+enqueue c "$STATE/item" || exit 40
+queue_limit=$(queue_bytes)
+enqueue s "$STATE/item" && exit 41
+test -f "$STATE/queue/0000000001.c" || exit 42
+test ! -e "$STATE/queue/0000000002.s" || exit 43
+cat "$STATE/dropped"
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(r.stdout.strip(),'1')
+
+    def test_bulk_eviction_keeps_priority_and_counts_actual_removals(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+init_state
+for n in 1 2 3 4;do printf '%04000d' 1 > "$STATE/queue/000000000$n.l";done
+printf '%04000d' 1 > "$STATE/queue/0000000005.c"
+# Keep exactly enough allocated space for the critical record and directory.
+allocated=0
+for f in "$STATE/queue/"*.l;do allocated=$((allocated+$(stat -c '%b' "$f")*512));done
+queue_limit=$(( $(queue_bytes)-allocated ))
+queue_bytes(){
+    echo x >> "$STATE/du-calls"
+    command du -sk "$STATE/queue" | awk '{print $1*1024}'
+}
+trim_queue || exit 40
+test -f "$STATE/queue/0000000005.c" || exit 41
+test "$(wc -l < "$STATE/du-calls")" -eq 2 || exit 42
+cat "$STATE/dropped";ls "$STATE/queue"
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(r.stdout.splitlines(),['4','0000000005.c'])
+
     def test_credentials_never_curl_command_line(self):
         with tempfile.TemporaryDirectory() as d:
             cred=pathlib.Path(d,'credential');cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
