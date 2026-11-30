@@ -231,3 +231,116 @@ it('never exposes the previous router alerts when the newly selected router aler
  expect(screen.getByText('Availability unknown')).toBeTruthy();
  expect(screen.getByText('CPU 3')).toBeTruthy();
 });
+
+function staleHistoryFixture(){
+ vi.useFakeTimers();
+ const start=Date.parse('2026-11-29T12:00:00Z');
+ vi.setSystemTime(start);writePreference('refresh-seconds',30);
+ let latest={device_id:device.id,boot_id:'boot-a',seq:10,received_at:new Date(start-600000).toISOString(),cpu_pct:3};
+ let latestError:{message:string}|null=null;
+ const iso=(ms:number)=>new Date(ms).toISOString();
+ const edge={bucket:iso(start-6*3600000+60000),cpu_pct:1};
+ const recent={bucket:iso(start-600000),cpu_pct:3};
+ let rows=[edge,recent];
+ const original=mock.from.getMockImplementation()!;
+ mock.from.mockImplementation((name:string)=>{
+  const builder=original(name);
+  if(name==='device_latest')builder.maybeSingle=()=>Promise.resolve({data:latestError?null:latest,error:latestError});
+  return builder;
+ });
+ mock.rpc.mockImplementation((name:string,args:{p_from:string;p_to:string;p_tail_from?:string})=>{
+  if(name==='historical_snapshot')return Promise.resolve({data:null,error:null});
+  const from=Date.parse(args.p_tail_from??args.p_from),to=Date.parse(args.p_to);
+  return Promise.resolve({data:rows.filter(r=>Date.parse(r.bucket)>=from&&Date.parse(r.bucket)<to),error:null});
+ });
+ return {start,iso,reads:()=>mock.rpc.mock.calls.filter(([name])=>name==='history'||name==='history_tail'),
+  advance:(ms=30000)=>act(()=>vi.advanceTimersByTimeAsync(ms)),
+  setLatest:(patch:Partial<typeof latest>)=>{latest={...latest,...patch}},
+  setRows:(next:typeof rows)=>{rows=next},
+  error:(message:string|null)=>{latestError=message?{message}:null},
+  recent,edge};
+}
+
+it('reuses verified stale rollups, prunes expired buckets and reconciles late history within five minutes',async()=>{
+ const f=staleHistoryFixture();
+ render(<MonitorProvider session={session}><Probe/><TickProbe/></MonitorProvider>);
+ await f.advance(0);
+ expect(screen.getByText('2 samples')).toBeTruthy();
+ expect(f.reads()).toHaveLength(1);
+ await f.advance(); // establish the latest-before-history check
+ expect(f.reads()).toHaveLength(2);
+ for(let i=0;i<3;i++)await f.advance();
+ expect(f.reads()).toHaveLength(2);
+ expect(screen.getByText('1 samples')).toBeTruthy();
+ f.setRows([f.recent,{bucket:f.iso(f.start-120000),cpu_pct:99}]);
+ for(let i=0;i<6;i++)await f.advance(); // 5 min since initial full read
+ expect(f.reads()).toHaveLength(3);
+ expect(f.reads().at(-1)?.[0]).toBe('history');
+ expect(screen.getByText('2 samples')).toBeTruthy();
+});
+
+it('rechecks history immediately when stale router resumes and preserves last actual tail cursor',async()=>{
+ const f=staleHistoryFixture();
+ render(<MonitorProvider session={session}><Probe/></MonitorProvider>);
+ await f.advance(0);await f.advance();
+ for(let i=0;i<4;i++)await f.advance();
+ expect(f.reads()).toHaveLength(2);
+ const prior=f.reads()[1][1];
+ const now=Date.now();
+ f.setLatest({seq:11,cpu_pct:8,received_at:f.iso(now)});
+ f.setRows([f.recent,{bucket:f.iso(f.start+60000),cpu_pct:8}]);
+ await f.advance();
+ expect(f.reads()).toHaveLength(3);
+ expect(f.reads().at(-1)?.[0]).toBe('history_tail');
+ expect(f.reads().at(-1)?.[1].p_tail_from).toBe(prior.p_tail_from);
+ expect(screen.getByText('CPU 8')).toBeTruthy();
+ expect(screen.getByText('2 samples')).toBeTruthy();
+});
+
+it('manual refresh bypasses stale reuse and failed latest checks do not start history reads',async()=>{
+ const f=staleHistoryFixture();
+ render(<MonitorProvider session={session}><RefreshProbe/><AlertsProbe/></MonitorProvider>);
+ await f.advance(0);await f.advance();await f.advance();
+ expect(f.reads()).toHaveLength(2);
+ f.error('Latest unavailable');await f.advance();
+ expect(f.reads()).toHaveLength(2);
+ expect(screen.getByText('Error Latest unavailable')).toBeTruthy();
+ f.error(null);
+ act(()=>screen.getByText('Refresh current page').click());
+ await f.advance(0);
+ expect(f.reads()).toHaveLength(3);
+ expect(f.reads().at(-1)?.[0]).toBe('history');
+ expect(screen.getByText('Refresh completed')).toBeTruthy();
+});
+
+it('does a full read when the rolling window moves backward after stale reuse',async()=>{
+ const f=staleHistoryFixture();
+ render(<MonitorProvider session={session}><Probe/><TickProbe/></MonitorProvider>);
+ await f.advance(0);await f.advance();
+ for(let i=0;i<3;i++)await f.advance();
+ expect(screen.getByText('1 samples')).toBeTruthy();
+ expect(f.reads()).toHaveLength(2);
+ vi.setSystemTime(f.start);
+ act(()=>screen.getByRole('button',{name:/Publish refresh tick/}).click());
+ await f.advance(0);
+ expect(f.reads()).toHaveLength(3);
+ expect(f.reads().at(-1)?.[0]).toBe('history');
+ expect(screen.getByText('2 samples')).toBeTruthy();
+});
+
+it('keeps fresh latest and history reads parallel',async()=>{
+ const f=staleHistoryFixture();
+ f.setLatest({received_at:f.iso(f.start)});
+ render(<MonitorProvider session={session}><Probe/></MonitorProvider>);
+ await f.advance(0);
+ const original=mock.from.getMockImplementation()!;
+ const latest=deferred<{data:null;error:null}>();
+ mock.from.mockImplementation((name:string)=>{
+  const builder=original(name);
+  if(name==='device_latest')builder.maybeSingle=()=>latest.promise;
+  return builder;
+ });
+ await f.advance();
+ expect(f.reads()).toHaveLength(2);
+ await act(async()=>latest.resolve({data:null,error:null}));
+});

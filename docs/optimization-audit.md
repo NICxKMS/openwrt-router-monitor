@@ -202,3 +202,18 @@ traffic reduction. The database already stores the compact representation,
 so this is not an additional physical database storage saving. Deploy the
 existing reconstruction migration and validated backend before the agent;
 no hosted changes or device validation have been performed.
+
+### Avoid redundant history reads for stale routers
+
+The dashboard reuses verified rolling rollups only after a fresh HTTP latest
+check matches the row associated with a previous successful sequential history
+read. This avoids relying on a latest/history pair fetched concurrently. A
+fake-clock regression on a stale six-hour window at 30-second refresh confirms
+three history calls in the first five minutes (including initial load and
+full reconciliation), versus eleven without reuse. Tests verify pruning,
+recovery with the last actual tail cursor, delayed history reconciliation,
+manual bypass, latest-read failure, backward clock changes and parallel healthy
+reads. No change to other page queries, SQL, retention or sampling. The request
+count is a local simulation, not a hosted cost measurement; delayed history
+without a latest-row change waits until full reconciliation. The freshness
+deadline uses the existing reported/configured cadence. No new persistent cache.

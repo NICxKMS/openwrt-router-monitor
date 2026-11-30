@@ -61,3 +61,19 @@ The existing one-hour CAKE history query also provides queue-accounted throughpu
 The one-hour SQM history query includes sparse connectivity reports (combined cap 720) and displays independent IPv4, IPv6 and gateway RTT on synchronized axes, with no forward-fill or inferred causal link. Only probes with their own valid monotonic timestamps contribute values; disabled or missing observations remain gaps.
 
 The login entry loads authentication and its shared UI only. The authenticated workspace (including the monitor provider) is a lazy boundary keyed by user identity, with a loading and error state. Route groups and ECharts remain independently lazy. Compared with commit 8a6a5ab, the initial build's gzip JavaScript fell from approximately 174.86 kB to 152.31 kB; this is deferred code, not an equal reduction in total authenticated download. CSS was unchanged. The large ECharts chunk is not preloaded before login, and the size warning is retained rather than hidden by arbitrary chunk splitting. Service history derivation is memoized, and charts compare actual range endpoints rather than range-object identity when deciding whether to rebuild options.
+
+### Stale-router history reuse
+
+For rolling history windows longer than three hours and at most 30 days,
+when the last latest-state observation is beyond its cadence-derived
+freshness deadline, check the latest row before requesting historical data.
+Reuse only a same-device/window/resolution cache associated with a successful
+history read started after the matching latest-state check. Keep pruning
+expired buckets and preserve the cursor of the last actual history request,
+so skipping reads cannot advance the incremental reconciliation boundary.
+Manual refresh, range/device changes, clock rollback and five-minute full
+reconciliation invalidate reuse. Fresh routers retain parallel reads, and
+short raw-history windows are unchanged. Older-boot or delayed observations
+that do not change the latest row may appear on the next successful full
+reconciliation, or immediately following explicit manual refresh. A stale
+router that resumes reporting may incur one serial latest/history request.
