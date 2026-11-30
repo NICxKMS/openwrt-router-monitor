@@ -213,6 +213,31 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(first['logs'],[])
         self.assertEqual(list((self.state/'queue').glob('*')),[])
 
+    def test_package_dependency_cache_invalidates_on_membership_and_apk_changes(self):
+        installed=self.state/'apk-installed'
+        installed.write_text('P:package-a\nV:1.0-r1\nD:package-b\n\nP:package-b\nV:1.0-r1\n\n')
+        roots=self.state/'service-roots'
+        roots.write_text('10 a package-a-1.0-r1\n20 b package-b-1.0-r1\n')
+        # BusyBox ash may prefer its own timeout applet over a PATH fixture.
+        command='timeout(){ echo scan >> "$STATE/package-scans"; /usr/bin/timeout "$@"; };collect_package_dependencies "$STATE/apk-installed";cat "$STATE/packages.json"'
+        original=json.loads(self.shell(command))
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),1)
+        roots.write_text('99 b package-b-1.0-r1\n55 a package-a-1.0-r1\n')
+        self.assertEqual(json.loads(self.shell(command)),original)
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),1)
+        roots.write_text('55 a package-a-1.0-r1\n')
+        report=json.loads(self.shell(command))
+        self.assertEqual(len(report['package_dependencies']),1)
+        self.assertEqual(report['package_dependencies'][0]['running_dependencies'],[])
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),2)
+        installed.write_text(installed.read_text().replace('D:package-b','D:missing-dependency'))
+        changed=json.loads(self.shell(command))
+        self.assertEqual(changed['package_dependencies'][0]['unresolved_references'],1)
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),3)
+        installed.unlink()
+        self.assertIsNone(json.loads(self.shell(command))['package_dependency_omitted'])
+        self.assertFalse((self.state/'packages-cache.key').exists())
+
     def test_diagnostic_only_batch_can_be_sealed_without_metric_or_log(self):
         (self.state/'snapshot').write_text(json.dumps({'request_id':'11111111-1111-4111-8111-111111111111','kind':'memory','snapshot':{}})+'\n')
         body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;diagnostics_enabled=1;remote_diagnostics_enabled=1;seal_batch || exit 41;cat "$STATE/pending"'))

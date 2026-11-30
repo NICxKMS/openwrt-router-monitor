@@ -96,23 +96,44 @@ collect_native_services() (
     mv "$STATE/service-resources.new" "$STATE/service-resources.json";: > "$STATE/service-resources.dirty"
     rm -f "$STATE/service-resources.raw"
 )
+# Relationship output depends on the installed DB and running package identities,
+# not on individual PIDs. Keep a boot-local cache and revalidate on every scan.
+collect_package_dependencies() (
+    local db="$1" before after size fingerprint prior=''
+    if [ -r "$db" ] && [ -s "$STATE/service-roots" ] &&
+       size=$(stat -c '%s' "$db" 2>/dev/null) && number "$size" && [ "$size" -le 4194304 ] &&
+       before=$(stat -c '%d:%i:%s:%y:%z' "$db" 2>/dev/null) &&
+       awk '$3!="-" && NF>=3{print $3}' "$STATE/service-roots" | LC_ALL=C sort -u > "$STATE/packages-members.new";then
+        fingerprint=$( { printf '%s\n' "$before";cat "$STATE/packages-members.new"; } | sha256sum )
+        fingerprint=${fingerprint%% *}
+        [ ! -r "$STATE/packages-cache.key" ] || read -r prior < "$STATE/packages-cache.key"
+        if [ -n "$fingerprint" ] && [ "$fingerprint" = "$prior" ] && [ -s "$STATE/packages.json" ];then
+            rm -f "$STATE/packages-members.new";: > "$STATE/packages.dirty";exit 0
+        fi
+        # Invalidate the old key before publishing any replacement JSON.
+        rm -f "$STATE/packages-cache.key" || exit 1
+        if timeout -k 1 3 awk -f "$LIB/package-dependencies.awk" "$db" "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
+           [ -s "$STATE/packages.new" ] && [ "$(wc -c < "$STATE/packages.new")" -le 11000 ] &&
+           after=$(stat -c '%d:%i:%s:%y:%z' "$db" 2>/dev/null) && [ "$before" = "$after" ] &&
+           mv "$STATE/packages.new" "$STATE/packages.json";then
+            if [ -n "$fingerprint" ];then
+                printf '%s\n' "$fingerprint" > "$STATE/packages-cache.key.new" &&
+                  mv "$STATE/packages-cache.key.new" "$STATE/packages-cache.key" || rm -f "$STATE/packages-cache.key"
+            else rm -f "$STATE/packages-cache.key";fi
+            rm -f "$STATE/packages-members.new";: > "$STATE/packages.dirty";exit 0
+        fi
+    fi
+    rm -f "$STATE/packages-cache.key" "$STATE/packages-members.new"
+    printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new" &&
+        mv "$STATE/packages.new" "$STATE/packages.json" && : > "$STATE/packages.dirty"
+)
 collect_processes() {
     local cpu pid name fragment read_pss=1
     # Avoid expensive smaps walks under memory or CPU pressure; RSS still collected.
     [ "${adaptive_active:-0}" != 1 ] || read_pss=0
     collect_service_roots
     collect_native_services
-    # Read only bounded installed-package metadata. This is separate from process
-    # attribution, so package relationships never alter global measured RAM.
-    if [ -r /lib/apk/db/installed ] && [ -s "$STATE/service-roots" ] &&
-       [ "$(wc -c < /lib/apk/db/installed)" -le 4194304 ] &&
-       timeout -k 1 3 awk -f "$LIB/package-dependencies.awk" /lib/apk/db/installed "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
-       [ "$(wc -c < "$STATE/packages.new")" -le 11000 ];then
-        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
-    else
-        printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new"
-        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
-    fi
+    collect_package_dependencies /lib/apk/db/installed
     if ! timeout -k 1 6 awk -v read_pss="$read_pss" -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
        ! timeout -k 1 2 awk -v read_pss=0 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"

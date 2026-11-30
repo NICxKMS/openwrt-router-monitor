@@ -115,6 +115,7 @@ export function createApp(fetcher:Fetcher=fetch){
     const rows=await db.call<{payload:unknown;object_path:string|null}[]>('/rest/v1/diagnostics?id=eq.'+snapshot+'&device_id=eq.'+id+'&select=payload,object_path');
     if(!rows?.[0])throw new ApiError(404,'not_found');
     if(rows[0].object_path)return c.json({object_path:rows[0].object_path});
+    if(c.env.PREVIEW_FALLBACK_ORIGIN)throw new ApiError(403,'preview_archive_disabled');
     const usage=await db.rpc<{archive_bytes:number|null}>('resource_usage');
     if(usage.archive_bytes===null)throw new ApiError(503,'storage_usage_unavailable');
     if(usage.archive_bytes>750_000_000)throw new ApiError(429,'archive_budget_exceeded');

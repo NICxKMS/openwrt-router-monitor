@@ -46,6 +46,8 @@ class MonitorBundleTest(unittest.TestCase):
         self.assertEqual(env["PATH"], "/usr/bin")
         self.assertEqual(env["HOME"], str(self.root))
         self.assertEqual(env["VITE_SUPABASE_ANON_KEY"], "public-fixture")
+        self.assertEqual(env["VITE_MONITOR_CHANNEL"], "stable")
+        self.assertEqual(bundle.build_environment(self.root, "https://fixture.supabase.co", "public-fixture", "beta")["VITE_MONITOR_CHANNEL"], "beta")
         self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "NODE_OPTIONS"} & env.keys())
 
     def test_beta_refuses_to_build_against_the_production_database(self):

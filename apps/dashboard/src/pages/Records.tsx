@@ -421,7 +421,7 @@ export function Diagnostics() {
                 <p className="record-state">
                   {row.object_path
                     ? 'Private archive stored. Prepare a short-lived link to download it.'
-                    : 'Snapshot received; no private archive has been created yet.'}
+                    : import.meta.env.VITE_MONITOR_CHANNEL==='beta'?'Snapshot received. New private archives are disabled in Beta.':'Snapshot received; no private archive has been created yet.'}
                 </p>
                 <div className="record-actions">
                   {row.object_path ? (
@@ -438,7 +438,7 @@ export function Diagnostics() {
                     >
                       Prepare private download
                     </ActionButton>
-                  ) : (
+                  ) : import.meta.env.VITE_MONITOR_CHANNEL==='beta' ? null : (
                     <ActionButton
                       actionKey={`archive:${device!.id}:${id}`}
                       pendingLabel="Creating private cloud archive…"
