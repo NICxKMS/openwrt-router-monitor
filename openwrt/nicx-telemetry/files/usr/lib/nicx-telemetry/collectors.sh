@@ -213,6 +213,14 @@ collect_processes() {
        ! timeout 2 awk -v read_pss=0 -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
     fi
+    if [ "$1" = memory_only ];then
+        uptime_now
+        read -r fragment < "$STATE/process-memory.json"
+        printf '%s,"processes_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/process.new"
+        mv "$STATE/process.new" "$STATE/process.json";: > "$STATE/process.dirty"
+        rm -f "$STATE/service-roots" "$STATE/process-memory.json"
+        return
+    fi
     collect_process_cpu
     json_init;json_add_array processes_cpu
     while read -r cpu pid name; do

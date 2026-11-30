@@ -42,4 +42,12 @@ describe('V2 independent stream policy',()=>{
     expect(preview.perStream.cpu).toMatchObject({points:24,splitWindows:1});
     expect(windowSlots('wifi',{...balanced.wifi,enabled:false},0)).toEqual([]);
   });
+
+  it('keeps the native scheduler registry exactly aligned with the shared policy',async()=>{
+    const {readFileSync}=await import('node:fs');
+    const file=readFileSync(new URL('../../openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv',import.meta.url),'utf8');
+    const priorities={accounting:'a',core:'k',normal:'n',optional:'o'};
+    const expected=Object.entries(streams).map(([name,d])=>[name,d.sampleS,d.publishS,d.minSampleS,d.maxSampleS,d.maxPoints,d.maxItemBytes,priorities[d.priority]].join(' '));
+    expect(file.trim().split('\n')).toEqual(expected);
+  });
 });

@@ -6,7 +6,7 @@ reconciled before integrated release. No combined validation claimed.
 
 This checkpoint is an isolated implementation, not a deployable V2 runtime.
 The experimental Worker gateway is implemented but disabled by default.
-No existing router, dashboard, or live migration invokes it.
+The experimental procd router runtime and monthly-usage dashboard card are opt-in; no existing deployment or live migration invokes V2.
 See [living progress report](../docs/v2-progress.md) for current status, evidence and next steps.
 
 ## Selected compact candidate
@@ -40,8 +40,7 @@ rate-aware caps and actual steady-state resource budgets need validation.
 
 Shared stream registry, strict V2 observation envelope and reference
 monotonic scheduler implement independent count/interval policies and
-coalesced publication previews. They do not yet drive actual collectors
-or upload jobs. Limits and defaults are provisional until hardware tests.
+coalesced publication previews. The experimental BusyBox agent uses a registry-parity-tested native schedule, RAM spool and background transport. Full collector parity and resource safety remain release gates. Limits and defaults are provisional until hardware tests.
 
 ## Validation
 
