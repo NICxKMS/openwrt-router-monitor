@@ -171,6 +171,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('shows observation-weighted history summaries rather than averaging bucket means',()=>{
+ fixture.monitor.history=[
+  {...sample,cpu_pct:10,cpu_count:6,cpu_min:0,cpu_max:20,sample_count:6},
+  {...sample,cpu_pct:100,cpu_count:1,cpu_min:100,cpu_max:100,sample_count:3},
+ ];
+ render(<CPU/>);
+ const summaries=screen.getAllByLabelText('Window summary');
+ const cpu=summaries.find(el=>el.textContent?.includes('7 valid samples'));
+ expect(cpu).toBeDefined();
+ expect(cpu).toHaveTextContent('Sample avg');
+ expect(cpu).toHaveTextContent('22.9%');
+ expect(cpu).toHaveTextContent('Min 0%');
+ expect(cpu).toHaveTextContent('Max 100%');
+});
+
 describe('structured telemetry views', () => {
   it('surfaces open alerts and core KPIs on Overview', () => {
     render(

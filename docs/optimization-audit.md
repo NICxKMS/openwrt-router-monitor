@@ -170,3 +170,20 @@ out-of-order uptime, same-uptime sequence ordering, non-object legacy detail,
 range limits and source-specific memory reconstruction. This query still
 scans eligible keys and retrieves the winners; hosted plans, concurrency,
 advisors and real workload costs remain deployment validation tasks.
+
+### Correct historical gauge aggregation (local validation)
+
+`20261130125637_history_observation_statistics.sql` returns the existing
+per-gauge counts and memory/temperature extrema from history and history_tail.
+No storage columns, writes, indexes, backfill or new requests are needed;
+seven scalar fields are added per returned point, so response size increases.
+Both RPCs retain owner checks, security invoker and authenticated-only grants.
+The dashboard combines valid-observation counts in one pass, keeps extrema,
+and labels legacy point averages explicitly. A six-observation 10% CPU bucket
+plus a one-observation 100% bucket yields 160/7 = 22.9%, not 55%.
+Tests cover unequal counts, nulls, zero, underlying extrema, old responses,
+raw/rolled-up/tail reads, and unauthorized access. This improves observation
+statistics, not time-weighted CPU coverage or exact clipping of edge buckets.
+Deploy SQL and dashboard together after Beta validation; old clients can ignore
+added result fields, and new clients label missing counts. Hosted verification
+and CPU-duration provenance remain pending.

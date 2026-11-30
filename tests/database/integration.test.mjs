@@ -262,6 +262,34 @@ test('rollups use per-gauge counts and fall back to retained history after raw e
  assert.ok(rows.length>0); assert.equal(Number(rows[0].mem_available_kb),0);
  await db.exec('reset role');
 });
+test('history exposes valid counts and true extrema for raw, rollup and incremental reads',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'HISTORY STATS') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ try{
+  for(const [seq,offset,cpu,mem,temp] of [[1,10,0,100,20],[2,20,20,300,null],[3,30,null,200,40],[4,70,100,null,50]]){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,mem_available_kb,temp_c) values($1,$2,$3,$4,$5,$6,$7,$8)',[id,boot,seq,time(offset),offset,cpu,mem,temp]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  }
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const raw=await rpc('history',[id,time(0),time(120)]);
+  assert.equal(raw.length,4);
+  assert.deepEqual(raw.map(r=>[Number(r.cpu_count),Number(r.mem_available_count),Number(r.temp_count)]),[[1,1,1],[1,1,0],[0,1,1],[1,0,1]]);
+  assert.equal(raw[1].temp_min,null);assert.equal(raw[2].cpu_min,null);
+  assert.equal(Number(raw[1].mem_available_max),300);
+  const full=await rpc('history',[id,time(-21600),time(120)]);
+  assert.equal(full.length,2);
+  const a=full[0],b=full[1];
+  assert.deepEqual([a.sample_count,a.cpu_count,a.mem_available_count,a.temp_count].map(Number),[3,2,3,2]);
+  assert.deepEqual([a.cpu_pct,a.cpu_min,a.cpu_max,a.mem_available_kb,a.mem_available_min,a.mem_available_max,a.temp_c,a.temp_min,a.temp_max].map(Number),[10,0,20,200,100,300,30,20,40]);
+  assert.equal(Number(b.mem_available_count),0);assert.equal(b.mem_available_min,null);
+  const tail=await rpc('history_tail',[id,time(-21600),time(120),time(70)]);
+  assert.deepEqual(tail,full.slice(1));
+  await db.exec('reset role;set role anon');
+  await assert.rejects(rpc('history',[id,time(0),time(120)]),/permission denied/);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('known old boot cannot replace latest; distinct boot inventory and log events are retained',async()=>{
  const boot2=crypto.randomUUID();
  await rpc('ingest_batch',[token,batch(1,{boot_id:boot2,inventory:{firmware:'fixture-only'},logs:[{seq:1,uptime_s:10,observed_at:null,severity:2,service:'kernel',message:'Out of memory: fixture',count:3},{seq:2,uptime_s:10,observed_at:null,severity:3,service:'ath11k',message:'firmware crashed',count:1}]})]);

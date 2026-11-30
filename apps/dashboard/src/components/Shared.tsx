@@ -16,6 +16,7 @@ import {
   rows,
   sentenceCase,
   sumWindowTraffic,
+  summarizeGauge,
   trafficDelta,
   observedTrafficDelta,
   timeRangeKey,
@@ -99,55 +100,20 @@ export function HistoryChart({
 
   let summaryContent: ReactNode = null;
   if (history.length) {
-    if (activeMetric === 'cpu_pct') {
-      const s = summarizeValues(history.map((d) => num(d.cpu_pct)));
-      const peak = summarizeValues(history.map((d) => num(d.cpu_max) ?? num(d.cpu_pct)));
-      const minimum = summarizeValues(history.map((d) => num(d.cpu_min) ?? num(d.cpu_pct)));
+    if (activeMetric === 'cpu_pct' || activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct' || activeMetric === 'temp_c') {
+      const gauge = activeMetric === 'cpu_pct' ? 'cpu_pct' : activeMetric === 'temp_c' ? 'temp_c' : 'mem_available_kb';
+      const s = summarizeGauge(history,gauge);
+      const used = activeMetric === 'mem_used_pct' && !!memTotalKb;
+      const transform = (value:number) => used ? ((memTotalKb! - value) / memTotalKb!) * 100 : activeMetric === 'mem_available_mib' ? value/1024 : value;
+      const suffix = activeMetric === 'mem_available_mib' ? ' MiB' : activeMetric === 'temp_c' ? ' °C' : '%';
       if (s) {
         summaryContent = (
           <>
-            <span>Min <strong>{fmt(minimum?.min ?? s.min, '%')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, '%')}</strong></span>
-            <span>Max <strong>{fmt(peak?.max ?? s.max, '%')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, '%')}</strong></span>}
-          </>
-        );
-      }
-    } else if (activeMetric === 'mem_available_mib') {
-      const s = summarizeValues(history.map((d) => { const v = num(d.mem_available_kb); return v !== null ? v / 1024 : null; }));
-      if (s) {
-        summaryContent = (
-          <>
-            <span>Min <strong>{fmt(s.min, ' MiB')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, ' MiB')}</strong></span>
-            <span>Max <strong>{fmt(s.max, ' MiB')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, ' MiB')}</strong></span>}
-          </>
-        );
-      }
-    } else if (activeMetric === 'mem_used_pct' && memTotalKb) {
-      const s = summarizeValues(
-        history.map((d) => { const v = num(d.mem_available_kb); return v !== null ? ((memTotalKb - v) / memTotalKb) * 100 : null; }),
-      );
-      if (s) {
-        summaryContent = (
-          <>
-            <span>Min <strong>{fmt(s.min, '%')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, '%')}</strong></span>
-            <span>Max <strong>{fmt(s.max, '%')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, '%')}</strong></span>}
-          </>
-        );
-      }
-    } else if (activeMetric === 'temp_c') {
-      const s = summarizeValues(history.map((d) => num(d.temp_c)));
-      if (s) {
-        summaryContent = (
-          <>
-            <span>Min <strong>{fmt(s.min, ' °C')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, ' °C')}</strong></span>
-            <span>Max <strong>{fmt(s.max, ' °C')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, ' °C')}</strong></span>}
+            <span>{s.extremaExact?'Min':'Reported min'} <strong>{fmt(transform(used?s.max:s.min),suffix)}</strong></span>
+            <span>{s.observationCount!==null?'Sample avg':'Point avg'} <strong>{fmt(transform(s.avg),suffix)}</strong></span>
+            <span>{s.extremaExact?'Max':'Reported max'} <strong>{fmt(transform(used?s.min:s.max),suffix)}</strong></span>
+            <span>Latest point <strong>{fmt(transform(s.latest),suffix)}</strong></span>
+            {s.observationCount!==null && <span>{s.observationCount.toLocaleString()} valid samples</span>}
           </>
         );
       }
@@ -230,6 +196,7 @@ export function HistoryChart({
           {summaryContent}
         </div>
       )}
+      {summaryContent && ['cpu_pct','mem_available_mib','mem_used_pct','temp_c'].includes(activeMetric) && <p className="small muted">Sample average weights valid observations equally, not time. Point average is used if observation counts are unavailable. Latest point may be a bucket average; rollup summaries describe returned buckets.{activeMetric==='mem_used_pct'?' Used percentage estimates use the displayed total RAM.':''}</p>}
       {hasValues ? (
         <Suspense fallback={<div className="loading">Loading chart…</div>}>
           <Chart

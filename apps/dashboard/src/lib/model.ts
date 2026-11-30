@@ -48,6 +48,13 @@ export interface Sample {
   detail?: Row;
   interfaces?: Row[];
   sample_count?: number;
+  cpu_count?: number | null;
+  mem_available_count?: number | null;
+  temp_count?: number | null;
+  mem_available_min?: number | null;
+  mem_available_max?: number | null;
+  temp_min?: number | null;
+  temp_max?: number | null;
   rx_delta_count?: number | null;
   tx_delta_count?: number | null;
   traffic_window_exact?: boolean;
@@ -98,6 +105,32 @@ export const num = (v: unknown): number | null =>
     : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))
       ? Number(v)
       : null;
+
+/** Combine bucket means by the number of valid observations, not by
+ * bucket count or elapsed network-counter time. Legacy responses without
+ * per-metric counts fall back explicitly to equal plotted-point weighting. */
+export function summarizeGauge(history: Sample[], metric: 'cpu_pct' | 'mem_available_kb' | 'temp_c') {
+  const fields = metric === 'cpu_pct' ? ['cpu_count','cpu_min','cpu_max'] as const :
+    metric === 'mem_available_kb' ? ['mem_available_count','mem_available_min','mem_available_max'] as const :
+    ['temp_count','temp_min','temp_max'] as const;
+  let sum=0,weighted=0,weight=0,points=0,min=Infinity,max=-Infinity,latest=0,exact=true,extremaExact=true;
+  for (const row of history) {
+    const value=num(row[metric]);
+    if(value===null)continue;
+    const total=num(row.sample_count);
+    const count=num(row[fields[0]]);
+    const validCount=count!==null&&Number.isSafeInteger(count)&&count>0&&(total===null||count<=total);
+    const single=total===1;
+    if(!validCount&&!single)exact=false;
+    const n=validCount?count:1;
+    weighted+=value*n;weight+=n;sum+=value;points++;latest=value;
+    const lo=num(row[fields[1]]),hi=num(row[fields[2]]);
+    const validExtrema=lo!==null&&hi!==null&&lo<=value&&hi>=value;
+    if(!validExtrema&&!single)extremaExact=false;
+    min=Math.min(min,validExtrema?lo:value);max=Math.max(max,validExtrema?hi:value);
+  }
+  return points?{min,max,avg:exact?weighted/weight:sum/points,latest,points,observationCount:exact?weight:null,extremaExact}:null;
+}
 
 /** Freshness must allow a full adaptive sample interval as well as upload cadence.
  * Missing reports fall back conservatively to configured upload and worst adaptive sampling.

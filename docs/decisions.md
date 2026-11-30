@@ -24,3 +24,16 @@ Compact industrial instrument panel: slate/navy, cyan data accents, amber warnin
 ## Deep system telemetry
 
 The agent uses existing sparse detail records for the RAM ledger, allocator reports and CPU breakdown. Its sysfs and procfs readers are bounded. Keeping firmware-reserved RAM and overlapping diagnostic views separate from Linux-managed accounting makes both discrepancies visible. Cloud schemas and router enrollment stay compatible.
+
+## Historical observation statistics
+
+History and incremental history expose the per-gauge valid counts and extrema
+already retained by the rollups. The dashboard combines means by valid sample
+count and uses original extrema rather than extrema of bucket averages. Missing
+counts in older API responses produce an explicitly labeled equal-point mean,
+not estimated sample weights. These are observation-weighted summaries, not
+wall-clock-weighted averages. Instantaneous memory and temperature readings do
+not measure a time interval; historical CPU rollups do not retain verified CPU
+measurement durations. Do not substitute network counter elapsed time for CPU
+coverage or infer missing periods. Full time weighting requires a separately
+validated interval contract and must not silently reinterpret legacy aggregates.

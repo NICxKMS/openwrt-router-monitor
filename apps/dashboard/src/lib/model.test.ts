@@ -31,6 +31,7 @@ import {
   serviceCheckLabel,
   sumTrafficBytes,
   sumWindowTraffic,
+  summarizeGauge,
   toLocalDateTimeInput,
   fromLocalDateTimeInput,
   uptime,
@@ -257,4 +258,21 @@ it('keeps missing dates in a calendar across month and daylight-saving boundarie
  expect(dailyCalendarDays('bad','2026-11-03')).toEqual([]);
  expect(dailyCalendarDays('2026-11-03','2026-10-31')).toEqual([]);
  expect(dailyCalendarDays('2024-01-01','2026-11-03')).toEqual([]);
+});
+
+describe('historical gauge summaries',()=>{
+  const point=(v:Partial<Sample>):Sample=>({cpu_pct:null,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null,...v});
+  it('weights only valid observations and retains underlying extrema',()=>{
+    const history=[point({cpu_pct:10,cpu_count:6,cpu_min:0,cpu_max:20,sample_count:6}),
+      point({cpu_pct:100,cpu_count:1,cpu_min:100,cpu_max:100,sample_count:3}),point({cpu_pct:null,cpu_count:0,sample_count:4})];
+    expect(summarizeGauge(history,'cpu_pct')).toEqual({min:0,max:100,avg:160/7,latest:100,points:2,observationCount:7,extremaExact:true});
+    expect(summarizeGauge(history,'temp_c')).toBeNull();
+  });
+  it('does not infer unavailable memory extrema or counts',()=>{
+    const a=point({mem_available_kb:20,sample_count:5}),b=point({mem_available_kb:80,mem_available_count:2,mem_available_min:60,mem_available_max:100,sample_count:3});
+    expect(summarizeGauge([a,b],'mem_available_kb')).toEqual({min:20,max:100,avg:50,latest:80,points:2,observationCount:null,extremaExact:false});
+  });
+  it('uses raw single observations including zero',()=>{
+    expect(summarizeGauge([point({temp_c:0,sample_count:1}),point({temp_c:20,sample_count:1})],'temp_c')).toEqual({min:0,max:20,avg:10,latest:20,points:2,observationCount:2,extremaExact:true});
+  });
 });

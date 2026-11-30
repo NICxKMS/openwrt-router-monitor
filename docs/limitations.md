@@ -37,3 +37,11 @@ No automatic cloud-to-router commands or snapshot triggers exist. All local acti
 RAM buffering cannot survive an unexpected reboot. A kernel panic/OOM/power cut may prevent final logs from reaching userspace/cloud. Clock-unsynchronized timelines and the chronology of never-seen old boot IDs can be inferred from receipt/uptime and must be interpreted as estimates. Host fixture data is isolated from production; the hosted project has no fabricated telemetry or enrolled sample routers.
 
 Do not mark the physical-router and end-to-end acceptance checklist complete until these checks are performed with the actual router, owner account and delivery destination.
+
+Historical gauge summaries are weighted by valid observation counts, not by
+elapsed wall time. CPU measurement windows are not retained in existing
+long-term rollups; RAM and temperature are instantaneous gauges. Rollup
+summaries describe returned buckets, whose edge coverage can extend outside
+the requested range. Used-RAM percentage history uses the displayed total RAM
+and is an estimate if managed memory changed over that window. No missing
+intervals are imputed.
