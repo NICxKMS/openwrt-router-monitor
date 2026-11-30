@@ -150,6 +150,20 @@ collect_package_dependencies() (
     mv "$STATE/packages.new" "$STATE/packages.json" && : > "$STATE/packages.dirty"
 )
 
+# One bounded reader, no pipeline or unbounded list of rates.
+collect_process_cpu() {
+    local proc="${1:-/proc}" previous="$STATE/process-cpu.previous"
+    [ ! -e "$previous.new" ] || rm -f "$previous.new"
+    if LC_ALL=C timeout 3 awk -v direct=1 -v state="$previous" -f "$LIB/process-cpu.awk" "$proc/stat" "$proc/"[0-9]*/stat > "$STATE/process-cpu.input" 2>/dev/null &&
+       [ -s "$previous.new" ] && mv "$previous.new" "$previous";then
+        return 0
+    fi
+    # A timeout can leave a partial baseline. Reset rather than calculating a
+    # misleading interval from it (or publishing incomplete task rankings).
+    rm -f "$previous" "$previous.new"
+    : > "$STATE/process-cpu.input"
+}
+
 collect_processes() {
     local cpu pid name fragment read_pss=1
     # Avoid expensive smaps walks under memory or CPU pressure; RSS still collected.
@@ -161,12 +175,7 @@ collect_processes() {
        ! timeout 2 awk -v read_pss=0 -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
     fi
-    timeout 3 cat /proc/stat /proc/[0-9]*/stat 2>/dev/null | head -c 262144 |
-        awk -v state="$STATE/process-cpu.previous" -f "$LIB/process-cpu.awk" |
-        sort -nr | head -n 8 > "$STATE/process-cpu.input"
-    if [ -f "$STATE/process-cpu.previous.new" ]; then
-        mv "$STATE/process-cpu.previous.new" "$STATE/process-cpu.previous"
-    fi
+    collect_process_cpu
     json_init;json_add_array processes_cpu
     while read -r cpu pid name; do
         json_add_object '';json_add_string name "$name";json_add_int pid "$pid";json_add_double cpu_pct "$cpu";json_close_object

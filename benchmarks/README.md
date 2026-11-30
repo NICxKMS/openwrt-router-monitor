@@ -161,3 +161,14 @@ excluded. Final host medians (direct baseline / repeat / cache miss) were
 The small fixture intentionally bypasses the cache. Larger stable databases
 save parsing work but still require a full streaming digest; changed inputs
 cost more. These are not router measurements.
+
+## Bounded process CPU scan
+
+Run `python3 benchmarks/benchmark-process-cpu.py 91c0432 --runs 20` with
+NICX_BUSYBOX set to the native test shell. Synthetic proc stat files and
+identical preceding tick baselines are created outside the timed region.
+The benchmark compares the previous cat/head/awk/sort/head pipeline with
+the direct AWK reader and verifies identical ranked output and next
+baseline bytes. Twenty paired host runs measured old/new medians of
+4.23/4.13 ms (64 tasks), 8.27/7.58 ms (256), and 13.43/11.90 ms (512).
+Results exclude actual kernel procfs costs and are not router measurements.

@@ -41,6 +41,35 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_process_cpu_direct_scan_rank_and_failure_reset(self):
+        proc=self.state/'proc';proc.mkdir()
+        def write(idle,delta,replace_pid=False):
+            (proc/'stat').write_text(f'cpu 100 0 50 {idle} 0 0 0 0\n'+'cpu0 1 2 3 4 5 6 7 8\n')
+            for pid in range(100,116):
+                folder=proc/str(pid);folder.mkdir(exist_ok=True)
+                fields=['S']+['0']*19
+                fields[11]=str(100+(pid-99)*delta)
+                fields[19]='2' if replace_pid and pid==115 else '1'
+                (folder/'stat').write_text(f'{pid} (task{pid}) '+ ' '.join(fields)+'\n')
+        def scan(extra=''):
+            return self.shell(extra+'\ncollect_process_cpu "$STATE/proc";cat "$STATE/process-cpu.input"').splitlines()
+        write(800,0)
+        vanished=proc/'116';vanished.mkdir();(vanished/'stat').symlink_to(vanished/'missing')
+        self.assertEqual(scan(),[])
+        write(900,1,True)
+        self.assertEqual(scan(),[f'{pid-99:.3f} {pid} task{pid}' for pid in range(114,106,-1)])
+        # A failed scan may have created both partial output and state.
+        self.assertEqual(scan('timeout(){ echo partial > "$STATE/process-cpu.previous.new";echo partial;return 124; }'),[])
+        self.assertFalse((self.state/'process-cpu.previous').exists())
+        self.assertFalse((self.state/'process-cpu.previous.new').exists())
+        write(1000,2)
+        self.assertEqual(scan(),[])
+        write(1100,3)
+        self.assertEqual(scan(),[f'{pid-99:.3f} {pid} task{pid}' for pid in range(115,107,-1)])
+        (proc/'stat').write_text('malformed aggregate\n')
+        self.assertEqual(scan(),[])
+        self.assertFalse((self.state/'process-cpu.previous').exists())
+
     def test_package_graph_cache_matches_content_and_running_owners(self):
         db=self.state/'installed'
         roots=self.state/'service-roots'

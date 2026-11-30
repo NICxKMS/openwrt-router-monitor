@@ -220,3 +220,15 @@ cleared on enrollment scope changes. The report is still published at the
 normal cadence; no extra package dependency, flash write or new cloud field.
 The hash is not a package-manager lock: concurrent APK changes can race the
 fresh ownership query, as before. Hardware costs remain to be measured.
+
+The process CPU collector reads the aggregate CPU line and per-process stat
+records directly in one timeout-bounded AWK invocation, retaining at most
+eight ranked results and the existing 512 valid-task/256 KiB input limits.
+It no longer reads unrelated aggregate stat lines or sorts all task rates
+in external commands. Ranking preserves the former rounded-rate and lexical
+tie ordering. PID plus start time remain the baseline identity. Exited or
+unreadable tasks are skipped; an invalid aggregate, timeout or failed baseline
+publication clears partial rankings and resets the baseline. A new interval
+is needed after reset. The reported percentage still describes a fraction of
+whole-machine tick capacity, not a percentage of one core. Host fixture
+benchmarks show modest savings; kernel read cost on the router remains unmeasured.
