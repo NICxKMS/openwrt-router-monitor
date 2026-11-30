@@ -177,6 +177,19 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(first['logs'],[])
         self.assertEqual(list((self.state/'queue').glob('*')),[])
 
+    def test_batch_selection_keeps_limits_order_and_multiline_records(self):
+        queue=self.state/'queue';queue.mkdir()
+        for i in range(1,15):
+            (queue/f'{i:010}.s').write_text(json.dumps({'seq':i},indent=1)+'\n')
+        for i in range(15,125):
+            (queue/f'{i:010}.l').write_text(json.dumps({'seq':i})+'\n')
+        for i in range(125,130):
+            (queue/f'{i:010}.c').write_text(json.dumps({'seq':i})+'\n')
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual([s['seq'] for s in body['samples']],list(range(1,13)))
+        self.assertEqual([s['seq'] for s in body['logs']],list(range(125,130))+list(range(15,110)))
+        self.assertEqual(len(list(queue.iterdir())),17)
+
     def test_batch_budget_includes_inventory_snapshot_and_preserves_health_sample(self):
         # Realistic large nested objects plus a sustained critical-log burst.
         payload={'rows':[{'name':f'field{i}','value':'x'*50} for i in range(150)]}
@@ -247,9 +260,15 @@ mv() {
 }
 cat() {
     case "$NICX_SEAL_FAULT:$1" in
-        part_write:*/queue/*|body_write:*/samples.part)printf '{';return 1;;
+        body_write:*/samples.part)printf '{';return 1;;
     esac
     command cat "$@"
+}
+awk() {
+    case "$NICX_SEAL_FAULT:$*" in
+        part_write:*batch-select.awk*)printf '{' >> "$STATE/samples.part";return 1;;
+    esac
+    command awk "$@"
 }
 if seal_batch;then exit 41;fi
 test -s "$STATE/queue/0000000001.s" && test -s "$STATE/snapshot" && test ! -e "$STATE/pending" || exit 42

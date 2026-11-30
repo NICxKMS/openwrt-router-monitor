@@ -86,3 +86,11 @@ From the monitoring project, run `python3 scripts/verify-openwrt-feed.py --sourc
 ### Endpoint-bound transient state
 
 The RAM queue, pending body and cached diagnostic state are bound to the exact configured HTTPS origin and device UUID together. A changed or unverified legacy marker clears the previous transient records before any new transmission; the boot-local sequence remains monotonic to avoid collisions if switching back. Same-scope restarts preserve pending retries. The scope change serializes with local snapshot creation, and snapshot permission is checked under that lock. This intentionally drops unverifiable RAM-only history once on upgrade; cloud records, credentials and configuration are not deleted.
+
+
+Batch selection now stages bounded samples and logs in one AWK invocation
+rather than spawning a size calculation and copy process for each candidate.
+The existing JSON expansion estimate, oldest-sample reservation, log priority,
+12-sample/100-log limits and immutable pending-body publication remain in
+effect. A read or staging failure does not remove queue files. Selection
+uses only local immutable queue records and does not persist new state.

@@ -33,7 +33,7 @@ seal_batch() {
         mv "$STATE/snapshot.pending" "$STATE/snapshot" || return 1
     fi
     : > "$STATE/selected" && : > "$STATE/samples.part" && : > "$STATE/logs.part" || return 1
-    local first_sample='' phase cost limit=80000
+    local first_sample='' cost limit=80000
     sample_count=0;log_count=0;body_size=2048
     include_snapshot=0
     if [ "${inventory_sent:-0}" = 0 ] && [ -s "$STATE/inventory.json" ];then
@@ -45,30 +45,26 @@ seal_batch() {
         cost=$(json_budget_bytes "$STATE/snapshot") || return 1
         body_size=$((body_size+cost))
     fi
-    # Reserve the oldest sample before admitting critical logs. Then prefer
-    # critical logs, remaining samples, and finally routine logs.
-    for phase in first c s l;do
-        priority=$phase;[ "$phase" != first ] || priority=s
-        for file in "$STATE/queue"/*."$priority";do
-            [ -f "$file" ] || continue
-            [ "$file" != "$first_sample" ] || continue
-            if [ "$priority" = s ];then [ "$sample_count" -lt 12 ] || break;else [ "$log_count" -lt 100 ] || break;fi
-            cost=$(json_budget_bytes "$file") || return 1
-            [ $((body_size+cost+1)) -le "$limit" ] || break
-            body_size=$((body_size+cost+1))
-            if [ "$priority" = s ];then
-                if [ "$sample_count" -gt 0 ];then printf ',' >> "$STATE/samples.part" || return 1;fi
-                cat "$file" >> "$STATE/samples.part" || return 1
-                sample_count=$((sample_count+1))
-            else
-                if [ "$log_count" -gt 0 ];then printf ',' >> "$STATE/logs.part" || return 1;fi
-                cat "$file" >> "$STATE/logs.part" || return 1
-                log_count=$((log_count+1))
-            fi
-            printf '%s\n' "$file" >> "$STATE/selected" || return 1
-            if [ "$phase" = first ];then first_sample=$file;break;fi
+    # Reserve the oldest sample before critical logs. Stage selected files in
+    # one awk process rather than one size calculation and cat per record.
+    set --
+    for file in "$STATE/queue/"*.s;do
+        [ -f "$file" ] || continue
+        first_sample=$file;set -- "$@" "$file";break
+    done
+    for priority in c s l;do
+        for file in "$STATE/queue/"*."$priority";do
+            [ -f "$file" ] && [ "$file" != "$first_sample" ] || continue
+            set -- "$@" "$file"
         done
     done
+    local selection
+    selection=$(LC_ALL=C awk -v used="$body_size" -v limit="$limit" \
+        -v sample_file="$STATE/samples.part" -v log_file="$STATE/logs.part" \
+        -v selected_file="$STATE/selected" -f "$LIB/batch-select.awk" "$@") || return 1
+    set -- $selection
+    [ "$#" -eq 2 ] || return 1
+    sample_count=$1;log_count=$2
     [ $((sample_count+log_count)) -gt 0 ] || return 1
     clock_now;read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     read -r pending_drops < "$STATE/dropped" || return 1
