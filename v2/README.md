@@ -57,3 +57,10 @@ gateway and dashboard. Real PostgreSQL concurrent connections, provider
 advisors/API exposure, firmware-matched package, private migration and
 restore rehearsal and approved Beta soak remain release gates. Do not
 apply these SQL files to any hosted environment or delete live data.
+
+
+Current structural metadata is pinned by latest-per-kind references, and
+maintenance separately caps routine logs (8,000), critical logs (2,000)
+and diagnostics (50) per device. WAN overlap guards contain only coalesced
+monotonic coverage ranges; byte totals remain in the authoritative ledger.
+See the progress report for measured storage and release limitations.

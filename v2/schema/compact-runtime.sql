@@ -65,6 +65,7 @@ create table monitor_v2.structural_versions(
  fingerprint bytea not null check(octet_length(fingerprint)=32),
  payload jsonb not null check(jsonb_typeof(payload)='object' and octet_length(payload::text)<=16384),
  unique(device_id,boot_id,kind,fingerprint),
+ unique(device_id,kind,id),
  foreign key(device_id,boot_id) references monitor_v2.boot_anchors on delete cascade
 );
 create table monitor_v2.observations(
@@ -112,16 +113,13 @@ create table monitor_v2.stream_watermarks(
 );
 -- Short-lived exact interval overlap guard. The authoritative long-term
 -- ledger is created by compact-billing.sql before ingestion is enabled.
+-- Disjoint, maximally coalesced monotonic coverage ranges. Adjacent
+-- accepted intervals share a range; never store byte totals twice here.
 create table monitor_v2.traffic_intervals(
- device_id uuid not null,boot_id uuid not null,producer_key bigint not null,seq bigint not null,
+ device_id uuid not null,boot_id uuid not null,
  start_ms bigint not null check(start_ms>=0),end_ms bigint not null check(end_ms>start_ms),
- rx_bytes numeric,tx_bytes numeric,observed_at timestamptz,
  primary key(device_id,boot_id,start_ms),
- foreign key(device_id,boot_id) references monitor_v2.boot_anchors on delete cascade,
- foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id) on delete cascade,
- check(rx_bytes is not null or tx_bytes is not null),
- check(rx_bytes>=0 and rx_bytes<=18446744073709551615 and rx_bytes=trunc(rx_bytes)),
- check(tx_bytes>=0 and tx_bytes<=18446744073709551615 and tx_bytes=trunc(tx_bytes))
+ foreign key(device_id,boot_id) references monitor_v2.boot_anchors on delete cascade
 );
 -- Explicit grants, no public API exposure; service-only writes.
 do $$
@@ -143,6 +141,7 @@ grant delete on monitor_v2.structural_versions to service_role;
 grant select(id,device_id,boot_id,kind,payload) on monitor_v2.structural_versions to authenticated;
 grant select,insert on monitor_v2.boot_anchors,monitor_v2.producers,monitor_v2.observation_blocks,monitor_v2.observations,monitor_v2.traffic_intervals to service_role;
 grant select,insert,update on monitor_v2.stream_watermarks to service_role;
+grant update on monitor_v2.traffic_intervals to service_role;
 grant delete on monitor_v2.receipts,monitor_v2.observation_blocks,monitor_v2.observations to service_role;
 grant usage,select on all sequences in schema monitor_v2 to service_role;
 revoke execute on function monitor_v2.stream_code(text),monitor_v2.stream_name(smallint) from public,anon;

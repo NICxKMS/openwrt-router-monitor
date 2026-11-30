@@ -23,6 +23,23 @@ create table monitor_v2.collector_latest(
  primary key(device_id,stream_id),
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id)
 );
+-- One durable pointer per kind; no duplicate payload, survives raw expiry.
+create table monitor_v2.structural_latest(
+ device_id uuid not null references monitor_v2.devices(id) on delete cascade,
+ kind text not null,structural_id bigint not null,
+ producer_key bigint not null,seq bigint not null,source_ms bigint not null,
+ effective_at timestamptz not null,commit_revision bigint not null,
+ primary key(device_id,kind),
+ foreign key(device_id,kind,structural_id) references monitor_v2.structural_versions(device_id,kind,id),
+ foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id)
+);
+alter table monitor_v2.structural_latest enable row level security;
+revoke all on monitor_v2.structural_latest from public,anon,authenticated,service_role;
+grant select on monitor_v2.structural_latest to authenticated;
+grant select,insert,update,delete on monitor_v2.structural_latest to service_role;
+create policy structural_latest_owner on monitor_v2.structural_latest for select to authenticated
+ using(exists(select 1 from monitor_v2.devices d where d.id=structural_latest.device_id));
+
 alter table monitor_v2.device_live enable row level security;
 alter table monitor_v2.collector_latest enable row level security;
 revoke all on monitor_v2.device_live,monitor_v2.collector_latest from public,anon,authenticated,service_role;
@@ -49,7 +66,10 @@ begin
  window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
  insert into monitor_v2.boot_anchors values(p_device,p_boot,ts-p_uptime_ms*interval '1 millisecond') on conflict do nothing;
  insert into monitor_v2.producers(device_id,boot_id,producer_id) values(p_device,p_boot,p_producer) returning id into pk;
- if active_boot is distinct from p_boot then delete from monitor_v2.collector_latest where device_id=p_device;end if;
+ if active_boot is distinct from p_boot then
+  delete from monitor_v2.collector_latest where device_id=p_device;
+  delete from monitor_v2.structural_latest where device_id=p_device;
+ end if;
  insert into monitor_v2.device_live(device_id,active_producer_key) values(p_device,pk)
  on conflict(device_id) do update set active_producer_key=excluded.active_producer_key,
  state_revision=device_live.state_revision+1,last_active_receipt_at=null,
@@ -68,6 +88,14 @@ begin
  select active_producer_key into active_key from monitor_v2.device_live where device_id=p_device;
  if active_key is null then raise exception 'producer not registered' using errcode='22023';end if;
  if active_key=p_producer then
+  insert into monitor_v2.structural_latest(device_id,kind,structural_id,producer_key,seq,source_ms,effective_at,commit_revision)
+  select distinct on(v.kind) p_device,v.kind,v.id,o.producer_key,o.seq,o.source_ms,o.effective_at,p_commit
+  from monitor_v2.observations o join monitor_v2.structural_versions v on v.id=o.structural_id
+  where o.receipt_key=p_commit and o.stream_id=18
+  order by v.kind,o.source_ms desc,o.seq desc
+  on conflict(device_id,kind) do update set structural_id=excluded.structural_id,producer_key=excluded.producer_key,
+   seq=excluded.seq,source_ms=excluded.source_ms,effective_at=excluded.effective_at,commit_revision=excluded.commit_revision
+  where (excluded.source_ms,excluded.producer_key,excluded.seq)>(structural_latest.source_ms,structural_latest.producer_key,structural_latest.seq);
   insert into monitor_v2.collector_latest(device_id,stream_id,producer_key,seq,source_ms,interval_start_ms,observed_at,effective_at,clock_quality,status,policy_revision,commit_revision,values_json,detail)
   select distinct on(o.stream_id) p_device,o.stream_id,o.producer_key,o.seq,o.source_ms,o.interval_start_ms,o.observed_at,o.effective_at,o.clock_quality,o.status,o.policy_revision,p_commit,
    case o.stream_id when 1 then jsonb_build_object('cpu_pct',o.cpu_pct,'load1',o.load1)
@@ -94,3 +122,14 @@ begin
 end $$;
 revoke execute on function monitor_v2.publish_live(uuid,bigint,bigint,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.publish_live(uuid,bigint,bigint,timestamptz) to service_role;
+
+-- Bounded current structural state independent of raw history retention.
+create function monitor_v2.current_structure(p_device uuid) returns jsonb
+language sql stable security invoker set search_path=pg_catalog as $$
+ select coalesce(jsonb_object_agg(l.kind,jsonb_build_object('payload',v.payload,'source_ms',l.source_ms,
+  'effective_at',l.effective_at,'revision',l.commit_revision::text,'producer_key',l.producer_key::text)),'{}'::jsonb)
+ from monitor_v2.structural_latest l join monitor_v2.structural_versions v on v.id=l.structural_id
+ where l.device_id=p_device
+$$;
+revoke execute on function monitor_v2.current_structure(uuid) from public,anon;
+grant execute on function monitor_v2.current_structure(uuid) to authenticated,service_role;

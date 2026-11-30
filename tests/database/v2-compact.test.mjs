@@ -39,7 +39,7 @@ test('atomic mixed stream ingestion, accepted-only blocks, exact replay',async()
  assert.equal(await count('observation_blocks'),1);
  const block=(await q('select items from monitor_v2.observation_blocks'))[0].items;
  assert.deepEqual(block.map(x=>x.stream),['cpu','wifi']);
- assert.equal((await q('select rx_bytes::text n from monitor_v2.traffic_intervals'))[0].n,'18446744073709551615');
+ assert.equal((await q('select rx_bytes_delta::text n from monitor_v2.observations where stream_id=3'))[0].n,'18446744073709551615');
  await assert.rejects(ingest({...batch,sent_uptime_ms:61000}),/changed batch replay/);
  const partial=await ingest(envelope([cpu(),item('wifi',2,60000,{detail:{stations:[]}})]));
  assert.deepEqual(partial.items.map(x=>x.status),['duplicate','stored']);
@@ -49,7 +49,7 @@ test('same-boot producer restarts and delayed stream observations',async()=>{
  const reply=await ingest(envelope([cpu(),traffic(1,5000,15000),traffic(2,10000,20000),item('wifi',1,10000,{detail:{stations:[]}})],{producer_id:restart}));
  assert.deepEqual(reply.items.map(x=>x.status),['stored','rejected','stored','stored']);
  assert.equal(reply.items[1].reason,'traffic_overlap');
- assert.equal(await count('traffic_intervals'),2);
+ assert.equal(await count('traffic_intervals'),1);
  // A delayed observation of a different family is not blocked by higher seq.
  const late=await ingest(envelope([item('wifi',0,5000,{detail:{stations:[]}})]));
  assert.equal(late.items[0].status,'stored');
@@ -65,7 +65,7 @@ test('invalid credentials and non-service roles cannot ingest',async()=>{
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
  await assert.rejects(ingest(envelope([])),/permission denied/);
  await assert.rejects(q('select fingerprint from monitor_v2.observations'),/permission denied/);
- assert.equal(await count('traffic_intervals'),2);
+ assert.equal(await count('traffic_intervals'),1);
  await db.exec("set request.jwt.claim.sub='"+other+"'");
  assert.equal(await count('traffic_intervals'),0);
 });
@@ -150,7 +150,7 @@ test('billing retains exact contained sums and separately reports boundary and c
  await q("update monitor_v2.boot_anchors set estimated_boot_at=now()-interval '9 days' where boot_id=$1",[b]);
  await db.exec('set role service_role');
  const reclaim=async()=>(await q('select monitor_v2.reclaim($1,5000) result',[device]))[0].result;
- assert.ok((await reclaim()).traffic_guards>=4);
+ assert.ok((await reclaim()).traffic_guards>=1);
  assert.equal((await q('select count(*)::int n from monitor_v2.traffic_intervals where boot_id=$1',[b]))[0].n,0);
  assert.deepEqual(await summary(new Date(+end-900000),new Date(+end+900000)),original);
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
@@ -385,7 +385,8 @@ test('structural heartbeats share immutable boot-scoped versions; logs stay out 
  await db.exec('set role service_role');
  await q('select monitor_v2.reclaim($1,5000)',[device]);
  assert.equal((await q('select count(seq)::int n from monitor_v2.observations where producer_key=$1',[key]))[0].n,3);
- assert.equal((await q('select count(id)::int n from monitor_v2.structural_versions where boot_id=$1',[b]))[0].n,0);
+ assert.equal((await q('select count(id)::int n from monitor_v2.structural_versions where boot_id=$1',[b]))[0].n,1);
+ assert.deepEqual((await q('select monitor_v2.current_structure($1) result',[device]))[0].result.package_dependencies.payload,{packages:['changed']});
  await db.exec('reset role');
  await q("update monitor_v2.receipts set received_at=now()-interval '8 days' where batch_id=$1",[first.batch_id]);
  await db.exec('set role service_role');
@@ -411,4 +412,137 @@ test('daily expanded-byte quota is atomic, exact retries free and UTC rollover r
  await db.exec('set role service_role');
  await ingest(envelope([]));
  assert.ok(Number((await q('select admitted_bytes from monitor_v2.credentials where device_id=$1',[device]))[0].admitted_bytes)<1000);
+});
+
+test('structural latest survives expiry, ignores delayed older state, clears on new boot and isolates owners',async()=>{
+ const b=uuid(),g=uuid();
+ const structural=(seq,src,zone)=>item('structural',seq,src,{detail:{kind:'timezone',payload:{zone}}});
+ const first=envelope([structural(1,20000,'Asia/Kolkata')],{boot_id:b,producer_id:g});
+ await ingest(first);
+ await ingest(envelope([structural(2,10000,'UTC')],{boot_id:b,producer_id:g}));
+ const current=async()=>(await q('select monitor_v2.current_structure($1) result',[device]))[0].result;
+ assert.equal((await current()).timezone.payload.zone,'Asia/Kolkata');
+ await db.exec('reset role');
+ await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where producer_key=(select id from monitor_v2.producers where boot_id=$1 and producer_id=$2)",[b,g]);
+ await db.exec('set role service_role');
+ await q('select monitor_v2.reclaim($1,5000)',[device]);
+ assert.equal((await current()).timezone.payload.zone,'Asia/Kolkata');
+ assert.equal((await q('select count(id)::int n from monitor_v2.structural_versions where boot_id=$1',[b]))[0].n,1);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await current()).timezone.payload.zone,'Asia/Kolkata');
+ await assert.rejects(q('delete from monitor_v2.structural_latest'),/permission denied/);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ assert.deepEqual(await current(),{});
+ await db.exec('reset role;set role service_role');
+ const restart=envelope([structural(1,30000,'UTC')],{boot_id:b,producer_id:uuid()});
+ await ingest(restart);
+ assert.equal((await current()).timezone.payload.zone,'UTC');
+ await ingest(envelope([structural(3,40000,'Asia/Kolkata')],{boot_id:b,producer_id:g}));
+ assert.equal((await current()).timezone.payload.zone,'UTC');
+ const reboot=envelope([],{boot_id:uuid(),producer_id:uuid()});
+ await ingest(reboot);
+ assert.deepEqual(await current(),{});
+});
+test('bounded diagnostic count cap preserves newest records and exact receipts',async()=>{
+ const b=uuid(),g=uuid();
+ const diag=n=>item('diagnostics',n,10000+n,{detail:{kind:'ppe',request_id:uuid(),snapshot:{fixture:n}}});
+ const first=envelope([diag(1),diag(2)],{boot_id:b,producer_id:g});
+ const ack=await ingest(first);
+ for(let n=3;n<=55;n+=2){
+  await db.exec('reset role');
+  await q('update monitor_v2.credentials set window_count=0 where device_id=$1',[device]);
+  await db.exec('set role service_role');
+  await ingest(envelope([diag(n),...(n<55?[diag(n+1)]:[])],{boot_id:b,producer_id:g}));
+ }
+ const key=(await q('select id from monitor_v2.producers where boot_id=$1',[b]))[0].id;
+ const rows=async()=>(await q('select seq from monitor_v2.observations where producer_key=$1 and stream_id=21 order by seq',[key])).map(r=>Number(r.seq));
+ assert.equal((await rows()).length,55);
+ await q('select monitor_v2.reclaim($1,2)',[device]);
+ assert.deepEqual(await rows(),Array.from({length:53},(_,i)=>i+3));
+ await q('select monitor_v2.reclaim($1,5000)',[device]);
+ assert.deepEqual(await rows(),Array.from({length:50},(_,i)=>i+6));
+ assert.deepEqual(await ingest(first),ack);
+ const rebatch=await ingest(envelope([first.items[0]],{boot_id:b,producer_id:g}));
+ assert.equal(rebatch.items[0].reason,'pruned_identity');
+ assert.equal((await q('select count(*)::int n from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id) where r.batch_id=$1',[first.batch_id]))[0].n,0);
+ // Event history allows seven days, unlike ordinary observations.
+ const history=(await q("select monitor_v2.raw_history($1,'diagnostics',now()-interval '7 days',now()) result",[device]))[0].result;
+ assert.ok(history.rows.length>=50);
+ await assert.rejects(q("select monitor_v2.raw_history($1,'cpu',now()-interval '7 days',now())",[device]),/invalid history request/);
+});
+
+test('event caps preserve separate normal and critical quotas',async()=>{
+ const b=uuid(),g=uuid();
+ const log=(stream,seq)=>item(stream,seq,10000+seq,{detail:{severity:stream==='critical'?2:5,service:'fixture',message:'bounded'}});
+ const initial=envelope([log('logs',1),log('critical',1)],{boot_id:b,producer_id:g});
+ await ingest(initial);
+ const key=(await q('select id from monitor_v2.producers where boot_id=$1',[b]))[0].id;
+ // Populate maintenance-only rows sharing the fixture detail offsets, so
+ // this exercises actual indexes/constraints without thousands of RPCs.
+ await db.exec('reset role');
+ await q(`insert into monitor_v2.observations(producer_key,stream_id,seq,source_ms,policy_revision,effective_at,clock_quality,status,receipt_key,detail_offset,fingerprint)
+ select o.producer_key,o.stream_id,n,o.source_ms,o.policy_revision,o.effective_at,o.clock_quality,o.status,o.receipt_key,o.detail_offset,o.fingerprint
+ from monitor_v2.observations o cross join lateral generate_series(2,case o.stream_id when 19 then 8002 else 2002 end) n
+ where o.producer_key=$1 and o.stream_id in (19,20)`,[key]);
+ await db.exec('set role service_role');
+ const sizes=async()=>(await q('select stream_id,count(*)::int n,min(seq)::int first from monitor_v2.observations where producer_key=$1 and stream_id in (19,20) group by stream_id order by stream_id',[key]));
+ await q('select monitor_v2.reclaim($1,5000)',[device]);
+ // Existing test observations can also consume the global per-device cap.
+ const counts=await q('select o.stream_id,count(*)::int n from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.device_id=$1 and o.stream_id in (19,20) group by o.stream_id order by o.stream_id',[device]);
+ assert.deepEqual(counts.map(r=>r.n),[8000,2000]);
+ assert.ok((await sizes()).every(r=>r.first>=3));
+ assert.ok((await q('select count(*)::int n from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id) where r.batch_id=$1',[initial.batch_id]))[0].n===1);
+});
+
+test('traffic coverage merges adjacent ranges across producers but never invents missing intervals',async()=>{
+ const b=uuid(),g=uuid();
+ const make=items=>envelope(items,{boot_id:b,producer_id:g});
+ const range=async()=>(await q('select start_ms,end_ms from monitor_v2.traffic_intervals where device_id=$1 and boot_id=$2 order by start_ms',[device,b])).map(r=>[Number(r.start_ms),Number(r.end_ms)]);
+ const before=(await q('select coalesce(sum(rx_bytes),0)::text n from monitor_v2.traffic_unallocated where device_id=$1',[device]))[0].n;
+ await ingest(make([traffic(1,0,10000,'10','0'),traffic(2,20000,30000,'30','0')]));
+ assert.deepEqual(await range(),[[0,10000],[20000,30000]]);
+ const bridge=make([traffic(3,10000,20000,'20','0')]);
+ const ack=await ingest(bridge);
+ assert.equal(ack.items[0].status,'stored');
+ assert.deepEqual(await range(),[[0,30000]]);
+ assert.deepEqual(await ingest(bridge),ack);
+ assert.equal((await ingest(make([traffic(4,15000,25000,'999','0')]))).items[0].reason,'traffic_overlap');
+ // Right-only merge, then a new gap. Another producer extends that range.
+ await ingest(make([traffic(5,40000,50000,'50','0'),traffic(6,35000,40000,'5','0')]));
+ assert.deepEqual(await range(),[[0,30000],[35000,50000]]);
+ await ingest(envelope([traffic(1,50000,60000,'60','0')],{boot_id:b,producer_id:uuid()}));
+ assert.deepEqual(await range(),[[0,30000],[35000,60000]]);
+ const after=(await q('select coalesce(sum(rx_bytes),0)::text n from monitor_v2.traffic_unallocated where device_id=$1',[device]))[0].n;
+ assert.equal(BigInt(after)-BigInt(before),175n);
+});
+
+test('coalesced coverage matches an independent interval model under out-of-order arrivals',async()=>{
+ const b=uuid(),g=uuid();
+ const accepted=[];
+ let seed=17;
+ const random=n=>{seed=(seed*48271)%2147483647;return seed%n;};
+ const make=items=>envelope(items,{boot_id:b,producer_id:g});
+ const before=BigInt((await q('select coalesce(sum(rx_bytes),0)::text n from monitor_v2.traffic_unallocated where device_id=$1',[device]))[0].n);
+ let total=0n;
+ for(let batch=0;batch<8;batch++){
+  const items=Array.from({length:10},(_,i)=>{
+   const start=random(55)*1000,end=start+(random(5)+1)*1000;
+   return traffic(batch*10+i+1,start,end,String(batch*10+i+1),'0');
+  });
+  const expected=items.map(x=>{
+   if(accepted.some(([a,z])=>a<x.source_ms&&z>x.interval_start_ms))return 'rejected';
+   accepted.push([x.interval_start_ms,x.source_ms]);
+   total+=BigInt(x.values.rx_bytes_delta);return 'stored';
+  });
+  const result=await ingest(make(items));
+  assert.deepEqual(result.items.map(i=>i.status),expected);
+ }
+ const merged=[];
+ for(const r of accepted.sort((a,b)=>a[0]-b[0])){
+  if(merged.length&&merged.at(-1)[1]===r[0])merged.at(-1)[1]=r[1];else merged.push([...r]);
+ }
+ const actual=(await q('select start_ms,end_ms from monitor_v2.traffic_intervals where device_id=$1 and boot_id=$2 order by start_ms',[device,b])).map(r=>[Number(r.start_ms),Number(r.end_ms)]);
+ assert.deepEqual(actual,merged);
+ const after=BigInt((await q('select coalesce(sum(rx_bytes),0)::text n from monitor_v2.traffic_unallocated where device_id=$1',[device]))[0].n);
+ assert.equal(after-before,total);
 });

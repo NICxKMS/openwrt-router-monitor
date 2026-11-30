@@ -90,7 +90,7 @@ create function monitor_v2.raw_history(p_device uuid,p_stream text,p_from timest
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare sc smallint:=monitor_v2.stream_code(p_stream); current_revision bigint; current_epoch bigint; snap bigint; result jsonb;
 begin
- if sc is null or p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>interval '3 days'
+ if sc is null or p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>(case when sc in (19,20,21) then interval '7 days' else interval '3 days' end)
   or p_limit is null or p_limit not between 1 and 2160
   or (p_since is not null and p_since<0)
   or ((p_since is not null or p_snapshot is not null) and p_epoch is null)

@@ -7,7 +7,7 @@ declare
  fingerprint bytea; item_hash bytea; previous_hash bytea;
  item jsonb; v jsonb; accepted jsonb:='[]'; details jsonb:='[]'; outcomes jsonb:='[]';
  stream_id text; n bigint; src bigint; start_at bigint; revision bigint; status_value text;
- rx numeric; tx numeric; idx integer; batch_bytes integer; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
+ rx numeric; tx numeric; left_start bigint; left_end bigint; right_end bigint; idx integer; batch_bytes integer; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
 begin
  if p_batch is null or p_batch->'schema_version' is distinct from '2'::jsonb
  or jsonb_typeof(p_batch->'items') is distinct from 'array'
@@ -74,10 +74,28 @@ begin
     -- Device credential lock serializes all writers, including same-boot
     -- producer restarts. Since accepted intervals are disjoint, the last
     -- interval starting before src is sufficient to test overlap.
-    if coalesce((select end_ms>start_at from monitor_v2.traffic_intervals where device_id=d and boot_id=b and start_ms<src order by start_ms desc limit 1),false) then
+    select t.start_ms,t.end_ms into left_start,left_end
+     from monitor_v2.traffic_intervals t where device_id=d and boot_id=b and t.start_ms<src
+     order by t.start_ms desc limit 1;
+    if left_end>start_at then
      outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','traffic_overlap'));continue;
     end if;
-    insert into monitor_v2.traffic_intervals values(d,b,pk,n,start_at,src,rx,tx,case when quality='synchronized' then observed end);
+    -- Both neighbors are checked under the credential lock. Touching
+    -- endpoints merge, gaps are never filled unless a real interval arrives.
+    select t.end_ms into right_end from monitor_v2.traffic_intervals t
+     where device_id=d and boot_id=b and t.start_ms=src;
+    if left_end=start_at then
+     if right_end is not null then
+      delete from monitor_v2.traffic_intervals t where device_id=d and boot_id=b and t.start_ms=src;
+     end if;
+     update monitor_v2.traffic_intervals t set end_ms=coalesce(right_end,src)
+      where device_id=d and boot_id=b and t.start_ms=left_start;
+    elsif right_end is not null then
+     update monitor_v2.traffic_intervals t set start_ms=start_at
+      where device_id=d and boot_id=b and t.start_ms=src;
+    else
+     insert into monitor_v2.traffic_intervals values(d,b,start_at,src);
+    end if;
     perform monitor_v2.account_traffic(d,b,start_at,src,rx,tx,case when quality='synchronized' then observed end,ts);
    end if;
   end if;

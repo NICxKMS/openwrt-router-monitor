@@ -8,11 +8,28 @@ begin
  if not found then raise exception 'unknown device';end if;
  -- Advance per-stream floors in the same statement that removes rows.
  -- Exact batch receipts remain for 8d; rebatched pruned items are rejected.
- with victims as materialized (
-  select o.producer_key,o.stream_id,o.seq
+ with aged as materialized (
+  select o.producer_key,o.stream_id,o.seq,r.received_at,r.id
   from monitor_v2.receipts r join monitor_v2.observations o on o.receipt_key=r.id
-  where r.device_id=p_device and r.received_at<ts-(case when o.stream_id in (19,20,21) then interval '7 days' else interval '3 days' end)
+  where r.device_id=p_device and r.received_at<ts-interval '3 days'
+  and r.received_at<ts-(case when o.stream_id in (19,20,21) then interval '7 days' else interval '3 days' end)
   order by r.received_at,r.id,o.stream_id,o.seq limit p_limit
+ ), over_cap as materialized (
+  select o.stream_id,count(*)-case o.stream_id when 19 then 8000 when 20 then 2000 else 50 end as excess_count
+  from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
+  where p.device_id=p_device and o.stream_id in (19,20,21)
+  group by o.stream_id having count(*)>case o.stream_id when 19 then 8000 when 20 then 2000 else 50 end
+ ), excess as (
+  select x.* from over_cap c cross join lateral (
+   select o.producer_key,o.stream_id,o.seq,r.received_at,r.id
+   from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
+   join monitor_v2.receipts r on r.id=o.receipt_key
+   where p.device_id=p_device and o.stream_id=c.stream_id
+   order by r.received_at,r.id,o.seq limit least(c.excess_count,p_limit)
+  ) x
+ ), victims as materialized (
+  select * from (select * from aged union select * from excess) candidates
+  order by received_at,id,stream_id,seq limit p_limit
  ), floors as (
   insert into monitor_v2.stream_watermarks(producer_key,stream_id,pruned_seq)
   select producer_key,stream_id,max(seq) from victims group by 1,2
@@ -25,7 +42,7 @@ begin
  get diagnostics observations=row_count;
  with victims as (
   select b.id from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id)
-  where r.device_id=p_device and r.received_at<ts-interval '3 days'
+  where r.device_id=p_device
   and not exists(select 1 from monitor_v2.observations o where o.block_key=b.id)
   order by r.received_at,r.id limit p_limit
  )
@@ -34,6 +51,7 @@ begin
  with victims as (
   select sv.id from monitor_v2.structural_versions sv where sv.device_id=p_device
   and not exists(select 1 from monitor_v2.observations o where o.structural_id=sv.id)
+  and not exists(select 1 from monitor_v2.structural_latest l where l.structural_id=sv.id)
   order by sv.id limit p_limit
  )
  delete from monitor_v2.structural_versions sv using victims v where sv.id=v.id;
