@@ -832,6 +832,30 @@ test('historical sparse snapshot retains same-boot fragments but never reads bef
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });
 
+test('historical snapshot key selection preserves nulls, unknown fields and observation ordering',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SNAPSHOT KEY FIXTURE') returning id",[owner]))[0].id;
+ const now=Date.now(),time=offset=>new Date(now+offset*1000);
+ const insert=(seq,offset,uptime,detail)=>q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,$3,$4,$5,$6)',[id,boot,seq,time(offset),uptime,JSON.stringify(detail)]);
+ try{
+  await insert(1,-7300,10,{expired:true});
+  await insert(2,-7190,20,{at_boundary:true});
+  await insert(3,-100,100,{custom:{v:1},nullable:1,legacy:true});
+  await insert(4,-80,200,{custom:{v:2},nullable:null});
+  await insert(5,-70,150,{custom:{v:3},another:42});
+  await insert(6,-60,200,{custom:{v:4}});
+  await insert(7,-50,500,{future_uptime:true});
+  await insert(8,-40,300,['non-object']);
+  await insert(9,-30,350,{anchor:true});
+  await insert(10,-45,340,{future_seq:true});
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  const snap=await rpc('historical_snapshot',[id,time(-8000),time(-20)]);
+  assert.equal(Number(snap.seq),9);
+  assert.deepEqual(snap.detail,{at_boundary:true,custom:{v:4},nullable:null,legacy:true,another:42,anchor:true});
+  const short=await rpc('historical_snapshot',[id,time(-90),time(-20)]);
+  assert.deepEqual(short.detail,{custom:{v:4},nullable:null,another:42,anchor:true});
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('historical billing includes a completed imported day before a later cutover, not an incomplete source day',async()=>{
  const id=(await q("insert into public.devices(owner_id,name,config) values($1,'HISTORICAL AS OF',jsonb_build_object('billing_timezone','UTC','billing_day',1)) returning id",[owner]))[0].id;
  const day=new Date(Date.now()-4*86400000);day.setUTCHours(0,0,0,0);

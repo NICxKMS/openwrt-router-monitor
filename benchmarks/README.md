@@ -136,3 +136,15 @@ used 189 shared buffer hits rather than 5,184, with zero heap fetches. In the
 above-cap pre-vacuum case buffer hits increased from 6,400 to 7,848 despite
 lower elapsed time. These are selection-query timings, not total maintenance
 or hosted resource measurements. No hosted resources are contacted.
+
+## Historical snapshot key-first reconstruction
+
+`node benchmarks/benchmark-historical-snapshot.mjs 20` loads 25,920 synthetic
+four-core samples with sparse Wi-Fi, process and memory reports in a disposable
+PGlite database. It compares the previous and new actual snapshot functions
+under the authenticated owner role, checks identical complete results and
+alternates query order. The final medians were 1.86/1.76 ms for a 15-minute
+range and 7.16/4.62 ms for a two-hour range. The previous function expands
+key/value pairs; the replacement ranks keys and source identities before
+fetching only winning values. Results depend on JSON payload size, sparsity
+and database plans; these are local timings, not hosted measurements.

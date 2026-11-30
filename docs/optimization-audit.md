@@ -155,3 +155,18 @@ improved by 74.8–87.1% below cap and 44.5–50.1% above cap. The measured
 benefit is not an overall cron speedup; the over-cap path may touch more
 buffers and visibility-map state affects the index-only count. Hosted
 advisors, concurrency and workload-specific query plans remain unverified.
+
+### Historical snapshot key-first reconstruction (local validation)
+
+`20261130125022_historical_snapshot_key_selection.sql` selects winning keys
+and their source sequence numbers before reading the values, retaining the
+existing same-boot, selected-range, two-hour, sequence and uptime constraints.
+The second lookup uses the existing primary-key identity and security-invoker
+RLS. Explicit JSON nulls, unknown keys and compact memory observations retain
+existing semantics. No schema columns, indexes, retention or API changes.
+Twenty paired local runs on 25,920 synthetic rows measured 1.86 to 1.76 ms
+for 15 minutes and 7.16 to 4.62 ms for two hours. Additional regressions cover
+out-of-order uptime, same-uptime sequence ordering, non-object legacy detail,
+range limits and source-specific memory reconstruction. This query still
+scans eligible keys and retrieves the winners; hosted plans, concurrency,
+advisors and real workload costs remain deployment validation tasks.
