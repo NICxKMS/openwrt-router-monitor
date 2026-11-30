@@ -499,7 +499,7 @@ function Shell() {
                   >
                     <AlertTriangle size={12} />
                     {device.storage_degraded_at
-                      ? 'Storage guard recorded'
+                      ? device.storage_mode==='blocked'?'Last upload blocked':device.storage_mode==='degraded'?'Last upload degraded':'Storage guard recorded'
                       : `Dropped ${Number(device.dropped_samples || 0)}s / ${Number(device.dropped_logs || 0)}l`}
                   </span>
                 )}

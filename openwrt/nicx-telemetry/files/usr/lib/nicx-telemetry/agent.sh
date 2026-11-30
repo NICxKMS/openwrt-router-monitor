@@ -85,7 +85,7 @@ seal_batch() {
     set -- $selection
     [ "$#" -eq 2 ] || return 1
     sample_count=$1;log_count=$2
-    [ $((sample_count+log_count)) -gt 0 ] || return 1
+    [ $((sample_count+log_count)) -gt 0 ] || [ "$include_snapshot" = 1 ] || return 1
     clock_now;read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     read -r pending_drops < "$STATE/dropped" || return 1
     if ! write_pending > "$STATE/pending.new" ||

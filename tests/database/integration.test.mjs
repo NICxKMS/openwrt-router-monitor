@@ -40,6 +40,24 @@ test('latest detail merge never retains a replaced CPU object timestamp',async()
  assert.deepEqual(await merge(previous,{wifi:{bar:9}}),{...previous,wifi:{bar:9}});
  assert.deepEqual(await merge(previous,{cpu:null,cpu_uptime_s:null}),{...previous,cpu:null,cpu_uptime_s:null});
 });
+test('bounded latest cache evicts whole older groups rather than all prior detail',async()=>{
+ const merge=async(a,b)=>(await q('select private.merge_detail($1::jsonb,$2::jsonb) as detail',[JSON.stringify(a),JSON.stringify(b)]))[0].detail;
+ const huge='x'.repeat(14000);
+ let old={};
+ for(const [key,stamp] of [['wifi',10],['service_resources',20],['routing_status',30],['monitor_health',40]]) {
+  old=await merge(old,{[key]:{huge},[key+'_uptime_s']:stamp});
+ }
+ const updated=await merge(old,{qdiscs:[{huge}],qdisc_uptime_s:50});
+ assert.equal(updated.cache_limited,true);
+ assert.equal(updated.wifi,undefined);
+ assert.equal(updated.wifi_uptime_s,undefined);
+ assert.equal(updated.monitor_health_uptime_s,40);
+ assert.equal(updated.qdisc_uptime_s,50);
+ assert.ok(Buffer.byteLength(JSON.stringify(updated))<65536);
+ assert.equal((await merge(updated,{cpu:{cores:{}},cpu_uptime_s:60})).cache_limited,true);
+ const process=await merge({processes:[{}],process_group_omitted_count:4,process_group_omitted_rss_kb:200,processes_uptime_s:12},{processes:[],processes_uptime_s:30});
+ assert.deepEqual(process,{processes:[],processes_uptime_s:30});
+});
 test('archive replacement queues old objects without reverting the new pointer',async()=>{
  const d=(await q('insert into public.devices(owner_id,name) values($1,$2) returning id',[owner,'ARCHIVE TEST FIXTURE']))[0].id;
  const oldPath=d+'/'+crypto.randomUUID()+'.json.gz',newPath=d+'/'+crypto.randomUUID()+'.json.gz';
@@ -263,11 +281,17 @@ test('budget degrades low priority payloads before hard stop and reports dropped
  assert.equal((await rpc('ingest_batch',[token,b])).storage_degraded,true);
  assert.equal((await q('select detail from public.metric_samples where boot_id=$1 and seq=31',[boot]))[0].detail,null);
  assert.equal((await q('select dropped_logs from public.devices where id=$1',[device]))[0].dropped_logs,1);
+ assert.equal((await q('select storage_mode from public.devices where id=$1',[device]))[0].storage_mode,'degraded');
  await db.exec('update private.storage_budget set live_bytes=419430401');
  const count=(await q('select count(*)::int n from public.metric_samples'))[0].n;
  const rejected=await rpc('ingest_batch',[token,batch(32)]); assert.equal(rejected.accepted,false); assert.equal(rejected.reason,'storage_budget');
  assert.equal((await q('select count(*)::int n from public.metric_samples'))[0].n,count);
+ assert.equal((await q('select storage_mode from public.devices where id=$1',[device]))[0].storage_mode,'blocked');
  await q('update private.storage_budget set live_bytes=$1',[baseline]);
+ await rpc('ingest_batch',[token,batch(33)]);
+ assert.equal((await q('select storage_mode from public.devices where id=$1',[device]))[0].storage_mode,'normal');
+ await rpc('ingest_batch',[token,b]);
+ assert.equal((await q('select storage_mode from public.devices where id=$1',[device]))[0].storage_mode,'normal');
 });
 test('catalog enforces RLS, explicit RPC grants, and fixed privileged search paths',async()=>{
  const exposed=await q("select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and not c.relrowsecurity"); assert.deepEqual(exposed,[]);
@@ -733,5 +757,38 @@ test('historical billing omits a mixed cutoff bucket instead of counting later t
   assert.equal(Number(early.current[0].rx_bytes),100);assert.equal(Number(early.current[0].cutoff_omitted_buckets),1);
   const late=await rpc('billing_usage',[id,new Date(start+700000)]);
   assert.equal(Number(late.current[0].rx_bytes),1000);assert.equal(Number(late.current[0].cutoff_omitted_buckets),0);
+ }finally{await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('CPU history weights complete observation windows and labels legacy/mixed means',async()=>{
+ const id=crypto.randomUUID(),credential='9'.repeat(64),session=crypto.randomUUID();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'CPU WEIGHT FIXTURE']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ const start=Math.floor((Date.now()-7200000)/60000)*60000;
+ const make=(seq,end,pct,window)=>({...batch(seq).samples[0],uptime_s:300+end,
+  observed_at:new Date(start+end*1000).toISOString(),cpu_pct:pct,
+  detail:window===undefined?{}:{cpu:{window_s:window}}});
+ const send=async(samples)=>rpc('ingest_batch',[credential,batch(samples.at(-1).seq,{device_id:id,boot_id:session,clock_synced:true,samples})]);
+ const from=new Date(start-4*3600000),to=new Date(start+180000);
+ try {
+  await send([make(1,10,20,10),make(2,40,95,30),make(3,70,20,undefined),make(4,100,95,30)]);
+  await db.exec("select set_config('request.jwt.claim.sub','"+owner+"',false)");
+  let hist=await rpc('history',[id,from,to]);
+  assert.equal(hist.length,2);
+  assert.equal(Number(hist[0].cpu_pct),76.25);
+  assert.equal(hist[0].cpu_mean_method,'window_weighted');
+  assert.equal(Number(hist[1].cpu_pct),57.5);
+  assert.equal(hist[1].cpu_mean_method,'sample_mean');
+  const tail=await rpc('history_tail',[id,from,to,new Date(start)]);
+  assert.deepEqual(tail,hist);
+  const raw=await rpc('history',[id,new Date(start),to]);
+  assert.equal(raw[0].cpu_mean_method,'observation');
+  await send([make(5,110,50,-1)]);
+  hist=await rpc('history',[id,from,to]);
+  assert.equal(hist[1].cpu_mean_method,'sample_mean');
+  assert.equal(Number(hist[1].cpu_pct),55);
+  await q('delete from public.metric_samples where device_id=$1',[id]);
+  const retained=await rpc('history',[id,from,to]);
+  assert.deepEqual(retained,hist);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });

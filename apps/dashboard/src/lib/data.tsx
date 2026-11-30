@@ -180,7 +180,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
     const controller=new AbortController();
     const request=db!
         .from('devices')
-        .select('id,name,model,created_at,last_seen_at,last_boot_id,revoked_at,dropped_samples,dropped_logs,storage_degraded_at,config')
+        .select('id,name,model,created_at,last_seen_at,last_boot_id,revoked_at,dropped_samples,dropped_logs,storage_degraded_at,storage_mode,config')
         .order('created_at');
     const work = withTimeout(typeof request.abortSignal==='function'?request.abortSignal(controller.signal):request)
       .then(({ data, error }) => {

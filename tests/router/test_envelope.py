@@ -213,6 +213,15 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(first['logs'],[])
         self.assertEqual(list((self.state/'queue').glob('*')),[])
 
+    def test_diagnostic_only_batch_can_be_sealed_without_metric_or_log(self):
+        (self.state/'snapshot').write_text(json.dumps({'request_id':'11111111-1111-4111-8111-111111111111','kind':'memory','snapshot':{}})+'\n')
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;diagnostics_enabled=1;remote_diagnostics_enabled=1;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual(body['samples'],[])
+        self.assertEqual(body['logs'],[])
+        self.assertEqual(body['diagnostics']['kind'],'memory')
+        self.assertTrue((self.state/'snapshot.pending').exists())
+        self.assertFalse((self.state/'snapshot').exists())
+
     def test_batch_selection_keeps_limits_order_and_multiline_records(self):
         queue=self.state/'queue';queue.mkdir()
         for i in range(1,15):

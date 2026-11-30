@@ -212,3 +212,11 @@ The health report includes all five scheduled workers, even before their first s
 ### Diagnostic command deadlines
 
 Timed collector commands and the Qualcomm snapshot file reads use BusyBox timeout with a one-second SIGTERM grace period followed by SIGKILL. Existing soft deadlines, output limits and unavailable-result handling remain in place. This protects against a diagnostic executable that ignores SIGTERM, without adding a persistent watchdog. It does not bound the total runtime of a multi-command worker, guarantee termination of uninterruptible kernel I/O, or supervise arbitrary descendant processes. Commands that change service state are outside this diagnostic policy.
+
+### CPU rollups and bounded latest detail
+
+CPU history retains the original sum/count and additionally accumulates valid reported CPU observation windows. A bucket uses a duration-weighted mean only when every non-null CPU reading in that bucket has a valid duration. Legacy and mixed buckets retain an explicitly identified arithmetic sample mean. Each observation belongs to the bucket containing its effective end time, so this is not exact integration across calendar boundaries or missing intervals. Instantaneous memory and temperature readings keep their existing aggregation semantics.
+
+The latest-detail cache retains whole collector generations. Incoming groups always replace their previous generation; on overflow, newer timestamped retained groups take priority within the existing 64 KiB bound. A cache-limited marker remains for the boot after any eviction, so missing diagnostics cannot be confused with zero. No additional history tables or polling requests are required. The cloud storage mode records the last evaluated nonduplicate upload (normal, degraded or blocked), not the instantaneous database budget. Replayed receipts cannot clear a recorded blocked or degraded state.
+
+A permitted pending diagnostic may form a diagnostic-only immutable upload when no metric or log record is ready. This does not fabricate a metric observation; the snapshot acknowledgment follows the existing matching-receipt requirement.

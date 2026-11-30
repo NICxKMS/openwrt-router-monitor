@@ -106,11 +106,12 @@ export function Overview() {
         <div className="notice warn" role="status">
           <strong>Telemetry notice:</strong>{' '}
           {device.storage_degraded_at
-            ? `Last recorded cloud storage guard activation (${date(device.storage_degraded_at, zone, true)}); detail and logs may have been skipped; current guard state is not reported.`
+            ? `Last recorded cloud storage guard activation (${date(device.storage_degraded_at, zone, true)}); detail and logs may have been skipped. ${device.storage_mode==='normal'?'Last evaluated upload was normal.':device.storage_mode==='blocked'?'Last evaluated upload was blocked.':device.storage_mode==='degraded'?'Last evaluated upload omitted detail and logs.':'Latest storage mode unknown.'}`
             : `Cumulative router/cloud drops recorded: ${Number(device.dropped_samples || 0)} samples, ${Number(device.dropped_logs || 0)} logs.`}
         </div>
       )}
 
+      {range.live&&detail.cache_limited===true&&<div className="notice warn" role="status">The bounded latest-detail cache has evicted older collector groups during this boot. Missing detail does not mean zero; wait for the next eligible observation or select historical data.</div>}
       <SectionHeading title={range.live?"Router vitals":"Historical vitals"} description={range.live?undefined:"Last retained observation in the selected window."} />
       <div className="metric-grid">
         <MetricTile icon={Cpu} label="Processor" value={fmt(cpuPct, '%')} detail={`Load 1m: ${fmt(latest?.load1, '', 2)}${coreCount ? ` · ${coreCount} cores` : ''}`}

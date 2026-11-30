@@ -28,4 +28,5 @@ BEGIN{
     if(logs&&close(log_file)!=0)exit 1
     if((samples||logs)&&close(selected_file)!=0)exit 1
     printf "%d %d\n",samples,logs
+    exit 0
 }

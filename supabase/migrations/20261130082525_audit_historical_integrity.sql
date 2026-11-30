@@ -8,7 +8,7 @@ returns jsonb language sql immutable set search_path=pg_catalog as $$
   when key in ('qdiscs','qdisc_status','qdisc_uptime_s') then 'g:qdisc'
   when key in ('cake_tins','cake_tins_uptime_s') then 'g:cake'
   when key in ('memory','cpu_frequency','cpu_softirq','thermal','storage','firewall','services','service_checks','capabilities','detail_uptime_s') then 'g:detail'
-  when key in ('process_accounting','process_groups','processes','processes_cpu','processes_uptime_s') then 'g:process'
+  when key in ('process_accounting','process_groups','processes','processes_cpu','processes_uptime_s','process_group_omitted_count','process_group_omitted_rss_kb','process_group_omitted_pss_kb') then 'g:process'
   when key in ('service_resources','service_resources_uptime_s') then 'g:service'
   when key in ('connectivity','connectivity_uptime_s') then 'g:connectivity'
   when key in ('kernel_capabilities','kernel_capabilities_uptime_s') then 'g:capabilities'
@@ -27,7 +27,7 @@ returns jsonb language sql immutable set search_path=pg_catalog as $$
   when key in ('qdiscs','qdisc_status','qdisc_uptime_s') then 'g:qdisc'
   when key in ('cake_tins','cake_tins_uptime_s') then 'g:cake'
   when key in ('memory','cpu_frequency','cpu_softirq','thermal','storage','firewall','services','service_checks','capabilities','detail_uptime_s') then 'g:detail'
-  when key in ('process_accounting','process_groups','processes','processes_cpu','processes_uptime_s') then 'g:process'
+  when key in ('process_accounting','process_groups','processes','processes_cpu','processes_uptime_s','process_group_omitted_count','process_group_omitted_rss_kb','process_group_omitted_pss_kb') then 'g:process'
   when key in ('service_resources','service_resources_uptime_s') then 'g:service'
   when key in ('connectivity','connectivity_uptime_s') then 'g:connectivity'
   when key in ('kernel_capabilities','kernel_capabilities_uptime_s') then 'g:capabilities'
@@ -40,11 +40,33 @@ returns jsonb language sql immutable set search_path=pg_catalog as $$
   when key in ('monitor_health','monitor_health_uptime_s') then 'g:monitor'
   when key in ('package_dependencies','package_dependency_omitted') then 'g:packages'
   else 'k:'||key end as grp from jsonb_each(coalesce(nullif(p_new,'null'::jsonb),'{}'::jsonb))),
- merged as (select coalesce(jsonb_object_agg(key,value),'{}'::jsonb) detail from (
-  select key,value from previous p where not exists(select 1 from incoming i where i.grp=p.grp)
-  union all select key,value from incoming
- ) fragments)
- select case when octet_length(detail::text)<=65536 then detail else coalesce(nullif(p_new,'null'::jsonb),'{}'::jsonb) end from merged
+ eligible as (
+  select p.key,p.value,p.grp from previous p where key<>'cache_limited'
+   and not exists(select 1 from incoming i where i.grp=p.grp)
+ ), fresh as (
+  select coalesce(jsonb_object_agg(key,value),'{}'::jsonb) detail from incoming where key<>'cache_limited'
+ ), merged as (
+  select coalesce(jsonb_object_agg(key,value),'{}'::jsonb) detail from (
+   select key,value from eligible union all select key,value from incoming where key<>'cache_limited'
+  ) fragments
+ ), candidates as (
+  select grp,jsonb_object_agg(key,value) detail,
+    max(case when key like '%uptime_s' and jsonb_typeof(value)='number' then (value::text)::numeric end) stamp
+  from eligible group by grp
+ ), ranked as (
+  select candidates.*,sum(octet_length(candidates.detail::text)) over(order by stamp desc nulls last,grp) used
+  from candidates
+ ), retained as (
+  select ranked.detail from ranked,fresh
+  where ranked.used+octet_length(fresh.detail::text)<=65500
+ ), combined as (
+  select key,value from fresh cross join lateral jsonb_each(fresh.detail)
+  union all select key,value from retained cross join lateral jsonb_each(retained.detail)
+ )
+ select case when octet_length(merged.detail::text)<=65500
+  then merged.detail || case when p_old->'cache_limited'='true'::jsonb then '{"cache_limited":true}'::jsonb else '{}'::jsonb end
+  else (select coalesce(jsonb_object_agg(key,value),'{}'::jsonb) from combined)||'{"cache_limited":true}'::jsonb end
+ from merged
 $$;
 
 create or replace function public.historical_snapshot(p_device_id uuid,p_from timestamptz,p_to timestamptz)
@@ -66,7 +88,7 @@ begin
   when j.key in ('qdiscs','qdisc_status','qdisc_uptime_s') then 'g:qdisc'
   when j.key in ('cake_tins','cake_tins_uptime_s') then 'g:cake'
   when j.key in ('memory','cpu_frequency','cpu_softirq','thermal','storage','firewall','services','service_checks','capabilities','detail_uptime_s') then 'g:detail'
-  when j.key in ('process_accounting','process_groups','processes','processes_cpu','processes_uptime_s') then 'g:process'
+  when j.key in ('process_accounting','process_groups','processes','processes_cpu','processes_uptime_s','process_group_omitted_count','process_group_omitted_rss_kb','process_group_omitted_pss_kb') then 'g:process'
   when j.key in ('service_resources','service_resources_uptime_s') then 'g:service'
   when j.key in ('connectivity','connectivity_uptime_s') then 'g:connectivity'
   when j.key in ('kernel_capabilities','kernel_capabilities_uptime_s') then 'g:capabilities'

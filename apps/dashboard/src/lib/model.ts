@@ -10,6 +10,7 @@ export interface Device {
   dropped_samples?: number;
   dropped_logs?: number;
   storage_degraded_at?: string | null;
+  storage_mode?: 'normal' | 'degraded' | 'blocked' | null;
   config: Record<string, unknown>;
 }
 export interface AlertRecord {
@@ -33,6 +34,7 @@ export interface Sample {
   cpu_pct: number | null;
   cpu_min?: number | null;
   cpu_max?: number | null;
+  cpu_mean_method?: 'window_weighted' | 'sample_mean' | 'observation' | 'unavailable';
   load1?: number | null;
   mem_available_kb: number | null;
   mem_total_kb?: number | null;

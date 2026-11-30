@@ -127,3 +127,13 @@ it('allows panning to small remaining gaps at either edge',()=>{
  emit(99,100-1e-10);
  expect(screen.getByRole<HTMLButtonElement>('button',{name:'Edge later data'}).disabled).toBe(true);
 });
+
+it('discloses CPU averaging method in each rollup tooltip',()=>{
+ const base={received_at:'2026-11-25T00:00:00Z',cpu_pct:50,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null,sample_count:2};
+ render(<Chart data={[{...base,cpu_mean_method:'window_weighted'}]} metric="cpu_pct"/>);
+ let option=mock.setOption.mock.lastCall?.[0];
+ expect(option.tooltip.formatter([{axisValue:Date.parse(base.received_at),data:option.series.at(-1).data[0]}])).toContain('window-weighted mean');
+ render(<Chart data={[{...base,cpu_mean_method:'sample_mean'}]} metric="cpu_pct"/>);
+ option=mock.setOption.mock.lastCall?.[0];
+ expect(option.tooltip.formatter([{axisValue:Date.parse(base.received_at),data:option.series.at(-1).data[0]}])).toContain('sample mean; durations unavailable');
+});

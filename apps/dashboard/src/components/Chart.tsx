@@ -35,6 +35,7 @@ export interface CompareData {
 }
 
 interface SeriesPointMeta {
+  cpuMeanMethod?: Sample["cpu_mean_method"];
   value: [number, number | null];
   sampleCount?: number;
   elapsedS?: number | null;
@@ -58,6 +59,7 @@ function seriesPoints(
         x,
         y: extract(d),
         sampleCount: num(d.sample_count) ?? undefined,
+        cpuMeanMethod: d.cpu_mean_method,
         elapsedS: num(d.elapsed_s),
       };
     })
@@ -84,6 +86,7 @@ function seriesPoints(
     out.push({
       value: [curr.x, curr.y],
       sampleCount: curr.sampleCount,
+      cpuMeanMethod: curr.cpuMeanMethod,
       elapsedS: curr.elapsedS,
       ...(isolated ? { showSymbol: true, symbolSize: 5 } : {}),
     });
@@ -514,6 +517,11 @@ export default function Chart({
               const elapsedS = first.data?.elapsedS;
               const metaParts: string[] = [];
               if (sampleCount && sampleCount > 1) metaParts.push(`${sampleCount} samples in bucket`);
+              if (metric === 'cpu_pct' || (isCompare && compare?.metric === 'cpu_pct')) {
+                const method=first.data?.cpuMeanMethod;
+                if(method==='window_weighted')metaParts.push('CPU window-weighted mean (by interval end)');
+                else if(method==='sample_mean'||(!method && (sampleCount??0)>1))metaParts.push('CPU sample mean; durations unavailable');
+              }
               if (elapsedS && elapsedS > 0 && (metric === 'network_mbps' || metric === 'network_mib')) {
                 metaParts.push(`interval ${durationShort(elapsedS)}`);
               }
