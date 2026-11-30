@@ -413,7 +413,7 @@ async function readDailyTraffic(deviceId: string, fromDay: string, throughDay: s
 }
 
 export function Network() {
-  const { device, range, latest, history, refreshAt } = useMonitor();
+  const { device, range, latest, history, refreshAt, snapshotAnchor } = useMonitor();
   const [dailyView,setDailyView]=useState<'days'|'interfaces'>('days');
   const [dailyScope,setDailyScope]=useState(()=>!range.live&&location.hash==='#Network/Daily%20internet%20usage'?'selected':'30');
   const {query:cycleQuery,billing,currentBilling,currentTotals,previousTotals,cycleBytes,quotaPct,quotaEstimated,quotaGb,timezone:billingTimezone,cycleStartStr,cycleEndStr}=useBillingSummary();
@@ -422,11 +422,11 @@ export function Network() {
     const parts=dayFormatter.formatToParts(new Date(value));
     return ['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
   };
-  const asOfDay=localDay(refreshAt);
+  const asOfDay=localDay(snapshotAnchor??refreshAt);
   const throughDay=dailyScope==='selected'?localDay(Date.parse(range.to)-1):asOfDay;
   // Calendar arithmetic on date labels, not 24-hour local instants (DST safe).
   const fromDay=dailyScope==='selected'?localDay(range.from):new Date(Date.parse(throughDay+'T00:00:00Z')-(Number(dailyScope)-1)*86400000).toISOString().slice(0,10);
-  const summaryBucket=summaryRefreshBucket(refreshAt);
+  const summaryBucket=summaryRefreshBucket(snapshotAnchor??refreshAt);
   const q = useQuery(
     (signal) => readDailyTraffic(device!.id, fromDay, throughDay,signal),
     [device?.id, dailyScope,billingTimezone,fromDay,throughDay],
@@ -483,7 +483,7 @@ export function Network() {
           />
         ) : (
           <Stat
-            label={displayedDay===asOfDay?"Today consumed":"Selected day consumed"}
+            label={displayedDay===asOfDay?(snapshotAnchor!=null?"Snapshot day consumed":"Today consumed"):"Selected day consumed"}
             value={bytes(displayedDayTraffic?.total)}
             sub={displayedDayTraffic ? `${displayedDay===asOfDay?'':displayedDay+' · '}↓ ${bytes(displayedDayTraffic.rx)} · ↑ ${bytes(displayedDayTraffic.tx)}${displayedDayTraffic.total === null ? ' · incomplete data' : ''}` : `No usage observations for ${displayedDay}`}
           />
@@ -494,7 +494,7 @@ export function Network() {
         description={`Billing cycle ${cycleStartStr} → ${cycleEndStr} (end exclusive), ${billingTimezone}. Decimal GB matches ISP quota units.`}>
         <div className="billing-total">
           <strong>{fmt(cycleBytes === null ? null : cycleBytes / 1e9, ' GB', 2)}{quotaGb > 0 ? ` used of ${quotaGb} GB` : ' observed in this cycle'}</strong>
-          <span className="small muted">Current billing cycle, independent of history selection · refreshes about every two minutes in live view; observed counters, not ISP billing meter</span>
+          <span className="small muted">{import.meta.env.VITE_MONITOR_CHANNEL==='beta'?'Billing at recorded preview cutoff; observed counters, not ISP billing meter':'Current billing cycle, independent of history selection · refreshes about every two minutes in live view; observed counters, not ISP billing meter'}</span>
         </div>
         {cycleQuery.refreshError && <p className="notice danger" role="alert">{cycleQuery.refreshError}</p>}
         {cycleQuery.loading ? <p className="small muted" role="status">Loading billing-cycle quota usage…</p>

@@ -70,6 +70,15 @@ export const nowRange = (hours = 6): TimeRange => {
   return {from:new Date(now-hours*3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours};
 };
 
+/** Frozen preview presets use the recorded contact, not the browser clock. */
+export function snapshotAnchor(device:Device|null):number|null {
+  const value=Date.parse(device?.last_seen_at??device?.created_at??'');
+  return Number.isFinite(value)?value+1:null;
+}
+export function snapshotRange(anchor:number,hours=6):TimeRange {
+  return {from:new Date(anchor-hours*3600000).toISOString(),to:new Date(anchor).toISOString(),live:false,hours};
+}
+
 /** Match the server's whole-window rollup selection, not the range preset label. */
 export function historyResolution(from:number,to:number,now:number):number{
   const day=86400000,span=to-from;

@@ -9,7 +9,7 @@ const boot='10000000-0000-4000-8000-000000000001';
 const token='a'.repeat(64);
 let device;
 const q=async(sql,params=[]) => (await db.query(sql,params)).rows;
-const rpc=async(name,args) => ['history','history_tail'].includes(name) ? q(`select * from public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')})`,args) : (await q(`select public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) as result`,args))[0].result;
+const rpc=async(name,args) => ['history','history_tail','history_frozen'].includes(name) ? q(`select * from public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')})`,args) : (await q(`select public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) as result`,args))[0].result;
 const batch=(seq, extras={})=>({schema_version:1,device_id:device,boot_id:boot,batch_id:crypto.randomUUID(),sent_at:null,clock_synced:false,samples:[{seq,uptime_s:seq*10,observed_at:null,cpu_pct:50,load1:null,mem_total_kb:100000,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:10,interfaces:[{name:'wan',role:'wan',rx_bytes:'100',tx_bytes:'200',rx_delta:100,tx_delta:200,elapsed_s:10,reset:false},{name:'usb0',role:'usbwan',rx_bytes:'30',tx_bytes:'40',rx_delta:30,tx_delta:40,elapsed_s:10,reset:false}]}],logs:[],...extras});
 before(async()=>{
  db=new PGlite();
@@ -104,10 +104,10 @@ test('service operations and notification retry/claim work; maintenance keeps ad
  await rpc('maintenance',[]);
  assert.equal((await q('select sum(sample_count)::int n from public.metric_rollups where resolution_s=60'))[0].n,2);
  const usage=await rpc('resource_usage',[]); assert.ok(usage.database_bytes>0);
- await db.exec(`update public.devices set last_seen_at=now()-interval '10 minutes' where id='${device}'`);
+ await db.exec(`update public.devices set last_seen_at=now()-interval '10 minutes',config=config||jsonb_build_object('notifications_enabled',true)::jsonb where id='${device}'`);
  await rpc('maintenance',[]);
  assert.equal((await q("select count(*)::int n from public.alerts where rule_key='offline' and resolved_at is null"))[0].n,1);
- const notifications=await rpc('claim_notification_attempts',[20]); assert.ok(notifications.length>=1);
+ const notifications=await rpc('claim_notification_attempts',[20,owner]); assert.ok(notifications.length>=1);
  await rpc('finish_notification',[notifications[0].id,notifications[0].attempts,false,'fixture failure']);
  assert.equal((await q('select attempts from private.notification_queue where id=$1',[notifications[0].id]))[0].attempts,1);
 });
@@ -152,10 +152,10 @@ test('archive cleanup never leases a path still referenced by diagnostic metadat
 });
 test('an expired notification attempt cannot finish a newer claim',async()=>{
  await db.exec('update private.notification_queue set available_at=now()-interval \'1 second\',claimed_until=null,last_error=null where delivered_at is null');
- const [first]=await rpc('claim_notification_attempts',[1]);
+ const [first]=await rpc('claim_notification_attempts',[1,owner]);
  assert.ok(first);
  await q("update private.notification_queue set claimed_until=now()-interval '1 second' where id=$1",[first.id]);
- const [second]=await rpc('claim_notification_attempts',[1]);
+ const [second]=await rpc('claim_notification_attempts',[1,owner]);
  assert.equal(second.id,first.id);
  assert.equal(second.attempts,first.attempts+1);
  await rpc('finish_notification',[first.id,first.attempts,false,'stale failure']);
@@ -811,4 +811,83 @@ test('legacy billing cutoff excludes possible cross-boundary contributions',asyn
   const later=await rpc('billing_usage',[id,new Date(start+1800000)]);
   assert.equal(Number(later.current[0].rx_bytes),1000);
  }finally{await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('frozen history chooses retained raw and rollup tiers independently of wall-clock age',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'FROZEN HISTORY FIXTURE') returning id",[owner]))[0].id;
+ const t=Date.UTC(2024,5,15,12,0), time=(sec)=>new Date(t+sec*1000);
+ try{
+  for(const [seq,offset,cpu] of [[1,10,20],[2,70,80]]){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct) values($1,$2,$3,$4,$5,$6)',[id,boot,seq,time(offset),offset,cpu]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  }
+  await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'`);
+  const raw=await rpc('history_frozen',[id,time(0),time(120)]);
+  assert.deepEqual(raw.map(x=>[new Date(x.bucket).valueOf(),x.cpu_pct]),[[+time(10),20],[+time(70),80]]);
+  const retained=await rpc('raw_retention',[id]);
+  assert.equal(Number(retained.sample_count),2);
+  assert.equal(+new Date(retained.first_effective_at),+time(10));
+  assert.equal(+new Date(retained.last_effective_at),+time(70));
+  await db.exec('reset role');
+  await q('delete from public.metric_samples where device_id=$1 and seq=1',[id]);
+  await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'`);
+  const minute=await rpc('history_frozen',[id,time(0),time(120)]);
+  assert.deepEqual(minute.map(x=>[+new Date(x.bucket),x.cpu_pct]),[[+time(0),20],[+time(60),80]]);
+  await db.exec('reset role');
+  await q('delete from public.metric_rollups where device_id=$1 and resolution_s=60',[id]);
+  await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'`);
+  const coarse=await rpc('history_frozen',[id,time(0),time(120)]);
+  assert.equal(coarse.length,1);
+  assert.equal(coarse[0].cpu_pct,50);
+  assert.equal(Number(coarse[0].sample_count),2);
+  await db.exec(`set request.jwt.claim.sub='${other}'`);
+  await assert.rejects(rpc('history_frozen',[id,time(0),time(120)]),{code:'42501'});
+  await assert.rejects(rpc('raw_retention',[id]),{code:'42501'});
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+test('notification eligibility is opt-in, owner-scoped, age-limited and never replays pre-opt-in incidents',async()=>{
+ const a=(await q("insert into public.devices(owner_id,name) values($1,'NOTIFY A') returning id",[owner]))[0].id;
+ const b=(await q("insert into public.devices(owner_id,name,config) values($1,'NOTIFY B',jsonb_build_object('notifications_enabled',true)) returning id",[other]))[0].id;
+ const count=async(id)=>(await q('select count(*)::int n from private.notification_queue where device_id=$1',[id]))[0].n;
+ const open=async(id,key)=>q("select private.set_alert($1,$2,true,'fixture')",[id,key]);
+ try{
+  await open(a,'before');
+  assert.equal(await count(a),0);
+  assert.equal((await q('select count(*)::int n from public.alerts where device_id=$1',[a]))[0].n,1);
+  await q("update public.devices set config=config||jsonb_build_object('notifications_enabled',true)::jsonb where id=$1",[a]);
+  await q("select private.set_alert($1,'before',false,'recovered')",[a]);
+  assert.equal(await count(a),0);
+  await open(a,'eligible');
+  await open(a,'expired');
+  await q("update private.notification_queue set created_at=now()-interval '25 hours' where device_id=$1 and alert_id=(select id from public.alerts where device_id=$1 and rule_key='expired')",[a]);
+  await open(b,'other-owner');
+  assert.equal(await count(b),1);
+  const claimed=await rpc('claim_notification_attempts',[50,owner]);
+  assert.ok(claimed.some(n=>n.device_id===a));
+  assert.ok(claimed.every(n=>n.owner_id===owner));
+  assert.equal(claimed.filter(n=>n.device_id===a).length,1);
+  const otherRows=await rpc('claim_notification_attempts',[50,other]);
+  assert.deepEqual(otherRows.map(n=>n.device_id),[b]);
+  assert.deepEqual(await rpc('claim_notification_attempts',[50]),[]);
+  await q("update public.devices set config=config||jsonb_build_object('notifications_enabled',false)::jsonb where id=$1",[a]);
+  await open(a,'disabled');
+  assert.equal(await count(a),2);
+  await q("update public.devices set config=config||jsonb_build_object('notifications_enabled',true)::jsonb where id=$1",[a]);
+  await q("update private.notification_queue set claimed_until=null,available_at=now() where device_id=$1",[a]);
+  assert.ok((await rpc('claim_notification_attempts',[50,owner])).every(n=>n.device_id!==a));
+  await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'`);
+  await assert.rejects(rpc('claim_notification_attempts',[50,owner]),/permission denied/);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id in ($1,$2)',[a,b]);}
+});
+
+test('billing remains readable at an old retained contact date',async()=>{
+ const t=new Date('2024-06-15T12:00:00Z'),cutoff=new Date(+t+3600000);
+ const id=(await q("insert into public.devices(owner_id,name,last_seen_at,config) values($1,'OLD BILLING',$2,jsonb_build_object('billing_timezone','UTC')) returning id",[owner,cutoff]))[0].id;
+ try{
+  await q("insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s,latest_interval_end) values($1,$2,'wan','wan',100,50,60,$3)",[id,t,new Date(+t+60000)]);
+  await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'`);
+  const billing=await rpc('billing_usage',[id,cutoff]);
+  assert.equal(billing.cycle_start,'2024-06-01');
+  assert.equal(Number(billing.current[0].rx_bytes),100);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });

@@ -204,7 +204,7 @@ export function Overview() {
 
 function BillingPreview(){
   const {query,cycleBytes,quotaGb,quotaPct,quotaEstimated,cycleStartStr,cycleEndStr,timezone,currentTotals}=useBillingSummary();
-  return <Card title="Internet usage this cycle" className="billing-preview" description="Current billing cycle · independent of the selected history window">
+  return <Card title="Internet usage this cycle" className="billing-preview" description={import.meta.env.VITE_MONITOR_CHANNEL==='beta'?'Billing cycle at recorded preview cutoff':'Current billing cycle · independent of the selected history window'}>
     <QueryState {...query} empty={cycleBytes===null&&!currentTotals} emptyTitle="No billing usage yet" emptyMessage="Usage appears after WAN observations are collected.">
       <div className="billing-preview-number">{fmt(cycleBytes===null?null:cycleBytes/1e9,' GB',2)} <small>{quotaGb>0?'of '+quotaGb+' GB':'observed'}</small></div>
       {quotaPct!==null&&<ProgressBar percent={quotaPct} label="Current billing quota used" valueLabel={fmt(quotaPct,'%')}/>}

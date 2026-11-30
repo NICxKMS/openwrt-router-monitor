@@ -12,7 +12,7 @@ const device={id:'device-a',name:'Home',config:{},created_at:'2026-11-25T00:00:0
 function Probe(){const s=useMonitor();return <div><p>{s.device?.name||'none'}</p><p>{s.history.length} samples</p><p>CPU {s.latest?.cpu_pct}</p><p>Live CPU {s.liveLatest?.cpu_pct}</p><button onClick={()=>s.setRange({from:'2026-11-24T00:00:00Z',to:'2026-11-24T02:00:00Z',live:false,hours:0})}>Historical window</button><button onClick={()=>s.setPaused(!s.paused)}>Toggle pause</button><button onClick={()=>s.setTheme(s.theme==='dark'?'light':'dark')}>Toggle theme</button></div>;}
 const session={user:{id:'owner-a'}} as Session;
 beforeEach(()=>{vi.clearAllMocks();localStorage.clear();Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});mock.from.mockImplementation((name:string)=>{const builder:Record<string,unknown>={maybeSingle:()=>Promise.resolve({data:name==='metric_samples'?{cpu_pct:9,effective_at:'2026-11-24T01:00:00Z',seq:9}:{cpu_pct:3},error:null}),then:(resolve:(v:unknown)=>unknown,reject:(e:unknown)=>unknown)=>Promise.resolve({data:name==='devices'?[device]:[],error:null}).then(resolve,reject)};for(const method of ['select','eq','is','gte','lt','order','limit'])builder[method]=(...args:unknown[])=>{mock.queries(name,method,...args);return builder;};return builder;});mock.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='historical_snapshot'?{cpu_pct:9,effective_at:'2026-11-24T01:00:00Z',seq:9}:[{cpu_pct:3}],error:null}));mock.on.mockReturnValue({subscribe:mock.subscribe});mock.subscribe.mockReturnValue({id:'channel'});mock.channel.mockReturnValue({on:mock.on});});
-afterEach(()=>{cleanup();vi.useRealTimers();});
+afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllEnvs();});
 describe('latest-only live subscription',()=>{
  it('aligns historical snapshots to effective chart time with a deterministic sequence tie-break',async()=>{render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('CPU 3')).toBeTruthy());act(()=>screen.getByText('Historical window').click());await waitFor(()=>expect(screen.getByText('CPU 9')).toBeTruthy());expect(screen.getByText('Live CPU 3')).toBeTruthy();expect(mock.rpc).toHaveBeenCalledWith('historical_snapshot',{p_device_id:'device-a',p_from:'2026-11-24T00:00:00Z',p_to:'2026-11-24T02:00:00Z'});});
  it('subscribes to the selected router latest row and fetches owner history',async()=>{render(<MonitorProvider session={session}><Probe/></MonitorProvider>);await waitFor(()=>expect(screen.getByText('Home')).toBeTruthy());await waitFor(()=>expect(screen.getByText('1 samples')).toBeTruthy());expect(mock.on).toHaveBeenCalledWith('postgres_changes',{event:'*',schema:'public',table:'device_latest',filter:'device_id=eq.device-a'},expect.any(Function));expect(mock.rpc).toHaveBeenCalledWith('history',expect.objectContaining({p_device_id:'device-a'}));});
@@ -244,4 +244,28 @@ it('retries a failed section locally without requiring a global refresh',async()
  await waitFor(()=>expect(screen.getByText('7')).toBeTruthy());
  expect(query).toHaveBeenCalledTimes(2);
  expect(mock.rpc).not.toHaveBeenCalled();
+});
+
+it('anchors Beta presets to recorded contact and never polls or subscribes',async()=>{
+ vi.stubEnv('VITE_MONITOR_CHANNEL','beta');
+ vi.useFakeTimers();
+ const initial=mock.from.getMockImplementation()!;
+ const contact='2025-06-15T12:00:00.000Z';
+ mock.from.mockImplementation((name:string)=>{
+   if(name!=='devices')return initial(name);
+   const builder={select:()=>builder,order:()=>builder,then:(resolve:(v:unknown)=>unknown)=>Promise.resolve({data:[{...device,last_seen_at:contact}],error:null}).then(resolve)};
+   return builder;
+ });
+ function FrozenProbe(){const s=useMonitor();return <><span>{s.range.to}</span><span>{String(s.range.live)}</span><button onClick={()=>s.setRange({from:new Date().toISOString(),to:new Date().toISOString(),live:true,hours:1})}>One hour</button></>;}
+ render(<MonitorProvider session={session}><FrozenProbe/></MonitorProvider>);
+ await act(async()=>{await vi.advanceTimersByTimeAsync(0);});
+ expect(screen.getByText('2025-06-15T12:00:00.001Z')).toBeTruthy();
+ expect(screen.getByText('false')).toBeTruthy();
+ expect(mock.rpc).toHaveBeenCalledWith('history_frozen',{p_device_id:'device-a',p_from:'2025-06-15T06:00:00.001Z',p_to:'2025-06-15T12:00:00.001Z'});
+ const calls=mock.rpc.mock.calls.length;
+ await act(async()=>{await vi.advanceTimersByTimeAsync(120000);});
+ expect(mock.rpc.mock.calls.length).toBe(calls);
+ expect(mock.channel).not.toHaveBeenCalled();
+ await act(async()=>{screen.getByText('One hour').click();await vi.advanceTimersByTimeAsync(0);});
+ expect(mock.rpc).toHaveBeenCalledWith('history_frozen',{p_device_id:'device-a',p_from:'2025-06-15T11:00:00.001Z',p_to:'2025-06-15T12:00:00.001Z'});
 });

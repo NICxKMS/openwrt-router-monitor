@@ -17,16 +17,17 @@ export function billingTotals(values:Row[]){
  * Use the intentional refresh clock so paused and hidden views do not poll.
  */
 export function useBillingSummary(){
-  const {device,liveLatest,refreshAt}=useMonitor();
+  const {device,liveLatest,refreshAt,snapshotAnchor}=useMonitor();
+  const billingClock=snapshotAnchor??refreshAt;
   const timezone=resolveTimezone(device?.config.billing_timezone,routerTimezone(liveLatest));
   const billingDay=Math.min(31,Math.max(1,num(device?.config.billing_day)??1));
   const quotaGb=num(device?.config.monthly_quota_gb)??0;
   const formatter=useMemo(()=>new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}),[timezone]);
-  const parts=formatter.formatToParts(new Date(refreshAt));
+  const parts=formatter.formatToParts(new Date(billingClock));
   const asOfDay=['year','month','day'].map(key=>parts.find(p=>p.type===key)?.value).join('-');
   const query=useQuery(
-    signal=>{const request=db!.rpc('billing_usage',{p_device_id:device!.id});return typeof request.abortSignal==='function'?request.abortSignal(signal):request;},
-    [device?.id,billingDay,timezone,asOfDay],[summaryRefreshBucket(refreshAt)],
+    signal=>{const request=db!.rpc('billing_usage',{p_device_id:device!.id,...(snapshotAnchor!=null?{p_as_of:new Date(snapshotAnchor).toISOString()}:{})});return typeof request.abortSignal==='function'?request.abortSignal(signal):request;},
+    [device?.id,billingDay,timezone,asOfDay,snapshotAnchor],[summaryRefreshBucket(billingClock)],
   );
   const ready=query.isCurrent&&!query.loading&&!query.error;
   const billing=ready?object(query.data):{};

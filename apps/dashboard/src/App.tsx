@@ -344,14 +344,16 @@ function Shell() {
   const seenAt=latestSeen(device,liveLatest);
   const seen = seenAt ? Date.parse(seenAt) : null;
   const freshness = freshnessCadence(device?.config??{},liveLatest);
-  const online = seen!==null && Date.now()-seen<freshness.deadlineMs;
-  const canGoForward=!range.live&&Date.parse(range.to)<Date.now();
+  const beta=import.meta.env.VITE_MONITOR_CHANNEL==='beta';
+  const snapshotEnd=state.snapshotAnchor??Date.now();
+  const online = !beta && seen!==null && Date.now()-seen<freshness.deadlineMs;
+  const canGoForward=!range.live&&Date.parse(range.to)<snapshotEnd;
   const windowLabel=range.live?range.hours===0.25?'15m':range.hours===168?'7d':range.hours===720?'30d':range.hours+'h':'Historical';
   const hasCriticalAlert = openAlerts.some((a) => a.severity === 'critical');
 
   const shift = (direction: number) => {
     const span = Date.parse(range.to) - Date.parse(range.from);
-    const end=direction>0?Math.min(Date.now(),Date.parse(range.to)+span):Date.parse(range.to)-span;
+    const end=direction>0?Math.min(snapshotEnd,Date.parse(range.to)+span):Date.parse(range.to)-span;
     setRange({
       ...range,
       from: new Date(end-span).toISOString(),
@@ -488,7 +490,7 @@ function Shell() {
               <div className="device-strip">
                 <span className={`badge ${device.revoked_at ? 'bad' : paused?'warn':online ? 'good' : 'warn'}`}>
                   <span className="status-dot" />
-                  {device.revoked_at ? 'Revoked' : paused?'Updates paused':online ? 'Recent contact' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
+                  {device.revoked_at ? 'Revoked' : beta?'Frozen preview':paused?'Updates paused':online ? 'Recent contact' : seenAt ? `Offline (${relativeAge(seenAt)})` : 'Awaiting first contact'}
                 </span>
                 <strong>{device.name}</strong>
                 <span className="muted small device-model">{device.model || 'Model not reported'}</span>
@@ -515,7 +517,7 @@ function Shell() {
                 <div className="segmented" aria-label="Time window">
                   {[0.25, 1, 6, 24, 168, 720].map((h) => (
                     <button
-                      aria-pressed={range.live && range.hours === h}
+                      aria-pressed={(range.live || (beta&&Date.parse(range.to)===snapshotEnd)) && range.hours === h}
                       key={h}
                       onClick={() => {
                         setReturnContext(null);setRange(nowRange(h));
@@ -525,7 +527,7 @@ function Shell() {
                       {h === 0.25 ? '15m' : h === 168 ? '7d' : h === 720 ? '30d' : h + 'h'}
                     </button>
                   ))}
-                  <button aria-pressed={!range.live || custom} aria-expanded={custom} onClick={toggleCustom}>
+                  <button aria-pressed={(!range.live&&(!beta||range.hours===0||Date.parse(range.to)!==snapshotEnd)) || custom} aria-expanded={custom} onClick={toggleCustom}>
                     Custom <ChevronDown size={12} aria-hidden="true"/>
                   </button>
                 </div>
@@ -545,9 +547,9 @@ function Shell() {
                 </div></> : <span className="small muted management-caption">{page==='Firmware comparison'?'Select boot sessions and uptime windows below.':page==='Alerts'?'Current incidents and retained alert history.':'Router configuration and display preferences.'}</span>}
                 <div className="strip-spacer" />
                 <div className="toolbar-right">
-                  <Button aria-pressed={paused} onClick={() => setPaused(!paused)} title={paused?'Resume automatic updates':'Pause automatic updates'}>
+                  {!beta&&<Button aria-pressed={paused} onClick={() => setPaused(!paused)} title={paused?'Resume automatic updates':'Pause automatic updates'}>
                     {paused ? <Play size={14} /> : <Pause size={14} />} <span>{paused ? 'Resume' : 'Pause'}</span>
-                  </Button>
+                  </Button>}
                   <ActionButton
                     aria-label="Refresh observations"
                     pendingLabel="Refreshing…"
@@ -570,8 +572,8 @@ function Shell() {
                       setRangeError('Choose valid, unambiguous times in '+zone+'. During a daylight-saving transition, use UTC in Settings if needed.');
                       return;
                     }
-                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)>Date.now()||Date.parse(end)-Date.parse(start)>400*86400000){
-                      setRangeError('Choose an end time after the start, no later than now, with a maximum range of 400 days.');
+                    if(Date.parse(start)>=Date.parse(end)||Date.parse(end)>snapshotEnd||Date.parse(end)-Date.parse(start)>400*86400000){
+                      setRangeError('Choose an end time after the start, no later than '+(beta?'the recorded preview cutoff':'now')+', with a maximum range of 400 days.');
                       return;
                     }
                     setRangeError('');
@@ -607,7 +609,7 @@ function Shell() {
                 <div className="history-banner" role="status">
                   <Clock size={15} />
                   <span>
-                    <strong>Historical window:</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Showing retained observations, not current readings. Current alerts and billing remain independent.
+                    <strong>{beta?'Frozen preview window:':'Historical window:'}</strong> {date(range.from, zone, true)} to {date(range.to, zone, true)}. Showing retained observations, not current readings. {beta?'Alerts reflect retained incident state; billing uses the recorded preview cutoff.':'Current alerts and billing remain independent.'}
                   </span>
                   {investigation&&<Button variant="outline" onClick={restoreInvestigation}>Restore previous view</Button>}
                   <Button
@@ -618,7 +620,7 @@ function Shell() {
                       setCustom(false);setRangeControlsOpen(false);
                     }}
                   >
-                    Return to Live
+                    {beta?'Return to snapshot':'Return to Live'}
                   </Button>
                 </div>
               )}

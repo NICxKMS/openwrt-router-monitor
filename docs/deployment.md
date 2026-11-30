@@ -74,3 +74,7 @@ Test using a temporary CPU rule below the current measured usage with a short su
 ## 6. GitHub Actions
 
 The standalone monitor CI validates pull requests and pushes to `main`. See the [monitor release policy](releases.md) for the two channels, environment configuration and first Stable verification. The existing production deployment remains in place during cutover.
+
+### Telegram opt-in and delivery migration
+
+After configuring the private Telegram destination, explicitly enable **Opt in to Telegram alerts** in each desired router's Collection & billing settings. The default is off; dashboard alerts continue independently. Only incidents opened after the latest opt-in are queued. The delivery claim is restricted to the configured owner and excludes disabled/revoked routers, pre-opt-in entries, exhausted attempts and entries older than 24 hours. Previously leased deliveries can still finish during their short lease. Pending but ineligible historical rows are removed by the existing retention maintenance; project usage distinguishes total pending rows from policy-eligible rows (the latter does not prove a destination is configured). No additional scheduler is required. Apply the new migration before deploying the matching Worker; the legacy unscoped claim returns an empty result during the transition, preventing accidental sends. Existing installations must explicitly opt in after the migration.

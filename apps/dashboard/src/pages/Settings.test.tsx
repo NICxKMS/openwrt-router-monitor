@@ -3,8 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import React from 'react';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-const mock=vi.hoisted(()=>({api:vi.fn(),refresh:vi.fn(),deviceId:'device-a',intervals:{} as Record<string,number>,clients:[] as {client_id:string;name:string}[]}));
-vi.mock('../lib/client',()=>({ownerApi:mock.api,db:{from:(table:string)=>{const b:Record<string,unknown>={then:(resolve:(v:unknown)=>unknown)=>Promise.resolve({data:table==='client_names'?mock.clients:[],error:null}).then(resolve)};for(const key of ['select','eq','order','limit'])b[key]=()=>b;return b;}}}));
+const mock=vi.hoisted(()=>({api:vi.fn(),rpc:vi.fn(),refresh:vi.fn(),deviceId:'device-a',intervals:{} as Record<string,number>,clients:[] as {client_id:string;name:string}[]}));
+vi.mock('../lib/client',()=>({ownerApi:mock.api,db:{rpc:mock.rpc,from:(table:string)=>{const b:Record<string,unknown>={then:(resolve:(v:unknown)=>unknown)=>Promise.resolve({data:table==='client_names'?mock.clients:[],error:null}).then(resolve)};for(const key of ['select','eq','order','limit'])b[key]=()=>b;return b;}}}));
 vi.mock('../lib/data',async importOriginal=>({...await importOriginal<typeof import('../lib/data')>(),useMonitor:()=>({device:{id:mock.deviceId,name:'Home',config:{buffer_kb:4096,privacy_addresses:true,log_severity:7,diagnostics_enabled:true,logs_enabled:false,sample_interval:30,...mock.intervals}},tick:0,zone:'Asia/Kolkata',setZone:vi.fn(),theme:'dark',setTheme:vi.fn(),refreshSeconds:30,setRefreshSeconds:vi.fn(),refresh:mock.refresh})}));
 import {Enrollment,Settings} from './Settings';
 import {ActionProvider} from '../components/Actions';
@@ -71,4 +71,26 @@ it('keeps an acknowledged client name as the leave baseline even when the read s
  expect(input).toHaveValue('New name');
  fireEvent.change(input,{target:{value:'Further edit'}});
  expect(check()).toContain('unsaved');
+});
+
+it('reads actual retained raw observations only on request',async()=>{
+ const data={sample_count:123,first_effective_at:'2026-11-20T00:00:00Z',last_effective_at:'2026-11-21T00:00:00Z',measured_at:'2026-11-25T00:00:00Z'};
+ mock.rpc.mockReturnValue({abortSignal:()=>Promise.resolve({data,error:null})});
+ render(<ActionProvider><Settings/></ActionProvider>);
+ expect(mock.rpc).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:/^Collection & billing/}));
+ fireEvent.click(screen.getByRole('button',{name:'Read actual raw retention'}));
+ await waitFor(()=>expect(screen.getByText('Retained raw rows')).toBeVisible());
+ expect(screen.getByText('123')).toBeVisible();
+ expect(mock.rpc).toHaveBeenCalledWith('raw_retention',{p_device_id:'device-a'});
+});
+it('requires explicit Telegram opt-in and saves only the changed cloud setting',async()=>{
+ mock.api.mockResolvedValue({ok:true});
+ render(<ActionProvider><Settings/></ActionProvider>);
+ fireEvent.click(screen.getByRole('button',{name:/^Collection & billing/}));
+ const checkbox=screen.getByLabelText('Opt in to Telegram alerts');
+ expect(checkbox).not.toBeChecked();
+ fireEvent.click(checkbox);
+ fireEvent.click(screen.getByRole('button',{name:'Save collection settings'}));
+ await waitFor(()=>expect(mock.api).toHaveBeenCalledWith('/api/v1/devices/device-a/config',{notifications_enabled:true},'POST',expect.anything()));
 });

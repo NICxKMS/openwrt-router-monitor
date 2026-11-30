@@ -250,6 +250,7 @@ export function Settings() {
             {[
               ['logs_enabled', 'Permit locally enabled logs', true],
               ['diagnostics_enabled', 'Permit locally enabled diagnostics', false],
+              ...(import.meta.env.VITE_MONITOR_CHANNEL==='beta'?[]:[['notifications_enabled','Opt in to Telegram alerts',false]]),
             ].map(([key, label, fallback]) => (
               <label className="check" key={String(key)}>
                 <input
@@ -265,6 +266,7 @@ export function Settings() {
             Cloud permission can stop logs or diagnostics. Enabling either here also requires permission in the router's local setup. Faster sampling
             than the local limits is not enabled remotely.
           </Notice>
+          <p className="small muted">Telegram also requires the administrator to configure a private destination. Only new incidents after opt-in are eligible; dashboard alerts remain enabled independently.</p>
           <div className="settings-save"><span className="small muted">{changed?'Unsaved collection settings':'No unsaved changes'}</span><div className="button-group"><Button disabled={!changed} onClick={()=>setConfig({...appliedConfig.current})}>Discard changes</Button><ActionSubmit variant="default" disabled={!changed} pendingLabel="Saving settings…">Save collection settings</ActionSubmit></div></div>
         </ActionForm>
       </Card>
@@ -433,6 +435,8 @@ export function Settings() {
 }
 
 function Usage({ config, zone }: { config: Row; zone: string }) {
+  const {device}=useMonitor();
+  const [retained,setRetained]=useState<{deviceId:string;data:Row}|null>(null);
   const [data, setData] = useState<Row | null>(null);
   const interval = Number(config.sample_interval || 10);
   const requestedUpload = Number(config.upload_interval || 60);
@@ -451,7 +455,7 @@ function Usage({ config, zone }: { config: Row; zone: string }) {
           <strong className="budget-number">{fmt((30 * 86400) / upload, '', 0)}</strong>
         </div>
         <div className="stat">
-          <span className="eyebrow">Retained raw samples</span>
+          <span className="eyebrow">Estimated retained raw samples</span>
           <strong className="budget-number">{fmt(retainedSampleEstimate(interval, retention), '', 0)}</strong>
         </div>
       </div>
@@ -461,6 +465,20 @@ function Usage({ config, zone }: { config: Row; zone: string }) {
         {bytes(retainedSampleEstimate(interval, retention) * 2048)} per router; approximately {bytes(((30 * 86400) / interval) * 2048)} in cumulative logical row writes per 30 days (not retained storage or network traffic). Actual JSON size, database indexes, Realtime fan-out, logs, archives and retries
         vary. Billing cycles and provider free-tier quotas must be checked with the provider.
       </Notice>
+      <ActionButton pendingLabel="Reading retained samples…" successMessage="Retained sample count and timestamps read."
+        onAction={async action=>{
+          if(!device||!db)throw new Error('Router unavailable');
+          const result=await db.rpc('raw_retention',{p_device_id:device.id}).abortSignal(action.signal);
+          if(result.error)throw new Error(result.error.message);
+          action.signal.throwIfAborted();
+          setRetained({deviceId:device.id,data:result.data as Row});
+        }}>Read actual raw retention</ActionButton>
+      {retained&&retained.deviceId===device?.id&&<div className="kv-grid" style={{marginTop:14}}>
+        <div className="kv-box"><span>Retained raw rows</span><strong>{fmt(Number(retained.data.sample_count),'',0)}</strong></div>
+        <div className="kv-box"><span>First retained observation</span><strong>{retained.data.first_effective_at?date(String(retained.data.first_effective_at),zone,true):'None'}</strong></div>
+        <div className="kv-box"><span>Last retained observation</span><strong>{retained.data.last_effective_at?date(String(retained.data.last_effective_at),zone,true):'None'}</strong></div>
+        <div className="kv-box"><span>Measured at (span may contain gaps)</span><strong>{date(String(retained.data.measured_at),zone,true)}</strong></div>
+      </div>}
       <ActionButton
         pendingLabel="Reading measured project usage…"
         successMessage="Measured project usage received from the service."
