@@ -41,6 +41,47 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_package_graph_cache_matches_content_and_running_owners(self):
+        db=self.state/'installed'
+        roots=self.state/'service-roots'
+        cache=self.state/'package-dependencies.cache'
+        text='P:pkg-a\nV:1.0-r1\nD:pkg-b\n\nP:pkg-b\nV:1.0-r1\n\nP:pkg-c\nV:1.0-r1\n'+'R:fixture\n'*14000+'\n'
+        db.write_text(text)
+        roots.write_text('100 a pkg-a-1.0-r1\n101 b pkg-b-1.0-r1\n102 c pkg-c-1.0-r1\n')
+        def collect(extra=''):
+            return json.loads(self.shell(extra+'\ncollect_package_dependencies "$STATE/installed"; cat "$STATE/packages.json"'))
+        initial=collect()
+        self.assertTrue(cache.is_file())
+        self.assertTrue((self.state/'packages.dirty').is_file())
+        a=lambda data:next(x for x in data['package_dependencies'] if x['package']=='pkg-a-1.0-r1')
+        self.assertEqual(a(initial)['running_dependencies'],['pkg-b-1.0-r1'])
+        fail_parser='timeout(){ if [ "$2" = awk ];then return 1;fi;command timeout "$@"; }'
+        roots.write_text('200 a pkg-a-1.0-r1\n201 b pkg-b-1.0-r1\n202 c pkg-c-1.0-r1\n')
+        self.assertEqual(collect(fail_parser),initial)
+        # Same byte length and preserved mtime do not allow a stale graph.
+        before=db.stat()
+        db.write_text(text.replace('D:pkg-b','D:pkg-c'))
+        os.utime(db,ns=(before.st_atime_ns,before.st_mtime_ns))
+        self.assertEqual(db.stat().st_size,before.st_size)
+        updated=collect()
+        self.assertEqual(a(updated)['running_dependencies'],['pkg-c-1.0-r1'])
+        roots.write_text('200 a pkg-a-1.0-r1\n201 b pkg-b-1.0-r1\n')
+        self.assertEqual(a(collect())['running_dependencies'],[])
+        roots.write_text('200 a pkg-a-1.0-r1\n202 c pkg-c-1.0-r1\n')
+        self.assertEqual(collect(fail_parser),{'package_dependencies':[],'package_dependency_omitted':None})
+        self.assertFalse(cache.exists())
+        self.assertEqual(a(collect())['running_dependencies'],['pkg-c-1.0-r1'])
+        db.unlink()
+        self.assertEqual(collect(),{'package_dependencies':[],'package_dependency_omitted':None})
+        self.assertFalse(cache.exists())
+
+    def test_package_graph_small_database_is_not_cached(self):
+        (self.state/'installed').write_text('P:pkg-a\nV:1.0-r1\n\n')
+        (self.state/'service-roots').write_text('100 a pkg-a-1.0-r1\n')
+        data=json.loads(self.shell('collect_package_dependencies "$STATE/installed"; cat "$STATE/packages.json"'))
+        self.assertEqual(data['package_dependencies'][0]['package'],'pkg-a-1.0-r1')
+        self.assertFalse((self.state/'package-dependencies.cache').exists())
+
     def test_routing_status_distinguishes_interface_state_and_private_wg_handshakes(self):
         key='A'*43+'='
         fixture={'interface':[

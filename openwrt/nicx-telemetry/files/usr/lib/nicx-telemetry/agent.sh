@@ -407,7 +407,7 @@ bind_state_scope() (
         "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/selected" \
         "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
         "$STATE/auth" "$STATE/transport-error" "$STATE/http.code" "$STATE/upload.done" \
-        "$STATE/log-dropped" "$STATE/device_id" || return 1
+        "$STATE/log-dropped" "$STATE/device_id" "$STATE/package-dependencies.cache" || return 1
     # Preserve monotonic sequence across a same-boot endpoint change or switch
     # back to a previous identity; resetting it can collide with accepted rows.
     printf '0\n' > "$STATE/dropped" || return 1

@@ -96,23 +96,67 @@ collect_native_services() (
     mv "$STATE/service-resources.new" "$STATE/service-resources.json";: > "$STATE/service-resources.dirty"
     rm -f "$STATE/service-resources.raw"
 )
+# Fresh APK ownership is still resolved by collect_service_roots.
+# Cache only the derived dependency graph for larger installed databases.
+# A content digest, not file timestamps, identifies the source.
+collect_package_dependencies() (
+    local db="${1:-/lib/apk/db/installed}" size digest after owners cached_digest cached_owners fragment
+    local cache="$STATE/package-dependencies.cache"
+    : > "$STATE/packages.new" || exit 1
+    if [ -r "$db" ] && [ -s "$STATE/service-roots" ];then
+        size=$(wc -c < "$db") || size=4194305
+        if number "$size" && [ "$size" -le 4194304 ];then
+            digest=''
+            # Small databases are cheaper to parse directly.
+            if [ "$size" -ge 131072 ];then
+                digest=$(timeout 3 sha256sum "$db" 2>/dev/null) || digest=''
+                digest=${digest%% *}
+                [ "${#digest}" -eq 64 ] || digest=''
+                case "$digest" in *[!0-9a-f]*)digest='';;esac
+                owners=$(LC_ALL=C awk '$3!="-" && !seen[$3]++ {printf "%s ",$3}' "$STATE/service-roots") || digest=''
+            fi
+            if [ -n "$digest" ] && [ -s "$cache" ] &&
+               { IFS= read -r cached_digest && IFS= read -r cached_owners && IFS= read -r fragment; } < "$cache" &&
+               [ "v1:$digest" = "$cached_digest" ] && [ "$owners" = "$cached_owners" ] && [ -n "$fragment" ];then
+                printf '%s\n' "$fragment" > "$STATE/packages.new" || exit 1
+            elif timeout 3 awk -f "$LIB/package-dependencies.awk" "$db" "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
+                 [ -s "$STATE/packages.new" ] && [ "$(wc -c < "$STATE/packages.new")" -le 11000 ];then
+                [ ! -e "$cache" ] || rm -f "$cache"
+                if [ -n "$digest" ];then
+                    after=$(timeout 3 sha256sum "$db" 2>/dev/null) || after=''
+                    if [ "${after%% *}" = "$digest" ];then
+                        IFS= read -r fragment < "$STATE/packages.new"
+                        if printf '%s\n%s\n%s\n' "v1:$digest" "$owners" "$fragment" > "$cache.new";then
+                            mv "$cache.new" "$cache"
+                        fi
+                    else
+                        # The source changed during parsing; don't publish mixed metadata.
+                        rm -f "$STATE/packages.new"
+                    fi
+                fi
+            else
+                rm -f "$STATE/packages.new" "$cache"
+            fi
+        else
+            rm -f "$cache"
+        fi
+    else
+        rm -f "$cache"
+    fi
+    if [ ! -s "$STATE/packages.new" ];then
+        printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new" || exit 1
+    fi
+    [ ! -e "$cache.new" ] || rm -f "$cache.new"
+    mv "$STATE/packages.new" "$STATE/packages.json" && : > "$STATE/packages.dirty"
+)
+
 collect_processes() {
     local cpu pid name fragment read_pss=1
     # Avoid expensive smaps walks under memory or CPU pressure; RSS still collected.
     [ "${adaptive_active:-0}" != 1 ] || read_pss=0
     collect_service_roots
     collect_native_services
-    # Read only bounded installed-package metadata. This is separate from process
-    # attribution, so package relationships never alter global measured RAM.
-    if [ -r /lib/apk/db/installed ] && [ -s "$STATE/service-roots" ] &&
-       [ "$(wc -c < /lib/apk/db/installed)" -le 4194304 ] &&
-       timeout 3 awk -f "$LIB/package-dependencies.awk" /lib/apk/db/installed "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
-       [ "$(wc -c < "$STATE/packages.new")" -le 11000 ];then
-        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
-    else
-        printf '{"package_dependencies":[],"package_dependency_omitted":null}\n' > "$STATE/packages.new"
-        mv "$STATE/packages.new" "$STATE/packages.json";: > "$STATE/packages.dirty"
-    fi
+    collect_package_dependencies
     if ! timeout 6 awk -v read_pss="$read_pss" -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
        ! timeout 2 awk -v read_pss=0 -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"

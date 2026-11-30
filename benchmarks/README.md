@@ -148,3 +148,16 @@ range and 7.16/4.62 ms for a two-hour range. The previous function expands
 key/value pairs; the replacement ranks keys and source identities before
 fetching only winning values. Results depend on JSON payload size, sparsity
 and database plans; these are local timings, not hosted measurements.
+
+## APK dependency projection cache
+
+Run `python3 benchmarks/benchmark-package-dependencies.py --runs 20` with
+NICX_BUSYBOX set to the native test shell. The baseline and new collector
+both source the same shell libraries, parse synthetic APK records with file
+lists, and compare complete dependency projections. Fixture creation is
+excluded. Final host medians (direct baseline / repeat / cache miss) were
+5.65/5.90/5.91 ms for 64 packages (50,353 bytes), 16.11/5.60/19.58 ms for
+512 (415,844 bytes), and 27.75/6.38/31.31 ms for 1,024 (835,307 bytes).
+The small fixture intentionally bypasses the cache. Larger stable databases
+save parsing work but still require a full streaming digest; changed inputs
+cost more. These are not router measurements.

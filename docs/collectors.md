@@ -205,3 +205,18 @@ RSS-only fallback after a timed-out scan and the outer sample payload limits
 remain unchanged. The temporary rendered report is bounded by the existing
 process/group/member caps; an oversized summary can still be rejected by the
 outer payload budget.
+
+Package dependency projection can reuse a private temporary cache for APK
+installed metadata between 128 KiB and the existing 4 MiB limit. Fresh procd
+service roots and `apk info -W` ownership are still resolved every process
+cycle. The versioned cache key combines the installed database SHA-256 digest
+and deduplicated running ownership names in encounter order; PID-only changes
+can reuse a report, reordered owners may cause harmless misses. Cache misses
+recheck the digest before publication; detected source changes discard the
+mixed report. Smaller databases and unavailable digests use direct parsing.
+The cached projection is bounded by the existing 11,000-byte output limit
+plus the small key, atomically written, never uploaded as a cache file, and
+cleared on enrollment scope changes. The report is still published at the
+normal cadence; no extra package dependency, flash write or new cloud field.
+The hash is not a package-manager lock: concurrent APK changes can race the
+fresh ownership query, as before. Hardware costs remain to be measured.
