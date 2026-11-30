@@ -22,7 +22,7 @@ The installation follows [Supabase Cron installation](https://supabase.com/docs/
 
 ## Callable API
 
-All functions below use a fixed search path. Except `history`, only `service_role` can execute them; public/anon/authenticated execution is explicitly revoked.
+All functions below use a fixed search path. Except owner-scoped history, historical snapshot, billing and raw retention reads, only `service_role` can execute them; public/anon/authenticated execution is explicitly revoked.
 
 | Function | Result and behavior |
 | --- | --- |
@@ -31,7 +31,7 @@ All functions below use a fixed search path. Except `history`, only `service_rol
 | `rotate_device_token(p_device_id uuid,p_owner_id uuid,p_token_hash text)` | JSON `{rotated:true}`. Locks device and replaces the hash; previous credential immediately stops working. |
 | `ingest_batch(p_token_hash text,p_batch jsonb)` | JSON `{accepted,duplicate,config,storage_degraded?,diagnostics_accepted,diagnostics_request_id,diagnostics_reason}`. Diagnostic disposition is stored per batch and stable on replay; null means historical unknown. Stored diagnostics return true, policy/budget skips return false. Declining a diagnostic does not reject ordinary gauges. Authenticates, serializes per device, rate limits, deduplicates and ingests in one transaction. |
 | `maintenance()` | JSON `{deleted,completed_at}` or `{skipped:true}` if another maintenance transaction holds the advisory lock. |
-| `claim_notification_attempts(p_limit int)` | JSON array `{id,device_id,owner_id,alert_id,event,message,severity,created_at,attempts}`. At most 50, with two-minute leases and `SKIP LOCKED`. |
+| `claim_notification_attempts(p_limit int,p_owner uuid)` | JSON array `{id,device_id,owner_id,alert_id,event,message,severity,created_at,attempts}`. At most 50, restricted to the configured owner and opted-in eligible devices, with two-minute leases and `SKIP LOCKED`. The legacy one-argument claim returns no jobs. |
 | `finish_notification(p_id uuid,p_attempt int,p_ok bool,p_error text)` | Void; matches the current attempt, then completes the job or schedules exponential retry, at most eight delivery attempts. Error text is truncated to 500 characters. Worker must sanitize errors before passing them. |
 | `enqueue_storage_deletion(p_object_path text)` | Void; validates a UUID/UUID.json.gz path and idempotently queues an unreferenced archive path when an upload races metadata deletion. |
 | `claim_storage_deletions(p_limit int)` | JSON array `{id,object_path}` for unreferenced paths, at most 50, with two-minute leases. A queued path is unavailable for new diagnostic references. |
@@ -47,7 +47,7 @@ All contract tables exist, with RLS enabled on every public table. Browser reads
 
 Hidden credential, deduplication, rate-limit, alert-state, accounting, and queue tables live in `private`, with RLS and no browser schema access. Their RLS bypass is limited to the trusted function owner/service role. Device deletion cascades through its relational telemetry. A diagnostic delete trigger puts the object path in an independent private deletion outbox, which survives device deletion. The Worker deletes files using the Storage API and acknowledges the outbox; deleting SQL metadata alone does not delete an object.
 
-Additional columns preserve correctness: rollups have independent CPU, available-memory, temperature and directional network delta counts; boot sessions retain sample/log eviction sequence watermarks and an inferred uptime origin; raw samples retain `effective_at`; devices expose cumulative `dropped_samples`, `dropped_logs` and `storage_degraded_at`. No second browser Realtime feed is published.
+Additional columns preserve correctness: rollups have independent CPU, available-memory, temperature and directional network delta counts; boot sessions retain sample/log eviction sequence watermarks and an inferred uptime origin; raw samples retain `effective_at`; devices expose cumulative `dropped_samples` (historical wire name for router queue items, including log groups), `dropped_logs` (cloud-skipped log groups) and `storage_degraded_at`. Latest-state rows retain the accepted effective timestamp; pre-upgrade rows without matching raw evidence keep it null. No second browser Realtime feed is published.
 
 ## Ingestion and ordering
 

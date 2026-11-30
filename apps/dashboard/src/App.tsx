@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { MonitorProvider, useMonitor } from './lib/data';
-import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, latestSeen, type TimeRange } from './lib/model';
+import { date, nowRange, relativeAge, toLocalDateTimeInput, fromLocalDateTimeInput, freshnessCadence, observationStale, latestSeen, type TimeRange } from './lib/model';
 import { Button, Card, Empty, Input, Notice } from './components/ui/primitives';
 import { ObservationTime } from './components/Shared';
 import { SectionIndex, useNavigationDrawer } from './components/Workspace';
@@ -502,7 +502,7 @@ function Shell() {
                     <AlertTriangle size={12} />
                     {device.storage_degraded_at
                       ? device.storage_mode==='blocked'?'Last upload blocked':device.storage_mode==='degraded'?'Last upload degraded':'Storage guard recorded'
-                      : `Dropped ${Number(device.dropped_samples || 0)}s / ${Number(device.dropped_logs || 0)}l`}
+                      : `Drops: ${Number(device.dropped_samples || 0)} queue / ${Number(device.dropped_logs || 0)} cloud logs`}
                   </span>
                 )}
                 <span className="strip-spacer" />
@@ -656,6 +656,11 @@ function Shell() {
                     {seenAt ? `${relativeAge(seenAt)} (${date(seenAt, zone, true)})` : 'never recorded'}.
                     Upload cadence is {freshness.upload}s; sample allowance is {freshness.sampleSeconds}s. Values below show the last received snapshot, not
                     live readings.
+                  </div>
+                )}
+                {range.live && !paused && online && !device.revoked_at && !independentPage && observationStale(device,liveLatest,freshness.deadlineMs) && (
+                  <div className="notice warn" role="status">
+                    <strong>Recent contact, measurements delayed or unavailable.</strong> The latest accepted observation is old, its time is unknown, or it belongs to a previous boot. Values below are not confirmed current readings.
                   </div>
                 )}
                 {device.revoked_at && page !== 'Settings' && (

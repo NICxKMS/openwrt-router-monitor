@@ -11,9 +11,7 @@ let device;
 const q=async(sql,params=[]) => (await db.query(sql,params)).rows;
 const rpc=async(name,args) => ['history','history_tail','history_frozen'].includes(name) ? q(`select * from public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')})`,args) : (await q(`select public.${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) as result`,args))[0].result;
 const batch=(seq, extras={})=>({schema_version:1,device_id:device,boot_id:boot,batch_id:crypto.randomUUID(),sent_at:null,clock_synced:false,samples:[{seq,uptime_s:seq*10,observed_at:null,cpu_pct:50,load1:null,mem_total_kb:100000,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:10,interfaces:[{name:'wan',role:'wan',rx_bytes:'100',tx_bytes:'200',rx_delta:100,tx_delta:200,elapsed_s:10,reset:false},{name:'usb0',role:'usbwan',rx_bytes:'30',tx_bytes:'40',rx_delta:30,tx_delta:40,elapsed_s:10,reset:false}]}],logs:[],...extras});
-before(async()=>{
- db=new PGlite();
- await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
+const platformSql=`create role anon; create role authenticated; create role service_role bypassrls;
  create schema auth; create table auth.users(id uuid primary key);
  create schema storage;
  create table storage.buckets(id text primary key,name text,public bool,file_size_limit bigint,allowed_mime_types text[]);
@@ -22,7 +20,10 @@ before(async()=>{
  grant usage on schema storage to authenticated; grant select on storage.objects to authenticated;
  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
  grant usage on schema auth to authenticated,service_role; grant execute on function auth.uid() to authenticated;
- insert into auth.users values ('${owner}'),('${other}');`);
+ insert into auth.users values ('${owner}'),('${other}');`;
+before(async()=>{
+ db=new PGlite();
+ await db.exec(platformSql);
  const migrations=new URL('../../supabase/migrations/',import.meta.url);
  for(const file of readdirSync(migrations).filter(name=>name.endsWith('.sql')&&!name.endsWith('_cron.sql')).sort()){
   await db.exec(readFileSync(new URL(file,migrations),'utf8'));
@@ -104,7 +105,7 @@ test('service operations and notification retry/claim work; maintenance keeps ad
  await rpc('maintenance',[]);
  assert.equal((await q('select sum(sample_count)::int n from public.metric_rollups where resolution_s=60'))[0].n,2);
  const usage=await rpc('resource_usage',[]); assert.ok(usage.database_bytes>0);
- await db.exec(`update public.devices set last_seen_at=now()-interval '10 minutes',notification_enabled_at=now() where id='${device}'`);
+ await db.exec(`update public.devices set last_seen_at=now()-interval '10 minutes',notification_enabled_at=now()-interval '1 second' where id='${device}'`);
  await rpc('maintenance',[]);
  assert.equal((await q("select count(*)::int n from public.alerts where rule_key='offline' and resolved_at is null"))[0].n,1);
  const notifications=await rpc('claim_notification_attempts',[20,owner]); assert.ok(notifications.length>=1);
@@ -847,7 +848,7 @@ test('frozen history chooses retained raw and rollup tiers independently of wall
 });
 test('notification eligibility is opt-in, owner-scoped, age-limited and never replays pre-opt-in incidents',async()=>{
  const a=(await q("insert into public.devices(owner_id,name) values($1,'NOTIFY A') returning id",[owner]))[0].id;
- const b=(await q("insert into public.devices(owner_id,name,notification_enabled_at) values($1,'NOTIFY B',now()) returning id",[other]))[0].id;
+ const b=(await q("insert into public.devices(owner_id,name,notification_enabled_at) values($1,'NOTIFY B',now()-interval '1 second') returning id",[other]))[0].id;
  const count=async(id)=>(await q('select count(*)::int n from private.notification_queue where device_id=$1',[id]))[0].n;
  const open=async(id,key)=>q("select private.set_alert($1,$2,true,'fixture')",[id,key]);
  try{
@@ -855,6 +856,8 @@ test('notification eligibility is opt-in, owner-scoped, age-limited and never re
   assert.equal(await count(a),0);
   assert.equal((await q('select count(*)::int n from public.alerts where device_id=$1',[a]))[0].n,1);
   await rpc('set_notification_preference',[a,owner,true]);
+  // Deliberately model an indistinguishable timestamp at the consent boundary.
+  await q("update public.alerts set opened_at=(select notification_enabled_at from public.devices where id=$1) where device_id=$1 and rule_key='before'",[a]);
   await q("select private.set_alert($1,'before',false,'recovered')",[a]);
   assert.equal(await count(a),0);
   const enabledAt=(await q('select notification_enabled_at,config from public.devices where id=$1',[a]))[0];
@@ -862,6 +865,7 @@ test('notification eligibility is opt-in, owner-scoped, age-limited and never re
   assert.deepEqual((await q('select notification_enabled_at,config from public.devices where id=$1',[a]))[0],enabledAt);
   assert.equal('notifications_enabled' in enabledAt.config,false);
   await assert.rejects(rpc('set_notification_preference',[a,other,false]),{code:'42501'});
+  await new Promise(resolve=>setTimeout(resolve,10));
   await open(a,'eligible');
   await open(a,'expired');
   await q("update private.notification_queue set created_at=now()-interval '25 hours' where device_id=$1 and alert_id=(select id from public.alerts where device_id=$1 and rule_key='expired')",[a]);
@@ -878,7 +882,7 @@ test('notification eligibility is opt-in, owner-scoped, age-limited and never re
   await open(a,'disabled');
   assert.equal(await count(a),2);
   await rpc('set_notification_preference',[a,owner,true]);
-  await q("update private.notification_queue set claimed_until=null,available_at=now() where device_id=$1",[a]);
+  await q("update private.notification_queue set claimed_until=null,available_at=now(),created_at=(select notification_enabled_at from public.devices where id=$1) where device_id=$1",[a]);
   assert.ok((await rpc('claim_notification_attempts',[50,owner])).every(n=>n.device_id!==a));
   await db.exec(`set role authenticated; set request.jwt.claim.sub='${owner}'`);
   await assert.rejects(rpc('claim_notification_attempts',[50,owner]),/permission denied/);
@@ -896,4 +900,54 @@ test('billing remains readable at an old retained contact date',async()=>{
   assert.equal(billing.cycle_start,'2024-06-01');
   assert.equal(Number(billing.current[0].rx_bytes),100);
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('populated pre-integration database can be upgraded and restored without losing retained ledgers or receipts',async()=>{
+ const old=new PGlite();
+ let restored;
+ const migrations=new URL('../../supabase/migrations/',import.meta.url);
+ const files=readdirSync(migrations).filter(n=>n.endsWith('.sql')&&!n.endsWith('_cron.sql')).sort();
+ const cut='20261129172712_historical_billing_as_of.sql';
+ const run=async(database,sql,args=[]) => (await database.query(sql,args)).rows;
+ const state=async(database,id)=>({
+  samples:await run(database,'select seq,cpu_pct,effective_at,detail from public.metric_samples where device_id=$1 order by seq',[id]),
+  rollups:await run(database,'select resolution_s,bucket,sample_count,cpu_sum,cpu_count,rx_bytes,tx_bytes from public.metric_rollups where device_id=$1 order by resolution_s,bucket',[id]),
+  billing:await run(database,'select bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s from public.bandwidth_buckets where device_id=$1 order by bucket,role,interface_name',[id]),
+  receipts:await run(database,'select batch_id,payload_hash,diagnostics_accepted from private.ingest_batches where device_id=$1 order by batch_id',[id])
+ });
+ try{
+  await old.exec(platformSql);
+  for(const f of files.filter(n=>n<=cut))await old.exec(readFileSync(new URL(f,migrations),'utf8'));
+  const id=(await run(old,"insert into public.devices(owner_id,name) values($1,'UPGRADE FIXTURE') returning id",[owner]))[0].id;
+  const legacy=(await run(old,"insert into public.devices(owner_id,name) values($1,'PRUNED FIXTURE') returning id",[owner]))[0].id;
+  await run(old,'insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,'6'.repeat(64)]);
+  await run(old,'insert into public.device_latest(device_id,boot_id,seq,received_at,uptime_s) values($1,$2,1,now(),10)',[legacy,boot]);
+  const payload=batch(1,{device_id:id,boot_id:boot,clock_synced:true});
+  const observed=new Date(Date.now()-3600000).toISOString();
+  Object.assign(payload.samples[0],{observed_at:observed,cpu_pct:42});
+  const ingest=async(database,body)=>(await run(database,'select public.ingest_batch($1,$2) as result',['6'.repeat(64),body]))[0].result;
+  assert.equal((await ingest(old,payload)).accepted,true);
+  const baseline=await state(old,id);
+  assert.equal(baseline.samples.length,1);
+  assert.equal(baseline.rollups.length,4);
+  assert.ok(baseline.billing.length>0);
+  const backup=await old.dumpDataDir('gzip');
+  for(const f of files.filter(n=>n>cut))await old.exec(readFileSync(new URL(f,migrations),'utf8'));
+  assert.deepEqual(await state(old,id),baseline);
+  const upgraded=(await run(old,'select effective_at from public.device_latest where device_id=$1',[id]))[0];
+  assert.equal(+new Date(upgraded.effective_at),+new Date(observed));
+  assert.equal((await run(old,'select effective_at from public.device_latest where device_id=$1',[legacy]))[0].effective_at,null);
+  assert.equal((await ingest(old,payload)).duplicate,true);
+  assert.deepEqual(await state(old,id),baseline);
+  // The unchanged legacy wire envelope still ingests after the schema upgrade.
+  const newer=batch(2,{device_id:id,boot_id:boot,clock_synced:false});
+  assert.equal((await ingest(old,newer)).accepted,true);
+  const latest=(await run(old,'select l.effective_at,s.effective_at as raw_time from public.device_latest l join public.metric_samples s using(device_id,boot_id,seq) where l.device_id=$1',[id]))[0];
+  assert.deepEqual(latest.effective_at,latest.raw_time);
+  restored=new PGlite({loadDataDir:backup});
+  assert.deepEqual(await state(restored,id),baseline);
+  assert.equal((await ingest(restored,payload)).duplicate,true);
+  assert.deepEqual(await state(restored,id),baseline);
+  assert.equal((await run(restored,"select count(*)::int n from information_schema.columns where table_schema='public' and table_name='device_latest' and column_name='effective_at'"))[0].n,0);
+ }finally{await restored?.close();await old.close();}
 });

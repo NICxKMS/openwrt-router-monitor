@@ -18,6 +18,7 @@ import {
   sumWindowTraffic,
   trafficDelta,
   observedTrafficDelta,
+  observationStamp,
   type Row,
   type Sample,
 } from '../lib/model';
@@ -494,21 +495,20 @@ export function Interfaces({ wanOnly = false }: { wanOnly?: boolean }) {
 
 export function ObservationTime() {
   const { latest, zone, range } = useMonitor();
-  const stamp = (range.live ? latest?.observed_at : latest?.effective_at) || latest?.received_at;
-  const age = relativeAge(stamp);
-  const unsynced = latest && !latest.observed_at;
+  const stamp=observationStamp(latest);
+  const age=relativeAge(stamp);
+  const estimated=Boolean(stamp&&Date.parse(stamp)!==Date.parse(latest?.observed_at??""));
+  const receipt=latest?.received_at;
+  const label=range.live?'Last observation':'Historical snapshot';
   return (
     <span className="obs-time">
-      {unsynced && (
-        <span className="badge warn" title="Router clock was not NTP-synced when this sample was collected; time is estimated from cloud receipt.">
-          Est. clock
-        </span>
-      )}
+      {estimated&&<span className="badge warn" title="Effective time was estimated from the boot uptime origin, not a verified router wall clock.">Est. clock</span>}
       <span className="muted small observation-full">
-        {range.live ? 'Last observation' : 'Historical snapshot'} {date(stamp, zone, true)}
-        {age !== '—' && range.live ? ` (${age})` : ''}
+        {label} {stamp?date(stamp,zone,true):'time unavailable'}
+        {stamp&&age!=='—'&&range.live?` (${age})`:''}
+        {!stamp&&receipt?` · received ${date(receipt,zone,true)}`:''}
       </span>
-      <span className="muted small observation-compact" title={date(stamp,zone,true)}>{range.live?'Last observation '+age:'Historical snapshot '+date(stamp,zone,true)}</span>
+      <span className="muted small observation-compact" title={stamp?date(stamp,zone,true):receipt?`Receipt only: ${date(receipt,zone,true)}`:'Observation time unavailable'}>{label} {stamp?(range.live?age:date(stamp,zone,true)):'time unavailable'}</span>
     </span>
   );
 }

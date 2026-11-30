@@ -107,7 +107,7 @@ export function Overview() {
           <strong>Telemetry notice:</strong>{' '}
           {device.storage_degraded_at
             ? `Last recorded cloud storage guard activation (${date(device.storage_degraded_at, zone, true)}); detail and logs may have been skipped. ${device.storage_mode==='normal'?'Last evaluated upload was normal.':device.storage_mode==='blocked'?'Last evaluated upload was blocked.':device.storage_mode==='degraded'?'Last evaluated upload omitted detail and logs.':'Latest storage mode unknown.'}`
-            : `Cumulative router/cloud drops recorded: ${Number(device.dropped_samples || 0)} samples, ${Number(device.dropped_logs || 0)} logs.`}
+            : `Cumulative drops recorded: ${Number(device.dropped_samples || 0)} router queue items (samples or log groups), ${Number(device.dropped_logs || 0)} cloud log groups.`}
         </div>
       )}
 

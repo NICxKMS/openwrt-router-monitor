@@ -77,6 +77,7 @@ grant execute on function public.raw_retention(uuid) to authenticated;
 -- Delivery opt-in is a separate cloud setting; dashboard incidents are unaffected.
 -- A server-side timestamp prevents old or previously disabled incidents from
 -- becoming deliverable when the owner later enables notifications.
+-- Timestamp ties are ineligible: their ordering cannot establish consent.
 alter table public.devices add column notification_enabled_at timestamptz;
 -- Keep notification preferences outside the strict agent configuration.
 -- Only the authenticated Worker, after checking the owner, can change this.
@@ -97,7 +98,7 @@ language plpgsql set search_path=pg_catalog,public,private as $$
 begin
  if exists(select 1 from public.devices d join public.alerts a on a.id=new.alert_id and a.device_id=d.id
   where d.id=new.device_id and d.revoked_at is null and d.notification_enabled_at is not null
-   and a.opened_at>=d.notification_enabled_at) then return new;end if;
+   and a.opened_at>d.notification_enabled_at) then return new;end if;
  return null;
 end $$;
 create trigger notification_eligibility before insert on private.notification_queue
@@ -113,7 +114,7 @@ declare result jsonb;begin
  with chosen as (
   select n.id from private.notification_queue n join public.devices d on d.id=n.device_id
   where d.owner_id=p_owner and d.revoked_at is null and d.notification_enabled_at is not null
-    and n.created_at>=d.notification_enabled_at and n.created_at>=now()-interval '24 hours'
+    and n.created_at>d.notification_enabled_at and n.created_at>=now()-interval '24 hours'
     and n.delivered_at is null and n.attempts<8 and n.available_at<=now()
     and (n.claimed_until is null or n.claimed_until<now())
   order by n.created_at,n.id for update of n skip locked limit least(50,greatest(1,p_limit))
@@ -222,7 +223,7 @@ create or replace function public.resource_usage() returns jsonb language sql se
  'logs',(select count(*) from public.system_logs),'notification_pending',(select count(*) from private.notification_queue where delivered_at is null),
  'notification_eligible',(select count(*) from private.notification_queue n join public.devices d on d.id=n.device_id
    where n.delivered_at is null and n.attempts<8 and d.revoked_at is null and d.notification_enabled_at is not null
-    and n.created_at>=d.notification_enabled_at and n.created_at>=now()-interval '24 hours'),
+    and n.created_at>d.notification_enabled_at and n.created_at>=now()-interval '24 hours'),
  'storage_deletions_pending',(select count(*) from private.storage_deletions),
  'last_maintenance_at',(select last_run_at from private.maintenance_state where singleton))
 $$;

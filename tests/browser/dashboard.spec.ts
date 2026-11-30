@@ -33,7 +33,7 @@ test('owner can log in, inspect real-query pages and use mobile navigation', asy
   ].join('.');
   const router = { id: device, name: 'SIMULATED FIXTURE · JIDU6111', model: 'JIDU6111 · browser test data', last_seen_at: now, created_at: now, revoked_at: null, config: { upload_interval: 30, sample_interval: 10, billing_day: 1, monthly_quota_gb: 0 } };
   const sample = {
-    device_id: device, boot_id: boot, seq: 1, observed_at: now, received_at: now, bucket: now, uptime_s: 3600,
+    device_id: device, boot_id: boot, seq: 1, observed_at: now, effective_at: now, received_at: now, bucket: now, uptime_s: 3600,
     cpu_pct: 25, load1: 0.5, mem_total_kb: 400000, mem_available_kb: 200000, temp_c: 55,
     rx_bytes_delta: 100000, tx_bytes_delta: 20000, elapsed_s: 10,
     detail: { capabilities: { fixture: 'SIMULATED ONLY' }, cpu: { cores: { cpu0: 25 } }, processes: [{ name: 'dnsmasq', pid: 100, rss_kb: 2048 }], services: { dnsmasq: true }, wifi: { radios: [] } },
@@ -165,7 +165,7 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     };
   });
   const latest = {
-    device_id: device, boot_id: boot, seq: 120, observed_at: now, received_at: now, uptime_s: 86400,
+    device_id: device, boot_id: boot, seq: 120, observed_at: now, effective_at: now, received_at: now, uptime_s: 86400,
     cpu_pct: 31.4, load1: 0.62, mem_total_kb: 444272, mem_available_kb: 176400, mem_free_kb: 82000,
     cached_kb: 64000, slab_kb: 28000, sreclaimable_kb: 14000, sunreclaim_kb: 14000,
     temp_c: 55.8, rx_bytes_delta: 8_200_000, tx_bytes_delta: 1_900_000, elapsed_s: 10,
@@ -660,7 +660,7 @@ test('offline stale banner and empty router state render cleanly', async ({ page
     { id: device, name: 'JIDU6111 · Offline', model: 'JioRouter AX6000', last_seen_at: stale, created_at: iso(1440), revoked_at: null, config: { upload_interval: 30, sample_interval: 10 } },
   ];
   const sample = {
-    device_id: device, boot_id: boot, seq: 1, observed_at: stale, received_at: stale, bucket: stale, uptime_s: 3600,
+    device_id: device, boot_id: boot, seq: 1, observed_at: stale, effective_at: stale, received_at: stale, bucket: stale, uptime_s: 3600,
     cpu_pct: 12, load1: 0.2, mem_total_kb: 400000, mem_available_kb: 240000, temp_c: 48,
     rx_bytes_delta: 10000, tx_bytes_delta: 5000, elapsed_s: 10, detail: {}, interfaces: [],
   };
@@ -688,6 +688,12 @@ test('offline stale banner and empty router state render cleanly', async ({ page
     await page.screenshot({ path: 'test-results/desktop-offline-banner.png', fullPage: false });
   }
 
+  // A fresh transport receipt is not evidence of a fresh measurement.
+  devicesBody=[{...devicesBody[0] as object,last_seen_at:now}];
+  sample.received_at=now;
+  await page.getByRole('button', { name: 'Refresh observations' }).click();
+  await expect(page.getByText('Recent contact, measurements delayed or unavailable.')).toBeVisible();
+  await expect(page.getByText(/Router offline or delayed/i)).toHaveCount(0);
   devicesBody = [];
   await page.getByRole('button', { name: 'Refresh observations' }).click();
   await expect(page.getByText('No router enrolled yet')).toBeVisible();

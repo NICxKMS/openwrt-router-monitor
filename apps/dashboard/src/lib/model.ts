@@ -28,7 +28,7 @@ export interface Sample {
   bucket?: string;
   received_at?: string;
   observed_at?: string;
-  effective_at?: string;
+  effective_at?: string | null;
   boot_id?: string;
   seq?: number;
   uptime_s?: number;
@@ -114,6 +114,17 @@ export const num = (v: unknown): number | null =>
 /** Freshness must allow a full adaptive sample interval as well as upload cadence.
  * Missing reports fall back conservatively to configured upload and worst adaptive sampling.
  */
+/** Effective observation time is separate from the transport receipt. */
+export function observationStamp(sample:Sample|null|undefined):string|null {
+  const value=sample?.effective_at;
+  return typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
+}
+export function observationStale(device:Device|null,sample:Sample|null,deadlineMs:number,now=Date.now()):boolean {
+  const stamp=observationStamp(sample);
+  return !stamp || Boolean(device?.last_boot_id&&sample?.boot_id!==device.last_boot_id)
+    || now-Date.parse(stamp)>=deadlineMs || Date.parse(stamp)>now+300000;
+}
+
 export function freshnessCadence(config: Row, sample: Sample | null) {
   const cadence=object(object(sample?.detail).cadence);
   const valid=(value:unknown,min:number,max:number)=>typeof value==='number'&&Number.isInteger(value)&&value>=min&&value<=max?value:null;

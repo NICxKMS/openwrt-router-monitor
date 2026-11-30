@@ -117,6 +117,13 @@ grant execute on function public.history_tail(uuid,timestamptz,timestamptz,times
 
 -- The mode describes the last evaluated nonduplicate upload, not a live budget probe.
 alter table public.devices add column storage_mode text check(storage_mode in ('normal','degraded','blocked'));
+-- Keep the latest observation's effective timestamp even after raw retention.
+-- Never substitute receipt time for an unknown historical observation.
+alter table public.device_latest add column effective_at timestamptz;
+update public.device_latest l set effective_at=s.effective_at
+from public.metric_samples s
+where s.device_id=l.device_id and s.boot_id=l.boot_id and s.seq=l.seq;
+
 create or replace function public.ingest_batch(p_token_hash text,p_batch jsonb) returns jsonb language plpgsql security definer set search_path=pg_catalog,public,private as $$
 declare d public.devices; c private.device_credentials; h text; b uuid; bid uuid; j jsonb; s public.metric_samples; max_u float8; effective timestamptz; first_boot bool; latest_row public.device_latest; latest_changed bool:=false; accepted_samples public.metric_samples[]:=array[]::public.metric_samples[];low_storage bool;inserted_log uuid;diag_accepted bool:=false;diag_request_id text;diag_reason text:='no_diagnostics';
 begin
@@ -174,7 +181,7 @@ begin
     latest_row:=row(d.id,now(),b,s.seq,s.observed_at,s.uptime_s,s.cpu_pct,s.load1,s.mem_total_kb,
       s.mem_available_kb,s.temp_c,s.rx_bytes_delta,s.tx_bytes_delta,s.elapsed_s,
       case when latest_row.boot_id=b then private.merge_detail(latest_row.detail,s.detail) else s.detail end,
-      s.interfaces)::public.device_latest;
+      s.interfaces,s.effective_at)::public.device_latest;
     latest_changed:=true;
     -- Alerts still see every newer accepted sample, in the original order.
     perform private.evaluate_sample_rules(s,d.config);
@@ -188,7 +195,7 @@ begin
    seq=excluded.seq,observed_at=excluded.observed_at,uptime_s=excluded.uptime_s,cpu_pct=excluded.cpu_pct,
    load1=excluded.load1,mem_total_kb=excluded.mem_total_kb,mem_available_kb=excluded.mem_available_kb,
    temp_c=excluded.temp_c,rx_bytes_delta=excluded.rx_bytes_delta,tx_bytes_delta=excluded.tx_bytes_delta,
-   elapsed_s=excluded.elapsed_s,detail=excluded.detail,interfaces=excluded.interfaces
+   elapsed_s=excluded.elapsed_s,detail=excluded.detail,interfaces=excluded.interfaces,effective_at=excluded.effective_at
   where a.boot_id<>excluded.boot_id or (excluded.uptime_s>=a.uptime_s and excluded.seq>a.seq);
  end if;
  for j in select value from jsonb_array_elements(case when low_storage then '[]'::jsonb else p_batch->'logs' end) loop
