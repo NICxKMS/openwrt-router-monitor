@@ -301,3 +301,58 @@ test('monthly and billing-cycle views share one ledger, independent of selection
  await db.exec('reset role;set role anon');
  await assert.rejects(summary('calendar_month'),/permission denied/);
 });
+
+test('registered retired boots and same-boot generations cannot replace active live data',async()=>{
+ const oldBoot=uuid(),oldProducer=uuid(),newBoot=uuid(),newProducer=uuid();
+ const b1=envelope([cpu(1,10000)],{boot_id:oldBoot,producer_id:oldProducer});
+ await ingest(b1);
+ const b2=envelope([cpu(1,10000)],{boot_id:newBoot,producer_id:newProducer});
+ await ingest(b2);
+ const live=async()=>(await q('select * from monitor_v2.device_live where device_id=$1',[device]))[0];
+ const current=await live();
+ const late=envelope([{...cpu(2,20000),values:{cpu_pct:99,load1:9}}],{boot_id:oldBoot,producer_id:oldProducer});
+ await ingest(late);
+ const after=await live();
+ assert.equal(after.active_producer_key,current.active_producer_key);
+ assert.deepEqual(after.summary,current.summary);
+ assert.deepEqual(after.last_active_receipt_at,current.last_active_receipt_at);
+ assert.ok(BigInt(after.commit_revision)>BigInt(current.commit_revision));
+ assert.equal((await register(b1)).active,false);
+ await assert.rejects(register({...b1,producer_id:uuid()}),/retired boot/);
+ const restarted=envelope([{...cpu(1,30000),values:{cpu_pct:55,load1:1}}],{boot_id:newBoot,producer_id:uuid()});
+ await ingest(restarted);
+ assert.equal((await live()).summary.cpu.values.cpu_pct,55);
+ await ingest(envelope([cpu(2,40000)],{boot_id:newBoot,producer_id:newProducer}));
+ assert.equal((await live()).summary.cpu.values.cpu_pct,55);
+});
+test('raw history freezes pages, includes late data through revision delta and resets after expiry',async()=>{
+ const b=uuid(),g=uuid(),t=Date.now()-30000;
+ const point=(n,offset)=>({...cpu(n,10000+n*1000),observed_at:new Date(t+offset).toISOString()});
+ const initial=envelope([point(1,0),point(2,2000),point(3,4000)],{boot_id:b,producer_id:g});
+ await ingest(initial);
+ const from=new Date(t-1),to=new Date(t+5000);
+ const history=async({limit=2,since=null,snapshot=null,epoch=null,cursor=null}={})=>(await q(
+ 'select monitor_v2.raw_history($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) result',
+ [device,'cpu',from,to,limit,since,snapshot,epoch,cursor?.at??null,cursor?.producer??null,cursor?.seq??null]))[0].result;
+ const first=await history();
+ assert.equal(first.has_more,true);
+ assert.deepEqual(first.rows.map(x=>x.seq),[1,2]);
+ await ingest(envelope([point(4,1000)],{boot_id:b,producer_id:g}));
+ const next=await history({snapshot:first.revision,epoch:first.retention_epoch,cursor:first.cursor});
+ assert.equal(next.has_more,false);assert.deepEqual(next.rows.map(x=>x.seq),[3]);
+ const delta=await history({since:first.revision,epoch:first.retention_epoch});
+ assert.deepEqual(delta.rows.map(x=>x.seq),[4]);
+ await assert.rejects(history({since:first.revision}),/invalid history request/);
+ await assert.rejects(history({snapshot:first.revision}),/invalid history request/);
+ const detail=async()=>(await q("select monitor_v2.observation_detail($1,$2,'cpu',1) result",[device,first.rows[0].producer_key]))[0].result;
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.deepEqual(await detail(),{cores:[20,40]});
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ assert.equal(await detail(),null);
+ await assert.rejects(history(),/device not owned/);
+ await db.exec('reset role');
+ await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where batch_id=$1",[initial.batch_id]);
+ await db.exec('set role service_role');
+ await q('select monitor_v2.reclaim($1,5000)',[device]);
+ assert.equal((await history({snapshot:first.revision,epoch:first.retention_epoch,cursor:first.cursor})).reset_required,true);
+});

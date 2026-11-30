@@ -90,9 +90,11 @@ create function monitor_v2.raw_history(p_device uuid,p_stream text,p_from timest
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare sc smallint:=monitor_v2.stream_code(p_stream); current_revision bigint; current_epoch bigint; snap bigint; result jsonb;
 begin
- if sc is null or p_from is null or p_to is null or p_from>=p_to or p_to-p_from>interval '3 days'
+ if sc is null or p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>interval '3 days'
   or p_limit is null or p_limit not between 1 and 2160
   or (p_since is not null and p_since<0)
+  or ((p_since is not null or p_snapshot is not null) and p_epoch is null)
+  or (p_after_at is not null and (not isfinite(p_after_at) or p_after_at<p_from or p_after_at>=p_to or p_after_producer<=0 or p_after_seq<0))
   or ((p_after_at is not null or p_after_producer is not null or p_after_seq is not null)
       and (p_after_at is null or p_after_producer is null or p_after_seq is null or p_snapshot is null or p_epoch is null))
   then raise exception 'invalid history request' using errcode='22023';end if;
@@ -138,6 +140,7 @@ begin
   or p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>interval '12 years'
   or p_from is distinct from date_trunc(p_resolution,p_from,'UTC')
   or p_to is distinct from date_trunc(p_resolution,p_to,'UTC')
+  or (p_since is not null and p_epoch is null)
   then raise exception 'invalid aligned rollup range' using errcode='22023';end if;
  select commit_revision,retention_epoch into rev,ep from monitor_v2.device_live where device_id=p_device;
  if not found then raise exception 'device not owned or not registered' using errcode='42501';end if;

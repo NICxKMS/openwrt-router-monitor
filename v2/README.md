@@ -5,7 +5,9 @@ Optimization PR #12 depends on #11; their conflicting histories must be
 reconciled before integrated release. No combined validation claimed.
 
 This checkpoint is an isolated implementation, not a deployable V2 runtime.
-No existing router, Worker, dashboard, or live migration invokes it.
+The experimental Worker gateway is implemented but disabled by default.
+No existing router, dashboard, or live migration invokes it.
+See [living progress report](../docs/v2-progress.md) for current status, evidence and next steps.
 
 ## Selected compact candidate
 

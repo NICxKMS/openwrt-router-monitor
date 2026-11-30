@@ -1,0 +1,133 @@
+import {describe,it,expect,vi} from 'vitest';
+import {gzipSync} from 'node:zlib';
+import {createApp} from '../../apps/worker/src/app';
+import {sha256} from '../../apps/worker/src/security';
+import type {Fetcher} from '../../apps/worker/src/db';
+
+const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me',EXPERIMENTAL_V2:'1'};
+const token='nxd_'+'a'.repeat(64);
+const device='00000000-0000-4000-8000-000000000001',boot='00000000-0000-4000-8000-000000000002',producer='00000000-0000-4000-8000-000000000003',batchId='00000000-0000-4000-8000-000000000004';
+const batch={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:batchId,sent_uptime_ms:60000,items:[
+ {stream:'traffic',seq:1,source_ms:10000,interval_start_ms:0,policy_revision:1,observed_at:null,status:'valid',values:{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}},
+ {stream:'wifi',seq:1,source_ms:30000,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',detail:{client:'aa:bb:cc:dd:ee:ff',password:'private-value'}},
+]};
+const receipt={schema_version:2,device_id:device,batch_id:batchId,items:[{stream:'traffic',seq:1,status:'stored'},{stream:'wifi',seq:1,status:'stored'}]};
+function request(path:string,body:unknown,auth=token,gzip=false){
+ const json=JSON.stringify(body);
+ return new Request('https://router.nicx.me/api/v2/'+path,{method:'POST',headers:{'Content-Type':gzip?'application/gzip':'application/json',Authorization:'Bearer '+auth},body:gzip?new Uint8Array(gzipSync(json)):json});
+}
+describe('experimental V2 gateway',()=>{
+ it('is disabled by default without touching the backend',async()=>{
+  const f=vi.fn<Fetcher>();
+  expect((await createApp(f).fetch(request('telemetry',batch),{...env,EXPERIMENTAL_V2:undefined})).status).toBe(404);
+  expect(f).not.toHaveBeenCalled();
+ });
+ it('registers with scoped schema headers and never passes the raw token',async()=>{
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   expect(String(url)).toBe(env.SUPABASE_URL+'/rest/v1/rpc/register_producer');
+   const h=new Headers(init?.headers);
+   expect(h.get('Content-Profile')).toBe('monitor_v2');
+   expect(h.get('Accept-Profile')).toBe('monitor_v2');
+   expect(h.get('Authorization')).toBeNull();
+   expect(h.get('apikey')).toBe(env.SUPABASE_SECRET_KEY);
+   expect(init?.redirect).toBe('manual');
+   expect(JSON.parse(String(init?.body))).toEqual({p_token_hash:await sha256(token),p_device:device,p_boot:boot,p_producer:producer,p_uptime_ms:60000});
+   return Response.json({active:true,producer_key:'123'});
+  });
+  const r=await createApp(f).fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000}),env);
+  expect(r.status).toBe(200);expect(await r.json()).toEqual({schema_version:2,active:true,producer_key:'123'});
+ });
+ it('uses identical sanitized RPC input for JSON and gzip, preserving exact counter strings',async()=>{
+  const inputs:unknown[]=[];
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   expect(String(url)).toMatch(/\/rpc\/ingest$/);
+   const p=JSON.parse(String(init?.body));inputs.push(p);
+   expect(p.p_batch.items[0].values.rx_bytes_delta).toBe('18446744073709551615');
+   expect(p.p_batch.items[1].detail).toEqual({client:'[mac]',password:'[redacted]'});
+   expect(p.p_token_hash).toBe(await sha256(token));
+   return Response.json(receipt);
+  });
+  const app=createApp(f);
+  for(const gzip of [false,true]){
+   const r=await app.fetch(request('telemetry',batch,token,gzip),env);
+   expect(r.status).toBe(200);expect(await r.json()).toEqual(receipt);
+  }
+  expect(inputs[0]).toEqual(inputs[1]);
+ });
+ it('rejects invalid identities, mismatched schema, and compressed expansion beyond bounds',async()=>{
+  const f=vi.fn<Fetcher>();const app=createApp(f);
+  expect((await app.fetch(request('telemetry',batch,'invalid'),env)).status).toBe(401);
+  expect((await app.fetch(request('telemetry',{...batch,schema_version:1}),env)).status).toBe(400);
+  expect((await app.fetch(request('telemetry',{...batch,items:[batch.items[0],batch.items[0]]}),env)).status).toBe(400);
+  expect((await app.fetch(request('telemetry',{...batch,oversize:'x'.repeat(100000)},token,true),env)).status).toBe(413);
+  expect(f).not.toHaveBeenCalled();
+ });
+ it.each([
+  {...receipt,batch_id:boot},
+  {...receipt,device_id:boot},
+  {...receipt,items:[receipt.items[0],receipt.items[0]]},
+  {...receipt,items:[]},
+  {...receipt,items:[receipt.items[0],{...receipt.items[1],status:'rejected'}]},
+ ])('does not acknowledge mismatched or incomplete database receipts',async bad=>{
+  const r=await createApp(async()=>Response.json(bad)).fetch(request('telemetry',batch),env);
+  expect(r.status).toBe(503);expect(await r.json()).toEqual({error:'invalid_backend_response'});
+ });
+ it('preserves exact rejected-item disposition rather than claiming whole batch failed',async()=>{
+  const mixed={...receipt,items:[{...receipt.items[0],status:'rejected',reason:'traffic_overlap'},receipt.items[1]]};
+  const r=await createApp(async()=>Response.json(mixed)).fetch(request('telemetry',batch),env);
+  expect(r.status).toBe(200);expect(await r.json()).toEqual(mixed);
+ });
+ it('reports missing RPC as retryable and never falls back to V1',async()=>{
+  const f=vi.fn<Fetcher>(async()=>Response.json({code:'PGRST202',message:'missing function'},{status:404}));
+  const r=await createApp(f).fetch(request('telemetry',batch),env);
+  expect(r.status).toBe(503);expect(r.headers.get('Retry-After')).toBe('30');
+  expect(f).toHaveBeenCalledTimes(1);
+ });
+});
+
+it('runs the actual gateway against the isolated SQL transaction, including lost-ack replay',async()=>{
+ const {PGlite}=await import('@electric-sql/pglite');
+ const {readFileSync}=await import('node:fs');
+ const db=new PGlite();
+ const owner='00000000-0000-4000-8000-000000000099';
+ const q=async(sql:string,params:unknown[]=[]) => (await db.query(sql,params)).rows as Record<string,unknown>[];
+ let loseAck=false;
+ try{
+  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
+  for(const name of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-ingest.sql','compact-reclaim.sql'])
+   await db.exec(readFileSync(new URL('../../v2/schema/'+name,import.meta.url),'utf8'));
+  await q('insert into auth.users values($1)',[owner]);
+  await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
+  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,await sha256(token)]);
+  await db.exec('set role service_role');
+  // Local PostgREST-shaped adapter; no actual HTTP server or hosted schema.
+  const app=createApp(async(url,init)=>{
+   const body=JSON.parse(String(init?.body));
+   try{
+    const rows=String(url).endsWith('/register_producer')
+     ?await q('select monitor_v2.register_producer($1,$2,$3,$4,$5) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_uptime_ms])
+     :await q('select monitor_v2.ingest($1,$2::jsonb) result',[body.p_token_hash,JSON.stringify(body.p_batch)]);
+    if(loseAck){loseAck=false;throw new Error('simulated lost response');}
+    return Response.json(rows[0].result);
+   }catch(error){
+    if(error instanceof Error&&error.message==='simulated lost response')throw error;
+    const e=error as {code?:string;message?:string};
+    return Response.json({code:e.code,message:e.message},{status:400});
+   }
+  });
+  const hello=await app.fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000}),env);
+  expect(hello.status).toBe(200);
+  loseAck=true;
+  expect((await app.fetch(request('telemetry',batch,token,true),env)).status).toBe(503);
+  const replay=await app.fetch(request('telemetry',batch),env);
+  expect(replay.status).toBe(200);expect(await replay.json()).toEqual(receipt);
+  expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
+  expect((await q('select count(*)::int n from monitor_v2.observations'))[0].n).toBe(2);
+  expect((await q('select sum(rx_bytes)::text bytes from monitor_v2.traffic_unallocated'))[0].bytes).toBe('18446744073709551615');
+  const blocks=(await q('select items from monitor_v2.observation_blocks'))[0].items as {detail:unknown}[];
+  expect(blocks[0].detail).toEqual({client:'[mac]',password:'[redacted]'});
+  const altered={...batch,sent_uptime_ms:61000};
+  expect((await app.fetch(request('telemetry',altered),env)).status).toBe(400);
+  expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
+ }finally{await db.close();}
+});
