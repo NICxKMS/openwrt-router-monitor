@@ -402,6 +402,42 @@ bind_state_scope() (
     printf '%s\n%s\n' "$endpoint" "$device_id" > "$STATE/scope.new" &&
         mv "$STATE/scope.new" "$STATE/scope"
 )
+# A busy worker keeps its outstanding deadline. Schedule a new deadline
+# only after actually launching a collection. The two expensive scans are
+# mutually exclusive; when both are overdue, serve the older deadline first.
+schedule_workers() {
+    if ! child_alive "$detail_pid" && ! child_alive "$process_pid";then
+        if [ "$now" -ge "$next_detail" ] &&
+           { [ "$now" -lt "$next_process" ] || [ "$next_detail" -le "$next_process" ]; };then
+            wait "$detail_pid" 2>/dev/null
+            observe_worker detail collect_detail & detail_pid=$!
+            set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval))
+        elif [ "$now" -ge "$next_process" ];then
+            wait "$process_pid" 2>/dev/null
+            observe_worker process collect_processes & process_pid=$!
+            set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval))
+        fi
+    fi
+    if [ "$now" -ge "$next_wifi" ] && ! child_alive "$wifi_pid";then
+        wait "$wifi_pid" 2>/dev/null
+        observe_worker wifi collect_wifi & wifi_pid=$!
+        set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval))
+    fi
+    if [ "$now" -ge "$next_probe" ] && ! child_alive "$probe_pid";then
+        wait "$probe_pid" 2>/dev/null
+        observe_worker probe collect_connectivity & probe_pid=$!
+        set_cadence 30 120;next_probe=$((now+scheduled_interval))
+    fi
+    if [ "$now" -ge "$next_qdisc" ] && ! child_alive "$qdisc_pid";then
+        wait "$qdisc_pid" 2>/dev/null
+        qdisc_interval=15
+        [ ! -r "$STATE/qdisc.interval" ] || read -r qdisc_interval < "$STATE/qdisc.interval"
+        case "$qdisc_interval" in 15|60);;*)qdisc_interval=15;;esac
+        observe_worker qdisc collect_qdiscs & qdisc_pid=$!
+        set_cadence "$qdisc_interval" 120;next_qdisc=$((now+scheduled_interval))
+    fi
+}
+
 main() {
     init_state_dirs || exit 1
     # The kernel owns the lock even before the PID is published, and releases
@@ -455,18 +491,7 @@ main() {
     backoff=5;last_error='';last_success=''
     while :;do
         uptime_now;now=${uptime%%.*}
-        if [ "$now" -ge "$next_detail" ] && ! child_alive "$detail_pid" && ! child_alive "$process_pid";then wait "$detail_pid" 2>/dev/null;observe_worker detail collect_detail & detail_pid=$!;set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval));fi
-        if [ "$now" -ge "$next_process" ] && ! child_alive "$process_pid" && ! child_alive "$detail_pid";then wait "$process_pid" 2>/dev/null;observe_worker process collect_processes & process_pid=$!;set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval));fi
-        [ "$now" -lt "$next_wifi" ] || { if ! child_alive "$wifi_pid";then wait "$wifi_pid" 2>/dev/null;observe_worker wifi collect_wifi & wifi_pid=$!;fi;set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval)); }
-        [ "$now" -lt "$next_probe" ] || { if ! child_alive "$probe_pid";then wait "$probe_pid" 2>/dev/null;observe_worker probe collect_connectivity & probe_pid=$!;fi;set_cadence 30 120;next_probe=$((now+scheduled_interval)); }
-        if [ "$now" -ge "$next_qdisc" ] && ! child_alive "$qdisc_pid";then
-            wait "$qdisc_pid" 2>/dev/null
-            qdisc_interval=15
-            [ ! -r "$STATE/qdisc.interval" ] || read -r qdisc_interval < "$STATE/qdisc.interval"
-            case "$qdisc_interval" in 15|60);;*)qdisc_interval=15;;esac
-            observe_worker qdisc collect_qdiscs & qdisc_pid=$!
-            set_cadence "$qdisc_interval" 120;next_qdisc=$((now+scheduled_interval))
-        fi
+        schedule_workers
         if [ "$now" -ge "$next_health" ];then
             collect_worker_health
             set_cadence 60 240;next_health=$((now+scheduled_interval))

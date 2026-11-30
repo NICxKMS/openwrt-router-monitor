@@ -477,6 +477,43 @@ write_status;cat "$STATE/status.json"
         self.assertNotIn('service_cpu_pct',second)
         self.assertIn('parent_rss_kb',second)
 
+    def test_busy_workers_keep_due_deadlines_and_resume_after_completion(self):
+        self.shell(r"""
+now=100
+next_detail=1000;next_process=1000;next_qdisc=1000
+next_wifi=90;next_probe=95
+detail_pid=;process_pid=;qdisc_pid=;wifi_pid=101;probe_pid=102
+wifi_interval=30;adaptive_active=0
+child_alive(){ case "$1" in 101|102)return 0;;*)return 1;;esac; }
+observe_worker(){ printf '%s\n' "$1" >> "$STATE/started"; }
+schedule_workers
+test "$next_wifi" -eq 90 && test "$next_probe" -eq 95 || exit 40
+test ! -e "$STATE/started" || exit 41
+wifi_pid=;probe_pid=;now=101
+schedule_workers
+wait "$wifi_pid";wait "$probe_pid"
+test "$next_wifi" -eq 131 && test "$next_probe" -eq 131 || exit 42
+test "$(sort "$STATE/started" | tr '\n' ' ')" = 'probe wifi ' || exit 43
+""")
+
+    def test_heavy_worker_scheduler_prioritizes_older_deadline(self):
+        self.shell(r"""
+now=100
+next_detail=99;next_process=90;next_wifi=1000;next_probe=1000;next_qdisc=1000
+detail_pid=;process_pid=;wifi_pid=;probe_pid=;qdisc_pid=
+detail_interval=300;process_interval=60;adaptive_active=0
+child_alive(){ [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+observe_worker(){ printf '%s\n' "$1" >> "$STATE/started"; }
+schedule_workers
+test "$next_process" -eq 160 && test "$next_detail" -eq 99 || exit 40
+wait "$process_pid"
+now=101;adaptive_active=1
+schedule_workers
+wait "$detail_pid"
+test "$next_detail" -eq 701 || exit 41
+test "$(tr '\n' ' ' < "$STATE/started")" = 'process detail ' || exit 42
+""")
+
     def test_worker_health_counts_completed_runs_and_nonzero_exits(self):
         output=self.shell(r"""
 fixture_time=10

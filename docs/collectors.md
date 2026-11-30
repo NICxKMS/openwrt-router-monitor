@@ -191,3 +191,8 @@ The existing station dump now parses last-reported HT/VHT/HE/EHT MCS, explicitly
 ### Fair sparse observation admission
 
 Each core sample rotates the first extended collector in the existing bounded admission order. A frequently refreshed earlier group cannot indefinitely starve a later group that fits by itself. This is a best-effort fairness policy for eligible cached observations, not a guaranteed delivery interval: failed collection, invalid timestamps, oversized reports, queue eviction and connectivity loss still create gaps. Wire and expanded-storage limits remain unchanged. The cursor is local to the agent process and has no extra I/O or cloud cost. The process-memory report is bounded in a single successful scan; an unexpected size violation produces an explicit unavailable report rather than repeating PSS collection.
+
+
+### Worker deadline handling
+
+An overdue Wi-Fi, connectivity or qdisc worker retains its due deadline while its previous invocation is still running. A new deadline is set only after the next worker is launched, using the current adaptive cadence. The process and slow-detail workers remain mutually exclusive; if both are overdue, the earlier deadline wins. This avoids skipping a full interval solely because an observation took longer than expected. It does not guarantee real-time deadlines or cancel a running diagnostic. No additional subprocess, periodic probe or configured increase in collection frequency is introduced.
