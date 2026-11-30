@@ -41,6 +41,25 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_ack_recovery_replays_absolute_count_and_cleanup(self):
+        self.shell(r'''echo 12 > "$STATE/dropped";echo 7 > "$STATE/ack.target"
+        echo '{}' > "$STATE/pending";echo 5 > "$STATE/pending.drops";echo '{}' > "$STATE/snapshot.pending"
+        recover_ack || exit 1;recover_ack || exit 1
+        [ "$(cat "$STATE/dropped")" = 7 ] && [ ! -e "$STATE/pending" ] && [ ! -e "$STATE/snapshot.pending" ]''')
+        self.shell(r'''echo 7 > "$STATE/ack.target";echo 7 > "$STATE/dropped"
+        recover_ack || exit 1;[ "$(cat "$STATE/dropped")" = 7 ]''')
+
+    def test_seal_recovery_removes_only_committed_selection(self):
+        self.shell(r'''echo '{}' > "$STATE/queue/0000000001.s";echo '{}' > "$STATE/queue/0000000002.s"
+        printf '%s\n' "$STATE/queue/0000000001.s" > "$STATE/selected"
+        recover_sealed_selection || exit 1;[ -f "$STATE/queue/0000000001.s" ] || exit 2
+        echo '{}' > "$STATE/pending";recover_sealed_selection || exit 1;recover_sealed_selection || exit 1
+        [ ! -e "$STATE/queue/0000000001.s" ] && [ -f "$STATE/queue/0000000002.s" ] && [ -f "$STATE/pending" ]''')
+
+    def test_legacy_address_privacy_opt_in_cannot_enable_export(self):
+        output=self.shell('uget(){ [ "$1" != privacy_addresses ] || echo 1; };load_config;echo "$privacy_addresses"')
+        self.assertEqual(output.strip(),'0')
+
     def test_routing_status_distinguishes_interface_state_and_private_wg_handshakes(self):
         key='A'*43+'='
         fixture={'interface':[

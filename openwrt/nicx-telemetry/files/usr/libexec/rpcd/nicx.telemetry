@@ -208,8 +208,9 @@ case "$1" in
                     if command -v apk >/dev/null;then packages=$(timeout 3 apk info -v 2>/dev/null | head -c 8192)
                     elif command -v opkg >/dev/null;then packages=$(timeout 3 opkg list-installed 2>/dev/null | head -c 8192)
                     else reply_error package_inventory_unavailable;exit 0;fi
-                    json_init;json_add_string installed_packages "$packages";json_dump > "$STATE/packages.json"
-                    source_file="$STATE/packages.json";;*)reply_error unsupported_snapshot;exit 0;;esac
+                    hardware_source=$(mktemp "$STATE/package-source.XXXXXX") || { reply_error local_state_unavailable;exit 0; }
+                    json_init;json_add_string installed_packages "$packages";json_dump > "$hardware_source" || { reply_error local_state_unavailable;exit 0; }
+                    source_file="$hardware_source";;*)reply_error unsupported_snapshot;exit 0;;esac
                 [ -r "$source_file" ] || { reply_error snapshot_not_yet_available;exit 0; }
                 # Read, size and validate one cache generation, even across refreshes.
                 snapshot_source=$(mktemp "$STATE/snapshot-source.XXXXXX") || { reply_error local_state_unavailable;exit 0; }

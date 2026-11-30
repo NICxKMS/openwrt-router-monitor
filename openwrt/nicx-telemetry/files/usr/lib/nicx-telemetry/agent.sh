@@ -27,7 +27,27 @@ write_pending() {
     fi
     printf '}\n'
 }
+# The selection belongs to pending only after the immutable body is published.
+# No new queue records reuse a sequence within a boot. Cleanup can be replayed.
+recover_sealed_selection() {
+    [ -s "$STATE/pending" ] && [ -f "$STATE/selected" ] || return 0
+    while IFS= read -r selected_path;do
+        case "$selected_path" in "$STATE/queue/"*) rm -f "$selected_path" || return 1;; *) return 1;; esac
+    done < "$STATE/selected"
+    rm -f "$STATE/selected" "$STATE/samples.part" "$STATE/logs.part"
+}
+# Acknowledgment journal records the absolute post-ack count before changing it.
+# Only the main agent writes dropped. Recover before collection or another seal.
+recover_ack() {
+    [ -f "$STATE/ack.target" ] || return 0
+    local target
+    read -r target < "$STATE/ack.target" && number "$target" || return 1
+    printf '%s\n' "$target" > "$STATE/dropped.new" && mv "$STATE/dropped.new" "$STATE/dropped" || return 1
+    rm -f "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot.pending" "$STATE/transport-error" || return 1
+    rm -f "$STATE/ack.target"
+}
 seal_batch() {
+    recover_sealed_selection || return 1
     [ ! -s "$STATE/pending" ] || return 0
     if [ -s "$STATE/snapshot.pending" ];then
         mv "$STATE/snapshot.pending" "$STATE/snapshot" || return 1
@@ -85,8 +105,7 @@ seal_batch() {
     fi
     sealed_inventory=0
     if [ "${inventory_sent:-0}" = 0 ] && [ -s "$STATE/inventory.json" ];then sealed_inventory=1;fi
-    while IFS= read -r file;do rm -f "$file";done < "$STATE/selected"
-    rm -f "$STATE/selected" "$STATE/samples.part" "$STATE/logs.part"
+    recover_sealed_selection
 }
 apply_remote_config() {
     # Server may adjust safe intervals and reduce/restore locally permitted logging. Local limits and privacy stay authoritative.
@@ -176,9 +195,12 @@ finish_upload() {
         sealed_inventory=0
         acknowledged_body_bytes=$((${acknowledged_body_bytes:-0}+body_bytes))
         failed_uploads=$((failed_uploads-1));successful_uploads=$(( ${successful_uploads:-0} + 1 ))
-        read -r acknowledged < "$STATE/pending.drops";read -r current < "$STATE/dropped"
-        echo $((current-acknowledged)) > "$STATE/dropped"
-        rm -f "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot.pending" "$STATE/transport-error"
+        read -r acknowledged < "$STATE/pending.drops" && number "$acknowledged" || { upload_failure invalid_ack_state;return 1; }
+        read -r current < "$STATE/dropped" && number "$current" || { upload_failure invalid_ack_state;return 1; }
+        # A legacy interrupted acknowledgment may already have reduced the count.
+        [ "$current" -ge "$acknowledged" ] || acknowledged=$current
+        printf '%s\n' "$((current-acknowledged))" > "$STATE/ack.target.new" && mv "$STATE/ack.target.new" "$STATE/ack.target" || exit 1
+        recover_ack || exit 1
         apply_remote_config;rm -f "$STATE/response"
         uptime_now;last_success=$uptime;last_error='';return 0
     fi
@@ -191,7 +213,7 @@ finish_upload() {
             printf '{"http_status":%s,"discarded_items":%s}\n' "$status" "$pending_items" > "$STATE/last-rejection.json"
             rm -f "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot.pending"
             last_error=invalid_payload_discarded;;
-        credentials)last_error=credentials_unavailable;;401|403)last_error=authentication_rejected;;413)last_error=payload_rejected;;429)last_error=server_rate_limited;;*)last_error=upload_failed;;esac
+        credentials)last_error=credentials_unavailable;;401|403)last_error=authentication_rejected;;429)last_error=server_rate_limited;;*)last_error=upload_failed;;esac
     snapshot_mark retrying "$last_error" "$(pending_snapshot_id)"
     rm -f "$STATE/response" "$STATE/transport-error"
     return 1
@@ -391,7 +413,7 @@ bind_state_scope() (
         "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/selected" \
         "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
         "$STATE/auth" "$STATE/transport-error" "$STATE/http.code" "$STATE/upload.done" \
-        "$STATE/log-dropped" "$STATE/device_id" || return 1
+        "$STATE/log-dropped" "$STATE/device_id" "$STATE/ack.target" || return 1
     # Preserve monotonic sequence across a same-boot endpoint change or switch
     # back to a previous identity; resetting it can collide with accepted rows.
     printf '0\n' > "$STATE/dropped" || return 1
@@ -420,6 +442,7 @@ main() {
         if ! number "$snapshot_owner" || ! kill -0 "$snapshot_owner" 2>/dev/null;then rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null;fi
     fi
     bind_state_scope || exit 1
+    recover_sealed_selection && recover_ack || exit 1
     if [ ! -d "$STATE/snapshot.lock" ] && [ ! -s "$STATE/snapshot" ] && [ -z "$(pending_snapshot_id)" ];then
         snapshot_mark failed snapshot_interrupted "$(jsonfilter -i "$STATE/snapshot-status.json" -e '@.request_id' 2>/dev/null)"
     fi

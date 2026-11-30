@@ -359,6 +359,19 @@ class Collectors(unittest.TestCase):
             self.assertEqual((r['rx_bytes_delta'], r['tx_bytes_delta'], r['elapsed_s']), (40, 60, 10))
             self.assertEqual([i['role'] for i in r['interfaces']], ['wan', 'usbwan', 'lan'])
 
+    def test_disappearing_or_reclassified_uplink_marks_aggregate_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = str(pathlib.Path(d) / 'net')
+            initial = 'wan0 wan 1 10 100 100\nusb0 usbwan 2 10 100 100\n'
+            for suffix in ('', 'usb0 lan 2 20 200 200\n'):
+                self.run_awk('network.awk', initial, state=state)
+                result = json.loads(self.run_awk('network.awk', 'wan0 wan 1 20 200 200\n'+suffix, state=state))
+                self.assertIsNone(result['rx_bytes_delta'])
+                self.assertIsNone(result['elapsed_s'])
+                self.assertEqual(result['interfaces'][0]['rx_delta'], 100)
+                result = json.loads(self.run_awk('network.awk', 'wan0 wan 1 30 300 300\n', state=state))
+                self.assertEqual(result['rx_bytes_delta'], 100)
+
     def test_lan_counters_are_not_reused_for_a_wan_total(self):
         with tempfile.TemporaryDirectory() as d:
             state = str(pathlib.Path(d) / 'net')
