@@ -953,3 +953,29 @@ test('populated pre-integration database can be upgraded and restored without lo
   assert.equal((await run(restored,"select count(*)::int n from information_schema.columns where table_schema='public' and table_name='device_latest' and column_name='effective_at'"))[0].n,0);
  }finally{await restored?.close();await old.close();}
 });
+
+test('hosted smoke checks both maintenance policies and new RPC grants without mutation',async()=>{
+ const local=new PGlite();
+ const migrations=new URL('../../supabase/migrations/',import.meta.url);
+ try{
+  await local.exec(platformSql);
+  await local.exec('create publication supabase_realtime; create schema cron; create table cron.job(jobname text,active boolean,schedule text);');
+  for(const file of readdirSync(migrations).filter(name=>name.endsWith('.sql')&&!name.endsWith('_cron.sql')).sort()){
+   await local.exec(readFileSync(new URL(file,migrations),'utf8'));
+  }
+  await local.exec("insert into cron.job values ('nicx-router-maintenance',true,'* * * * *'),('nicx-router-cron-log-retention',true,'17 3 * * *')");
+  const stable=readFileSync(new URL('hosted-smoke.sql',import.meta.url),'utf8');
+  const beta=stable.replace("nicx.smoke_channel = 'stable'","nicx.smoke_channel = 'beta'");
+  const run=async(sql)=>{try{await local.exec(sql);}catch(error){await local.exec('rollback');throw error;}};
+  await run(stable);
+  await assert.rejects(run(beta),/frozen Beta maintenance must be inactive/);
+  await local.exec("update cron.job set active=false where jobname='nicx-router-maintenance'");
+  await run(beta);
+  await assert.rejects(run(stable),/maintenance cron missing/);
+  const d=(await local.query("insert into public.devices(owner_id,name) values($1,'fixture') returning id",[owner])).rows[0].id;
+  await local.query("insert into private.device_credentials(device_id,token_hash) values($1,$2)",[d,'f'.repeat(64)]);
+  await assert.rejects(run(beta),/frozen Beta contains live router credentials/);
+  await local.exec('delete from private.device_credentials; grant execute on function public.set_notification_preference(uuid,uuid,boolean) to authenticated');
+  await assert.rejects(run(beta),/service RPC privilege mismatch/);
+ }finally{await local.close();}
+});

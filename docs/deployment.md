@@ -10,7 +10,7 @@ The monitor uses Supabase and Cloudflare Workers, with `router.nicx.me` as the d
 4. Copy the project URL and browser publishable key. Keep the modern secret key (sb_secret_...) separate. In `apps/dashboard/.env.local` set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. `VITE_API_URL` may be omitted for same-origin production.
 5. Note your owner UUID for `ADMIN_USER_ID` and `TELEGRAM_OWNER_ID`. It is an identity, not a password.
 6. Check Storage: `router-diagnostics` must be private with gzip MIME support. Check Realtime publication: only `public.device_latest`, not raw metrics/logs. Check Cron jobs: successful maintenance each minute and bounded execution-log cleanup.
-7. Run `tests/database/hosted-smoke.sql` in the project SQL Editor. Then verify reads as two separate authenticated test users; the local PostgreSQL RLS test is evidence of policy logic, not a replacement for testing the actual project.
+7. Run `tests/database/hosted-smoke.sql` in the project SQL Editor, selecting the actual channel on its SET LOCAL line. Frozen Beta must not have active telemetry maintenance or live router credentials. Then verify reads as two separate authenticated test users; the local PostgreSQL RLS test is evidence of policy logic, not a replacement for testing the actual project.
 
 Use `python3 -B scripts/dev-stack.py --check` from the monitoring directory to run the full local stack with Docker. Use the embedded PostgreSQL suite for a fast schema and behavior check.
 

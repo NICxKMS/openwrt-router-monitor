@@ -16,7 +16,7 @@ Migration 6 adds durable diagnostic dispositions to each batch receipt so a soft
 
 Migration 1 creates tables, transactions, grants, indexes, RLS, and latest-only Realtime publication. Migration 2 configures a private `router-diagnostics` bucket and owner read policy; the first path segment is the device UUID. Restrictive policies deny browser writes and prevent unrelated permissive Storage policies from exposing this bucket. Migration 3 installs `pg_cron` in `pg_catalog`, schedules maintenance every minute, and bounds cron execution history. Cron failure is an installation failure, not silently ignored. Do not skip migration 3 in production.
 
-After migration, run `tests/database/hosted-smoke.sql` in the SQL editor. Check actual runs in `cron.job_run_details`, and verify a telemetry upload and an authenticated Realtime update using two test owners. The smoke script is read-only. It has not been run against a hosted project in this checkout.
+After migration, run `tests/database/hosted-smoke.sql` in the SQL editor, explicitly selecting `stable` or `beta` on its SET LOCAL line. Stable requires active maintenance and log cleanup; frozen Beta requires inactive telemetry maintenance and no live router credentials. Check actual runs in `cron.job_run_details`, and verify a telemetry upload and an authenticated Realtime update using two test owners. The smoke script is read-only. It has not been run against a hosted project in this checkout.
 
 The installation follows [Supabase Cron installation](https://supabase.com/docs/guides/cron/install) and the [Cron quickstart](https://supabase.com/docs/guides/cron/quickstart). Private file access follows [Storage access control](https://supabase.com/docs/guides/storage/security/access-control).
 
