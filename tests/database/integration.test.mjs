@@ -36,7 +36,7 @@ test('latest detail merge never retains a replaced CPU object timestamp',async()
  const previous={cpu:{cores:{cpu0:50}},cpu_uptime_s:30,memory:{foo:7},detail_uptime_s:20};
  const updated={cpu:{cores:{cpu0:5}},detail_uptime_s:40};
  const merge=async(a,b)=>(await q('select private.merge_detail($1::jsonb,$2::jsonb) as detail',[JSON.stringify(a),JSON.stringify(b)]))[0].detail;
- assert.deepEqual(await merge(previous,updated),{...updated,memory:{foo:7}});
+ assert.deepEqual(await merge(previous,updated),updated);
  assert.deepEqual(await merge(previous,{wifi:{bar:9}}),{...previous,wifi:{bar:9}});
  assert.deepEqual(await merge(previous,{cpu:null,cpu_uptime_s:null}),{...previous,cpu:null,cpu_uptime_s:null});
 });
@@ -663,13 +663,13 @@ test('historical sparse snapshot retains same-boot fragments but never reads bef
   await insert(boot,1,-200,{outside:true});
   await insert(oldBoot,2,-100,{foreign_boot:true});
   await insert(boot,3,-80,{wifi:{radios:[{name:'wlan0'}]},wifi_uptime_s:30,memory:{old:true}});
-  await insert(boot,4,-50,{memory:{new:true},detail_uptime_s:40});
+  await insert(boot,4,-50,{memory:{new:true},detail_uptime_s:40,cpu:{cores:{cpu0:7}},cpu_uptime_s:40});
   await insert(boot,5,-30,{cpu:{cores:{cpu0:3}}});
   await insert(boot,6,-5,{future:true});
   await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
   const snap=await rpc('historical_snapshot',[id,time(-120),time(-10)]);
   assert.equal(Number(snap.seq),5);assert.deepEqual(snap.detail.wifi,{radios:[{name:'wlan0'}]});
-  assert.deepEqual(snap.detail.memory,{new:true});assert.equal(snap.detail.wifi_uptime_s,30);
+  assert.deepEqual(snap.detail.memory,{new:true});assert.equal(snap.detail.wifi_uptime_s,30);assert.deepEqual(snap.detail.cpu,{cores:{cpu0:3}});assert.equal('cpu_uptime_s' in snap.detail,false);
   for(const key of ['outside','foreign_boot','future'])assert.equal(key in snap.detail,false);
   assert.equal(await rpc('historical_snapshot',[id,time(-300),time(-250)]),null);
   await db.exec("set request.jwt.claim.sub='"+other+"'");
@@ -722,4 +722,16 @@ test('service resource history uses existing owner-scoped raw samples without sc
   await db.exec("set request.jwt.claim.sub='"+other+"'");
   assert.deepEqual(await projected(),[]);
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('historical billing omits a mixed cutoff bucket instead of counting later traffic',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name,config) values($1,'CUTOFF TEST',jsonb_build_object('billing_timezone','UTC','billing_day',1)) returning id",[owner]))[0].id;
+ const start=Math.floor((Date.now()-3600000)/900000)*900000;
+ try{
+  await q("insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s,latest_interval_end) values($1,$2,'wan','wan',100,50,60,$3),($1,$4,'wan','wan',900,450,60,$5)",[id,new Date(start-900000),new Date(start-60000),new Date(start),new Date(start+600000)]);
+  const early=await rpc('billing_usage',[id,new Date(start+120000)]);
+  assert.equal(Number(early.current[0].rx_bytes),100);assert.equal(Number(early.current[0].cutoff_omitted_buckets),1);
+  const late=await rpc('billing_usage',[id,new Date(start+700000)]);
+  assert.equal(Number(late.current[0].rx_bytes),1000);assert.equal(Number(late.current[0].cutoff_omitted_buckets),0);
+ }finally{await q('delete from public.devices where id=$1',[id]);}
 });
