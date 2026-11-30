@@ -1,6 +1,6 @@
 # Resource budgets and retention
 
-All data-volume calculations below are **estimates**, not router measurements or provider billing. Run `pnpm estimate` and replace assumed row sizes with observed PostgreSQL relation/index sizes after several days. The hosted baseline observed on initial setup was about12.4 MB database/0.44 MB application relations with no routers or telemetry; this is a database measurement, not a forecast of steady state.
+All data-volume calculations below are **estimates**, not router measurements or provider billing. Run `pnpm estimate 1 2087` (router count and assumed logical row bytes; defaults shown). The estimate applies the per-router 30,000-row cap and separates retained bytes from cumulative monthly logical writes. Replace assumed row sizes with observed PostgreSQL relation/index sizes after several days. The hosted baseline observed on initial setup was about12.4 MB database/0.44 MB application relations with no routers or telemetry; this is a database measurement, not a forecast of steady state.
 
 ## Requests and network
 
@@ -36,7 +36,7 @@ Storage archives have a separate750 MB application guard against the1 GB publish
 
 ## Realtime and egress
 
-A fully accepted batch writes at most one latest-state row. One continuously visible viewer receiving one update every 60 seconds consumes about 43,200 Realtime updates/month/router, before protocol/auth overhead or expedited sends. Subscribers multiply deliveries. Only device_latest is published; the app unsubscribes while hidden/paused and uses bounded polling fallback. Chart history queries are capped and select an aggregate resolution appropriate to age/range.
+A fully accepted batch writes at most one latest-state row. One continuously visible viewer receiving one update every 60 seconds consumes about 43,200 Realtime updates/month/router, before protocol/auth overhead or expedited sends. Subscribers multiply deliveries. Only device_latest is published; the app unsubscribes while hidden/paused and uses bounded polling fallback. Chart history queries are capped and select an aggregate resolution appropriate to age/range. An already loaded frozen window is reused on alert-only refreshes; explicit refresh still reloads its history and snapshot. Incremental live history is reused only at the same resolution.
 
 The browser can consume more egress than ingestion: an illustrative1,000-row×150-byte history response every30 seconds is about432 MB/day of continuous viewing. Actual response size varies; pause live updates or increase the configurable fallback interval when leaving dashboards open. Provider metering is authoritative. The initial version reports database/Storage bytes and planning estimates; it does not retrieve authoritative Cloudflare invocation or Supabase egress/Realtime billing counters automatically.
 

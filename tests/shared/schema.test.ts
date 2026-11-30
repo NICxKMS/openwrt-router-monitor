@@ -38,6 +38,13 @@ describe('telemetry semantics', () => {
     expect(redact('detail password=plain api_key="two words" action=keep')).toBe('detail password=[redacted] api_key=[redacted] action=keep');
   });
   it('escapes spreadsheet formulas and quotes', () => expect(csv([['=1+1','a"b']])).toBe('"\'=1+1","a""b"\r\n'));
+  it('caps retained raw rows per router and distinguishes monthly writes from storage',()=>{
+    const result=estimateUsage({routers:2,sampleInterval:10,uploadInterval:60,rawDays:7,rowBytes:2000,viewers:1});
+    expect(result.retainedRowsPerRouter).toBe(30000);
+    expect(result.rawDatabaseBytes).toBe(120000000);
+    expect(result.monthlyRawRowBytes).toBe(1036800000);
+    expect(result.rawCoverageDays).toBeCloseTo(3.4722);
+  });
   it('chooses age-aware bounded history like the database and labels cost estimates', () => {expect(selectResolution(30*86400)).toBe(3600);expect(selectResolution(1800,60*86400)).toBe(900);expect(selectResolution(3600)).toBe(10);expect(estimateUsage({routers:1,sampleInterval:10,uploadInterval:30,rawDays:3,rowBytes:600,viewers:1}).requestsPerDay).toBe(2880);});
 });
 

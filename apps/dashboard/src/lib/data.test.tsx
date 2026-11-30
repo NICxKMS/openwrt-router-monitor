@@ -144,10 +144,12 @@ it('refreshes acknowledged alerts in a frozen history window', async () => {
   await waitFor(() => expect(screen.getByText('CPU 3')).toBeTruthy());
   act(() => screen.getByText('Historical window').click());
   await waitFor(() => expect(screen.getByText('CPU 9')).toBeTruthy());
+  const historyReads=mock.rpc.mock.calls.length;
   act(() => screen.getByText('Acknowledge alert').click());
   act(() => mock.on.mock.lastCall?.[2]());
   await act(async () => applyAck.resolve());
   await waitFor(() => expect(screen.getByText('Acknowledged alert')).toBeTruthy());
+  expect(mock.rpc).toHaveBeenCalledTimes(historyReads);
 });
 
 it('resumes periodic polling after a manual request spans the next poll', async () => {

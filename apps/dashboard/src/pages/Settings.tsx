@@ -406,8 +406,8 @@ function Usage({ config, zone }: { config: Row; zone: string }) {
       </div>
       <Notice>
         Uploads may occur sooner than the configured interval to fit the 12-sample batch capacity. Raw retention is capped at 30,000 samples per router; the estimate uses the lower of that cap and the requested retention window. Actual coverage
-        can be lower due to dropped samples or storage limits. At an illustrative 1 KiB per sample, raw payload alone is about{' '}
-        {bytes(((30 * 86400) / interval) * 1024)} per 30 days per router. Actual JSON size, database indexes, Realtime fan-out, logs, archives and retries
+        can be lower due to dropped samples or storage limits. At an illustrative 2 KiB per stored row, retained raw rows alone occupy about{' '}
+        {bytes(retainedSampleEstimate(interval, retention) * 2048)} per router; approximately {bytes(((30 * 86400) / interval) * 2048)} in cumulative logical row writes per 30 days (not retained storage or network traffic). Actual JSON size, database indexes, Realtime fan-out, logs, archives and retries
         vary. Billing cycles and provider free-tier quotas must be checked with the provider.
       </Notice>
       <ActionButton
