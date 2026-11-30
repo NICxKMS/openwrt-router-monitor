@@ -120,3 +120,19 @@ warming each function before timing. Initial medians were 5.30/5.52 ms
 retained observations after expanding the marker, latest memory, billing,
 rollups, receipts and exact logical accounting. The small extra processing
 cost is a deliberate space/time trade-off. Neither test contacts Supabase.
+
+## Raw retention cap selection
+
+`node benchmarks/benchmark-retention-scan.mjs 10` compares the existing
+window-rank cap query with count-first per-device selection using the actual
+schema and indexes. The fixture starts with 25,920 synthetic rows, then
+increases to 32,000. Each stage measures before and after VACUUM ANALYZE;
+the second pre-vacuum stage includes previously vacuumed pages. Ten paired
+runs alternate query order and verify identical selected identities. The
+benchmark also prints EXPLAIN ANALYZE BUFFERS plans. Final medians (old/new):
+20.21/5.09 ms and 23.66/3.06 ms below cap, 33.45/18.56 ms and 34.41/17.18 ms
+above cap, before/after vacuum respectively. The vacuumed below-cap plan
+used 189 shared buffer hits rather than 5,184, with zero heap fetches. In the
+above-cap pre-vacuum case buffer hits increased from 6,400 to 7,848 despite
+lower elapsed time. These are selection-query timings, not total maintenance
+or hosted resource measurements. No hosted resources are contacted.

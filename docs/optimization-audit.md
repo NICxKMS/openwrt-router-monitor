@@ -137,3 +137,21 @@ cold-plan comparison was less favorable, so the warmed test is documented
 explicitly. The owner-scoped historical snapshot remains security invoker;
 the new private helper is not executable by anonymous/authenticated roles.
 Hosted advisors, WAL, physical allocation and concurrency remain unverified.
+
+### Avoid unnecessary raw retention sorting (local validation)
+
+`20261130124201_avoid_unneeded_raw_retention_sort.sql` changes only raw
+hard-cap candidate selection inside maintenance. A materialized exact count
+identifies over-cap devices; a bounded lateral selection orders only those
+devices. The count and candidate selection share a statement snapshot.
+The existing 30,000-row/device cap, 5,000-row/statement deletion limit,
+age-based retention, watermark update, maintenance locks and alert logic
+remain. The previously unspecified cross-boot timestamp/sequence tie is
+resolved by boot UUID descending; no new global multi-device deletion
+priority is promised. No new indexes or cached count state. The integration
+fixture exercises 35,001 rows, two bounded passes, an under-cap second device
+and rejection of replayed discarded samples. Local median candidate selection
+improved by 74.8–87.1% below cap and 44.5–50.1% above cap. The measured
+benefit is not an overall cron speedup; the over-cap path may touch more
+buffers and visibility-map state affects the index-only count. Hosted
+advisors, concurrency and workload-specific query plans remain unverified.

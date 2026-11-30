@@ -212,6 +212,35 @@ test('maintenance deletes expired raw rows but replay cannot re-add their rollup
  assert.equal((await q('select count(*)::int n from public.metric_samples'))[0].n,0);
  assert.equal((await q('select sum(sample_count)::int n from public.metric_rollups where resolution_s=60'))[0].n,total);
 });
+test('raw cap trims only surplus rows in bounded passes and retains replay watermarks',async()=>{
+ const id=crypto.randomUUID(),small=crypto.randomUUID(),session=crypto.randomUUID(),credential='6'.repeat(64);
+ await q('insert into public.devices(id,owner_id,name) values($1,$3,$4),($2,$3,$5)',[id,small,owner,'RAW CAP','UNDER CAP']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ await q('insert into public.boot_sessions(device_id,boot_id) values($1,$2),($3,$2)',[id,session,small]);
+ const state=async(deviceId)=>(await q('select count(*)::int n,min(seq)::int first,max(seq)::int last from public.metric_samples where device_id=$1',[deviceId]))[0];
+ try{
+  await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,received_at,uptime_s)
+    select $1,$2,n,now()-interval '1 day'+n*interval '1 second',now()-interval '1 day'+n*interval '1 second',n
+    from generate_series(1,35001) n`,[id,session]);
+  await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s)
+    select $1,$2,n,now(),n from generate_series(1,10) n`,[small,session]);
+  await rpc('maintenance',[]);
+  assert.deepEqual(await state(id),{n:30001,first:1,last:35001});
+  assert.equal(Number((await q('select discarded_through_seq from public.boot_sessions where device_id=$1',[id]))[0].discarded_through_seq),5001);
+  assert.deepEqual(await state(small),{n:10,first:1,last:10});
+  await rpc('maintenance',[]);
+  assert.deepEqual(await state(id),{n:30000,first:5002,last:35001});
+  assert.equal(Number((await q('select discarded_through_seq from public.boot_sessions where device_id=$1',[id]))[0].discarded_through_seq),5001);
+  const replay=batch(100,{device_id:id,boot_id:session});
+  assert.equal((await rpc('ingest_batch',[credential,replay])).accepted,true);
+  assert.deepEqual(await state(id),{n:30000,first:5002,last:35001});
+  assert.deepEqual(await state(small),{n:10,first:1,last:10});
+  assert.equal(Number((await q('select discarded_through_seq from public.boot_sessions where device_id=$1',[small]))[0].discarded_through_seq),-1);
+ }finally{
+  await q('delete from public.devices where id=$1 or id=$2',[id,small]);
+ }
+});
+
 test('private Storage policy isolates owners and reports real object metadata bytes',async()=>{
  assert.equal((await q("select public from storage.buckets where id='router-diagnostics'"))[0].public,false);
  await q("insert into storage.objects(bucket_id,name,metadata) values('router-diagnostics',$1,'{\"size\":1234}')",[device+'/snapshot.json.gz']);
