@@ -8,7 +8,8 @@ if(!Number.isInteger(runs)||runs<1||runs>20)throw new Error('Usage: node benchma
 const db=new PGlite();
 const root=new URL('../supabase/migrations/',import.meta.url);
 const compactMemory=process.argv.includes('--compact-memory');
-const migration=compactMemory?'20261130123150_compact_duplicate_memory_gauges.sql':'20261130122132_bulk_ingestion_writes.sql';
+const cpuIntervals=process.argv.includes('--cpu-intervals');
+const migration=cpuIntervals?'20261130144340_rollup_cpu_interval_statistics.sql':compactMemory?'20261130123150_compact_duplicate_memory_gauges.sql':'20261130122132_bulk_ingestion_writes.sql';
 const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',boot='20000000-0000-4000-8000-000000000001';
 const q=async(sql,params=[])=>(await db.query(sql,params)).rows;
 const budget=async()=>Number((await q('select live_bytes from private.storage_budget'))[0].live_bytes);
@@ -32,6 +33,7 @@ try{
  const observed=Math.floor((Date.now()-120000)/900000)*900000+60000;
  for(const [sampleCount,logCount] of [[6,0],[12,100]]){
   const samples=Array.from({length:sampleCount},(_,i)=>({seq:i+1,uptime_s:(i+1)*10,observed_at:new Date(observed+i*10000).toISOString(),cpu_pct:40+i,mem_total_kb:444272,mem_available_kb:180000,rx_bytes_delta:100,tx_bytes_delta:50,elapsed_s:10,detail:{fixture:'x'.repeat(1200)},interfaces:[{name:'wan',role:'wan',rx_delta:100,tx_delta:50,elapsed_s:10,reset:false}]}));
+  if(cpuIntervals)for(const sample of samples){sample.detail.cpu={window_s:10};sample.detail.cpu_uptime_s=sample.uptime_s;}
   if(compactMemory)for(const sample of samples){
    const gauges={mem_total_kb:444272,mem_available_kb:180000,mem_free_kb:80000,cached_kb:70000,slab_kb:40000,sreclaimable_kb:10000,sunreclaim_kb:30000};
    Object.assign(sample,gauges);sample.detail.meminfo=gauges;
@@ -47,7 +49,7 @@ try{
      if(variant==='new')await db.exec(optimized);
      // Warm the function plans for both variants before the compaction timing.
      // Roll back all warm-up data and accounting, not the migration itself.
-     if(compactMemory){
+     if(compactMemory||cpuIntervals){
       await db.exec('savepoint warm');
       await q('select public.ingest_batch($1,$2) result',[token,batch]);
       await db.exec('rollback to savepoint warm;release savepoint warm');
@@ -81,6 +83,11 @@ try{
        r.detail.meminfo=samples[Number(r.seq)-1].detail.meminfo;
       }
      }
+     if(cpuIntervals&&variant==='new')for(const row of rollups){
+      assert.equal(row.cpu_duration_s,Number(row.cpu_count)*10);
+      assert.equal(row.cpu_duration_sum,row.cpu_sum*10);
+      delete row.cpu_duration_s;delete row.cpu_duration_sum;
+     }
      results[variant]={raw,retainedLogs,rollups,buckets,result};
     }finally{await db.exec('rollback');}
     assert.equal(await budget(),baseline);
@@ -88,5 +95,18 @@ try{
    assert.deepEqual(results.old,results.new);
   }
   console.log(JSON.stringify({samples:sampleCount,logs:logCount,paired_runs:runs,old_median_ms:med(times.old),new_median_ms:med(times.new),old_budget_updates:counts.old,new_budget_updates:counts.new}));
+ }
+ if(cpuIntervals){
+  await q("insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct) values($1,$2,1,now(),10,20)",[device,boot]);
+  await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1',[device]);
+  const before=await budget();
+  const bytesBefore=Number((await q('select sum(octet_length(to_jsonb(r)::text)) n from public.metric_rollups r'))[0].n);
+  await db.exec(optimized);
+  const bytesAfter=Number((await q('select sum(octet_length(to_jsonb(r)::text)) n from public.metric_rollups r'))[0].n);
+  assert.equal(await budget()-before,bytesAfter-bytesBefore);
+  const oldRows=await q('select cpu_duration_s,cpu_duration_sum from public.metric_rollups');
+  assert.equal(oldRows.length,4);
+  assert.ok(oldRows.every(r=>r.cpu_duration_s===null&&r.cpu_duration_sum===null));
+  console.log(JSON.stringify({upgrade_existing_buckets:oldRows.length,logical_bytes_added:bytesAfter-bytesBefore}));
  }
 }finally{await db.close();}

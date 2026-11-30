@@ -40,7 +40,7 @@ try{
   const params=[device,new Date(through.getTime()-mins*60000),through];
   const run=variant=>q('select * from public.'+(variant==='baseline'?'history_baseline':'history')+'($1,$2,$3)',params);
   const previous=await run('baseline'),next=await run('new');
-  assert.deepEqual(next.map(({cpu_window_s,...row})=>row),previous);
+  assert.deepEqual(next.map(({cpu_window_s,cpu_interval_avg,...row})=>row),previous);
   assert.ok(next.length>0&&next.every(r=>r.cpu_window_s===10));
   const times={baseline:[],new:[]};
   for(let i=0;i<runs;i++)for(const variant of i%2?['new','baseline']:['baseline','new']){

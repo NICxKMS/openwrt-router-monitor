@@ -324,6 +324,35 @@ test('raw CPU durations require valid same-sample monotonic provenance',async()=
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });
 
+test('CPU interval rollups accumulate complete durations and never reinterpret older buckets',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU ROLLUP FIXTURE') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ try{
+  const insert=async(seq,offset,cpu,seconds)=>{
+   const detail=seconds===null?null:JSON.stringify({cpu:{window_s:seconds},cpu_uptime_s:100});
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,detail) values($1,$2,$3,$4,100,$5,$6)',[id,boot,seq,time(offset),cpu,detail]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  };
+  await insert(1,10,0,10);await insert(2,20,90,30);await insert(3,30,null,null);
+  const buckets=()=>q('select resolution_s,cpu_count,cpu_duration_s,cpu_duration_sum from public.metric_rollups where device_id=$1 order by resolution_s',[id]);
+  assert.equal((await buckets()).length,4);
+  for(const r of await buckets())assert.deepEqual([Number(r.cpu_count),r.cpu_duration_s,r.cpu_duration_sum],[2,40,2700]);
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const rows=await rpc('history',[id,time(-21600),time(60)]);
+  assert.equal(rows[0].cpu_interval_avg,67.5);assert.equal(rows[0].cpu_window_s,40);
+  assert.deepEqual(await rpc('history_tail',[id,time(-21600),time(60),time(0)]),rows);
+  await db.exec('reset role');
+  // Untimed valid observations poison the duration statistic permanently.
+  await insert(4,40,20,null);await insert(5,50,30,10);
+  for(const r of await buckets()){assert.equal(r.cpu_duration_s,null);assert.equal(r.cpu_duration_sum,null);}
+  // An old bucket with valid observations but no duration cannot be backfilled.
+  await q('update public.metric_rollups set cpu_duration_s=null,cpu_duration_sum=null where device_id=$1',[id]);
+  await insert(6,55,60,10);
+  for(const r of await buckets())assert.equal(r.cpu_duration_s,null);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('known old boot cannot replace latest; distinct boot inventory and log events are retained',async()=>{
  const boot2=crypto.randomUUID();
  await rpc('ingest_batch',[token,batch(1,{boot_id:boot2,inventory:{firmware:'fixture-only'},logs:[{seq:1,uptime_s:10,observed_at:null,severity:2,service:'kernel',message:'Out of memory: fixture',count:3},{seq:2,uptime_s:10,observed_at:null,severity:3,service:'ath11k',message:'firmware crashed',count:1}]})]);

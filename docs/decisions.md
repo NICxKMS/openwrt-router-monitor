@@ -52,3 +52,18 @@ interval values, not a wall-clock-coverage estimate or exact tick-weighted
 reconstruction. Intervals may overlap or cross the window boundary, and
 unobserved periods are not imputed. The one-hour limit is a conservative
 validation bound, not an assumed collection cadence.
+
+### Long-term CPU interval statistic
+
+The earlier raw-only design is extended by two nullable doubles in existing
+minute/15-minute/hour/day rollups: duration sum and CPU-percent-seconds sum.
+The existing batched ingestion upsert populates these once for accepted raw
+samples; raw JSON duration is validated once per sample before fan-out. A
+bucket with any valid CPU reading missing its duration permanently has unknown
+duration statistics. Buckets with no valid CPU reading do not poison future
+valid values. Legacy valid buckets remain unknown without a backfill; storage
+pressure that strips detail likewise prevents a complete weighted statistic.
+The migration adjusts the logical byte budget for existing rows' new null
+fields. Both history RPCs keep the existing owner check and invoker privileges.
+Summaries describe returned observations/buckets, not exact wall-clock coverage.
+No extra index, row, request, write statement, or raw data rewrite.

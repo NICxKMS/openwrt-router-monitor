@@ -50,6 +50,7 @@ export interface Sample {
   sample_count?: number;
   cpu_count?: number | null;
   cpu_window_s?: number | null;
+  cpu_interval_avg?: number | null;
   mem_available_count?: number | null;
   temp_count?: number | null;
   mem_available_min?: number | null;
@@ -134,15 +135,18 @@ export function summarizeGauge(history: Sample[], metric: 'cpu_pct' | 'mem_avail
 }
 
 /** A duration-weighted mean of reported CPU intervals, not wall-clock coverage.
- * Never substitute network elapsed time or mix timed and untimed observations. */
+ * Never substitute network elapsed time or mix timed and untimed observations.
+ * Complete rollup buckets carry an additive duration and interval mean. */
 export function summarizeCpuIntervals(history: Sample[]) {
   let weighted=0,duration=0;
   for(const row of history){
     const cpu=num(row.cpu_pct);
     if(cpu===null)continue;
     const seconds=num(row.cpu_window_s);
-    if(cpu<0||cpu>100||num(row.sample_count)!==1||seconds===null||seconds<0.001||seconds>3600)return null;
-    weighted+=cpu*seconds;duration+=seconds;
+    const count=num(row.cpu_count)??(num(row.sample_count)===1?1:null);
+    const mean=num(row.cpu_interval_avg)??(num(row.sample_count)===1?cpu:null);
+    if(count===null||!Number.isSafeInteger(count)||count<1||mean===null||mean<0||mean>100||seconds===null||seconds<0.001||seconds>3600*count)return null;
+    weighted+=mean*seconds;duration+=seconds;
   }
   return duration>0?{avg:weighted/duration,duration}:null;
 }

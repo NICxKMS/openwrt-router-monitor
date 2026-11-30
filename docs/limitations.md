@@ -38,17 +38,18 @@ RAM buffering cannot survive an unexpected reboot. A kernel panic/OOM/power cut 
 
 Do not mark the physical-router and end-to-end acceptance checklist complete until these checks are performed with the actual router, owner account and delivery destination.
 
-Historical gauge summaries are weighted by valid observation counts, not by
-elapsed wall time. CPU measurement windows are not retained in existing
-long-term rollups; RAM and temperature are instantaneous gauges. Rollup
+Historical sample averages are weighted by valid observation counts, not by
+elapsed wall time. CPU duration statistics are available only for fully timed
+raw observations or fully timed new rollup buckets; older rollups lack this
+provenance. RAM and temperature are instantaneous gauges. Rollup
 summaries describe returned buckets, whose edge coverage can extend outside
 the requested range. Used-RAM percentage history uses the displayed total RAM
 and is an estimate if managed memory changed over that window. No missing
 intervals are imputed.
 
-For short windows served by retained raw samples, the dashboard can also
-show a separate duration-weighted CPU average using the recorded CPU interval.
-It is unavailable for rollups, stripped detail, or invalid/missing duration
-metadata on any valid CPU reading. The summed duration is not unique coverage:
+The dashboard can also show a separate duration-weighted CPU average
+using raw observation durations or additive aggregates in new rollup buckets.
+It is unavailable when any included valid reading lacks duration provenance,
+including older rollups or detail stripped under storage pressure. The summed duration is not unique coverage:
 interval overlaps, clock alignment and range-edge clipping are not resolved.
 The sample average remains available independently.

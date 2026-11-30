@@ -196,3 +196,16 @@ Median local elapsed time across 20 alternating pairs was 3.31/3.71 ms for
 90 rows and 15.40/19.75 ms for 1,080 rows. Extracting JSON metadata incurs
 read-side work; there is no extra stored column or ingestion write. These
 are not hosted timings or a claimed query-speed improvement.
+
+## CPU interval rollup accumulation
+
+Run node benchmarks/benchmark-ingest.mjs 20 --cpu-intervals. This compares
+actual ingestion before/after the duration-rollup migration, preserves all
+original fields, verifies the new sums, exact logical budget and write counts,
+and tests the migration against four existing legacy buckets (200 additional
+logical bytes, all new fields null). Warmed paired medians: 6 samples 3.58 to
+3.93 ms; 12 samples plus 100 logs 7.88 to 8.12 ms. Budget update counts remain
+10 and 12 respectively. Two doubles add at most 16 bytes of value payload per
+complete bucket before tuple alignment/page overhead; JSON logical accounting
+has more overhead. No additional write statements. Local PGlite, not hosted
+throughput. The extra read/write work is accepted for measurement accuracy.

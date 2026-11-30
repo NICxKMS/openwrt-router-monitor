@@ -127,3 +127,10 @@ values, and continues accepting legacy full memory objects. This requires
 the compact-memory reconstruction migration from Cycle 30 to be applied
 before distributing the new agent; validate the matched release in Beta.
 No new migration or wire schema version is required.
+
+The CPU-duration rollup migration adds nullable cpu_duration_s and
+cpu_duration_sum to existing rollup rows. These are additive only when all
+valid CPU observations in a bucket carry validated duration provenance; older
+or incomplete buckets stay unknown. Logical budget accounting includes the
+added keys on existing rows. The API exposes the complete bucket duration and
+interval-weighted mean separately from the ordinary sample-weighted mean.

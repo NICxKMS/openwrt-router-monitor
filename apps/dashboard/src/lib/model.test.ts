@@ -289,3 +289,11 @@ describe('raw CPU interval statistics',()=>{
     expect(summarizeCpuIntervals([point(null,null)])).toBeNull();
   });
 });
+
+it('combines complete interval-weighted rollups without using bucket means',()=>{
+ const base={cpu_pct:45,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null};
+ const a={...base,sample_count:2,cpu_count:2,cpu_window_s:40,cpu_interval_avg:67.5};
+ const b={...base,cpu_pct:10,sample_count:1,cpu_count:1,cpu_window_s:20,cpu_interval_avg:10};
+ expect(summarizeCpuIntervals([a,b])).toEqual({avg:2900/60,duration:60});
+ expect(summarizeCpuIntervals([a,{...b,cpu_window_s:null}])).toBeNull();
+});
