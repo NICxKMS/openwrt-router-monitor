@@ -235,3 +235,20 @@ state. Offset pagination remains subject to concurrent retention deletions;
 automatic detection of a new snapshot can take roughly two minutes plus
 poll scheduling and network delay. No hosted request or browser CPU/RAM
 measurements are claimed.
+
+### Defer collapsed process member tables
+
+ProcessGroups previously mounted every group's member table and calculated
+related package totals regardless of disclosure state. Group summaries now
+remain inexpensive, with a separate body mounted only while expanded. Member
+column definitions are stable and member projections are memoized by source
+array. The bounded synthetic fixture represents 32 groups and 64 reported
+members (the existing collector limits). All collapsed groups retain 32
+summaries but mount zero member tables, rows or resize observers instead of
+32 tables, 64 data rows, 384 data cells and 32 observers. Opening a two-member
+group mounts exactly one table with 12 body cells; fresh telemetry updates
+that table and closing it disconnects the observer. Tests cover search through
+collapsed members, dependency totals and expansion across new samples. These
+are DOM/observer counts and not measured browser CPU, heap or rendering-time
+savings. Filtering a group out unmounts it, as before. No data, API or router
+changes; first expansion performs the deferred rendering work.

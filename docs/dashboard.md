@@ -91,3 +91,12 @@ first expansion and remain mounted if subsequently collapsed so actions
 retain their state; large package-list text mounts only while expanded.
 Complete payloads are still fetched and available for page exports. No
 changes to logs/alerts cadence, server storage or diagnostic retention.
+
+### Process group rendering
+
+Process-memory groups display their count, RSS and PSS summaries immediately.
+Member tables and dependency-inclusive calculations are mounted only while the
+native disclosure is expanded. Collapsing a group unmounts its member table
+and disconnects its resize observer. Expanded groups update from the current
+snapshot; local search still matches members of collapsed groups. No additional
+network reads or telemetry changes are required.

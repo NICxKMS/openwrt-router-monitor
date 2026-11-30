@@ -80,6 +80,7 @@ vi.mock('../components/Chart', () => ({ default: () => null }));
 import { CPU, DNS, Internet, Memory, Network, Overview, WiFi } from './Telemetry';
 import { ActionProvider } from '../components/Actions';
 import { Interfaces } from '../components/Shared';
+import { ProcessGroups } from '../components/ProcessGroups';
 
 const sample = {
   uptime_s: 3600,
@@ -169,6 +170,45 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it('mounts only expanded process-member tables and keeps their readings current',async()=>{
+ const groups=Array.from({length:32},(_,i)=>({
+  name:'service-'+i,kind:'service',package:'pkg-'+i,count:2,pss_count:2,rss_kb:2048,pss_kb:1024,
+  members:Array.from({length:2},(_,j)=>({pid:100+i*2+j,ppid:1,name:'member-'+i+'-'+j,rss_kb:1024,pss_kb:512,uss_kb:256})),
+ }));
+ const detail={process_groups:groups,process_accounting:{scanned:64,pss_measured:64,omitted:0,rss_kb:65536,measured_pss_kb:32768},package_dependencies:[{package:'pkg-0',running_dependencies:['pkg-1']}]};
+ const disconnect=vi.fn(),observe=vi.fn();
+ vi.stubGlobal('ResizeObserver',class{observe=observe;disconnect=disconnect;});
+ try{
+  const {container,rerender}=render(<ProcessGroups detail={detail}/>);
+  const tableCount=()=>container.querySelectorAll('.process-group table').length;
+  expect(container.querySelectorAll('.process-group')).toHaveLength(32);
+  expect(tableCount()).toBe(0);
+  expect(observe).not.toHaveBeenCalled();
+  const first=container.querySelector('.process-group') as HTMLDetailsElement;
+  fireEvent.click(first.querySelector('summary')!);
+  await waitFor(()=>expect(tableCount()).toBe(1));
+  expect(container.querySelectorAll('.process-group tbody tr')).toHaveLength(2);
+  expect(container.querySelectorAll('.process-group tbody td')).toHaveLength(12);
+  expect(within(first).getByText(/Combined measured PSS: 2 MiB/)).toBeInTheDocument();
+  expect(within(first).getByText('member-0-0')).toBeInTheDocument();
+  expect(observe).toHaveBeenCalledTimes(2);
+  const updated=[{...groups[0],members:[{...groups[0].members[0],name:'updated-task'},groups[0].members[1]]},...groups.slice(1)];
+  rerender(<ProcessGroups detail={{...detail,process_groups:updated}}/>);
+  expect(first.open).toBe(true);
+  expect(within(first).getByText('updated-task')).toBeInTheDocument();
+  expect(tableCount()).toBe(1);
+  fireEvent.click(first.querySelector('summary')!);
+  await waitFor(()=>expect(tableCount()).toBe(0));
+  expect(disconnect).toHaveBeenCalled();
+  fireEvent.change(screen.getByRole('searchbox',{name:'Search services and processes'}),{target:{value:'member-31-1'}});
+  expect(container.querySelectorAll('.process-group')).toHaveLength(1);
+  expect(tableCount()).toBe(0);
+  fireEvent.click(container.querySelector('.process-group summary')!);
+  await screen.findByText('member-31-1');
+  expect(tableCount()).toBe(1);
+ }finally{vi.unstubAllGlobals();}
 });
 
 it('shows observation-weighted history summaries rather than averaging bucket means',()=>{
