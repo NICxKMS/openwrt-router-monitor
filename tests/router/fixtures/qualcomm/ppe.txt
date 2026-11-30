@@ -1,0 +1,35 @@
+--- bm ---
+BM SILENT_DROP:
+BM OVERFLOW_DROP:
+BM USED/REACT:
+
+--- parse ---
+PARSE TPRX/IPRX:
+
+--- port_rx ---
+PORT RX/RX_DROP:          28503837/0(port=0000)  68186491/0(port=0001)   5974312/4(port=0002)
+VPORT RX/RX_DROP:         28503837/0(port=0000)  68186491/0(port=0001)   5974308/0(port=0002)
+
+--- vlan_rx ---
+VLAN RX:
+
+--- l2_forward ---
+L2 RX/RX_DROP:
+
+--- cpu_code ---
+CPU CODE:                 28503837(port=0000),dropcode:0
+                          68186491(port=0001),dropcode:0
+                           5974308(port=0002),dropcode:0
+                                 4(port=0002),dropcode:121
+
+
+--- vlan_tx ---
+VLAN TX:
+
+--- port_tx ---
+VPORT TX/TX_DROP:
+PORT TX/TX_DROP:          74160799/0(port=0000)  28202376/0(port=0001)    301461/0(port=0002)
+
+--- qm ---
+QUEUE TX/PEND/DROP:       11985815/0/0(queue=0000)  28994422/0/0(queue=0008)  16710474/0/0(queue=0016)
+                          16470088/0/0(queue=0024)  28202376/0/0(queue=0144)    301461/0/0(queue=0160)

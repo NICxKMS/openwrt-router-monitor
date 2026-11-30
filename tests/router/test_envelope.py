@@ -1054,6 +1054,54 @@ if [ -s "$STATE/pending" ];then echo retained;else echo removed;fi
             if expected_state=='failed':self.assertEqual(meta['reason'],'diagnostic_storage_budget')
             if expected_state=='retrying':self.assertEqual(meta['reason'],'diagnostic_receipt_unconfirmed')
 
+    def test_qualcomm_local_snapshot_uses_fixed_sources_and_permissions(self):
+        import re
+        fixture_root=self.state/'hardware-fixture'
+        fixture_root.mkdir()
+        stats=fixture_root/'edma/stats';stats.mkdir(parents=True)
+        for kind,target in [('edma',stats),('ppe',fixture_root)]:
+            parts=re.split(r'^--- (\w+) ---\s*$',(ROOT/'tests/router/fixtures/qualcomm'/f'{kind}.txt').read_text(),flags=re.M)
+            for name,body in zip(parts[1::2],parts[2::2]):
+                (target/name).write_text(body)
+        # Inject only the test library path, never a request-selected path.
+        fixture_lib=self.state/'fixture-lib';fixture_lib.mkdir()
+        for path in LIB.iterdir():
+            if path.name!='qualcomm-snapshot.sh':(fixture_lib/path.name).symlink_to(path)
+        original=(LIB/'qualcomm-snapshot.sh').read_text()
+        (fixture_lib/'qualcomm-snapshot.sh').write_text(original.replace('/sys/kernel/debug/ppe',str(fixture_root)))
+        self.env['NICX_LIB']=str(fixture_lib)
+        self.write_tool('uci','#!/bin/sh\necho 1\n')
+        (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":false}')
+        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
+        def request(kind):
+            result=subprocess.run(shell+[str(rpc),'call','snapshot'],input=json.dumps({'kind':kind})+'\n',env=self.env,text=True,capture_output=True,timeout=25)
+            self.assertEqual(result.returncode,0,result.stderr)
+            return json.loads(result.stdout)
+        self.assertEqual(request('ppe')['error'],'cloud_diagnostics_disabled')
+        self.assertFalse((self.state/'snapshot').exists())
+        (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":true}')
+        self.assertEqual(request('../ppe')['error'],'unsupported_snapshot')
+        reply=request('edma');self.assertTrue(reply['ok'],reply)
+        payload=json.loads((self.state/'snapshot').read_text())
+        self.assertEqual(payload['kind'],'edma')
+        self.assertEqual(payload['request_id'],reply['request_id'])
+        self.assertEqual(len(payload['snapshot']['sources']['tx_ring_stats']['rows']),48)
+        self.assertLess(len(json.dumps(payload).encode()),16384)
+        self.assertEqual(request('ppe')['error'],'snapshot_in_progress')
+        (self.state/'snapshot').unlink();(self.state/'snapshot-status.json').unlink()
+        (fixture_root/'parse').unlink()
+        (fixture_root/'vlan_rx').write_text('X'*40000)
+        reply=request('ppe');self.assertTrue(reply['ok'],reply)
+        payload=json.loads((self.state/'snapshot').read_text())
+        self.assertEqual(payload['kind'],'ppe')
+        sources=payload['snapshot']['sources']
+        self.assertEqual(sources['parse']['status'],'unavailable')
+        self.assertEqual(sources['vlan_rx']['status'],'read_failed_or_oversize')
+        self.assertEqual(sources['qm']['rows'][0]['index'],0)
+        self.assertFalse(list(self.state.glob('qualcomm.*')))
+        self.assertFalse(list(self.state.glob('qualcomm-source.*')))
+
     def test_rpc_snapshot_uuid_and_second_request_rejection(self):
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         self.shell('echo \'{"cloud_diagnostics_enabled":true}\' > "$STATE/status.json";echo \'{"memory":{}}\' > "$STATE/detail.json"')

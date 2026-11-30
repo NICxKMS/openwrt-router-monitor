@@ -178,7 +178,7 @@ return view.extend({
         o = s.taboption('privacy', form.ListValue, 'log_severity', _('Log threshold'));o.depends('logs_enabled','1');
         [['0',_('Emergency')],['1',_('Alert')],['2',_('Critical')],['3',_('Error')],['4',_('Warning')],['5',_('Notice')],['6',_('Information')],['7',_('Debug')]].forEach(function(item) {o.value(item[0],item[1]);});
         o = s.taboption('privacy', form.Flag, 'privacy_addresses', _('Include addresses in log messages'), _('Off by default. Wi-Fi client IDs remain salted hashes. DNS queries, URLs and credential-bearing messages are always suppressed.'));o.rmempty = false;
-        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('Requires permission here and in the dashboard. Only cached summaries or the installed-package list; no arbitrary files, commands or debugfs changes.'));o.rmempty = false;
+        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('Requires permission here and in the dashboard. Cached summaries, installed packages or explicit Qualcomm read-only hardware snapshots. No arbitrary files, commands or debugfs changes.'));o.rmempty = false;
         o = s.taboption('probes', form.Flag, 'probes_enabled', _('Optional internet reachability checks'), _('Two bounded IPv4/IPv6 and gateway pings plus a fixed DNS lookup every 30 seconds. ICMP filtering can look like packet loss.'));o.rmempty = false;
         o = s.taboption('probes', form.Value, 'probe_ipv4', _('IPv4 probe address'));o.datatype = 'ip4addr';o.depends('probes_enabled','1');
         o = s.taboption('probes', form.Value, 'probe_ipv6', _('IPv6 probe address'));o.datatype = 'ip6addr';o.depends('probes_enabled','1');
@@ -280,8 +280,8 @@ return view.extend({
             }
             showSnapshot(result.snapshot);
         }
-        var snapshots=E('div',{'class':'nicx-action-grid'},['memory','network','wifi','packages'].map(function(kind){
-            var names={memory:_('Memory'),network:_('Interfaces'),wifi:_('Wi-Fi'),packages:_('Installed packages')};
+        var snapshots=E('div',{'class':'nicx-action-grid'},['memory','network','wifi','packages','edma','ppe'].map(function(kind){
+            var names={memory:_('Memory'),network:_('Interfaces'),wifi:_('Wi-Fi'),packages:_('Installed packages'),edma:_('Qualcomm EDMA'),ppe:_('Qualcomm PPE')};
             var feedback=feedbackNode();snapshotFeedback[kind]=feedback;
             var button=E('button',{'type':'button','class':'cbi-button','click':function(){
                 if(snapshotBusy)return;

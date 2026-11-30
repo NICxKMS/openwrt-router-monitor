@@ -280,9 +280,12 @@ test('diagnostic receipt distinguishes stored, budget-skipped, and historical un
  await q("update public.devices set config=config||'{\"diagnostics_enabled\":true}' where id=$1",[device]);
  const diagnostic=(n)=>batch(n,{diagnostics:{request_id:crypto.randomUUID(),kind:'memory',snapshot:{fixture:true}}});
  const good=diagnostic(700);
+ good.diagnostics.kind='ppe';
+ good.diagnostics.snapshot={started_uptime_s:10,finished_uptime_s:12,sources:{qm:{status:'observed_sparse',total_rows:300,rows:[{scope:'queue',index:299,counters:{tx:'4294967295',pending:'0',drops:'1'}}]},bm:{status:'unavailable',rows:[]}}};
  let receipt=await rpc('ingest_batch',[token,good]);
  assert.equal(receipt.diagnostics_accepted,true);assert.equal(receipt.diagnostics_request_id,good.diagnostics.request_id);
  assert.equal((await q("select count(*)::int n from public.diagnostics where payload->>'request_id'=$1",[good.diagnostics.request_id]))[0].n,1);
+ assert.deepEqual((await q("select payload from public.diagnostics where payload->>'request_id'=$1",[good.diagnostics.request_id]))[0].payload,good.diagnostics);
  const budget=(await q('select live_bytes from private.storage_budget'))[0].live_bytes;
  await db.exec('update private.storage_budget set live_bytes=335544321');
  const skipped=diagnostic(701);receipt=await rpc('ingest_batch',[token,skipped]);

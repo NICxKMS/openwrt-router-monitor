@@ -62,3 +62,15 @@ for(const [name,Page] of [['logs',Logs],['diagnostics',Diagnostics]] as const){
   await waitFor(()=>expect(exportButtons().every(button=>!button.disabled)).toBe(true));
  });
 }
+
+it('renders hardware counter domains, missing sources and reporting bounds',async()=>{
+ fixture.response=Promise.resolve({data:[{id:'hardware',boot_id:'boot-a',created_at:'2026-11-25T01:00:00Z',payload:{kind:'ppe',snapshot:{started_uptime_s:10,finished_uptime_s:12,sources:{
+  qm:{status:'observed_sparse',total_rows:300,rows:[{scope:'queue',index:299,counters:{tx:'100',pending:'2',drops:'1'}}]},
+  bm:{status:'unavailable',rows:[]}
+ }}}}],error:null});
+ render(<Diagnostics/>);
+ await screen.findByText(/Qualcomm PPE/);
+ expect(screen.getByText(/299 rows not included/)).toBeInTheDocument();
+ expect(screen.getByText(/Interface unavailable/)).toBeInTheDocument();
+ expect(screen.getByText('299',{exact:true})).toBeInTheDocument();
+});

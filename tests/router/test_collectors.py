@@ -20,6 +20,42 @@ class Collectors(unittest.TestCase):
             args += ['-v', f'{key}={value}']
         return subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
 
+    def test_qualcomm_pinned_fixtures_preserve_scope_and_sparse_semantics(self):
+        import re
+        reports={}
+        for kind in ('edma','ppe'):
+            data=(ROOT/'tests/router/fixtures/qualcomm'/f'{kind}.txt').read_text()
+            parts=re.split(r'^--- (\w+) ---\s*$',data,flags=re.M)
+            for name,body in zip(parts[1::2],parts[2::2]):
+                report=json.loads(self.run_awk(f'{kind}-snapshot.awk',body,source=name))
+                self.assertIn(report['status'],('observed','observed_sparse'),name)
+                reports[name]=report
+        self.assertEqual(reports['rx_ring_stats']['rows'][0]['index'],20)
+        self.assertEqual(reports['tx_ring_stats']['total_rows'],48)
+        self.assertEqual(len(reports['tx_ring_stats']['rows']),48)
+        self.assertEqual(reports['err_stats']['rows'][0]['counters']['Tx_timeout'],'0')
+        self.assertEqual(reports['bm']['rows'],[])
+        self.assertEqual(reports['port_rx']['rows'][0],{'scope':'port_rx','index':2,'counters':{'rx':'5974312','drops':'4'}})
+        self.assertEqual(reports['cpu_code']['rows'][0]['code'],121)
+        self.assertEqual(reports['qm']['rows'][1]['index'],8)
+
+    def test_qualcomm_parsers_reject_malformed_and_prioritize_bounded_errors(self):
+        def edma(text):return json.loads(self.run_awk('edma-snapshot.awk',text,source='tx_ring_stats'))
+        valid='txdesc[31]:no_desc_avail = 18446744073709551615\ntxdesc[31]:tso_max_seg_exceed = 0\n'
+        self.assertEqual(edma(valid)['rows'][0]['counters']['no_desc_avail'],'18446744073709551615')
+        self.assertEqual(edma(valid+valid)['status'],'invalid_response')
+        self.assertEqual(edma(valid.replace('18446744073709551615','18446744073709551616'))['rows'],[])
+        self.assertEqual(edma('txdesc[31]:no_desc_avail = 0\n')['status'],'observed_partial')
+        def ppe(text):return json.loads(self.run_awk('ppe-snapshot.awk',text,source='qm'))
+        many='QUEUE TX/PEND/DROP: '+' '.join(f'100/0/{int(i==299)}(queue={i:04})' for i in range(300))
+        report=ppe(many)
+        self.assertEqual(report['total_rows'],300)
+        self.assertEqual(len(report['rows']),8)
+        self.assertEqual(report['rows'][0]['index'],299)
+        self.assertEqual(ppe('QUEUE TX/PEND/DROP: 1/8192/0(queue=1)')['status'],'invalid_response')
+        self.assertEqual(ppe('unknown format')['rows'],[])
+        self.assertEqual(ppe('QUEUE TX/PEND/DROP:')['status'],'observed_sparse')
+
     def test_ping_summary_distinguishes_loss_from_missing_and_single_reply(self):
         def parse(summary):return self.run_awk('ping-summary.awk',summary).split()
         self.assertEqual(parse('2 packets transmitted, 2 packets received, 0% packet loss\nround-trip min/avg/max = 1.0/2.0/3.0 ms\n'),['reachable','2','2','0.000','2.000','2.000'])

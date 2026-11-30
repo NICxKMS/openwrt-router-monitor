@@ -13,6 +13,7 @@ import {
   rate,
   relativeAge,
   ruleCategoryLabel,
+  rows,
   sentenceCase,
   timeRangeKey,
   type Row,
@@ -266,6 +267,28 @@ export function Logs() {
   );
 }
 
+function QualcommSnapshot({value}:{value:unknown}){
+  const snapshot=object(value);
+  const sources=object(snapshot.sources);
+  const statusLabels:Record<string,string>={observed:'Observed',observed_partial:'Some counter fields missing',observed_sparse:'Sparse hardware report',unavailable:'Interface unavailable',invalid_response:'Unrecognized or invalid response',unrecognized:'No recognized counters',read_failed_or_oversize:'Read failed or exceeded limit'};
+  return <div className="stack">
+    <p className="small muted">Read-only snapshot taken on the router between uptime {fmt(snapshot.started_uptime_s,' s',2)} and {fmt(snapshot.finished_uptime_s,' s',2)}. Hardware indexes are not Linux interface indexes. Counters can reset or wrap; queue pending and buffer usage are gauges. Missing rows are not zero; these data do not measure acceleration ratios.</p>
+    {Object.entries(sources).map(([name,source])=>{
+      const report=object(source),data=rows(report.rows);
+      const total=num(report.total_rows);
+      const keys=Array.from(new Set(data.flatMap(r=>Object.keys(object(r.counters)))));
+      return <details key={name} open={data.length>0&&data.length<=8}>
+        <summary>{sentenceCase(name)} · {statusLabels[String(report.status)]??'Unknown status'} · {data.length}{total!==null?' / '+total:''} rows</summary>
+        {data.length?<DataTable mobileCards data={data.map(r=>({...object(r.counters),scope:r.scope,index:r.index,code:r.code,id:JSON.stringify([r.scope,r.index,r.code])}))} columns={[
+          {key:'scope',label:'Scope'},{key:'index',label:'Hardware index'},...(data.some(r=>r.code!=null)?[{key:'code',label:'Drop code'}]:[]),
+          ...keys.map(key=>({key,label:sentenceCase(key)}))
+        ]}/>:<p className="small muted">No counter rows reported. A sparse report may omit inactive entries; unavailable reads do not establish zero errors.</p>}
+        {total!==null&&total>data.length&&<p className="small muted">{total-data.length} rows not included. Reporting bounds prioritize observed errors/drops where applicable.</p>}
+      </details>;
+    })}
+  </div>;
+}
+
 export function Diagnostics() {
   const { device, zone, range, tick } = useMonitor();
   const [page, setPage] = useState(0);
@@ -336,6 +359,7 @@ export function Diagnostics() {
             const id = String(row.id);
             const payload = object(row.payload);
             const link = links[id];
+            const hardwareKind=payload.kind==='ppe'||payload.kind==='edma'?String(payload.kind).toUpperCase():null;
             const packagesText = typeof payload.packages === 'string' ? payload.packages : null;
             const otherPayload = Object.fromEntries(
               Object.entries(payload).filter(([k]) => k !== 'packages' && k !== 'request_id'),
@@ -350,7 +374,7 @@ export function Diagnostics() {
               >
                 <summary>
                   <span>
-                    {date(row.created_at, zone, true)} <span className="badge good">Received in cloud</span>{' '}
+                    {date(row.created_at, zone, true)} {hardwareKind&&<strong> · Qualcomm {hardwareKind} </strong>}<span className="badge good">Received in cloud</span>{' '}
                     <span className={`badge ${row.object_path ? 'info' : ''}`}>
                       {row.object_path ? 'Archive stored' : 'Snapshot only'}
                     </span>
@@ -365,7 +389,7 @@ export function Diagnostics() {
                     Router request <code>{String(payload.request_id)}</code>
                   </p>
                 )}
-                <Fields value={otherPayload} />
+                {hardwareKind?<QualcommSnapshot value={payload.snapshot}/>:<Fields value={otherPayload} />}
                 {packagesText && (
                   <details
                     style={{ marginTop: 10 }}

@@ -16,6 +16,18 @@ describe('private API',()=>{
     expect(body.diagnostics_request_id).toBe(batch.batch_id);
     if(receipt===false)expect(body.diagnostics_reason).toBe('storage_budget');
   });
+  it('accepts Qualcomm hardware snapshots and preserves exact counter strings through sanitization',async()=>{
+    const diagnostics={kind:'edma',request_id:batch.batch_id,snapshot:{started_uptime_s:10,finished_uptime_s:12,sources:{rx_ring_stats:{status:'observed',total_rows:1,rows:[{scope:'rxfill',index:4,counters:{alloc_failed:'18446744073709551615',page_alloc_failed:'0'}}]},err_stats:{status:'unavailable',rows:[]}}}};
+    const fetcher=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>{
+      const rpc=JSON.parse(String(init?.body));
+      expect(rpc.p_batch.diagnostics).toEqual(diagnostics);
+      return Response.json({accepted:true,config:{},diagnostics_accepted:true,diagnostics_request_id:batch.batch_id});
+    });
+    const response=await createApp(fetcher).fetch(request('/api/v1/telemetry',{...batch,diagnostics}),env);
+    expect(response.status).toBe(200);
+    expect((await response.json() as any).diagnostics_accepted).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it('does not invent a diagnostic receipt for older backend responses',async()=>{
     const r=await createApp(async()=>Response.json({accepted:true,config:{}})).fetch(request('/api/v1/telemetry',batch),env);
     expect((await r.json() as any).diagnostics_accepted).toBeNull();

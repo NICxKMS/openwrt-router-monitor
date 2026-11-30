@@ -193,13 +193,18 @@ case "$1" in
                 [ "$(uget diagnostics_enabled)" = 1 ] || { reply_error diagnostics_disabled;exit 0; }
                 if ! mkdir "$STATE/snapshot.lock" 2>/dev/null;then reply_error snapshot_in_progress;exit 0;fi
                 echo $$ > "$STATE/snapshot.lock/pid"
-                snapshot_tmp='';snapshot_source=''
-                trap 'rm -f "$STATE/snapshot.lock/pid" "$snapshot_tmp" "$snapshot_source";rmdir "$STATE/snapshot.lock" 2>/dev/null' EXIT
+                snapshot_tmp='';snapshot_source='';hardware_source=''
+                trap 'rm -f "$STATE/snapshot.lock/pid" "$snapshot_tmp" "$snapshot_source" "$hardware_source";rmdir "$STATE/snapshot.lock" 2>/dev/null' EXIT
                 cloud_diag=$(jsonfilter -i "$STATE/status.json" -e '@.cloud_diagnostics_enabled' 2>/dev/null)
                 case "$cloud_diag" in 1|true);;*)reply_error cloud_diagnostics_disabled;exit 0;;esac
                 active_snapshot=$(jsonfilter -i "$STATE/snapshot-status.json" -e '@.state' 2>/dev/null)
                 case "$active_snapshot" in queued|uploading|retrying)reply_error snapshot_in_progress;exit 0;;esac
-                case "$kind" in memory)source_file="$STATE/detail.json";;network)source_file="$STATE/network.json";;wifi)source_file="$STATE/wifi.json";;packages)
+                case "$kind" in ppe|edma)
+                    . "$LIB/qualcomm-snapshot.sh"
+                    hardware_source=$(mktemp "$STATE/qualcomm-source.XXXXXX") || { reply_error local_state_unavailable;exit 0; }
+                    collect_qualcomm_snapshot "$kind" > "$hardware_source" || { reply_error snapshot_not_yet_available;exit 0; }
+                    source_file="$hardware_source";;
+                memory)source_file="$STATE/detail.json";;network)source_file="$STATE/network.json";;wifi)source_file="$STATE/wifi.json";;packages)
                     if command -v apk >/dev/null;then packages=$(timeout 3 apk info -v 2>/dev/null | head -c 8192)
                     elif command -v opkg >/dev/null;then packages=$(timeout 3 opkg list-installed 2>/dev/null | head -c 8192)
                     else reply_error package_inventory_unavailable;exit 0;fi
