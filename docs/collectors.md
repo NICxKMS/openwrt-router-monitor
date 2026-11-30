@@ -125,3 +125,10 @@ A small `memory_activity` group samples allowlisted VM counters, system PSI, sla
 Network IRQ snapshots use explicit CPU IDs from the interrupt header, with a measured interval. Invalid rows are omitted rather than reusing prior values; first observations, counter decreases, and invalid elapsed time have no delta. Up to eight CPU columns and 24 allowlisted IRQ rows are reported. IRQ remapping and rebind between observations may escape detection.
 
 A separate sparse `steering` group at the slow detail cadence reports requested/effective CPU lists for those IRQs and up to 48 readable RPS/XPS queue masks with coverage counts. A zero mask is a valid configuration, not a traffic measurement; no affinity or queue settings are written. Reports are bounded to 8,000 bytes and subject to the existing sample admission limits. No private driver addresses or raw interrupt files are uploaded.
+
+
+### Queue and connection tracking event detail
+
+CAKE/fq_codel snapshots retain cumulative counters, add instantaneous byte/packet backlog when reported, and include fq_codel ECN marks. Unknown, absent and malformed values are null; these measurements are not latency or inferred per-tin CAKE statistics. Read-only `tc -s qdisc show` remains bounded.
+
+The slow hardware report also includes `conntrack_events`, an allowlisted, header-defined sum of per-CPU kernel event counters. The duplicated entries gauge is deliberately not summed; the existing count/max gauges remain separate. Aggregates are exact decimal strings within the 64-row bound, not rates, and may decrease after resets, topology changes or 32-bit wraps. An invalid row invalidates the aggregate. No connection addresses, flow records or hardware offload ratios are collected.

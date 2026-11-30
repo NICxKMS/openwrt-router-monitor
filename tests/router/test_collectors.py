@@ -336,6 +336,27 @@ class Collectors(unittest.TestCase):
         values=json.loads(self.run_awk('qdisc-detail.awk',source))
         self.assertEqual([(v['interface'],v['drops'],v['overlimits']) for v in values],[('wan','0','5'),('ifb4wan','1','0')])
 
+    def test_qdisc_backlog_ecn_missing_and_malformed_values(self):
+        fixture=("qdisc fq_codel 1: dev wan root\n Sent 123 bytes 4 pkt (dropped 0, overlimits oops12 requeues 0)\n"
+                 " backlog 500b 2p requeues 0\n  maxpacket 1000 ecn_mark 4\n"
+                 "qdisc cake 2: dev ifb root\n Sent 7 bytes 1 pkt (dropped 0, overlimits 0 requeues 0)\n")
+        a,b=json.loads(self.run_awk('qdisc-detail.awk',fixture))
+        self.assertEqual((a['backlog_bytes'],a['backlog_packets'],a['ecn_marks']),('500','2','4'))
+        self.assertIsNone(a['overlimits'])
+        self.assertIsNone(b['backlog_bytes'])
+        self.assertIsNone(b['ecn_marks'])
+
+    def test_conntrack_header_defined_totals_and_invalid_rows(self):
+        fixture='entries drop early_drop insert_failed search_restart\n00000010 00000002 00000000 ffffffff 00000003\n00000010 00000004 00000001 00000001 00000000\n'
+        result=json.loads(self.run_awk('conntrack.awk',fixture))
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['cpu_rows'],2)
+        self.assertEqual(result['counters'],{'drop':'6','early_drop':'1','insert_failed':'4294967296','search_restart':'3'})
+        self.assertNotIn('entries',result['counters'])
+        invalid=json.loads(self.run_awk('conntrack.awk',fixture+'0 0 badhex 0 0\n'))
+        self.assertFalse(invalid['complete'])
+        self.assertEqual(invalid['counters'],{})
+
     def test_irq_distribution_uses_per_core_delta_and_ignores_other_devices(self):
         with tempfile.TemporaryDirectory() as d:
             state=str(pathlib.Path(d)/'irq')

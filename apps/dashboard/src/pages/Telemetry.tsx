@@ -537,10 +537,12 @@ export function Network() {
 
       <SoftwarePacketProcessing />
       <PacketSteering />
-      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
+      <ConntrackEvents />
+      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel totals since qdisc creation; backlog is instantaneous. Includes non-WAN queues when present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
           {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
           {key:'packets',label:'Packets'},{key:'drops',label:'Drops'},{key:'overlimits',label:'Overlimits'},{key:'requeues',label:'Requeues'},
+          {key:'backlog_bytes',label:'Queued bytes',render:bytes},{key:'backlog_packets',label:'Queued packets'},{key:'ecn_marks',label:'ECN marks (fq_codel)'},
         ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
       </Card>
       <Card
@@ -1031,6 +1033,16 @@ function Processes() {
       )}
     </Card>
   </>);
+}
+
+function ConntrackEvents() {
+  const {latest}=useMonitor();
+  const report=object(object(latest?.detail).conntrack_events);
+  const counters=object(report.counters);
+  const labels: Record<string,string>={insert_failed:'Insert failures',drop:'Drops',early_drop:'Early drops',invalid:'Invalid packets',error:'Errors',icmp_error:'ICMP errors',search_restart:'Search restarts',clashres:'Resolved clashes',chainlength:'Chain length events'};
+  return <Card title="Connection tracking events" description="Cumulative kernel software conntrack counters summed across reported CPU rows, not current connection count or hardware flows." action={<CollectorLag uptimeKey="hardware_uptime_s" label="Conntrack"/>}>
+    {report.complete===true && Object.keys(counters).length ? <DataTable data={Object.entries(counters).map(([key,value])=>({key:labels[key]??key,value}))} columns={[{key:'key',label:'Event'},{key:'value',label:'Total'}]}/> : <Empty title="Conntrack events unavailable">Requires readable, complete kernel statistics.</Empty>}
+  </Card>;
 }
 
 function PacketSteering() {

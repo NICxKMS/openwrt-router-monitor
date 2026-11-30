@@ -227,7 +227,7 @@ collect_steering() (
     json_dump
 )
 collect_hardware_detail() {
-    local fragment qdisc irq_time
+    local fragment qdisc irq_time conntrack
     uptime_now;irq_time=$uptime
     : > "$STATE/irq.previous.new"
     if [ -r /proc/interrupts ] && timeout 2 awk -v state="$STATE/irq.previous" -v now="$irq_time" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
@@ -238,8 +238,13 @@ collect_hardware_detail() {
         qdisc=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw")
     fi
     rm -f "$STATE/qdisc.raw"
+    conntrack=null
+    if [ -r /proc/net/stat/nf_conntrack ];then
+        conntrack=$(timeout 2 awk -f "$LIB/conntrack.awk" /proc/net/stat/nf_conntrack) || conntrack=null
+        [ -n "$conntrack" ] || conntrack=null
+    fi
     read -r fragment < "$STATE/irq.json";uptime_now
-    printf '{"hardware":%s,"qdiscs":%s,"hardware_uptime_s":%s}\n' "$fragment" "$qdisc" "$uptime" > "$STATE/hardware.new"
+    printf '{"hardware":%s,"qdiscs":%s,"conntrack_events":%s,"hardware_uptime_s":%s}\n' "$fragment" "$qdisc" "$conntrack" "$uptime" > "$STATE/hardware.new"
     mv "$STATE/hardware.new" "$STATE/hardware.json";: > "$STATE/hardware.dirty"
     if collect_steering > "$STATE/steering.new" && [ -s "$STATE/steering.new" ] && [ "$(wc -c < "$STATE/steering.new")" -le 8000 ];then
         mv "$STATE/steering.new" "$STATE/steering.json";: > "$STATE/steering.dirty"
