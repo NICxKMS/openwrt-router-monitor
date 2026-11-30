@@ -3,6 +3,7 @@ import { db } from '../lib/client';
 import { useMonitor, useQuery } from '../lib/data';
 import { fmt, num, rows, summaryRefreshBucket, type Row, type Sample } from '../lib/model';
 import { Card, Empty, QueryState } from './ui/primitives';
+import { sparseObservations } from '../lib/sparse-history';
 
 const Chart=lazy(()=>import('./Chart'));
 const LIMIT=480;
@@ -10,20 +11,9 @@ const HOUR=3600000;
 type Observation={time:number;boot:string;queues:Row[]};
 
 export function shaperObservations(raw:Row[],from:number,to:number):Observation[]{
-  const seen=new Set<string>();
-  const observations:Observation[]=[];
-  for(const row of raw){
-    const effective=Date.parse(String(row.effective_at)),sample=num(row.uptime_s),collector=num(row.qdisc_uptime_s);
-    const boot=typeof row.boot_id==='string'?row.boot_id:'';
-    if(!boot||!Number.isFinite(effective)||sample===null||collector===null||collector<0||sample<collector||sample-collector>3600)continue;
-    const time=effective-(sample-collector)*1000;
-    if(time<from||time>=to)continue;
-    const key=JSON.stringify([boot,collector]);
-    if(seen.has(key))continue;
-    seen.add(key);
-    observations.push({time,boot,queues:row.qdisc_status==='observed'?rows(row.qdiscs).filter(q=>q.kind==='cake'&&typeof q.interface==='string'&&typeof q.handle==='string'):[]});
-  }
-  return observations.sort((a,b)=>a.time-b.time);
+  return sparseObservations(raw,'qdisc_uptime_s',from,to).map(({time,boot,row})=>({
+    time,boot,queues:row.qdisc_status==='observed'?rows(row.qdiscs).filter(q=>q.kind==='cake'&&typeof q.interface==='string'&&typeof q.handle==='string'):[]
+  }));
 }
 
 export function queueKey(q:Row){return JSON.stringify([q.interface,q.handle]);}

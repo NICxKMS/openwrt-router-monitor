@@ -412,7 +412,8 @@ export default function Chart({
         ];
       } else {
         const key = metric as keyof Sample;
-        if(metric==='shaper_rate_mbps')yBounds={min:0,max:null};
+        if(metric==='shaper_rate_mbps'||metric==='service_memory_mib')yBounds={min:0,max:null};
+        if(metric==='service_cpu_pct')yBounds={min:0,max:100};
         series = [
           makeLine(
             label,

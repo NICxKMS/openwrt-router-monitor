@@ -1,0 +1,69 @@
+import { lazy, Suspense, useState } from 'react';
+import { db } from '../lib/client';
+import { useMonitor, useQuery } from '../lib/data';
+import { fmt, num, object, rows, summaryRefreshBucket, type Row, type Sample } from '../lib/model';
+import { sparseObservations, type SparseObservation } from '../lib/sparse-history';
+import { Card, Empty, QueryState } from './ui/primitives';
+const Chart=lazy(()=>import('./Chart'));
+const LIMIT=480, WINDOW=2*3600000;
+
+export function serviceSeries(observations:SparseObservation[],name:string):Sample[]{
+  const result:Sample[]=[];
+  const point=(time:number,cpu:number|null,mem:number|null):Sample=>({
+    bucket:new Date(time).toISOString(),cpu_pct:null,mem_available_kb:null,temp_c:null,
+    rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null,service_cpu_pct:cpu,service_memory_mib:mem
+  });
+  let previous:SparseObservation|undefined;
+  for(const o of observations){
+    if(previous&&previous.boot!==o.boot)result.push(point((previous.time+o.time)/2,null,null));
+    const group=rows(object(o.row.service_resources).rows).find(r=>r.name===name);
+    const cpu=num(group?.cpu_pct),memory=num(group?.memory_bytes);
+    result.push(point(o.time,cpu!==null&&cpu>=0&&cpu<=100?cpu:null,group?.memory_state==='active'&&memory!==null&&memory>=0?memory/1048576:null));
+    previous=o;
+  }
+  return result;
+}
+
+// Mount the query only when the user asks for a history chart. No polling
+// or query cost on ordinary CPU/Memory page visits.
+export function ServiceHistory({focus}:{focus:'cpu'|'memory'}){
+  const [open,setOpen]=useState(false);
+  return <Card title="Recent service resource history" description="Inspect retained service CPU or verified cgroup RAM without collecting or storing additional telemetry.">
+    <button className="btn" type="button" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{open?'Close service history':'Load service history'}</button>
+    {open&&<History focus={focus}/>}
+  </Card>;
+}
+
+function History({focus}:{focus:'cpu'|'memory'}){
+  const {device,range,refreshAt}=useMonitor();
+  const [selection,setSelection]=useState('');
+  const end=range.live?refreshAt:Date.parse(range.to);
+  const start=Math.max(Date.parse(range.from),end-WINDOW);
+  const result=useQuery(async signal=>{
+    if(!db||!device||!Number.isFinite(start)||!Number.isFinite(end)||start>=end)return {data:{raw:[] as Row[],start,end},error:null};
+    const {data,error}=await db.from('metric_samples')
+      .select('effective_at,boot_id,uptime_s,seq,service_resources:detail->service_resources,service_resources_uptime_s:detail->service_resources_uptime_s')
+      .eq('device_id',device.id).gte('effective_at',new Date(start).toISOString()).lt('effective_at',new Date(end).toISOString())
+      .not('detail->>service_resources_uptime_s','is',null)
+      .order('effective_at',{ascending:false}).order('boot_id',{ascending:false}).order('seq',{ascending:false})
+      .limit(LIMIT+1).abortSignal(signal);
+    return {data:{raw:(data??[]) as Row[],start,end},error};
+  },[device?.id,range.live,range.live?'live':range.from,range.live?'live':range.to],[range.live?summaryRefreshBucket(refreshAt):0]);
+  const raw=result.data?.raw??[];
+  const observations=result.data?sparseObservations(raw.slice(0,LIMIT),'service_resources_uptime_s',result.data.start,result.data.end):[];
+  const names=Array.from(new Set(observations.flatMap(o=>rows(object(o.row.service_resources).rows).flatMap(r=>typeof r.name==='string'?[r.name]:[])))).sort();
+  const name=names.includes(selection)?selection:names.includes('nicx-telemetry')?'nicx-telemetry':names[0]??'';
+  const data=serviceSeries(observations,name);
+  const metric=focus==='cpu'?'service_cpu_pct':'service_memory_mib';
+  const unit=focus==='cpu'?'%':' MiB';
+  const values=data.map(d=>d[metric]).filter((v):v is number=>typeof v==='number');
+  const chartRange=result.data&&Number.isFinite(result.data.start)&&Number.isFinite(result.data.end)?{from:new Date(result.data.start).toISOString(),to:new Date(result.data.end).toISOString(),live:range.live,hours:Math.min(range.hours,2)}:range;
+  return <QueryState {...result} empty={!observations.length} emptyTitle="No retained service observations" emptyMessage="History is limited to the last two hours within the selected window and the raw retention period.">
+    {names.length?<><label className="small">Service <select aria-label="Service resource history" value={name} onChange={e=>setSelection(e.target.value)}>{names.map(n=><option key={n}>{n}</option>)}</select></label>
+      {values.length?<><p className="small muted">Observed minimum {fmt(Math.min(...values),unit,2)} · maximum {fmt(Math.max(...values),unit,2)} · {values.length} measurements.</p>
+      <Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={data} metric={metric} label={focus==='cpu'?'Whole-router service CPU':'Verified charged service RAM'} unit={unit} height={220} group="service-resource" rangeOverride={chartRange}/></Suspense></>:<Empty title="No verified values for this service">Missing, partial and unavailable accounting is not zero.</Empty>}
+    </>:<Empty title="No services in these observations"/>}
+    <p className="small muted">Last two hours within the selected window. Observed service names can span restarts; CPU intervals and memory gauges are separate measurements. Missing reports and reboot gaps are not interpolated. Live refresh is approximately two minutes.</p>
+    {raw.length>LIMIT&&<p className="notice warn">History capped to the latest {LIMIT} reports.</p>}
+  </QueryState>;
+}

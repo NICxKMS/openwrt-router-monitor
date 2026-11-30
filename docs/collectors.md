@@ -164,3 +164,7 @@ The existing wireless worker records up to 24 anonymized client baselines, with 
 ### CAKE traffic classes
 
 The parser follows the pinned iproute2 7.3.0 text layout: three/four named tins or sequential Tin 0–7. Per-tin packet, byte, drop and ECN totals are decimal strings; average and peak delay are milliseconds. Missing or malformed rows remain unknown. Up to four queues and eight tins each are reported in a separate bounded sparse group every 60 seconds (adaptive cadence under pressure), reusing the same tc capture without another command, upload or migration. Reported tin totals are not rates, per-flow occupancy, or measured Internet latency.
+
+
+Timestamped sparse worker reports are deferred if their collector uptime is newer than the core sample header, including native service reports. If atomic queue publication fails, consumed sparse reports become eligible for the next sample rather than silently disappearing. These checks do not reconstruct observations overwritten before admission, and cannot prevent loss across a full router reboot.
+ A separate conservative estimated JSON storage-size ceiling of 16,000 bytes for the expanded detail object supplements the 13,500-byte wire bound; unusually dense fragments can be deferred or rejected before invalidating otherwise valid measurements. The estimate counts punctuation inside strings too, intentionally overestimating ordinary JSONB whitespace. It is not a substitute for server validation.

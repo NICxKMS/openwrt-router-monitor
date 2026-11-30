@@ -11,6 +11,7 @@ const fixture = vi.hoisted(() => ({
   bandwidthDaily: [] as Row[],
   importedDays: [] as Row[],
   shaperHistory: [] as Row[],
+  sparseReads: 0,
 }));
 
 vi.mock('../lib/client', () => ({
@@ -32,6 +33,7 @@ vi.mock('../lib/client', () => ({
       return Promise.resolve({data:{cycle_start:start,cycle_end:end,current:totals,previous:[]},error:null});
     },
     from: (table: string) => {
+      if(table==='metric_samples')fixture.sparseReads++;
       let data: Row[] = table === 'client_names' ? fixture.clientNames : table === 'bandwidth_history_days' ? fixture.importedDays : table==='metric_samples'?fixture.shaperHistory:[];
       const builder = {
         select: () => builder,
@@ -48,7 +50,7 @@ vi.mock('../lib/client', () => ({
           return builder;
         },
         lt: (column: string, value: string) => {data=data.filter(row=>String(row[column])<value);return builder;},
-        not: (column: string) => {if(column==='detail->>qdisc_uptime_s')data=data.filter(row=>row.qdisc_uptime_s!=null);return builder;},
+        not: (column: string) => {if(column.startsWith('detail->>'))data=data.filter(row=>row[column.slice(9)]!=null);return builder;},
         abortSignal: () => builder,
         order: () => builder,
         limit: (count: number) => {
@@ -137,6 +139,7 @@ beforeEach(() => {
   fixture.bandwidthDaily = [];
   fixture.importedDays = [];
   fixture.shaperHistory = [];
+  fixture.sparseReads = 0;
   fixture.monitor = {
     device: { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: {} },
     latest: sample,
@@ -519,6 +522,25 @@ describe('deep system telemetry', () => {
     expect(panel.getByText('4 KiB')).toBeInTheDocument();
     expect(panel.getByText('2 KiB')).toBeInTheDocument();
     expect(panel.getByText(/not measured wire usage/)).toBeInTheDocument();
+  });
+
+  it('loads service history only on request and never presents partial memory as a complete total',async()=>{
+    const now=Date.now();
+    const service={name:'nicx-telemetry',cpu_pct:2,memory_bytes:2097152,memory_state:'active'};
+    fixture.monitor.range={from:new Date(now-3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours:1};
+    fixture.monitor.refreshAt=now;
+    fixture.shaperHistory=[
+      {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(now-60000).toISOString(),uptime_s:3540,service_resources_uptime_s:3540,service_resources:{rows:[service]}},
+      {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(now-30000).toISOString(),uptime_s:3570,service_resources_uptime_s:3570,service_resources:{rows:[{...service,memory_state:'partial',memory_bytes:104857600}]}}
+    ];
+    render(<Memory/>);
+    expect(fixture.sparseReads).toBe(0);
+    fireEvent.click(screen.getByRole('button',{name:'Load service history'}));
+    const panel=within(screen.getByRole('heading',{name:'Recent service resource history'}).closest('section')!);
+    await waitFor(()=>expect(panel.getByText(/minimum 2 MiB · maximum 2 MiB · 1 measurements/)).toBeInTheDocument());
+    expect(fixture.sparseReads).toBe(1);
+    fireEvent.click(panel.getByRole('button',{name:'Close service history'}));
+    expect(panel.queryByLabelText('Service resource history')).not.toBeInTheDocument();
   });
 
   it('shows verified monitor CPU but does not claim a partial cgroup memory charge is complete',()=>{

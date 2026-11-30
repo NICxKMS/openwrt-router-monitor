@@ -1,3 +1,4 @@
+import { ServiceHistory } from '../components/ServiceHistory';
 import { useState } from 'react';
 import { Info } from 'lucide-react';
 import { useMonitor, useQuery } from '../lib/data';
@@ -112,6 +113,7 @@ export function CPU() {
       <MonitorResources detail={detail} />
       <CollectorHealth detail={detail} />
       <ServiceResources detail={detail} focus="cpu" />
+      <ServiceHistory focus="cpu" />
       <Processes />
       <SectionHeading title="Hardware & system health" description="Temperature, storage, connection tracking and capabilities."/>
 
@@ -295,6 +297,7 @@ export function Memory() {
 
       <SectionHeading title="Service and package usage" description="Compare native service charges and proportional process memory without adding them together."/>
       <ServiceResources detail={detail} focus="memory" />
+      <ServiceHistory focus="memory" />
       <Processes />
 
       <div className="two-col">

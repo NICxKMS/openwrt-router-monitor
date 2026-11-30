@@ -497,6 +497,41 @@ esac
         self.assertEqual(b['sqm_config_status'],'query_failed')
         self.assertFalse((self.state/'sqm-config.raw').exists())
 
+    def test_service_resource_observation_after_sample_is_deferred(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+printf '%s\n' '{"service_resources":{"rows":[]},"service_resources_uptime_s":11}' > "$STATE/service-resources.json"
+: > "$STATE/service-resources.dirty"
+fixture_uptime=10;collect_sample;cat "$STATE/sample"
+test -e "$STATE/service-resources.dirty" || exit 42
+fixture_uptime=20;collect_sample;cat "$STATE/sample"
+test ! -e "$STATE/service-resources.dirty" || exit 43
+""")
+        first,end=json.JSONDecoder().raw_decode(output)
+        self.assertNotIn('service_resources',first['detail'])
+        self.assertEqual(json.loads(output[end:])['detail']['service_resources_uptime_s'],11)
+
+    def test_dense_sparse_detail_respects_expanded_storage_budget(self):
+        dense={"dense":[[0]*28 for _ in range(200)]}
+        raw=json.dumps(dense,separators=(',',':'))
+        self.assertLess(len(raw),12500)
+        self.assertGreater(len(json.dumps(dense)),16384)
+        (self.state/'packages.json').write_text(raw+'\n')
+        (self.state/'packages.dirty').touch()
+        data=json.loads(self.shell('collect_sample;cat "$STATE/sample"'))
+        self.assertNotIn('dense',data['detail'])
+        self.assertLess(len(json.dumps(data['detail']).encode()),16384)
+
+    def test_failed_sample_publication_retains_sparse_observations(self):
+        self.shell(r"""
+printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":1}' > "$STATE/qdisc.json"
+: > "$STATE/qdisc.dirty"
+enqueue(){ return 1; }
+collect_sample
+test -e "$STATE/qdisc.dirty" && test ! -e "$STATE/qdisc.consuming" || exit 42
+""")
+
     def test_qdisc_snapshot_after_header_is_deferred(self):
         output=self.shell(r"""
 uptime_now(){ uptime=$fixture_uptime; }

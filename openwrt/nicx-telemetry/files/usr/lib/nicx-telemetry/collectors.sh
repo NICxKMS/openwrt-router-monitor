@@ -698,7 +698,7 @@ collect_softnet() (
     mv "$STATE/softnet.new" "$STATE/softnet.json";: > "$STATE/softnet.dirty"
 )
 collect_sample() {
-    local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence sample_uptime qdisc_time
+    local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence sample_uptime observation_time observation_key storage_size base_storage_size fragment_storage
     uptime_now;cpu_uptime=$uptime
     awk -v state="$STATE/cpu.previous" -v uptime="$cpu_uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json"
     awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json"
@@ -744,35 +744,62 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
+    # Bound both compact bytes and the estimated expanded JSONB text size.
+    # The database limit applies to detail, not unrelated top-level fields.
+    storage_size=$(json_budget_bytes "$STATE/sample" 1);base_storage_size=$storage_size
     for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
-        if [ "$part" = qdisc ] || [ "$part" = cake-tins ];then
-            # The independent worker may publish after the sample header was observed.
-            # Defer that snapshot instead of claiming a future observation in history.
-            case "$part" in
-                qdisc)qdisc_time=${fragment##*\"qdisc_uptime_s\":};;
-                cake-tins)qdisc_time=${fragment##*\"cake_tins_uptime_s\":};;
-            esac
-            awk -v t="$qdisc_time" -v u="$sample_uptime" 'BEGIN{if(t!~/^[0-9]+([.][0-9]+)?$/)exit 2;exit (t+0>u+0)}'
-            case $? in
-                0);;
-                1): > "$STATE/$part.dirty";continue;;
-                *)add_drop 1;continue;;
+        # Background observations may finish after the core sample timestamp.
+        # All timestamped sparse groups must preserve causal ordering.
+        case "$part" in
+            monitor-health)observation_key=monitor_health_uptime_s;;
+            qdisc)observation_key=qdisc_uptime_s;;
+            cake-tins)observation_key=cake_tins_uptime_s;;
+            kernel-capabilities)observation_key=kernel_capabilities_uptime_s;;
+            detail)observation_key=detail_uptime_s;;
+            process)observation_key=processes_uptime_s;;
+            service-resources)observation_key=service_resources_uptime_s;;
+            wifi)observation_key=wifi_uptime_s;;
+            connectivity)observation_key=connectivity_uptime_s;;
+            sqm-config)observation_key=sqm_config_uptime_s;;
+            hardware)observation_key=hardware_uptime_s;;
+            steering)observation_key=steering_uptime_s;;
+            *)observation_key='';;
+        esac
+        if [ -n "$observation_key" ];then
+            case "$fragment" in
+                *\"$observation_key\":*)
+                    observation_time=${fragment##*\"$observation_key\":}
+                    # These collectors put the top-level observation timestamp last.
+                    awk -v t="$observation_time" -v u="$sample_uptime" 'BEGIN{gsub(/^[[:space:]]+|[[:space:]]+$/ ,"",t);if(t!~/^[0-9]+([.][0-9]+)?$/)exit 2;exit (t+0>u+0)}'
+                    case $? in
+                        0);;
+                        1): > "$STATE/$part.dirty";continue;;
+                        *)add_drop 1;continue;;
+                    esac;;
             esac
         fi
         size=${#fragment}
-        if [ "$size" -gt 12500 ] || [ $((base_sample_size+size+4)) -gt 13500 ];then
+        # Use the exact cached generation already read above. Reading the
+        # file again could estimate a newer generation than the admitted data.
+        fragment_storage=$(printf '%s\n' "$fragment" | json_budget_bytes /dev/stdin)
+        if [ "$size" -gt 12500 ] || [ $((base_sample_size+size+4)) -gt 13500 ] || [ $((base_storage_size+fragment_storage+4)) -gt 16000 ];then
             add_drop 1
-        elif [ $((sample_size+size+4)) -le 13500 ];then
+        elif [ $((sample_size+size+4)) -le 13500 ] && [ $((storage_size+fragment_storage+4)) -le 16000 ];then
             printf ',%s' "$fragment" >> "$STATE/sample"
-            sample_size=$((sample_size+size+1))
+            sample_size=$((sample_size+size+1));storage_size=$((storage_size+fragment_storage+2))
         else
             : > "$STATE/$part.dirty"
         fi
     done
     printf '}}\n' >> "$STATE/sample"
-    enqueue s "$STATE/sample"
+    if ! enqueue s "$STATE/sample";then
+        # Keep sparse observations eligible when the queue publication fails.
+        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do
+            [ ! -e "$STATE/$part.consuming" ] || : > "$STATE/$part.dirty"
+        done
+    fi
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
     for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do rm -f "$STATE/$part.consuming";done

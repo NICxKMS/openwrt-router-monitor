@@ -52,6 +52,8 @@ export interface Sample {
   tx_delta_count?: number | null;
   traffic_window_exact?: boolean;
   shaper_rate_mbps?: number | null;
+  service_cpu_pct?: number | null;
+  service_memory_mib?: number | null;
 }
 export interface TimeRange { from: string; to: string; live: boolean; hours: number }
 

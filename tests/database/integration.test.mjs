@@ -705,3 +705,18 @@ test('owner-scoped shaper history projects sparse qdisc observations without exp
   assert.deepEqual(await projected(),[]);
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });
+
+test('service resource history uses existing owner-scoped raw samples without schema changes',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SERVICE HISTORY TEST') returning id",[owner]))[0].id;
+ const service_resources={rows:[{name:'nicx-telemetry',cpu_pct:0,memory_bytes:4096,memory_state:'active'}]};
+ const now=Date.now();
+ try{
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,1,$3,30,$4)',[id,boot,new Date(now-10000),JSON.stringify({service_resources_uptime_s:29,service_resources,unrelated:'not selected'})]);
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,2,$3,35,$4)',[id,boot,new Date(now-5000),JSON.stringify({cpu:{cores:{cpu0:1}}})]);
+  const projected=()=>q("select detail->'service_resources' as service_resources,detail->'service_resources_uptime_s' as service_resources_uptime_s from public.metric_samples where device_id=$1 and effective_at >= $2 and effective_at < $3 and detail->>'service_resources_uptime_s' is not null order by effective_at desc limit 481",[id,new Date(now-7200000),new Date(now)]);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  assert.deepEqual(await projected(),[{service_resources,service_resources_uptime_s:29}]);
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  assert.deepEqual(await projected(),[]);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
