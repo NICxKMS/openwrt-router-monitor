@@ -402,6 +402,49 @@ describe('deep system telemetry', () => {
     expect(screen.getByText(/Not reported:.*Per-CPU memory/)).toBeInTheDocument();
   });
 
+  it('keeps valid per-core modes when the aggregate interval is invalid', () => {
+    fixture.monitor = { latest: { ...sample, detail: { ...sample.detail,
+      cpu: { cores: { cpu0: 20 }, modes: {}, core_modes: { cpu0: [7, 0, 0, 80, 0, 0, 13, 0, 0, 0] } },
+    } }, history: [], zone: 'Asia/Kolkata' };
+    render(<CPU />);
+    expect(screen.getByRole('row', { name: 'User — 7%' })).toBeInTheDocument();
+  });
+
+  it('ranks native services by scanned PSS when charged memory is inactive and does not add the measurements', () => {
+    fixture.monitor = { latest: { ...sample, detail: { ...sample.detail,
+      service_resources: { reported_services: 2, discovered_services: 3, omitted_or_unverified: 1, rows: [
+        { name: 'alpha', cpu_pct: 2, core_equivalent_pct: 8, memory_state: 'partial', memory_bytes: 10485760 },
+        { name: 'zeta', cpu_pct: 1, core_equivalent_pct: 4, memory_state: 'inactive', memory_bytes: null },
+      ] },
+      process_groups: [
+        { kind: 'service', name: 'alpha', count: 2, pss_count: 1, pss_kb: 2048 },
+        { kind: 'service', name: 'zeta', count: 1, pss_count: 1, pss_kb: 4096 },
+      ],
+      service_resources_uptime_s: 3500,
+    } }, history: [], zone: 'Asia/Kolkata' };
+    render(<Memory />);
+    const card=within(screen.getByRole('heading',{name:'Native service resources'}).closest('section')!);
+    expect(card.getByText(/Ranked by PSS of scanned groups/)).toBeInTheDocument();
+    expect(card.getAllByRole('row')[1]).toHaveTextContent('zeta');
+    expect(card.getByRole('row',{name:/^alpha/})).toHaveTextContent('Partial controller coverage');
+    expect(card.getByRole('row',{name:/^alpha/})).toHaveTextContent('2 MiB (partial)');
+    expect(card.getByRole('row',{name:/^zeta/})).toHaveTextContent('Controller inactive');
+    expect(card.getByText(/1 outside the reporting limit or not verified/)).toBeInTheDocument();
+    fireEvent.change(card.getByRole('searchbox',{name:'Search native services'}),{target:{value:'alpha'}});
+    expect(card.queryByRole('row',{name:/^zeta/})).not.toBeInTheDocument();
+  });
+
+  it('distinguishes runtime inactivity from compiled capability support', () => {
+    fixture.monitor = { latest: { ...sample, detail: { ...sample.detail,
+      kernel_capabilities: { service_memory:{compiled:'y',state:'inactive'}, psi:{compiled:'n',state:'not_compiled'} },
+    } }, history: [], zone: 'Asia/Kolkata' };
+    render(<CPU />);
+    const card=within(screen.getByRole('heading',{name:'Collector capabilities'}).closest('section')!);
+    fireEvent.click(card.getByText('Kernel accounting capabilities'));
+    expect(card.getByRole('row',{name:'Service memory controller Built in Inactive'})).toBeInTheDocument();
+    expect(card.getByRole('row',{name:'CPU pressure interface Disabled Not compiled'})).toBeInTheDocument();
+  });
+
   it('shows per-core CPU states and task CPU independently of resident RAM', () => {
     fixture.monitor = {
       latest: { ...sample, detail: { ...sample.detail,

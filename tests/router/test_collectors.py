@@ -50,6 +50,58 @@ class Collectors(unittest.TestCase):
             self.assertIsNone(collect(62,b.replace('120 0','oops 0'))['cpu_pct'])
             self.assertIsNone(collect(1,a)['cpu_pct'])
 
+    def test_native_service_parent_cpu_and_conditional_memory(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';cg=root/'cg';proc.mkdir();cg.mkdir()
+            service=cg/'services'/'dnsmasq';leaf=service/'instance1';leaf.mkdir(parents=True)
+            (cg/'cgroup.controllers').write_text('cpu memory\n')
+            (cg/'services'/'cgroup.subtree_control').write_text('\n')
+            mapping=root/'map';mapping.write_text('101 dnsmasq -\n102 dnsmasq -\n103 bogus -\n')
+            for pid in (101,102,103):
+                p=proc/str(pid);p.mkdir()
+                (p/'stat').write_text(f'{pid} (task) S '+' '.join(['0']*18+['100'])+'\n')
+                (p/'cgroup').write_text('0::/services/dnsmasq/instance1\n')
+            (proc/'stat').write_text('cpu 1 0 1 10 0 0 0 0 0 0\ncpu0 1 0 1 10 0 0 0 0 0 0\ncpu1 1 0 1 10 0 0 0 0 0 0\n')
+            state=root/'previous'
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def collect(t,usage):
+                (proc/'uptime').write_text(f'{t} 0\n')
+                (service/'cpu.stat').write_text(f'usage_usec {usage}\nuser_usec 1\nsystem_usec 2\n')
+                (leaf/'cpu.stat').write_text('usage_usec 999999999\n')
+                result=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'root={cg}','-v',f'state={state}','-f',str(LIB/'service-resources.awk'),str(mapping)],text=True))['service_resources']
+                pathlib.Path(str(state)+'.new').replace(state)
+                self.assertEqual(result['discovered_services'],2)
+                self.assertEqual(result['reported_services'],1)
+                self.assertEqual(result['omitted_or_unverified'],1)
+                self.assertEqual(result['rows'][0]['verified_instances'],1)
+                return result['rows'][0]
+            first=collect(10,1000000)
+            self.assertIsNone(first['cpu_pct'])
+            self.assertEqual(first['memory_state'],'inactive')
+            self.assertIsNone(first['memory_bytes'])
+            second=collect(20,6000000)
+            self.assertEqual(second['cpu_pct'],25)
+            self.assertEqual(second['core_equivalent_pct'],50)
+            self.assertEqual(second['window_s'],10)
+            (service/'memory.current').write_text('4096\n')
+            (service/'memory.stat').write_text('anon 2048\nfile 1024\nkernel 1024\nslab 512\n')
+            (service/'cgroup.subtree_control').write_text('memory\n')
+            self.assertEqual(collect(30,7000000)['memory_state'],'partial')
+            (cg/'services'/'cgroup.subtree_control').write_text('memory\n')
+            (leaf/'memory.current').write_text('4096\n')
+            active=collect(40,8000000)
+            self.assertEqual(active['memory_state'],'active')
+            self.assertEqual(active['memory_bytes'],4096)
+            self.assertEqual(active['slab_bytes'],512)
+            self.assertIsNone(active['peak_bytes'])
+            self.assertIsNone(collect(50,1)['cpu_pct'])
+            (proc/'stat').write_text('cpu 1 0 1 10 0 0 0 0 0 0\ncpu0 1 0 1 10 0 0 0 0 0 0\n')
+            self.assertIsNone(collect(60,1000000)['cpu_pct'])
+            # Replace the directory while retaining the old inode to prevent reuse.
+            service.rename(service.with_name('old'))
+            leaf.mkdir(parents=True)
+            self.assertIsNone(collect(70,2000000)['cpu_pct'])
+
     def test_process_cpu_uses_machine_ticks_and_ignores_reused_pid(self):
         with tempfile.TemporaryDirectory() as d:
             state = str(pathlib.Path(d) / 'previous')

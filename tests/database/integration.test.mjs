@@ -32,6 +32,14 @@ before(async()=>{
 });
 beforeEach(async()=>{await db.exec('reset role');await q('update private.device_credentials set window_start=now(),window_count=0')});
 after(async()=>{await db?.close()});
+test('latest detail merge never retains a replaced CPU object timestamp',async()=>{
+ const previous={cpu:{cores:{cpu0:50}},cpu_uptime_s:30,memory:{foo:7},detail_uptime_s:20};
+ const updated={cpu:{cores:{cpu0:5}},detail_uptime_s:40};
+ const merge=async(a,b)=>(await q('select private.merge_detail($1::jsonb,$2::jsonb) as detail',[JSON.stringify(a),JSON.stringify(b)]))[0].detail;
+ assert.deepEqual(await merge(previous,updated),{...updated,memory:{foo:7}});
+ assert.deepEqual(await merge(previous,{wifi:{bar:9}}),{...previous,wifi:{bar:9}});
+ assert.deepEqual(await merge(previous,{cpu:null,cpu_uptime_s:null}),{...previous,cpu:null,cpu_uptime_s:null});
+});
 test('archive replacement queues old objects without reverting the new pointer',async()=>{
  const d=(await q('insert into public.devices(owner_id,name) values($1,$2) returning id',[owner,'ARCHIVE TEST FIXTURE']))[0].id;
  const oldPath=d+'/'+crypto.randomUUID()+'.json.gz',newPath=d+'/'+crypto.randomUUID()+'.json.gz';

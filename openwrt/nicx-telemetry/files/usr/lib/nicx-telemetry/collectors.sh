@@ -76,11 +76,29 @@ collect_service_roots() (
         fi
     fi
 )
+collect_native_services() (
+    local proc="${1:-/proc}" root="${2:-/sys/fs/cgroup}" fragment
+    if [ -r "$root/cgroup.controllers" ] &&
+       timeout 4 awk -v proc="$proc" -v root="$root" -v state="$STATE/service-resources.previous" -f "$LIB/service-resources.awk" "$STATE/service-roots" > "$STATE/service-resources.raw" 2>/dev/null &&
+       [ -s "$STATE/service-resources.raw" ] && [ "$(wc -c < "$STATE/service-resources.raw")" -le 11000 ];then
+        mv "$STATE/service-resources.previous.new" "$STATE/service-resources.previous"
+        read -r fragment < "$STATE/service-resources.raw"
+        uptime_now
+        printf '%s,"service_resources_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/service-resources.new"
+    else
+        rm -f "$STATE/service-resources.previous" "$STATE/service-resources.previous.new"
+        uptime_now
+        printf '{"service_resources":{"scope":"procd_parent","rows":[],"reason":"unavailable_or_timeout"},"service_resources_uptime_s":%s}\n' "$uptime" > "$STATE/service-resources.new"
+    fi
+    mv "$STATE/service-resources.new" "$STATE/service-resources.json";: > "$STATE/service-resources.dirty"
+    rm -f "$STATE/service-resources.raw"
+)
 collect_processes() {
     local cpu pid name fragment read_pss=1
     # Avoid expensive smaps walks under memory or CPU pressure; RSS still collected.
     [ "${adaptive_active:-0}" != 1 ] || read_pss=0
     collect_service_roots
+    collect_native_services
     # Read only bounded installed-package metadata. This is separate from process
     # attribution, so package relationships never alter global measured RAM.
     if [ -r /lib/apk/db/installed ] && [ -s "$STATE/service-roots" ] &&
@@ -195,7 +213,84 @@ collect_router_timezone() {
     printf '%s\n' "$zone" > "$STATE/router-timezone.new"
     mv "$STATE/router-timezone.new" "$STATE/router-timezone"
 }
+# Only allowlisted running kernel flags are retained; never export /proc/config.gz.
+collect_kernel_flags() {
+    : > "$STATE/kernel-flags"
+    [ -r /proc/config.gz ] || return 0
+    timeout 2 zcat /proc/config.gz 2>/dev/null | head -c 524288 | awk '
+        function wanted(k){return k~/^(PROC_PAGE_MONITOR|PSI|MEMCG|SLUB_DEBUG|CPU_FREQ_STAT|TASKSTATS|TASK_DELAY_ACCT|SCHEDSTATS|MEM_ALLOC_PROFILING|IRQ_TIME_ACCOUNTING)$/}
+        /^CONFIG_[A-Z0-9_]+=[ymn]$/{split($0,a,"=");k=substr(a[1],8);if(wanted(k))print k,a[2]}
+        /^# CONFIG_[A-Z0-9_]+ is not set$/{k=substr($2,8);if(wanted(k))print k,"n"}
+    ' > "$STATE/kernel-flags"
+}
+kernel_flag() { awk -v key="$1" '$1==key{print $2;exit}' "$STATE/kernel-flags" 2>/dev/null; }
+interface_state() {
+    local path="$1" flag="$2"
+    if [ -r "$path" ];then printf 'interface_exposed'
+    elif [ -e "$path" ];then printf 'permission_unavailable'
+    elif [ "$flag" = n ];then printf 'not_compiled'
+    elif [ "$flag" = y ] || [ "$flag" = m ];then printf 'interface_unavailable'
+    else printf 'unknown';fi
+}
+runtime_switch_state() {
+    local path="$1" flag="$2" value
+    if [ -r "$path" ] && read -r value < "$path";then
+        case "$value" in 0)printf 'inactive';;1)printf 'active';;*)printf 'unknown';;esac
+    else interface_state "$path" "$flag";fi
+}
+collect_kernel_capabilities() (
+    local proc="${1:-/proc}" cg="${2:-/sys/fs/cgroup}" option key path flag state fragment previous now entry
+    [ -f "$STATE/kernel-flags" ] || : > "$STATE/kernel-flags"
+    json_init;json_add_object kernel_capabilities
+    for entry in 'pss:PROC_PAGE_MONITOR:self/smaps_rollup' 'psi:PSI:pressure/cpu' 'slab:SLUB_DEBUG:slabinfo' 'allocation_profiling:MEM_ALLOC_PROFILING:allocinfo';do
+        key=${entry%%:*};option=${entry#*:};path=${option#*:};option=${option%%:*};flag=$(kernel_flag "$option")
+        state=$(interface_state "$proc/$path" "$flag")
+        # A successful bounded read establishes basic availability for cheap interfaces.
+        case "$key:$state" in
+            allocation_profiling:interface_exposed)
+                state=$(runtime_switch_state "$proc/sys/vm/mem_profiling" "$flag");;
+            pss:interface_exposed)
+                if timeout 2 awk '/^Pss:[[:space:]]+[0-9]+[[:space:]]+kB/{ok=1}END{exit !ok}' "$proc/$path" 2>/dev/null;then state=active;else state=temporarily_unavailable;fi;;
+            psi:interface_exposed)
+                if timeout 2 awk '/^some avg10=[0-9.]+ avg60=[0-9.]+ avg300=[0-9.]+ total=[0-9]+$/{ok=1}END{exit !ok}' "$proc/$path" 2>/dev/null;then state=active;else state=temporarily_unavailable;fi;;
+            allocation_profiling:interface_unavailable)
+                # In normal never mode allocinfo is absent despite the compiled capability.
+                if [ "$flag" = y ] && [ -r "$proc/sys/vm/mem_profiling" ] && [ "$(cat "$proc/sys/vm/mem_profiling" 2>/dev/null)" = 0 ];then state=inactive;fi;;
+        esac
+        json_add_object "$key";json_add_string compiled "${flag:-unknown}";json_add_string state "$state";json_close_object
+    done
+    for entry in 'task_delay: TASK_DELAY_ACCT' 'scheduler_stats: SCHEDSTATS';do
+        key=${entry%%:*};option=${entry#*: };flag=$(kernel_flag "$option")
+        case "$key" in task_delay)path=task_delayacct;;*)path=sched_schedstats;;esac
+        state=$(runtime_switch_state "$proc/sys/kernel/$path" "$flag")
+        json_add_object "$key";json_add_string compiled "${flag:-unknown}";json_add_string state "$state";json_close_object
+    done
+    flag=$(kernel_flag MEMCG);state=unknown
+    if [ -r "$cg/cgroup.controllers" ];then
+        if grep -qw memory "$cg/cgroup.controllers";then
+            if [ ! -r "$cg/services/cgroup.subtree_control" ];then state=unknown
+            elif grep -qw memory "$cg/services/cgroup.subtree_control" 2>/dev/null;then state=interface_exposed
+            else state=inactive;fi
+        else state=interface_unavailable;fi
+    elif [ "$flag" = n ];then state=not_compiled;fi
+    json_add_object service_memory;json_add_string compiled "${flag:-unknown}";json_add_string state "$state";json_close_object
+    json_close_object;json_dump > "$STATE/kernel-capabilities.raw"
+    uptime_now;now=${uptime%%.*};previous=0
+    [ ! -r "$STATE/kernel-capabilities.sent-at" ] || read -r previous < "$STATE/kernel-capabilities.sent-at"
+    number "$previous" || previous=0
+    # Infrequent re-announcement recovers from lost queue records or latest cache eviction.
+    if ! cmp -s "$STATE/kernel-capabilities.raw" "$STATE/kernel-capabilities.last" || [ $((now-previous)) -ge 1800 ];then
+        read -r fragment < "$STATE/kernel-capabilities.raw"
+        printf '%s,"kernel_capabilities_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/kernel-capabilities.new"
+        mv "$STATE/kernel-capabilities.new" "$STATE/kernel-capabilities.json"
+        mv "$STATE/kernel-capabilities.raw" "$STATE/kernel-capabilities.last"
+        printf '%s\n' "$now" > "$STATE/kernel-capabilities.sent-at"
+        : > "$STATE/kernel-capabilities.dirty"
+    fi
+    rm -f "$STATE/kernel-capabilities.raw"
+)
 collect_detail() {
+    collect_kernel_capabilities
     collect_router_timezone
     detect_policy_services
     json_init
@@ -286,6 +381,8 @@ collect_detail() {
     collect_hardware_detail
 }
 collect_inventory() {
+    collect_kernel_flags
+    rm -f "$STATE/kernel-capabilities.last" "$STATE/kernel-capabilities.sent-at"
     collect_router_timezone
     board=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192)
     json_init;json_add_string agent_version "$(agent_version)"
@@ -293,6 +390,20 @@ collect_inventory() {
         value=$(jsonfilter -s "$board" -e "@.$key" 2>/dev/null | head -c 256)
         json_add_string "${key##*.}" "$value"
     done
+    if [ -r /rom/etc/jidu6111-build ];then
+        while IFS='=' read -r key value;do
+            case "$value" in ''|*[!a-f0-9]*)continue;;esac
+            case "$key:${#value}" in source_commit:40|build_id:32)json_add_string "$key" "$value";;esac
+        done < /rom/etc/jidu6111-build
+    fi
+    if [ -r /sys/firmware/devicetree/base/soc@0/wifi@c000000/status ];then
+        case "$(tr -d '\000' < /sys/firmware/devicetree/base/soc@0/wifi@c000000/status)" in
+            okay)json_add_string radio_profile dual-band;;disabled)json_add_string radio_profile wcss-off;;
+        esac
+    fi
+    json_add_object kernel_config
+    while read -r key value;do json_add_string "$key" "$value";done < "$STATE/kernel-flags"
+    json_close_object
     json_dump > "$STATE/inventory.json"
     unset board value
 }
@@ -419,7 +530,7 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in detail process wifi connectivity hardware packages;do
+    for part in kernel-capabilities detail process service-resources wifi connectivity hardware packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         size=${#fragment}
@@ -436,5 +547,5 @@ collect_sample() {
     enqueue s "$STATE/sample"
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming" "$STATE/hardware.consuming" "$STATE/packages.consuming"
+    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming" "$STATE/hardware.consuming" "$STATE/packages.consuming" "$STATE/service-resources.consuming" "$STATE/kernel-capabilities.consuming"
 }

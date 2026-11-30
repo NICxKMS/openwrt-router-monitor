@@ -41,6 +41,7 @@ import {
 } from '../components/Shared';
 import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
 import { ProcessGroups } from '../components/ProcessGroups';
+import { KernelCapabilityDetails, ServiceResources } from '../components/ServiceResources';
 import { LocalSearch, SectionHeading } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
@@ -105,7 +106,8 @@ export function CPU() {
       <SectionHeading title="Core activity & scheduling" description="Inspect processor balance, interrupts and task activity."/>
       <PerCore />
       <CpuBreakdown detail={detail} />
-      <SectionHeading title="Processes" description="Inspect service groups and resident memory."/>
+      <SectionHeading title="Processes" description="Inspect service CPU, charged memory and individual processes."/>
+      <ServiceResources detail={detail} focus="cpu" />
       <Processes />
       <SectionHeading title="Hardware & system health" description="Temperature, storage, connection tracking and capabilities."/>
 
@@ -244,6 +246,7 @@ export function CPU() {
           ) : (
             <Empty title="No capability manifest reported" />
           )}
+          <KernelCapabilityDetails detail={detail} />
         </Card>
       </div>
     </>
@@ -288,7 +291,8 @@ export function Memory() {
 
       <MemoryBreakdown memory={memDetail} />
 
-      <SectionHeading title="Service and package usage" description="Expand a group to inspect its subprocesses and measured shared-memory relationships."/>
+      <SectionHeading title="Service and package usage" description="Compare native service charges and proportional process memory without adding them together."/>
+      <ServiceResources detail={detail} focus="memory" />
       <Processes />
 
       <div className="two-col">

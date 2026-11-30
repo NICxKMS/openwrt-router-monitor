@@ -199,9 +199,10 @@ printf '%s\n' "$ud"
     def test_cpu_timestamp_precedes_slow_network_and_oversize_detail_is_not_retried_forever(self):
         output=self.shell(r"""collect_network() {
     sleep 0.1;uptime_now
-    printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"
+    awk 'BEGIN{printf "{\"interfaces\":[";for(i=0;i<12;i++)printf "%s{\"name\":\"fixture%d\",\"role\":\"other\",\"rx_bytes\":\"100000000000\",\"tx_bytes\":\"100000000000\",\"rx_delta\":null,\"tx_delta\":null,\"elapsed_s\":null,\"reset\":true}",i?",":"",i;print "],\"rx_bytes_delta\":null,\"tx_bytes_delta\":null,\"elapsed_s\":null}"}' > "$STATE/network.json"
 }
-awk 'BEGIN{printf "{\"oversize\":\"";for(i=0;i<12490;i++)printf "x";print "\"}"}' > "$STATE/detail.json"
+awk 'BEGIN{printf "{\"oversize\":\"";for(i=0;i<12400;i++)printf "x";print "\"}"}' > "$STATE/detail.json"
+test "$(wc -c < "$STATE/detail.json")" -le 12500 || exit 42
 : > "$STATE/detail.dirty"
 collect_sample;cat "$STATE/sample"
 test ! -e "$STATE/detail.dirty" && printf 'not-retried\n'
@@ -210,6 +211,32 @@ test ! -e "$STATE/detail.dirty" && printf 'not-retried\n'
         self.assertLess(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
         self.assertNotIn('oversize',sample['detail'])
         self.assertIn('not-retried',output[end:])
+
+    def test_capabilities_distinguish_compiled_inactive_and_unknown(self):
+        proc=self.state/'fixture-proc';cg=self.state/'fixture-cg'
+        for directory in (proc/'self',proc/'pressure',proc/'sys'/'kernel',proc/'sys'/'vm',cg/'services'):
+            directory.mkdir(parents=True)
+        (self.state/'kernel-flags').write_text('PROC_PAGE_MONITOR y\nPSI n\nMEMCG y\nTASK_DELAY_ACCT y\nMEM_ALLOC_PROFILING y\n')
+        (proc/'self'/'smaps_rollup').write_text('Pss: 10 kB\n')
+        (proc/'sys'/'kernel'/'task_delayacct').write_text('0\n')
+        (proc/'sys'/'vm'/'mem_profiling').write_text('0\n')
+        (cg/'cgroup.controllers').write_text('cpu memory\n')
+        (cg/'services'/'cgroup.subtree_control').write_text('\n')
+        command='collect_kernel_capabilities "$STATE/fixture-proc" "$STATE/fixture-cg"'
+        result=json.loads(self.shell(command+';cat "$STATE/kernel-capabilities.json"'))
+        caps=result['kernel_capabilities']
+        self.assertEqual(caps['pss'],{'compiled':'y','state':'active'})
+        self.assertEqual(caps['psi']['state'],'not_compiled')
+        self.assertEqual(caps['task_delay']['state'],'inactive')
+        self.assertEqual(caps['scheduler_stats']['state'],'unknown')
+        self.assertEqual(caps['allocation_profiling']['state'],'inactive')
+        self.assertEqual(caps['service_memory']['state'],'inactive')
+        self.shell('rm -f "$STATE/kernel-capabilities.dirty";'+command)
+        self.assertFalse((self.state/'kernel-capabilities.dirty').exists())
+        (proc/'sys'/'kernel'/'task_delayacct').write_text('1\n')
+        changed=json.loads(self.shell(command+';cat "$STATE/kernel-capabilities.json"'))
+        self.assertEqual(changed['kernel_capabilities']['task_delay']['state'],'active')
+        self.assertTrue((self.state/'kernel-capabilities.dirty').exists())
 
     def test_each_sample_reports_local_and_adaptive_collection_cadence(self):
         output=self.shell('''sample_interval=120;effective_sample_interval=120;detail_interval=300;adaptive_active=0

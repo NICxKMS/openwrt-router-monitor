@@ -17,11 +17,11 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
   const softirq = object(detail.cpu_softirq);
   const tasks = rows(detail.processes_cpu);
 
-  if (!Object.keys(modes).length && !Object.keys(scheduler).length && !tasks.length) return null;
+  if (!Object.keys(modes).length && !cores.length && !Object.keys(scheduler).length && !tasks.length && !frequencies.length) return null;
   return (
     <>
       <Card title="CPU time by state" description={num(cpu.window_s)!==null?`Share of CPU ticks over ${fmt(cpu.window_s,' s',1)}. I/O wait and idle are excluded from the utilization gauge; guest time is split out of user and nice.`:'Share of CPU ticks between observations; exact interval unknown.'}>
-        {Object.keys(modes).length ? (
+        {Object.keys(modes).length || cores.length ? (
           <DataTable
             data={cpuStates.map(([key, state], index) => ({
               state, total: modes[key],
