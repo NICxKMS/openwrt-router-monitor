@@ -302,6 +302,19 @@ describe('structured telemetry views', () => {
     expect(stationStat?.querySelector('strong')?.textContent).toBe(expected);
   });
 
+  it('shows aggregate AdGuard Home statistics separately from DNS probes and clears failed observations',()=>{
+    fixture.monitor.latest={...sample,detail:{...sample.detail,adguard_stats:{status:'observed',queries:100,blocked_filtering:25,blocked_pct:25,average_processing_ms:12.5}}};
+    const {rerender}=render(<DNS/>);
+    const panel=within(screen.getByRole('heading',{name:'AdGuard Home statistics'}).closest('section')!);
+    expect(panel.getByText('100')).toBeInTheDocument();
+    expect(panel.getByText('25%')).toBeInTheDocument();
+    expect(panel.getByText('12.5 ms')).toBeInTheDocument();
+    fixture.monitor.latest={...sample,detail:{...sample.detail,adguard_stats:{status:'authentication_required'}}};
+    rerender(<DNS/>);
+    expect(panel.getByText('Local authentication required')).toBeInTheDocument();
+    expect(panel.queryByText('100')).not.toBeInTheDocument();
+  });
+
   it('renders AdBlock Fast status from services and service_checks on DNS page', () => {
     render(<DNS />);
     expect(screen.getByText('Ad blocking (AdBlock Fast)')).toBeInTheDocument();

@@ -182,6 +182,9 @@ return view.extend({
         o = s.taboption('probes', form.Flag, 'probes_enabled', _('Optional internet reachability checks'), _('Two bounded IPv4/IPv6 and gateway pings plus a fixed DNS lookup every 30 seconds. ICMP filtering can look like packet loss.'));o.rmempty = false;
         o = s.taboption('probes', form.Value, 'probe_ipv4', _('IPv4 probe address'));o.datatype = 'ip4addr';o.depends('probes_enabled','1');
         o = s.taboption('probes', form.Value, 'probe_ipv6', _('IPv6 probe address'));o.datatype = 'ip6addr';o.depends('probes_enabled','1');
+        o = s.taboption('privacy', form.Flag, 'adguard_stats_enabled', _('Export AdGuard Home aggregate statistics'), _('Optional numeric one-hour DNS statistics only, no domains or client addresses. Local HTTP loopback listener required. If protected, configure a root-only adguard.netrc file using SSH; do not disable authentication.'));o.rmempty = false;o.default = '0';
+        o = s.taboption('privacy', form.Value, 'adguard_stats_port', _('AdGuard Home local HTTP port'));o.datatype = 'range(1,65535)';o.default = '3000';o.depends('adguard_stats_enabled','1');
+
 
         var health = makeStatusPanel(data[1]);
         function feedbackNode() { return E('p', {'class':'cbi-value-description', 'role':'status', 'aria-live':'polite'}, ''); }

@@ -309,6 +309,54 @@ collect_sqm_config() (
     printf '{"sqm_config":%s,"sqm_config_status":"%s","sqm_config_uptime_s":%s}\n' "$config" "$status" "$uptime" > "$STATE/sqm-config.new"
     mv "$STATE/sqm-config.new" "$STATE/sqm-config.json";: > "$STATE/sqm-config.dirty"
 )
+# Local opt-in only. Credentials never appear in UCI, command arguments or reports.
+collect_adguard_stats() (
+    local port status=disabled raw="$STATE/adguard-private.new" auth="$CONFIG_DIR/adguard.netrc" code queries blocked avg
+    trap 'rm -f "$raw"' EXIT
+    json_init;json_add_object adguard_stats
+    if [ "$(uget adguard_stats_enabled)" = 1 ];then
+        status=invalid_configuration
+        port=$(uget adguard_stats_port)
+        if number "$port" && [ "$port" -ge 1 ] && [ "$port" -le 65535 ];then
+            set --
+            if [ -e "$auth" ] || [ -L "$auth" ];then
+                if [ -f "$auth" ] && [ ! -L "$auth" ] && [ "$(stat -c '%a:%u' "$auth")" = "600:$(id -u)" ] && [ "$(wc -c < "$auth")" -le 4096 ];then
+                    set -- --netrc-file "$auth"
+                else
+                    port=
+                fi
+            fi
+            if [ -n "$port" ];then
+                status=query_failed
+                # -q must be first; ignore curlrc and proxies, never follow redirects.
+                code=$( (ulimit -f 32; curl -q --silent --noproxy '*' --proto '=http' --connect-timeout 2 --max-time 4 --max-filesize 32768 --output "$raw" --write-out '%{http_code}' "$@" "http://127.0.0.1:$port/control/stats?recent=3600000") 2>/dev/null)
+                if [ "$?" -eq 0 ] && [ "$code" = 200 ] && [ -s "$raw" ] && [ "$(wc -c < "$raw")" -le 32768 ];then
+                    status=invalid_response
+                    # Select fixed root-level fields only, not the raw JSON or top lists.
+                    queries=$(jsonfilter -i "$raw" -e '@.num_dns_queries' 2>/dev/null)
+                    blocked=$(jsonfilter -i "$raw" -e '@.num_blocked_filtering' 2>/dev/null)
+                    avg=$(jsonfilter -i "$raw" -e '@.avg_processing_time' 2>/dev/null)
+                    if number "$queries" && number "$blocked" && [ "$blocked" -le "$queries" ];then
+                        status=observed
+                        json_add_int queries "$queries";json_add_int blocked_filtering "$blocked"
+                        json_add_int requested_window_s 3600
+                        if [ "$queries" -gt 0 ];then
+                            json_add_double blocked_pct "$(awk -v b="$blocked" -v q="$queries" 'BEGIN{printf "%.3f",100*b/q}')"
+                            avg=$(printf '%s' "$avg" | awk 'NR==1 && /^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/ && length($0)<=24 && $0+0>=0 && $0+0<=3600{printf "%.3f",$0*1000}')
+                            [ -z "$avg" ] || json_add_double average_processing_ms "$avg"
+                        fi
+                    fi
+                elif [ "$code" = 401 ] || [ "$code" = 403 ];then
+                    status=authentication_required
+                fi
+            fi
+        fi
+    fi
+    rm -f "$raw"
+    json_add_string status "$status";json_close_object;uptime_now
+    json_add_double adguard_stats_uptime_s "$uptime"
+    json_dump > "$STATE/adguard-stats.new" && mv "$STATE/adguard-stats.new" "$STATE/adguard-stats.json" && : > "$STATE/adguard-stats.dirty"
+)
 # OpenWrt stores the IANA zone in zonename; its POSIX TZ string is not
 # necessarily an IANA identifier. Refresh with the slow detail collector.
 collect_router_timezone() {
@@ -486,6 +534,7 @@ collect_detail() {
     mv "$STATE/detail.new" "$STATE/detail.json";: > "$STATE/detail.dirty"
     collect_hardware_detail
     collect_sqm_config
+    collect_adguard_stats
 }
 collect_inventory() {
     collect_kernel_flags
@@ -766,7 +815,7 @@ collect_sample() {
     # Bound both compact bytes and the estimated expanded JSONB text size.
     # The database limit applies to detail, not unrelated top-level fields.
     storage_size=$(json_budget_bytes "$STATE/sample" 1);base_storage_size=$storage_size
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         # Background observations may finish after the core sample timestamp.
@@ -782,6 +831,7 @@ collect_sample() {
             wifi)observation_key=wifi_uptime_s;;
             connectivity)observation_key=connectivity_uptime_s;;
             sqm-config)observation_key=sqm_config_uptime_s;;
+            adguard-stats)observation_key=adguard_stats_uptime_s;;
             hardware)observation_key=hardware_uptime_s;;
             steering)observation_key=steering_uptime_s;;
             *)observation_key='';;
@@ -815,11 +865,11 @@ collect_sample() {
     printf '}}\n' >> "$STATE/sample"
     if ! enqueue s "$STATE/sample";then
         # Keep sparse observations eligible when the queue publication fails.
-        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do
+        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins hardware steering packages;do
             [ ! -e "$STATE/$part.consuming" ] || : > "$STATE/$part.dirty"
         done
     fi
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins hardware steering packages;do rm -f "$STATE/$part.consuming";done
 }

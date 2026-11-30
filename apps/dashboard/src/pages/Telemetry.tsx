@@ -877,6 +877,7 @@ export function DNS() {
   const dnsProbe = object(object(detail.connectivity).dns);
   const capabilities = object(detail.capabilities);
 
+  const adguard=object(detail.adguard_stats);
   const adblockRunning = services['adblock-fast'];
   const adblockCheck = serviceChecks['adblock-fast'];
 
@@ -885,7 +886,7 @@ export function DNS() {
       <div className="stats">
         <Stat label="DNS probe latency" value={fmt(num(dnsProbe.latency_ms),' ms')} sub={dnsProbe.reachable===true?'Reachable':dnsProbe.reachable===false?'Unreachable':'Not reported'} tone={dnsProbe.reachable===false?'bad':'default'}/>
         <Stat label="DNS resolver" value={services.dnsmasq===true?'Running':services.dnsmasq===false?'Stopped':'—'} sub="dnsmasq service" tone={services.dnsmasq===false?'warn':'default'}/>
-        <Stat label="Ad blocking" value={adblockRunning===true?'Running':adblockRunning===false?'Stopped':'—'} sub="Adblock Fast service" tone={adblockRunning===false?'warn':'default'}/>
+        <Stat label="Ad blocking" value={adblockRunning===true?'Running':adblockRunning===false?'Stopped':'—'} sub="Adblock Fast service only" tone={adblockRunning===false?'warn':'default'}/>
         <Stat label="Reported services" value={Object.keys(services).length||'—'} sub="Service checks available"/>
       </div>
       <div className="two-col">
@@ -963,6 +964,18 @@ export function DNS() {
         </Card>
       </div>
 
+      <Card title="AdGuard Home statistics" description="Optional aggregate statistics for the requested one-hour lookback; counts are not lifetime totals or interval deltas." action={<CollectorLag uptimeKey="adguard_stats_uptime_s" label="AdGuard Home"/>}>
+        {adguard.status==='observed'?<>
+          <dl className="fields">
+            <div><dt>DNS queries</dt><dd>{fmt(adguard.queries,'',0)}</dd></div>
+            <div><dt>Blocked by filtering rules</dt><dd>{fmt(adguard.blocked_filtering,'',0)}</dd></div>
+            <div><dt>Filtering block percentage</dt><dd>{fmt(adguard.blocked_pct,'%',2)}</dd></div>
+            <div><dt>Average DNS processing time</dt><dd>{fmt(adguard.average_processing_ms,' ms',2)}</dd></div>
+          </dl>
+          <p className="small muted">These are the API's reported counts, subject to statistics retention and exclusions. Zero queries do not establish that logging or DNS service is enabled. Processing time is not Internet RTT.</p>
+        </>:<Empty title={adguard.status==='authentication_required'?'Local authentication required':adguard.status==='invalid_configuration'?'Invalid local configuration':adguard.status==='disabled'||!adguard.status?'Aggregate collection not enabled':'AdGuard Home statistics unavailable'}>Enable the optional collector locally, with the correct loopback port and a private credential file if needed. Service state and probe results remain separate.</Empty>}
+      </Card>
+
       <Card title="All monitored router services" description="Init script and policy checks reported by the agent.">
         {Object.keys(services).length ? (
           <div className="service-grid">
@@ -981,7 +994,7 @@ export function DNS() {
       </Card>
 
       <Notice>
-        Blocked-query counts and domain logs are intentionally omitted for privacy and ABI stability. This dashboard never infers DNS queries from traffic.
+        Only explicitly enabled AdGuard Home aggregate counts are collected. Domain names, client addresses, query logs and authentication credentials are not uploaded by this integration.
       </Notice>
     </>
   );

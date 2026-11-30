@@ -41,6 +41,55 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_adguard_aggregate_loopback_auth_privacy_and_failure(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        import base64
+        requests=[]
+        fixture={'status':200,'body':{'num_dns_queries':100,'num_blocked_filtering':25,'avg_processing_time':0.0125,'top_clients':[{'192.0.2.1':100}],'top_queried_domains':[{'private.example':100}]}}
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                requests.append((self.path,self.headers.get('Authorization')))
+                self.send_response(fixture['status'])
+                if fixture['status']==302:self.send_header('Location','http://127.0.0.1:'+str(self.server.server_port)+'/redirect')
+                self.end_headers()
+                self.wfile.write(json.dumps(fixture['body']).encode())
+        server=HTTPServer(('127.0.0.1',0),Handler)
+        thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        self.env['FIXTURE_AGH_PORT']=str(server.server_port)
+        config=self.state/'config';config.mkdir()
+        auth=config/'adguard.netrc';auth.write_text('machine 127.0.0.1 login fixture password local-secret\n');auth.chmod(0o600)
+        def collect(enabled=1):
+            output=self.shell(f"""uget(){{ case "$1" in adguard_stats_enabled)echo {enabled};;adguard_stats_port)echo "$FIXTURE_AGH_PORT";;esac; }}
+collect_adguard_stats;cat "$STATE/adguard-stats.json" """)
+            for private in ('private.example','192.0.2.1','local-secret','top_clients','top_queried_domains'):
+                self.assertNotIn(private,output)
+            self.assertFalse((self.state/'adguard-private.new').exists())
+            return json.loads(output)['adguard_stats']
+        self.assertEqual(collect(0),{'status':'disabled'})
+        self.assertEqual(requests,[])
+        report=collect()
+        self.assertEqual(report,{'queries':100,'blocked_filtering':25,'requested_window_s':3600,'blocked_pct':25,'average_processing_ms':12.5,'status':'observed'})
+        self.assertEqual(requests,[('/control/stats?recent=3600000','Basic '+base64.b64encode(b'fixture:local-secret').decode())])
+        auth.chmod(0o644)
+        self.assertEqual(collect(),{'status':'invalid_configuration'})
+        self.assertEqual(len(requests),1)
+        auth.chmod(0o600)
+        fixture['status']=302
+        self.assertEqual(collect(),{'status':'query_failed'})
+        self.assertEqual(len(requests),2)
+        fixture['status']=401
+        self.assertEqual(collect(),{'status':'authentication_required'})
+        fixture['status']=200
+        fixture['body']={'num_dns_queries':0,'num_blocked_filtering':0,'avg_processing_time':0}
+        self.assertEqual(collect(),{'queries':0,'blocked_filtering':0,'requested_window_s':3600,'status':'observed'})
+        fixture['body']['num_blocked_filtering']=1
+        self.assertEqual(collect(),{'status':'invalid_response'})
+        fixture['body']={'num_dns_queries':1,'num_blocked_filtering':0,'top_clients':['x'*40000]}
+        self.assertEqual(collect(),{'status':'query_failed'})
+
     def test_connectivity_disabled_is_timestamped_and_failed_probe_is_unknown(self):
         self.write_tool('ping','#!/bin/sh\nexit 2\n')
         output=self.shell(r"""
