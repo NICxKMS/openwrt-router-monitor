@@ -378,6 +378,27 @@ esac
                 self.assertEqual(radio['stations'],1)
                 self.assertEqual(radio['clients'],[])
 
+    def test_qdisc_worker_reports_current_rate_and_failure_without_stale_data(self):
+        self.write_tool('tc', """#!/bin/sh
+case "$*" in
+ '-s qdisc show') printf 'qdisc cake 1: dev wan root bandwidth 25Mbit\\n Sent 12 bytes 1 pkt\\n';;
+ *) exit 99;;
+esac
+""")
+        observed=json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))
+        self.assertEqual(observed['qdisc_status'],'observed')
+        self.assertEqual(observed['qdiscs'][0]['bandwidth_bps'],25000000)
+        self.assertEqual((self.state/'qdisc.interval').read_text().strip(),'15')
+        self.write_tool('tc','#!/bin/sh\nexit 1\n')
+        failed=json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))
+        self.assertIsNone(failed['qdiscs'])
+        self.assertEqual(failed['qdisc_status'],'query_failed')
+        self.assertEqual((self.state/'qdisc.interval').read_text().strip(),'60')
+        self.write_tool('tc','#!/bin/sh\nexit 0\n')
+        empty=json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))
+        self.assertEqual(empty['qdiscs'],[])
+        self.assertEqual(empty['qdisc_status'],'observed')
+
     def test_steering_reads_masks_and_only_allowlisted_irq_rows(self):
         proc=self.state/'proc';sys=self.state/'sys'
         for irq in ('101','55'):

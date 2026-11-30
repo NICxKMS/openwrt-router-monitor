@@ -227,24 +227,19 @@ collect_steering() (
     json_dump
 )
 collect_hardware_detail() {
-    local fragment qdisc irq_time conntrack
+    local fragment irq_time conntrack
     uptime_now;irq_time=$uptime
     : > "$STATE/irq.previous.new"
     if [ -r /proc/interrupts ] && timeout 2 awk -v state="$STATE/irq.previous" -v now="$irq_time" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
         [ ! -f "$STATE/irq.previous.new" ] || mv "$STATE/irq.previous.new" "$STATE/irq.previous"
     else rm -f "$STATE/irq.previous" "$STATE/irq.previous.new";printf '{"irq_rows":[]}\n' > "$STATE/irq.json";fi
-    qdisc=null
-    if command -v tc >/dev/null && (ulimit -f 64;timeout 3 tc -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
-        qdisc=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw")
-    fi
-    rm -f "$STATE/qdisc.raw"
     conntrack=null
     if [ -r /proc/net/stat/nf_conntrack ];then
         conntrack=$(timeout 2 awk -f "$LIB/conntrack.awk" /proc/net/stat/nf_conntrack) || conntrack=null
         [ -n "$conntrack" ] || conntrack=null
     fi
     read -r fragment < "$STATE/irq.json";uptime_now
-    printf '{"hardware":%s,"qdiscs":%s,"conntrack_events":%s,"hardware_uptime_s":%s}\n' "$fragment" "$qdisc" "$conntrack" "$uptime" > "$STATE/hardware.new"
+    printf '{"hardware":%s,"conntrack_events":%s,"hardware_uptime_s":%s}\n' "$fragment" "$conntrack" "$uptime" > "$STATE/hardware.new"
     mv "$STATE/hardware.new" "$STATE/hardware.json";: > "$STATE/hardware.dirty"
     if collect_steering > "$STATE/steering.new" && [ -s "$STATE/steering.new" ] && [ "$(wc -c < "$STATE/steering.new")" -le 8000 ];then
         mv "$STATE/steering.new" "$STATE/steering.json";: > "$STATE/steering.dirty"
@@ -254,6 +249,32 @@ collect_hardware_detail() {
         mv "$STATE/steering.new" "$STATE/steering.json";: > "$STATE/steering.dirty"
     fi
 }
+# Sample the actual kernel shaper, regardless of which SQM controller changes it.
+# Independent worker: never blocks the normal sample loop or calls controller commands.
+collect_qdiscs() (
+    local qdisc=null reason=unavailable tc_path
+    # BusyBox ash may prefer its minimal tc applet over installed iproute2 tc.
+    tc_path=$(which tc 2>/dev/null)
+    if [ -n "$tc_path" ] && [ -x "$tc_path" ];then
+        reason=query_failed
+        if (ulimit -f 64;LC_ALL=C timeout 3 "$tc_path" -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
+            qdisc=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw") || qdisc=null
+            [ -n "$qdisc" ] || qdisc=null
+            [ "$qdisc" = null ] || reason=observed
+        fi
+    fi
+    rm -f "$STATE/qdisc.raw"
+    uptime_now
+    printf '{"qdiscs":%s,"qdisc_status":"%s","qdisc_uptime_s":%s}\n' "$qdisc" "$reason" "$uptime" > "$STATE/qdisc.new"
+    if [ "$(wc -c < "$STATE/qdisc.new")" -gt 8000 ];then
+        printf '{"qdiscs":null,"qdisc_status":"oversize","qdisc_uptime_s":%s}\n' "$uptime" > "$STATE/qdisc.new"
+        qdisc=null
+    fi
+    mv "$STATE/qdisc.new" "$STATE/qdisc.json";: > "$STATE/qdisc.dirty"
+    # Avoid frequent subprocesses on routers without active supported queues.
+    case "$qdisc" in null|'[]')printf '60\n';;*)printf '15\n';;esac > "$STATE/qdisc.interval.new"
+    mv "$STATE/qdisc.interval.new" "$STATE/qdisc.interval"
+)
 # OpenWrt stores the IANA zone in zonename; its POSIX TZ string is not
 # necessarily an IANA identifier. Refresh with the slow detail collector.
 collect_router_timezone() {
@@ -670,7 +691,7 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity hardware steering packages;do
+    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         size=${#fragment}
@@ -687,5 +708,5 @@ collect_sample() {
     enqueue s "$STATE/sample"
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    rm -f "$STATE/detail.consuming" "$STATE/process.consuming" "$STATE/wifi.consuming" "$STATE/connectivity.consuming" "$STATE/hardware.consuming" "$STATE/packages.consuming" "$STATE/service-resources.consuming" "$STATE/kernel-capabilities.consuming" "$STATE/memory-activity.consuming"
+    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity qdisc hardware steering packages;do rm -f "$STATE/$part.consuming";done
 }

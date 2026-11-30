@@ -336,6 +336,22 @@ class Collectors(unittest.TestCase):
         values=json.loads(self.run_awk('qdisc-detail.awk',source))
         self.assertEqual([(v['interface'],v['drops'],v['overlimits']) for v in values],[('wan','0','5'),('ifb4wan','1','0')])
 
+    def test_cake_shaper_rates_capacity_and_delay_units(self):
+        fixture=("qdisc cake 1: dev wan root bandwidth 27.5Mbit diffserv4\n Sent 1 bytes 1 pkt\n"
+                 " capacity estimate: 90Mbit\n av_delay 900us 2.5ms 1ms 0us\n pk_delay 3ms 10ms 0us 1ms\n"
+                 "qdisc cake 2: dev ifb4wan root bandwidth 500Kbit autorate-ingress\n Sent 2 bytes 2 pkt\n"
+                 " capacity estimate: 1.25Mbit\n av_delay 1ms bad\n"
+                 "qdisc cake 3: dev other root unlimited\n Sent 3 bytes 3 pkt\n"
+                 "qdisc fq_codel 4: dev lan root\n Sent 4 bytes 4 pkt\n")
+        a,b,c,d=json.loads(self.run_awk('qdisc-detail.awk',fixture))
+        self.assertEqual((a['bandwidth_bps'],a['capacity_estimate_bps'],a['rate_mode']),(27500000,90000000,'limited'))
+        self.assertEqual((a['max_tin_avg_delay_ms'],a['max_tin_peak_delay_ms']),(2.5,10))
+        self.assertEqual((b['bandwidth_bps'],b['capacity_estimate_bps'],b['rate_mode']),(500000,1250000,'kernel_autorate_ingress'))
+        self.assertIsNone(b['max_tin_avg_delay_ms'])
+        self.assertEqual(c['rate_mode'],'unlimited')
+        self.assertIsNone(c['bandwidth_bps'])
+        self.assertIsNone(d['capacity_estimate_bps'])
+
     def test_qdisc_backlog_ecn_missing_and_malformed_values(self):
         fixture=("qdisc fq_codel 1: dev wan root\n Sent 123 bytes 4 pkt (dropped 0, overlimits oops12 requeues 0)\n"
                  " backlog 500b 2p requeues 0\n  maxpacket 1000 ecn_mark 4\n"

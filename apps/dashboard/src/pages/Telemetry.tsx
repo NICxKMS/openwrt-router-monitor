@@ -538,12 +538,18 @@ export function Network() {
       <SoftwarePacketProcessing />
       <PacketSteering />
       <ConntrackEvents />
-      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel totals since qdisc creation; backlog is instantaneous. Includes non-WAN queues when present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
+      <Card title="SQM and queue disciplines" description="Actual CAKE shaping settings, independent of the SQM autorate controller. Totals accumulate since qdisc creation; backlog and rates are sampled. Queue delay is not Internet RTT." action={<CollectorLag uptimeKey={object(latest?.detail).qdisc_uptime_s!==undefined?"qdisc_uptime_s":"hardware_uptime_s"} label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
-          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
+          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},
+          {key:'bandwidth_bps',label:'Applied shaper setting',render:(v,r)=>num(v)!==null?fmt(num(v)!/1e6,' Mbps',2):r.rate_mode==='unlimited'?'Unlimited':'—'},
+          {key:'rate_mode',label:'Mode',render:v=>v==='kernel_autorate_ingress'?'Kernel autorate':v==='limited'?'Rate limited':v==='unlimited'?'Unlimited':'—'},
+          {key:'capacity_estimate_bps',label:'CAKE capacity estimate',render:v=>num(v)!==null?fmt(num(v)!/1e6,' Mbps',2):'—'},
+          {key:'max_tin_avg_delay_ms',label:'Highest tin avg delay',render:v=>fmt(v,' ms',2)},
+          {key:'max_tin_peak_delay_ms',label:'Highest tin peak delay',render:v=>fmt(v,' ms',2)},
+          {key:'bytes',label:'Bytes',render:bytes},
           {key:'packets',label:'Packets'},{key:'drops',label:'Drops'},{key:'overlimits',label:'Overlimits'},{key:'requeues',label:'Requeues'},
           {key:'backlog_bytes',label:'Queued bytes',render:bytes},{key:'backlog_packets',label:'Queued packets'},{key:'ecn_marks',label:'ECN marks (fq_codel)'},
-        ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
+        ]}/> : <Empty title="No supported queue counters" >{object(latest?.detail).qdisc_status==='query_failed'?'The kernel query failed; no current shaper reading.':object(latest?.detail).qdisc_status==='observed'?'No CAKE/fq_codel queue was observed.':'tc or a supported queue may be unavailable.'}</Empty>}
       </Card>
       <Card
         title="Daily internet usage"

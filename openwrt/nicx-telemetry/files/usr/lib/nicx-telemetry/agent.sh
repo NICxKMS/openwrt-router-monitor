@@ -297,7 +297,7 @@ cleanup() {
     rmdir "$STATE/lock" 2>/dev/null
 }
 terminate_children() {
-    terminate_roots "$upload_pid" "$detail_pid" "$process_pid" "$wifi_pid" "$probe_pid" "$log_pid" "$logread_pid" "$tick_pid"
+    terminate_roots "$upload_pid" "$detail_pid" "$process_pid" "$wifi_pid" "$probe_pid" "$qdisc_pid" "$log_pid" "$logread_pid" "$tick_pid"
 }
 stop_logs() {
     terminate_roots "$log_pid" "$logread_pid" "$tick_pid"
@@ -361,10 +361,10 @@ main() {
     printf '%s\n' "$privacy_addresses" > "$STATE/privacy_addresses"
     collect_inventory
     collect_detail & detail_pid=$!
-    process_pid=;wifi_pid=;probe_pid=
+    process_pid=;wifi_pid=;probe_pid=;qdisc_pid=
     start_logs
     uptime_now;now=${uptime%%.*}
-    next_sample=0;next_wifi=$((now+5));next_process=$((now+2));next_detail=$((now+detail_interval));next_probe=$((now+8));next_upload=0;next_status=0;retry_delay=0
+    next_sample=0;next_wifi=$((now+5));next_process=$((now+2));next_detail=$((now+detail_interval));next_probe=$((now+8));next_qdisc=0;next_upload=0;next_status=0;retry_delay=0
     backoff=5;last_error='';last_success=''
     while :;do
         uptime_now;now=${uptime%%.*}
@@ -372,6 +372,14 @@ main() {
         if [ "$now" -ge "$next_process" ] && ! child_alive "$process_pid" && ! child_alive "$detail_pid";then wait "$process_pid" 2>/dev/null;collect_processes & process_pid=$!;set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval));fi
         [ "$now" -lt "$next_wifi" ] || { if ! child_alive "$wifi_pid";then wait "$wifi_pid" 2>/dev/null;collect_wifi & wifi_pid=$!;fi;set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval)); }
         [ "$now" -lt "$next_probe" ] || { if ! child_alive "$probe_pid";then wait "$probe_pid" 2>/dev/null;collect_connectivity & probe_pid=$!;fi;set_cadence 30 120;next_probe=$((now+scheduled_interval)); }
+        if [ "$now" -ge "$next_qdisc" ] && ! child_alive "$qdisc_pid";then
+            wait "$qdisc_pid" 2>/dev/null
+            qdisc_interval=15
+            [ ! -r "$STATE/qdisc.interval" ] || read -r qdisc_interval < "$STATE/qdisc.interval"
+            case "$qdisc_interval" in 15|60);;*)qdisc_interval=15;;esac
+            collect_qdiscs & qdisc_pid=$!
+            set_cadence "$qdisc_interval" 120;next_qdisc=$((now+scheduled_interval))
+        fi
         [ "$now" -lt "$next_sample" ] || { collect_sample;next_sample=$((now+effective_sample_interval)); }
         import_logs
         if [ -n "$upload_pid" ] && ! child_alive "$upload_pid";then
