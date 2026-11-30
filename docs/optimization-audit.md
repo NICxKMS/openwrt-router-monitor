@@ -252,3 +252,18 @@ collapsed members, dependency totals and expansion across new samples. These
 are DOM/observer counts and not measured browser CPU, heap or rendering-time
 savings. Filtering a group out unmounts it, as before. No data, API or router
 changes; first expansion performs the deferred rendering work.
+
+### Share chart timestamp and gap preparation
+
+The pure chartSeries helper separates ordering, interval median and gap
+geometry from metric-specific projection. Chart memoizes the main timeline
+by the input array identity; compatible series share it and axis extent uses
+the same ordered timestamps. Independent probe subsets and uptime comparison
+arrays retain their own cadence. Tests cover missing values, isolated symbols,
+duplicates, ordering and gaps. Three-series output was identical in the
+local benchmark, with 57–60% lower initial preparation medians; reused
+timeline projections were faster still. No downsampling, API or storage
+changes. The memo retains an O(n) timeline alongside input samples while
+the chart is mounted, and single-series/filtered-probe performance and actual
+browser heap/paint time were not measured. Benchmark results are host
+JavaScript timings, not whole-chart speedups.

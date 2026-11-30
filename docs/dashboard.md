@@ -100,3 +100,11 @@ native disclosure is expanded. Collapsing a group unmounts its member table
 and disconnects its resize observer. Expanded groups update from the current
 snapshot; local search still matches members of collapsed groups. No additional
 network reads or telemetry changes are required.
+
+### Shared chart timeline preparation
+
+Within each chart, series sharing an identical input array prepare timestamp ordering and gap
+geometry once per array identity. Series projection keeps metric-specific
+nulls, isolated symbols and per-point metadata. Filtered latency-probe series
+and boot comparisons prepare their own timelines so the original cadence
+and uptime semantics are unchanged. No downsampling or data omission.

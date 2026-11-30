@@ -172,3 +172,16 @@ the direct AWK reader and verifies identical ranked output and next
 baseline bytes. Twenty paired host runs measured old/new medians of
 4.23/4.13 ms (64 tasks), 8.27/7.58 ms (256), and 13.43/11.90 ms (512).
 Results exclude actual kernel procfs costs and are not router measurements.
+
+## Chart series preparation
+
+Run `node --import tsx benchmarks/benchmark-chart-series.mjs a7ac055 100`
+from the repository root. The benchmark extracts the previous pure series
+function from the trusted local baseline revision and compares three CPU
+series against the shared timeline implementation. It checks identical output,
+including duplicate timestamps, shuffled rows, nulls and gaps, and warms
+both implementations before 100 alternating pairs. Initial medians
+(old / new / reused timeline) in milliseconds: 360 rows 0.220/0.089/0.028;
+2,160 rows 1.184/0.507/0.168; 2,880-row stress fixture 1.604/0.684/0.224.
+These measure JavaScript transformation only, not ECharts painting or
+end-to-end browser performance.
