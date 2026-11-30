@@ -20,6 +20,63 @@ class Collectors(unittest.TestCase):
             args += ['-v', f'{key}={value}']
         return subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
 
+    def test_softnet_cpu_ids_wrap_reset_and_queue_gauges(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=pathlib.Path(d)/'previous'
+            def row(cpu,processed,drops,squeeze,queued):
+                vals=[processed,drops,squeeze,0,0,0,0,0,0,9,3,queued,cpu,queued,0]
+                return ' '.join(f'{v:08x}' for v in vals)+'\n'
+            def sample(t,data):
+                result=json.loads(self.run_awk('softnet.awk',data,state=state,now=t))['softnet']
+                pathlib.Path(str(state)+'.new').replace(state)
+                return result
+            first=sample(10,row(3,0xfffffff0,20,5,1)+row(1,100,10,0,0))
+            self.assertIsNone(first['cores'][0]['processed_delta'])
+            second=sample(40,row(1,125,0,2,4)+row(3,16,22,7,2))
+            self.assertEqual(second['window_s'],30)
+            self.assertEqual(second['cores'][0]['cpu'],1)
+            self.assertEqual(second['cores'][0]['processed_delta'],25)
+            self.assertIsNone(second['cores'][0]['dropped_delta'])
+            self.assertEqual(second['cores'][0]['backlog'],4)
+            self.assertEqual(second['cores'][1]['processed_delta'],32)
+            self.assertEqual(second['cores'][1]['time_squeeze_delta'],2)
+            self.assertEqual(sample(70,'invalid\n')['invalid_rows'],1)
+            self.assertIsNone(sample(100,row(1,140,1,3,0))['cores'][0]['processed_delta'])
+
+    def test_softnet_softirq_matches_explicit_cpu_header(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);state=root/'previous';net=root/'net';irq=root/'irq'
+            net.write_text(' '.join(['0']*12+['3','0','0'])+'\n'+' '.join(['0']*12+['1','0','0'])+'\n')
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def sample(t,content):
+                irq.write_text(content)
+                data=json.loads(subprocess.check_output(args+['-v',f'state={state}','-v',f'now={t}','-v',f'softirq_path={irq}','-f',str(LIB/'softnet.awk'),str(net),str(irq)],text=True))['softnet']
+                pathlib.Path(str(state)+'.new').replace(state)
+                return {r['cpu']:r for r in data['softirq']}
+            self.assertIsNone(sample(10,'CPU1 CPU3\nNET_RX: 10 100\nNET_TX: 20 200\n')[3]['rx_delta'])
+            result=sample(40,'CPU3 CPU1\nNET_RX: 150 12\nNET_TX: 210 22\n')
+            self.assertEqual(result[3]['rx_delta'],50)
+            self.assertEqual(result[1]['tx_delta'],2)
+
+    def test_wifi_survey_intervals(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=pathlib.Path(d)/'previous'
+            nextstate=pathlib.Path(d)/'next'
+            def sample(t,a,b,f=5180,idx=5):
+                nextstate.write_text('')
+                result=self.run_awk('wifi-survey.awk',f'frequency {f}\nactive_ms {a}\nbusy_ms {b}\n',iface='wlan0',idx=idx,now=t,state=state,nextstate=nextstate)
+                nextstate.replace(state)
+                return result.strip()
+            self.assertEqual(sample(10,1000,500),'')
+            self.assertEqual(sample(40,31000,6500),'30.00 20.00')
+            self.assertEqual(sample(70,61000,6500),'30.00 0.00')
+            self.assertEqual(sample(100,100,10),'')
+            self.assertEqual(sample(130,500,30,5200),'')
+            self.assertEqual(sample(160,700,60,5200,6),'')
+            self.assertEqual(sample(190,800,900,5200,6),'')
+            self.assertEqual(sample(220,900,60,5200,6),'')
+            self.assertEqual(sample(1,1000,70,5200,6),'')
+
     def test_cpu_guest_excluded_and_per_core(self):
         with tempfile.TemporaryDirectory() as d:
             state = str(pathlib.Path(d) / 'cpu')

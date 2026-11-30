@@ -407,26 +407,57 @@ collect_inventory() {
     json_dump > "$STATE/inventory.json"
     unset board value
 }
-collect_wifi() {
-    local privacy_salt
-    command -v iw >/dev/null || { echo '{"wifi":{"radios":[],"available":false}}' > "$STATE/wifi.new";mv "$STATE/wifi.new" "$STATE/wifi.json";: > "$STATE/wifi.dirty";return; }
-    timeout 2 iw dev 2>/dev/null | awk '$1=="Interface" && $2~/^[a-zA-Z0-9_.:-]+$/{print $2}' | head -n 4 > "$STATE/wifi.interfaces"
+# Preserve the iw exit status even when bounding its output through a pipe.
+# A failed or truncated dump is not a successful empty observation.
+wifi_capture() {
+    local limit="$1" status size
+    shift
+    rm -f "$STATE/iw.status"
+    ( timeout 2 iw "$@" 2>/dev/null; echo "$?" > "$STATE/iw.status" ) | head -c "$((limit+1))" > "$STATE/iw.raw"
+    read -r status < "$STATE/iw.status" || return 1
+    size=$(wc -c < "$STATE/iw.raw")
+    [ "$status" = 0 ] && [ "$size" -le "$limit" ]
+}
+collect_wifi() (
+    local privacy_salt station_ok ifindex
+    trap 'rm -f "$STATE/iw.raw" "$STATE/iw.status" "$STATE/stations.input" "$STATE/survey.previous.new"' EXIT
+    : > "$STATE/survey.previous.new"
+    if ! command -v iw >/dev/null || ! wifi_capture 8192 dev; then
+        rm -f "$STATE/survey.previous"
+        uptime_now
+        printf '{"wifi":{"radios":[],"available":false},"wifi_uptime_s":%s}\n' "$uptime" > "$STATE/wifi.new"
+        mv "$STATE/wifi.new" "$STATE/wifi.json";: > "$STATE/wifi.dirty";return
+    fi
+    awk '$1=="Interface" && $2~/^[a-zA-Z0-9_.:-]+$/ && length($2)<=15 && $2!="." && $2!=".." && !seen[$2]++{print $2}' "$STATE/iw.raw" > "$STATE/wifi.interfaces"
+    interface_count=$(wc -l < "$STATE/wifi.interfaces")
+    head -n 4 "$STATE/wifi.interfaces" > "$STATE/wifi.interfaces.new"
+    mv "$STATE/wifi.interfaces.new" "$STATE/wifi.interfaces"
     json_init;json_add_object wifi;json_add_boolean available 1
+    json_add_boolean interfaces_complete "$([ "$interface_count" -le 4 ] && echo 1 || echo 0)"
     country=$(timeout 2 iw reg get 2>/dev/null | awk '/^country [A-Z][A-Z]:/{sub(":","",$2);print $2;exit}')
     [ -z "$country" ] || json_add_string country "$country"
     json_add_array radios
     client_budget=24
     privacy_salt=$(load_privacy_salt) || privacy_salt=
     while read -r interface;do
-        timeout 2 iw dev "$interface" station dump 2>/dev/null | head -c 32768 | awk '
-        function flush(){if(mac!="" && n++<24)print mac,signal,rx,tx,retries,failed,rxrate,txrate}
+        station_ok=0
+        : > "$STATE/stations.input"
+        if wifi_capture 32768 dev "$interface" station dump; then
+        station_ok=1
+        awk '
+        function flush(){if(mac!="")print mac,signal,rx,tx,retries,failed,rxrate,txrate}
         /^Station /{flush();mac=$2;signal=rx=tx=retries=failed=rxrate=txrate="-"}
         /^[ \t]*signal:/{if($2~/^-?[0-9]+$/)signal=$2}/^[ \t]*rx bytes:/{if($3~/^[0-9]+$/)rx=$3}/^[ \t]*tx bytes:/{if($3~/^[0-9]+$/)tx=$3}
         /^[ \t]*tx retries:/{if($3~/^[0-9]+$/)retries=$3}/^[ \t]*tx failed:/{if($3~/^[0-9]+$/)failed=$3}
-        /^[ \t]*rx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)rxrate=$3}/^[ \t]*tx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)txrate=$3}END{flush()}' > "$STATE/stations.input"
+        /^[ \t]*rx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)rxrate=$3}/^[ \t]*tx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/)txrate=$3}END{flush()}' "$STATE/iw.raw" > "$STATE/stations.input"
+        fi
         stations=$(wc -l < "$STATE/stations.input")
         signal=$(awk '$2!="-"{n++;s+=$2}END{if(n)print s/n;else print "null"}' "$STATE/stations.input")
-        json_add_object '';json_add_string name "$interface";json_add_int stations "$stations"
+        json_add_object '';json_add_string name "$interface"
+        json_add_boolean stations_available "$station_ok"
+        [ "$station_ok" = 0 ] || json_add_int stations "$stations"
+        signal_samples=$(awk '$2!="-" {n++} END{print n+0}' "$STATE/stations.input")
+        [ "$station_ok" = 0 ] || json_add_int signal_samples "$signal_samples"
         timeout 2 iw dev "$interface" info 2>/dev/null | awk '/channel [0-9]+ /{gsub(/[(),]/," ");for(i=1;i<=NF;i++){if($i=="MHz" && i>1 && !seen++){print "frequency",$(i-1)}if($i=="width:")print "width_mhz",$(i+1)}}' > "$STATE/radio.input"
         while read -r key value;do case "$value" in ''|*[!0-9]*)continue;;esac;json_add_int "$key" "$value";done < "$STATE/radio.input"
         [ "$signal" = null ] || json_add_double signal_avg_dbm "$signal"
@@ -451,18 +482,38 @@ collect_wifi() {
             json_close_object
         done < "$STATE/stations.input"
         json_close_array
-        timeout 2 iw dev "$interface" survey dump 2>/dev/null | head -c 8192 | awk '
+        if wifi_capture 8192 dev "$interface" survey dump; then
+        awk '
         /frequency:/{active=($0~/in use/);if(active)print "frequency",$2}
         active && /channel active time:/{print "active_ms",$4}
         active && /channel busy time:/{print "busy_ms",$4}
-        active && /noise:/{print "noise_dbm",$2}' > "$STATE/survey.input"
+        active && /noise:/{print "noise_dbm",$2}' "$STATE/iw.raw" > "$STATE/survey.input"
+        else
+            : > "$STATE/survey.input"
+        fi
         json_add_object survey
-        while read -r key value;do case "$value" in ''|*[!0-9-]*)continue;;esac;json_add_int "$key" "$value";done < "$STATE/survey.input"
+        while read -r key value;do
+            case "$key" in
+                active_ms|busy_ms) case "$value" in ''|*[!0-9]*)continue;;esac;json_add_string "$key" "$value";;
+                frequency|noise_dbm) case "$value" in ''|*[!0-9-]*)continue;;esac;json_add_int "$key" "$value";;
+            esac
+        done < "$STATE/survey.input"
+        # Require a stable interface identity and channel, valid counters and a real time window.
+        ifindex=
+        [ ! -r "/sys/class/net/$interface/ifindex" ] || read -r ifindex < "/sys/class/net/$interface/ifindex"
+        uptime_now
+        if [ -n "$ifindex" ]; then
+            result=$(awk -v iface="$interface" -v idx="$ifindex" -v now="$uptime" -v state="$STATE/survey.previous" -v nextstate="$STATE/survey.previous.new" -f "$LIB/wifi-survey.awk" "$STATE/survey.input")
+            if [ -n "$result" ]; then
+                set -- $result
+                json_add_double window_s "$1";json_add_double interval_busy_pct "$2"
+            fi
+        fi
         json_close_object;json_close_object
     done < "$STATE/wifi.interfaces"
     json_close_array;json_close_object;uptime_now;json_add_double wifi_uptime_s "$uptime";json_dump > "$STATE/wifi.new";mv "$STATE/wifi.new" "$STATE/wifi.json";: > "$STATE/wifi.dirty"
-    rm -f "$STATE/stations.input"
-}
+    mv "$STATE/survey.previous.new" "$STATE/survey.previous"
+)
 collect_connectivity() {
     [ "$(uget probes_enabled)" = 1 ] || { echo '{"connectivity":{"reason":"optional probes disabled"}}' > "$STATE/connectivity.new";mv "$STATE/connectivity.new" "$STATE/connectivity.json";: > "$STATE/connectivity.dirty";return; }
     json_init;json_add_object connectivity
@@ -506,6 +557,22 @@ collect_memory_activity() (
     mv "$STATE/memory-activity.new" "$STATE/memory-activity.json";: > "$STATE/memory-activity.dirty"
     printf '%s\n' "$now" > "$STATE/memory-activity.last"
 )
+# Cheap software backlog observation; no debugfs, ethtool subprocess or tuning.
+collect_softnet() (
+    local proc="${1:-/proc}" irq_path
+    uptime_now
+    irq_path="$proc/softirqs"
+    [ -r "$irq_path" ] || irq_path=/dev/null
+    if [ -r "$proc/net/softnet_stat" ] &&
+       timeout 2 awk -v state="$STATE/softnet.previous" -v now="$uptime" -v softirq_path="$irq_path" -f "$LIB/softnet.awk" "$proc/net/softnet_stat" "$irq_path" > "$STATE/softnet.new" 2>/dev/null &&
+       [ -s "$STATE/softnet.new" ] && [ "$(wc -c < "$STATE/softnet.new")" -le 5000 ];then
+        mv "$STATE/softnet.previous.new" "$STATE/softnet.previous"
+    else
+        rm -f "$STATE/softnet.previous" "$STATE/softnet.previous.new"
+        printf '{"softnet":{"uptime_s":%s,"window_s":null,"cores":[],"reason":"unavailable_or_timeout"}}\n' "$uptime" > "$STATE/softnet.new"
+    fi
+    mv "$STATE/softnet.new" "$STATE/softnet.json";: > "$STATE/softnet.dirty"
+)
 collect_sample() {
     local cpu_uptime cpu_fragment base_sample_size activity_now activity_last activity_cadence
     uptime_now;cpu_uptime=$uptime
@@ -516,6 +583,7 @@ collect_sample() {
     set_cadence 30 120;activity_cadence=$scheduled_interval
     if ! number "$activity_last" || [ "$activity_now" -lt "$activity_last" ] || [ $((activity_now-activity_last)) -ge "$activity_cadence" ];then
         collect_memory_activity
+        collect_softnet
     fi
     collect_network
     clock_now
@@ -551,7 +619,7 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in kernel-capabilities memory-activity detail process service-resources wifi connectivity hardware packages;do
+    for part in kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity hardware packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         size=${#fragment}

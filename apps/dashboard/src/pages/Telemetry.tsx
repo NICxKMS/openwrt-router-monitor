@@ -535,6 +535,7 @@ export function Network() {
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
+      <SoftwarePacketProcessing />
       <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
           {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
@@ -642,11 +643,15 @@ export function WiFi() {
   const filteredStations=allStations.filter(r=>[stationName(r),r.client_id,r.radio,r.band].some(v=>String(v??'').toLowerCase().includes(stationSearch.trim().toLowerCase())))
     .sort((a,b)=>stationSort==='name'?stationName(a).localeCompare(stationName(b)):(num(b.signal_dbm)??-Infinity)-(num(a.signal_dbm)??-Infinity));
   const stationCounts = radios.map((radio) => num(radio.stations));
-  const totalStations = stationCounts.length && stationCounts.every((count): count is number => count !== null && Number.isSafeInteger(count) && count >= 0)
+  const totalStations = wifi.interfaces_complete !== false && stationCounts.length && stationCounts.every((count): count is number => count !== null && Number.isSafeInteger(count) && count >= 0)
     ? stationCounts.reduce((total, count) => total + count, 0)
     : null;
-  const signals = radios.map((r) => num(r.signal_avg_dbm)).filter((v): v is number => v !== null);
-  const avgSignal = signals.length ? signals.reduce((a, b) => a + b, 0) / signals.length : null;
+  const measured = radios.flatMap(r => {
+    const signal = num(r.signal_avg_dbm), count = num(r.signal_samples);
+    return signal !== null && count !== null && count > 0 ? [{ signal, count }] : [];
+  });
+  const signalCount = measured.reduce((sum, r) => sum + r.count, 0);
+  const avgSignal = signalCount ? measured.reduce((sum, r) => sum + r.signal * r.count, 0) / signalCount : null;
 
   return (
     <>
@@ -655,13 +660,13 @@ export function WiFi() {
       </Notice>
 
       <div className="stats">
-        <Stat label="Active radios" value={radios.length || '—'} sub={wifi.available === false ? 'iw unavailable' : 'Monitored wireless interfaces'} />
+        <Stat label="Active radios" value={radios.length || '—'} sub={wifi.available === false ? 'Wireless enumeration unavailable' : 'Monitored wireless interfaces'} />
         <Stat
           label="Associated stations"
           value={totalStations ?? '—'}
           sub={totalStations === null ? 'Requires a count from every radio' : 'Total across radios'}
         />
-        <Stat label="Average signal" value={fmt(avgSignal, ' dBm', 0)} sub="Measured station mean" />
+        <Stat label="Average signal" value={fmt(avgSignal, ' dBm', 0)} sub="Weighted by measured stations" />
         <Stat label="Regulatory domain" value={typeof wifi.country === 'string' ? wifi.country : '—'} sub="Reported by iw reg get" />
       </div>
 
@@ -737,12 +742,12 @@ export function WiFi() {
               },
               {
                 key: 'retries',
-                label: 'Tx retries / failed',
+                label: 'Tx retries / failed (association total)',
                 render: (_v, row) => {
                   const retries = num(row.tx_retries);
                   const failed = num(row.tx_failed);
                   return (
-                    <span className={`mono small ${failed && failed > 0 ? 'error-text' : ''}`} style={{ whiteSpace: 'nowrap' }}>
+                    <span className="mono small" style={{ whiteSpace: 'nowrap' }}>
                       {retries !== null ? retries.toLocaleString() : '—'} / {failed !== null ? failed.toLocaleString() : '—'}
                     </span>
                   );
@@ -755,8 +760,8 @@ export function WiFi() {
         ) : (
           <Empty title={allStations.length?"No matching clients":"No associated stations reported"}>
             {allStations.length?"Try a different client search.":wifi.available === false
-              ? 'Wireless counters unavailable (install iw on the router).'
-              : 'No wireless clients were associated or the local privacy salt is absent.'}
+              ? 'Wireless enumeration failed or iw is unavailable.'
+              : totalStations === null ? 'Station counts are incomplete or unavailable.' : 'No wireless clients were associated or anonymized client details are unavailable.'}
           </Empty>
         )}
       </Card>
@@ -1027,6 +1032,31 @@ function Processes() {
   </>);
 }
 
+function SoftwarePacketProcessing() {
+  const {latest} = useMonitor();
+  const detail = object(latest?.detail);
+  const softnet = object(detail.softnet);
+  const irqByCpu = new Map(rows(softnet.softirq).map(r=>[String(r.cpu),r]));
+  const cores: Row[] = rows(softnet.cores).map(r=>({...r,net_rx_irq:irqByCpu.get(String(r.cpu))?.rx_delta,net_tx_irq:irqByCpu.get(String(r.cpu))?.tx_delta}));
+  const window = num(softnet.window_s);
+  return <Card title="Software packet processing" description="Per-core Linux network backlog. Hardware-offloaded traffic may bypass these counters; budget exhaustion is not packet loss.">
+    {cores.length ? <>
+      <p className="small muted">{window !== null ? `Changes over ${fmt(window, ' s', 1)}` : 'Waiting for a valid second observation'} · queue depth is instantaneous.{Number(softnet.invalid_rows)>0 || Number(softnet.omitted_rows)>0 ? ' Some CPU rows were unavailable or omitted.' : ''}</p>
+      <DataTable mobileCards data={cores.map(r=>({...r,id:String(r.cpu)}))} columns={[
+        {key:'cpu',label:'CPU',render:v=>`CPU ${String(v)}`},
+        {key:'processed_delta',label:'Processed',render:v=>fmt(v,'',0)},
+        {key:'dropped_delta',label:'Backlog drops',render:v=>fmt(v,'',0)},
+        {key:'time_squeeze_delta',label:'Budget exhaustion',render:v=>fmt(v,'',0)},
+        {key:'received_rps_delta',label:'RPS wakeups',render:v=>fmt(v,'',0)},
+        {key:'flow_limit_delta',label:'Flow limit events',render:v=>fmt(v,'',0)},
+        {key:'backlog',label:'Queued now',render:v=>fmt(v,'',0)},
+        {key:'net_rx_irq',label:'NET_RX softirqs',render:v=>fmt(v,'',0)},
+        {key:'net_tx_irq',label:'NET_TX softirqs',render:v=>fmt(v,'',0)},
+      ]}/>
+    </> : <Empty title="Software backlog unavailable">Requires a supported kernel counter layout and a recent observation.</Empty>}
+  </Card>;
+}
+
 function Radios() {
   const { latest } = useMonitor();
   const wifi = object(object(latest?.detail).wifi);
@@ -1046,7 +1076,9 @@ function Radios() {
             const noise = num(survey.noise_dbm);
             const signal = num(radio.signal_avg_dbm);
             const snr = signal !== null && noise !== null ? signal - noise : null;
-            const busy = num(survey.busy_ms) !== null && Number(survey.active_ms) > 0 ? (Number(survey.busy_ms) / Number(survey.active_ms)) * 100 : null;
+            const interval = num(survey.window_s);
+            const measuredBusy = num(survey.interval_busy_pct);
+            const busy = interval !== null && interval > 0 && measuredBusy !== null && measuredBusy >= 0 && measuredBusy <= 100 ? measuredBusy : null;
             const band = wifiBand(freq);
             return (
               <div className="radio-tile" key={String(radio.name || index)}>
@@ -1070,8 +1102,9 @@ function Radios() {
                     <strong>{fmt(signal, ' dBm', 0)}</strong>
                   </div>
                   <div>
-                    <span className="muted small">Channel busy</span>
+                    <span className="muted small">Recent channel busy</span>
                     <strong>{fmt(busy, '%')}</strong>
+                    {busy !== null && <span className="muted small">Over {fmt(interval, ' s', 0)}</span>}
                   </div>
                 </div>
                 <div className="small muted">

@@ -335,7 +335,7 @@ main() {
     fi
     printf '%s\n' "$device_id" > "$STATE/device_id"
     read -r boot_id < /proc/sys/kernel/random/boot_id
-    rm -f "$STATE/cpu.previous" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/network.previous" "$STATE/parent-usage.previous"
+    rm -f "$STATE/cpu.previous" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/network.previous" "$STATE/parent-usage.previous"
     if [ -d "$STATE/snapshot.lock" ];then
         snapshot_owner='';read -r snapshot_owner < "$STATE/snapshot.lock/pid" 2>/dev/null
         if ! number "$snapshot_owner" || ! kill -0 "$snapshot_owner" 2>/dev/null;then rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null;fi

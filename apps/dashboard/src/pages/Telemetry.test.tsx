@@ -190,6 +190,22 @@ describe('structured telemetry views', () => {
     expect(screen.getAllByText('-52 dBm').length).toBeGreaterThan(0);
   });
 
+  it('does not present lifetime survey counters as recent utilization', () => {
+    render(<WiFi />);
+    const label=screen.getByText('Recent channel busy');
+    expect(label.parentElement?.querySelector('strong')?.textContent).toBe('—');
+  });
+
+  it('renders interval utilization with its actual observation window', () => {
+    fixture.monitor.latest={...sample,detail:{...sample.detail,wifi:{...sample.detail.wifi,radios:[
+      {...sample.detail.wifi.radios[0],survey:{frequency:5180,active_ms:'50000',busy_ms:'25000',window_s:30,interval_busy_pct:12}}
+    ]}}};
+    render(<WiFi />);
+    const label=screen.getByText('Recent channel busy');
+    expect(label.parentElement?.querySelector('strong')?.textContent).toMatch(/^12(?:\.0+)?%$/);
+    expect(screen.getByText('Over 30 s')).toBeInTheDocument();
+  });
+
   it.each([
     { reported: [0, undefined], expected: '—' },
     { reported: [2, -1], expected: '—' },

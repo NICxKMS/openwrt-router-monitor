@@ -378,6 +378,18 @@ esac
                 self.assertEqual(radio['stations'],1)
                 self.assertEqual(radio['clients'],[])
 
+    def test_wifi_failed_station_dump_is_not_zero(self):
+        self.write_tool('iw', """#!/bin/sh
+case "$*" in
+ dev) printf 'phy#0\\n\\tInterface wlan0\\n';;
+ 'dev wlan0 station dump') printf 'Station aa:bb:cc:dd:ee:ff\\n'; exit 1;;
+esac
+""")
+        radio=json.loads(self.shell('collect_wifi;cat "$STATE/wifi.json"'))['wifi']['radios'][0]
+        self.assertFalse(radio['stations_available'])
+        self.assertNotIn('stations',radio)
+        self.assertEqual(radio['clients'],[])
+
     def test_http_success_requires_positive_acceptance(self):
         self.write_tool('curl', '''#!/usr/bin/env python3
 import sys,json,os
