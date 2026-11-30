@@ -195,6 +195,19 @@ describe('structured telemetry views', () => {
     expect(screen.getAllByText('-52 dBm').length).toBeGreaterThan(0);
   });
 
+  it('shows CAKE traffic classes with zero marks and unavailable delays',()=>{
+    fixture.monitor.latest={...sample,detail:{...sample.detail,cake_tins_uptime_s:10,cake_tins:{
+      queue_count:1,reported_count:1,queues:[{interface:'wan',handle:'1:',tins:[{name:'Best Effort',packets:'12',bytes:'4096',drops:'2',ecn_marks:'0',avg_delay_ms:0.5,peak_delay_ms:null}]}]
+    }}};
+    render(<Network/>);
+    const panel=within(screen.getByRole('heading',{name:'CAKE traffic classes'}).closest('section')!);
+    expect(panel.getByText('Best Effort')).toBeInTheDocument();
+    expect(panel.getByText('0.5 ms')).toBeInTheDocument();
+    expect(panel.getByText('4 KiB')).toBeInTheDocument();
+    expect(panel.getByText('0')).toBeInTheDocument();
+    expect(panel.getByText('—')).toBeInTheDocument();
+  });
+
   it('compares SQM configured egress only with a unique root CAKE on the same interface',()=>{
     const config={queue_count:1,queues:[{section:'wan',interface:'wan',enabled:true,ingress_kbps:0,egress_kbps:30000,qdisc:'cake'}]};
     const q={kind:'cake',interface:'wan',handle:'1:',bandwidth_bps:25000000,rate_mode:'limited',attachment:'root'};

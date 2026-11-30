@@ -555,6 +555,7 @@ export function Network() {
           {key:'backlog_bytes',label:'Queued bytes',render:bytes},{key:'backlog_packets',label:'Queued packets'},{key:'ecn_marks',label:'ECN marks (fq_codel)'},
         ]}/> : <Empty title="No supported queue counters" >{object(latest?.detail).qdisc_status==='query_failed'?'The kernel query failed; no current shaper reading.':object(latest?.detail).qdisc_status==='observed'?'No CAKE/fq_codel queue was observed.':'tc or a supported queue may be unavailable.'}</Empty>}
       </Card>
+      <CakeTinDetail />
       {device && object(latest?.detail).qdisc_uptime_s!==undefined && <SqmHistory />}
       <Card
         title="Daily internet usage"
@@ -1052,6 +1053,22 @@ function Processes() {
       )}
     </Card>
   </>);
+}
+
+function CakeTinDetail(){
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail),report=object(detail.cake_tins);
+  if(detail.cake_tins_uptime_s===undefined)return null;
+  const data:Row[]=rows(report.queues).flatMap(q=>rows(q.tins).map(t=>({...t,id:JSON.stringify([q.interface,q.handle,t.name]),queue:`${q.interface} · ${q.handle}`})));
+  return <Card title="CAKE traffic classes" description="Per-tin cumulative packet, byte, drop and ECN totals; delay is CAKE's queue estimate, not Internet RTT. Tin names are those printed by tc." action={<CollectorLag uptimeKey="cake_tins_uptime_s" label="CAKE traffic classes"/>}>
+    {data.length?<DataTable mobileCards data={data} columns={[
+      {key:'queue',label:'Queue'},{key:'name',label:'Traffic class'},
+      {key:'packets',label:'Packets'},{key:'bytes',label:'Bytes',render:bytes},{key:'drops',label:'Drops'},
+      {key:'ecn_marks',label:'ECN marks'},{key:'avg_delay_ms',label:'Avg delay',render:v=>fmt(v,' ms',2)},
+      {key:'peak_delay_ms',label:'Peak delay',render:v=>fmt(v,' ms',2)}
+    ]}/>:<Empty title="CAKE traffic-class data unavailable">No supported tin statistics were observed.</Empty>}
+    {Number(report.queue_count)>Number(report.reported_count)&&<p className="small muted">Showing {String(report.reported_count)} of {String(report.queue_count)} queues with tin statistics.</p>}
+  </Card>;
 }
 
 function SqmBaseline() {

@@ -458,6 +458,21 @@ test ! -e "$STATE/qdisc.dirty" || exit 43
         self.assertNotIn('qdisc_uptime_s',first['detail'])
         self.assertEqual(second['detail']['qdisc_uptime_s'],11)
 
+    def test_cake_tins_worker_reuses_capture_and_observes_slow_cadence(self):
+        self.write_tool('tc',"""#!/bin/sh
+printf 'qdisc cake 1: dev wan root bandwidth 25Mbit\\n Sent 12 bytes 1 pkt\\n Tin 0\\n pkts 1\\n marks 0\\n'
+printf 'x\\n' >> "$NICX_STATE/tc-calls"
+""")
+        def observe(t):
+            return json.loads(self.shell(f'uptime_now(){{ uptime={t}; }};collect_qdiscs;cat "$STATE/cake-tins.json"'))
+        first=observe(10)
+        self.assertEqual(first['cake_tins']['queues'][0]['tins'][0]['ecn_marks'],'0')
+        self.assertEqual(observe(25),first)
+        self.assertEqual(observe(70)['cake_tins_uptime_s'],70)
+        self.assertEqual((self.state/'tc-calls').read_text().splitlines(),['x']*3)
+        self.write_tool('tc','#!/bin/sh\nexit 1\n')
+        self.assertIsNone(observe(130)['cake_tins'])
+
     def test_qdisc_worker_reports_current_rate_and_failure_without_stale_data(self):
         self.write_tool('tc', """#!/bin/sh
 case "$*" in

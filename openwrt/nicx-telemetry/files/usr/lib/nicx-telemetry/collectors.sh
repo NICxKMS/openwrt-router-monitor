@@ -255,7 +255,7 @@ collect_hardware_detail() {
 # Sample the actual kernel shaper, regardless of which SQM controller changes it.
 # Independent worker: never blocks the normal sample loop or calls controller commands.
 collect_qdiscs() (
-    local qdisc=null reason=unavailable tc_path
+    local qdisc=null reason=unavailable tc_path tins=null last now
     # BusyBox ash may prefer its minimal tc applet over installed iproute2 tc.
     tc_path=$(which tc 2>/dev/null)
     if [ -n "$tc_path" ] && [ -x "$tc_path" ];then
@@ -265,6 +265,22 @@ collect_qdiscs() (
             [ -n "$qdisc" ] || qdisc=null
             [ "$qdisc" = null ] || reason=observed
         fi
+    fi
+    # Reuse the same capture; detailed tin totals are slower to limit storage.
+    uptime_now;now=${uptime%%.*};last=
+    [ ! -r "$STATE/cake-tins.last" ] || read -r last < "$STATE/cake-tins.last"
+    set_cadence 60 240
+    if ! number "$last" || [ "$now" -lt "$last" ] || [ $((now-last)) -ge "$scheduled_interval" ];then
+        if [ "$reason" = observed ];then
+            tins=$(awk -f "$LIB/cake-tins.awk" "$STATE/qdisc.raw") || tins=null
+            [ -n "$tins" ] || tins=null
+        fi
+        printf '{"cake_tins":%s,"cake_tins_uptime_s":%s}\n' "$tins" "$uptime" > "$STATE/cake-tins.new"
+        if [ "$(wc -c < "$STATE/cake-tins.new")" -gt 8000 ];then
+            printf '{"cake_tins":null,"cake_tins_uptime_s":%s}\n' "$uptime" > "$STATE/cake-tins.new"
+        fi
+        mv "$STATE/cake-tins.new" "$STATE/cake-tins.json";: > "$STATE/cake-tins.dirty"
+        printf '%s\n' "$now" > "$STATE/cake-tins.last"
     fi
     rm -f "$STATE/qdisc.raw"
     uptime_now
@@ -728,13 +744,16 @@ collect_sample() {
     # next sample rather than discarding unrelated collectors. Use a conservative
     # wire limit to leave JSONB formatting headroom.
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config hardware steering packages;do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do
         [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
-        if [ "$part" = qdisc ];then
+        if [ "$part" = qdisc ] || [ "$part" = cake-tins ];then
             # The independent worker may publish after the sample header was observed.
             # Defer that snapshot instead of claiming a future observation in history.
-            qdisc_time=${fragment##*\"qdisc_uptime_s\":}
+            case "$part" in
+                qdisc)qdisc_time=${fragment##*\"qdisc_uptime_s\":};;
+                cake-tins)qdisc_time=${fragment##*\"cake_tins_uptime_s\":};;
+            esac
             awk -v t="$qdisc_time" -v u="$sample_uptime" 'BEGIN{if(t!~/^[0-9]+([.][0-9]+)?$/)exit 2;exit (t+0>u+0)}'
             case $? in
                 0);;
@@ -756,5 +775,5 @@ collect_sample() {
     enqueue s "$STATE/sample"
     set -- $(awk -F '[:,{}]' '{for(i=1;i<NF;i++){if($i=="\"mem_available_kb\"")a=$(i+1);if($i=="\"mem_total_kb\"")t=$(i+1)}}END{print a+0,t+0}' "$STATE/memory.json")
     pressure_update "$cpu" "$1" "$2" "${bytes:-0}" "$queue_limit"
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config hardware steering packages;do rm -f "$STATE/$part.consuming";done
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config cake-tins hardware steering packages;do rm -f "$STATE/$part.consuming";done
 }

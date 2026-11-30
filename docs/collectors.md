@@ -159,3 +159,8 @@ The existing five scheduled background workers publish a small atomic RAM-only r
 ### Wireless association interval statistics
 
 The existing wireless worker records up to 24 anonymized client baselines, with the interface index, observation uptime, driver-reported connected time and decimal counters. No raw station MAC is persisted in the baseline. A recent interval requires the same anonymized client and interface identity, a nontrivial prior association age, matching connected-time progression within two seconds, and nondecreasing observed counters. Missing observations, failed dumps, reconnects, changed interfaces and counter resets invalidate intervals. Decimal subtraction precedes numeric conversion, preserving small changes in large counters. Missing driver fields remain unknown. A reconnect or reset indistinguishable at the driver's timestamp resolution may escape detection; the first observation has no interval. The dashboard distinguishes recent traffic rates, retries/failures and association totals from PHY link rates. No additional wireless commands or upload requests are introduced.
+
+
+### CAKE traffic classes
+
+The parser follows the pinned iproute2 7.3.0 text layout: three/four named tins or sequential Tin 0–7. Per-tin packet, byte, drop and ECN totals are decimal strings; average and peak delay are milliseconds. Missing or malformed rows remain unknown. Up to four queues and eight tins each are reported in a separate bounded sparse group every 60 seconds (adaptive cadence under pressure), reusing the same tc capture without another command, upload or migration. Reported tin totals are not rates, per-flow occupancy, or measured Internet latency.

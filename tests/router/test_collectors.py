@@ -422,6 +422,23 @@ sqm.unrelated.interface='secret'
         values=json.loads(self.run_awk('qdisc-detail.awk',source))
         self.assertEqual([(v['interface'],v['drops'],v['overlimits']) for v in values],[('wan','0','5'),('ifb4wan','1','0')])
 
+    def test_cake_tins_parse_pinned_text_layout_and_do_not_invent_values(self):
+        fixture=("qdisc cake 1: dev wan root bandwidth 30Mbit diffserv4\n"
+                 " Bulk Best Effort Video Voice\n pkts 1 2 3 4\n bytes 10 9007199254740993 30 40\n"
+                 " drops 0 1 2 3\n marks 0 2 3 4\n av_delay 900us 2ms 3ms 4ms\n pk_delay 1ms bad 3ms 4ms\n"
+                 "qdisc cake 2: dev ifb root besteffort\n Tin 0\n pkts 5\n marks 0\n"
+                 "qdisc fq_codel 3: dev lan root\n pkts 999\n")
+        report=json.loads(self.run_awk('cake-tins.awk',fixture))
+        self.assertEqual(report['queue_count'],2)
+        a,b=report['queues']
+        self.assertEqual([t['name'] for t in a['tins']],['Bulk','Best Effort','Video','Voice'])
+        self.assertEqual(a['tins'][1]['bytes'],'9007199254740993')
+        self.assertEqual(a['tins'][0]['avg_delay_ms'],0.9)
+        self.assertIsNone(a['tins'][1]['peak_delay_ms'])
+        self.assertEqual(b['tins'],[{'name':'Tin 0','packets':'5','ecn_marks':'0'}])
+        many=json.loads(self.run_awk('cake-tins.awk',('qdisc cake 1: dev wan root\n Tin 0\n pkts 5\n')*6))
+        self.assertEqual((many['queue_count'],many['reported_count']),(6,4))
+
     def test_cake_shaper_rates_capacity_and_delay_units(self):
         fixture=("qdisc cake 1: dev wan root bandwidth 27.5Mbit diffserv4\n Sent 1 bytes 1 pkt\n"
                  " capacity estimate: 90Mbit\n av_delay 900us 2.5ms 1ms 0us\n pk_delay 3ms 10ms 0us 1ms\n"
@@ -437,6 +454,11 @@ sqm.unrelated.interface='secret'
         self.assertEqual(c['rate_mode'],'unlimited')
         self.assertIsNone(c['bandwidth_bps'])
         self.assertIsNone(d['capacity_estimate_bps'])
+
+    def test_cake_tin_backlog_does_not_override_queue_backlog(self):
+        fixture="qdisc cake 1: dev wan root\n Sent 100 bytes 3 pkt\n backlog 100b 3p requeues 0\n Bulk Best Effort Video Voice\n backlog 0b 100b 0b 0b\n"
+        row=json.loads(self.run_awk('qdisc-detail.awk',fixture))[0]
+        self.assertEqual((row['backlog_bytes'],row['backlog_packets']),('100','3'))
 
     def test_qdisc_backlog_ecn_missing_and_malformed_values(self):
         fixture=("qdisc fq_codel 1: dev wan root\n Sent 123 bytes 4 pkt (dropped 0, overlimits oops12 requeues 0)\n"

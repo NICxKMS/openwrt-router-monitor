@@ -53,7 +53,7 @@ $1=="Sent" && kind!="" && $2~/^[0-9]+$/ && $4~/^[0-9]+$/ {
   if(k=="requeues")requeues=v
  }
 }
-$1=="backlog" && kind!="" {
+$1=="backlog" && kind!="" && $3~/^[0-9]+p$/ {
     if($2~/^[0-9]+b$/){backlog_bytes=$2;sub(/b$/,"",backlog_bytes)}
     if($3~/^[0-9]+p$/){backlog_packets=$3;sub(/p$/,"",backlog_packets)}
 }
