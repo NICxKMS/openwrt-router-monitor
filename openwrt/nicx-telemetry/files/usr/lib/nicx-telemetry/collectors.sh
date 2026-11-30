@@ -884,7 +884,14 @@ collect_sample() {
         '{"cpu_pct":'*',"'*'}')printf '"cpu_pct":%s,"detail":{"cpu":{%s,"cpu_uptime_s":%s,' "$cpu" "${cpu_fragment#*,}" "$cpu_uptime" >> "$STATE/sample";;
         *)cpu=null;printf '"cpu_pct":null,"detail":{"cpu":null,"cpu_uptime_s":null,' >> "$STATE/sample";;
     esac
-    printf '"meminfo":%s\n' "$memory_fragment" >> "$STATE/sample"
+    # memory.awk emits at most seven fixed numeric/null gauges. When all
+    # seven are present, use the existing cloud storage marker on the wire.
+    # The full object remains necessary for partial/unknown observations.
+    case "$memory_fragment" in
+        *null*)printf '"meminfo":%s\n' "$memory_fragment";;
+        *,*,*,*,*,*,*)printf '"meminfo":{"_from_sample_columns":true}\n';;
+        *)printf '"meminfo":%s\n' "$memory_fragment";;
+    esac >> "$STATE/sample"
     # Alert duration and freshness checks need the locally effective collection cadence.
     # Keep it in the base sample even when extended collector data exceeds its bound.
     set_cadence 30 120;connectivity_cadence=$scheduled_interval

@@ -120,3 +120,10 @@ legacy observations are not compacted. Older stored rows are not rewritten.
 The router wire format, retention, rollups and owner isolation are unchanged.
 As normal retention replaces legacy rows, the heap may reuse space; allocated
 hosted files do not necessarily shrink immediately.
+
+The router may send the same reserved memory marker directly when all seven
+typed gauges are present. The Worker rejects malformed markers and missing
+values, and continues accepting legacy full memory objects. This requires
+the compact-memory reconstruction migration from Cycle 30 to be applied
+before distributing the new agent; validate the matched release in Beta.
+No new migration or wire schema version is required.

@@ -16,6 +16,17 @@ describe('private API',()=>{
     expect(body.diagnostics_request_id).toBe(batch.batch_id);
     if(receipt===false)expect(body.diagnostics_reason).toBe('storage_budget');
   });
+  it('passes compact memory markers through ingestion and rejects missing gauges',async()=>{
+    const sample={seq:1,uptime_s:10,observed_at:null,cpu_pct:null,load1:0,mem_total_kb:444272,mem_available_kb:180000,mem_free_kb:0,cached_kb:70000,slab_kb:40000,sreclaimable_kb:10000,sunreclaim_kb:30000,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null,detail:{meminfo:{_from_sample_columns:true}}};
+    const fetcher=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>{
+      expect(JSON.parse(String(init?.body)).p_batch.samples[0]).toEqual(sample);
+      return Response.json({accepted:true,config:{}});
+    });
+    const app=createApp(fetcher);
+    expect((await app.fetch(request('/api/v1/telemetry',{...batch,samples:[sample]}),env)).status).toBe(200);
+    expect((await app.fetch(request('/api/v1/telemetry',{...batch,samples:[{...sample,mem_free_kb:undefined}]}),env)).status).toBe(400);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it('accepts Qualcomm hardware snapshots and preserves exact counter strings through sanitization',async()=>{
     const diagnostics={kind:'edma',request_id:batch.batch_id,snapshot:{started_uptime_s:10,finished_uptime_s:12,sources:{rx_ring_stats:{status:'observed',total_rows:1,rows:[{scope:'rxfill',index:4,counters:{alloc_failed:'18446744073709551615',page_alloc_failed:'0'}}]},err_stats:{status:'unavailable',rows:[]}}}};
     const fetcher=vi.fn(async (_input:RequestInfo|URL,init?:RequestInit)=>{

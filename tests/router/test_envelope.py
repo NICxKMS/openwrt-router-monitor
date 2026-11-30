@@ -448,6 +448,24 @@ printf '%s\n' "$ud"
         detail = json.loads(self.shell('json_init; collect_memory_diagnostics "$STATE/fixture-proc" "$STATE/fixture-sys"; json_dump'))
         self.assertEqual(detail['sockets'], {'used': 6, 'UDPLITE': {'inuse': 2, 'mem': 5}})
 
+    def test_memory_wire_marker_requires_complete_numeric_gauges(self):
+        # Replace only the memory parser input with a deterministic proc fixture.
+        keys={'mem_total_kb':444272,'mem_available_kb':0,'mem_free_kb':100,'cached_kb':200,'slab_kb':300,'sreclaimable_kb':100,'sunreclaim_kb':200}
+        def collect(info):
+            (self.state/'memory-fixture').write_text(json.dumps(info,separators=(',',':'))+'\n')
+            return json.loads(self.shell(r"""
+awk(){ case "$*" in *memory.awk*/proc/meminfo)cat "$STATE/memory-fixture";;*)command awk "$@";;esac; }
+collect_network(){ uptime_now; printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+collect_sample;cat "$STATE/sample"
+"""))
+        full=collect(keys)
+        self.assertEqual(full['detail']['meminfo'],{'_from_sample_columns':True})
+        self.assertEqual({key:full[key] for key in keys},keys)
+        for partial in ({**keys,'mem_available_kb':None},{k:v for k,v in keys.items() if k!='cached_kb'}):
+            sample=collect(partial)
+            self.assertEqual(sample['detail']['meminfo'],partial)
+            self.assertEqual({key:sample[key] for key in partial},partial)
+
     def test_slow_detail_is_sparse_on_subsequent_samples(self):
         output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity;for i in 1 2 3 4 5;do collect_sample;cat "$STATE/sample";done')
         decoder=json.JSONDecoder();samples=[]

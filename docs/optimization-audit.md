@@ -187,3 +187,18 @@ statistics, not time-weighted CPU coverage or exact clipping of edge buckets.
 Deploy SQL and dashboard together after Beta validation; old clients can ignore
 added result fields, and new clients label missing counts. Hosted verification
 and CPU-duration provenance remain pending.
+
+### Avoid duplicate memory fields on the wire
+
+The agent reuses the existing compact-memory marker only for the complete
+seven-field numeric reading; partial and null readings retain the full
+object. Worker validation enforces the reserved marker contract, including
+zero-valued gauges. Existing database reconstruction and historical tests
+cover compact and legacy observations. The actual host-generated fixture
+was 12,264 compact JSON bytes versus 12,392 bytes with its identical full
+meminfo object (128 bytes saved). At 10-second uninterrupted sampling, this
+is 33,177,600 fewer uncompressed body bytes in 30 days, not a measured WAN
+traffic reduction. The database already stores the compact representation,
+so this is not an additional physical database storage saving. Deploy the
+existing reconstruction migration and validated backend before the agent;
+no hosted changes or device validation have been performed.

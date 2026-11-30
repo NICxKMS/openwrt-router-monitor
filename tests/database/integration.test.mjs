@@ -604,7 +604,7 @@ test('duplicate memory gauges compact only on exact match and expand at the corr
   const snapshot=await rpc('historical_snapshot',[id,new Date(t),new Date(t+25000)]);
   assert.equal(Number(snapshot.seq),2);assert.deepEqual(snapshot.detail.meminfo,memory);
   await db.exec('reset role');
-  await send([make(3,changed,{meminfo:changed})]);
+  await send([make(3,changed,{meminfo:marker})]);
   assert.deepEqual((await q('select detail from public.device_latest where device_id=$1',[id]))[0].detail.meminfo,changed);
   await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
   assert.deepEqual((await rpc('historical_snapshot',[id,new Date(t),new Date(t+35000)])).detail.meminfo,changed);
