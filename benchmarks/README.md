@@ -260,3 +260,17 @@ algorithm performance on hosted data.
   21 synthetic diagnostic records wrapping native collector detail, full
   JSON 254,164 bytes, metadata 5,671 bytes, metadata plus one detail 17,620.
   These are uncompressed JSON body sizes, not measured provider egress.
+
+## V2 hot observations and detail-block layout
+
+Run node benchmarks/benchmark-v2-layout.mjs 25920 <native-agent-fixture.json>
+--batch-only (one argument per word, see docs/v2-architecture-review.md).
+The benchmark compares fresh allocations of current compact rows, split
+numeric rows and bounded JSONB or gzip detail blocks. It verifies every
+stored block observation and gzip round trip. With 25,920 synthetic
+native-shaped observations: current 60,588,032 bytes; six-sample readable
+CPU/interface JSONB blocks 30,998,528 bytes; thirty-sample readable blocks
+19,693,568 bytes; sixty-sample readable blocks 18,235,392 bytes. The existing
+memory marker is unchanged. Gzip variants are smaller but need decode
+machinery. Local projection and point timings are not complete RPC/ingest
+or hosted performance. No live mutations, migrations or new dependencies.
