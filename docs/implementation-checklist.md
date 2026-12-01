@@ -77,3 +77,13 @@ Production schema and separate offline data migration completed after verified l
 - [ ] Stronger clock/boot provenance, unique coverage, arbitrary uplink
   discovery if required, long-term scoped ledger/WAL/vacuum measurements
   and physical-router validation.
+
+### V2 clock checkpoint
+
+- [x] Boot-bound expiring NTP evidence and clock epoch continuity.
+- [x] Typed traffic clock projection, database consistency checks and
+  exact-byte preservation on clock downgrade.
+- [x] Retained unallocated interval durations exposed separately.
+- [ ] Unique wall-clock coverage and gap bounds, physical-router NTP
+  cadence/ordering/clock discontinuity validation, external attestation
+  limitations and hosted acceptance.

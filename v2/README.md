@@ -185,3 +185,22 @@ per-ISP calendars and arbitrary uplink identities are outside this
 checkpoint. Scope-aware reclamation preserves existing per-table limits.
 The experimental schema must be recreated/migrated together with the
 Worker before any V2 deployment; no live database was modified.
+
+### Clock provenance and calendar attribution
+
+V2 reads a boot-bound RAM NTP proof (separate from the legacy marker).
+A clock epoch changes on step/stratum, stale proof or a detected offset
+discontinuity. Consistent periodic refresh can preserve the epoch.
+A traffic interval includes detail.clock_proof only when both endpoints
+share fresh evidence: start_epoch/end_epoch and start_sync_ms/end_sync_ms.
+Server validation checks the epoch and ordering, 30-minute freshness,
+two-second duration consistency and two-minute proximity to its immutable
+estimated boot timeline. Missing or semantically invalid evidence keeps
+exact monotonic bytes in the unallocated ledger rather than calendar
+buckets. Malformed wire proof objects are rejected at ingress. No new
+stream, request, table, flash write or external clock service.
+The clock-uncertain retained duration is exposed separately, not a
+selected-period loss or unique wall-clock coverage metric. These bounds
+and actual NTP event cadence require router testing; source-reported
+evidence is not external attestation. Legacy log clock behavior is
+unchanged. Coordinate the experimental router and Worker/schema upgrade.

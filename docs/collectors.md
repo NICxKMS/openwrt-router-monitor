@@ -277,3 +277,14 @@ authoritative until pending publication succeeds. SQM configuration
 existing cadence but only published on a change, status transition, restart
 or 30-minute heartbeat. The timestamp reflects the published observation;
 historical windows without a report may lack configuration detail.
+
+### V2 clock provenance
+
+V2 fast observations use fresh boot-bound NTP evidence rather than the
+legacy empty marker. The same epoch must be valid at both traffic
+endpoints; elapsed monotonic time and realtime must agree. Clock
+evidence expires after 30 minutes. The candidate uses a one-second
+capture bound and two-second offset tolerance; verify actual hotplug
+cadence and runtime timing on the router. Clock failures leave
+monotonic byte accounting intact but disable calendar attribution.
+Legacy V1 and log clock marker behavior remains separate.

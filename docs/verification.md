@@ -130,3 +130,18 @@ and 120 uploads for each 0/1/2-role configuration. Serialized bytes
 3484629/3543845/3595626; relation allocation 3637248/3686400/3719168
 bytes. Short-run host results are not long-term capacity or router
 performance guarantees. No live migration or router change occurred.
+
+### V2 clock provenance — 2026-12-01
+
+Implementation 5290fbc: 185 router, 258 application, 59 embedded SQL,
+13 native PostgreSQL 18.6 and two mocked browser tests passed, excluding
+overlapping targeted suites (517 executions). Typecheck, both builds,
+Worker dry run, preflight and diff checks passed. Host fixtures verify
+periodic epoch retention, step/staleness/wrong-boot invalidation,
+capture timing, marker changes and exact traffic preservation.
+Embedded and native PostgreSQL verify clock downgrade and byte
+conservation; native tests include lock contention and helper grants.
+Two-hour synthetic dual-uplink workload used 4668 observations,
+120 requests, 3714146 serialized bytes, 3694592 allocated relation
+bytes and no unallocated rows for valid synthetic evidence. No
+production migration, physical NTP validation or hosted acceptance.

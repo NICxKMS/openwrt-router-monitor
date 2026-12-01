@@ -124,3 +124,16 @@ The accepted trade-off is up to three ledger scopes for fully observed
 dual-uplink intervals, with explicit storage benchmarking still required.
 Do not reconstruct role totals from aggregate-only history or sum
 combined and per-role totals.
+
+### V2 clock evidence — 2026-12-01
+
+Require a fresh boot-bound NTP event and consistent clock epoch for
+traffic calendar attribution, without requiring an externally hosted
+clock service. Use one atomic RAM evidence record, 30-minute freshness,
+two-second consistency and a conservative two-minute server boot
+timeline tolerance. Do not move the immutable registration anchor or
+erase exact monotonic bytes when wall attribution fails. Reuse existing
+unallocated ledger durations, expose them separately from the selected
+billing period and avoid claiming unique coverage. Keep V1 log marker
+behavior separate. Clock attestation, concurrent event ordering, delayed
+registration tolerance and actual-router cadence are still open gates.

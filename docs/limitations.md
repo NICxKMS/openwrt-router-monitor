@@ -95,3 +95,16 @@ quota is not a per-ISP quota. Existing aggregate-only history is not
 split. Separate clocks are not attested and per-scope overlap protection
 does not establish unique wall-clock coverage. Additional long-term
 storage and write churn require sustained measurement before release.
+
+### V2 clock evidence limitations
+
+The 5290fbc candidate uses boot-bound NTP event evidence with a
+30-minute expiry, two-second offset/duration consistency tolerance and
+two-minute server-estimated boot timeline tolerance. A clock step,
+stale evidence or missing proof excludes otherwise valid traffic bytes
+from calendar attribution. This does not authenticate NTP or prove
+clock truth. Concurrent or delayed hotplug events, small undetected
+wall adjustments and unusually delayed registration may affect
+attribution; actual hardware validation is required. Legacy log
+timestamp behavior is unchanged. Retained uncertain durations are
+interval sums, not unique wall-clock coverage or selected-month gaps.
