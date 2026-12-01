@@ -76,7 +76,9 @@ create table monitor_v2.device_erase_intents(
  device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
  challenge uuid not null,
  credential_revision bigint not null check(credential_revision>0),
- expires_at timestamptz not null
+ expires_at timestamptz not null,
+ scope text not null default 'device' check(scope in ('device','history')),
+ completed_epoch bigint check(completed_epoch is null or (completed_epoch>0 and scope='history'))
 );
 alter table monitor_v2.device_erase_intents enable row level security;
 revoke all on monitor_v2.device_erase_intents from public,anon,authenticated,service_role;
@@ -94,7 +96,7 @@ begin
  expiry:=clock_timestamp()+interval '5 minutes';
  insert into monitor_v2.device_erase_intents(device_id,challenge,credential_revision,expires_at)
  values(p_device,ch,rev,expiry)
- on conflict(device_id) do update set challenge=excluded.challenge,credential_revision=excluded.credential_revision,expires_at=excluded.expires_at;
+ on conflict(device_id) do update set challenge=excluded.challenge,credential_revision=excluded.credential_revision,expires_at=excluded.expires_at,scope='device',completed_epoch=null;
  return jsonb_build_object('device_id',p_device,'challenge',ch,'revision',rev::text,'expires_at',expiry);
 end $$;
 revoke execute on function monitor_v2.prepare_device_erase(uuid,uuid) from public,anon,authenticated;
@@ -115,7 +117,7 @@ begin
  where d.id=p_device and d.owner_id=p_owner for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
  select * into intent from monitor_v2.device_erase_intents where device_id=p_device;
- if not found or intent.challenge<>p_challenge or intent.credential_revision<>p_expected or rev<>p_expected or intent.expires_at<=clock_timestamp()
+ if not found or intent.scope<>'device' or intent.challenge<>p_challenge or intent.credential_revision<>p_expected or rev<>p_expected or intent.expires_at<=clock_timestamp()
  then raise exception 'erase confirmation changed or expired' using errcode='40001';end if;
  -- No other owner's device may be affected even if a malformed lineage
  -- was installed outside the supported owner APIs.
@@ -136,6 +138,81 @@ begin
 end $$;
 revoke execute on function monitor_v2.confirm_device_erase(uuid,uuid,uuid,bigint) from public,anon,authenticated;
 grant execute on function monitor_v2.confirm_device_erase(uuid,uuid,uuid,bigint) to service_role;
+
+-- Separate telemetry-only lifecycle; preserve the authoritative billing
+-- ledger, receipt and admission fences, identity and operational alerts.
+create function monitor_v2.prepare_history_erase(p_owner uuid,p_device uuid) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare rev bigint; ch uuid:=gen_random_uuid(); expiry timestamptz;
+begin
+ if p_owner is null or p_device is null then raise exception 'invalid erase request' using errcode='22023';end if;
+ perform pg_advisory_xact_lock(hashtextextended(p_owner::text,24612));
+ select c.credential_revision into rev from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
+ where d.id=p_device and d.owner_id=p_owner for update of c;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ if not exists(select 1 from monitor_v2.device_live where device_id=p_device) then
+  raise exception 'no registered history' using errcode='22023';end if;
+ expiry:=clock_timestamp()+interval '5 minutes';
+ insert into monitor_v2.device_erase_intents(device_id,challenge,credential_revision,expires_at,scope)
+ values(p_device,ch,rev,expiry,'history')
+ on conflict(device_id) do update set challenge=excluded.challenge,credential_revision=excluded.credential_revision,
+ expires_at=excluded.expires_at,scope='history',completed_epoch=null;
+ return jsonb_build_object('device_id',p_device,'scope','history','challenge',ch,'revision',rev::text,'expires_at',expiry);
+end $$;
+
+create function monitor_v2.confirm_history_erase(p_owner uuid,p_device uuid,p_challenge uuid,p_expected bigint) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare rev bigint; intent monitor_v2.device_erase_intents%rowtype; epoch bigint;
+begin
+ if p_owner is null or p_device is null or p_challenge is null or p_expected is null or p_expected<1
+ then raise exception 'invalid erase request' using errcode='22023';end if;
+ perform pg_advisory_xact_lock(hashtextextended(p_owner::text,24612));
+ select c.credential_revision into rev from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
+ where d.id=p_device and d.owner_id=p_owner for update of c;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ select * into intent from monitor_v2.device_erase_intents where device_id=p_device;
+ if not found or intent.scope<>'history' or intent.challenge<>p_challenge or intent.credential_revision<>p_expected or rev<>p_expected
+ then raise exception 'erase confirmation changed or expired' using errcode='40001';end if;
+ -- A lost commit response can be retried even after the expiry, but a
+ -- completed confirmation must never erase observations arriving later.
+ if intent.completed_epoch is not null then
+  return jsonb_build_object('ok',true,'device_id',p_device,'scope','history','retention_epoch',intent.completed_epoch::text);
+ end if;
+ if intent.expires_at<=clock_timestamp() then raise exception 'erase confirmation changed or expired' using errcode='40001';end if;
+ -- Bound the atomic maintenance transaction even if a legacy import or
+ -- anomalous retained population exceeds the normal admission envelope.
+ if (select count(*) from (select 1 from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.device_id=p_device limit 500001) s)>500000
+ or (select count(*) from (select 1 from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id) where r.device_id=p_device limit 100001) s)>100000
+ or (select count(*) from (select 1 from monitor_v2.metric_rollups where device_id=p_device limit 50001) s)>50000
+ or (select count(*) from (select 1 from monitor_v2.structural_versions where device_id=p_device limit 20001) s)>20000
+ or (select count(*) from (select 1 from monitor_v2.diagnostic_requests where device_id=p_device limit 20001) s)>20000
+ then raise exception 'history erase exceeds atomic safety limit' using errcode='22023';end if;
+ -- Advance floors before deleting anything. Latest pointers can survive
+ -- raw retention, so include their identities too. Never lower old floors.
+ insert into monitor_v2.stream_watermarks(producer_key,stream_id,pruned_seq)
+ select producer_key,stream_id,max(seq) from (
+  select o.producer_key,o.stream_id,o.seq from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.device_id=p_device
+  union all select producer_key,stream_id,seq from monitor_v2.collector_latest where device_id=p_device
+  union all select producer_key,monitor_v2.stream_code('structural'),seq from monitor_v2.structural_latest where device_id=p_device
+ ) s group by 1,2
+ on conflict(producer_key,stream_id) do update set pruned_seq=greatest(stream_watermarks.pruned_seq,excluded.pruned_seq);
+ delete from monitor_v2.collector_latest where device_id=p_device;
+ delete from monitor_v2.structural_latest where device_id=p_device;
+ delete from monitor_v2.diagnostic_requests where device_id=p_device;
+ delete from monitor_v2.metric_rollups where device_id=p_device;
+ delete from monitor_v2.observations o using monitor_v2.producers p where o.producer_key=p.id and p.device_id=p_device;
+ delete from monitor_v2.observation_blocks b using monitor_v2.receipts r where b.id=r.id and r.device_id=p_device;
+ delete from monitor_v2.structural_versions where device_id=p_device;
+ update monitor_v2.device_live set summary='{}'::jsonb,state_revision=state_revision+1,
+ structure_revision=structure_revision+1,retention_epoch=retention_epoch+1
+ where device_id=p_device returning retention_epoch into epoch;
+ if not found then raise exception 'no registered history' using errcode='22023';end if;
+ update monitor_v2.device_erase_intents set completed_epoch=epoch where device_id=p_device;
+ return jsonb_build_object('ok',true,'device_id',p_device,'scope','history','retention_epoch',epoch::text);
+end $$;
+revoke execute on function monitor_v2.prepare_history_erase(uuid,uuid),monitor_v2.confirm_history_erase(uuid,uuid,uuid,bigint) from public,anon,authenticated;
+grant execute on function monitor_v2.prepare_history_erase(uuid,uuid),monitor_v2.confirm_history_erase(uuid,uuid,uuid,bigint) to service_role;
+
 
 
 create function monitor_v2.change_credential(p_owner uuid,p_device uuid,p_new_hash text default null) returns jsonb

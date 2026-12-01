@@ -129,6 +129,25 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
   return c.json(reply);
  });
+ app.post('/devices/:id/prepare-history-erase',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  parsed(z.object({}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({device_id:z.uuid(),scope:z.literal('history'),challenge:z.uuid(),revision:credentialRevision,expires_at:z.iso.datetime({offset:true})}).strict(),
+   await db.v2Rpc('prepare_history_erase',{p_owner:owner.id,p_device:device}));
+  if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.post('/devices/:id/erase-history',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({scope:z.literal('history'),challenge:z.uuid(),expected_revision:credentialRevision,confirmation:z.uuid()}).strict(),await readJson(c.req.raw,4096));
+  if(body.confirmation!==device)throw new ApiError(400,'validation_failed');
+  const reply=backendReply(z.object({ok:z.literal(true),device_id:z.uuid(),scope:z.literal('history'),retention_epoch:credentialRevision}).strict(),
+   await db.v2Rpc('confirm_history_erase',{p_owner:owner.id,p_device:device,p_challenge:body.challenge,p_expected:body.expected_revision}));
+  if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
  const retainedCount=z.number().int().min(0).max(256);
  const notificationStatus=z.object({
   device_id:z.uuid(),enabled:z.boolean(),revoked:z.boolean(),

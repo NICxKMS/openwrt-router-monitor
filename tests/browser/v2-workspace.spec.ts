@@ -146,6 +146,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    if(rotationBodies.length===1){credentialRevision=2;await route.abort();return;}
    expect(body).toEqual(rotationBodies[0]);data={ok:true,revision:'2'};
   }
+  else if(path.endsWith('/prepare-history-erase'))data={device_id:device,scope:'history',challenge:eraseChallenge,revision:String(credentialRevision),expires_at:new Date(Date.now()+300000).toISOString()};
+  else if(path.endsWith('/erase-history')){
+   expect(r.postDataJSON()).toEqual({scope:'history',challenge:eraseChallenge,expected_revision:String(credentialRevision),confirmation:device});
+   data={ok:true,device_id:device,scope:'history',retention_epoch:'1'};
+  }
   else if(path.endsWith('/prepare-erase'))data={device_id:device,challenge:eraseChallenge,revision:String(credentialRevision),expires_at:new Date(Date.now()+300000).toISOString()};
   else if(path.endsWith('/erase')){
    eraseAttempts.push(r.postDataJSON());
@@ -488,6 +493,19 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.setViewportSize(original);
  // Actual destructive operation is mocked against disposable fixture only.
  await page.getByRole('button',{name:'Settings',exact:true}).click();
+ const historyErase=page.getByRole('button',{name:'Review history deletion'});
+ await historyErase.click();
+ await expect(page.getByRole('region',{name:'Confirm history deletion'})).toBeFocused();
+ await expect(page.getByRole('button',{name:'Review router deletion'})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Permanently delete telemetry history'})).toBeDisabled();
+ await audit(page,'History deletion confirmation');
+ await page.getByRole('button',{name:'Cancel history deletion'}).click();
+ await expect(historyErase).toBeFocused();
+ await historyErase.click();
+ await page.getByLabel('Type the full device ID to confirm history deletion').fill(device);
+ await page.getByRole('button',{name:'Permanently delete telemetry history'}).click();
+ await expect(page.getByText(/Exact billing, device access and alert records were retained/)).toBeVisible();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('V2 fixture router');
  const erase=page.getByRole('button',{name:'Review router deletion'});
  await erase.click();
  const erasePanel=page.getByRole('region',{name:'Confirm router deletion'});
