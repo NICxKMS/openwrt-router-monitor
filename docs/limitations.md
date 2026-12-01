@@ -143,3 +143,13 @@ Actual populated device fixtures, remaining collector budgets, hardware
 and pressure details, structural/diagnostic privacy and complete workspace
 accessibility remain unverified. Targeted axe results are not a full audit.
 Track these in docs/v2-remaining-objectives.md.
+
+### V2 pressure/hardware and resource evidence
+
+The d487387 candidate completes typed rich periodic family projections,
+but does not prove target-device source correctness, full event privacy,
+or full dashboard parity. Oversized slow measurements may yield a
+bounded unavailable marker at the source timestamp; marker delivery
+and crash-exact loss-ledger transitions remain unverified. The native
+billing-only WAL harness measures generated WAL for rapid commits, not
+retained WAL, long-term mixed-ingest bloat or hosted free-tier headroom.

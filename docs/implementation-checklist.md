@@ -115,3 +115,10 @@ Production schema and separate offline data migration completed after verified l
 - [x] Typed SQM, CAKE, routing, services and process-memory projections and structured views, local tests.
 - [x] Targeted keyboard-scroll and axe checks; explicit oversized SQM/CAKE fallback.
 - [ ] Remaining rich/core/structural/diagnostic contracts, populated physical-device validation, full accessibility and byte-budget audit. See objective IDs V2-08 through V2-12 and V2-27.
+
+### V2 pressure/hardware and billing WAL checkpoint
+
+- [x] All twelve rich periodic collector families have dedicated typed contracts and structured live/history detail views.
+- [x] Slow periodic envelope-budget fallback with original source time and explicit reason; local test.
+- [x] Native billing-only WAL/vacuum benchmark and exact byte/interval assertions.
+- [ ] Core/event/diagnostic privacy, failure-marker atomicity, full budget audit, mixed-ingest churn, hardware and hosted validation. See V2 remaining objectives.

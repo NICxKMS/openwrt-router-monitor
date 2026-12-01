@@ -298,3 +298,17 @@ empty, contiguous and 16-fragment coverage. Reports table/index
 allocation after vacuum/analyze and median owner query timings including
 psql startup. It does not measure a deployed database, ingest churn,
 WAL, or whole-project free-tier capacity.
+
+### V2 native billing WAL and vacuum
+
+Use the native PostgreSQL test environment (NICX_PG_BIN, NICX_PG_SHARE
+if needed, LD_LIBRARY_PATH) and run:
+
+    python3 benchmarks/benchmark-v2-billing-wal.py 360
+
+The harness creates a disposable socket-only cluster and performs a
+combined-only and a three-scope billing workload with real transaction
+commits. Reports WAL generated and ledger relation allocation before
+and after ordinary vacuum. Historical timestamps simulate six hours;
+actual runtime is much shorter. The harness does not exercise the full
+Worker/ingest/rollup workload or measure provider capacity.
