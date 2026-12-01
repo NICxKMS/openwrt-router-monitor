@@ -28,7 +28,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python3 -B -m unittest discover -s scripts/tests -v
       - run: pnpm preflight && pnpm test && pnpm typecheck
-      - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev
+      - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev libcurl4-openssl-dev zlib1g-dev openssl
       - run: sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
       - run: echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
       - run: pnpm test:native

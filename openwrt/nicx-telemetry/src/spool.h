@@ -11,6 +11,7 @@
 #define NV_SPOOL_RESERVE (128u*1024u)
 #define NV_BATCH_BYTES 80000u
 #define NV_RECEIPT_BYTES 32768u
+#define NV_PRIVATE_MASK ((1u<<18)|(1u<<19)|(1u<<20))
 #define NV_LOSS_MAX UINT32_C(999999999)
 enum nv_loss_reason { NV_SKIPPED,NV_FAILED,NV_EVICTED,NV_PRIVACY,NV_REJECTED,NV_QUARANTINED,NV_LOSS_REASONS };
 struct nv_spool_item {
@@ -28,6 +29,8 @@ struct nv_spool_state {
     char batch[37],last_batch[37];
     uint32_t batch_length,batch_check;
     uint64_t sent_ms;
+    uint32_t withdraw_mask,isolation_limit,quarantine_streak;
+    bool recover_poison,review_required;
 };
 struct nv_spool {
     int dirfd,lockfd;
@@ -66,4 +69,12 @@ bool nv_spool_privacy_purge(struct nv_spool *q,uint32_t mask);
 /* Release old-policy tails on a durable publication request. Only
  * metadata changes; immutable pending envelope is never touched. */
 bool nv_spool_release_retired(struct nv_spool *q,uint32_t mask,uint64_t revision,uint64_t now);
+/* Sticky recovery intent must be recorded before issuing a fence or
+ * cancelling a private upload. Only an exact receipt or server fence
+ * settles it; no bare HTTP error authorizes deletion. */
+bool nv_spool_withdraw(struct nv_spool *q,uint32_t mask);
+uint32_t nv_spool_pinned_mask(const struct nv_spool *q);
+bool nv_spool_request_recovery(struct nv_spool *q,bool poison,uint32_t withdraw);
+enum nv_fence_result { NV_FENCE_INVALID,NV_FENCE_SETTLED,NV_FENCE_REVIEW };
+enum nv_fence_result nv_spool_resolve_fence(struct nv_spool *q,const char *json,size_t len);
 #endif

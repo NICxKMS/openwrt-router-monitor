@@ -20,9 +20,9 @@
 #define INDEX "spool-state"
 #define INDEX_NEW "spool-state.new"
 #define BODY "pending-body"
-#define HEADER_BYTES (8u+108u+72u+8u*(6u+NV_STREAM_COUNT+4u+NV_STREAM_COUNT*NV_LOSS_REASONS))
+#define HEADER_BYTES (8u+108u+72u+8u*(11u+NV_STREAM_COUNT+4u+NV_STREAM_COUNT*NV_LOSS_REASONS))
 #define INDEX_BYTES (HEADER_BYTES+NV_SPOOL_ITEMS*10u*8u+4u)
-static const unsigned char magic[8]={'N','I','C','X','S','P','L',1};
+static const unsigned char magic[8]={'N','I','C','X','S','P','L',2};
 static uint32_t checksum(const void *data,size_t len){
     const unsigned char *p=data;uint32_t v=UINT32_MAX;
     for(size_t i=0;i<len;i++){
@@ -62,10 +62,12 @@ static bool ready(const struct nv_spool *q){return q&&q->dirfd>=0&&q->lockfd>=0&
 static bool same_id(const struct nv_spool_item *a,const struct nv_spool_item *b){return a->code==b->code&&a->seq==b->seq;}
 static bool state_ok(const struct nv_spool *q,const struct nv_spool_state *s){
     if(s->count>NV_SPOOL_ITEMS||s->sent_ms>NV_WIRE_TIME_MAX||
+       (s->withdraw_mask&~NV_PRIVATE_MASK)||s->isolation_limit>NV_SPOOL_ITEMS||s->quarantine_streak>3||
+       (s->review_required&&(!s->recover_poison||s->quarantine_streak!=3))||
        (s->last_batch[0]&&!nv_uuid(s->last_batch)))return false;
     if(s->pending){
         if(!nv_uuid(s->batch)||!s->batch_length||s->batch_length>NV_BATCH_BYTES||!strcmp(s->batch,s->last_batch))return false;
-    }else if(s->batch[0]||s->batch_length||s->batch_check||s->sent_ms)return false;
+    }else if(s->batch[0]||s->batch_length||s->batch_check||s->sent_ms||s->withdraw_mask||s->recover_poison||s->review_required)return false;
     size_t bytes=0,ordinary=0;unsigned caps[NV_STREAM_COUNT]={0};
     for(unsigned i=0;i<NV_STREAM_COUNT;i++){
         if(s->highwater[i]>NV_MAX_TIME)return false;
@@ -90,6 +92,8 @@ static void encode(const struct nv_spool *q,const struct nv_spool_state *s,unsig
     memcpy(p,q->device,36);p+=36;memcpy(p,q->boot,36);p+=36;memcpy(p,q->producer,36);p+=36;
     memcpy(p,s->batch,36);p+=36;memcpy(p,s->last_batch,36);p+=36;
     put(&p,s->count);put(&p,s->pending);put(&p,s->batch_length);put(&p,s->batch_check);put(&p,s->sent_ms);put(&p,q->page);
+    put(&p,s->withdraw_mask);put(&p,s->isolation_limit);put(&p,s->quarantine_streak);
+    put(&p,s->recover_poison);put(&p,s->review_required);
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)put(&p,s->highwater[i]);
     for(unsigned i=0;i<4;i++)put(&p,s->reserved[i]);
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)for(unsigned j=0;j<NV_LOSS_REASONS;j++)put(&p,s->loss[i][j]);
@@ -110,7 +114,10 @@ static bool decode(const struct nv_spool *q,const unsigned char data[INDEX_BYTES
     uint64_t count=get(&p),pending=get(&p);
     if(count>NV_SPOOL_ITEMS||pending>1||!read32(&p,&v.batch_length)||!read32(&p,&v.batch_check))return false;
     v.count=(size_t)count;v.pending=pending!=0;v.sent_ms=get(&p);
-    if(get(&p)!=q->page)return false;
+    if(get(&p)!=q->page||!read32(&p,&v.withdraw_mask)||!read32(&p,&v.isolation_limit)||!read32(&p,&v.quarantine_streak))return false;
+    uint64_t poison=get(&p),review=get(&p);
+    if(poison>1||review>1)return false;
+    v.recover_poison=poison!=0;v.review_required=review!=0;
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)v.highwater[i]=get(&p);
     for(unsigned i=0;i<4;i++)v.reserved[i]=get(&p);
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)for(unsigned j=0;j<NV_LOSS_REASONS;j++)if(!read32(&p,&v.loss[i][j]))return false;
@@ -356,6 +363,7 @@ enum nv_spool_result nv_spool_put(struct nv_spool *q,unsigned code,uint64_t seq,
     if(!ready(q)||!nv_stream(code)||!seq||seq>NV_MAX_TIME||seq<=q->state.highwater[code-1]||
        !revision||revision>NV_MAX_TIME||source>NV_WIRE_TIME_MAX||due<source||due>NV_WIRE_TIME_MAX||
        (code>NV_PERIODIC_COUNT&&seq!=q->state.reserved[code-NV_PERIODIC_COUNT-1]))return NV_SPOOL_ERROR;
+    if(q->state.withdraw_mask&(1u<<(code-1)))return NV_SPOOL_FULL;
     uint32_t cost;
     if(!observation(code,seq,revision,source,json,len,&cost))return NV_SPOOL_ERROR;
     size_t bytes=allocated(q->page,len);
@@ -402,7 +410,9 @@ static void pick(struct nv_spool_state *s,size_t i,uint64_t now,unsigned limit,
 }
 enum nv_spool_result nv_spool_seal(struct nv_spool *q,const char *batch,uint64_t now,bool heartbeat,unsigned limit){
     if(!ready(q)||!nv_uuid(batch)||now>NV_WIRE_TIME_MAX||!limit||limit>128)return NV_SPOOL_ERROR;
+    if(q->state.review_required)return NV_SPOOL_FULL;
     if(q->state.pending)return NV_SPOOL_STORED;
+    if(q->state.isolation_limit&&limit>q->state.isolation_limit)limit=q->state.isolation_limit;
     if(!strcmp(batch,q->state.last_batch))return NV_SPOOL_ERROR;
     struct nv_spool_state s=q->state;
     unsigned counts[NV_STREAM_COUNT]={0},n=0;size_t cost=512,selected[NV_SPOOL_ITEMS];
@@ -529,6 +539,15 @@ static bool reply(const struct nv_spool *q,const char *data,size_t len,bool aban
 static void clear_pending(struct nv_spool_state *s){
     memcpy(s->last_batch,s->batch,37);memset(s->batch,0,37);
     s->pending=false;s->batch_length=s->batch_check=0;s->sent_ms=0;
+    s->withdraw_mask=0;s->recover_poison=false;s->review_required=false;
+}
+static void purge_rows(struct nv_spool_state *s,uint32_t mask,enum nv_loss_reason reason){
+    for(size_t i=s->count;i>0;i--){
+        unsigned code=s->item[i-1].code;
+        if(!(mask&(1u<<(code-1))))continue;
+        s->loss[code-1][reason]=sat(s->loss[code-1][reason],1);
+        remove_row(s,i-1);
+    }
 }
 bool nv_spool_receipt(struct nv_spool *q,const char *json,size_t len){
     unsigned char disposition[NV_SPOOL_ITEMS]={0};
@@ -542,6 +561,8 @@ bool nv_spool_receipt(struct nv_spool *q,const char *json,size_t len){
         }
         remove_row(&s,i-1);
     }
+    purge_rows(&s,s.withdraw_mask,NV_PRIVACY);
+    s.isolation_limit=0;s.quarantine_streak=0;
     clear_pending(&s);
     // One commit settles exact identities, counters and pending state.
     // Crash after commit leaves only unindexed files; no double counting.
@@ -551,7 +572,7 @@ bool nv_spool_receipt(struct nv_spool *q,const char *json,size_t len){
 }
 bool nv_spool_abandoned(struct nv_spool *q,const char *json,size_t len){
     unsigned char ignored[NV_SPOOL_ITEMS]={0};
-    if(!ready(q)||!reply(q,json,len,true,ignored))return false;
+    if(!ready(q)||q->state.recover_poison||q->state.withdraw_mask||!reply(q,json,len,true,ignored))return false;
     struct nv_spool_state s=q->state;
     for(size_t i=0;i<s.count;i++)s.item[i].pinned=false;
     clear_pending(&s);
@@ -587,4 +608,70 @@ bool nv_spool_release_retired(struct nv_spool *q,uint32_t mask,uint64_t revision
         }
     }
     return !changed||commit(q,&s);
+}
+
+uint32_t nv_spool_pinned_mask(const struct nv_spool *q){
+    if(!ready(q))return 0;
+    uint32_t mask=0;
+    for(size_t i=0;i<q->state.count;i++)if(q->state.item[i].pinned)mask|=1u<<(q->state.item[i].code-1);
+    return mask;
+}
+bool nv_spool_request_recovery(struct nv_spool *q,bool poison,uint32_t withdraw){
+    if(!ready(q)||!q->state.pending||(withdraw&~NV_PRIVATE_MASK)||(!poison&&!withdraw))return false;
+    struct nv_spool_state s=q->state;
+    // Withdrawal is sticky across restarts and later opt-ins until the
+    // ambiguous batch is settled; never turn it into a poison discard.
+    s.withdraw_mask|=withdraw;
+    if(poison)s.recover_poison=true;
+    if(s.withdraw_mask==q->state.withdraw_mask&&s.recover_poison==q->state.recover_poison)return true;
+    return commit(q,&s);
+}
+enum nv_fence_result nv_spool_resolve_fence(struct nv_spool *q,const char *json,size_t len){
+    unsigned char ignored[NV_SPOOL_ITEMS]={0};
+    if(!ready(q)||(!q->state.recover_poison&&!q->state.withdraw_mask)||
+       !reply(q,json,len,true,ignored))return NV_FENCE_INVALID;
+    struct nv_spool_state old=q->state,s=old;
+    size_t pinned=0,index=0;
+    for(size_t i=0;i<s.count;i++)if(s.item[i].pinned){pinned++;index=i;}
+    if(s.withdraw_mask){
+        // A fence proves none of this batch committed. Remove only
+        // withdrawn streams, including any unpinned waiting copies.
+        for(size_t i=0;i<s.count;i++)s.item[i].pinned=false;
+        purge_rows(&s,s.withdraw_mask,NV_PRIVACY);
+    }else if(pinned>1){
+        s.isolation_limit=(uint32_t)((pinned+1)/2);
+        for(size_t i=0;i<s.count;i++)s.item[i].pinned=false;
+    }else{
+        if(s.quarantine_streak>=3){
+            // Stop on repeated fenced singleton failures. Preserve all
+            // evidence for explicit local repair; no automatic reset.
+            s.review_required=true;
+            return commit(q,&s)?NV_FENCE_REVIEW:NV_FENCE_INVALID;
+        }
+        s.quarantine_streak++;
+        s.isolation_limit=0;
+        if(pinned){
+            unsigned code=s.item[index].code;
+            s.loss[code-1][NV_QUARANTINED]=sat(s.loss[code-1][NV_QUARANTINED],1);
+            remove_row(&s,index);
+        }
+    }
+    clear_pending(&s);
+    if(!commit(q,&s))return NV_FENCE_INVALID;
+    if(!delete_retired(q,&old)||unlinkat(q->dirfd,BODY,0)){q->poisoned=true;return NV_FENCE_INVALID;}
+    return NV_FENCE_SETTLED;
+}
+
+bool nv_spool_withdraw(struct nv_spool *q,uint32_t mask){
+    if(!ready(q)||(mask&~NV_PRIVATE_MASK))return false;
+    struct nv_spool_state old=q->state,s=old;
+    s.withdraw_mask|=nv_spool_pinned_mask(q)&mask;
+    for(size_t i=s.count;i>0;i--){
+        const struct nv_spool_item *a=&s.item[i-1];
+        if(a->pinned||!(mask&(1u<<(a->code-1))))continue;
+        s.loss[a->code-1][NV_PRIVACY]=sat(s.loss[a->code-1][NV_PRIVACY],1);
+        remove_row(&s,i-1);
+    }
+    if(s.count==old.count&&s.withdraw_mask==old.withdraw_mask)return true;
+    return commit(q,&s)&&delete_retired(q,&old);
 }

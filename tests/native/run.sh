@@ -67,6 +67,30 @@ driver_sources=("$src/governor.c" "$src/driver.c" "$src/child.c" "$src/health.c"
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${driver_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
 timeout 15 "$out/driver" "$out/capture" > "$out/driver.json"
 node --import tsx "$tests/driver-validate.mts" < "$out/driver.json"
+# libcurl/zlib transport is isolated from the collector event loop.
+if [[ -n ${NICX_HOST_CURL_INCLUDE:-} || -n ${NICX_HOST_CURL_LIB:-} ]]; then
+  : "${NICX_HOST_CURL_INCLUDE:?host libcurl headers required}" "${NICX_HOST_CURL_LIB:?host libcurl library required}"
+  curl_flags=(-isystem "$NICX_HOST_CURL_INCLUDE")
+  curl_libs=("$NICX_HOST_CURL_LIB")
+else
+  if ! pkg-config --exists libcurl; then echo 'Install host libcurl development headers or supply NICX_HOST_CURL_INCLUDE/LIB.' >&2; exit 2; fi
+  read -r -a curl_flags <<< "$(pkg-config --cflags libcurl)"
+  read -r -a curl_libs <<< "$(pkg-config --libs libcurl)"
+fi
+http_common=("$src/http-protocol.c" "$src/credential.c" "$src/clock.c")
+http_sources=("$src/http-main.c" "${http_common[@]}")
+sender_sources=("$src/sender.c" "${http_common[@]}" "$tests/http-test.c")
+recovery_sources=("$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$src/control-wire.c" "$src/retry.c" "$tests/recovery-test.c")
+upload_sources=("$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/core.c" "$src/core-wire.c" "$src/pressure.c" "$src/readers.c" "$src/schedule.c" "$tests/upload-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -DNV_HTTP_FIXTURE "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-helper"
+# Compile the actual production helper without fixture-only options too.
+"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-production"
+"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${sender_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/http-test"
+bash "$tests/http-fixture.sh" host "$out/http-test" "$out/http-helper"
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
+"$out/recovery"
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
+bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
   hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
@@ -115,6 +139,14 @@ if [[ ${1:-} == --target ]]; then
   chmod 700 "$out/helper-target"
   timeout 15 "${em[@]}" "$out/driver-target" "$out/helper-target" > "$out/driver-target.json"
   node --import tsx "$tests/driver-validate.mts" < "$out/driver-target.json"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_HTTP_FIXTURE "${http_sources[@]}" -lcurl -lz -o "$out/http-helper-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${http_sources[@]}" -lcurl -lz -o "$out/http-production-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${sender_sources[@]}" -lubox -o "$out/http-test-target"
+  bash "$tests/http-fixture.sh" target "$out/http-test-target" "$out/http-helper-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${recovery_sources[@]}" -ljson-c -lm -o "$out/recovery-target"
+  "${em[@]}" "$out/recovery-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${upload_sources[@]}" -lubox -ljson-c -lm -o "$out/upload-target"
+  bash "$tests/http-fixture.sh" target "$out/upload-target" "$out/http-helper-target" upload
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'
 from pathlib import Path
