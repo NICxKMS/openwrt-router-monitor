@@ -20,6 +20,37 @@ v2_interval() {
     duration=$(v2_ms "$2")
     if v2_uint "$duration" && [ "$duration" -gt 0 ] && [ "$duration" -le "$1" ];then start_ms=$(( $1-duration ));fi
 }
+# Reported clock evidence is not external attestation. Read one atomic
+# proof snapshot before and after sampling realtime; reject races, stale
+# evidence, another boot, implausible offsets or delayed captures.
+v2_clock_at() {
+    local source="$1" proof="${V2_CLOCK_PROOF:-/tmp/nicx-telemetry-clock-synced.v2}"
+    local evidence after proof_boot epoch sync_ms sync_wall before_ms after_ms stamp uptime drift
+    observed_at=null;clock_synced=false;clock_epoch='';clock_sync_ms=0;clock_wall=0
+    [ -r "$proof" ] || return 0
+    IFS= read -r evidence < "$proof" || return 0
+    read -r proof_boot epoch sync_ms sync_wall <<EOF
+$evidence
+EOF
+    [ "$proof_boot" = "$boot_id" ] && valid_uuid "$epoch" && v2_uint "$sync_ms" && v2_uint "$sync_wall" || return 0
+    [ "$sync_wall" -gt 1735689600 ] && [ "$source" -ge "$sync_ms" ] && [ "$((source-sync_ms))" -le 1800000 ] || return 0
+    uptime_now;before_ms=$(v2_ms "$uptime")
+    stamp=$(date -u '+%s %Y-%m-%dT%H:%M:%SZ') || return 0
+    uptime_now;after_ms=$(v2_ms "$uptime")
+    IFS= read -r after < "$proof" || return 0
+    [ "$evidence" = "$after" ] || return 0
+    v2_uint "$before_ms" && v2_uint "$after_ms" || return 0
+    [ "$before_ms" -ge "$source" ] && [ "$after_ms" -ge "$before_ms" ] && [ "$((after_ms-source))" -le 1000 ] && [ "$((after_ms-sync_ms))" -le 1800000 ] || return 0
+    local wall iso
+    read -r wall iso <<EOF
+$stamp
+EOF
+    v2_uint "$wall" && [ "$wall" -gt 1735689600 ] || return 0
+    case "$iso" in ????-??-??T??:??:??Z);;*)return 0;;esac
+    drift=$(((wall-sync_wall)*1000-(before_ms-sync_ms)))
+    [ "$drift" -ge -2000 ] && [ "$drift" -le 2000 ] || return 0
+    observed_at="\"$iso\"";clock_synced=true;clock_epoch=$epoch;clock_sync_ms=$sync_ms;clock_wall=$wall
+}
 # Sparse updates occur only on loss, skipped slots or terminal rejection.
 v2_coverage_apply() {
     local reason="$1" event="${2:-}" ledger=/dev/null
@@ -84,7 +115,7 @@ v2_init() {
     read -r producer_id < "$STATE/producer";valid_uuid "$producer_id" || return 1
     read -r seq < "$STATE/sequence" || return 1
     v2_uint "$seq" || return 1
-    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/sequence.new" "$STATE/producer.new" || return 1
+    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/traffic.clock.new" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/sequence.new" "$STATE/producer.new" || return 1
     # Credentials and compressed bodies are transient; a killed uploader
     # may not have executed its EXIT trap. Only the plain pending body is
     # authoritative. It will be compressed anew if retried.
@@ -461,7 +492,8 @@ v2_register() {
 }
 v2_capture() {
     local stream="$1" source start_ms=null quality=valid value load total available duration frag rx tx previous_wall wall previous_src queued previous_iso start_wall
-    v2_now;source=$now_ms;clock_now;observation_wall=$observed_at
+    v2_now;source=$now_ms;observation_wall=null
+    [ "$stream" = traffic ] || { v2_clock_at "$source";observation_wall=$observed_at; }
     case "$stream" in
       cpu)
         awk -v state="$STATE/cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json" || return 1
@@ -496,23 +528,31 @@ v2_capture() {
         [ "$duration" != null ] || duration=$(v2_scalar "$STATE/network.json" '@.uplink_elapsed_s')
         v2_interval "$source" "$duration"
         if [ "$start_ms" = null ] || [ "$((source-start_ms))" -gt 3600000 ];then rx=null;tx=null;start_ms=null;fi
-        # Both endpoint clocks must agree with elapsed monotonic time. A
-        # reset, unsynced clock or wall step leaves exact bytes unallocated.
-        clock_now;observation_wall=null
-        wall=0;start_wall=null;[ "$clock_synced" != true ] || wall=$(date +%s)
+        # Same boot and uninterrupted fresh clock epoch at both ends.
+        # A step or stale marker does not erase measured counter bytes.
+        local previous_epoch='' previous_sync=0 proof_json=null
+        v2_clock_at "$source";observation_wall=null
+        wall=$clock_wall;start_wall=null
         previous_wall=0;previous_src=0;previous_iso=null
-        [ ! -r "$STATE/traffic.clock" ] || read -r previous_wall previous_src previous_iso < "$STATE/traffic.clock"
-        if v2_uint "$previous_wall" && v2_uint "$previous_src" && [ "$wall" -gt 0 ] && [ "$previous_wall" -gt 0 ] &&
+        [ ! -r "$STATE/traffic.clock" ] || read -r previous_wall previous_src previous_iso previous_epoch previous_sync < "$STATE/traffic.clock"
+        if v2_uint "$previous_wall" && v2_uint "$previous_src" && v2_uint "$previous_sync" &&
+          [ "$wall" -gt 0 ] && [ "$previous_wall" -gt 0 ] && [ -n "$clock_epoch" ] &&
+          [ "$previous_epoch" = "$clock_epoch" ] && [ "$previous_sync" -le "$clock_sync_ms" ] &&
           [ "$start_ms" != null ] && [ "$previous_src" = "$start_ms" ];then
           local drift=$(((wall-previous_wall)*1000-(source-start_ms)))
           if [ "$drift" -ge -2000 ] && [ "$drift" -le 2000 ];then
-            case "$previous_iso" in \"????-??-??T??:??:??Z\")observation_wall=$observed_at;start_wall=$previous_iso;;esac
+            case "$previous_iso" in \"????-??-??T??:??:??Z\")
+              observation_wall=$observed_at;start_wall=$previous_iso
+              proof_json=$(printf '{"start_epoch":"%s","end_epoch":"%s","start_sync_ms":%s,"end_sync_ms":%s}' "$previous_epoch" "$clock_epoch" "$previous_sync" "$clock_sync_ms");;
+            esac
           fi
         fi
-        printf '%s %s %s\n' "$wall" "$source" "$observed_at" > "$STATE/traffic.clock"
+        printf '%s %s %s %s %s\n' "$wall" "$source" "$observed_at" "${clock_epoch:--}" "$clock_sync_ms" > "$STATE/traffic.clock.new" &&
+          mv "$STATE/traffic.clock.new" "$STATE/traffic.clock" || { rm -f "$STATE/traffic.clock";observation_wall=null;start_wall=null;proof_json=null; }
         [ "$rx" = null ] || rx="\"$rx\"";[ "$tx" = null ] || tx="\"$tx\""
         [ "$rx" != null ] && [ "$tx" != null ] || quality=partial
         read -r frag < "$STATE/network.json"
+        frag="${frag%\}},\"clock_proof\":$proof_json}"
         v2_emit traffic "$source" "$start_ms" "$quality" ",\"interval_start_at\":$start_wall,\"values\":{\"rx_bytes_delta\":$rx,\"tx_bytes_delta\":$tx},\"detail\":$frag";;
       temperature)
         value=null

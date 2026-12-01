@@ -13,6 +13,7 @@ const base={
 };
 const detail=jsonObject.optional();
 const uplinkCounters=z.object({ifindex:z.number().int().min(1).max(2147483647),rx_bytes_delta:uint64,tx_bytes_delta:uint64}).strict();
+const clockProofSchema=z.object({start_epoch:z.uuid(),end_epoch:z.uuid(),start_sync_ms:monotonic,end_sync_ms:monotonic}).strict();
 const uplinksSchema=z.object({wan:uplinkCounters.optional(),usbwan:uplinkCounters.optional()}).strict();
 
 const coreStreams=['cpu','memory','traffic','temperature'] as const;
@@ -43,6 +44,7 @@ export const observationSchema=z.union([
   if((values.cpu_pct!=null||values.rx_bytes_delta!=null||values.tx_bytes_delta!=null)&&item.interval_start_ms===null)fail('Counter measurement needs interval');
   if(typeof values.mem_available_kb==='number'&&(typeof values.mem_total_kb!=='number'||values.mem_available_kb>values.mem_total_kb))fail('Invalid memory total');
  }
+ if(item.stream==='traffic'&&item.detail&&'clock_proof' in item.detail&&!clockProofSchema.nullable().safeParse(item.detail.clock_proof).success)fail('Invalid traffic clock proof');
  if(item.stream==='traffic'&&item.detail&&'uplinks' in item.detail){
   const parsed=uplinksSchema.safeParse(item.detail.uplinks);
   if(!parsed.success)fail('Invalid uplink counters');

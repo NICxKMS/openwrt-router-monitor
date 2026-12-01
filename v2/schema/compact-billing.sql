@@ -118,7 +118,8 @@ begin
   'unallocated_all_retained',(select jsonb_build_object(
    'rx_bytes',case when sum(rx_count)>0 then sum(rx_bytes)::text end,
    'tx_bytes',case when sum(tx_count)>0 then sum(tx_bytes)::text end,
-   'rx_count',coalesce(sum(rx_count),0),'tx_count',coalesce(sum(tx_count),0))
+   'rx_count',coalesce(sum(rx_count),0),'tx_count',coalesce(sum(tx_count),0),
+   'rx_reported_interval_ms',coalesce(sum(rx_covered_ms),0)::text,'tx_reported_interval_ms',coalesce(sum(tx_covered_ms),0)::text)
    from monitor_v2.traffic_unallocated where device_id=p_device and scope=p_scope)) into result from candidates;
  return result;
 end $$;

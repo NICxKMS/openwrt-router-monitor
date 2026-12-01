@@ -671,7 +671,7 @@ collect_network(){
  uptime=20
  printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null,"uplinks":{"wan":{"ifindex":1,"rx_bytes_delta":"123","tx_bytes_delta":"7"}},"uplink_elapsed_s":10}' > "$STATE/network.json"
 }
-clock_now(){ clock_synced=false;observed_at=null; }
+V2_CLOCK_PROOF="$STATE/no-clock-proof"
 v2_capture traffic || exit 185
 """)
         item=json.loads(next((self.state/'spool').glob('*')).read_text())
@@ -681,6 +681,56 @@ v2_capture traffic || exit 185
         self.assertEqual(item['status'],'partial')
         self.assertEqual(item['detail']['uplinks']['wan']['rx_bytes_delta'],'123')
         self.assertIsNone(item['observed_at'])
+
+
+    def test_clock_proof_requires_fresh_same_boot_consistent_capture(self):
+        self.shell(r"""
+V2_CLOCK_PROOF="$STATE/clock-fixture"
+epoch=11111111-1111-4111-8111-111111111111
+uptime_now(){ uptime=100; }
+date(){ printf '%s\n' '1800000100 2027-01-15T08:01:40Z'; }
+printf '%s %s 90000 1800000090\n' "$boot_id" "$epoch" > "$V2_CLOCK_PROOF"
+v2_clock_at 100000
+test "$clock_synced" = true && test "$clock_epoch" = "$epoch" || exit 190
+v2_clock_at 98000;test "$clock_synced" = false || exit 191
+printf 'other %s 90000 1800000090\n' "$epoch" > "$V2_CLOCK_PROOF"
+v2_clock_at 100000;test "$clock_synced" = false || exit 192
+printf '%s %s 101000 1800000101\n' "$boot_id" "$epoch" > "$V2_CLOCK_PROOF"
+v2_clock_at 100000;test "$clock_synced" = false || exit 193
+printf '%s %s 90000 1800000000\n' "$boot_id" "$epoch" > "$V2_CLOCK_PROOF"
+v2_clock_at 100000;test "$clock_synced" = false || exit 194
+printf '%s %s 90000 1800000090\n' "$boot_id" "$epoch" > "$V2_CLOCK_PROOF"
+uptime_now(){ uptime=1900; }
+v2_clock_at 1900000;test "$clock_synced" = false || exit 195
+uptime_now(){ uptime=100; }
+date(){ rm -f "$V2_CLOCK_PROOF";printf '%s\n' '1800000100 2027-01-15T08:01:40Z'; }
+v2_clock_at 100000;test "$clock_synced" = false || exit 196
+""")
+
+    def test_traffic_clock_epoch_changes_keep_bytes_but_clear_calendar_endpoints(self):
+        self.shell(r"""
+capture_time=20
+epoch=11111111-1111-4111-8111-111111111111
+collect_network(){
+ uptime=$capture_time
+ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":123,"tx_bytes_delta":7,"elapsed_s":10}' > "$STATE/network.json"
+}
+v2_clock_at(){
+ clock_epoch=$epoch;clock_sync_ms=0;clock_wall=$((1800000000+capture_time))
+ observed_at="\"2027-01-15T08:00:${capture_time}Z\""
+}
+v2_capture traffic || exit 197
+capture_time=30;v2_capture traffic || exit 198
+epoch=33333333-3333-4333-8333-333333333333
+capture_time=40;v2_capture traffic || exit 199
+capture_time=50;v2_capture traffic || exit 200
+""")
+        items=sorted((json.loads(p.read_text()) for p in (self.state/'spool').glob('*')),key=lambda i:i['seq'])
+        self.assertEqual([i['values']['rx_bytes_delta'] for i in items],['123']*4)
+        self.assertEqual([i['observed_at'] is not None for i in items],[False,True,False,True])
+        self.assertEqual([i['detail']['clock_proof'] is not None for i in items],[False,True,False,True])
+        self.assertEqual(items[1]['detail']['clock_proof']['start_epoch'],'11111111-1111-4111-8111-111111111111')
+        self.assertEqual(items[3]['detail']['clock_proof']['end_epoch'],'33333333-3333-4333-8333-333333333333')
 
 if __name__=='__main__':
     unittest.main()

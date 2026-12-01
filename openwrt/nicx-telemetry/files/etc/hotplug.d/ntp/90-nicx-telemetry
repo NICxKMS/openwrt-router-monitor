@@ -1,15 +1,40 @@
 #!/bin/sh
-# BusyBox ntpd -S events, verified against the local ntpd implementation.
+# Legacy marker is retained for V1. V2 requires boot-bound, fresh evidence.
 marker=/tmp/nicx-telemetry-clock-synced
+proof="$marker.v2"
+invalidate() { rm -f "$marker" "$proof"; }
 case "$ACTION" in
     stratum|step|periodic)
-        case "$stratum" in ''|*[!0-9]*)rm -f "$marker";exit $?;;esac
-        if [ "$stratum" -gt 0 ] && [ "$stratum" -lt 16 ];then
-            umask 077
-            : > "$marker"
-        else
-            rm -f "$marker"
+        case "$stratum" in ''|*[!0-9]*|0?*|???*)invalidate;exit $?;;esac
+        if [ "$stratum" -lt 1 ] || [ "$stratum" -gt 15 ];then invalidate;exit $?;fi
+        umask 077
+        # Invalidate the preceding epoch before capturing a step/stratum event.
+        [ "$ACTION" = periodic ] || rm -f "$proof" || exit 1
+        : > "$marker" || exit 1
+        read -r boot < /proc/sys/kernel/random/boot_id || { rm -f "$proof";exit 1; }
+        mono=$(awk '{printf "%.0f",$1*1000}' /proc/uptime) || { rm -f "$proof";exit 1; }
+        wall=$(date +%s) || { rm -f "$proof";exit 1; }
+        case "$mono:$wall" in *[!0-9:]*|:*|*:)rm -f "$proof";exit 1;;esac
+        [ "$wall" -gt 1735689600 ] || { rm -f "$proof";exit 0; }
+        epoch=''
+        # A periodic refresh can keep the epoch only if the old proof is
+        # fresh and its realtime/monotonic offset remains consistent.
+        if [ "$ACTION" = periodic ] && [ -r "$proof" ];then
+            read -r old_boot old_epoch old_mono old_wall < "$proof"
+            case "$old_mono:$old_wall" in *[!0-9:]*|:*|*:)old_boot='';;esac
+            if [ "$old_boot" = "$boot" ] && [ "${#old_mono}" -le 13 ] && [ "${#old_wall}" -le 10 ] &&
+               [ "$mono" -ge "$old_mono" ] && [ "$((mono-old_mono))" -le 1800000 ];then
+                drift=$(((wall-old_wall)*1000-(mono-old_mono)))
+                case "$old_epoch" in ????????-????-????-????-????????????)
+                    [ "$drift" -lt -2000 ] || [ "$drift" -gt 2000 ] || epoch=$old_epoch;;
+                esac
+            fi
+        fi
+        [ -n "$epoch" ] || read -r epoch < /proc/sys/kernel/random/uuid || { rm -f "$proof";exit 1; }
+        tmp=$(mktemp "$proof.XXXXXX") || { rm -f "$proof";exit 1; }
+        if ! printf '%s %s %s %s\n' "$boot" "$epoch" "$mono" "$wall" > "$tmp" || ! mv "$tmp" "$proof";then
+            rm -f "$tmp" "$proof";exit 1
         fi
         ;;
-    unsync)rm -f "$marker";;
+    unsync)invalidate;;
 esac

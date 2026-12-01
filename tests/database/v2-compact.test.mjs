@@ -19,6 +19,8 @@ const envelope=(items,extra={})=>({schema_version:2,device_id:device,boot_id:boo
 const item=(stream,seq,source_ms,extra={})=>({stream,seq,source_ms,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',...extra});
 const cpu=(seq=1,src=10000)=>item('cpu',seq,src,{interval_start_ms:src-10000,values:{cpu_pct:30,load1:0.1},detail:{cores:[20,40]}});
 const traffic=(seq,start,end,rx='18446744073709551615',tx='0')=>item('traffic',seq,end,{interval_start_ms:start,values:{rx_bytes_delta:rx,tx_bytes_delta:tx}});
+const clockEpoch=uuid();
+const proof=(start=0,end=start)=>({start_epoch:clockEpoch,end_epoch:clockEpoch,start_sync_ms:start,end_sync_ms:end});
 const claimFixture=async batch=>{
  await register(batch);registered.add(batch.boot_id+':'+batch.producer_id);
  const pk=(await q('select id from monitor_v2.producers where device_id=$1 and boot_id=$2 and producer_id=$3',[device,batch.boot_id,batch.producer_id]))[0].id;
@@ -129,12 +131,12 @@ test('billing retains exact contained sums and separately reports boundary and c
  const end=new Date(Math.floor(date.getTime()/900000)*900000);
  const observedAt=ms=>new Date(+end+ms).toISOString();
  const items=[
-  {...traffic(1,0,10000,'100','0'),observed_at:observedAt(-2000),interval_start_at:observedAt(-12000)},
-  {...traffic(2,10000,20000,'40','50'),observed_at:observedAt(8000),interval_start_at:observedAt(-2000)},
-  {...traffic(3,20000,30000,'60',null),observed_at:observedAt(18000),interval_start_at:observedAt(8000)},
+  {...traffic(1,0,10000,'100','0'),observed_at:observedAt(-2000),interval_start_at:observedAt(-12000),detail:{clock_proof:proof()}},
+  {...traffic(2,10000,20000,'40','50'),observed_at:observedAt(8000),interval_start_at:observedAt(-2000),detail:{clock_proof:proof()}},
+  {...traffic(3,20000,30000,'60',null),observed_at:observedAt(18000),interval_start_at:observedAt(8000),detail:{clock_proof:proof()}},
   traffic(4,30000,40000,'99',null),
  ];
- const batch=envelope(items,{boot_id:b,producer_id:g});
+ const batch=envelope(items,{boot_id:b,producer_id:g,sent_uptime_ms:Date.now()-(+end-12000)});
  const ack=await ingest(batch);
  assert.ok(ack.items.every(x=>x.status==='stored'));
  const summary=async(from,to)=>(await q('select monitor_v2.traffic_summary($1,$2,$3) result',[device,from,to]))[0].result;
@@ -745,10 +747,10 @@ test('billing clock endpoints are checked and actual boundary crossings are reta
  const boundary=Math.floor((Date.now()-600000)/900000)*900000;
  const at=ms=>new Date(boundary+ms).toISOString();
  const batch=envelope([
-  {...traffic(1,0,10000,'31','7'),observed_at:at(10000),interval_start_at:at(-1000)},
-  {...traffic(2,10000,20000,'41','8'),observed_at:at(20000),interval_start_at:at(-5000)},
+  {...traffic(1,0,10000,'31','7'),observed_at:at(10000),interval_start_at:at(-1000),detail:{clock_proof:proof()}},
+  {...traffic(2,10000,20000,'41','8'),observed_at:at(20000),interval_start_at:at(-5000),detail:{clock_proof:proof()}},
   {...traffic(3,20000,30000,'51','9'),observed_at:at(30000)}
- ],{boot_id:b,producer_id:g});
+ ],{boot_id:b,producer_id:g,sent_uptime_ms:Date.now()-(boundary-1000)});
  assert.ok((await ingest(batch)).items.every(x=>x.status==='stored'));
  const rows=await q('select o.seq,o.clock_quality,o.interval_start_at from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.boot_id=$1 order by o.seq',[b]);
  assert.deepEqual(rows.map(x=>Number(x.clock_quality)),[2,1,1]);
@@ -934,13 +936,13 @@ test('uplink ledgers preserve independent bytes on incomplete aggregate interval
  const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
  await q("insert into monitor_v2.devices values($1,$2,'uplink fixture')",[d,owner]);
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
- const make=items=>envelope(items,{device_id:d,boot_id:b,producer_id:g});
+ const boundary=Math.floor((Date.now()-600000)/900000)*900000;
+ const make=items=>envelope(items,{device_id:d,boot_id:b,producer_id:g,sent_uptime_ms:Date.now()-(boundary-12000)});
  await register(make([]),key);
  const send=batch=>ingest(batch,key);
  const role=(ifindex,rx,tx)=>({ifindex,rx_bytes_delta:rx,tx_bytes_delta:tx});
- const boundary=Math.floor((Date.now()-600000)/900000)*900000;
  const at=ms=>new Date(boundary+ms).toISOString();
- const obs=(seq,start,end,rx,tx,roles)=>({...traffic(seq,start,end,rx,tx),status:rx===null?'partial':'valid',detail:{uplinks:roles}});
+ const obs=(seq,start,end,rx,tx,roles)=>({...traffic(seq,start,end,rx,tx),status:rx===null?'partial':'valid',detail:{uplinks:roles,clock_proof:proof()}});
  const first={...obs(1,0,10000,'30','9',{wan:role(1,'10','3'),usbwan:role(2,'20','6')}),interval_start_at:at(-12000),observed_at:at(-2000)};
  const second={...obs(2,10000,20000,null,null,{wan:role(1,'7','2')}),interval_start_at:at(-2000),observed_at:at(8000)};
  const third={...obs(3,20000,30000,null,null,{wan:role(1,'11','0')}),interval_start_at:at(8000),observed_at:at(18000)};
@@ -990,4 +992,35 @@ test('scoped ledger maintenance respects per-table limits even when keys share a
  const result=(await q('select monitor_v2.reclaim($1,1) result',[d]))[0].result;
  for(const k of ['traffic_guards','billing_buckets','billing_boundaries','unallocated_days'])assert.equal(result[k],1,k);
  for(const table of ['traffic_intervals','traffic_buckets','traffic_boundary','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
+});
+
+test('fresh boot-consistent clock evidence is required for calendar attribution; exact bytes survive downgrade',async()=>{
+ const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ const anchor=Math.floor((Date.now()-3600000)/900000)*900000;
+ const at=ms=>new Date(anchor+ms).toISOString();
+ await q("insert into monitor_v2.devices values($1,$2,'clock fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ const make=items=>envelope(items,{device_id:d,boot_id:b,producer_id:g,sent_uptime_ms:Date.now()-anchor});
+ await register(make([]),key);
+ const observation=(seq,start,claim,shift=0)=>({...traffic(seq,start,start+10000,'10','0'),observed_at:at(start+10000+shift),interval_start_at:at(start+shift),detail:{clock_proof:claim}});
+ const items=[
+  observation(1,10000,proof(0,10000)),
+  observation(2,20000,null),
+  observation(3,30000,{...proof(20000),end_epoch:uuid()}),
+  observation(4,40000,proof(41000)), // evidence after interval start
+  observation(5,50000,proof(50000,60001)), // future evidence
+  observation(6,60000,proof(60000,59000)), // backward evidence
+  observation(7,70000,proof(70000),-600000), // wrong boot offset
+  observation(8,1810000,proof(0)), // stale endpoints
+  observation(9,1820000,proof(1810000,1825000)),
+  observation(10,1830000,{...proof(1820000),start_sync_ms:'bad'}),
+ ];
+ const batch=make(items),ack=await ingest(batch,key);
+ assert.ok(ack.items.every(x=>x.status==='stored'));
+ assert.deepEqual(await ingest(batch,key),ack);
+ const rows=await q('select seq,clock_quality from monitor_v2.observations where producer_key=(select id from monitor_v2.producers where device_id=$1) order by seq',[d]);
+ assert.deepEqual(rows.map(r=>Number(r.clock_quality)),[2,1,1,1,1,1,1,1,2,1]);
+ const summary=(await q('select monitor_v2.traffic_summary($1,$2,$3) result',[d,at(0),at(3600000)]))[0].result;
+ assert.equal(summary.rx_bytes_exact,'20');assert.equal(summary.unallocated_all_retained.rx_bytes,'80');
+ assert.equal(summary.unallocated_all_retained.rx_reported_interval_ms,'80000');
 });

@@ -1,3 +1,25 @@
+-- A malformed/stale clock claim cannot discard exact monotonic bytes.
+-- This is source-reported evidence, not cryptographic clock attestation.
+create function monitor_v2.traffic_clock_valid(p_proof jsonb,p_start bigint,p_end bigint) returns boolean
+language plpgsql immutable security invoker set search_path=pg_catalog as $$
+declare a bigint; b bigint; epoch_pattern text:='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+begin
+ if jsonb_typeof(p_proof) is distinct from 'object' or p_start is null or p_end is null then return false;end if;
+ if (select count(*) from jsonb_object_keys(p_proof))<>4
+ or jsonb_typeof(p_proof->'start_epoch') is distinct from 'string'
+ or jsonb_typeof(p_proof->'end_epoch') is distinct from 'string'
+ or p_proof->>'start_epoch' !~ epoch_pattern
+ or p_proof->>'start_epoch' is distinct from p_proof->>'end_epoch'
+ or jsonb_typeof(p_proof->'start_sync_ms') is distinct from 'number'
+ or jsonb_typeof(p_proof->'end_sync_ms') is distinct from 'number'
+ or p_proof->>'start_sync_ms' !~ '^(0|[1-9][0-9]{0,12})$'
+ or p_proof->>'end_sync_ms' !~ '^(0|[1-9][0-9]{0,12})$' then return false;end if;
+ a:=(p_proof->>'start_sync_ms')::bigint;b:=(p_proof->>'end_sync_ms')::bigint;
+ return a<=p_start and b>=a and b<=p_end and p_start-a<=1800000 and p_end-b<=1800000;
+end $$;
+revoke execute on function monitor_v2.traffic_clock_valid(jsonb,bigint,bigint) from public,anon,authenticated;
+grant execute on function monitor_v2.traffic_clock_valid(jsonb,bigint,bigint) to service_role;
+
 create function monitor_v2.ingest(p_token_hash text,p_batch jsonb) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare
@@ -109,7 +131,10 @@ begin
    -- This tests internal consistency, not externally trusted clock truth.
    if quality='synchronized' and (wall_start is null or not isfinite(wall_start)
       or wall_start>=observed or start_at is null
-      or abs(extract(epoch from observed-wall_start)*1000-(src-start_at))>2000) then
+      or abs(extract(epoch from observed-wall_start)*1000-(src-start_at))>2000
+      or abs(extract(epoch from observed-(anchor+src*interval '1 millisecond')))>120
+      or abs(extract(epoch from wall_start-(anchor+start_at*interval '1 millisecond')))>120
+      or not monitor_v2.traffic_clock_valid(item->'detail'->'clock_proof',start_at,src)) then
     quality:='estimated';effective:=anchor+src*interval '1 millisecond';
    end if;
    rx:=(v->>'rx_bytes_delta')::numeric;tx:=(v->>'tx_bytes_delta')::numeric;

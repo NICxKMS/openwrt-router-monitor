@@ -750,6 +750,48 @@ sqm.unrelated.interface='secret'
                     self.assertTrue(marker.exists())
                     subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION=action,stratum=stratum),check=True)
                     self.assertFalse(marker.exists())
+                    self.assertFalse(pathlib.Path(str(marker)+".v2").exists())
+
+
+    def test_ntp_proof_epoch_refresh_step_and_reboot_binding(self):
+        hook=ROOT/'openwrt/nicx-telemetry/files/etc/hotplug.d/ntp/90-nicx-telemetry'
+        with tempfile.TemporaryDirectory() as directory:
+            marker=pathlib.Path(directory)/'sync-marker'
+            proof=pathlib.Path(str(marker)+'.v2')
+            script=hook.read_text().replace('/tmp/nicx-telemetry-clock-synced',str(marker))
+            shell=[os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['sh']
+            def fire(action):
+                subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION=action,stratum='3'),check=True)
+                return proof.read_text().split()
+            a=fire('stratum')
+            self.assertEqual(a[0],pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+            self.assertEqual(fire('periodic')[1],a[1])
+            self.assertNotEqual(fire('step')[1],a[1])
+            current=proof.read_text().split()
+            proof.write_text('other '+' '.join(current[1:])+'\n')
+            self.assertNotEqual(fire('periodic')[1],current[1])
+
+
+    def test_ntp_proof_periodic_refresh_rotates_after_staleness_or_wall_step(self):
+        hook=ROOT/'openwrt/nicx-telemetry/files/etc/hotplug.d/ntp/90-nicx-telemetry'
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory)
+            marker=root/'sync-marker';proof=root/'sync-marker.v2'
+            script=hook.read_text().replace('/tmp/nicx-telemetry-clock-synced',str(marker)).replace('/proc/uptime',str(root/'uptime')).replace('date +%s','cat "'+str(root/'wall')+'"')
+            shell=[os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['sh']
+            def fire(mono,wall,action='periodic'):
+                (root/'uptime').write_text(str(mono)+' 0\n')
+                (root/'wall').write_text(str(wall)+'\n')
+                subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION=action,stratum='3'),check=True)
+                return proof.read_text().split()[1]
+            epoch=fire(100,1800000100)
+            self.assertEqual(fire(700,1800000700),epoch)
+            stale=fire(2501,1800002501)
+            self.assertNotEqual(stale,epoch)
+            stepped=fire(2511,1800002600)
+            self.assertNotEqual(stepped,stale)
+            self.assertEqual(fire(2521,1800002610),stepped)
+            self.assertNotEqual(fire(2522,1800002611,'step'),stepped)
 
     def test_stream_rechecks_clock_before_every_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:

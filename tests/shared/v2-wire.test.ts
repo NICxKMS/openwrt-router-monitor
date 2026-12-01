@@ -84,3 +84,12 @@ it('validates independent uplink counters and exact aggregate equality without c
   {...good,detail:{uplinks:{}}},
  ])expect(observationSchema.safeParse(bad).success).toBe(false);
 });
+
+it('validates clock provenance shape while permitting downgrade of stale evidence',()=>{
+ const clock_proof={start_epoch:id,end_epoch:id,start_sync_ms:0,end_sync_ms:0};
+ expect(observationSchema.safeParse({...traffic,detail:{clock_proof}}).success).toBe(true);
+ expect(observationSchema.safeParse({...traffic,detail:{clock_proof:null}}).success).toBe(true);
+ expect(observationSchema.safeParse({...traffic,detail:{clock_proof:{...clock_proof,end_sync_ms:10001}}}).success).toBe(true);
+ for(const proof of [{...clock_proof,start_epoch:'invalid'},{...clock_proof,start_sync_ms:-1},{...clock_proof,end_sync_ms:'10000'},{...clock_proof,extra:true}])
+  expect(observationSchema.safeParse({...traffic,detail:{clock_proof:proof}}).success).toBe(false);
+});

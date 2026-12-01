@@ -61,3 +61,11 @@ it('switches independent uplink ledgers without adding totals or applying combin
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan');
  expect(screen.getByText(/never add them to the combined total/)).toBeTruthy();
 });
+
+it('reports clock-uncertain retained duration separately from selected period usage',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,unallocated_all_retained:{rx_bytes:'20000000',tx_bytes:'0',rx_reported_interval_ms:'3600000',tx_reported_interval_ms:'10000'}}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ const notice=await screen.findByText(/Clock-uncertain bytes across all retained periods/);
+ expect(notice.textContent).toContain('download 1.0 h, upload <0.1 h');
+ expect(notice.textContent).toContain('not a gap count for this period');
+});

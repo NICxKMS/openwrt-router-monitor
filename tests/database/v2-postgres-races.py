@@ -5,6 +5,7 @@ Run with NICX_PG_BIN=/path/to/postgresql/bin and optionally NICX_PG_SHARE.
 Never accepts a database URL or connects to a deployed database.
 """
 import json
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import select
@@ -283,6 +284,26 @@ class PostgreSQLRaces(unittest.TestCase):
         rows=self.sql(f"select scope||':'||rx_bytes::text from monitor_v2.traffic_unallocated where device_id={literal(self.device)} order by scope")
         self.assertEqual(rows,'wan:123')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_intervals where device_id={literal(self.device)}"),'1')
+
+
+    def test_clock_evidence_downgrade_retains_exact_bytes_in_native_postgres(self):
+        anchor=datetime.fromisoformat(self.sql(f"select estimated_boot_at from monitor_v2.boot_anchors where device_id={literal(self.device)} and boot_id={literal(self.boot)}"))
+        epoch=uid()
+        valid=self.batch()
+        valid['items'][0].update(observed_at=(anchor+timedelta(seconds=10)).isoformat(),
+            interval_start_at=anchor.isoformat(),detail={'clock_proof':{'start_epoch':epoch,'end_epoch':epoch,'start_sync_ms':0,'end_sync_ms':0}})
+        uncertain=self.batch()
+        uncertain['items'][0].update(seq=2,source_ms=20000,interval_start_ms=10000,
+            observed_at=(anchor+timedelta(seconds=20)).isoformat(),interval_start_at=(anchor+timedelta(seconds=10)).isoformat(),
+            detail={'clock_proof':{'start_epoch':epoch,'end_epoch':uid(),'start_sync_ms':0,'end_sync_ms':0}})
+        a,b=self.race(self.ingest(valid),self.ingest(uncertain))
+        self.assertEqual(json.loads(a)['items'][0]['status'],'stored')
+        self.assertEqual(json.loads(b)['items'][0]['status'],'stored')
+        summary=json.loads(self.sql(f"select monitor_v2.traffic_summary({literal(self.device)},now()-interval '1 day',now()+interval '1 day')"))
+        self.assertEqual(summary['rx_bytes_exact'],'123')
+        self.assertEqual(summary['unallocated_all_retained']['rx_bytes'],'123')
+        self.assertEqual(summary['unallocated_all_retained']['rx_reported_interval_ms'],'10000')
+        self.sql("set role authenticated;select monitor_v2.traffic_clock_valid('{}',0,10000)",role=False,error='permission denied')
 
     def test_maintenance_race_preserves_receipt_for_replay(self):
         batch = self.batch()

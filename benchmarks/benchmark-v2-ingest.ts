@@ -14,7 +14,7 @@ if(!Number.isInteger(windows)||windows<10||windows>4320||!process.argv[3])throw 
 const fixture=JSON.parse(readFileSync(process.argv[3],'utf8'));
 const db=new PGlite();
 const id=()=>crypto.randomUUID();
-const owner=id(),device=id(),boot=id(),producer=id(),token='a'.repeat(64);
+const owner=id(),device=id(),boot=id(),producer=id(),clockEpoch=id(),token='a'.repeat(64);
 const epoch=Date.now()-windows*60000-10000;
 const q=async(sql:string,args:unknown[]=[]) => (await db.query(sql,args)).rows as Record<string,unknown>[];
 let total=0,requests=0,wireBytes=0;const durations:number[]=[];
@@ -43,6 +43,10 @@ function observation(stream:StreamId,slot:number):ObservationV2{
   case 'hardware':raw={...base,detail:{...subset('hardware','memory','cpu_softirq','cpu_frequency'),fixture_counter:seq}};break;
   case 'filesystem':raw={...base,detail:subset('storage')};break;
   case 'agent_health':raw={...base,detail:{queue_allocated_kb:4+seq%4,adaptive_active:0,source_uptime_s:slot/1000,reader_dropped_occurrences:null,local_loss_count:0,skipped_slots:0,server_rejected_count:0,coverage:{version:1,streams:{}}}};break;
+ }
+ if(stream==='traffic'&&compact&&slot>=10000){
+  const item=raw as {detail:Record<string,unknown>};
+  item.detail.clock_proof={start_epoch:clockEpoch,end_epoch:clockEpoch,start_sync_ms:Math.floor((slot-9999)/600000)*600000,end_sync_ms:Math.floor((slot+1)/600000)*600000};
  }
  if(stream==='traffic'&&uplinks){
   const item=raw as {detail:Record<string,unknown>};

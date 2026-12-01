@@ -8,7 +8,7 @@ export const usageTotalsSchema=z.object({
  rx_possible_additional:decimal,tx_possible_additional:decimal,
  rx_reported_interval_ms:duration.optional(),tx_reported_interval_ms:duration.optional(),
  rx_count:z.number().int().nonnegative().optional(),tx_count:z.number().int().nonnegative().optional(),
- unallocated_all_retained:z.object({rx_bytes:decimal,tx_bytes:decimal}),
+ unallocated_all_retained:z.object({rx_bytes:decimal,tx_bytes:decimal,rx_count:z.number().int().nonnegative().optional(),tx_count:z.number().int().nonnegative().optional(),rx_reported_interval_ms:duration.optional(),tx_reported_interval_ms:duration.optional()}),
 });
 export const monthlyUsageSchema=z.object({
  mode:z.enum(['calendar_month','billing_cycle']),scope:trafficScopeSchema.default('combined'),start_date:z.string(),end_date:z.string(),
