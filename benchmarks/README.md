@@ -404,3 +404,21 @@ WAL incl fixture operations 576,250,224 -> 528,231,976 B. All exact
 mixed-workload scope totals validated; decimal 150 MB gate still fails
 (150 MiB passes, not a substitute). Full project/steady state and
 other capacity gates remain open.
+
+
+## Agent 03 packed receipt, raw detail and quarter-hour scope retest
+
+Reproduce with the same synthetic fixture:
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/sample.json --minutes 1440 --ages 5,4,3,2,1,0 --full-horizons --raw-reference --baseline a648f0c
+
+At 5ec8d74 (clean), PG 18.6, whole database 163,600,063 -> 133,674,687 B;
+V2 relations 154,271,744 -> 124,362,752 B. Equal-info inline row reference:
+175,635 observations, zero mismatches, candidate raw 77,946,880 vs
+128,114,688 B (39.159% reduction). 21-repeat p95 raw 25.667 -> 28.495 ms,
+day rollup 0.545 -> 0.675 ms, full-horizon combined billing
+146.302 -> 176.976 ms. Last two exceed the 20% target. Generated WAL
+671,394,272 -> 672,380,968 B includes fixture aging and reference build.
+One day 35,132,526 JSON B and 4,341,494 selected compressed B.
+This is not yet a full eight-day receipt horizon, rolling sustained
+churn or actual provider quota proof. See progress for fixture checksum
+and exact verification. No retention reduction.
