@@ -26,6 +26,11 @@ before(async()=>{
  await db.exec(platformSql);
  const migrations=new URL('../../supabase/migrations/',import.meta.url);
  for(const file of readdirSync(migrations).filter(name=>name.endsWith('.sql')&&!name.endsWith('_cron.sql')).sort()){
+  // Reproduce the actual hosted default-grant drift before remediation.
+  if(file.endsWith('_restrict_bandwidth_bucket_grants.sql')){
+    await db.exec('grant all on public.bandwidth_buckets to anon, authenticated');
+    assert.equal((await q("select has_table_privilege('anon','public.bandwidth_buckets','TRUNCATE') allowed"))[0].allowed,true);
+  }
   await db.exec(readFileSync(new URL(file,migrations),'utf8'));
  }
  await db.exec(`insert into public.enrollment_tokens(owner_id,token_hash,expires_at,name) values ('${owner}','${'e'.repeat(64)}',now()+interval '5 minutes','test');`);
@@ -33,6 +38,22 @@ before(async()=>{
 });
 beforeEach(async()=>{await db.exec('reset role');await q('update private.device_credentials set window_start=now(),window_count=0')});
 after(async()=>{await db?.close()});
+test('billing grants are least privilege even with hosted automatic grants',async()=>{
+ const [permissions]=await q(`select
+   has_table_privilege('anon','public.bandwidth_buckets','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') anon_access,
+   has_table_privilege('authenticated','public.bandwidth_buckets','INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') owner_write,
+   has_table_privilege('authenticated','public.bandwidth_buckets','SELECT') owner_read,
+   has_table_privilege('service_role','public.bandwidth_buckets','INSERT') server_insert,
+   has_table_privilege('service_role','public.bandwidth_buckets','UPDATE') server_update,
+   has_table_privilege('service_role','public.bandwidth_buckets','DELETE') server_delete`);
+ assert.deepEqual(permissions,{anon_access:false,owner_write:false,owner_read:true,server_insert:true,server_update:true,server_delete:true});
+ await db.exec('set role anon');
+ try{await assert.rejects(q('select 1 from public.bandwidth_buckets limit 1'),/permission denied/i);}
+ finally{await db.exec('reset role');}
+ await db.exec('set role authenticated');
+ try{await assert.rejects(q('truncate public.bandwidth_buckets'),/permission denied/i);}
+ finally{await db.exec('reset role');}
+});
 test('latest detail merge never retains a replaced CPU object timestamp',async()=>{
  const previous={cpu:{cores:{cpu0:50}},cpu_uptime_s:30,memory:{foo:7},detail_uptime_s:20};
  const updated={cpu:{cores:{cpu0:5}},detail_uptime_s:40};
