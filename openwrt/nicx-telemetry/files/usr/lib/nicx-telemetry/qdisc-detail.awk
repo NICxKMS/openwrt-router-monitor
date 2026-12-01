@@ -1,6 +1,7 @@
 # Read-only tc -s qdisc summary; never report raw configuration or addresses.
-function counter(v){return v==""?"null":"\"" v "\""}
-function clean(v){sub(/^[ (]+/,"",v);sub(/[,)]$/,"",v);return v~/^[0-9]+$/?v:""}
+function canonical(v){if(v!~/^[0-9]+$/)return "";sub(/^0+/,"",v);if(v=="")v="0";return length(v)<20||(length(v)==20&&("x" v)<="x18446744073709551615")?v:""}
+function counter(v){v=canonical(v);return v==""?"null":"\"" v "\""}
+function clean(v){sub(/^[ (]+/,"",v);sub(/[,)]$/,"",v);return canonical(v)}
 # tc's default rate output is SI bits/s. Never treat capacity estimate as a configured rate.
 function rate(v,    n,u) {
     if(v !~ /^[0-9]+([.][0-9]+)?(bit|Kbit|Mbit|Gbit|Tbit)$/)return "null"
@@ -29,8 +30,8 @@ $1=="qdisc" {
  bandwidth=capacity=avgdelay=peakdelay="null";mode="unknown";attachment="unknown"
  if(out>=12)exit
  if($2!="cake"&&$2!="fq_codel")next
- if($3!~/^[0-9a-fA-F]+:$/)next
- for(i=4;i<NF;i++)if($i=="dev"&&$(i+1)~/^[a-zA-Z0-9_.:-]+$/&&length($(i+1))<=32)dev=$(i+1)
+ if($3!~/^[0-9a-fA-F]+:$/||length($3)>9)next
+ for(i=4;i<NF;i++)if($i=="dev"&&$(i+1)~/^[a-zA-Z0-9_.:-]+$/&&length($(i+1))<=32&&$(i+1)!="."&&$(i+1)!="..")dev=$(i+1)
  kind=$2;handle=$3
  for(i=4;i<=NF;i++)if($i=="root"||$i=="parent"){attachment=$i;break}
  if(kind=="cake"){
@@ -43,8 +44,9 @@ $1=="qdisc" {
  }
  auto=0
 }
-$1=="Sent" && kind!="" && $2~/^[0-9]+$/ && $4~/^[0-9]+$/ {
- sent=$2;packets=$4;drops=overlimits=requeues=""
+$1=="Sent" && kind!="" {
+ sent=canonical($2);packets=canonical($4);drops=overlimits=requeues=""
+ if(sent==""||packets==""||$3!="bytes"||$5!="pkt"){sent="";next}
  for(i=5;i<NF;i++){
   k=$i;gsub(/[^a-z]/,"",k);v=clean($(i+1))
   if(v=="")continue

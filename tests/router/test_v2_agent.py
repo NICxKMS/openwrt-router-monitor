@@ -456,13 +456,13 @@ v2_total_loss
 
     def test_native_typed_slow_collectors_match_shared_wire_contract(self):
         self.shell(r"""
-printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\nsqm 60000 12 4096 n\ncake_tins 120000 8 8192 n\nrouting 120000 8 4096 n\nservices 120000 8 4096 n\nprocess_memory 120000 4 16384 o\npressure 60000 12 8192 k\nhardware 300000 4 12288 o\n' >> "$STATE/limits"
-for stream in wifi connectivity process_cpu conntrack filesystem sqm cake_tins routing services process_memory pressure hardware;do
+printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\nsqm 60000 12 4096 n\ncake_tins 120000 8 8192 n\nrouting 120000 8 4096 n\nservices 120000 8 4096 n\nprocess_memory 120000 4 16384 o\npressure 60000 12 8192 k\nhardware 300000 4 12288 o\nagent_health 120000 8 4096 k\n' >> "$STATE/limits"
+for stream in wifi connectivity process_cpu conntrack filesystem sqm cake_tins routing services process_memory pressure hardware agent_health;do
   v2_capture_slow "$stream" && v2_finish_slow "$stream" || exit 204
 done
 """)
         items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
-        self.assertEqual({i['stream'] for i in items},{'wifi','connectivity','process_cpu','conntrack','filesystem','sqm','cake_tins','routing','services','process_memory','pressure','hardware'})
+        self.assertEqual({i['stream'] for i in items},{'wifi','connectivity','process_cpu','conntrack','filesystem','sqm','cake_tins','routing','services','process_memory','pressure','hardware','agent_health'})
         root=Path(__file__).resolve().parents[2]
         proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
             "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
@@ -473,6 +473,197 @@ done
             "observationSchema.parse({...item,detail:sanitizeCollectorDetail(item.stream,item.detail)});}"],
             input=json.dumps(items),text=True,capture_output=True,cwd=root,timeout=20)
         self.assertEqual(proc.returncode,0,proc.stderr)
+
+
+    def test_populated_qdisc_and_cake_parsers_round_trip_exact_counters(self):
+        # Exercise actual tc parsers and the agent's envelope, not hand-
+        # constructed empty qdisc results. Use only synthetic interface names.
+        (self.state/'tc-fixture').write_text(
+            'qdisc cake 8001: dev wan root bandwidth 30Mbit diffserv4\n'
+            ' Sent 18446744073709551615 bytes 0002 pkt (dropped 0000, overlimits 18446744073709551616 requeues 0)\n'
+            ' backlog 0008b 0002p requeues 0\n'
+            ' Bulk Best Effort Video Voice\n'
+            ' pkts 0001 2 3 4\n bytes 18446744073709551615 18446744073709551616 30 40\n'
+            ' drops 0 1 2 3\n marks 0 2 3 4\n av_delay 900us 2ms 3ms 4ms\n pk_delay 1ms bad 3ms 4ms\n'
+            'qdisc fq_codel 8002: dev ifb4wan root\n Sent 99 bytes 1 pkt (dropped 1, overlimits 0 requeues 0)\n'
+            'qdisc cake 123456789: dev malformed root\n Sent 3 bytes 3 pkt\n'
+            'qdisc cake 3: dev malformed root\n Sent 18446744073709551616 bytes 1 pkt\n'
+        )
+        self.shell(r"""
+printf 'sqm 60000 12 4096 n\ncake_tins 120000 8 8192 n\n' >> "$STATE/limits"
+collect_qdiscs(){
+ q=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/tc-fixture") || return 1
+ t=$(awk -f "$LIB/cake-tins.awk" "$STATE/tc-fixture") || return 1
+ printf '{"qdiscs":%s,"qdisc_status":"observed","qdisc_uptime_s":123.45}\n' "$q" > "$STATE/qdisc.json"
+ printf '{"cake_tins":%s,"cake_tins_uptime_s":123.45}\n' "$t" > "$STATE/cake-tins.json"
+}
+for stream in sqm cake_tins;do v2_capture_slow "$stream" && v2_finish_slow "$stream" || exit 204;done
+""")
+        items={i['stream']:i for i in (json.loads(p.read_text()) for p in (self.state/'spool').glob('*'))}
+        q=items['sqm']['detail']['qdiscs']
+        self.assertEqual(len(q),2)
+        self.assertEqual((q[0]['bytes'],q[0]['packets'],q[0]['drops'],q[0]['backlog_bytes']),('18446744073709551615','2','0','8'))
+        self.assertIsNone(q[0]['overlimits'])
+        tins=items['cake_tins']['detail']['cake_tins']['queues'][0]['tins']
+        self.assertEqual((tins[0]['packets'],tins[0]['bytes'],tins[0]['avg_delay_ms']),('1','18446744073709551615',0.9))
+        self.assertIsNone(tins[1]['bytes'])
+        self.assertIsNone(tins[1]['peak_delay_ms'])
+        self.assert_wire_roundtrip(list(items.values()))
+
+    def assert_wire_roundtrip(self,items):
+        root=Path(__file__).resolve().parents[2]
+        proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "for(const item of JSON.parse(readFileSync(0,'utf8'))){"
+            "const parsed=observationSchema.parse(item);"
+            "const cleaned=parsed.detail===undefined?parsed:{...parsed,detail:sanitizeCollectorDetail(parsed.stream,parsed.detail)};"
+            "observationSchema.parse(cleaned);"
+            "if(JSON.stringify(parsed)!==JSON.stringify(cleaned))throw Error('golden typed projection changed: '+item.stream);}"],
+            input=json.dumps(items),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
+    def test_populated_wifi_source_parser_canonicalizes_decimal_counters(self):
+        # Feed the actual iw parser, then the interval parser, with two
+        # captures. Raw MAC stays in local source fixture only.
+        result=self.shell(r"""
+printf 'Station 02:00:00:00:00:01 (on wlan0)\n signal: -42 dBm\n rx bytes: 0009007199254740993\n tx bytes: 0000\n tx retries: 18446744073709551616\n tx failed: 0001\n rx bitrate: 2402.0 MBit/s EHT-MCS 13 EHT-NSS 2 320MHz EHT-GI 2\n connected time: 00010 seconds\n' |
+ awk -f "$LIB/wifi-stations.awk" > "$STATE/station.fixture" || exit 201
+cat "$STATE/station.fixture"
+""")
+        fields=result.split()
+        self.assertEqual(fields[2:6],['9007199254740993','0','-','1'])
+        self.assertEqual(fields[8:10],['10','EHT/MCS13/NSS2/320MHz/GI2'])
+        detail={'wifi':{'available':True,'interfaces_complete':True,'phy_detail_limit':8,'phy_detail_reported':1,
+                         'radios':[{'name':'wlan0','stations_available':True,'stations':1,'signal_samples':1,'signal_avg_dbm':-42,
+                         'clients':[{'client_id':'a'*32,'signal_dbm':-42,'rx_bytes':fields[2],'tx_bytes':fields[3],
+                         'tx_failed':fields[5],'connected_s':fields[8],'rx_phy':fields[9],'rx_rate_mbps':float(fields[6])}],
+                         'survey':{}}]},'wifi_uptime_s':123.45}
+        self.assert_wire_roundtrip([{'stream':'wifi','seq':1,'policy_revision':1,'source_ms':123450,'interval_start_ms':None,'observed_at':None,'status':'partial','detail':detail}])
+
+
+    def test_populated_wifi_collects_private_identity_and_interval_through_wire(self):
+        config=self.state/'config';config.mkdir(exist_ok=True)
+        salt=config/'privacy-salt';salt.write_text('e'*64+'\n');salt.chmod(0o600)
+        iface=self.state/'sys/class/net/wlan0';iface.mkdir(parents=True)
+        (iface/'ifindex').write_text('5\n')
+        self.fixture.write_tool('iw',r"""#!/bin/sh
+case "$*" in
+ dev) printf 'phy#0\n\tInterface wlan0\n';;
+ 'reg get') echo 'country IN: DFS-UNSET';;
+ 'dev wlan0 info') echo 'channel 36 (5180 MHz), width: 80 MHz';;
+ 'dev wlan0 station dump') cat "$NICX_STATE/station-fixture";;
+ 'dev wlan0 survey dump') cat "$NICX_STATE/survey-fixture";;
+ *) exit 1;;
+esac
+""")
+        def fixture(tag,age,rx,active,busy):
+            (self.state/f'station-{tag}').write_text(
+                f'Station 02:00:00:00:00:01 (on wlan0)\n signal: -42 dBm\n connected time: {age} seconds\n rx bytes: {rx}\n tx bytes: 10\n'
+                ' rx bitrate: 1200 MBit/s HE-MCS 11 HE-NSS 2 80MHz HE-GI 0\n')
+            (self.state/f'survey-{tag}').write_text(
+                f'frequency: 5180 MHz [in use]\nchannel active time: {active} ms\nchannel busy time: {busy} ms\nnoise: -95 dBm\n')
+        fixture('first',100,9007199254740993,'0001000','000120')
+        fixture('second',130,9007199254741000,31000,6120)
+        raw=self.shell(r"""
+uptime_now(){ uptime=$fixture_uptime; }
+for tag in first second;do
+  cp "$STATE/station-$tag" "$STATE/station-fixture"
+  cp "$STATE/survey-$tag" "$STATE/survey-fixture"
+  case "$tag" in first)fixture_uptime=10;;second)fixture_uptime=40;;esac
+  collect_wifi "$STATE/sys" || exit 206
+  cat "$STATE/wifi.json"
+done
+""")
+        self.assertNotIn('02:00:00:00:00:01',raw)
+        first,end=json.JSONDecoder().raw_decode(raw);second=json.loads(raw[end:])
+        a=first['wifi']['radios'][0]['clients'][0]
+        b=second['wifi']['radios'][0]['clients'][0]
+        self.assertEqual(a['client_id'],b['client_id'])
+        self.assertEqual(b['rx_bytes_delta'],'7')
+        self.assertEqual(b['tx_bytes_delta'],'0')
+        self.assertEqual(b['interval_s'],30)
+        self.assertEqual(first['wifi']['radios'][0]['survey']['active_ms'],'1000')
+        self.assertEqual(second['wifi']['radios'][0]['survey']['interval_busy_pct'],20)
+        self.assert_wire_roundtrip([{'stream':'wifi','seq':i+1,'policy_revision':1,'source_ms':int(v['wifi_uptime_s']*1000),'interval_start_ms':None,'observed_at':None,'status':'partial','detail':v} for i,v in enumerate((first,second))])
+
+    def test_populated_routing_and_connectivity_source_wire_roundtrip(self):
+        private_key='A'*43+'='
+        fixture={'interface':[
+            {'interface':'wan','proto':'dhcp','up':True,'pending':False,'available':True,'uptime':123,'l3_device':'eth0','route':[{'target':'0.0.0.0','mask':0,'nexthop':'192.0.2.1'}]},
+            {'interface':'wg0','proto':'wireguard','up':True,'pending':False,'available':True,'uptime':55,'l3_device':'wg0','data':{'private_key':'fixture-private-value'}},
+        ]}
+        self.fixture.write_tool('ubus',"#!/bin/sh\ncat <<'EOF'\n"+json.dumps(fixture)+"\nEOF\n")
+        self.fixture.write_tool('wg',"#!/bin/sh\n[ \"$*\" = 'show wg0 latest-handshakes' ] || exit 1\nprintf '%s\\n' '"+private_key+" 1700000000' '"+'B'*43+"= 0'\n")
+        raw=self.shell(r"""
+printf 'routing 120000 8 4096 n\nconnectivity 60000 12 4096 k\n' >> "$STATE/limits"
+clock_now(){ clock_synced=false; }
+# Don't read actual host link configuration or contact network.
+collect_link_errors(){ :; }
+v2_capture_slow routing && v2_finish_slow routing || exit 204
+uget(){ case "$1" in probes_enabled)echo 1;;esac; }
+uptime_now(){ uptime=200; }
+timeout(){
+ case "$4" in
+ ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
+ *)return 2;;
+ esac
+}
+v2_capture_slow connectivity && v2_finish_slow connectivity || exit 205
+""")
+        items={i['stream']:i for i in (json.loads(p.read_text()) for p in (self.state/'spool').glob('*'))}
+        wire=json.dumps(items)
+        for private in (private_key,'fixture-private-value','192.0.2.1'):
+            self.assertNotIn(private,wire)
+        rows=items['routing']['detail']['routing_status']['rows']
+        wg=next(r for r in rows if r['protocol']=='wireguard')
+        self.assertEqual((wg['peers'],wg['peers_ever_handshaken'],wg['peers_never_handshaken']),(2,1,1))
+        probe=items['connectivity']['detail']['connectivity']['ipv4']
+        self.assertEqual((probe['packets_sent'],probe['packets_received'],probe['loss_pct'],probe['latency_ms']),(2,1,50,20))
+        self.assert_wire_roundtrip(list(items.values()))
+
+    def test_populated_pss_and_irq_native_projections_round_trip(self):
+        proc=self.state/'proc-fixture'
+        proc.mkdir()
+        (self.state/'service-map').write_text('101 dnsmasq dnsmasq-full-2.92-r1\n')
+        for pid,ppid,name,rss,pss in [(101,1,'dnsmasq',1000,600),(102,101,'helper',400,200),(103,1,'standalone',500,None)]:
+            task=proc/str(pid);task.mkdir()
+            (task/'status').write_text(f'Name:\t{name}\nPid:\t{pid}\nPPid:\t{ppid}\nVmRSS:\t{rss} kB\n')
+            (task/'stat').write_text(f'{pid} ({name}) S '+' '.join(['0']*18+['100'])+'\n')
+            if pss is not None:
+                (task/'smaps_rollup').write_text(f'Pss: {pss} kB\nPss_Anon: {pss} kB\nPss_File: 0 kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\nPrivate_Clean: 10 kB\nPrivate_Dirty: 20 kB\nPrivate_Hugetlb: 0 kB\nSwap: 0 kB\n')
+        self.shell(r"""
+printf 'process_memory 120000 4 16384 o\nhardware 300000 4 12288 o\n' >> "$STATE/limits"
+collect_processes(){
+ data=$(awk -v read_pss=1 -f "$LIB/process-memory.awk" "$STATE/service-map" "$STATE/proc-fixture/"*/status) || return 1
+ printf '%s,"processes_uptime_s":20}\n' "${data%\}}" > "$STATE/process.json"
+}
+collect_hardware_detail(){
+ printf 'CPU0 CPU3\n97: 100 200 ce1\n101: 500 600 DP_EXT_IRQ-1\n' |
+  awk -v state="$STATE/irq.previous" -v now=10 -f "$LIB/irq-detail.awk" > "$STATE/irq.json" &&
+  mv "$STATE/irq.previous.new" "$STATE/irq.previous" || return 1
+ printf 'CPU0 CPU3\n97: 130 230 ce1\n101: 550 620 DP_EXT_IRQ-1\n' |
+  awk -v state="$STATE/irq.previous" -v now=20 -f "$LIB/irq-detail.awk" > "$STATE/irq.json" || return 1
+ c=$(printf 'entries drop early_drop insert_failed\n00000010 00000002 00000000 ffffffff\n00000010 00000004 00000001 00000001\n' | awk -f "$LIB/conntrack.awk") || return 1
+ printf '{"hardware":%s,"conntrack_events":%s,"hardware_uptime_s":20}\n' "$(cat "$STATE/irq.json")" "$c" > "$STATE/hardware.json"
+ printf '{"steering":{"irqs":[{"irq":97,"smp_affinity_list":"0,3","effective_affinity_list":"3"}],"queues":[{"interface":"wan","queue":"rx-0","rps_cpus":"f"}],"queue_files_seen":1,"queue_files_reported":1},"steering_uptime_s":20}\n' > "$STATE/steering.json"
+}
+# Fixed synthetic system projection, no live target capture.
+collect_memory_diagnostics(){ json_add_object accounting_kb;json_add_int total 444272;json_close_object;json_add_object kernel_kb;json_add_int SUnreclaim 46240;json_close_object;json_add_array zones;json_close_array;json_add_array free_blocks;json_close_array;json_add_object swap;json_close_object;json_add_array zram;json_close_array;json_add_object sockets;json_close_object; }
+collect_cpu_diagnostics(){ :; }
+for stream in process_memory hardware;do v2_capture_slow "$stream" && v2_finish_slow "$stream" || exit 204;done
+""")
+        items={i['stream']:i for i in (json.loads(p.read_text()) for p in (self.state/'spool').glob('*'))}
+        p=items['process_memory']['detail']
+        self.assertEqual(p['process_accounting'],{'observed':3,'scanned':3,'pss_measured':2,'omitted':0,'rss_kb':1900,'measured_pss_kb':800})
+        self.assertEqual(p['process_groups'][0]['pss_kb'],800)
+        self.assertEqual(p['process_groups'][0]['members'][0]['uss_kb'],30)
+        h=items['hardware']['detail']
+        self.assertEqual(h['hardware']['irq_cpu_ids'],[0,3])
+        self.assertEqual(h['hardware']['irq_rows'][0]['delta'],[30,30])
+        self.assertEqual(h['conntrack_events']['counters']['insert_failed'],'4294967296')
+        self.assert_wire_roundtrip(list(items.values()))
 
     def test_oversized_wifi_keeps_radio_summary_and_original_capture_time(self):
         # Full legal scalar ranges and maximum client/PHY population.
@@ -606,10 +797,12 @@ v2_emit cpu 20000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 22
 v2_capture cpu || exit 23
 v2_capture memory || exit 24
 v2_capture traffic || exit 25
+printf 'temperature 60000 12 2048 n\n' >> "$STATE/limits"
+v2_capture temperature || exit 25
 v2_now;now_ms=$((now_ms+60000));v2_seal || exit 26
 ''')
         batch=json.loads((self.state/'pending').read_text())
-        self.assertEqual({i['stream'] for i in batch['items']},{'cpu','memory','traffic'})
+        self.assertEqual({i['stream'] for i in batch['items']},{'cpu','memory','traffic','temperature'})
         self.assertTrue(all(i['source_ms']<=batch['sent_uptime_ms'] for i in batch['items']))
         self.assertIsNone(next(i for i in batch['items'] if i['stream']=='traffic')['values']['rx_bytes_delta'])
         root=Path(__file__).resolve().parents[2]

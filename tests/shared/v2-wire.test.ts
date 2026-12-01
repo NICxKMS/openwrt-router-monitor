@@ -291,3 +291,53 @@ it('withholds DNS backend free text at ingress without changing grouped event id
  expect(sanitizeCollectorDetail('logs',{...item.detail,service:'dnsmasq',message:'started, version 2.90 cachesize 1000'}).message).toBe('started, version 2.90 cachesize 1000');
  expect(sanitizeCollectorDetail('logs',{...item.detail,service:'dnsmasq',message:'unknown format private.example'}).message).toBe('[DNS log content withheld]');
 });
+
+it('rejects contradictory populated Wi-Fi counter intervals without throwing on malformed decimal strings',()=>{
+ const client={client_id:'a'.repeat(32),rx_bytes:'18446744073709551615',rx_bytes_delta:'1',interval_s:30,connected_s:'4294967295',rx_rate_mbps:2402};
+ const radio={name:'wlan0',stations_available:true,stations:1,signal_samples:1,signal_avg_dbm:-42,clients:[client],survey:{window_s:30,interval_busy_pct:0}};
+ const item={...base,stream:'wifi',status:'partial',interval_start_ms:null,detail:{wifi:{available:true,radios:[radio]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const patch of [{interval_s:undefined},{rx_bytes:undefined},{rx_bytes:'0'},{rx_bytes:'invalid'},{rx_bytes_delta:'invalid'},{connected_s:'4294967296'},{rx_rate_mbps:100001},{interval_s:1801}]){
+  const copy=structuredClone(item);Object.assign(copy.detail.wifi.radios[0].clients[0],patch);
+  expect(observationSchema.safeParse(copy).success).toBe(false);
+ }
+ for(const patch of [{signal_samples:2},{stations_available:false},{survey:{window_s:30}},{clients:[client,client],stations:2}]){
+  const copy=structuredClone(item);Object.assign(copy.detail.wifi.radios[0],patch);
+  expect(observationSchema.safeParse(copy).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...item,detail:{...item.detail,wifi:{...item.detail.wifi,radios:[radio,radio]}}}).success).toBe(false);
+});
+
+it('rejects contradictory populated PSS counts and duplicate CAKE tin labels',()=>{
+ const detail={process_accounting:{observed:2,scanned:2,pss_measured:1,omitted:0,rss_kb:100,measured_pss_kb:20},
+ process_groups:[{name:'dnsmasq',kind:'service',package:'dnsmasq',count:2,pss_count:1,rss_kb:100,pss_kb:20,members:[]}],
+ processes:[],processes_uptime_s:10};
+ const item={...base,stream:'process_memory',interval_start_ms:null,status:'partial',detail};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const patch of [{observed:3},{pss_measured:0},{measured_pss_kb:null}]){
+  expect(observationSchema.safeParse({...item,detail:{...detail,process_accounting:{...detail.process_accounting,...patch}}}).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...item,detail:{...detail,process_groups:[{...detail.process_groups[0],pss_count:0}]}}).success).toBe(false);
+ const cake={...base,stream:'cake_tins',interval_start_ms:null,status:'partial',detail:{cake_tins:{queue_count:1,reported_count:1,queues:[{interface:'wan',handle:'1:',tins:[{name:'Voice',bytes:'0'},{name:'Voice',bytes:'1'}]}]},cake_tins_uptime_s:10}};
+ expect(observationSchema.safeParse(cake).success).toBe(false);
+});
+
+it('accepts only coherent WireGuard handshake aggregates and no peer identifiers',()=>{
+ const row={interface:'wg0',protocol:'wireguard',handshake_status:'observed',peers:2,peers_ever_handshaken:1,peers_never_handshaken:1,peers_recent_handshake:1,youngest_handshake_age_s:30};
+ const item=(r:unknown)=>({...base,stream:'routing',status:'partial',interval_start_ms:null,detail:{routing_status:{status:'observed',total_interfaces:1,rows:[r]},routing_status_uptime_s:10}});
+ expect(observationSchema.safeParse(item(row)).success).toBe(true);
+ for(const patch of [{protocol:'dhcp'},{handshake_status:'query_failed'},{peers:3},{peers_recent_handshake:2},{peer_key:'private'}])
+  expect(observationSchema.safeParse(item({...row,...patch})).success).toBe(false);
+});
+
+it('keeps task names in the source grammar after privacy projection and rejects duplicate PIDs',()=>{
+ const detail={processes_cpu:[{name:'kworker/0:1',pid:1,cpu_pct:10},{name:'sb_secret_fixture',pid:2,cpu_pct:5}],processes_uptime_s:10};
+ const item={...base,stream:'process_cpu',status:'partial',interval_start_ms:null,detail};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ const clean=sanitizeCollectorDetail('process_cpu',detail);
+ expect(clean.processes_cpu).toEqual([{name:'kworker/0:1',pid:1,cpu_pct:10},{name:'task',pid:2,cpu_pct:5}]);
+ expect(observationSchema.safeParse({...item,detail:clean}).success).toBe(true);
+ for(const row of [{...detail.processes_cpu[0],name:'arbitrary command argument'},{...detail.processes_cpu[0],pid:2}]){
+  expect(observationSchema.safeParse({...item,detail:{...detail,processes_cpu:[row,detail.processes_cpu[1]]}}).success).toBe(false);
+ }
+});

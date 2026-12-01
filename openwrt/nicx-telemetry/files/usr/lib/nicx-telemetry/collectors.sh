@@ -801,9 +801,10 @@ collect_wifi() (
         [ ! -r "$sys/class/net/$interface/ifindex" ] || read -r survey_index < "$sys/class/net/$interface/ifindex"
         if wifi_capture 8192 dev "$interface" survey dump; then
         awk '
+        function decimal(v){if(v!~/^[0-9]+$/)return "";sub(/^0+/,"",v);if(v=="")v="0";return length(v)<20||(length(v)==20&&("x" v)<="x18446744073709551615")?v:""}
         /frequency:/{active=($0~/in use/);if(active)print "frequency",$2}
-        active && /channel active time:/{print "active_ms",$4}
-        active && /channel busy time:/{print "busy_ms",$4}
+        active && /channel active time:/{v=decimal($4);if(v!="")print "active_ms",v}
+        active && /channel busy time:/{v=decimal($4);if(v!="")print "busy_ms",v}
         active && /noise:/{print "noise_dbm",$2}' "$STATE/iw.raw" > "$STATE/survey.input"
         else
             : > "$STATE/survey.input"

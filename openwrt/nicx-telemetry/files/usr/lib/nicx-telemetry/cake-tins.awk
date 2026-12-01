@@ -1,5 +1,6 @@
 # iproute2 7.3.0 tc/q_cake.c text output. Keep bounded, separate from fast shaper samples.
-function decimal(v){return v~/^[0-9]+$/&&length(v)<=20?"\"" v "\"":"null"}
+function canonical(v){if(v!~/^[0-9]+$/)return "";sub(/^0+/,"",v);if(v=="")v="0";return length(v)<20||(length(v)==20&&("x" v)<="x18446744073709551615")?v:""}
+function decimal(v){v=canonical(v);return v==""?"null":"\"" v "\""}
 function delay(v, n,u){
     if(v!~/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9][0-9]?[0-9]?)?(us|ms|s)$/)return "null"
     n=v+0;u=v;sub(/^[0-9]+([.][0-9]+)?([eE][+-]?[0-9][0-9]?[0-9]?)?/,"",u)
@@ -28,7 +29,7 @@ $1=="qdisc" {
     flush();n=0;dev=handle="";delete names;delete values;delete seen
     if($2!="cake"||$3!~/^[0-9a-fA-F]+:$/||length($3)>9)next
     handle=$3
-    for(i=4;i<NF;i++)if($i=="dev"&&$(i+1)~/^[a-zA-Z0-9_.:-]+$/&&length($(i+1))<=15)dev=$(i+1)
+    for(i=4;i<NF;i++)if($i=="dev"&&$(i+1)~/^[a-zA-Z0-9_.:-]+$/&&length($(i+1))<=15&&$(i+1)!="."&&$(i+1)!="..")dev=$(i+1)
     next
 }
 dev!="" && $1=="Bulk" && $2=="Best" && $3=="Effort" {
