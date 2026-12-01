@@ -106,8 +106,8 @@ def owner_query(owner, query, repeats=21):
 def retained_detail():
     return json.loads(H.sql("""select jsonb_build_object(
       'nonnull_slots',count(*) filter(where e.item<>'null'::jsonb),
-      'unreferenced_nonnull_slots',count(*) filter(where e.item<>'null'::jsonb and o.block_key is null),
-      'unreferenced_json_bytes',coalesce(sum(octet_length(e.item::text)) filter(where e.item<>'null'::jsonb and o.block_key is null),0))
+      'unreferenced_nonnull_slots',count(*) filter(where e.item<>'null'::jsonb and o.receipt_key is null),
+      'unreferenced_json_bytes',coalesce(sum(octet_length(e.item::text)) filter(where e.item<>'null'::jsonb and o.receipt_key is null),0))
       from monitor_v2.observation_blocks b cross join lateral jsonb_array_elements(b.items) with ordinality e(item,ordinal)
       left join monitor_v2.observations o on o.receipt_key=b.id and o.detail_offset=e.ordinal-1"""))
 
@@ -120,13 +120,15 @@ def raw_row_reference():
     is replaced by inline readable detail. It is a native layout comparison,
     not the deployed V1 layout or a second production storage path.
     """
-    H.sql("""create table public.raw_row_reference as
+    legacy=H.sql("select count(*) from information_schema.columns where table_schema='monitor_v2' and table_name='observations' and column_name='block_key'",role=False)=='1'
+    detail="b.items->o.detail_offset"+("->'detail'" if legacy else "")
+    H.sql(f"""create table public.raw_row_reference as
       select o.producer_key,o.stream_id,o.seq,o.source_ms,o.interval_start_ms,
        o.policy_revision,o.interval_start_at,o.observed_at,o.effective_at,
        o.clock_quality,o.status,o.receipt_key,o.structural_id,o.fingerprint,
        o.cpu_pct,o.load1,o.mem_total_kb,o.mem_available_kb,o.temp_c,
-       o.rx_bytes_delta,o.tx_bytes_delta,b.items->o.detail_offset->'detail' as detail
-      from monitor_v2.observations o left join monitor_v2.observation_blocks b on b.id=o.block_key;
+       o.rx_bytes_delta,o.tx_bytes_delta,{detail} as detail
+      from monitor_v2.observations o left join monitor_v2.observation_blocks b on b.id=o.receipt_key and o.detail_offset is not null;
       alter table public.raw_row_reference add primary key(producer_key,stream_id,seq);
       create index on public.raw_row_reference(producer_key,stream_id,effective_at,seq);
       create index on public.raw_row_reference(receipt_key);
@@ -134,12 +136,12 @@ def raw_row_reference():
     """,role=False)
     try:
         run_sql(['vacuum (analyze) public.raw_row_reference;'],role=False)
-        mismatch=int(H.sql("""select count(*) from monitor_v2.observations o
+        mismatch=int(H.sql(f"""select count(*) from monitor_v2.observations o
           full join public.raw_row_reference r using(producer_key,stream_id,seq)
-          left join monitor_v2.observation_blocks b on b.id=o.block_key
+          left join monitor_v2.observation_blocks b on b.id=o.receipt_key and o.detail_offset is not null
           where o.producer_key is null or r.producer_key is null
           or (to_jsonb(o)-'block_key'-'detail_offset') is distinct from (to_jsonb(r)-'detail')
-          or (b.items->o.detail_offset->'detail') is distinct from r.detail""",role=False))
+          or ({detail}) is distinct from r.detail""",role=False))
         assert mismatch==0,mismatch
         reference=int(H.sql("select pg_total_relation_size('public.raw_row_reference')",role=False))
         packed=int(H.sql("select pg_total_relation_size('monitor_v2.observations')+pg_total_relation_size('monitor_v2.observation_blocks')",role=False))

@@ -47,7 +47,7 @@ begin
  select * into prior from monitor_v2.receipts where device_id=d and batch_id=bid;
  if found then
   if prior.fingerprint<>fingerprint then raise exception 'changed batch replay' using errcode='22023';end if;
-  return prior.disposition;
+  return prior.disposition::jsonb;
  end if;
  if exists(select 1 from monitor_v2.batch_fences where device_id=d and batch_id=bid) then
   raise exception 'batch fenced' using errcode='22023';
@@ -225,15 +225,18 @@ begin
     where device_id=d and boot_id=b and kind=structural_kind and structural_versions.fingerprint=structural_hash and payload=structural_payload;
    if sid is null then raise exception 'structural digest conflict' using errcode='22023';end if;
   elsif item?'detail' then
+   if jsonb_typeof(item->'detail') is distinct from 'object' then raise exception 'invalid detail object' using errcode='22023';end if;
    idx:=jsonb_array_length(details);
-   details:=details||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'source_ms',src,'status',status_value,'detail',item->'detail'));
+   -- The referenced observation already stores stream, sequence, source
+   -- time and quality. Keep the original readable detail object only.
+   details:=details||jsonb_build_array(item->'detail');
    first_at:=least(first_at,effective);last_at:=greatest(last_at,effective);
   end if;
   accepted:=accepted||jsonb_build_array(jsonb_build_object('item',item,'effective_at',effective,'clock_quality',quality,'offset',idx,'structural_id',sid));
   outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','stored'));
  end loop;
  result:=jsonb_build_object('schema_version',2,'device_id',d,'batch_id',bid,'items',outcomes);
- insert into monitor_v2.receipts(device_id,producer_key,batch_id,fingerprint,disposition,received_at) values(d,pk,bid,fingerprint,result,ts) returning id into rk;
+ insert into monitor_v2.receipts(device_id,producer_key,batch_id,fingerprint,disposition,received_at) values(d,pk,bid,fingerprint,result::text,ts) returning id into rk;
  -- An accepted observation always references its batch's block. A
  -- detail-free batch has an empty block, not an invented detail item.
  -- Receipt-only heartbeats/rejections/duplicates still need no block.
@@ -281,7 +284,7 @@ begin
  select * into prior from monitor_v2.receipts where device_id=p_device and batch_id=p_batch_id;
  if found then
   if prior.producer_key<>pk then raise exception 'recovery identity conflict' using errcode='22023';end if;
-  return prior.disposition;
+  return prior.disposition::jsonb;
  end if;
  select producer_key into fenced from monitor_v2.batch_fences where device_id=p_device and batch_id=p_batch_id;
  if found then

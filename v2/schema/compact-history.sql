@@ -105,7 +105,7 @@ begin
  then return jsonb_build_object('reset_required',true,'revision',current_revision::text,'retention_epoch',current_epoch::text);end if;
  with page as materialized (
   select o.producer_key,o.seq,o.source_ms,o.interval_start_ms,o.effective_at,o.observed_at,o.clock_quality,o.status,
-   o.policy_revision,o.receipt_key,o.cpu_pct,o.load1,o.mem_total_kb,o.mem_available_kb,o.temp_c,o.rx_bytes_delta,o.tx_bytes_delta,o.block_key,o.detail_offset
+   o.policy_revision,o.receipt_key,o.cpu_pct,o.load1,o.mem_total_kb,o.mem_available_kb,o.temp_c,o.rx_bytes_delta,o.tx_bytes_delta,o.detail_offset
   from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
   where p.device_id=p_device and o.stream_id=sc and o.effective_at>=p_from and o.effective_at<p_to
    and o.receipt_key<=snap and (p_since is null or o.receipt_key>p_since)
@@ -117,7 +117,7 @@ begin
   'rows',coalesce(jsonb_agg(jsonb_build_object('producer_key',producer_key::text,'seq',seq,'source_ms',source_ms,
     'interval_start_ms',interval_start_ms,'effective_at',effective_at,'observed_at',observed_at,'clock_quality',clock_quality,
     'status',status,'policy_revision',policy_revision,'revision',receipt_key::text,
-    'event',case when sc in (19,20) then (select b.items->visible.detail_offset->'detail' from monitor_v2.observation_blocks b where b.id=visible.block_key) end,
+    'event',case when sc in (19,20) then (select b.items->visible.detail_offset from monitor_v2.observation_blocks b where b.id=visible.receipt_key) end,
     'values',case sc when 1 then jsonb_build_object('cpu_pct',cpu_pct,'load1',load1)
      when 2 then jsonb_build_object('mem_total_kb',mem_total_kb,'mem_available_kb',mem_available_kb)
      when 3 then jsonb_build_object('rx_bytes_delta',rx_bytes_delta::text,'tx_bytes_delta',tx_bytes_delta::text)
@@ -168,9 +168,9 @@ grant execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,t
 
 create function monitor_v2.observation_detail(p_device uuid,p_producer bigint,p_stream text,p_seq bigint) returns jsonb
 language sql stable security invoker set search_path=pg_catalog as $$
- select case when o.structural_id is not null then jsonb_build_object('kind',sv.kind,'payload',sv.payload) else b.items->o.detail_offset->'detail' end
+ select case when o.structural_id is not null then jsonb_build_object('kind',sv.kind,'payload',sv.payload) else b.items->o.detail_offset end
  from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
- left join monitor_v2.observation_blocks b on b.id=o.block_key
+ left join monitor_v2.observation_blocks b on b.id=o.receipt_key and o.detail_offset is not null
  left join monitor_v2.structural_versions sv on sv.id=o.structural_id
  where p.device_id=p_device and p.id=p_producer and o.stream_id=monitor_v2.stream_code(p_stream) and o.seq=p_seq
 $$;

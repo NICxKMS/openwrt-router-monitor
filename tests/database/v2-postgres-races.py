@@ -895,7 +895,7 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(result)['compacted_blocks'],1)
         self.assertEqual(json.loads(replay),ack)
         retained=json.loads(self.sql(f"select items from monitor_v2.observation_blocks where id={key}"))
-        self.assertEqual(retained,[i if i['stream']=='logs' else None for i in original])
+        self.assertEqual(retained,[i if i.get('message')=='keep' else None for i in original])
         again=json.loads(self.sql(rpc('reclaim',self.device,5000)))
         self.assertEqual(again['compacted_blocks'],0)
         self.assertEqual(json.loads(self.sql(self.ingest(batch))),ack)

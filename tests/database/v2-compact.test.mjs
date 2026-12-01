@@ -45,7 +45,7 @@ test('atomic mixed stream ingestion, accepted-only blocks, exact replay',async()
  assert.equal(await count('observations'),4);
  assert.equal(await count('observation_blocks'),1);
  const block=(await q('select items from monitor_v2.observation_blocks'))[0].items;
- assert.deepEqual(block.map(x=>x.stream),['cpu','wifi']);
+ assert.deepEqual(block,[cpu().detail,{stations:[]}]);
  assert.equal((await q('select rx_bytes_delta::text n from monitor_v2.observations where stream_id=3'))[0].n,'18446744073709551615');
  await assert.rejects(ingest({...batch,sent_uptime_ms:61000}),/changed batch replay/);
  const partial=await ingest(envelope([cpu(),item('wifi',2,60000,{detail:{stations:[]}})]));
@@ -124,7 +124,7 @@ test('reclaim removes expired mixed-block detail without shifting retained offse
  const rk=(await q('select id from monitor_v2.receipts where batch_id=$1',[mixed.batch_id]))[0].id;
  const pk=(await q('select id from monitor_v2.producers where boot_id=$1 and producer_id=$2',[b,g]))[0].id;
  const original=(await q('select items from monitor_v2.observation_blocks where id=$1',[rk]))[0].items;
- const survivor=original.find(x=>x.stream==='logs');
+ const survivor=original.find(x=>x.message===log.detail.message);
  const offset=original.indexOf(survivor);
  await db.exec('reset role');
  await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where id=$1",[rk]);
@@ -413,10 +413,10 @@ test('structural heartbeats share immutable boot-scoped versions; logs stay out 
  await ingest(next);
  assert.equal((await q('select count(id)::int n from monitor_v2.structural_versions where boot_id=$1',[b]))[0].n,2);
  const key=(await q('select id from monitor_v2.producers where boot_id=$1',[b]))[0].id;
- const refs=await q('select seq,structural_id,block_key from monitor_v2.observations where producer_key=$1 and stream_id=18 order by seq',[key]);
+ const refs=await q('select seq,structural_id,detail_offset from monitor_v2.observations where producer_key=$1 and stream_id=18 order by seq',[key]);
  assert.equal(refs[0].structural_id,refs[1].structural_id);
  assert.notEqual(refs[1].structural_id,refs[2].structural_id);
- assert.ok(refs.every(r=>r.block_key===null));
+ assert.ok(refs.every(r=>r.detail_offset===null));
  assert.equal((await q('select summary from monitor_v2.device_live where device_id=$1',[device]))[0].summary.logs,undefined);
  const detail=async seq=>(await q("select monitor_v2.observation_detail($1,$2,'structural',$3) result",[device,key,seq]))[0].result;
  assert.deepEqual(await detail(1),{kind:'package_dependencies',payload:{packages:['fixture']}});
@@ -519,9 +519,9 @@ test('bounded diagnostic count cap preserves newest records and exact receipts',
  assert.deepEqual(await rows(),Array.from({length:53},(_,i)=>i+3));
  await q('select monitor_v2.reclaim($1,5000)',[device]);
  assert.deepEqual(await rows(),Array.from({length:50},(_,i)=>i+6));
- const retained=(await q('select b.items,o.detail_offset from monitor_v2.observations o join monitor_v2.observation_blocks b on b.id=o.block_key where o.producer_key=$1 and o.stream_id=21 and o.seq=6',[key]))[0];
+ const retained=(await q('select b.items,o.detail_offset from monitor_v2.observations o join monitor_v2.observation_blocks b on b.id=o.receipt_key and o.detail_offset is not null where o.producer_key=$1 and o.stream_id=21 and o.seq=6',[key]))[0];
  assert.equal(retained.items[0],null);
- assert.equal(retained.items[retained.detail_offset].detail.snapshot.fixture,6);
+ assert.equal(retained.items[retained.detail_offset].snapshot.fixture,6);
  assert.deepEqual(await ingest(first),ack);
  const rebatch=await ingest(envelope([first.items[0]],{boot_id:b,producer_id:g}));
  assert.equal(rebatch.items[0].reason,'pruned_identity');

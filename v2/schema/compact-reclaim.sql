@@ -39,9 +39,9 @@ begin
   delete from monitor_v2.observations o using victims v,floors f
   where (o.producer_key,o.stream_id,o.seq)=(v.producer_key,v.stream_id,v.seq)
   and (f.producer_key,f.stream_id)=(v.producer_key,v.stream_id)
-  returning o.producer_key,o.stream_id,o.seq,o.block_key
+  returning o.producer_key,o.stream_id,o.seq,o.receipt_key,o.detail_offset
  ), affected as materialized (
-  select distinct block_key from deleted where block_key is not null
+  select distinct receipt_key as block_key from deleted where detail_offset is not null
  ), survivors as materialized (
   -- All data-changing CTEs share the original snapshot. Exclude exactly
   -- the rows returned by DELETE rather than assuming its writes are visible.
