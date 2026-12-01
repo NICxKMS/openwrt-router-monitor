@@ -21,7 +21,7 @@ Scope: this repository. It owns the router monitoring packages and web applicati
 - Credentials: random 256-bit bearer tokens, SHA-256 hashes in PostgreSQL, short-lived one-use enrollment, explicit revocation/rotation. Never log tokens.
 - Follow the pinned [firmware observability contract](docs/collectors.md#jidu6111-observability-integration); never activate firmware memory-accounting markers, controllers, diagnostic sysctls or counter resets. Runtime state and bounded queues are /tmp only. Reading diagnostic files must use allowlists, size limits and timeouts; never write debugfs settings.
 - Tests must distinguish fixture simulation, host measurements and actual-router evidence. Do not claim deployment or device benchmarks without evidence.
-- Use docs/implementation-checklist.md and docs/decisions.md for progress and design decisions. Update actual limitations as features are implemented.
+- Use docs/implementation-checklist.md and docs/decisions.md for general progress and design decisions. Keep actual limitations synchronized.
 - Validation: pnpm test, pnpm typecheck, pnpm build, Python unittest for shell fixtures, PostgreSQL integration harness, and router benchmark on hardware when available.
 
 ## Delivery status

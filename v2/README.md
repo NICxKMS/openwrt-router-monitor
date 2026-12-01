@@ -7,7 +7,7 @@ reconciled before integrated release. No combined validation claimed.
 This checkpoint is an isolated implementation, not a deployable V2 runtime.
 The experimental Worker gateway is implemented but disabled by default.
 The experimental procd router runtime and separate V2 dashboard workspace are opt-in; no existing deployment or live migration invokes V2.
-See [living progress report](../docs/v2-progress.md) for current status, evidence and next steps.
+For continuation, read the [handoff](../docs/v2-handoff.md), [final plan](../docs/v2-final-plan.md), [living progress report](../docs/v2-progress.md) and [remaining objectives](../docs/v2-remaining-objectives.md). The progress resume header and objective register supersede historical checkpoint wording in this README.
 
 ## Selected compact candidate
 
