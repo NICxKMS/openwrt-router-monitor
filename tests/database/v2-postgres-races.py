@@ -894,7 +894,10 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual({f['name'] for f in functions if f['owner']},{
             'stream_code','stream_name','tier_span','tier_bucket_end','tier_cutoff','billing_bounds',
             'traffic_summary','monthly_usage_summary','current_structure','diagnostic_status',
-            'raw_history','rollup_history','observation_detail','diagnostic_result'})
+            'raw_history','rollup_history','observation_detail','diagnostic_result','device_export_page'})
+        exports=[f for f in functions if f['name']=='device_export_page']
+        self.assertEqual([(f['signature'],f['definer'],f['owner'],f['service']) for f in exports],
+                         [('uuid, text, jsonb, jsonb, integer',False,True,False)])
         self.assertEqual(self.sql("select has_schema_privilege('anon','monitor_v2','USAGE'),has_schema_privilege('authenticated','monitor_v2','CREATE')"),'f|f')
         self.assertEqual(self.sql("""select has_column_privilege('authenticated','monitor_v2.receipts','fingerprint','SELECT'),
             has_column_privilege('authenticated','monitor_v2.receipts','disposition','SELECT'),

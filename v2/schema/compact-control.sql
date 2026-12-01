@@ -507,3 +507,82 @@ begin
 end $$;
 revoke execute on function monitor_v2.set_alert_rule(uuid,uuid,text,boolean,double precision,double precision,integer,integer),monitor_v2.ack_alert(uuid,uuid,uuid),monitor_v2.evaluate_alerts(uuid,bigint,bigint,timestamptz),monitor_v2.maintain_alerts(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.set_alert_rule(uuid,uuid,text,boolean,double precision,double precision,integer,integer),monitor_v2.ack_alert(uuid,uuid,uuid),monitor_v2.evaluate_alerts(uuid,bigint,bigint,timestamptz),monitor_v2.maintain_alerts(uuid,timestamptz) to service_role;
+-- Owner-visible retained device export, without additional persistent data.
+-- Each page is a read-only statement snapshot, not an MVCC backup across
+-- requests. Telemetry revision/retention changes require restart. Mutable
+-- control metadata is explicitly per-page, not transactionally frozen.
+create function monitor_v2.device_export_page(p_device uuid,p_section text,p_after jsonb default null,p_snapshot jsonb default null,p_limit integer default 100)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare
+ snap jsonb; source text; columns text; predicate text; keys text[]; types text[];
+ cursor_sql text; order_sql text; compare_sql text; sql text;
+ page jsonb:='[]'; last_key jsonb; r record; data jsonb; n integer:=0; total_bytes integer:=0;
+ cap integer; more boolean:=false;
+begin
+ if p_device is null or p_section is null or p_limit is null or p_limit not between 1 and 100
+   or (p_after is not null and (jsonb_typeof(p_after)<>'array' or p_snapshot is null or octet_length(p_after::text)>1024))
+   or (p_snapshot is not null and (jsonb_typeof(p_snapshot)<>'object' or octet_length(p_snapshot::text)>1024))
+ then raise exception 'invalid export request' using errcode='22023';end if;
+ -- Explicit RLS owner check precedes all section access. No service-only
+ -- credentials, internal fingerprints, fences or notification payloads.
+ if not exists(select 1 from monitor_v2.devices where id=p_device)
+ then raise exception 'device not owned' using errcode='42501';end if;
+ select jsonb_build_object('active_producer',l.active_producer_key::text,'state_revision',l.state_revision::text,
+ 'revision',l.commit_revision::text,'retention_epoch',l.retention_epoch::text)
+ into snap from monitor_v2.device_live l where l.device_id=p_device;
+ snap:=coalesce(snap,'{"unregistered":true}'::jsonb);
+ -- All table names, columns, joins, predicates, cursor expressions and
+ -- SQL types below are constants, not derived from request strings.
+ predicate:='t.device_id=$1';cap:=p_limit;
+ case p_section
+ when 'device' then source:='monitor_v2.devices t';columns:='t.id,t.name';predicate:='t.id=$1';keys:=array['id'];types:=array['uuid'];
+ when 'producers' then source:='monitor_v2.producers t';columns:='t.id,t.device_id,t.boot_id,t.producer_id';keys:=array['id'];types:=array['bigint'];
+ when 'receipts' then source:='monitor_v2.receipts t';columns:='t.id,t.device_id,t.producer_key,t.received_at';keys:=array['id'];types:=array['bigint'];
+ when 'observations' then
+  source:='monitor_v2.observations t join monitor_v2.producers p on p.id=t.producer_key';predicate:='p.device_id=$1';
+  columns:='t.producer_key,t.stream_id,t.seq,t.source_ms,t.interval_start_ms,t.policy_revision,t.interval_start_at,t.observed_at,t.effective_at,t.clock_quality,t.status,t.receipt_key,t.detail_offset,t.structural_id,t.cpu_pct,t.load1,t.mem_total_kb,t.mem_available_kb,t.temp_c,t.rx_bytes_delta,t.tx_bytes_delta';
+  keys:=array['producer_key','stream_id','seq'];types:=array['bigint','smallint','bigint'];
+ when 'detail_blocks' then
+  source:='monitor_v2.observation_blocks t join monitor_v2.receipts r on r.id=t.id';columns:='t.id,t.first_effective_at,t.last_effective_at,t.items';predicate:='r.device_id=$1';
+  keys:=array['id'];types:=array['bigint'];cap:=least(p_limit,8);
+ when 'structures' then source:='monitor_v2.structural_versions t';columns:='t.id,t.device_id,t.boot_id,t.kind,t.payload';keys:=array['id'];types:=array['bigint'];cap:=least(p_limit,32);
+ when 'live' then source:='monitor_v2.device_live t';columns:='t.device_id,t.active_producer_key,t.state_revision,t.structure_revision,t.commit_revision,t.retention_epoch,t.last_receipt_at,t.last_active_receipt_at,t.registered_at,t.summary';keys:=array['device_id'];types:=array['uuid'];
+ when 'latest_collectors' then source:='monitor_v2.collector_latest t';columns:='t.device_id,t.stream_id,t.producer_key,t.seq,t.source_ms,t.interval_start_ms,t.observed_at,t.effective_at,t.clock_quality,t.status,t.policy_revision,t.commit_revision,t.values_json,t.detail';keys:=array['stream_id'];types:=array['smallint'];cap:=least(p_limit,8);
+ when 'latest_structures' then source:='monitor_v2.structural_latest t';columns:='t.device_id,t.kind,t.structural_id,t.producer_key,t.seq,t.source_ms,t.effective_at,t.commit_revision';keys:=array['kind'];types:=array['text'];
+ when 'rollups' then source:='monitor_v2.metric_rollups t';columns:='t.device_id,t.stream_id,t.resolution,t.bucket,t.commit_revision,t.sample_count,t.valid_status_count,t.gauge_min,t.gauge_max,t.gauge_sum,t.gauge_count,t.secondary_min,t.secondary_max,t.secondary_sum,t.secondary_count,t.cpu_duration_ms,t.cpu_weighted_sum,t.rx_sum,t.tx_sum,t.rx_count,t.tx_count,t.rx_interval_ms,t.tx_interval_ms';keys:=array['stream_id','resolution','bucket'];types:=array['smallint','text','timestamptz'];
+ when 'billing_buckets' then source:='monitor_v2.traffic_buckets t';columns:='t.device_id,t.bucket,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms,t.rx_wall,t.tx_wall,t.rx_wall_limited,t.tx_wall_limited';keys:=array['scope','bucket'];types:=array['text','timestamptz'];
+ when 'billing_boundaries' then source:='monitor_v2.traffic_boundary t';columns:='t.device_id,t.boot_id,t.boot_key,t.start_ms,t.start_at,t.end_at,t.duration_ms,t.rx_bytes,t.tx_bytes,t.wan_rx_bytes,t.wan_tx_bytes,t.usbwan_rx_bytes,t.usbwan_tx_bytes';keys:=array['boot_key','start_ms','duration_ms','start_at','end_at'];types:=array['bigint','bigint','bigint','timestamptz','timestamptz'];
+ when 'billing_unallocated' then source:='monitor_v2.traffic_unallocated t';columns:='t.device_id,t.received_day,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms';keys:=array['scope','received_day'];types:=array['text','date'];
+ when 'billing_policies' then source:='monitor_v2.billing_policies t';columns:='t.device_id,t.revision,t.start_day,t.timezone,t.effective_at,t.quota_gb';keys:=array['revision'];types:=array['bigint'];
+ when 'alert_rules' then source:='monitor_v2.alert_rules t';columns:='t.device_id,t.metric,t.enabled,t.threshold,t.hysteresis,t.duration_s,t.max_gap_s';keys:=array['metric'];types:=array['text'];
+ when 'alert_incidents' then source:='monitor_v2.alert_incidents t';columns:='t.device_id,t.id,t.metric,t.opened_at,t.resolved_at,t.acknowledged_at,t.value';keys:=array['id'];types:=array['uuid'];
+ when 'diagnostic_requests' then source:='monitor_v2.diagnostic_requests t';columns:='t.device_id,t.id,t.kind,t.created_at,t.expires_at,t.producer_key,t.claimed_ms,t.completed_at,t.result_seq,t.cancelled_at,t.failed_at,t.failure_reason';keys:=array['id'];types:=array['uuid'];
+ else raise exception 'invalid export section' using errcode='22023';
+ end case;
+ if p_after is not null and (jsonb_array_length(p_after)<>cardinality(keys) or exists(select 1 from jsonb_array_elements(p_after) j where jsonb_typeof(j)<>'string'))
+ then raise exception 'invalid export cursor' using errcode='22023';end if;
+ if p_snapshot is not null and p_snapshot<>snap then
+  return jsonb_build_object('device_id',p_device,'section',p_section,'snapshot',snap,'reset_required',true);
+ end if;
+ select string_agg(format('t.%I::text',k),',' order by ord),string_agg(format('t.%I',k),',' order by ord),
+ string_agg(format('($2->>%s)::%s',ord-1,types[ord]),',' order by ord)
+ into cursor_sql,order_sql,compare_sql from unnest(keys) with ordinality v(k,ord);
+ sql:=format('select jsonb_build_array(%s) cursor, (select to_jsonb(r) from (select %s) r) data from %s where %s and ($2 is null or (%s)>(%s)) order by %s limit $3',cursor_sql,columns,source,predicate,order_sql,compare_sql,order_sql);
+ for r in execute sql using p_device,p_after,cap+1 loop
+  if n>=cap then more:=true;exit;end if;
+  -- Top-level SQL numerics are encoded as decimal strings; raw wire detail
+  -- retains its existing typed JSON encoding (including exact byte strings).
+  select jsonb_object_agg(k,case when jsonb_typeof(v)='number' then to_jsonb(v#>>'{}') else v end) into data
+   from jsonb_each(r.data) as e(k,v);
+  if octet_length(data::text)>1048576 then raise exception 'export record exceeds page size' using errcode='22023';end if;
+  if total_bytes+octet_length(data::text)>1048576 then more:=true;exit;end if;
+  total_bytes:=total_bytes+octet_length(data::text);
+  page:=page||jsonb_build_array(data);last_key:=r.cursor;n:=n+1;
+ end loop;
+ return jsonb_build_object('device_id',p_device,'section',p_section,'snapshot',snap,'reset_required',false,
+  'observed_at',statement_timestamp(),'rows',page,'next',case when more then last_key end,'has_more',more,
+  'numeric_encoding','top-level SQL numbers are decimal strings; nested wire JSON preserves its original encoding',
+  'consistency','telemetry revision guarded; mutable control rows observed per page; not a database backup');
+end $$;
+revoke execute on function monitor_v2.device_export_page(uuid,text,jsonb,jsonb,integer) from public,anon,service_role;
+grant execute on function monitor_v2.device_export_page(uuid,text,jsonb,jsonb,integer) to authenticated;

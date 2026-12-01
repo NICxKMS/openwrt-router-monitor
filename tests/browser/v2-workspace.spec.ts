@@ -27,6 +27,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
  const producerA='9007199254740993',producerB='9007199254740994';
  let erased=false,eraseAttempts:unknown[]=[];
+ let exportReads=0;
  const eraseChallenge='50000000-0000-4000-8000-000000000003';
  let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
  const maxCounter='18446744073709551615';
@@ -78,6 +79,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     data=[{producer_key:left?producerA:producerB,seq:1,source_ms:310000,interval_start_ms:300000,status:1,cpu_pct:left?0:20},{producer_key:left?producerA:producerB,seq:2,source_ms:320000,interval_start_ms:310000,status:1,cpu_pct:left?10:40}];
    }
    else if(path.endsWith('/collector_latest')){expect(new URL(r.url()).searchParams.get('select')).toBe('detail');data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health}:{detail:{cores:[25,26]}};}
+   else if(path.endsWith('/rpc/device_export_page')){
+    const args=r.postDataJSON(),snap={active_producer:producerA,state_revision:'7',revision:'9007199254740995',retention_epoch:'7'};
+    expect(args.p_device).toBe(device);expect(args.p_limit).toBe(100);expect(args.p_after).toBeNull();
+    expect(args.p_snapshot).toEqual(exportReads===0?null:snap);exportReads++;
+    data={device_id:device,section:args.p_section,snapshot:snap,reset_required:false,observed_at:now,rows:[{rx_bytes:maxCounter,tx_bytes:'0'}],has_more:false,next:null};
+   }
    else if(path.endsWith('/rpc/observation_detail')){
     const args=r.postDataJSON();
     data=args.p_stream==='hardware'?hardwareDetail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
@@ -380,6 +387,20 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Settings');
  await page.getByRole('button',{name:'Hide credential'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveCount(0);
+ expect(exportReads).toBe(0);expect(loaded('V2DeviceExport')).toBe(false);
+ await page.getByRole('button',{name:'Open retained data export'}).click();
+ await expect(page.getByRole('heading',{name:'Export retained router data'})).toBeVisible();
+ expect(exportReads).toBe(0);
+ const retainedFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Start retained data export'}).click();
+ const records=(await readFile((await (await retainedFile).path())!,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+ expect(records[0]).toMatchObject({type:'manifest',device,part:1});
+ expect(records.at(-1)).toMatchObject({type:'footer',complete:true,continuation:null});
+ expect(records[1].rows[0]).toEqual({rx_bytes:maxCounter,tx_bytes:'0'});
+ expect(exportReads).toBe(records[0].sections.length);
+ await expect(page.getByText(/verify that your browser saved it/)).toBeVisible();
+ await audit(page,'Retained export');
+ await page.getByRole('button',{name:'Close retained data export'}).click();
  const rotate=page.getByRole('button',{name:'Rotate device token',exact:true});
  await rotate.focus();
  await page.keyboard.press('Enter');

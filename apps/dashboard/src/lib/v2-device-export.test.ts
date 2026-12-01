@@ -1,0 +1,52 @@
+import {describe,it,expect,vi} from 'vitest';
+import {beginDeviceExport,exportSections,writeDeviceExportPart} from './v2-device-export';
+const device='00000000-0000-4000-8000-000000000001',snapshot={active_producer:'9007199254740993',state_revision:'7',revision:'9007199254740994',retention_epoch:'2'};
+const readPage=(args:Record<string,unknown>,extra:Record<string,unknown>={})=>({device_id:device,section:args.p_section,snapshot,reset_required:false,observed_at:'2026-12-01T00:00:00Z',rows:[{rx_bytes:'18446744073709551615',tx_bytes:'0',missing:null}],has_more:false,next:null,...extra});
+describe('bounded retained device export',()=>{
+ it('preserves section manifest, exact strings and complete footer only at the last section',async()=>{
+  const load=vi.fn(async args=>readPage(args)),lines:string[]=[];
+  const r=await writeDeviceExportPart(beginDeviceExport(device),load,async v=>{lines.push(v);},new AbortController().signal);
+  expect(r.complete).toBe(true);expect(r.reads).toBe(exportSections.length);
+  expect(load.mock.calls[0][0]).toMatchObject({p_snapshot:null,p_after:null,p_limit:100});
+  expect(load.mock.calls[1][0]).toMatchObject({p_snapshot:snapshot,p_after:null});
+  const entries=lines.map(x=>JSON.parse(x));
+  expect(entries[0].type).toBe('manifest');expect(entries[1].rows[0]).toEqual({rx_bytes:'18446744073709551615',tx_bytes:'0',missing:null});
+  expect(entries.at(-1)).toMatchObject({type:'footer',complete:true,continuation:null,snapshot});
+ });
+ it('resumes an exact cursor and never advances incomplete sections',async()=>{
+  const load=vi.fn(async args=>readPage(args,args.p_after?{}:{has_more:true,next:['9007199254740993']}));
+  const lines:string[]=[];
+  const first=await writeDeviceExportPart(beginDeviceExport(device),load,async v=>{lines.push(v);},new AbortController().signal,{reads:1,bytes:8*1024*1024});
+  expect(first.complete).toBe(false);expect(first.state.section).toBe(0);expect(first.state.cursor).toEqual(['9007199254740993']);
+  const next=await writeDeviceExportPart(first.state,load,async v=>{lines.push(v);},new AbortController().signal,{reads:1,bytes:8*1024*1024});
+  expect(load.mock.calls[1][0]).toMatchObject({p_snapshot:snapshot,p_after:['9007199254740993']});
+  expect(next.state.section).toBe(1);expect(next.state.counts.device).toBe(2);expect(next.state.id).toBe(first.state.id);
+ });
+ it('refuses snapshot drift, nonprogressing cursor and wrong scope',async()=>{
+  const initial=beginDeviceExport(device);
+  await expect(writeDeviceExportPart(initial,async a=>readPage(a,{device_id:'wrong'}),async()=>{},new AbortController().signal)).rejects.toThrow(/Unexpected/);
+  await expect(writeDeviceExportPart(initial,async a=>readPage(a,{reset_required:true}),async()=>{},new AbortController().signal)).rejects.toThrow(/changed/);
+  await expect(writeDeviceExportPart(initial,async a=>readPage(a,{has_more:true,next:['1']}),async()=>{},new AbortController().signal)).rejects.toThrow(/continuation/);
+  expect(initial.section).toBe(0);expect(initial.snapshot).toBeNull();
+ });
+ it('never writes completion after cancellation or writer failure',async()=>{
+  const controller=new AbortController(),lines:string[]=[];
+  await expect(writeDeviceExportPart(beginDeviceExport(device),async a=>{controller.abort();return readPage(a);},async v=>{lines.push(v);},controller.signal)).rejects.toThrow();
+  expect(lines).toHaveLength(1);expect(lines[0]).not.toContain('"type":"footer"');
+  const state=beginDeviceExport(device);
+  await expect(writeDeviceExportPart(state,async a=>readPage(a),async v=>{if(v.includes('"type":"page"'))throw new Error('Disk full');},new AbortController().signal)).rejects.toThrow('Disk full');
+  expect(state.section).toBe(0);expect(state.counts).toEqual({});
+ });
+});
+
+it('defers a page without advancing its cursor when the part byte budget is exhausted',async()=>{
+ const load=vi.fn(async(args:Record<string,unknown>)=>readPage(args,{rows:[{message:'x'.repeat(900000)}]}));
+ const lines:string[]=[];
+ const first=await writeDeviceExportPart(beginDeviceExport(device),load,async v=>{lines.push(v);},new AbortController().signal,{reads:64,bytes:2*1024*1024});
+ expect(first.complete).toBe(false);expect(first.state.section).toBe(2);
+ expect(first.reads).toBe(3);
+ expect(first.bytes).toBeLessThanOrEqual(2*1024*1024);
+ const next=await writeDeviceExportPart(first.state,load,async()=>{},new AbortController().signal,{reads:1,bytes:2*1024*1024});
+ expect(next.state.section).toBe(3);
+ expect(load.mock.calls[2][0]).toEqual(load.mock.calls[3][0]);
+});
