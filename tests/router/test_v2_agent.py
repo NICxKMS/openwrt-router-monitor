@@ -6,6 +6,8 @@ import os
 import signal
 from pathlib import Path
 import subprocess
+import tempfile
+import hashlib
 import unittest
 import test_envelope
 
@@ -69,17 +71,30 @@ printf 'cpu 60000 12 4096 k\nmemory 60000 12 1024 k\ntraffic 60000 12 4096 a\nwi
         token=config/'token';token.write_text('nxd_'+'a'*64+'\nhttps://fixture.example.org\n11111111-1111-4111-8111-111111111111\n')
         token.chmod(0o600)
         self.fixture.write_tool('uci',r"""#!/bin/sh
+# All operations below affect only this fixture's staged UCI directory.
+if [ "$1" = -t ];then
+    case "$3" in set|commit)exit 0;;*)exit 1;;esac
+fi
 case "$*" in
+ *nicx-telemetry.main.protocol_version) echo 2;;
  *nicx-telemetry.main.enabled) echo 1;;
  *nicx-telemetry.main.endpoint) echo https://fixture.example.org;;
  *nicx-telemetry.main.device_id) echo 11111111-1111-4111-8111-111111111111;;
  *nicx-telemetry.main.logs_enabled) [ -e "$NICX_STATE/fixture-logs-on" ] && echo 1 || echo 0;;
  *nicx-telemetry.main.diagnostics_enabled|*nicx-telemetry.main.v2_remote_diagnostics) echo 0;;
  *nicx-telemetry.main.v2_traffic_enabled) echo 1;;
+ *nicx-telemetry.main.v2_cpu_enabled) [ -e "$NICX_STATE/fixture-cpu-enabled" ] && echo 1 || echo 0;;
+ *nicx-telemetry.main.v2_wifi_enabled) [ -e "$NICX_STATE/fixture-wifi-enabled" ] && echo 1 || echo 0;;
  *nicx-telemetry.main.v2_*_enabled) echo 0;;
  *nicx-telemetry.main.buffer_kb) echo 1024;;
  *)exit 1;;
 esac
+""")
+        # Do not allow RPC tests to call a real service manager.
+        self.fixture.env['NICX_SERVICE_SCRIPT']=str(self.fixture.bin/'fixture-service')
+        self.fixture.write_tool('fixture-service',"""#!/bin/sh
+[ "$1" = start ] || exit 1
+printf 'start\n' >> "$NICX_STATE/fixture-service-calls"
 """)
         if logs:(root/'fixture-logs-on').touch()
         self.fixture.write_tool('logread',"""#!/usr/bin/env python3
@@ -90,57 +105,149 @@ root=Path(os.environ['NICX_STATE'])
 print('Wed Nov 25 10:00:00 2026 daemon.err kernel: fixture log',flush=True)
 while True:time.sleep(.1)
 """)
-        self.fixture.write_tool('curl',"""#!/usr/bin/env python3
-import gzip,json,os,sys
+        self.fixture.write_tool('curl',r"""#!/usr/bin/env python3
+import gzip,hashlib,json,os,sys
 from pathlib import Path
 root=Path(os.environ['NICX_STATE'])
 args=sys.argv[1:];path=args[-1].rsplit('/',1)[-1]
 output=Path(args[args.index('--output')+1])
 raw=Path(args[args.index('--data-binary')+1][1:]).read_bytes()
-if raw.startswith(b'\\x1f\\x8b'):raw=gzip.decompress(raw)
+if raw.startswith(b'\x1f\x8b'):raw=gzip.decompress(raw)
 body=json.loads(raw)
+def trace(outcome):
+    event={'path':path,'clock':int((root/'fixture-clock').read_text()),'outcome':outcome,
+           'batch_id':body.get('batch_id'),'challenge':body.get('challenge'),
+           'producer_id':body.get('producer_id'),'sha256':hashlib.sha256(raw).hexdigest(),
+           'items':[[i['stream'],i['seq']] for i in body.get('items',[])]}
+    with (root/'fixture-requests.jsonl').open('a') as f:f.write(json.dumps(event)+'\n')
 def respond(data,code=200):
-    output.write_text(json.dumps(data));print(code,end='')
-if path=='registration-challenge':
-    respond({'challenge':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'})
+    output.write_text(json.dumps(data));trace(code);print(code,end='')
+def lost():
+    trace('lost');sys.exit(7)
+def flag(name):return (root/('fixture-'+name)).exists()
+def store(file,data):
+    tmp=file.with_suffix('.new');tmp.write_text(json.dumps(data));tmp.replace(file)
+def load(file,default):
+    return json.loads(file.read_text()) if file.exists() else default
+registration=root/'fixture-registration.json'
+reg=load(registration,{'issued':0,'confirmed':0,'challenge':None})
+ledger=root/'fixture-server.json'
+state=load(ledger,{'receipts':{},'items':{},'attempts':[],'bytes':0,'tx_bytes':0,'fences':[]})
+state.setdefault('fences',[])
+state.setdefault('tx_bytes',0)
+if flag('credentials-rejected'):
+    respond({'error':'invalid_credential'},401);sys.exit(0)
+if path=='credential-check':
+    respond({'ok':True,'protocol_version':2})
+elif path=='registration-challenge':
+    if flag('registration-quota'):
+        respond({'error':'registration_daily_quota'},429);sys.exit(0)
+    reg['issued']+=1
+    reg['challenge']='aaaaaaaa-aaaa-4aaa-8aaa-'+format(reg['issued'],'012x')
+    store(registration,reg);respond({'challenge':reg['challenge']})
 elif path=='register':
+    if body.get('challenge')!=reg['challenge'] or reg['challenge'] is None:
+        respond({'error':'invalid_challenge'},400);sys.exit(0)
+    reg['confirmed']+=1;reg['challenge']=None;store(registration,reg)
+    if flag('register-lost-once'):
+        (root/'fixture-register-lost-once').unlink();lost()
     respond({'schema_version':2,'active':True,'producer_key':'1'})
 elif path=='telemetry':
     bid=body['batch_id']
-    ledger=root/'fixture-server.json'
-    state=json.loads(ledger.read_text()) if ledger.exists() else {'receipts':{},'items':{},'attempts':[],'bytes':0}
+    if flag('telemetry-rate-limit'):
+        respond({'error':'rate_limited'},429);sys.exit(0)
+    if bid in state['fences']:
+        respond({'error':'batch_abandoned'},400);sys.exit(0)
+    if any(i['stream']=='cpu' and i.get('values',{}).get('cpu_pct',0)>100 for i in body['items']):
+        respond({'error':'validation_failed'},400);sys.exit(0)
     state['attempts'].append(bid)
     if bid not in state['receipts']:
         receipt={'schema_version':2,'device_id':body['device_id'],'batch_id':bid,'items':[]}
         for item in body['items']:
             key=body['producer_id']+':'+item['stream']+':'+str(item['seq'])
             duplicate=key in state['items']
+            if not duplicate and flag('capacity-reject') and item['stream']!='traffic':
+                receipt['items'].append({'stream':item['stream'],'seq':item['seq'],'status':'rejected','reason':'capacity_priority'})
+                continue
             if not duplicate:
                 state['items'][key]=item
-                if item['stream']=='traffic':state['bytes']+=int(item['values']['rx_bytes_delta'])
+                if item['stream']=='traffic':
+                    state['bytes']+=int(item['values']['rx_bytes_delta'])
+                    state['tx_bytes']+=int(item['values']['tx_bytes_delta'])
             receipt['items'].append({'stream':item['stream'],'seq':item['seq'],'status':'duplicate' if duplicate else 'stored'})
         state['receipts'][bid]=receipt
-    tmp=ledger.with_suffix('.new');tmp.write_text(json.dumps(state));tmp.replace(ledger)
-    if (root/'fixture-lose-reply').exists():
-        sys.exit(7)
-    respond(state['receipts'][bid])
+    store(ledger,state)
+    if flag('lose-reply'):lost()
+    if flag('wrong-ack-once'):
+        (root/'fixture-wrong-ack-once').unlink()
+        respond({**state['receipts'][bid],'batch_id':body['boot_id']})
+    else:respond(state['receipts'][bid])
 elif path=='recover-batch':
-    state=json.loads((root/'fixture-server.json').read_text())
-    respond(state['receipts'].get(body['batch_id'],{'schema_version':2,'device_id':body['device_id'],'batch_id':body['batch_id'],'abandoned':True}))
+    bid=body['batch_id']
+    if flag('wrong-fence'):
+        respond({'schema_version':2,'device_id':body['device_id'],'batch_id':body['boot_id'],'abandoned':True})
+    elif bid in state['receipts']:
+        respond(state['receipts'][bid])
+    else:
+        if bid not in state['fences']:state['fences'].append(bid)
+        store(ledger,state)
+        respond({'schema_version':2,'device_id':body['device_id'],'batch_id':bid,'abandoned':True})
 else:respond({'error':'unexpected_fixture_call'},400)
 """)
         (root/'fixture-clock').write_text('120000\n')
         command=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         body=r"""
 . "$NICX_LIB/agent-v2.sh"
-v2_now(){ read -r now_ms < "$root/fixture-clock";uptime=$((now_ms/1000)); }
+v2_now(){
+    read -r now_ms < "$root/fixture-clock";uptime=$((now_ms/1000))
+    # A deliberately tiny synthetic spool exercises the real eviction and
+    # pinned-record paths without stressing machine resources.
+    if [ -e "$root/fixture-small-spool" ] && [ "${spool_ceiling:-0}" -gt 16384 ];then
+      spool_ceiling=16384;queue_limit=16384
+    fi
+}
 # Standalone BusyBox ash may prefer its own logread applet over PATH.
 v2_reader_logread(){ exec "$root/bin/logread" -f; }
 v2_structural_scan(){ return 0; }
+# Keep the fault matrix on an exact two-stream workload; structural
+# publication has dedicated native receipt/restart tests.
+if [ -e "$NICX_STATE/fixture-fast-ticks" ];then v2_structural_finish(){ return 0; };fi
+# The synthetic clock controls retry deadlines, independent of wall time.
+sleep(){
+    if [ "$1" = 1 ] && [ -e "$root/fixture-fast-ticks" ];then command sleep 0.08
+    else command sleep "$@";fi
+}
 v2_capture(){
     v2_now
-    [ "$1" = traffic ] || return 1
-    v2_emit traffic "$now_ms" "$((now_ms-10000))" valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"7"}'
+    case "$1" in
+      traffic)
+        local begin=$((now_ms-10000)) prior
+        if [ -e "$root/fixture-fast-ticks" ];then
+          # Synthetic monotonic counter source supplies nonoverlapping
+          # intervals even when the test advances by nonuniform amounts.
+          if [ -r "$root/fixture-traffic-last" ];then
+            read -r prior < "$root/fixture-traffic-last" || return 1
+            [ "$now_ms" -gt "$prior" ] || return 0
+            begin=$prior
+          fi
+          printf '%s\n' "$now_ms" > "$root/fixture-traffic-last" || return 1
+        fi
+        v2_emit traffic "$now_ms" "$begin" valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"7"}';;
+      cpu)
+        local cpu=10
+        if [ -e "$root/fixture-poison-once" ];then cpu=999;rm -f "$root/fixture-poison-once";fi
+        v2_emit cpu "$now_ms" "$((now_ms-10000))" valid ",\"values\":{\"cpu_pct\":$cpu,\"load1\":1}";;
+      *)return 1;;
+    esac
+}
+# Preserve the real slow scheduler and publication path. Only the physical
+# Wi-Fi source is replaced by a synthetic observation.
+collect_wifi(){
+    : > "$root/fixture-slow-entered"
+    while [ -e "$root/fixture-slow-block" ];do command sleep 0.05;done
+    if [ -e "$root/fixture-slow-fail-once" ];then rm -f "$root/fixture-slow-fail-once";return 1;fi
+    v2_now
+    printf '{"wifi":{"available":true,"radios":[]},"wifi_uptime_s":%s}\n' "$uptime" > "$STATE/wifi.json"
 }
 v2_main
 """
@@ -160,6 +267,256 @@ v2_main
             self.addCleanup(cleanup)
             return proc
         return start,root/'v2'
+
+    def fault_runtime(self,seed):
+        start,state=self.runtime_fixture()
+        (self.state/'fixture-fast-ticks').touch()
+        root=self.state
+        def retain_failure():
+            result=getattr(self._outcome,'result',None)
+            if result is None or not any(test is self for test,_ in result.failures+result.errors):return
+            out=Path(tempfile.mkdtemp(prefix='nicx-v2-fault-'))
+            (out/'reproduce.txt').write_text(
+                f'seed={seed}\n{self.id()}\n'
+                f'PYTHONPATH=tests/router python3 -m unittest -v test_v2_agent.V2Agent.{self._testMethodName}\n')
+            # Synthetic test data only; no credential or auth-config copies.
+            for src in (root/'fixture-requests.jsonl',root/'fixture-main.trace',root/'fixture-clock',root/'fixture-server.json',root/'status.json',state/'coverage.tsv',state/'pending'):
+                if src.is_file():(out/src.name).write_bytes(src.read_bytes())
+            print('Synthetic fault failure evidence:',out)
+        self.addCleanup(retain_failure)
+        return start,state
+
+    def fault_clock(self,ms):
+        temp=self.state/'fixture-clock.new'
+        temp.write_text(str(ms)+'\n');temp.replace(self.state/'fixture-clock')
+
+    def fault_requests(self):
+        p=self.state/'fixture-requests.jsonl'
+        if not p.exists():return []
+        return [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+
+    def fault_event(self,path,outcome,after=0):
+        def ready():
+            for event in self.fault_requests()[after:]:
+                if event['path']==path and event['outcome']==outcome:return event
+            return None
+        event=self.wait_until(ready)
+        # Let the real supervisor consume the completed child response at
+        # the same synthetic time before advancing.
+        time.sleep(.35)
+        return event
+
+    def fault_step(self,ms,path,outcome):
+        before=len(self.fault_requests());self.fault_clock(ms)
+        return self.fault_event(path,outcome,before)
+
+    def fault_ledger(self):
+        return json.loads((self.state/'fixture-server.json').read_text())
+
+    def assert_fault_conservation(self):
+        ledger=self.fault_ledger()
+        expected=sum(int(i['values']['rx_bytes_delta']) for i in ledger['items'].values() if i['stream']=='traffic')
+        self.assertEqual(ledger['bytes'],expected)
+        self.assertEqual(ledger['tx_bytes'],sum(int(i['values']['tx_bytes_delta']) for i in ledger['items'].values() if i['stream']=='traffic'))
+        self.assertFalse(set(ledger['receipts']) & set(ledger['fences']))
+        intervals=sorted((i['interval_start_ms'],i['source_ms']) for i in ledger['items'].values() if i['stream']=='traffic')
+        self.assertTrue(all(start<end for start,end in intervals))
+        self.assertTrue(all(left[1]<=right[0] for left,right in zip(intervals,intervals[1:])))
+        return ledger
+
+    def test_real_main_loop_registration_quota_and_credential_reload(self):
+        start,state=self.fault_runtime('registration-quota-reload-01')
+        quota=self.state/'fixture-registration-quota';quota.touch()
+        proc=start()
+        self.fault_event('registration-challenge',429)
+        original=(state/'pending').read_bytes()
+        self.assertFalse((state/'registered').exists())
+        n=len(self.fault_requests());self.fault_clock(130000)
+        self.wait_until(lambda:json.loads((self.state/'status.json').read_text())['last_error']=='registration_daily_quota')
+        self.assertEqual(len(self.fault_requests()),n)
+        self.assertEqual((state/'pending').read_bytes(),original)
+        quota.unlink()
+        self.fault_step(220000,'telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        self.fault_step(230000,'telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        self.assertGreater(self.assert_fault_conservation()['bytes'],0)
+        # The transport is a mock; a revoked-credential response must pause
+        # the sender until a real main-loop restart, without mutating pending.
+        reject=self.state/'fixture-credentials-rejected';reject.touch()
+        rejected=self.fault_step(300000,'telemetry',401)
+        pending=(state/'pending').read_bytes()
+        self.assertEqual(hashlib.sha256(pending).hexdigest(),rejected['sha256'])
+        producer=(state/'producer').read_text()
+        n=len(self.fault_requests());self.fault_clock(400000)
+        self.wait_until(lambda:json.loads((self.state/'status.json').read_text())['last_error']=='credentials_rejected')
+        self.assertEqual(len(self.fault_requests()),n)
+        self.assertEqual((state/'pending').read_bytes(),pending)
+        proc.terminate();self.assertEqual(proc.wait(timeout=12),0)
+        self.assert_reader_lock_released()
+        reject.unlink()
+        # Exercise the actual V2 RPC binding transaction against the mock
+        # credential-check and local staged UCI/service fixtures.
+        replacement='nxd_'+('b'*64)
+        rotated=self.fixture.rpc('set_token',{'token':replacement})
+        self.assertTrue(rotated['ok'],rotated)
+        self.assertTrue(rotated['restarted'])
+        self.assertEqual((self.state/'config/token').read_text().splitlines()[0],replacement)
+        self.assertEqual((self.state/'fixture-service-calls').read_text().splitlines(),['start'])
+        self.assertEqual((state/'pending').read_bytes(),pending)
+        # A successful registration with a lost response must require a
+        # fresh challenge, not reuse its consumed challenge.
+        (self.state/'fixture-register-lost-once').touch()
+        before=len(self.fault_requests())
+        resumed=start()
+        lost=self.fault_event('register','lost',before)
+        self.assertEqual((state/'pending').read_bytes(),pending)
+        self.assertFalse((state/'registered').exists())
+        self.fault_step(410000,'telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        events=self.fault_requests()[before:]
+        confirm=[e for e in events if e['path']=='register' and e['outcome']==200]
+        self.assertEqual(len(confirm),1)
+        self.assertNotEqual(lost['challenge'],confirm[0]['challenge'])
+        accepted=next(e for e in events if e['path']=='telemetry' and e['outcome']==200)
+        self.assertEqual(accepted['sha256'],rejected['sha256'])
+        self.assertEqual((state/'producer').read_text(),producer)
+        self.assertIn(rejected['batch_id'],self.assert_fault_conservation()['receipts'])
+        resumed.terminate();self.assertEqual(resumed.wait(timeout=12),0)
+        self.assert_reader_lock_released()
+
+    def test_real_main_loop_poison_wrong_fence_and_quota_receipt_replay(self):
+        start,state=self.fault_runtime('poison-fence-capacity-02')
+        (self.state/'fixture-cpu-enabled').touch()
+        (self.state/'fixture-poison-once').touch()
+        wrong=self.state/'fixture-wrong-fence';wrong.touch()
+        proc=start();self.fault_event('telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        poison=self.fault_step(180000,'telemetry',400)
+        self.assertEqual({x[0] for x in poison['items']},{'traffic','cpu'})
+        original=(state/'pending').read_bytes()
+        self.fault_step(190000,'recover-batch',200)
+        self.assertEqual((state/'pending').read_bytes(),original)
+        self.assertFalse((state/'isolation-limit').exists())
+        self.assertNotIn(poison['batch_id'],self.fault_ledger()['fences'])
+        wrong.unlink()
+        self.fault_step(204000,'recover-batch',200)
+        self.wait_until(lambda:not (state/'pending').exists() and (state/'isolation-limit').exists())
+        self.assertEqual((state/'isolation-limit').read_text().strip(),'1')
+        good=self.fault_step(211000,'telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        self.assertEqual(good['items'],[next(x for x in poison['items'] if x[0]=='traffic')])
+        singleton=self.fault_step(218000,'telemetry',400)
+        self.assertEqual(singleton['items'],[next(x for x in poison['items'] if x[0]=='cpu')])
+        self.fault_step(226000,'recover-batch',200)
+        self.wait_until(lambda:not (state/'pending').exists() and (state/'quarantine-last').exists())
+        self.assertIn(singleton['batch_id'],(state/'quarantine-last').read_text())
+        ledger=self.assert_fault_conservation()
+        self.assertEqual(ledger['bytes'],5)
+        self.assertEqual(set(ledger['fences']),{poison['batch_id'],singleton['batch_id']})
+        # A legitimate capacity rejection is not a poison fence. Replay
+        # the exact accepted/rejected receipt after an ambiguous lost reply.
+        (self.state/'fixture-capacity-reject').touch()
+        lose=self.state/'fixture-lose-reply';lose.touch()
+        partial=self.fault_step(240000,'telemetry','lost')
+        pending=(state/'pending').read_bytes()
+        stored=self.fault_ledger()['receipts'][partial['batch_id']]['items']
+        rejected=[i for i in stored if i['status']=='rejected']
+        self.assertTrue(rejected)
+        self.assertTrue(all(i['stream']!='traffic' and i['reason']=='capacity_priority' for i in rejected))
+        before=self.assert_fault_conservation()['bytes']
+        lose.unlink()
+        retry=self.fault_step(250000,'telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        self.assertEqual(retry['sha256'],hashlib.sha256(pending).hexdigest())
+        self.assertEqual(self.assert_fault_conservation()['bytes'],before)
+        self.fault_clock(260000)
+        self.wait_until(lambda:json.loads((self.state/'status.json').read_text())['server_rejected_count']==len(rejected))
+        self.assertGreaterEqual(json.loads((self.state/'status.json').read_text())['dropped_samples'],1)
+        proc.terminate();self.assertEqual(proc.wait(timeout=12),0)
+        self.assert_reader_lock_released()
+
+    def test_real_main_loop_rate_limit_pinned_queue_and_slow_recovery(self):
+        start,state=self.fault_runtime('rate-limit-small-spool-slow-03')
+        (self.state/'fixture-wifi-enabled').touch()
+        small=self.state/'fixture-small-spool';small.touch()
+        block=self.state/'fixture-slow-block';block.touch()
+        proc=start();self.fault_event('telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists() and (state/'slow-attempt').exists() and (self.state/'fixture-slow-entered').exists())
+        rate=self.state/'fixture-telemetry-rate-limit';rate.touch()
+        limited=self.fault_step(180000,'telemetry',429)
+        pending=(state/'pending').read_bytes()
+        selected=(state/'selected').read_text().splitlines()
+        self.assertTrue(selected)
+        self.assertEqual(hashlib.sha256(pending).hexdigest(),limited['sha256'])
+        n=len(self.fault_requests())
+        # Advance several ordinary scheduled samples before the earliest
+        # possible retry. Actual queue limits and immutable pins still apply.
+        for clock in (190000,200000,210000,220000,230000):
+            self.fault_clock(clock)
+            time.sleep(.4)
+        self.wait_until(lambda:json.loads((self.state/'status.json').read_text())['dropped_samples']>0)
+        status=json.loads((self.state/'status.json').read_text())
+        self.assertEqual(status['last_error'],'rate_limited')
+        self.assertEqual(len(self.fault_requests()),n)
+        self.assertLessEqual(status['queue_bytes'],status['queue_limit_bytes'])
+        self.assertTrue(all((state/'spool'/name).is_file() for name in selected))
+        self.assertEqual((state/'pending').read_bytes(),pending)
+        proc.terminate();self.assertEqual(proc.wait(timeout=12),0)
+        self.assert_reader_lock_released()
+        self.assertTrue((state/'slow-attempt').exists())
+        rate.unlink();small.unlink();block.unlink()
+        (self.state/'fixture-slow-fail-once').touch()
+        before=len(self.fault_requests());resumed=start()
+        accepted=self.fault_event('telemetry',200,before)
+        self.wait_until(lambda:not (state/'pending').exists())
+        self.assertEqual(accepted['sha256'],limited['sha256'])
+        self.assertTrue((state/'slow-uncertain').exists())
+        self.assertIn('wifi',(state/'slow-uncertain').read_text())
+        self.assertTrue((state/'session-gap').exists())
+        self.wait_until(lambda:any(json.loads(p.read_text()).get('detail',{}).get('collection_failure') for p in (state/'spool').glob('*.wifi.*')))
+        self.fault_clock(270000)
+        self.wait_until(lambda:any(json.loads(p.read_text()).get('detail',{}).get('wifi',{}).get('available') for p in (state/'spool').glob('*.wifi.*')))
+        self.fault_step(360000,'telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        ledger=self.assert_fault_conservation()
+        wifi=[i for i in ledger['items'].values() if i['stream']=='wifi']
+        self.assertTrue(any(i['status']=='unavailable' and i['detail'].get('collection_failure') for i in wifi))
+        self.assertTrue(any(i['status']=='partial' and i['detail'].get('wifi',{}).get('available') for i in wifi))
+        resumed.terminate();self.assertEqual(resumed.wait(timeout=12),0)
+        self.assert_reader_lock_released()
+
+    def test_real_main_loop_429_retry_then_mismatched_receipt(self):
+        start,state=self.fault_runtime('rate-limit-wrong-receipt-04')
+        proc=start();self.fault_event('telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        rate=self.state/'fixture-telemetry-rate-limit';rate.touch()
+        limited=self.fault_step(180000,'telemetry',429)
+        original=(state/'pending').read_bytes()
+        n=len(self.fault_requests())
+        self.fault_clock(239000)
+        self.wait_until(lambda:json.loads((self.state/'status.json').read_text())['last_error']=='rate_limited')
+        self.assertEqual(len(self.fault_requests()),n)
+        self.assertEqual((state/'pending').read_bytes(),original)
+        rate.unlink()
+        (self.state/'fixture-wrong-ack-once').touch()
+        wrong=self.fault_step(260000,'telemetry',200)
+        self.assertEqual(wrong['sha256'],limited['sha256'])
+        self.assertEqual((state/'pending').read_bytes(),original)
+        accepted=self.assert_fault_conservation()['bytes']
+        n=len(self.fault_requests())
+        self.fault_clock(379000)
+        self.wait_until(lambda:json.loads((self.state/'status.json').read_text())['last_error']=='invalid_acknowledgment')
+        self.assertEqual(len(self.fault_requests()),n)
+        self.assertEqual((state/'pending').read_bytes(),original)
+        # A failed retry after a 429 retains the doubled 120s backoff,
+        # plus at most 30s jitter.
+        retry=self.fault_step(420000,'telemetry',200)
+        self.wait_until(lambda:not (state/'pending').exists())
+        self.assertEqual(retry['sha256'],wrong['sha256'])
+        self.assertEqual(self.assert_fault_conservation()['bytes'],accepted)
+        proc.terminate();self.assertEqual(proc.wait(timeout=12),0)
+        self.assert_reader_lock_released()
 
     def test_real_main_loop_lost_receipt_restart_replays_without_duplicate_bytes(self):
         start,state=self.runtime_fixture()
