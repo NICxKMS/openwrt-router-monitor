@@ -1,13 +1,25 @@
 import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-async function audit(page:Page,name:string){
+async function auditTheme(page:Page,name:string){
  const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),name+' accessibility').toEqual([]);
  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' horizontal overflow').toBe(true);
+ const tiny=await page.locator('.v2-workspace button:not(:disabled),.v2-workspace select:not(:disabled),.v2-workspace input:not(:disabled),.v2-workspace textarea:not(:disabled)').evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ expect.soft(tiny,name+' undersized targets').toEqual([]);
+}
+async function audit(page:Page,name:string){
+ await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+ await auditTheme(page,name+' (dark)');
+ await page.getByRole('button',{name:'Switch to light theme'}).click();
+ await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+ await auditTheme(page,name+' (light)');
+ await page.getByRole('button',{name:'Switch to dark theme'}).click();
+ await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
 }
 
 test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
+ test.setTimeout(120000);
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
@@ -81,12 +93,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:/sign in/i}).click();
  await expect(page.getByRole('heading',{name:'Router Monitor V2'})).toBeVisible();
  await expect(page.getByText('25%',{exact:true})).toBeVisible();
+ const skip=page.getByRole('link',{name:'Skip to section content'});
+ await page.evaluate(()=>{if(document.activeElement instanceof HTMLElement)document.activeElement.blur();window.scrollTo(0,0);});
+ await page.keyboard.press('Tab');
+ await expect(skip).toBeFocused();
+ await page.keyboard.press('Enter');
+ await expect(page.getByRole('region',{name:'Overview section'})).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(page.getByRole('button',{name:'View details: CPU'})).toBeFocused();
+ await page.keyboard.press('Shift+Tab');
+ await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
  for(const name of ['V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History'])expect(loaded(name)).toBe(false);
  expect(paths.some(p=>p.endsWith('/collector_latest'))).toBe(false);
- await page.getByRole('button',{name:'View details'}).first().click();
+ await page.getByRole('button',{name:/^View details:/}).first().click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
  expect(loaded('V2CollectorDetail')).toBe(true);
- await page.getByRole('button',{name:'View details'}).last().click();
+ await page.getByRole('button',{name:/^View details:/}).last().click();
  await expect(page.getByRole('heading',{name:'Reported data loss'})).toBeVisible();
  await expect(page.getByText(/Collection interrupted during a prior agent session/)).toBeVisible();
  await expect(page.getByRole('row',{name:/WAN traffic/})).toBeVisible();
@@ -126,7 +148,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  console.log('Structure fixture: '+initialStructureBytes+' bytes per full initial snapshot; three unrelated refreshes used zero structural bytes.');
  await page.getByRole('button',{name:'History',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'History section'})).toBeFocused();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
+ const chart=page.getByRole('img',{name:'Historical % scatter chart'});
+ await expect(chart).toHaveAccessibleDescription(/1 numeric observations.*table below/);
+ await expect(page.getByRole('table',{name:'Retained observations in this page'})).toBeVisible();
  expect(loaded('V2History')).toBe(true);
  const scroll=page.getByRole('region',{name:'History records table scroll area'});
  await scroll.focus();await expect(scroll).toBeFocused();
@@ -138,7 +164,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/Mean 25/)).toBeVisible();
  await page.getByLabel('Metric').selectOption('wifi');
  await expect(page.getByLabel('Resolution')).toHaveCount(0);
- await page.getByRole('button',{name:'View observation detail'}).click();
+ await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect(collectorA11y.violations).toEqual([]);
@@ -176,13 +202,28 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Settings');
  await page.getByRole('button',{name:'Hide credential'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveCount(0);
- await page.getByRole('button',{name:'Rotate device token',exact:true}).click();
- await page.getByRole('button',{name:'Confirm rotate',exact:true}).click();
+ const rotate=page.getByRole('button',{name:'Rotate device token',exact:true});
+ await rotate.focus();
+ await page.keyboard.press('Enter');
+ const rotateConfirm=page.getByRole('region',{name:'Confirm rotate device credential'});
+ await expect(rotateConfirm).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(page.getByRole('button',{name:'Confirm rotate',exact:true})).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(rotateConfirm.getByRole('button',{name:'Cancel',exact:true})).toBeFocused();
+ await page.keyboard.press('Enter');
+ await expect(rotate).toBeFocused();
+ expect(rotationBodies).toHaveLength(0);
+ await page.keyboard.press('Enter');
+ await page.keyboard.press('Tab');
+ await page.keyboard.press('Enter');
  await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
+ await expect(page.getByRole('region',{name:'Credential change status'})).toBeFocused();
  await expect(page.getByLabel('Replacement device token')).toHaveCount(0);
  await audit(page,'Unconfirmed credential change');
  await page.getByRole('button',{name:'Retry credential change'}).click();
  await expect(page.getByLabel('Replacement device token')).toHaveValue(/^nxd_[a-f0-9]{64}$/);
+ await expect(page.getByLabel('Replacement device token')).toBeFocused();
  const replacement=await page.getByLabel('Replacement device token').inputValue();
  const hash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),replacement);
  expect(rotationBodies).toEqual([{expected_revision:'1',credential_hash:hash},{expected_revision:'1',credential_hash:hash}]);
@@ -190,12 +231,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  capacityAvailable=true;
  await page.getByRole('button',{name:'Check registration capacity'}).click();
  await page.getByRole('button',{name:'Retire exhausted device and create successor'}).click();
+ await expect(page.getByRole('region',{name:'Confirm permanent retirement'})).toBeFocused();
  await page.getByRole('button',{name:'Confirm permanent retirement'}).click();
  await expect(page.getByRole('button',{name:'Retry successor creation'})).toBeEnabled();
  await expect(page.getByRole('button',{name:'Check registration capacity'})).toBeDisabled();
  await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  await page.getByRole('button',{name:'Retry successor creation'}).click();
  await expect(page.getByLabel('Successor replacement token')).toHaveValue(/^nxd_[a-f0-9]{64}$/);
+ await expect(page.getByLabel('Successor replacement token')).toBeFocused();
  const successorToken=await page.getByLabel('Successor replacement token').inputValue();
  const successorHash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),successorToken);
  expect(successorBodies).toHaveLength(2);expect(successorBodies[0].credential_hash).toBe(successorHash);
@@ -204,5 +247,25 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Hide successor credential'}).click();
  await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ // Reflow: 320 CSS px approximates a 1280px desktop at 400% zoom.
+ // CSS zoom is a reproducible enlarged-content stress test, not manual browser zoom.
+ const original=page.viewportSize()!;
+ await page.setViewportSize({width:320,height:900});
+ for(const section of ['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings']){
+  await page.getByRole('button',{name:section,exact:true}).click();
+  await expect(page.getByRole('region',{name:section+' section'})).toBeFocused();
+  await expect(page.getByText('Loading observations…',{exact:true})).toHaveCount(0);
+  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),section+' 320px reflow').toBe(true);
+ }
+ await page.setViewportSize({width:640,height:1000});
+ await page.evaluate(()=>{document.documentElement.style.zoom='2';});
+ for(const section of ['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings']){
+  await page.getByRole('button',{name:section,exact:true}).click();
+  await expect(page.getByRole('region',{name:section+' section'})).toBeFocused();
+  await expect(page.getByText('Loading observations…',{exact:true})).toHaveCount(0);
+  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),section+' enlarged content reflow').toBe(true);
+ }
+ await page.evaluate(()=>{document.documentElement.style.zoom='';});
+ await page.setViewportSize(original);
  expect(errors).toEqual([]);
 });
