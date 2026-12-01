@@ -1,7 +1,7 @@
 -- Selected compact prototype reclamation. Run only against compact-runtime.sql.
 create function monitor_v2.reclaim(p_device uuid,p_limit integer default 1000) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); observations integer; blocks integer; receipts integer; guards integer; buckets integer; boundary_rows integer; unallocated_days integer; rollups integer; versions integer; requests integer;
+declare ts timestamptz:=statement_timestamp(); observations integer; blocks integer; receipts integer; guards integer; buckets integer; boundary_rows integer; unallocated_days integer; rollups integer; versions integer; requests integer; fences integer;
 begin
  if p_limit is null or p_limit not between 1 and 5000 then raise exception 'invalid reclaim limit';end if;
  perform 1 from monitor_v2.credentials where device_id=p_device for update;
@@ -70,6 +70,12 @@ begin
  )
  delete from monitor_v2.receipts r using victims v where r.id=v.id;
  get diagnostics receipts=row_count;
+ -- Retain recovery fences longer than the normal receipt/admission window.
+ with victims as (
+  select batch_id from monitor_v2.batch_fences where device_id=p_device and fenced_at<ts-interval '9 days'
+  order by fenced_at,batch_id limit p_limit
+ ) delete from monitor_v2.batch_fences f using victims v where f.device_id=p_device and f.batch_id=v.batch_id;
+ get diagnostics fences=row_count;
  -- An admitted interval ends no earlier than the immutable anchor + now-8d
  -- cutoff and is at most one hour. Earlier guard rows cannot overlap any
  -- newly admissible interval; exact totals already live in the ledger.
@@ -105,7 +111,7 @@ begin
  delete from monitor_v2.metric_rollups r using victims v where r.device_id=p_device and (r.stream_id,r.resolution,r.bucket)=(v.stream_id,v.resolution,v.bucket);
  get diagnostics rollups=row_count;
  if observations+blocks+rollups+buckets+boundary_rows+unallocated_days>0 then update monitor_v2.device_live set retention_epoch=retention_epoch+1,state_revision=state_revision+1 where device_id=p_device;end if;
- return jsonb_build_object('observations',observations,'blocks',blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups,'structural_versions',versions,'diagnostic_requests',requests);
+ return jsonb_build_object('observations',observations,'blocks',blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups,'structural_versions',versions,'diagnostic_requests',requests,'batch_fences',fences);
 end $$;
 revoke execute on function monitor_v2.reclaim(uuid,integer) from public,anon,authenticated;
 grant execute on function monitor_v2.reclaim(uuid,integer) to service_role;

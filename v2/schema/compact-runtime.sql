@@ -52,6 +52,17 @@ create table monitor_v2.receipts(
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id) on delete cascade
 );
 create index receipt_time on monitor_v2.receipts(device_id,received_at,id);
+-- Explicit recovery fences. These are separate from accepted receipts;
+-- a fence cannot be confused with a successful observation commit.
+create table monitor_v2.batch_fences(
+ device_id uuid not null, batch_id uuid not null, producer_key bigint not null,
+ fenced_at timestamptz not null,
+ primary key(device_id,batch_id),
+ foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id) on delete cascade
+);
+alter table monitor_v2.batch_fences enable row level security;
+revoke all on monitor_v2.batch_fences from public,anon,authenticated,service_role;
+grant select,insert,delete on monitor_v2.batch_fences to service_role;
 create table monitor_v2.observation_blocks(
  id bigint primary key references monitor_v2.receipts(id) on delete cascade,
  first_effective_at timestamptz not null,last_effective_at timestamptz not null,

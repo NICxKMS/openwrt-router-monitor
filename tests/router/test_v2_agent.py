@@ -339,5 +339,42 @@ v2_emit cpu 20000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 10
         items=sorted((json.loads(p.read_text()) for p in (self.state/'spool').glob('*')),key=lambda x:x['seq'])
         self.assertEqual([i['policy_revision'] for i in items],[1,2])
 
+
+    def test_recovery_fence_preserves_observation_ids_and_limits_next_batch(self):
+        self.shell(r'''
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 110
+v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":5,"load1":1}' || exit 111
+v2_emit cpu 20000 10000 valid ',"values":{"cpu_pct":6,"load1":1}' || exit 112
+now_ms=60000;v2_seal || exit 113
+''')
+        batch=json.loads((self.state/'pending').read_text())
+        (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['boot_id'],'abandoned':True}))
+        self.shell('v2_finish_recovery && exit 114; test -s "$STATE/pending"')
+        (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'abandoned':True}))
+        self.shell('v2_finish_recovery || exit 115; test ! -e "$STATE/pending"')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),3)
+        self.assertEqual((self.state/'isolation-limit').read_text().strip(),'2')
+        self.shell('now_ms=60000;v2_seal || exit 116')
+        smaller=json.loads((self.state/'pending').read_text())
+        self.assertNotEqual(smaller['batch_id'],batch['batch_id'])
+        self.assertEqual(smaller['items'],batch['items'][:2])
+        ack={'schema_version':2,'device_id':smaller['device_id'],'batch_id':smaller['batch_id'],'items':[{'stream':i['stream'],'seq':i['seq'],'status':'stored'} for i in smaller['items']]}
+        (self.state/'response').write_text(json.dumps(ack))
+        self.shell('v2_finish_recovery || exit 117')
+        self.assertFalse((self.state/'isolation-limit').exists())
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_recovery_does_not_discard_singleton_accounting(self):
+        self.shell(r'''
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 118
+now_ms=60000;v2_seal || exit 119
+''')
+        original=(self.state/'pending').read_bytes()
+        batch=json.loads(original)
+        (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'abandoned':True}))
+        self.shell('v2_finish_recovery; test "$?" = 2')
+        self.assertEqual((self.state/'pending').read_bytes(),original)
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
 if __name__=='__main__':
     unittest.main()

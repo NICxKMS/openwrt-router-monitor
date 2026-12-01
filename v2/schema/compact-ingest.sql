@@ -25,6 +25,9 @@ begin
   if prior.fingerprint<>fingerprint then raise exception 'changed batch replay' using errcode='22023';end if;
   return prior.disposition;
  end if;
+ if exists(select 1 from monitor_v2.batch_fences where device_id=d and batch_id=bid) then
+  raise exception 'batch fenced' using errcode='22023';
+ end if;
  if cred.window_start>ts-interval '1 minute' and cred.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
  -- Distinct daily charged-JSON pools: 64 MiB ordinary payload, 24 MiB
  -- accounting, 8 MiB control (heartbeat/rejected ordinary-only batches).
@@ -191,3 +194,38 @@ begin
 end $$;
 revoke execute on function monitor_v2.ingest(text,jsonb) from public,anon,authenticated;
 grant execute on function monitor_v2.ingest(text,jsonb) to service_role;
+
+
+-- Serialize with ingest, registration and maintenance under the same
+-- credential lock. An existing receipt wins; otherwise permanently fence
+-- the old batch ID for the supported retry horizon.
+create function monitor_v2.recover_batch(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_batch_id uuid) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz:=statement_timestamp(); c monitor_v2.credentials%rowtype; pk bigint;
+ prior monitor_v2.receipts%rowtype; fenced bigint;
+begin
+ if p_device is null or p_boot is null or p_producer is null or p_batch_id is null then
+  raise exception 'invalid recovery identity' using errcode='22023';end if;
+ select * into c from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
+ if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ select id into pk from monitor_v2.producers where device_id=p_device and boot_id=p_boot and producer_id=p_producer;
+ if pk is null then raise exception 'producer not registered' using errcode='22023';end if;
+ select * into prior from monitor_v2.receipts where device_id=p_device and batch_id=p_batch_id;
+ if found then
+  if prior.producer_key<>pk then raise exception 'recovery identity conflict' using errcode='22023';end if;
+  return prior.disposition;
+ end if;
+ select producer_key into fenced from monitor_v2.batch_fences where device_id=p_device and batch_id=p_batch_id;
+ if found then
+  if fenced<>pk then raise exception 'recovery identity conflict' using errcode='22023';end if;
+ else
+  if c.window_start>ts-interval '1 minute' and c.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
+  if (select count(*) from monitor_v2.batch_fences where device_id=p_device)>=256 then raise exception 'recovery quota' using errcode='P0001';end if;
+  insert into monitor_v2.batch_fences values(p_device,p_batch_id,pk,ts);
+  update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
+   window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
+ end if;
+ return jsonb_build_object('schema_version',2,'device_id',p_device,'batch_id',p_batch_id,'abandoned',true);
+end $$;
+revoke execute on function monitor_v2.recover_batch(text,uuid,uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.recover_batch(text,uuid,uuid,uuid,uuid) to service_role;

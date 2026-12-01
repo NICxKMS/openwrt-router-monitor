@@ -106,7 +106,9 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
    try{
     const rows=String(url).endsWith('/register_producer')
      ?await q('select monitor_v2.register_producer($1,$2,$3,$4,$5) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_uptime_ms])
-     :await q('select monitor_v2.ingest($1,$2::jsonb) result',[body.p_token_hash,JSON.stringify(body.p_batch)]);
+     :String(url).endsWith('/recover_batch')
+      ?await q('select monitor_v2.recover_batch($1,$2,$3,$4,$5) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_batch_id])
+      :await q('select monitor_v2.ingest($1,$2::jsonb) result',[body.p_token_hash,JSON.stringify(body.p_batch)]);
     if(loseAck){loseAck=false;throw new Error('simulated lost response');}
     return Response.json(rows[0].result);
    }catch(error){
@@ -119,6 +121,8 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   expect(hello.status).toBe(200);
   loseAck=true;
   expect((await app.fetch(request('telemetry',batch,token,true),env)).status).toBe(503);
+  const recovered=await app.fetch(request('recover-batch',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:batchId}),env);
+  expect(recovered.status).toBe(200);expect(await recovered.json()).toEqual(receipt);
   const replay=await app.fetch(request('telemetry',batch),env);
   expect(replay.status).toBe(200);expect(await replay.json()).toEqual(receipt);
   expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
@@ -129,6 +133,13 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   const altered={...batch,sent_uptime_ms:61000};
   expect((await app.fetch(request('telemetry',altered),env)).status).toBe(400);
   expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
+  const neverCommitted={...batch,batch_id:crypto.randomUUID(),items:[{...batch.items[1],seq:2}]};
+  const fence=await app.fetch(request('recover-batch',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:neverCommitted.batch_id}),env);
+  expect(fence.status).toBe(200);expect(await fence.json()).toEqual({schema_version:2,device_id:device,batch_id:neverCommitted.batch_id,abandoned:true});
+  expect((await app.fetch(request('telemetry',neverCommitted),env)).status).toBe(400);
+  const replacement=await app.fetch(request('telemetry',{...neverCommitted,batch_id:crypto.randomUUID()}),env);
+  expect(replacement.status).toBe(200);
+  expect((await q('select count(*)::int n from monitor_v2.observations'))[0].n).toBe(3);
  }finally{await db.close();}
 });
 
@@ -217,4 +228,20 @@ it('provisions and rotates V2 credentials without sending plaintext secrets to S
  expect(next).not.toBe(d.token);expect(calls[2].p_new_hash).toBe(await sha256(next));
  expect((await app.fetch(request('credential-check',{device_id:d.device_id},next),env)).status).toBe(200);
  expect(JSON.stringify(calls)).not.toContain(next);
+});
+
+it('requires explicit matching recovery identity and returns the original receipt or fence',async()=>{
+ const hello={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:batchId};
+ const fence={schema_version:2,device_id:device,batch_id:batchId,abandoned:true};
+ for(const reply of [receipt,fence]){
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   expect(String(url)).toMatch(/\/rpc\/recover_batch$/);
+   expect(JSON.parse(String(init?.body))).toEqual({p_token_hash:await sha256(token),p_device:device,p_boot:boot,p_producer:producer,p_batch_id:batchId});
+   return Response.json(reply);
+  });
+  const r=await createApp(f).fetch(request('recover-batch',hello),env);
+  expect(r.status).toBe(200);expect(await r.json()).toEqual(reply);
+ }
+ for(const reply of [{...fence,batch_id:boot},{...fence,abandoned:false},{...fence,items:[]}])
+  expect((await createApp(async()=>Response.json(reply)).fetch(request('recover-batch',hello),env)).status).toBe(503);
 });

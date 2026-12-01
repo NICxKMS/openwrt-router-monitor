@@ -90,3 +90,10 @@ exposes overview, history, event logs, usage, diagnostics, alerts and
 credential settings. Run pnpm test:browser:v2 for its isolated desktop
 and mobile fixture walkthrough; pnpm test:browser remains V1.
 Both server and frontend experimental flags remain unset in production.
+
+Experimental upload recovery uses an authenticated, credential-lock-serialized
+RPC: a committed batch returns its exact receipt; an uncommitted batch is
+fenced before smaller resealing is permitted. No timeout is proof of noncommit.
+Singleton rejection remains pinned for review; auth rejection pauses transport
+until restart. Recovery fences retain nine days, maximum 256 per device.
+See the progress report for limitations and release gates.

@@ -4,7 +4,7 @@
 # per other stream before filling the remaining budget in priority order.
 function take(i,    path,line,body,cost,rc,copy,s){
     s=stream[i];path=paths[i]
-    if(chosen[i]||blocked[s]||used[s]>=caps[s]||n>=128)return
+    if(chosen[i]||blocked[s]||used[s]>=caps[s]||n>=item_limit)return
     body="";cost=0
     while((rc=getline line < path)>0){
         cost+=length(line)+1;copy=line;cost+=gsub(/[:,]/,"",copy)
@@ -19,6 +19,7 @@ function take(i,    path,line,body,cost,rc,copy,s){
     total+=cost+4;n++;used[s]++;chosen[i]=1
 }
 BEGIN{
+    if(item_limit<1||item_limit>128)item_limit=128
     while((rc=getline line < limits)>0){
         split(line,r," ");caps[r[1]]=r[3]+0;maxbytes[r[1]]=r[4]+0;classes[r[1]]=r[5]
     }

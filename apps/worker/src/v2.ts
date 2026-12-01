@@ -102,6 +102,17 @@ export function v2Routes(fetcher:Fetcher){
   });
   return c.json({schema_version:2,...backendReply(registrationReply,result)});
  });
+ // Recovery never infers noncommit from an HTTP failure. The database
+ // serializes the explicit fence against any late original request.
+ app.post('/recover-batch',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const body=parsed(z.object({schema_version:z.literal(2),device_id:z.uuid(),boot_id:z.uuid(),producer_id:z.uuid(),batch_id:z.uuid()}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.union([receipt,z.object({schema_version:z.literal(2),device_id:z.uuid(),batch_id:z.uuid(),abandoned:z.literal(true)}).strict()]),await new Database(c.env,fetcher).v2Rpc('recover_batch',{
+   p_token_hash:await sha256(token),p_device:body.device_id,p_boot:body.boot_id,p_producer:body.producer_id,p_batch_id:body.batch_id,
+  }));
+  if(reply.device_id!==body.device_id||reply.batch_id!==body.batch_id)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
  app.post('/telemetry',async c=>{
   const token=deviceToken(c.req.header('Authorization'));
   const body=parsed(batchV2Schema,await readJson(c.req.raw,MAX_BODY_BYTES,true));

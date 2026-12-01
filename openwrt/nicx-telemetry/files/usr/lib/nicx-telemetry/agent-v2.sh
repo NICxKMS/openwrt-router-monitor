@@ -37,7 +37,7 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state"
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit"
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
@@ -191,7 +191,7 @@ v2_emit() {
 }
 v2_seal() {
     [ ! -s "$STATE/pending" ] || return 0
-    local file due batch_id count=0 row heartbeat="${1:-0}"
+    local file due batch_id count=0 row item_limit=128 heartbeat="${1:-0}"
     if [ "$heartbeat" != 1 ];then
       local ready=0 padded_now
       padded_now=$(printf '%013d' "$now_ms")
@@ -207,10 +207,12 @@ v2_seal() {
     : > "$STATE/pending.new" || return 1
     read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","batch_id":"%s","sent_uptime_ms":%s,"items":[' "$device_id" "$boot_id" "$producer_id" "$batch_id" "$now_ms" > "$STATE/pending.new" || return 1
+    [ ! -r "$STATE/isolation-limit" ] || read -r item_limit < "$STATE/isolation-limit"
+    v2_uint "$item_limit" && [ "$item_limit" -ge 1 ] && [ "$item_limit" -le 128 ] || return 1
     # Single scan of locally generated, immutable spool files.
     set -- "$STATE/spool/"*
     if [ -f "$1" ];then
-      count=$(LC_ALL=C awk -v limits="$STATE/limits" -v now="$now_ms" -v bodyfile="$STATE/pending.new" -v selected="$STATE/selected.new" -f "$LIB/v2-batch-select.awk" "$@") || return 1
+      count=$(LC_ALL=C awk -v limits="$STATE/limits" -v now="$now_ms" -v item_limit="$item_limit" -v bodyfile="$STATE/pending.new" -v selected="$STATE/selected.new" -f "$LIB/v2-batch-select.awk" "$@") || return 1
       v2_uint "$count" || return 1
     fi
     [ "$count" -gt 0 ] || [ "$heartbeat" = 1 ] || { rm -f "$STATE/pending.new" "$STATE/selected.new";return 1; }
@@ -248,10 +250,11 @@ v2_ack() {
     # queue file is harmless. Pending remains until all deletes complete.
     while IFS= read -r name;do rm -f "$STATE/spool/$name" || return 1;done < "$STATE/selected"
     rm -f "$STATE/pending" || return 1
-    rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new"
+    rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit"
 }
 v2_send() (
     local path="$1" body="$2" status rc transport_content_type=application/json
+    rm -f "$STATE/http.code" "$STATE/response"
     make_curl_config "$STATE/auth" || return 1
     trap 'rm -f "$STATE/auth" "$STATE/pending.gz"' EXIT
     if [ "$path" = telemetry ] && command -v gzip >/dev/null && [ "$(wc -c < "$body")" -ge 1024 ] &&
@@ -263,6 +266,43 @@ v2_send() (
     read -r status < "$STATE/http.code"
     [ "$rc" = 0 ] && [ "$status" = 200 ]
 )
+# Explicit fence/receipt response only. Never infer abandonment from a
+# missing receipt, a timeout, a bare HTTP error, or an invalid response.
+v2_recover_pending() {
+    local bid
+    bid=$(jsonfilter -i "$STATE/pending" -e '@.batch_id') || return 1
+    valid_uuid "$bid" || return 1
+    printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","batch_id":"%s"}\n' "$device_id" "$boot_id" "$producer_id" "$bid" > "$STATE/recover-request" || return 1
+    v2_send recover-batch "$STATE/recover-request" || return 1
+    return 0
+}
+v2_finish_recovery() {
+    local bid reply_bid version did abandoned count cap keys type
+    bid=$(jsonfilter -i "$STATE/pending" -e '@.batch_id') || return 1
+    parse_json_file "$STATE/response" || return 1
+    json_get_var version schema_version;json_get_var did device_id;json_get_var reply_bid batch_id
+    [ "$version" = 2 ] && [ "$did" = "$device_id" ] && [ "$reply_bid" = "$bid" ] || return 1
+    json_get_var abandoned abandoned
+    if [ "$abandoned" != 1 ];then
+      v2_ack || return 1
+      return 0
+    fi
+    json_get_type type abandoned;[ "$type" = boolean ] || return 1
+    json_get_keys keys;set -- $keys;[ "$#" -eq 4 ] || return 1
+    [ -f "$STATE/selected" ] || return 1
+    count=$(awk 'END{print NR+0}' "$STATE/selected");v2_uint "$count" || return 1
+    # Preserve singleton/empty failures for operator inspection, including
+    # accounting data. Do not automatically delete a poisoned observation.
+    [ "$count" -gt 1 ] || return 2
+    cap=$(((count+1)/2))
+    printf '%s\n' "$cap" > "$STATE/isolation-limit.new" &&
+      mv "$STATE/isolation-limit.new" "$STATE/isolation-limit" || return 1
+    # All selected records are still in spool unless an acknowledgement
+    # previously deleted some. Their observation identities remain intact.
+    rm -f "$STATE/pending" || return 1
+    rm -f "$STATE/selected"
+    return 0
+}
 v2_register() {
     [ ! -s "$STATE/registered" ] || return 0
     printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","uptime_ms":%s}\n' "$device_id" "$boot_id" "$producer_id" "$now_ms" > "$STATE/hello" || return 1
@@ -633,7 +673,7 @@ v2_main() {
     v2_init || exit 1
     local whole_state_limit=$((buffer_kb*1024)) spool_ceiling=$queue_limit
     : > "$STATE/limits";: > "$STATE/policies"
-    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 heartbeat_due=0 heartbeat=0
+    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
     while read -r stream sample publish min max points max_bytes class;do
       if v2_policy "$stream" "$sample" "$publish" "$min" "$max" >> "$STATE/policies";then
         read -r _ span step < "$STATE/schedule/$stream.policy"
@@ -704,15 +744,34 @@ v2_main() {
       v2_import_logs
       v2_now
       if [ -n "$send_pid" ] && ! kill -0 "$send_pid" 2>/dev/null;then
-        if wait "$send_pid" && v2_ack;then
-          last_error=;last_http=200
-          backoff=5;next_send=$((now_ms+5000));heartbeat_due=$((now_ms+60000));printf '%s\n' "$now_ms" > "$STATE/last_ack"
+        local completed=0 recovery_rc=1
+        if wait "$send_pid";then
+          if [ "$recovery" = 1 ];then
+            v2_finish_recovery;recovery_rc=$?
+            [ "$recovery_rc" != 0 ] || completed=1
+          else
+            v2_ack && completed=1
+          fi
+        fi
+        if [ "$completed" = 1 ];then
+          last_error=;last_http=200;recover_requested=0
+          backoff=5;next_send=$((now_ms+5000))
+          # A fence is not an active upload. Only a real receipt refreshes
+          # the liveness timestamp; unsealed work may be sent immediately.
+          if [ "$recovery" = 0 ] || [ ! -s "$STATE/isolation-limit" ];then
+            heartbeat_due=$((now_ms+60000));printf '%s\n' "$now_ms" > "$STATE/last_ack"
+          fi
         else
           last_http=0;[ ! -r "$STATE/http.code" ] || read -r last_http < "$STATE/http.code"
           case "$last_http" in 401|403)last_error=credentials_rejected;;400|413|415)last_error=permanent_or_incompatible_payload;;429)last_error=rate_limited;;200)last_error=invalid_acknowledgment;;*)last_error=transport_failed;;esac
-          # Preserve an ambiguous pending body. Permanent-rejection isolation
-          # needs a server-side definitive noncommit disposition before rebatching.
-          case "$last_http" in 401|403|400|413|415)backoff=900;;429)[ "$backoff" -ge 60 ] || backoff=60;;esac
+          if [ "$recovery_rc" = 2 ];then
+            last_error=isolated_payload_requires_review;recover_requested=1;backoff=900
+          elif [ "$recovery" = 0 ] && [ -f "$STATE/telemetry-attempted" ];then
+            case "$last_http" in 400|413|415)recover_requested=1;;esac
+          fi
+          case "$last_http" in 401|403)transport_paused=1;backoff=900;;400|413|415)
+            [ "$recover_requested" = 1 ] && [ "$recovery" = 0 ] || backoff=900;;
+          429)[ "$backoff" -ge 60 ] || backoff=60;;esac
           local jitter_uuid jitter
           read -r jitter_uuid < /proc/sys/kernel/random/uuid;jitter=${jitter_uuid%%-*}
           jitter=$((0x$jitter%(backoff/4+1)))
@@ -721,8 +780,13 @@ v2_main() {
         send_pid=''
       fi
       heartbeat=0;[ "$now_ms" -lt "$heartbeat_due" ] || heartbeat=1
-      if [ -z "$send_pid" ] && [ "$now_ms" -ge "$next_send" ] && v2_seal "$heartbeat";then
-        (v2_register && v2_send telemetry "$STATE/pending" && v2_after_upload) & send_pid=$!
+      if [ "$transport_paused" = 0 ] && [ -z "$send_pid" ] && [ "$now_ms" -ge "$next_send" ] && v2_seal "$heartbeat";then
+        if [ "$recover_requested" = 1 ];then
+          recovery=1;(v2_recover_pending) & send_pid=$!
+        else
+          recovery=0;rm -f "$STATE/telemetry-attempted"
+          (v2_register && : > "$STATE/telemetry-attempted" && v2_send telemetry "$STATE/pending" && v2_after_upload) & send_pid=$!
+        fi
       fi
       if [ "$now_ms" -ge "$next_status" ];then v2_state_budget || :;v2_status "$root";next_status=$((now_ms+10000));fi
       sleep 1
