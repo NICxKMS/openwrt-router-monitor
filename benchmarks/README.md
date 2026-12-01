@@ -312,3 +312,21 @@ commits. Reports WAL generated and ledger relation allocation before
 and after ordinary vacuum. Historical timestamps simulate six hours;
 actual runtime is much shorter. The harness does not exercise the full
 Worker/ingest/rollup workload or measure provider capacity.
+
+## V2 dashboard initial overview import closure
+
+Run python3 benchmarks/benchmark-v2-dashboard-bundle.py b2ce85e with
+pinned dependencies installed. Use a trusted local baseline commit with
+identical shared package, lockfile and root/dashboard dependency config.
+Build baseline from a temporary archive and current dashboard source
+using identical synthetic API settings. Sum each unique JavaScript
+asset in the Vite manifest's static entry, authenticated-workspace and
+initial V2-overview import closure; gzip each separately at level 6.
+Temporary builds are cleaned automatically, no hosted connection.
+
+At 6586c96, baseline 723,381 raw/213,734 gzip bytes vs candidate
+559,964 raw/166,292 gzip bytes, saving 163,417 raw/47,442 gzip bytes.
+The 22.2% compressed JS improvement measures cold static code closure,
+not browser cache, CSS, complete site size, network throughput, or CDN
+egress. Chart chunk warning remains. Browser fixture test independently
+verifies lazy module loading and structural read counts.
