@@ -2,8 +2,11 @@ import {collectorDetails,coreDetails,structuralDetails} from '@nicx/shared/v2/co
 import {V2Coverage} from './V2Coverage';
 
 const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):typeof v==='boolean'?v?'Yes':'No':String(v);
+function RawText({detail}:{detail:unknown}){
+ return <pre tabIndex={0} role="region" aria-label="Raw retained detail scroll area" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre>;
+}
 function Raw({detail}:{detail:unknown}){
- return <details><summary>Raw retained detail</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre></details>;
+ return <details><summary>Raw retained detail</summary><RawText detail={detail}/></details>;
 }
 function Table({caption,columns,rows}:{caption:string;columns:string[];rows:unknown[][]}){
  return <div role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table><caption>{caption}</caption><thead><tr>{columns.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=>j===0?<th key={j} scope="row">{fmt(v)}</th>:<td key={j}>{fmt(v)}</td>)}</tr>)}</tbody></table></div>;
@@ -71,7 +74,7 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
    const w=r.data.wifi;
    return <div className="stack">{!w.available?<p>Wi-Fi source unavailable.</p>:<>
     <Table caption="Wireless interfaces" columns={['Interface','Stations','Signal (dBm)','Frequency (MHz)','Channel busy (%)']} rows={w.radios.map(x=>[x.name,x.stations_available?x.stations:null,x.signal_avg_dbm,x.frequency,x.survey.interval_busy_pct])}/>
-    {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption="Pseudonymous clients (reported subset)" columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)']} rows={x.clients.map(c=>[c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}</section>)}
+    {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption={x.name+' pseudonymous clients (reported subset)'} columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)']} rows={x.clients.map(c=>[c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}</section>)}
     {w.client_detail_omitted&&<p className="notice warn">Client detail omitted to fit the observation byte budget. Radio summaries and known station counts are retained.</p>}
     {w.interfaces_complete===false&&<p>Interface list was truncated.</p>}
    </>}<Raw detail={detail}/></div>;
@@ -166,5 +169,5 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
    {c?.complete?<Table caption="Connection-tracking event counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.counters)}/>:<p>Connection-tracking event counters not reported completely.</p>}
    {r.data.kernel_detail_omitted&&<p>Kernel detail omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
  }
- return <div className="stack"><p className="small muted">Structured summary unavailable for this retained payload.</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre></div>;
+ return <div className="stack"><p className="small muted">Structured summary unavailable for this retained payload.</p><RawText detail={detail}/></div>;
 }

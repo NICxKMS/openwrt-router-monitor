@@ -22,6 +22,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  test.setTimeout(120000);
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
+ const diagComplete='20000000-0000-4000-8000-000000000002';
+ const maxCounter='18446744073709551615';
+ const hardwareDetail={hardware:{irq_rows:Array.from({length:24},(_,i)=>({irq:100+i,action:'DP_EXT_IRQ',counts:Array(8).fill(maxCounter),delta:Array(8).fill(null)})),irq_omitted:0,irq_invalid:0,irq_cpu_count:8,irq_window_s:null,irq_cpu_ids:[0,1,2,3,4,5,6,7]},conntrack_events:null,hardware_uptime_s:10};
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
@@ -41,7 +44,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    if(path.endsWith('/devices'))data=[{id:device,name:'V2 fixture router'}];
    else if(path.endsWith('/device_live')){expect(new URL(r.url()).searchParams.get('select')).toBe('structure_revision,last_active_receipt_at,summary');data={structure_revision:structureRevision,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};}
    else if(path.endsWith('/collector_latest')){expect(new URL(r.url()).searchParams.get('select')).toBe('detail');data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health}:{detail:{cores:[25,26]}};}
-   else if(path.endsWith('/rpc/observation_detail'))data={wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
+   else if(path.endsWith('/rpc/observation_detail')){
+    const args=r.postDataJSON();
+    data=args.p_stream==='hardware'?hardwareDetail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
+   }
    else if(path.endsWith('/rpc/current_structure')){
     if(failStructure){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Fixture structure unavailable'})});return;}
     data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
@@ -64,7 +70,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
-  else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null}]};
+  else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null},{id:diagComplete,kind:'system',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:2}]};
+  else if(path.endsWith('/diagnostic-requests/'+diagComplete))data={result:{kind:'system',request_id:diagComplete,snapshot:hardwareDetail}};
   else if(path.endsWith('/cancel'))cancelled=true;
   else if(path.endsWith('/registration-status'))data={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:now,storage_status:capacityAvailable?'available':'hard_limit',revoked:false};
   else if(path.endsWith('/credential-status'))data={revision:String(credentialRevision),revoked:false};
@@ -169,6 +176,20 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect(collectorA11y.violations).toEqual([]);
  await audit(page,'History with collector detail');
+ await page.getByLabel('Metric').selectOption('hardware');
+ await page.getByRole('button',{name:/^View observation detail:/}).click();
+ await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
+ await expect(page.getByRole('columnheader',{name:'CPU 7',exact:true})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Network interrupt interval counts'}).getByRole('row')).toHaveCount(25);
+ await page.getByText('Raw retained detail',{exact:true}).click();
+ const raw=page.getByRole('region',{name:'Raw retained detail scroll area'});
+ await expect(raw).toContainText(maxCounter);
+ await raw.focus();
+ await expect(raw).toBeFocused();
+ expect(await raw.evaluate(e=>e.scrollHeight>e.clientHeight)).toBe(true);
+ await page.keyboard.press('End');
+ await expect.poll(()=>raw.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
+ await audit(page,'Populated hardware history and raw detail');
  await page.getByRole('button',{name:'Logs',exact:true}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
  await audit(page,'Logs');
@@ -188,7 +209,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
  expect(loaded('V2Diagnostics')).toBe(true);
- await audit(page,'Diagnostics');
+ await page.getByRole('button',{name:'View result',exact:true}).click();
+ const diagnosticScroll=page.getByRole('region',{name:'Diagnostic result scroll area'});
+ await expect(diagnosticScroll).toContainText(maxCounter);
+ await diagnosticScroll.focus();
+ await expect(diagnosticScroll).toBeFocused();
+ expect(await diagnosticScroll.evaluate(e=>e.scrollHeight>e.clientHeight)).toBe(true);
+ await page.keyboard.press('End');
+ await expect.poll(()=>diagnosticScroll.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
+ await audit(page,'Diagnostics with populated result');
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
  await audit(page,'Alerts');
@@ -250,10 +279,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  // Reflow: 320 CSS px approximates a 1280px desktop at 400% zoom.
  // CSS zoom is a reproducible enlarged-content stress test, not manual browser zoom.
  const original=page.viewportSize()!;
+ const headings:Record<string,string>={Overview:'Router live state',History:'Historical telemetry',Logs:'System events',Usage:'Monthly internet usage',Diagnostics:'Diagnostic requests',Alerts:'Threshold rules',Settings:'Router credentials'};
  await page.setViewportSize({width:320,height:900});
  for(const section of ['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings']){
   await page.getByRole('button',{name:section,exact:true}).click();
   await expect(page.getByRole('region',{name:section+' section'})).toBeFocused();
+  await expect(page.getByRole('heading',{name:headings[section],exact:true})).toBeVisible();
   await expect(page.getByText('Loading observations…',{exact:true})).toHaveCount(0);
   expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),section+' 320px reflow').toBe(true);
  }
@@ -262,6 +293,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  for(const section of ['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings']){
   await page.getByRole('button',{name:section,exact:true}).click();
   await expect(page.getByRole('region',{name:section+' section'})).toBeFocused();
+  await expect(page.getByRole('heading',{name:headings[section],exact:true})).toBeVisible();
   await expect(page.getByText('Loading observations…',{exact:true})).toHaveCount(0);
   expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),section+' enlarged content reflow').toBe(true);
  }

@@ -9,7 +9,7 @@ const labels={system:'System',ppe:'Qualcomm PPE',edma:'Qualcomm EDMA'};
 function Result({deviceId,id,revision}:{deviceId:string;id:string;revision:number}){
  const q=useQuery(async signal=>({data:diagnosticResult.parse((await ownerApi('/api/v2/devices/'+deviceId+'/diagnostic-requests/'+id,undefined,'GET',signal)).result),error:null}),[deviceId,id],[revision]);
  return <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
-  {q.data?<pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'32rem',overflow:'auto'}}>{JSON.stringify(q.data.snapshot,null,2)}</pre>:<p className="small muted">No retained result. The snapshot may have expired.</p>}
+  {q.data?<pre tabIndex={0} role="region" aria-label="Diagnostic result scroll area" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'32rem',overflow:'auto'}}>{JSON.stringify(q.data.snapshot,null,2)}</pre>:<p className="small muted">No retained result. The snapshot may have expired.</p>}
  </QueryState>;
 }
 export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
