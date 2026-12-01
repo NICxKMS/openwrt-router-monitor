@@ -44,3 +44,17 @@
 .v2-workspace :where(code, pre, td) { overflow-wrap: anywhere; }
 .v2-workspace :where(button, input, select, textarea):not(:disabled) { border-color: var(--muted); }
 .v2-workspace #v2-section-content { scroll-margin-block-start: 1rem; }
+
+.v2-workspace details > summary {
+  min-height: 44px;
+  padding-block: .75rem;
+  cursor: pointer;
+}
+.v2-workspace input:not([type="checkbox"]) {
+  width: 100%;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 9px 12px;
+}

@@ -5,7 +5,7 @@ async function auditTheme(page:Page,name:string){
  const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),name+' accessibility').toEqual([]);
  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' horizontal overflow').toBe(true);
- const tiny=await page.locator('.v2-workspace button:not(:disabled),.v2-workspace select:not(:disabled),.v2-workspace input:not(:disabled),.v2-workspace textarea:not(:disabled)').evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ const tiny=await page.locator('.v2-workspace button:not(:disabled),.v2-workspace select:not(:disabled),.v2-workspace input:not(:disabled),.v2-workspace textarea:not(:disabled),.v2-workspace summary').evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
  expect.soft(tiny,name+' undersized targets').toEqual([]);
 }
 async function audit(page:Page,name:string){
@@ -205,6 +205,13 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(settingsWrites).toBe(0);
  expect(loaded('V2MonthlyUsage')).toBe(true);
  await audit(page,'Usage');
+ await page.getByRole('button',{name:'Edit billing settings'}).click();
+ await expect(page.getByLabel('Billing start day')).toBeVisible();
+ await expect(page.getByLabel('Billing timezone')).toBeVisible();
+ await expect(page.getByLabel('ISP billing quota (GB, optional)')).toBeVisible();
+ await audit(page,'Usage billing editor');
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ expect(settingsWrites).toBe(0);
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
