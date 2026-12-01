@@ -235,6 +235,30 @@ describe('V2 notification delivery with disposable SQL and fake provider', () =>
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,stale:1,delivered:0});
     expect(await f.state()).toEqual([]);
   });
+  it('does not repeat a delivered transition when the database completion response is lost',async()=>{
+    const f=await setup();await f.resolve();
+    const finish=f.queue.finish;
+    const ambiguous={...f.queue,finish:async (row:NotificationClaim,ok:boolean)=>{
+      expect(await finish(row,ok)).toBe(true);
+      throw new Error('lost committed completion reply');
+    }};
+    await expect(drainV2Notifications(ambiguous,f.transport)).rejects.toThrow('lost committed completion reply');
+    expect((await f.state())[0].delivered_at).toBeTruthy();
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
+    expect(f.send.mock.calls.map(x=>x[0].event)).toEqual(['opened','resolved']);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+  });
+  it('does not lease recovery ahead of an opening that awaits retention reclamation',async()=>{
+    const f=await setup();await f.resolve();
+    // Age only the opening past its pending horizon. It is no longer
+    // claimable, but recovery waits for its actual removal by maintenance.
+    await query("update monitor_v2.notification_outbox set created_at=now()-interval '3 days' where device_id=$1 and event='opened'",[f.device]);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+    await query('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
+    expect((await f.state()).map(r=>r.event)).toEqual(['resolved']);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
+    expect(f.send.mock.calls[0][0]).toMatchObject({event:'resolved',incidentId:f.incident,metric:'cpu',value:88});
+  });
   it('does not claim with another owner and does not lease without a provider',async()=>{
     const f=await setup();
     expect(await drainV2Notifications(f.queue,{...f.transport,ownerId:crypto.randomUUID()})).toMatchObject({claimed:0});
