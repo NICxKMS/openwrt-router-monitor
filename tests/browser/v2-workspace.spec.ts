@@ -107,7 +107,13 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
      data={reset_required:false,revision:'9007199254740995',retention_epoch:'7',has_more:last<501,rows,cursor:{at:rows.at(-1)!.effective_at,producer:rows.at(-1)!.producer_key,seq:last}};
     }else if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
     else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:args.p_stream==='traffic'?{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}:args.p_stream==='cpu'?{cpu_pct:25,load1:1}:null,...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
-   }else if(path.endsWith('/rpc/rollup_history')){historyReads++;data={reset_required:false,revision:'2',retention_epoch:'0',rows:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};}
+   }else if(path.endsWith('/rpc/rollup_history')){
+    historyReads++;const args=r.postDataJSON(),b=new Date(args.p_from).toISOString();
+    data={reset_required:false,revision:'2',retention_epoch:'0',rows:args.p_stream==='wifi'?[
+     {bucket:b,mean:-70,min:-80,max:-60,count:2,sample_count:3,valid_status_count:1,secondary_mean:0,secondary_min:0,secondary_max:0,secondary_count:1},
+     {bucket:new Date(Date.parse(b)+3600000).toISOString(),mean:null,min:null,max:null,count:0,sample_count:1,valid_status_count:0,secondary_mean:null,secondary_min:null,secondary_max:null,secondary_count:0}
+    ]:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};
+   }
    else if(path.endsWith('/alert_rules'))data=[];
    else if(path.endsWith('/alert_incidents'))data=[];
   }
@@ -247,7 +253,18 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(historyReads).toBe(beforeUpload);
  await audit(page,'History upload and exact export');
  await page.getByLabel('Metric',{exact:true}).selectOption('wifi');
- await expect(page.getByLabel('Resolution')).toHaveCount(0);
+ await page.getByLabel('Resolution').selectOption('hour');
+ await expect(page.getByRole('img',{name:'Historical Weakest reported radio mean signal scatter chart'})).toHaveAccessibleDescription(/Plot range -70 to -70 dBm.*1 numeric observations/);
+ await expect(page.getByText(/2 \/ 3 accepted observations with numeric value/)).toBeVisible();
+ await expect(page.getByText(/1 \/ 3 accepted observations with numeric value/)).toBeVisible();
+ await expect(page.getByText(/1 \/ 3 observations marked valid/)).toBeVisible();
+ const richReads=historyReads;
+ await page.getByLabel('Chart metric').selectOption('secondary');
+ await expect(page.getByRole('img',{name:'Historical Highest reported channel busy interval scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0 %.*1 numeric observations/);
+ expect(historyReads).toBe(richReads);
+ await audit(page,'Wi-Fi historical summaries with independent coverage');
+ await page.getByLabel('Resolution').selectOption('raw');
+ await expect(page.getByLabel('Chart metric')).toHaveCount(0);
  await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();

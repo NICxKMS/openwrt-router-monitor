@@ -1,3 +1,38 @@
+-- Fixed, low-cardinality rich telemetry projections. No raw detail expansion.
+create function monitor_v2.bounded_number(v jsonb, lo numeric, hi numeric)
+returns double precision language sql immutable security invoker set search_path=pg_catalog strict as $$
+select case when jsonb_typeof(v)='number' then
+  case when (v#>>'{}')::numeric between lo and hi then (v#>>'{}')::float8 end end
+$$;
+create function monitor_v2.bounded_count(v jsonb) returns double precision language sql immutable security invoker set search_path=pg_catalog strict as $$
+select case when jsonb_typeof(v)='number' then
+ case when (v#>>'{}')::numeric=trunc((v#>>'{}')::numeric) then monitor_v2.bounded_number(v,0,9007199254740991) end end
+$$;
+create function monitor_v2.safe_array(v jsonb,max_count int) returns jsonb language sql immutable security invoker set search_path=pg_catalog as $$
+select case when jsonb_typeof(v)='array' then case when jsonb_array_length(v)<=max_count then v else '[]'::jsonb end else '[]'::jsonb end
+$$;
+create function monitor_v2.rich_history_gauges(sc int, st int, d jsonb)
+returns table(gauge double precision,secondary double precision) language sql immutable security invoker set search_path=pg_catalog as $$
+select
+ case when st not in (1,2) then null
+ when sc=4 then (select case when count(*)=1 then max(monitor_v2.bounded_number(x->'avg10',0,100)) end from jsonb_array_elements(monitor_v2.safe_array(d#>'{memory_activity,psi}',5)) x where x->>'resource'='memory' and x->>'scope'='some')
+ when sc=6 and d#>'{connectivity,ipv4,available}'='true'::jsonb and d#>'{connectivity,ipv4,reachable}'='true'::jsonb then monitor_v2.bounded_number(d#>'{connectivity,ipv4,latency_ms}',0,9007199254740991)
+ when sc=7 and d#>'{wifi,available}'='true'::jsonb then (select min(monitor_v2.bounded_number(x->'signal_avg_dbm',-200,0)) from jsonb_array_elements(monitor_v2.safe_array(d#>'{wifi,radios}',4)) x where x->'stations_available'='true'::jsonb and (not (x?'signal_samples') or monitor_v2.bounded_count(x->'signal_samples')>0))
+ when sc=8 and d->>'qdisc_status'='observed' then (select max(monitor_v2.bounded_number(x->'max_tin_peak_delay_ms',0,9007199254740991)) from jsonb_array_elements(monitor_v2.safe_array(d->'qdiscs',12)) x where x->>'kind'='cake')
+ when sc=12 then monitor_v2.bounded_count(d#>'{firewall,conntrack_count}')
+ end,
+ case when st not in (1,2) then null
+ when sc=4 then (select case when count(*)=1 then max(monitor_v2.bounded_number(x->'avg10',0,100)) end from jsonb_array_elements(monitor_v2.safe_array(d#>'{memory_activity,psi}',5)) x where x->>'resource'='memory' and x->>'scope'='full')
+ when sc=6 and d#>'{connectivity,ipv4,available}'='true'::jsonb then case d#>'{connectivity,ipv4,reachable}' when 'true'::jsonb then 100::float8 when 'false'::jsonb then 0::float8 end
+ when sc=7 and d#>'{wifi,available}'='true'::jsonb then (select max(monitor_v2.bounded_number(x#>'{survey,interval_busy_pct}',0,100)) from jsonb_array_elements(monitor_v2.safe_array(d#>'{wifi,radios}',4)) x where monitor_v2.bounded_number(x#>'{survey,window_s}',0,1800)>0)
+ when sc=8 and d->>'qdisc_status'='observed' then (select max(monitor_v2.bounded_number(x->'max_tin_avg_delay_ms',0,9007199254740991)) from jsonb_array_elements(monitor_v2.safe_array(d->'qdiscs',12)) x where x->>'kind'='cake')
+ when sc=12 then 100*monitor_v2.bounded_count(d#>'{firewall,conntrack_count}')/nullif(monitor_v2.bounded_count(d#>'{firewall,conntrack_max}'),0)
+ end
+$$;
+
+revoke execute on function monitor_v2.bounded_number(jsonb,numeric,numeric),monitor_v2.bounded_count(jsonb),monitor_v2.safe_array(jsonb,int),monitor_v2.rich_history_gauges(int,int,jsonb) from public,anon,authenticated;
+grant execute on function monitor_v2.bounded_number(jsonb,numeric,numeric),monitor_v2.bounded_count(jsonb),monitor_v2.safe_array(jsonb,int),monitor_v2.rich_history_gauges(int,int,jsonb) to service_role;
+
 -- Calendar rollups use UTC boundaries. Weeks are ISO Monday weeks;
 -- months and years are actual calendar intervals, never 30/365-day bins.
 create function monitor_v2.tier_span(p_resolution text) returns interval
@@ -23,7 +58,7 @@ grant execute on function monitor_v2.tier_span(text),monitor_v2.tier_bucket_end(
 -- coverage, not a claim of unique wall-clock coverage or billing attribution.
 create table monitor_v2.metric_rollups (
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
- stream_id smallint not null check(stream_id in (1,2,3,5)),
+ stream_id smallint not null check(stream_id in (1,2,3,4,5,6,7,8,12)),
  resolution text not null check(resolution in ('hour','day','week','month','year')),
  bucket timestamptz not null,commit_revision bigint not null,
  sample_count integer not null check(sample_count>=0),
@@ -45,12 +80,20 @@ create policy rollups_owner on monitor_v2.metric_rollups for select to authentic
 
 create function monitor_v2.accumulate_rollups(p_device uuid,p_receipt bigint) returns void
 language sql security invoker set search_path=pg_catalog as $$
- with samples as materialized (
+ with accepted as materialized (
+  select o.* from monitor_v2.observations o
+  where receipt_key=p_receipt and stream_id in (1,2,3,4,5,6,7,8,12)
+ ), samples as materialized (
   select o.*,
    case stream_id when 1 then cpu_pct when 2 then mem_available_kb::float8 when 5 then temp_c end gauge,
    case stream_id when 1 then load1 when 2 then 100*(1-mem_available_kb::float8/nullif(mem_total_kb,0)) end secondary,
    source_ms-interval_start_ms duration_ms
-  from monitor_v2.observations o where receipt_key=p_receipt and stream_id in (1,2,3,5)
+  from accepted o where stream_id in (1,2,3,5)
+  union all
+  select o.*,g.gauge,g.secondary,source_ms-interval_start_ms
+  from accepted o left join monitor_v2.observation_blocks b on b.id=o.receipt_key
+  cross join lateral monitor_v2.rich_history_gauges(o.stream_id,o.status,b.items->o.detail_offset) g
+  where o.stream_id in (4,6,7,8,12)
  )
  insert into monitor_v2.metric_rollups(device_id,stream_id,resolution,bucket,commit_revision,sample_count,valid_status_count,
   gauge_min,gauge_max,gauge_sum,gauge_count,secondary_min,secondary_max,secondary_sum,secondary_count,
@@ -137,7 +180,7 @@ create function monitor_v2.rollup_history(p_device uuid,p_stream text,p_resoluti
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare sc smallint:=monitor_v2.stream_code(p_stream);rev bigint;ep bigint;result jsonb; retained_from timestamptz;
 begin
- if sc is null or sc not in (1,2,3,5) or p_resolution is null or p_resolution not in ('hour','day','week','month','year')
+ if sc is null or sc not in (1,2,3,4,5,6,7,8,12) or p_resolution is null or p_resolution not in ('hour','day','week','month','year')
   or p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>interval '12 years'
   or p_from is distinct from date_trunc(p_resolution,p_from,'UTC')
   or p_to is distinct from date_trunc(p_resolution,p_to,'UTC')
@@ -188,3 +231,6 @@ language sql stable security invoker set search_path=pg_catalog as $$
 $$;
 revoke execute on function monitor_v2.diagnostic_result(uuid,uuid) from public,anon;
 grant execute on function monitor_v2.diagnostic_result(uuid,uuid) to authenticated,service_role;
+
+revoke execute on function monitor_v2.bounded_number(jsonb,numeric,numeric),monitor_v2.bounded_count(jsonb),monitor_v2.safe_array(jsonb,int),monitor_v2.rich_history_gauges(int,int,jsonb) from public,anon,authenticated;
+grant execute on function monitor_v2.bounded_number(jsonb,numeric,numeric),monitor_v2.bounded_count(jsonb),monitor_v2.safe_array(jsonb,int),monitor_v2.rich_history_gauges(int,int,jsonb) to service_role;
