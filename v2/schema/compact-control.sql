@@ -43,6 +43,8 @@ begin
  if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
  update monitor_v2.credentials set token_hash=coalesce(p_new_hash,token_hash),revoked=(p_new_hash is null) where device_id=p_device;
  if not found then raise exception 'credential not found' using errcode='22023';end if;
+ -- A challenge belongs to the authorization epoch that issued it.
+ delete from monitor_v2.registration_challenges where device_id=p_device;
  if p_new_hash is null then
   update monitor_v2.alert_incidents set resolved_at=statement_timestamp() where device_id=p_device and resolved_at is null;
   update monitor_v2.alert_rules set producer_key=null,last_ms=null,breach_ms=null where device_id=p_device;

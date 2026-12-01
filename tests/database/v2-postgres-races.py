@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Real PostgreSQL V2 lock races; creates and destroys its own socket-only cluster.
+
+Run with NICX_PG_BIN=/path/to/postgresql/bin and optionally NICX_PG_SHARE.
+Never accepts a database URL or connects to a deployed database.
+"""
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import tempfile
+import time
+import unittest
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = ('runtime', 'billing', 'live', 'history', 'control', 'ingest', 'reclaim')
+
+def uid():
+    return str(uuid.uuid4())
+
+def literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+def rpc(name, *args):
+    return 'select monitor_v2.' + name + '(' + ','.join(literal(x) for x in args) + ')'
+
+class PostgreSQLRaces(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = os.environ.get('NICX_PG_BIN')
+        if not path:
+            raise RuntimeError('Set NICX_PG_BIN to native PostgreSQL binaries (not PGlite).')
+        cls.bin = Path(path).resolve()
+        cls.env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
+        cls.tmp = tempfile.TemporaryDirectory(prefix='nicx-pgrace-')
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.sock = Path(cls.tmp.name)
+        cls.data = cls.sock / 'data'
+        init = [str(cls.bin / 'initdb'), '-D', str(cls.data), '--no-locale',
+                '--encoding=UTF8', '--auth-local=trust', '--auth-host=reject',
+                '-U', 'nicx_fixture']
+        if os.environ.get('NICX_PG_SHARE'):
+            init += ['-L', os.environ['NICX_PG_SHARE']]
+        subprocess.run(init, env=cls.env, check=True, capture_output=True, timeout=60)
+        cls.control('start', '-l', str(cls.sock / 'server.log'),
+                    '-o', f"-k {cls.sock} -h '' -p 55439")
+        cls.addClassCleanup(cls.control, 'stop', '-m', 'immediate')
+        cls.command = [str(cls.bin / 'psql'), '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
+                       '-h', str(cls.sock), '-p', '55439', '-U', 'nicx_fixture', '-d', 'postgres']
+        cls.sql("create role anon;create role authenticated;create role service_role bypassrls;"
+                "create schema auth;create table auth.users(id uuid primary key);"
+                "create function auth.uid() returns uuid language sql stable as "
+                "$$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;"
+                "grant usage on schema auth to authenticated;"
+                "grant execute on function auth.uid() to authenticated;", role=False)
+        for name in SCHEMA:
+            subprocess.run(cls.command + ['-f', str(ROOT / 'v2/schema' / f'compact-{name}.sql')],
+                           env=cls.env, check=True, capture_output=True, timeout=30)
+        print('Native server:', cls.sql('select version()', role=False), flush=True)
+
+    @classmethod
+    def control(cls, action, *args):
+        result = subprocess.run([str(cls.bin / 'pg_ctl'), '-D', str(cls.data),
+                                 '-w', action, *args], env=cls.env,
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            raise RuntimeError(result.stdout + result.stderr)
+
+    @classmethod
+    def sql(cls, query, role=True, error=None):
+        query = ('set role service_role;' if role else '') + query
+        result = subprocess.run(cls.command + ['-c', query], env=cls.env,
+                                capture_output=True, text=True, timeout=15)
+        if error is not None:
+            if not result.returncode or error not in result.stderr:
+                raise AssertionError((query, result.returncode, result.stdout, result.stderr))
+        elif result.returncode:
+            raise AssertionError((query, result.stderr))
+        return result.stdout.strip()
+
+    def setUp(self):
+        self.owner, self.device, self.boot, self.producer = [uid() for _ in range(4)]
+        self.token = (uuid.uuid4().hex + uuid.uuid4().hex)
+        self.sql(f"insert into auth.users values({literal(self.owner)});"
+                 f"insert into monitor_v2.devices values({literal(self.device)},{literal(self.owner)},'fixture');"
+                 f"insert into monitor_v2.credentials(device_id,token_hash) values({literal(self.device)},{literal(self.token)})", role=False)
+        ch = self.prepare()
+        self.confirm(ch)
+
+    def prepare_query(self, boot=None, producer=None, token=None):
+        return rpc('prepare_registration', token or self.token, self.device,
+                   boot or self.boot, producer or self.producer, 60000)
+
+    def prepare(self, boot=None, producer=None, token=None):
+        return json.loads(self.sql(self.prepare_query(boot, producer, token)))['challenge']
+
+    def confirm_query(self, challenge, boot=None, producer=None, token=None):
+        return rpc('confirm_registration', token or self.token, self.device,
+                   boot or self.boot, producer or self.producer, 61000, challenge)
+
+    def confirm(self, challenge, boot=None, producer=None, token=None):
+        return json.loads(self.sql(self.confirm_query(challenge, boot, producer, token)))
+
+    def batch(self):
+        return {'schema_version': 2, 'device_id': self.device, 'boot_id': self.boot,
+                'producer_id': self.producer, 'batch_id': uid(), 'sent_uptime_ms': 61000,
+                'items': [{'stream': 'traffic', 'seq': 1, 'source_ms': 10000,
+                           'interval_start_ms': 0, 'policy_revision': 1, 'observed_at': None,
+                           'status': 'valid', 'values': {'rx_bytes_delta': '123', 'tx_bytes_delta': '7'}}]}
+
+    def ingest(self, batch):
+        return rpc('ingest', self.token, json.dumps(batch))
+
+    def recover(self, batch):
+        return rpc('recover_batch', self.token, self.device, self.boot,
+                   self.producer, batch['batch_id'])
+
+    def count(self, table, batch):
+        return int(self.sql(f"select count(*) from monitor_v2.{table} where device_id={literal(self.device)} and batch_id={literal(batch['batch_id'])}", role=False))
+
+    def race(self, first, second, *, error=None, before_release=None, rollback=False):
+        # First transaction executes its complete operation but withholds COMMIT.
+        # The second must be observed waiting on a real PostgreSQL lock; merely
+        # running two asynchronous queries is insufficient to establish a race.
+        holder = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, env=self.env)
+        waiter = None
+        try:
+            holder.stdin.write(('begin;set role service_role;' + first + ';\n\\echo READY\n').encode())
+            holder.stdin.flush()
+            output = b''
+            until = time.monotonic() + 10
+            while b'READY\n' not in output:
+                left = until - time.monotonic()
+                if left <= 0 or not select.select([holder.stdout], [], [], left)[0]:
+                    self.fail('first transaction did not acquire lock')
+                chunk = os.read(holder.stdout.fileno(), 65536)
+                if not chunk:
+                    self.fail('first transaction failed: ' + holder.stderr.read().decode())
+                output += chunk
+            app = 'nicx-race-' + uid()
+            waiter = subprocess.Popen(self.command + ['-c', 'set role service_role;' + second],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      env={**self.env, 'PGAPPNAME': app}, text=True)
+            until = time.monotonic() + 8
+            while self.sql(f"select count(*) from pg_stat_activity where application_name={literal(app)} and wait_event_type='Lock'", role=False) != '1':
+                if waiter.poll() is not None:
+                    self.fail('second transaction finished without waiting: ' + str(waiter.communicate()))
+                if time.monotonic() >= until:
+                    self.fail('second transaction did not enter a lock wait')
+                time.sleep(.02)
+            if before_release:
+                before_release(app)
+            holder.stdin.write(b'rollback;\n' if rollback else b'commit;\n')
+            holder.stdin.flush()
+            holder.stdin.close()
+            self.assertEqual(holder.wait(timeout=10), 0, holder.stderr.read().decode())
+            stdout, stderr = waiter.communicate(timeout=10)
+            if error:
+                self.assertNotEqual(waiter.returncode, 0)
+                self.assertIn(error, stderr)
+            else:
+                self.assertEqual(waiter.returncode, 0, stderr)
+            return output.decode().split('READY\n')[0].strip(), stdout.strip()
+        finally:
+            for proc in (holder, waiter):
+                if proc is not None:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                        if pipe is not None and not pipe.closed:
+                            pipe.close()
+
+    def test_ingest_commit_wins_and_recovery_returns_exact_receipt(self):
+        batch = self.batch()
+        first, second = self.race(self.ingest(batch), self.recover(batch))
+        self.assertEqual(json.loads(first), json.loads(second))
+        self.assertEqual(json.loads(second)['items'][0]['status'], 'stored')
+        self.assertEqual(self.count('receipts', batch), 1)
+        self.assertEqual(self.count('batch_fences', batch), 0)
+
+    def test_recovery_commit_wins_and_fenced_ingest_fails(self):
+        batch = self.batch()
+        first, _ = self.race(self.recover(batch), self.ingest(batch), error='batch fenced')
+        self.assertTrue(json.loads(first)['abandoned'])
+        self.assertEqual(self.count('receipts', batch), 0)
+        self.assertEqual(self.count('batch_fences', batch), 1)
+
+    def test_rolled_back_ingest_can_be_fenced(self):
+        batch = self.batch()
+        _, second = self.race(self.ingest(batch), self.recover(batch), rollback=True)
+        self.assertTrue(json.loads(second)['abandoned'])
+        self.assertEqual(self.count('receipts', batch), 0)
+        self.assertEqual(self.count('batch_fences', batch), 1)
+
+    def test_preparation_supersedes_waiting_confirmation(self):
+        old_boot, old_producer, new_boot, new_producer = [uid() for _ in range(4)]
+        old_ch = self.prepare(old_boot, old_producer)
+        first, _ = self.race(self.prepare_query(new_boot, new_producer),
+                             self.confirm_query(old_ch, old_boot, old_producer),
+                             error='expired or superseded')
+        self.assertTrue(self.confirm(json.loads(first)['challenge'], new_boot, new_producer)['active'])
+
+    def test_concurrent_confirmation_is_idempotent(self):
+        boot, producer = uid(), uid()
+        challenge = self.prepare(boot, producer)
+        query = self.confirm_query(challenge, boot, producer)
+        first, second = self.race(query, query)
+        self.assertEqual(json.loads(first), json.loads(second))
+        self.assertTrue(json.loads(second)['active'])
+
+    def test_credential_rotation_wins_against_ingest(self):
+        batch = self.batch()
+        fresh = uuid.uuid4().hex + uuid.uuid4().hex
+        self.race(rpc('change_credential', self.owner, self.device, fresh),
+                  self.ingest(batch), error='invalid credential')
+        self.assertEqual(self.count('receipts', batch), 0)
+
+    def test_rotation_invalidates_pending_challenge(self):
+        boot, producer = uid(), uid()
+        challenge = self.prepare(boot, producer)
+        fresh = uuid.uuid4().hex + uuid.uuid4().hex
+        self.race(rpc('change_credential', self.owner, self.device, fresh),
+                  self.confirm_query(challenge, boot, producer), error='invalid credential')
+        self.sql(self.confirm_query(challenge, boot, producer, fresh), error='expired or superseded')
+        self.assertTrue(self.confirm(self.prepare(boot, producer, fresh), boot, producer, fresh)['active'])
+
+    def test_confirmation_expiry_is_checked_after_lock_wait(self):
+        boot, producer = uid(), uid()
+        challenge = self.prepare(boot, producer)
+        self.sql(f"update monitor_v2.registration_challenges set issued_at=clock_timestamp()-interval '58 seconds' where device_id={literal(self.device)}")
+        def wait_past_expiry(app):
+            # Verify the waiting statement actually started before expiry.
+            self.assertEqual(self.sql(f"select (a.query_start<c.issued_at+interval '60 seconds')::text from pg_stat_activity a cross join monitor_v2.registration_challenges c where a.application_name={literal(app)} and c.device_id={literal(self.device)}", role=False), 'true')
+            time.sleep(2.2)
+        self.race(f"select 1 from monitor_v2.credentials where device_id={literal(self.device)} for update",
+                  self.confirm_query(challenge, boot, producer),
+                  error='expired or superseded', before_release=wait_past_expiry)
+
+    def test_tenth_admitted_prepare_can_confirm_once(self):
+        self.sql(f"update monitor_v2.credentials set window_start=clock_timestamp(),window_count=9 where device_id={literal(self.device)}")
+        boot, producer = uid(), uid()
+        challenge = self.prepare(boot, producer)
+        first = self.confirm(challenge, boot, producer)
+        self.assertEqual(self.confirm(challenge, boot, producer), first)
+        self.assertEqual(self.sql(f"select window_count from monitor_v2.credentials where device_id={literal(self.device)}"), '10')
+        self.sql(self.prepare_query(uid(), uid()), error='rate limited')
+
+
+    def test_resealed_subset_does_not_double_count_traffic_in_either_order(self):
+        for original_first in (True, False):
+            original = self.batch()
+            # Separate monotonic intervals and observation IDs for the two
+            # races, but keep the observation unchanged within each pair.
+            if not original_first:
+                original['items'][0].update(seq=2, source_ms=20000, interval_start_ms=10000)
+            subset = {**original, 'batch_id': uid(), 'items': list(original['items'])}
+            original['items'].append({'stream': 'logs', 'seq': 1 if original_first else 2,
+                                      'source_ms': 10000, 'interval_start_ms': None,
+                                      'policy_revision': 1, 'observed_at': None, 'status': 'valid',
+                                      'detail': {'severity': 4, 'service': 'fixture', 'message': 'private'}})
+            first, second = (original, subset) if original_first else (subset, original)
+            a, b = self.race(self.ingest(first), self.ingest(second))
+            self.assertEqual(json.loads(a)['items'][0]['status'], 'stored')
+            self.assertEqual(json.loads(b)['items'][0]['status'], 'duplicate')
+            self.assertEqual(self.count('receipts', first), 1)
+            self.assertEqual(self.count('receipts', second), 1)
+        self.assertEqual(self.sql(f"select rx_bytes::text||':'||tx_bytes::text||':'||rx_covered_ms::text from monitor_v2.traffic_unallocated where device_id={literal(self.device)}"), '246:14:20000')
+
+    def test_maintenance_race_preserves_receipt_for_replay(self):
+        batch = self.batch()
+        ack = json.loads(self.sql(self.ingest(batch)))
+        self.sql(f"update monitor_v2.receipts set received_at=now()-interval '4 days' where batch_id={literal(batch['batch_id'])}", role=False)
+        _, result = self.race(rpc('reclaim', self.device, 5000), self.ingest(batch))
+        self.assertEqual(json.loads(result), ack)
+        self.assertEqual(self.count('receipts', batch), 1)
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
+

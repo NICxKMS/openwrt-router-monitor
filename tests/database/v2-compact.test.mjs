@@ -861,6 +861,32 @@ test('registration challenge rejects delayed confirmations and preserves idempot
  await assert.rejects(prepare(b1,g1),/permission denied/);
 });
 
+
+test('registration confirmation consumes its prepared admission, including the last window slot',async()=>{
+ const boot=uuid(),generation=uuid();
+ await q('update monitor_v2.credentials set window_start=clock_timestamp(),window_count=9 where device_id=$1',[device]);
+ const ch=(await q('select monitor_v2.prepare_registration($1,$2,$3,$4,$5) result',[token,device,boot,generation,60000]))[0].result.challenge;
+ const confirm=async()=>(await q('select monitor_v2.confirm_registration($1,$2,$3,$4,$5,$6) result',[token,device,boot,generation,61000,ch]))[0].result;
+ const active=await confirm();
+ assert.equal(active.active,true);assert.deepEqual(await confirm(),active);
+ assert.equal((await q('select window_count from monitor_v2.credentials where device_id=$1',[device]))[0].window_count,10);
+ await assert.rejects(q('select monitor_v2.prepare_registration($1,$2,$3,$4,$5)',[token,device,uuid(),uuid(),60000]),/rate limited/);
+});
+
+test('rotation invalidates an unused registration challenge',async()=>{
+ // Use an independent credential so shared test identities remain intact.
+ const d=uuid(),b=uuid(),g=uuid(),old='d'.repeat(64),fresh='e'.repeat(64);
+ await q("insert into monitor_v2.devices values($1,$2,'rotation fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,old]);
+ const prepare=async key=>(await q('select monitor_v2.prepare_registration($1,$2,$3,$4,$5) result',[key,d,b,g,60000]))[0].result.challenge;
+ const confirm=async(key,ch)=>(await q('select monitor_v2.confirm_registration($1,$2,$3,$4,$5,$6) result',[key,d,b,g,61000,ch]))[0].result;
+ const ch=await prepare(old);
+ await q('select monitor_v2.change_credential($1,$2,$3)',[owner,d,fresh]);
+ await assert.rejects(confirm(old,ch),/invalid credential/);
+ await assert.rejects(confirm(fresh,ch),/expired or superseded/);
+ assert.equal((await confirm(fresh,await prepare(fresh))).active,true);
+});
+
 test('diagnostic failures are terminal and distinguish capture failure from capacity shedding',async()=>{
  const b=uuid(),g=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
  const diag=(seq,snapshot)=>item('diagnostics',seq,10000+seq,{detail:{kind:'system',request_id:uuid(),snapshot}});

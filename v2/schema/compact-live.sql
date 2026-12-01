@@ -49,22 +49,27 @@ grant select,insert,update,delete on monitor_v2.device_live,monitor_v2.collector
 create policy device_live_owner on monitor_v2.device_live for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=device_live.device_id));
 create policy collector_latest_owner on monitor_v2.collector_latest for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=collector_latest.device_id));
 
-create function monitor_v2.register_producer(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint) returns jsonb
+create function monitor_v2.register_producer(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint,p_precharged boolean default false) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); pk bigint; current_key bigint; active_boot uuid;
+declare ts timestamptz; pk bigint; current_key bigint; active_boot uuid;
  known_boot boolean; cred monitor_v2.credentials%rowtype;
 begin
  if p_device is null or p_boot is null or p_producer is null or p_uptime_ms is null or p_uptime_ms not between 0 and 10000000000000 then raise exception 'invalid registration' using errcode='22023';end if;
  select * into cred from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ ts:=clock_timestamp();
  select l.active_producer_key,p.boot_id into current_key,active_boot from monitor_v2.device_live l join monitor_v2.producers p on p.id=l.active_producer_key where l.device_id=p_device;
  select id into pk from monitor_v2.producers where device_id=p_device and boot_id=p_boot and producer_id=p_producer;
  if found then return jsonb_build_object('active',pk=current_key,'producer_key',pk::text);end if;
  select exists(select 1 from monitor_v2.boot_anchors where device_id=p_device and boot_id=p_boot) into known_boot;
  if known_boot and active_boot is distinct from p_boot then raise exception 'retired boot cannot register' using errcode='22023';end if;
- if cred.window_start>ts-interval '1 minute' and cred.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
- update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
- window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
+ -- Preparation already reserved admission for this challenge. Charging
+ -- again can strand the tenth registration at the window boundary.
+ if p_precharged is not true then
+  if cred.window_start>ts-interval '1 minute' and cred.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
+  update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
+  window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
+ end if;
  insert into monitor_v2.boot_anchors values(p_device,p_boot,ts-p_uptime_ms*interval '1 millisecond') on conflict do nothing;
  insert into monitor_v2.producers(device_id,boot_id,producer_id) values(p_device,p_boot,p_producer) returning id into pk;
  if active_boot is distinct from p_boot then
@@ -77,8 +82,8 @@ begin
  summary=case when active_boot is distinct from p_boot then '{}'::jsonb else device_live.summary end;
  return jsonb_build_object('active',true,'producer_key',pk::text);
 end $$;
-revoke execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint) from public,anon,authenticated;
-grant execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint) to service_role;
+revoke execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint,boolean) from public,anon,authenticated;
+grant execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint,boolean) to service_role;
 
 -- A fresh challenge binds registration to the active generation observed
 -- by the server at challenge creation. Delayed confirmations cannot replace
@@ -93,11 +98,12 @@ revoke all on monitor_v2.registration_challenges from public,anon,authenticated,
 grant select,insert,update,delete on monitor_v2.registration_challenges to service_role;
 create function monitor_v2.prepare_registration(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); c monitor_v2.credentials%rowtype; active bigint; ch uuid:=gen_random_uuid();
+declare ts timestamptz; c monitor_v2.credentials%rowtype; active bigint; ch uuid:=gen_random_uuid();
 begin
  if p_device is null or p_boot is null or p_producer is null or p_uptime_ms is null or p_uptime_ms not between 0 and 10000000000000 then raise exception 'invalid registration' using errcode='22023';end if;
  select * into c from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ ts:=clock_timestamp();
  if c.window_start>ts-interval '1 minute' and c.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
  update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
  window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
@@ -109,10 +115,12 @@ begin
 end $$;
 create function monitor_v2.confirm_registration(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint,p_challenge uuid) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); r monitor_v2.registration_challenges%rowtype; active bigint; pk bigint;
+declare ts timestamptz; r monitor_v2.registration_challenges%rowtype; active bigint; pk bigint;
 begin
  perform 1 from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ -- Enforce expiry after waiting for the credential lock.
+ ts:=clock_timestamp();
  select active_producer_key into active from monitor_v2.device_live where device_id=p_device;
  select id into pk from monitor_v2.producers where device_id=p_device and boot_id=p_boot and producer_id=p_producer;
  -- A lost confirmation response can never reactivate a retired generation.
@@ -123,7 +131,7 @@ begin
  or p_uptime_ms is null or p_uptime_ms<r.uptime_ms or p_uptime_ms-r.uptime_ms>90000 then
   raise exception 'registration challenge expired or superseded' using errcode='40001';end if;
  delete from monitor_v2.registration_challenges where device_id=p_device;
- return monitor_v2.register_producer(p_token_hash,p_device,p_boot,p_producer,p_uptime_ms);
+ return monitor_v2.register_producer(p_token_hash,p_device,p_boot,p_producer,p_uptime_ms,true);
 end $$;
 revoke execute on function monitor_v2.prepare_registration(text,uuid,uuid,uuid,bigint),monitor_v2.confirm_registration(text,uuid,uuid,uuid,bigint,uuid) from public,anon,authenticated;
 grant execute on function monitor_v2.prepare_registration(text,uuid,uuid,uuid,bigint),monitor_v2.confirm_registration(text,uuid,uuid,uuid,bigint,uuid) to service_role;

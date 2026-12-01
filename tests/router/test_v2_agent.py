@@ -1,5 +1,7 @@
 """Native BusyBox/jshn tests for experimental V2 spool and collector runtime."""
 import json
+import os
+import signal
 from pathlib import Path
 import subprocess
 import unittest
@@ -13,14 +15,18 @@ class V2Agent(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.state=self.fixture.state
 
-    def shell(self,body):
-        return self.fixture.shell(r'''
+    def shell(self,body,crash=False):
+        script=r'''
 . "$NICX_LIB/agent-v2.sh"
 endpoint=https://fixture.example.org
 boot_id=22222222-2222-4222-8222-222222222222
 v2_init || exit 11
 printf 'cpu 60000 12 4096 k\nmemory 60000 12 1024 k\ntraffic 60000 12 4096 a\nwifi 120000 8 12288 n\n' > "$STATE/limits"
-''' + body)
+''' + body
+        if not crash:return self.fixture.shell(script)
+        command=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
+        result=subprocess.run(command+['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+script],env=self.fixture.env,text=True,capture_output=True,timeout=20)
+        self.assertEqual(result.returncode,-signal.SIGKILL,result.stderr)
 
     def test_count_scheduler_matches_fractional_slots_and_independent_phase(self):
         result=self.shell(r'''
@@ -375,7 +381,7 @@ now_ms=60000;v2_seal || exit 119
         self.shell('v2_finish_recovery; test "$?" = 3')
         self.assertFalse((self.state/'pending').exists())
         self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
-        self.assertEqual((self.state/'lost').read_text().strip(),'1')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
         self.assertIn(batch['batch_id'],(self.state/'quarantine-last').read_text())
         self.assertIn('.traffic.',(self.state/'quarantine-last').read_text())
 
@@ -398,6 +404,186 @@ now_ms=60000;v2_register || exit 120
 cat "$STATE/registered"
 ''')
         self.assertEqual(result.strip(),'1')
+
+
+    def test_privacy_opt_out_reseals_only_non_private_observations(self):
+        self.shell(r"""
+printf 'logs 60000 100 2048 n\ncritical 15000 16 2048 c\ndiagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"7"}' || exit 130
+v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":5,"load1":1}' || exit 131
+v2_emit logs 10000 null valid ',"detail":{"severity":4,"service":"fixture","message":"private log"}' || exit 132
+v2_emit critical 10000 null valid ',"detail":{"severity":2,"service":"fixture","message":"private event"}' || exit 133
+v2_emit diagnostics 10000 null valid ',"detail":{"kind":"system","request_id":"00000000-0000-4000-8000-000000000099","snapshot":{"fixture":true}}' || exit 134
+now_ms=60000;v2_seal || exit 135
+""")
+        original=json.loads((self.state/'pending').read_text())
+        self.assertEqual(len(original['items']),5)
+        self.shell(r"""
+printf 'logs 60000 100 2048 n\ncritical 15000 16 2048 c\ndiagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+v2_purge_streams logs || exit 136
+test ! -e "$STATE/pending" || exit 137
+now_ms=60000;v2_seal || exit 138
+""")
+        without_logs=json.loads((self.state/'pending').read_text())
+        self.assertNotEqual(without_logs['batch_id'],original['batch_id'])
+        self.assertEqual({i['stream'] for i in without_logs['items']},{'traffic','cpu','diagnostics'})
+        self.shell(r"""
+v2_purge_diagnostics || exit 139
+now_ms=60000;v2_seal || exit 140
+""")
+        final=json.loads((self.state/'pending').read_text())
+        self.assertNotEqual(final['batch_id'],without_logs['batch_id'])
+        self.assertEqual(final['items'],[i for i in original['items'] if i['stream'] in ('traffic','cpu')])
+        self.assertEqual(self.shell('v2_total_loss').strip(),'3')
+
+    def test_interrupted_seal_keeps_all_records_unpinned(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 141
+v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":5,"load1":1}' || exit 142
+mv(){ [ "$2" != "$STATE/pending" ] || kill -KILL "$$"; command mv "$@"; }
+now_ms=60000;v2_seal
+""",crash=True)
+        self.assertFalse((self.state/'pending').exists())
+        self.assertTrue((self.state/'selected').exists())
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),2)
+        self.shell(r"""
+test ! -e "$STATE/selected" || exit 143
+test ! -e "$STATE/pending.new" || exit 144
+now_ms=60000;v2_seal || exit 145
+""")
+        self.assertEqual({i['stream'] for i in json.loads((self.state/'pending').read_text())['items']},{'traffic','cpu'})
+
+    def test_interrupted_ack_deletion_replays_exact_body(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 146
+v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":5,"load1":1}' || exit 147
+now_ms=60000;v2_seal || exit 148
+""")
+        original=(self.state/'pending').read_bytes()
+        batch=json.loads(original)
+        (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'items':[{'stream':i['stream'],'seq':i['seq'],'status':'stored'} for i in batch['items']]}))
+        self.shell(r"""
+rm(){ case "$2" in "$STATE/spool/"*.cpu.*)kill -KILL "$$";;esac;command rm "$@"; }
+v2_ack
+""",crash=True)
+        self.assertEqual((self.state/'pending').read_bytes(),original)
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.shell('v2_ack || exit 149')
+        self.assertFalse((self.state/'pending').exists())
+        self.assertEqual(list((self.state/'spool').glob('*')),[])
+
+    def test_interrupted_quarantine_is_idempotent_even_at_streak_limit(self):
+        # Three distinct fenced singletons may be discarded; repeatedly
+        # resuming the same last discard must not trigger a fourth strike.
+        for n in range(1,4):
+            self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 150
+now_ms=60000;v2_seal || exit 151
+""")
+            batch=json.loads((self.state/'pending').read_text())
+            (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'abandoned':True}))
+            if n==3:
+                self.shell(r"""
+rm(){ case "$2" in "$STATE/spool/"*.traffic.*)kill -KILL "$$";;esac;command rm "$@"; }
+v2_finish_recovery
+""",crash=True)
+                self.assertEqual((self.state/'quarantine-last').read_text().split()[2:],['3','3'])
+                self.assertTrue((self.state/'pending').exists())
+                self.shell(r"""
+rm(){ case "$2" in "$STATE/pending")kill -KILL "$$";;esac;command rm "$@"; }
+v2_finish_recovery
+""",crash=True)
+                self.assertEqual((self.state/'quarantine-last').read_text().split()[2:],['3','3'])
+                self.assertEqual(list((self.state/'spool').glob('*')),[])
+            self.shell('v2_finish_recovery; test "$?" = 3')
+            self.assertEqual(self.shell('v2_total_loss').strip(),str(n))
+        # A genuinely different fourth poisoned batch is pinned for review.
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 152
+now_ms=60000;v2_seal || exit 153
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'abandoned':True}))
+        self.shell('v2_finish_recovery; test "$?" = 2')
+        self.assertTrue((self.state/'pending').exists())
+        self.assertEqual(self.shell('v2_total_loss').strip(),'3')
+
+    def test_stale_transport_files_are_removed_on_restart(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 154
+now_ms=60000;v2_seal || exit 155
+printf 'test secret' > "$STATE/auth"
+printf 'stale compressed body' > "$STATE/pending.gz"
+printf 'stale receipt' > "$STATE/upload-response"
+""")
+        original=(self.state/'pending').read_bytes()
+        self.shell('test ! -e "$STATE/auth" && test ! -e "$STATE/pending.gz" && test ! -e "$STATE/upload-response"')
+        self.assertEqual((self.state/'pending').read_bytes(),original)
+
+
+    def test_pinned_over_budget_does_not_double_count_new_eviction(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 156
+now_ms=60000;v2_seal || exit 157
+queue_limit=0
+v2_emit wifi 10000 null partial ',"detail":{"stations":[]}' || v2_drop
+test "$(v2_total_loss)" = 1 || exit 158
+while read -r name;do test -f "$STATE/spool/$name" || exit 159;done < "$STATE/selected"
+v2_trim(){ return 1; }
+v2_emit wifi 20000 null partial ',"detail":{"stations":[]}' || v2_drop
+test "$(v2_total_loss)" = 2 || exit 160
+""")
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertTrue((self.state/'pending').exists())
+
+    def test_interrupted_initial_identity_publication_recovers(self):
+        self.shell(r"""
+rm -f "$STATE/producer" "$STATE/sequence"
+mv(){ [ "$2" != "$STATE/producer" ] || kill -KILL "$$"; command mv "$@"; }
+v2_init
+""",crash=True)
+        self.assertFalse((self.state/'producer').exists())
+        self.assertEqual((self.state/'sequence').read_text().strip(),'0')
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 161
+""")
+        self.assertEqual((self.state/'sequence').read_text().strip(),'1')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_failed_byte_budget_never_publishes_partial_record(self):
+        self.shell(r"""
+json_budget_bytes(){ return 1; }
+if v2_emit wifi 10000 null partial ',"detail":{"stations":[]}' ;then exit 162;fi
+""")
+        self.assertEqual(list((self.state/'spool').glob('*')),[])
+
+    def test_interrupted_privacy_purge_unpublishes_before_deletion(self):
+        self.shell(r"""
+printf 'logs 60000 100 2048 n\n' >> "$STATE/limits"
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 163
+v2_emit logs 10000 null valid ',"detail":{"severity":4,"service":"fixture","message":"private"}' || exit 164
+now_ms=60000;v2_seal || exit 165
+""")
+        original=json.loads((self.state/'pending').read_text())
+        self.shell(r"""
+rm(){ case "$2" in "$STATE/spool/"*.logs.*)kill -KILL "$$";;esac;command rm "$@"; }
+v2_purge_streams logs
+""",crash=True)
+        self.assertFalse((self.state/'pending').exists())
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),2)
+        self.shell('v2_purge_streams logs && now_ms=60000 && v2_seal')
+        self.assertEqual(json.loads((self.state/'pending').read_text())['items'],[i for i in original['items'] if i['stream']=='traffic'])
+
+    def test_scope_cleanup_fails_closed(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 166
+now_ms=60000;v2_seal || exit 167
+endpoint=https://other.example.org
+rm(){ return 1; }
+v2_init && exit 168
+grep -q '^https://fixture.example.org$' "$STATE/scope"
+""")
+        self.assertTrue((self.state/'pending').exists())
 
 if __name__=='__main__':
     unittest.main()

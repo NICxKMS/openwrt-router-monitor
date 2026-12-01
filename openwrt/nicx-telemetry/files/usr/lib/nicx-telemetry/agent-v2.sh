@@ -28,31 +28,74 @@ v2_drop() {
     count=$((count+${1:-1}));[ "$count" -le 999999999 ] || count=999999999
     printf '%s\n' "$count" > "$STATE/lost.new" && mv "$STATE/lost.new" "$STATE/lost"
 }
+# Quarantine state is a single atomic record: batch ID, spool filename
+# (or "-" for a heartbeat), consecutive isolation count, cumulative losses.
+# Its cumulative count is independent of ordinary local loss so a restart
+# between journaling and deleting the quarantined file cannot double-count.
+v2_quarantine_read() {
+    quarantine_bid='' quarantine_name='-' quarantine_streak=0 quarantine_loss=0
+    [ ! -r "$STATE/quarantine-last" ] || {
+      read -r quarantine_bid quarantine_name quarantine_streak quarantine_loss < "$STATE/quarantine-last" || return 1
+      valid_uuid "$quarantine_bid" && v2_uint "$quarantine_streak" && v2_uint "$quarantine_loss" || return 1
+      [ "$quarantine_streak" -le 3 ] && [ "$quarantine_loss" -le 999999999 ] || return 1
+    }
+}
+v2_quarantine_write() {
+    printf '%s %s %s %s\n' "$quarantine_bid" "$quarantine_name" "$quarantine_streak" "$quarantine_loss" > "$STATE/quarantine-last.new" &&
+      mv "$STATE/quarantine-last.new" "$STATE/quarantine-last"
+}
+v2_total_loss() {
+    local ordinary=0 quarantine_bid quarantine_name quarantine_streak quarantine_loss
+    [ ! -r "$STATE/lost" ] || read -r ordinary < "$STATE/lost"
+    v2_uint "$ordinary" || ordinary=0
+    v2_quarantine_read || return 1
+    ordinary=$((ordinary+quarantine_loss));[ "$ordinary" -le 999999999 ] || ordinary=999999999
+    printf '%s\n' "$ordinary"
+}
 v2_init() {
     init_state_dirs || return 1
     mkdir -p "$STATE/spool" "$STATE/schedule" || return 1
-    chmod 700 "$STATE/spool" "$STATE/schedule"
+    chmod 700 "$STATE/spool" "$STATE/schedule" || return 1
     local old_endpoint='' old_device='' old_boot=''
     if [ -r "$STATE/scope" ];then
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak"
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered"
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
+      # Publish the sequence baseline before the identity. If interrupted,
+      # a missing producer can safely restart initialization.
+      printf '0\n' > "$STATE/sequence.new" && mv "$STATE/sequence.new" "$STATE/sequence" || return 1
       printf '%s\n' "$producer_id" > "$STATE/producer.new" && mv "$STATE/producer.new" "$STATE/producer" || return 1
-      printf '0\n' > "$STATE/sequence" || return 1
     fi
     read -r producer_id < "$STATE/producer";valid_uuid "$producer_id" || return 1
     read -r seq < "$STATE/sequence" || return 1
     v2_uint "$seq" || return 1
-    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new"
+    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/sequence.new" "$STATE/producer.new" || return 1
+    # Credentials and compressed bodies are transient; a killed uploader
+    # may not have executed its EXIT trap. Only the plain pending body is
+    # authoritative. It will be compressed anew if retried.
+    rm -f "$STATE/auth" "$STATE/pending.gz" "$STATE/upload-response" "$STATE/quarantine-last.new" || return 1
     # A seal interrupted before publication must not pin its candidate files.
-    [ -s "$STATE/pending" ] || rm -f "$STATE/selected"
+    if [ -s "$STATE/pending" ];then
+      [ -f "$STATE/selected" ] || return 1
+    else
+      rm -f "$STATE/selected" || return 1
+    fi
+    # Experimental journal format changed; an old two-field summary had
+    # already counted its loss in the ordinary counter.
+    if [ -r "$STATE/quarantine-streak" ];then
+      rm -f "$STATE/quarantine-streak" "$STATE/quarantine-last" || return 1
+    elif [ -r "$STATE/quarantine-last" ];then
+      local old_bid old_name old_streak old_loss
+      read -r old_bid old_name old_streak old_loss < "$STATE/quarantine-last" || return 1
+      if [ -z "$old_streak" ] && [ -z "$old_loss" ];then rm -f "$STATE/quarantine-last" || return 1;fi
+    fi
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -154,7 +197,7 @@ v2_trim() {
       if rm -f "$file";then dropped_now=$((dropped_now+1));else break;fi
     done < "$STATE/v2-queue-evict"
     rm -f "$STATE/v2-queue-sizes" "$STATE/v2-queue-evict"
-    [ "$dropped_now" -eq 0 ] || v2_drop "$dropped_now"
+    [ "$dropped_now" -eq 0 ] || v2_drop "$dropped_now" || return 1
     usage=$(du -sk "$STATE/spool") || return 1;usage=${usage%%[!0-9]*}
     v2_uint "$usage" && [ "$((usage*1024))" -le "$queue_limit" ]
 }
@@ -172,7 +215,7 @@ v2_state_budget() {
 v2_emit() {
     # stream, actual source_ms, interval start/null, status, typed/detail JSON tail.
     local stream="$1" source="$2" start="$3" quality="$4" tail="$5"
-    local span max_points max_bytes class due target limit_row
+    local span max_points max_bytes class due target limit_row cost
     limit_row=$(awk -v s="$stream" '$1==s{print $2,$3,$4,$5;exit}' "$STATE/limits")
     set -- $limit_row;[ "$#" -eq 4 ] || return 1
     span=$1;max_points=$2;max_bytes=$3;class=$4
@@ -182,12 +225,20 @@ v2_emit() {
     seq=$((seq+1))
     printf '%s\n' "$seq" > "$STATE/sequence.new" && mv "$STATE/sequence.new" "$STATE/sequence" || return 1
     target=$(printf '%013d.%s.%013d.%s' "$seq" "$stream" "$due" "$class")
-    printf '{"stream":"%s","seq":%s,"policy_revision":%s,"source_ms":%s,"interval_start_ms":%s,"observed_at":%s,"status":"%s"%s}\n' "$stream" "$seq" "${policy_revision:-0}" "$source" "$start" "${observation_wall:-null}" "$quality" "$tail" > "$STATE/spool/$target.new" || return 1
-    if [ "$(json_budget_bytes "$STATE/spool/$target.new")" -gt "$max_bytes" ];then
+    printf '{"stream":"%s","seq":%s,"policy_revision":%s,"source_ms":%s,"interval_start_ms":%s,"observed_at":%s,"status":"%s"%s}\n' "$stream" "$seq" "${policy_revision:-0}" "$source" "$start" "${observation_wall:-null}" "$quality" "$tail" > "$STATE/spool/$target.new" || { rm -f "$STATE/spool/$target.new";return 1; }
+    cost=$(json_budget_bytes "$STATE/spool/$target.new") || { rm -f "$STATE/spool/$target.new";return 1; }
+    if ! v2_uint "$cost" || [ "$cost" -gt "$max_bytes" ];then
       rm -f "$STATE/spool/$target.new";return 1
     fi
-    mv "$STATE/spool/$target.new" "$STATE/spool/$target" || return 1
-    v2_trim
+    mv "$STATE/spool/$target.new" "$STATE/spool/$target" || { rm -f "$STATE/spool/$target.new";return 1; }
+    # Emission and eviction are distinct. If pinned data alone prevents the
+    # cap from being met, the new observation may already have been evicted.
+    # Never let the caller count that same loss again. If trim itself failed
+    # before evicting the new record, discard only that unpinned record.
+    if ! v2_trim && [ -f "$STATE/spool/$target" ];then
+      rm -f "$STATE/spool/$target" && v2_drop || return 1
+    fi
+    return 0
 }
 v2_seal() {
     [ ! -s "$STATE/pending" ] || return 0
@@ -246,11 +297,18 @@ v2_ack() {
     # Keep the last disposition summary, not an additive retry counter.
     awk '$2=="rejected"{n++}END{print n+0}' "$STATE/ack.new" > "$STATE/last_rejected.new" &&
       mv "$STATE/last_rejected.new" "$STATE/last_rejected" || return 1
+    # A real receipt ends the isolation streak; preserve the cumulative
+    # quarantine loss and last identity. Reset is itself idempotent.
+    local quarantine_bid quarantine_name quarantine_streak quarantine_loss
+    v2_quarantine_read || return 1
+    if [ "$quarantine_streak" -ne 0 ];then
+      quarantine_streak=0;v2_quarantine_write || return 1
+    fi
     # Ack may be retried after interruption; absence of an already deleted
     # queue file is harmless. Pending remains until all deletes complete.
     while IFS= read -r name;do rm -f "$STATE/spool/$name" || return 1;done < "$STATE/selected"
     rm -f "$STATE/pending" || return 1
-    rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit" "$STATE/quarantine-streak"
+    rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit"
 }
 v2_send() (
     local path="$1" body="$2" status rc original_body="$2" transport_content_type=application/json
@@ -303,26 +361,26 @@ v2_finish_recovery() {
     # Isolate only after an explicit server fence; never let a poisoned
     # singleton block all subsequent accounting indefinitely.
     if [ "$count" -le 1 ];then
-      local streak=0
-      [ ! -r "$STATE/quarantine-streak" ] || read -r streak < "$STATE/quarantine-streak"
-      v2_uint "$streak" || streak=0
-      # Repeated singleton rejection suggests an incompatible deployment.
-      # Stop rather than systematically discarding the entire stream.
-      [ "$streak" -lt 3 ] || return 2
-      printf '%s\n' "$((streak+1))" > "$STATE/quarantine-streak.new" &&
-        mv "$STATE/quarantine-streak.new" "$STATE/quarantine-streak" || return 1
-      # A confirmed fence proves no commit under this batch identity.
-      # Record bounded identity-only loss before unpinning. No payload
-      # or credentials are copied to the quarantine summary.
-      local name=''
+      local quarantine_bid quarantine_name quarantine_streak quarantine_loss name='-'
+      v2_quarantine_read || return 1
       [ "$count" = 0 ] || read -r name < "$STATE/selected"
-      case "$name" in *[!0-9a-z_.]*|*..*)return 1;;esac
-      printf '%s %s\n' "$bid" "$name" > "$STATE/quarantine-last.new" &&
-        mv "$STATE/quarantine-last.new" "$STATE/quarantine-last" || return 1
-      if [ -n "$name" ] && [ -f "$STATE/spool/$name" ];then
-        rm -f "$STATE/spool/$name" || return 1
-        v2_drop
+      case "$name" in *[!0-9a-z_.-]*|*..*)return 1;;esac
+      # A confirmed fence proves no commit under this batch identity.
+      # Journal the discard and increment the streak only ONCE per batch.
+      # A crash before or after deleting its spool file resumes the same
+      # transaction rather than advancing the streak or counting again.
+      if [ "$quarantine_bid" != "$bid" ];then
+        [ "$quarantine_streak" -lt 3 ] || return 2
+        quarantine_bid=$bid;quarantine_name=$name
+        quarantine_streak=$((quarantine_streak+1))
+        if [ "$name" != "-" ] && [ -f "$STATE/spool/$name" ];then
+          [ "$quarantine_loss" -ge 999999999 ] || quarantine_loss=$((quarantine_loss+1))
+        fi
+        v2_quarantine_write || return 1
+      else
+        [ "$quarantine_name" = "$name" ] || return 1
       fi
+      [ "$name" = "-" ] || rm -f "$STATE/spool/$name" || return 1
       rm -f "$STATE/pending" || return 1
       rm -f "$STATE/selected" "$STATE/isolation-limit"
       return 3
@@ -518,7 +576,7 @@ v2_capture_slow() {
         json_dump > "$STATE/v2-conntrack.json"
         path="$STATE/v2-conntrack.json";stamp='@.source_uptime_s';;
       agent_health)
-        lost=0;[ ! -r "$STATE/lost" ] || read -r lost < "$STATE/lost";v2_uint "$lost" || lost=0
+        lost=$(v2_total_loss) || return 1
         total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
         skipped=0;[ ! -r "$STATE/skipped" ] || read -r skipped < "$STATE/skipped";v2_uint "$skipped" || skipped=0
         uptime_now;printf '{"queue_allocated_kb":%s,"local_loss_count":%s,"skipped_slots":%s,"adaptive_active":%s,"source_uptime_s":%s}\n' "$total" "$lost" "$skipped" "${adaptive_active:-0}" "$uptime" > "$STATE/v2-health.json"
@@ -540,7 +598,7 @@ v2_finish_slow() {
 }
 v2_status() {
     local root="$1" lost=0 queued=0 ack=0 skipped=0 whole=0
-    [ ! -r "$STATE/lost" ] || read -r lost < "$STATE/lost"
+    lost=$(v2_total_loss) || return 1
     [ ! -r "$STATE/last_ack" ] || read -r ack < "$STATE/last_ack"
     [ ! -r "$STATE/skipped" ] || read -r skipped < "$STATE/skipped"
     v2_uint "$skipped" || skipped=0
@@ -691,17 +749,35 @@ v2_finish_diagnostic() {
     printf '%s %s\n' "$id" "$file" > "$STATE/diagnostic-seen.new" && mv "$STATE/diagnostic-seen.new" "$STATE/diagnostic-seen" || return 1
     rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
 }
-v2_purge_diagnostics() {
-    local file
-    if [ -s "$STATE/pending" ] && grep -Eq '\.diagnostics\.' "$STATE/selected";then
-      while read -r file;do
-        [ ! -f "$STATE/spool/$file" ] || { rm -f "$STATE/spool/$file" || return 1;v2_drop; }
-      done < "$STATE/selected"
-      rm -f "$STATE/pending" "$STATE/selected" || return 1
+# Local opt-out must never resend a sealed private body. Retain unrelated
+# observations with their original identities: if the old upload committed,
+# server-side per-item deduplication makes the new batch safe; otherwise
+# those observations are still deliverable. Cannot undo a prior upload.
+v2_purge_streams() {
+    local mode="$1" pattern file
+    case "$mode" in logs)pattern='\.(logs|critical)\.';;diagnostics)pattern='\.diagnostics\.';;*)return 1;;esac
+    local match=1
+    if [ -s "$STATE/pending" ];then
+      grep -Eq "$pattern" "$STATE/selected";match=$?
+      [ "$match" -le 1 ] || return 1
     fi
-    for file in "$STATE/spool/"*.diagnostics.*;do
-      [ ! -f "$file" ] || { rm -f "$file" || return 1;v2_drop; }
+    if [ "$match" -eq 0 ];then
+      # Unpublish the private body before removing any record. A crash
+      # before spool cleanup leaves no sendable body, and startup repeats
+      # the opt-out cleanup before starting the transport.
+      rm -f "$STATE/pending" "$STATE/pending.gz" || return 1
+      rm -f "$STATE/selected" "$STATE/isolation-limit" || return 1
+    fi
+    case "$mode" in
+      logs)set -- "$STATE/spool/"*.logs.* "$STATE/spool/"*.critical.*;;
+      diagnostics)set -- "$STATE/spool/"*.diagnostics.*;;
+    esac
+    for file in "$@";do
+      [ ! -f "$file" ] || { rm -f "$file" || return 1;v2_drop || return 1; }
     done
+}
+v2_purge_diagnostics() {
+    v2_purge_streams diagnostics || return 1
     rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/diagnostic-job.new"
 }
 
@@ -733,16 +809,8 @@ v2_main() {
     trap 'terminate_roots "$send_pid" "$slow_pid" "$log_pid" "$logread_pid" "$tick_pid";rm -f "$root/lock/pid" "$STATE/auth" "$STATE/logpipe"' EXIT
     trap 'exit 0' INT TERM
     if [ "$logs_enabled" = 1 ];then start_logs;else
-      rm -f "$STATE/logs/"*
-      # Privacy disable explicitly discards any pending log-bearing batch;
-      # do not re-send a previously sealed private payload.
-      if [ -s "$STATE/pending" ] && grep -Eq '\.(logs|critical)\.' "$STATE/selected";then
-        while read -r file;do [ ! -f "$STATE/spool/$file" ] || { rm -f "$STATE/spool/$file";v2_drop; };done < "$STATE/selected"
-        rm -f "$STATE/pending" "$STATE/selected"
-      fi
-      for file in "$STATE/spool/"*.logs.* "$STATE/spool/"*.critical.*;do
-        [ ! -f "$file" ] || { rm -f "$file";v2_drop; }
-      done
+      rm -f "$STATE/logs/"* || exit 1
+      v2_purge_streams logs || exit 1
     fi
     remote_v2_diagnostics=0
     if [ "$diagnostics_enabled" = 1 ] && [ "$(uget v2_remote_diagnostics)" = 1 ];then
