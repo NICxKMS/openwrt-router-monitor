@@ -40,3 +40,26 @@ it('admits bounded event classes and rejects invalid severity, state kind and ev
  for(const bad of [{...critical,detail:log.detail},{...structural,detail:{kind:'unknown',payload:{}}},{...diagnostic,interval_start_ms:0},{...log,status:'skipped'}])
   expect(observationSchema.safeParse(bad).success).toBe(false);
 });
+
+import {coverageStreams,agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
+import {readFileSync} from 'node:fs';
+const coverageDetail={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
+it('validates typed coverage snapshots and rejects unknown keys, negative and inconsistent counts',()=>{
+ const health={...base,stream:'agent_health',interval_start_ms:null,status:'partial',detail:coverageDetail};
+ expect(observationSchema.safeParse(health).success).toBe(true);
+ for(const detail of [
+  {local_loss_count:0},
+  {...coverageDetail,local_loss_count:0},
+  {...coverageDetail,coverage:{version:1,streams:{arbitrary:[2,1,3,0,4,1]}}},
+  {...coverageDetail,coverage:{version:1,streams:{traffic:[2,-1,3,0,4,1]}}},
+  {...coverageDetail,coverage:{version:1,streams:{traffic:[2,1,3,0,4,1,1]}}},
+  {...coverageDetail,hostname:'private'},
+ ])expect(observationSchema.safeParse({...health,detail}).success).toBe(false);
+});
+it('keeps native ledger streams aligned with wire and bounds the saturated snapshot',()=>{
+ const awk=readFileSync(new URL('../../openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-coverage.awk',import.meta.url),'utf8');
+ expect(awk.match(/count=split\("([^"]+)"/)?.[1].split(' ')).toEqual(coverageStreams);
+ const max=999999999,detail={...coverageDetail,coverage:{version:1,streams:Object.fromEntries(coverageStreams.map(s=>[s,Array(6).fill(max)]))},local_loss_count:max,skipped_slots:max,server_rejected_count:max};
+ expect(agentCoverageSchema.safeParse(detail).success).toBe(true);
+ expect(observationSchema.safeParse({...base,stream:'agent_health',interval_start_ms:null,status:'partial',detail}).success).toBe(true);
+});

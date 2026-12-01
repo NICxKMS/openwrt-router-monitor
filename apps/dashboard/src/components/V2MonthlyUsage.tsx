@@ -17,12 +17,24 @@ export function decimalGB(value:string|null){
 function combined(rx:string|null,tx:string|null){
  return rx===null||tx===null?null:String(BigInt(rx)+BigInt(tx));
 }
+export function reportedHours(value:string|undefined){
+ if(value===undefined)return 'Not reported';
+ const ms=BigInt(value);
+ if(ms>0n&&ms<360000n)return '<0.1 h';
+ const tenths=(ms+180000n)/360000n;
+ return (tenths/10n).toLocaleString('en-IN')+'.'+String(tenths%10n)+' h';
+}
 function Usage({value}:{value:Totals}){
  return <>
   <div className="billing-total"><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
   <div className="billing-breakdown">
    <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong></div>
    <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong></div>
+  </div>
+  <div className="stack">
+   <strong>Reported interval duration</strong>
+   <div className="billing-breakdown"><div><span>Download</span><strong>{reportedHours(value.rx_reported_interval_ms)}</strong><span className="small muted">{value.rx_count==null?'Interval count unavailable':value.rx_count.toLocaleString()+' intervals'}</span></div><div><span>Upload</span><strong>{reportedHours(value.tx_reported_interval_ms)}</strong><span className="small muted">{value.tx_count==null?'Interval count unavailable':value.tx_count.toLocaleString()+' intervals'}</span></div></div>
+   <p className="small muted">Sum of exactly attributed reported intervals only. Gaps, uncertain clocks and overlapping wall time can affect this number; it is not verified uptime or a completeness percentage.</p>
   </div>
   {(value.rx_possible_additional!==null||value.tx_possible_additional!==null)&&<p className="notice warn">Possible additional boundary usage: download {decimalGB(value.rx_possible_additional)}, upload {decimalGB(value.tx_possible_additional)}. Exact attribution is unavailable.</p>}
  </>;

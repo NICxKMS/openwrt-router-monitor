@@ -250,3 +250,18 @@ it('requires explicit matching recovery identity and returns the original receip
  for(const reply of [{...fence,batch_id:boot},{...fence,abandoned:false},{...fence,items:[]}])
   expect((await createApp(async()=>Response.json(reply)).fetch(request('recover-batch',hello),env)).status).toBe(503);
 });
+
+it('rejects untyped or inconsistent agent-health detail before accessing SQL',async()=>{
+ const f=vi.fn<Fetcher>();const app=createApp(f);
+ const health={stream:'agent_health',seq:2,source_ms:10000,interval_start_ms:null,policy_revision:1,observed_at:null,status:'partial',detail:{local_loss_count:0}};
+ expect((await app.fetch(request('telemetry',{...batch,items:[health]}),env)).status).toBe(400);
+ expect(f).not.toHaveBeenCalled();
+ const detail={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
+ const valid={...health,detail};
+ f.mockImplementation(async(_url,init)=>{
+  expect(JSON.parse(String(init?.body)).p_batch.items[0].detail).toEqual(detail);
+  return Response.json({...receipt,items:[{stream:'agent_health',seq:2,status:'stored'}]});
+ });
+ expect((await app.fetch(request('telemetry',{...batch,items:[valid]}),env)).status).toBe(200);
+ expect(f).toHaveBeenCalledTimes(1);
+});

@@ -915,3 +915,17 @@ test('diagnostic poll rate allowance cannot consume WAN upload allowance',async(
  assert.equal((await q('select window_count from monitor_v2.credentials where device_id=$1',[device]))[0].window_count,before);
  assert.equal((await ingest(make([traffic(1,0,10000,'10','0')]))).items[0].status,'stored');
 });
+
+test('coverage snapshots retain original per-stream counts in live and historical owner reads',async()=>{
+ const b=uuid(),g=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
+ const detail={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
+ const batch=make([item('agent_health',1,10000,{status:'partial',detail})]);
+ const ack=await ingest(batch);assert.equal(ack.items[0].status,'stored');
+ assert.deepEqual(await ingest(batch),ack);
+ const pk=(await q('select id from monitor_v2.producers where device_id=$1 and boot_id=$2 and producer_id=$3',[device,b,g]))[0].id;
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.deepEqual((await q('select detail from monitor_v2.collector_latest where device_id=$1 and stream_id=17',[device]))[0].detail,detail);
+ assert.deepEqual((await q("select monitor_v2.observation_detail($1,$2,'agent_health',1) result",[device,pk]))[0].result,detail);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ assert.equal((await q("select monitor_v2.observation_detail($1,$2,'agent_health',1) result",[device,pk]))[0].result,null);
+});

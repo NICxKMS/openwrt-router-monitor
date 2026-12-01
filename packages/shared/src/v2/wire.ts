@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {agentCoverageSchema} from './coverage';
 import {jsonObject,jsonStorageBytes,MAX_BODY_BYTES} from '../index';
 import {streams,allStreams,type ObservationStreamId,type StreamId} from './streams';
 
@@ -39,6 +40,8 @@ export const observationSchema=z.union([
   if((values.cpu_pct!=null||values.rx_bytes_delta!=null||values.tx_bytes_delta!=null)&&item.interval_start_ms===null)fail('Counter measurement needs interval');
   if(typeof values.mem_available_kb==='number'&&(typeof values.mem_total_kb!=='number'||values.mem_available_kb>values.mem_total_kb))fail('Invalid memory total');
  }
+ if(item.stream==='agent_health'&&!agentCoverageSchema.safeParse(item.detail).success)
+  fail('Invalid agent coverage snapshot');
  if(jsonStorageBytes(item)>allStreams[item.stream].maxItemBytes)fail('Stream item exceeds byte budget');
 });
 

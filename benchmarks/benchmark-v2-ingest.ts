@@ -40,7 +40,7 @@ function observation(stream:StreamId,slot:number):ObservationV2{
   case 'services':raw={...base,detail:{...subset('services','service_checks','adguard_stats'),fixture_counter:seq}};break;
   case 'hardware':raw={...base,detail:{...subset('hardware','memory','cpu_softirq','cpu_frequency'),fixture_counter:seq}};break;
   case 'filesystem':raw={...base,detail:subset('storage')};break;
-  case 'agent_health':raw={...base,detail:{queue_bytes:4096+seq%4096,accepted:seq*6}};break;
+  case 'agent_health':raw={...base,detail:{queue_allocated_kb:4+seq%4,adaptive_active:0,source_uptime_s:slot/1000,reader_dropped_occurrences:null,local_loss_count:0,skipped_slots:0,server_rejected_count:0,coverage:{version:1,streams:{}}}};break;
  }
  return raw as ObservationV2;
 }

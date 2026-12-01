@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 import {afterEach,describe,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
-import {V2MonthlyUsage,decimalGB} from './V2MonthlyUsage';
+import {V2MonthlyUsage,decimalGB,reportedHours} from './V2MonthlyUsage';
 import {ownerApi} from '../lib/client';
 vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
 const device='00000000-0000-4000-8000-000000000001';
@@ -34,4 +34,15 @@ describe('V2 monthly usage card',()=>{
   fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
   await waitFor(()=>expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/'+device+'/billing-policy',{expected_revision:'1',start_day:15,timezone:'Asia/Kolkata'},'PUT'));
  });
+});
+
+it('preserves interval metadata without implying complete wall-clock coverage',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'0',rx_count:120,tx_count:0}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('2.0 h');
+ expect(screen.getByText('0.0 h')).toBeTruthy();
+ expect(screen.getByText('120 intervals')).toBeTruthy();
+ expect(screen.getByText(/not verified uptime or a completeness percentage/)).toBeTruthy();
+ expect(reportedHours(undefined)).toBe('Not reported');
+ expect(reportedHours('10000')).toBe('<0.1 h');
 });

@@ -1,0 +1,19 @@
+// @vitest-environment jsdom
+import {afterEach,it,expect} from 'vitest';
+import {cleanup,render,screen,within} from '@testing-library/react';
+import {V2Coverage} from './V2Coverage';
+const detail={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
+afterEach(cleanup);
+it('renders attributed loss separately from misses and server rejections',()=>{
+ render(<V2Coverage detail={detail} labels={{traffic:'WAN traffic'}}/>);
+ const row=screen.getByRole('row',{name:/WAN traffic/});
+ expect(within(row).getAllByRole('cell').map(c=>c.textContent)).toEqual(['2','1','3','0','4','1']);
+ expect(screen.getByText('Not reported')).toBeTruthy();
+ expect(screen.getByText(/not counts for the selected billing period/)).toBeTruthy();
+});
+it('distinguishes old or invalid snapshots from zero reported losses',()=>{
+ const {rerender}=render(<V2Coverage detail={{local_loss_count:0}}/>);
+ expect(screen.getByText(/unavailable in this snapshot/)).toBeTruthy();
+ rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{}},local_loss_count:0,skipped_slots:0,server_rejected_count:0}}/>);
+ expect(screen.getByText(/Complete coverage is not established/)).toBeTruthy();
+});

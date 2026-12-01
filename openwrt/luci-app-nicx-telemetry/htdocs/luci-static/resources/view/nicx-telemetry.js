@@ -110,7 +110,7 @@ function statusFields(s) {
         state: s.running ? _('Running · V2') : _('Stopped · V2'),
         queue: kib(s.queue_bytes) + ' / ' + kib(s.queue_limit_bytes),
         stateBudget: kib(s.state_bytes) + ' / ' + kib(s.state_limit_bytes),
-        uploads: '—', drops: known(s.dropped_samples), skipped: known(s.skipped_slots),
+        uploads: '—', drops: known(s.dropped_samples), skipped: known(s.skipped_slots), rejected: known(s.server_rejected_count),
         cadence: _('Independent stream schedules'), memory: '—', cpu: '—',
         serviceCpu: '—', serviceMemory: '—', serviceAge: '—', serviceCoverage: _('Not measured here'),
         clock: '—', pressure: _('See stream schedules and queue usage'),
@@ -118,7 +118,7 @@ function statusFields(s) {
             s.last_ack_uptime_ms > 0 ? _('Acknowledgment at router uptime ') + Math.floor(s.last_ack_uptime_ms / 1000) + ' s' : _('No acknowledgment yet')
     };
     return {
-        stateBudget: '—', skipped: '—',
+        stateBudget: '—', skipped: '—', rejected: '—',
         state: s.running ? _('Running') : s.enrolled ? _('Stopped') : _('Not enrolled'),
         queue: kib(s.queue_bytes) + ' / ' + kib(s.queue_limit_bytes),
         uploads: known(s.successful_uploads) + ' / ' + known(s.failed_uploads),
@@ -137,7 +137,7 @@ function statusFields(s) {
 }
 function makeStatusPanel(initial) {
     var labels = {
-        state: _('Agent state'), queue: _('RAM queue / limit'), stateBudget: _('V2 state allocation / target'), skipped: _('Skipped slots'), uploads: _('Successful / failed uploads'),
+        state: _('Agent state'), queue: _('RAM queue / limit'), stateBudget: _('V2 state allocation / target'), skipped: _('Skipped slots'), rejected: _('Server-rejected observations'), uploads: _('Successful / failed uploads'),
         drops: _('Dropped items / log occurrences'), cadence: _('Sample / upload cadence'),
         memory: _('Parent RSS / peak'), cpu: _('Parent CPU share'), serviceCpu: _('Service CPU share'), serviceMemory: _('Charged service RAM'), serviceCoverage: _('Service RAM coverage'), serviceAge: _('Service observation age'), clock: _('Router clock'),
         pressure: _('Adaptive sampling'), connection: _('Upload state')

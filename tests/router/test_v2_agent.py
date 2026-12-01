@@ -88,10 +88,10 @@ now_ms=60000;v2_seal || exit 31
 queue_limit=12288
 for i in 1 2 3 4 5 6;do v2_emit wifi 60000 null valid ',"detail":{"stations":[]}' || exit 32;done
 while read -r name;do test -f "$STATE/spool/$name" || exit 33;done < "$STATE/selected"
-test -s "$STATE/lost"
+test "$(v2_total_loss)" -gt 0
 ''')
         self.assertTrue((self.state/'pending').exists())
-        self.assertGreater(int((self.state/'lost').read_text()),0)
+        self.assertGreater(int(self.shell('v2_total_loss').strip()),0)
 
     def test_slow_collector_keeps_its_source_timestamp(self):
         self.shell(r'''
@@ -150,7 +150,7 @@ v2_choose_slow 360000 || exit 72
 echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
 v2_choose_slow 390000 || exit 73
 echo "$slow_choice";v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal"
-cat "$STATE/skipped"
+v2_coverage_read totals | awk '{print $2}'
 ''')
         self.assertEqual(result.splitlines(),['wifi','sqm','hardware','wifi','2'])
 
@@ -198,7 +198,7 @@ queue_limit=$limit;v2_trim || exit 84
         self.assertIn('traffic',retained)
         self.assertIn('cpu',retained)
         self.assertNotIn('hardware',retained)
-        self.assertEqual(int((self.state/'lost').read_text()),6)
+        self.assertEqual(int(self.shell('v2_total_loss').strip()),6)
 
 
     def test_pressure_defers_optional_slots_but_not_core(self):
@@ -584,6 +584,85 @@ v2_init && exit 168
 grep -q '^https://fixture.example.org$' "$STATE/scope"
 """)
         self.assertTrue((self.state/'pending').exists())
+
+
+    def test_coverage_separates_streams_reasons_and_initial_slots(self):
+        result=self.shell(r"""
+schedule_start_ms=100000
+v2_mark_attempt wifi 180000 6 120000 30000 0 || exit 170
+v2_mark_attempt wifi 240000 8 120000 30000 0 || exit 171
+v2_drop cpu || exit 172
+v2_coverage_add traffic evicted 2 || exit 173
+v2_coverage_add diagnostics privacy 1 || exit 174
+printf 'logs 3\n' | v2_coverage_apply rejected 00000000-0000-4000-8000-000000000011 || exit 175
+printf 'logs 3\n' | v2_coverage_apply rejected 00000000-0000-4000-8000-000000000011 || exit 176
+v2_coverage_read snapshot
+""")
+        detail=json.loads(result)
+        self.assertEqual(detail['skipped_slots'],4)
+        self.assertEqual(detail['local_loss_count'],4)
+        self.assertEqual(detail['server_rejected_count'],3)
+        self.assertEqual(detail['coverage']['streams'],{
+            'wifi':[4,0,0,0,0,0],'cpu':[0,1,0,0,0,0],
+            'traffic':[0,0,2,0,0,0],'diagnostics':[0,0,0,1,0,0],
+            'logs':[0,0,0,0,3,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+        self.shell('endpoint=https://other.example.org;v2_init || exit 177')
+        self.assertEqual(json.loads(self.shell('endpoint=https://other.example.org;v2_init;v2_coverage_read snapshot'))['coverage']['streams'],{})
+
+    def test_agent_health_snapshot_stays_bounded_with_every_counter_saturated(self):
+        detail=json.loads(self.shell(r"""
+printf 'agent_health 120000 8 4096 k\n' >> "$STATE/limits"
+for stream in cpu memory traffic pressure temperature connectivity wifi sqm cake_tins process_cpu process_memory conntrack routing services hardware filesystem agent_health structural logs critical diagnostics unknown;do
+  printf '%s 999999999 999999999 999999999 999999999 999999999 999999999\n' "$stream"
+done > "$STATE/coverage.tsv"
+printf '12\n' > "$STATE/log-dropped"
+v2_capture_slow agent_health && v2_finish_slow agent_health || exit 178
+cat "$STATE/v2-health.json"
+"""))
+        self.assertEqual(len(detail['coverage']['streams']),22)
+        self.assertEqual(detail['local_loss_count'],999999999)
+        self.assertEqual(detail['reader_dropped_occurrences'],12)
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['detail'],detail)
+        self.assertLess(len(json.dumps(item).encode()),4096)
+
+    def test_rejected_ack_crash_does_not_add_rejection_twice(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 179
+now_ms=60000;v2_seal || exit 180
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'items':[{'stream':'traffic','seq':batch['items'][0]['seq'],'status':'rejected','reason':'traffic_overlap'}]}))
+        self.shell(r"""
+rm(){ case "$2" in "$STATE/spool/"*.traffic.*)kill -KILL "$$";;esac;command rm "$@"; }
+v2_ack
+""",crash=True)
+        detail=json.loads(self.shell('v2_ack && v2_coverage_read snapshot'))
+        self.assertEqual(detail['server_rejected_count'],1)
+        self.assertEqual(detail['local_loss_count'],0)
+        self.assertEqual(detail['coverage']['streams']['traffic'],[0,0,0,0,1,0])
+
+    def test_interrupted_quarantine_before_coverage_journal_preserves_attribution(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 181
+now_ms=60000;v2_seal || exit 182
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'abandoned':True}))
+        self.shell(r"""
+mv(){ [ "$2" != "$STATE/coverage.tsv" ] || kill -KILL "$$"; command mv "$@"; }
+v2_finish_recovery
+""",crash=True)
+        detail=json.loads(self.shell('v2_finish_recovery; test "$?" = 3 && v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'traffic':[0,0,0,0,0,1]})
+        self.assertEqual(detail['local_loss_count'],1)
+
+    def test_coverage_invalid_update_leaves_prior_snapshot_unchanged(self):
+        self.shell('v2_coverage_add cpu failed 2')
+        original=(self.state/'coverage.tsv').read_bytes()
+        self.shell('v2_coverage_add arbitrary_name failed 2 && exit 183; v2_coverage_add cpu failed -1 && exit 184; true')
+        self.assertEqual((self.state/'coverage.tsv').read_bytes(),original)
 
 if __name__=='__main__':
     unittest.main()

@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory() as d:
     def reset(files):
         for p in spool.iterdir(): p.unlink()
         for name,body in files.items(): (spool/name).write_text(body)
-        for name in ['pending','pending.new','selected','selected.new','lost','lost.new']:
+        for name in ['pending','pending.new','selected','selected.new','lost','lost.new','coverage.tsv','coverage.new','coverage-delta']:
             (state/name).unlink(missing_ok=True)
     def run(which,body):
         path=old if which=='old' else LIB/'agent-v2.sh'
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as d:
                 reset(files)
                 elapsed=run(which,f'queue_limit={limit};v2_trim')
                 remaining[which]=sorted(p.name for p in spool.iterdir())
-                count=int((state/'lost').read_text())
+                count=int((state/'lost').read_text()) if (state/'lost').exists() else int(subprocess.check_output(shell+['-c','. "$NICX_LIB/agent-v2.sh";v2_total_loss'],env=env).strip())
                 assert count==120-len(remaining[which])
                 if i>=2:times[which].append(elapsed)
             assert remaining['old']==remaining['new']

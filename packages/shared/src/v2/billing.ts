@@ -1,8 +1,11 @@
 import {z} from 'zod';
 const decimal=z.string().regex(/^[0-9]+$/).nullable();
+const duration=z.string().regex(/^(0|[1-9][0-9]{0,20})$/);
 export const usageTotalsSchema=z.object({
  rx_bytes_exact:decimal,tx_bytes_exact:decimal,
  rx_possible_additional:decimal,tx_possible_additional:decimal,
+ rx_reported_interval_ms:duration.optional(),tx_reported_interval_ms:duration.optional(),
+ rx_count:z.number().int().nonnegative().optional(),tx_count:z.number().int().nonnegative().optional(),
  unallocated_all_retained:z.object({rx_bytes:decimal,tx_bytes:decimal}),
 });
 export const monthlyUsageSchema=z.object({

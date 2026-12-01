@@ -2,6 +2,7 @@ import {useRef,useState} from 'react';
 import {db} from '../lib/client';
 import {useQuery} from '../lib/data';
 import {Button,Card,QueryState} from './ui/primitives';
+import {V2Coverage} from './V2Coverage';
 
 type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
 type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;rx_bytes?:string|null;tx_bytes?:string|null};
@@ -63,7 +64,7 @@ function Value({r,stream}:{r:Row;stream:string}){
 }
 function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
  const q=useQuery(async signal=>await db!.schema('monitor_v2').rpc('observation_detail',{p_device:id,p_producer:row.producer_key,p_stream:stream,p_seq:row.seq}).abortSignal(signal),[id,stream,row.producer_key,row.seq]);
- return <QueryState {...q}><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{q.data==null?'No retained detail for this observation.':JSON.stringify(q.data,null,2)}</pre></QueryState>;
+ return <QueryState {...q}>{stream==='agent_health'?<V2Coverage detail={q.data} labels={metricLabels}/>:<pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{q.data==null?'No retained detail for this observation.':JSON.stringify(q.data,null,2)}</pre>}</QueryState>;
 }
 // Deltas replace mutable aggregate buckets and append immutable raw
 // identities. Only a complete cached range is eligible for deltas.
