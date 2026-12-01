@@ -38,14 +38,18 @@ else
   read -r -a json_flags <<< "$(pkg-config --cflags json-c)"
   read -r -a json_libs <<< "$(pkg-config --libs json-c)"
 fi
-wire_sources=("$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
+wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/pressure-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
+"$out/pressure" > "$out/pressure.jsonl"
+node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
 # Pinned libubox built by scripts/build-test-jshn.sh (same CI prerequisite).
 : "${NICX_HOST_UBOX_PREFIX:=${NICX_TEST_STAGING:-}}"
 : "${NICX_HOST_UBOX_PREFIX:?set host libubox prefix}"
-loop_sources=("$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/core-wire.c" "$src/readers.c" "$src/loop.c" "$tests/loop-test.c")
+loop_sources=("$src/pressure.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/core-wire.c" "$src/readers.c" "$src/loop.c" "$tests/loop-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
 timeout 10 "$out/loop"
 if [[ ${1:-} == --target ]]; then
@@ -70,6 +74,10 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/wire-target" > "$out/items-target.jsonl"
   node --import tsx "$tests/wire-validate.mts" < "$out/items-target.jsonl"
   cmp "$out/items.jsonl" "$out/items-target.jsonl"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${pressure_sources[@]}" -ljson-c -lm -o "$out/pressure-target"
+  "${em[@]}" "$out/pressure-target" > "$out/pressure-target.jsonl"
+  node --import tsx "$tests/pressure-validate.mts" < "$out/pressure-target.jsonl"
+  cmp "$out/pressure.jsonl" "$out/pressure-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${loop_sources[@]}" -ljson-c -lubox -lm -o "$out/loop-target"
   timeout 10 "${em[@]}" "$out/loop-target"
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"

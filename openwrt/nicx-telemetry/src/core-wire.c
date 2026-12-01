@@ -319,3 +319,110 @@ bool nv_wire_filesystems(const struct nv_meta *meta,const struct nv_filesystems 
     field(&b,o,"detail",d,true);
     return finish(&b,o,16,out,capacity,len)==WIRE_OK;
 }
+
+static void nullable_value(struct builder *b,J *o,const char *k,struct nv_value v){
+    integer(b,o,k,v.present,v.value);
+}
+static struct nv_value pressure_diff(const struct nv_value *old,struct nv_value now,bool comparable,bool wrap){
+    return comparable&&old?nv_pressure_delta(*old,now,wrap):(struct nv_value){0};
+}
+static void gauge_diff(struct builder *b,J *o,const char *key,const struct nv_value *old,struct nv_value v,bool comparable){
+    bool have=comparable&&old&&old->present&&v.present&&old->value<=NV_JSON_INT_MAX&&v.value<=NV_JSON_INT_MAX;
+    field(b,o,key,have?json_object_new_int64((int64_t)v.value-(int64_t)old->value):NULL,have);
+}
+static bool pressure_observed(const struct nv_pressure *p,bool small,bool omit_softnet){
+    for(unsigned i=0;i<NV_PRESSURE_GAUGES;i++)if(p->gauge[i].present)return true;
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present)return true;
+    if(!small){
+        for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present)return true;
+        if(p->zram_count)return true;
+    }
+    return !omit_softnet&&p->core_count!=0;
+}
+static J *pressure_memory(struct builder *b,const struct nv_pressure *p,const struct nv_pressure *old,bool compare,double dt,bool small){
+    J *m=object(b),*vm=array(b),*slab=object(b),*swap=object(b),*psi=array(b),*zram=array(b);
+    num(b,m,"uptime_s",true,(double)p->source_ms/1000);
+    num(b,m,"window_s",compare,dt);
+    if(small)str(b,m,"detail_omitted","combined_byte_budget");
+    if(!small)for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present){
+        J *r=object(b);str(b,r,"name",nv_vm_names[i]);nullable_value(b,r,"total",p->vm[i]);
+        struct nv_value d=pressure_diff(old?&old->vm[i]:NULL,p->vm[i],compare,false);
+        nullable_value(b,r,"delta",d);
+        double rate=compare?(double)d.value/dt:0;
+        num(b,r,"per_s",d.present&&rate<=(double)NV_JSON_INT_MAX,rate);
+        append(b,vm,r);
+    }
+    nullable_value(b,slab,"total_kb",p->gauge[0]);nullable_value(b,slab,"reclaimable_kb",p->gauge[1]);
+    nullable_value(b,slab,"unreclaimable_kb",p->gauge[2]);
+    gauge_diff(b,slab,"reclaimable_delta_kb",old?&old->gauge[1]:NULL,p->gauge[1],compare);
+    gauge_diff(b,slab,"unreclaimable_delta_kb",old?&old->gauge[2]:NULL,p->gauge[2],compare);
+    nullable_value(b,swap,"total_kb",p->gauge[3]);nullable_value(b,swap,"free_kb",p->gauge[4]);
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present){
+        J *r=object(b);str(b,r,"resource",nv_psi_resource[i]);str(b,r,"scope",nv_psi_scope[i]);
+        const char *const keys[]={"avg10","avg60","avg300"};
+        for(unsigned j=0;j<3;j++)num(b,r,keys[j],p->psi[i].avg_present[j],p->psi[i].avg[j]);
+        nullable_value(b,r,"total_usec",p->psi[i].total);
+        struct nv_value d=pressure_diff(old?&old->psi[i].total:NULL,p->psi[i].total,compare,false);
+        nullable_value(b,r,"delta_usec",d);
+        double pct=compare?100.0*(double)d.value/(dt*1000000):0;
+        num(b,r,"interval_pct",d.present&&pct<=100,pct);append(b,psi,r);
+    }
+    if(!small)for(size_t i=0;i<p->zram_count;i++){
+        const struct nv_zram *z=&p->zram[i];J *r=object(b);str(b,r,"name",z->name);
+        const char *const keys[]={"original_bytes","compressed_bytes","allocated_bytes","limit_bytes","peak_bytes","same_pages","pages_compacted","huge_pages","huge_pages_since","failed_reads","failed_writes","invalid_io","notify_free"};
+        for(unsigned j=0;j<NV_ZRAM_FIELDS;j++)nullable_value(b,r,keys[j],z->field[j]);
+        bool comp=z->field[1].present&&z->field[1].value>0,alloc=z->field[2].present&&z->field[2].value>0;
+        num(b,r,"compression_ratio",comp,comp?(double)z->field[0].value/(double)z->field[1].value:0);
+        num(b,r,"effective_ratio",alloc,alloc?(double)z->field[0].value/(double)z->field[2].value:0);
+        append(b,zram,r);
+    }
+    field(b,m,"vm",vm,true);field(b,m,"slab",slab,true);field(b,m,"swap",swap,true);
+    field(b,m,"psi",psi,true);field(b,m,"zram",zram,true);return m;
+}
+static J *pressure_softnet(struct builder *b,const struct nv_pressure *p,const struct nv_pressure *old,bool compare,double dt){
+    J *s=object(b),*cores=array(b);
+    num(b,s,"uptime_s",true,(double)p->source_ms/1000);
+    bool interval=compare&&old->softnet_read&&dt<=1800&&p->softnet_read;
+    num(b,s,"window_s",interval,dt);
+    field(b,s,"cores",cores,true);
+    if(!p->softnet_read){str(b,s,"reason","unavailable_or_timeout");return s;}
+    J *irq=array(b);
+    const char *const fields[]={"processed_delta","dropped_delta","time_squeeze_delta","received_rps_delta","flow_limit_delta"};
+    for(size_t i=0;i<p->core_count;i++){
+        const struct nv_softnet_row *r=&p->core[i],*before=interval?nv_pressure_find(old,r->cpu):NULL;
+        J *c=object(b);integer(b,c,"cpu",true,r->cpu);
+        for(unsigned j=0;j<5;j++)nullable_value(b,c,fields[j],pressure_diff(before?&before->counter[j]:NULL,r->counter[j],interval,true));
+        integer(b,c,"backlog",true,r->gauge[0]);integer(b,c,"input_queue",true,r->gauge[1]);integer(b,c,"process_queue",true,r->gauge[2]);
+        append(b,cores,c);
+        if(r->counter[5].present||r->counter[6].present){
+            J *q=object(b);integer(b,q,"cpu",true,r->cpu);
+            nullable_value(b,q,"rx_delta",pressure_diff(before?&before->counter[5]:NULL,r->counter[5],interval,true));
+            nullable_value(b,q,"tx_delta",pressure_diff(before?&before->counter[6]:NULL,r->counter[6],interval,true));
+            append(b,irq,q);
+        }
+    }
+    integer(b,s,"invalid_rows",true,p->invalid_rows);integer(b,s,"omitted_rows",true,p->omitted_rows);
+    field(b,s,"softirq",irq,true);return s;
+}
+bool nv_wire_pressure(const struct nv_meta *meta,const struct nv_pressure *p,const struct nv_pressure *old,char *out,size_t cap,size_t *len){
+    if(!meta_ok(meta)||!p||p->source_ms!=meta->source_ms||p->zram_count>NV_ZRAM_MAX||p->core_count>NV_SOFTNET_MAX||
+       (old&&(old->core_count>NV_SOFTNET_MAX||old->zram_count>NV_ZRAM_MAX)))return false;
+    bool compare=old&&old->source_ms<p->source_ms;
+    double dt=compare?(double)(p->source_ms-old->source_ms)/1000:0;
+    // Retain PSI/slab/swap first, then bounded softnet if possible. Exact
+    // combined-byte budget fallback, never claim full availability.
+    for(unsigned attempt=0;attempt<3;attempt++){
+        bool small=attempt>=1,omit_softnet=attempt>=2;
+        struct builder b={.ok=true};
+        J *o=base(&b,4,meta,false,0,pressure_observed(p,small,omit_softnet)?"partial":"unavailable",true),*d=object(&b);
+        field(&b,d,"memory_activity",pressure_memory(&b,p,old,compare,dt,small),true);
+        if(omit_softnet)str(&b,d,"softnet_omitted","combined_byte_budget");
+        else field(&b,d,"softnet",pressure_softnet(&b,p,old,compare,dt),true);
+        num(&b,d,"source_uptime_s",true,(double)p->source_ms/1000);
+        field(&b,o,"detail",d,true);
+        enum wire_result r=finish(&b,o,4,out,cap,len);
+        if(r==WIRE_OK)return true;
+        if(r!=WIRE_SIZE)return false;
+    }
+    return false;
+}

@@ -2,6 +2,7 @@
 #define NICX_CORE_WIRE_H
 #include "core.h"
 #include "clock.h"
+#include "pressure.h"
 #include <stddef.h>
 
 /* Metadata supplied by the sole spool writer. Sequence/revision are
@@ -23,4 +24,5 @@ bool nv_wire_conntrack(const struct nv_meta *meta,const struct nv_conntrack *c,
     char *out,size_t capacity,size_t *len);
 bool nv_wire_filesystems(const struct nv_meta *meta,const struct nv_filesystems *v,
     char *out,size_t capacity,size_t *len);
+bool nv_wire_pressure(const struct nv_meta *meta,const struct nv_pressure *p,const struct nv_pressure *old,char *out,size_t cap,size_t *len);
 #endif
