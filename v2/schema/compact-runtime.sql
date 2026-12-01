@@ -137,7 +137,14 @@ create table monitor_v2.observations(
  check(stream_id in (1,2,3,5,18) or detail_offset is not null),
  check((stream_id=18)=(structural_id is not null)),
  check(structural_id is null or detail_offset is null)
-);
+) partition by list(stream_id);
+-- Separate the 3-day and 7-day retention families. Sparse event survivors
+-- must not pin pages that held expired ordinary observations. The parent
+-- remains the sole API/write surface and owns the same PK/FK/column grants.
+create table monitor_v2.observations_recent partition of monitor_v2.observations
+ for values in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18);
+create table monitor_v2.observations_events partition of monitor_v2.observations
+ for values in (19,20,21);
 create index observation_time on monitor_v2.observations(producer_key,stream_id,effective_at,seq);
 create index observation_receipt on monitor_v2.observations(receipt_key);
 create index observation_structural on monitor_v2.observations(structural_id) where structural_id is not null;
@@ -161,7 +168,7 @@ create table monitor_v2.traffic_intervals(
 do $$
 declare t text;
 begin
- foreach t in array array['devices','credentials','boot_anchors','producers','receipts','observation_blocks','observations','structural_versions','stream_watermarks','traffic_intervals'] loop
+ foreach t in array array['devices','credentials','boot_anchors','producers','receipts','observation_blocks','observations','observations_recent','observations_events','structural_versions','stream_watermarks','traffic_intervals'] loop
  execute format('alter table monitor_v2.%I enable row level security',t);
  execute format('revoke all on monitor_v2.%I from public,anon,authenticated,service_role',t);
  end loop;

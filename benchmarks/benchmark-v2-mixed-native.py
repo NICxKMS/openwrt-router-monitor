@@ -177,7 +177,11 @@ def raw_row_reference():
           or ({detail}) is distinct from r.detail""",role=False))
         assert mismatch==0,mismatch
         reference=int(H.sql("select pg_total_relation_size('public.raw_row_reference')",role=False))
-        packed=int(H.sql("select pg_total_relation_size('monitor_v2.observations')+pg_total_relation_size('monitor_v2.observation_blocks')",role=False))
+        packed=int(H.sql("""select pg_total_relation_size('monitor_v2.observation_blocks')+
+          (select coalesce(sum(pg_total_relation_size(relid)) filter(where isleaf),0)
+           from pg_partition_tree('monitor_v2.observations'))+
+          case when (select relkind from pg_class where oid='monitor_v2.observations'::regclass)='r'
+           then pg_total_relation_size('monitor_v2.observations') else 0 end""",role=False))
         return {'rows':int(H.sql('select count(*) from public.raw_row_reference',role=False)),
                 'equal_information_mismatches':mismatch,'inline_reference_bytes':reference,
                 'packed_allocated_bytes':packed,'raw_reduction_percent':round(100*(reference-packed)/reference,3)}
