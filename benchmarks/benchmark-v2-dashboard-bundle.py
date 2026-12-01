@@ -104,7 +104,18 @@ def main():
     if args.native_viewer_log and not args.viewer:
         parser.error('--native-viewer-log requires --viewer')
     baseline = git('rev-parse', '--verify', '--end-of-options', args.baseline + '^{commit}').decode().strip()
-    if git('diff', '--name-only', baseline, '--', *UNCHANGED).strip():
+    changed = set(git('diff', '--name-only', baseline, '--', *UNCHANGED).decode().splitlines())
+    if 'package.json' in changed:
+        # Native database CI coverage can evolve independently of the
+        # dashboard build. Ignore precisely this test-only script value;
+        # preserve the guard for all other root metadata and scripts.
+        old_package = json.loads(git('show', baseline + ':package.json'))
+        new_package = json.loads((ROOT / 'package.json').read_text())
+        for package in (old_package, new_package):
+            package.get('scripts', {}).pop('test:v2:postgres', None)
+        if old_package == new_package:
+            changed.remove('package.json')
+    if changed:
         parser.error('Shared dependencies/root configuration differ; use a matched baseline.')
     if git('ls-files', '--others', '--exclude-standard', '--', *UNCHANGED).strip():
         parser.error('Untracked shared dependency/configuration files prevent a matched comparison.')
