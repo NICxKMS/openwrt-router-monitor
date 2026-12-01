@@ -129,6 +129,28 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
     await runScheduled({...env,EXPERIMENTAL_V2:undefined},f.fetcher,f.transport);
     expect(f.calls.every(x=>!x.endsWith(':monitor_v2'))).toBe(true);
   });
+  it('uses separately configured V2 Telegram via scheduled runtime without injected transport',async()=>{
+    const f=await setup();await f.set(true);await f.incident();
+    const config={...env,V2_TELEGRAM_ENABLED:'1',V2_TELEGRAM_BOT_TOKEN:'123456:'+ 'x'.repeat(35),
+      V2_TELEGRAM_CHAT_ID:'123456789',V2_TELEGRAM_OWNER_ID:f.owner};
+    const provider=vi.fn<Fetcher>(async(input,init)=>{
+      const url=new URL(String(input));
+      if(url.origin==='https://api.telegram.org'){
+        expect(JSON.parse(String(init?.body)).chat_id).toBe('123456789');
+        return Response.json({ok:true,result:{message_id:1,chat:{id:123456789,type:'private'}}});
+      }
+      return f.fetcher(input,init);
+    });
+    const app=createApp(provider);
+    const disabled={...config,PREVIEW_FALLBACK_ORIGIN:'https://preview.invalid'};
+    expect(await (await app.fetch(f.request(),disabled)).json()).toMatchObject({delivery_available:false});
+    await runScheduled(disabled,provider);
+    expect(await f.status()).toMatchObject({pending:1});
+    expect(await (await app.fetch(f.request(),config)).json()).toMatchObject({delivery_available:true});
+    await runScheduled(config,provider);
+    expect(await f.status()).toMatchObject({pending:0,provider_accepted:1});
+    expect(provider.mock.calls.filter(([input])=>new URL(String(input)).origin==='https://api.telegram.org')).toHaveLength(1);
+  });
   it('reports retry and exact suppression without interpreting a lost reply as delivery',async()=>{
     const f=await setup();await f.set(true);await f.incident();
     f.send.mockRejectedValueOnce(new Error('provider response lost'));

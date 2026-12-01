@@ -1,6 +1,7 @@
 import { Database, type Env, type Fetcher } from './db';
 import { redact } from '@nicx/shared';
 import {drainV2Notifications,v2NotificationQueue,type NotificationTransport} from './v2-notifications';
+import {createV2TelegramTransport} from './v2-telegram';
 
 interface Notification {id:string;attempts:number;device_id:string;owner_id:string;message:string;severity:string;event:string}
 export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTransport?:NotificationTransport):Promise<void>{
@@ -13,9 +14,8 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTra
     try{
       await db.v2Rpc('maintenance',{});
       // At most seven additional subrequests: claim, two authorizations,
-      // sends and completions. No implicit V1 destination or actual V2
-      // provider installed. Only the explicitly injected transport sends.
-      await drainV2Notifications(v2NotificationQueue(db),notificationTransport);
+      // sends and completions. Never inherit the legacy V1 destination.
+      await drainV2Notifications(v2NotificationQueue(db),notificationTransport??createV2TelegramTransport(env,fetcher));
     }catch(error){v2Error=error;}
   }
   let notificationError:unknown;

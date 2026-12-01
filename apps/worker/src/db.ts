@@ -13,6 +13,10 @@ export interface Env {
   TELEGRAM_BOT_TOKEN?:string;
   TELEGRAM_CHAT_ID?:string;
   TELEGRAM_OWNER_ID?:string;
+  V2_TELEGRAM_ENABLED?:string;
+  V2_TELEGRAM_BOT_TOKEN?:string;
+  V2_TELEGRAM_CHAT_ID?:string;
+  V2_TELEGRAM_OWNER_ID?:string;
   EMAIL_API_KEY?:string;
   EMAIL_FROM?:string;
   EMAIL_TO?:string;

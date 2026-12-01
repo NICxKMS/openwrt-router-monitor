@@ -8,6 +8,7 @@ import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
 import {trafficScopeSchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import type { NotificationTransport } from './v2-notifications';
+import {createV2TelegramTransport} from './v2-telegram';
 import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
 
 const credentialRevision=z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v=>BigInt(v)<=9223372036854775807n);
@@ -159,9 +160,9 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  async function readNotificationStatus(db:Database,owner:string,device:string){
   const status=backendReply(notificationStatus,await db.v2Rpc('notification_status',{p_owner:owner,p_device:device}));
   if(status.device_id!==device)throw new ApiError(503,'invalid_backend_response');
-  // Only an explicitly injected V2 transport counts. Legacy Telegram
-  // configuration must never silently route V2 data.
-  return {...status,delivery_available:!status.revoked&&notificationTransport?.ownerId===owner};
+  // Explicit V2 transport only; legacy configuration never routes V2 data.
+  const transport=notificationTransport??createV2TelegramTransport(db.env,fetcher);
+  return {...status,delivery_available:!status.revoked&&transport?.ownerId===owner};
  }
  app.get('/devices/:id/notifications',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
