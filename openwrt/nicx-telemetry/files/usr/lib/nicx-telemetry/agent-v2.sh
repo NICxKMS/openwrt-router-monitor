@@ -126,12 +126,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -145,7 +145,7 @@ v2_init() {
     # Credentials and compressed bodies are transient; a killed uploader
     # may not have executed its EXIT trap. Only the plain pending body is
     # authoritative. It will be compressed anew if retried.
-    rm -f "$STATE/auth" "$STATE/pending.gz" "$STATE/upload-response" "$STATE/quarantine-last.new" "$STATE/coverage.new" "$STATE/coverage-delta" "$STATE/privacy-plan" || return 1
+    rm -f "$STATE/auth" "$STATE/pending.gz" "$STATE/upload-response" "$STATE/quarantine-last.new" "$STATE/coverage.new" "$STATE/coverage-delta" "$STATE/privacy-plan" "$STATE/"structural-*.new || return 1
     # A seal interrupted before publication must not pin its candidate files.
     if [ -s "$STATE/pending" ];then
       [ -f "$STATE/selected" ] || return 1
@@ -373,6 +373,15 @@ v2_emit() {
     if [ "$cost" -gt "$max_bytes" ];then
       rm -f "$STATE/spool/$target.new";return 2
     fi
+    # Only structural callers set the hint path. Sequence is already
+    # reserved and size validated. A hint before the atomic publication
+    # closes the crash gap; a missing witness never suppresses retries.
+    if [ "$stream" = structural ] && [ -n "${structural_hint:-}" ];then
+      if ! { printf '%s %s %s\n' "$structural_fingerprint" "$source" "$target" > "$structural_hint.new" &&
+        mv "$structural_hint.new" "$structural_hint"; };then
+        rm -f "$STATE/spool/$target.new";return 1
+      fi
+    fi
     mv "$STATE/spool/$target.new" "$STATE/spool/$target" || { rm -f "$STATE/spool/$target.new";return 1; }
     # The log importer commits its cursor before any possible eviction.
     [ "${log_import_defer_trim:-0}" != 1 ] || return 0
@@ -451,6 +460,15 @@ v2_ack() {
       awk '$2=="rejected"{split($1,f,".");print f[2],1}' "$STATE/ack.new" |
         v2_coverage_apply rejected "$bid" || return 1
     fi
+    # Resolve only the exact tracked structural identity. A newer
+    # fingerprint may already be queued while this batch is in flight.
+    local identity
+    while read -r identity disposition;do
+      case "$identity" in *.structural)
+        case "$disposition" in stored|duplicate)v2_structural_outcome "$identity" accepted || return 1;;
+          rejected)v2_structural_outcome "$identity" discarded || return 1;;esac;;
+      esac
+    done < "$STATE/ack.new"
     # A real receipt ends the isolation streak; preserve the cumulative
     # quarantine loss and last identity. Reset is itself idempotent.
     local quarantine_bid quarantine_name quarantine_streak quarantine_loss
@@ -775,7 +793,7 @@ v2_capture_slow() {
         json_dump > "$STATE/v2-conntrack.json"
         path="$STATE/v2-conntrack.json";stamp='@.source_uptime_s';;
       agent_health)
-        local coverage reader_dropped=null backlog_uncertain=false
+        local coverage reader_dropped=null backlog_uncertain=false reader_epoch=null
         coverage=$(v2_coverage_read snapshot) || return 1
         total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
         if [ -r "$STATE/log-dropped" ];then
@@ -783,8 +801,12 @@ v2_capture_slow() {
           v2_uint "$reader_dropped" || reader_dropped=null
           [ "$reader_dropped" = null ] || [ "$reader_dropped" -le 999999999 ] || reader_dropped=999999999
         fi
+        if [ -r "$STATE/log-reader-epoch" ];then
+          read -r reader_epoch < "$STATE/log-reader-epoch"
+          if valid_uuid "$reader_epoch";then reader_epoch="\"$reader_epoch\"";else reader_epoch=null;fi
+        fi
         [ ! -e "$STATE/log-backlog-uncertain" ] || backlog_uncertain=true
-        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "${coverage#\{}" > "$STATE/v2-health.json"
+        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,"reader_epoch":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "$reader_epoch" "${coverage#\{}" > "$STATE/v2-health.json"
         path="$STATE/v2-health.json";stamp='@.source_uptime_s';;
       *)return 1;;
     esac
@@ -1019,19 +1041,41 @@ v2_purge_log_backlog() {
     rm -f "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" \
       "$STATE/logs/"*.ready "$STATE/logs/current.tmp"
 }
+# Fingerprints are hints tied to a retained observation or verified receipt,
+# never an unconditional indication that the last collection was delivered.
+v2_structural_outcome() {
+    local identity="$1" outcome="$2" state fingerprint stamp name
+    for state in "$STATE/"structural-*;do
+      [ -f "$state" ] || continue
+      case "${state##*/}" in structural-cadence|structural-timezone|structural-capabilities|structural-package_dependencies|structural-sqm_config|structural-inventory);;*)continue;;esac
+      read -r fingerprint stamp name < "$state" || return 1
+      case "$name" in "$identity"|"$identity".*);;*)continue;;esac
+      if [ "$outcome" = accepted ];then
+        printf '%s %s -\n' "$fingerprint" "$stamp" > "$state.new" &&
+          mv "$state.new" "$state" || return 1
+      else
+        rm -f "$state" || return 1
+      fi
+    done
+}
 v2_structural_emit() {
-    local kind="$1" payload="$2" fingerprint prior='' previous=0
+    local kind="$1" payload="$2" fingerprint prior='' previous=0 name='' prefix structural_hint structural_fingerprint
+    case "$kind" in cadence|timezone|capabilities|package_dependencies|sqm_config|inventory);;*)return 1;;esac
     [ -n "$payload" ] || return 0
     case "$payload" in \{*\}) ;;*)return 1;;esac
     fingerprint=$(printf '%s' "$payload" | sha256sum) || return 1
     fingerprint=${fingerprint%% *}
-    if [ -r "$STATE/structural-$kind" ];then read -r prior previous < "$STATE/structural-$kind";fi
+    if [ -r "$STATE/structural-$kind" ];then read -r prior previous name < "$STATE/structural-$kind";fi
     v2_uint "$previous" || previous=0
     v2_now
-    [ "$prior" != "$fingerprint" ] || [ "$((now_ms-previous))" -ge 1800000 ] || return 0
+    # A missing spool witness (including an old two-field hint) cannot
+    # suppress an unchanged state. An accepted receipt is a '-' witness.
+    if [ "$prior" = "$fingerprint" ] && [ "$((now_ms-previous))" -lt 1800000 ];then
+      case "$name" in -)return 0;;*.structural.*) [ ! -f "$STATE/spool/$name" ] || return 0;;esac
+    fi
     observation_wall=null
-    v2_emit structural "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"payload\":$payload}" || return 1
-    printf '%s %s\n' "$fingerprint" "$now_ms" > "$STATE/structural-$kind"
+    structural_hint="$STATE/structural-$kind";structural_fingerprint=$fingerprint
+    v2_emit structural "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"payload\":$payload}"
 }
 v2_structural_scan() {
     # Read only existing allowlisted collectors; no command/config upload.
@@ -1222,11 +1266,17 @@ v2_main() {
     printf '%s\n' "$$" > "$root/lock/pid" || exit 1
     trap 'terminate_roots "$send_pid" "$slow_pid" "$log_pid" "$logread_pid" "$tick_pid";rm -f "$root/lock/pid" "$STATE/auth" "$STATE/logpipe"' EXIT
     trap 'exit 0' INT TERM
-    rm -f "$STATE/log-dropped" || exit 1
+    # The previous reader may have died with unflushed groups even if
+    # current.tmp is absent. Keep uncertainty for this producer scope.
+    if [ -e "$STATE/log-reader-epoch" ] || [ -s "$STATE/logs/current.tmp" ];then
+      : > "$STATE/log-backlog-uncertain" || exit 1
+    fi
+    rm -f "$STATE/log-dropped" "$STATE/log-dropped.new" "$STATE/log-reader-epoch" || exit 1
     if [ "$logs_enabled" = 1 ];then
-      if [ -s "$STATE/logs/current.tmp" ];then : > "$STATE/log-backlog-uncertain" || exit 1;fi
       rm -f "$STATE/logs/current.tmp" || exit 1
-      start_logs
+      read -r reader_epoch < /proc/sys/kernel/random/uuid || exit 1
+      printf '%s\n' "$reader_epoch" > "$STATE/log-reader-epoch" || exit 1
+      start_logs || exit 1
     else
       v2_purge_streams logs || exit 1
     fi
@@ -1271,6 +1321,12 @@ v2_main() {
           slow_stream=$slow_choice
           (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
         else v2_drop "$slow_choice";fi
+      fi
+      if [ "$logs_enabled" = 1 ];then
+        if ! kill -0 "$log_pid" 2>/dev/null || ! kill -0 "$logread_pid" 2>/dev/null || ! kill -0 "$tick_pid" 2>/dev/null;then
+          : > "$STATE/log-backlog-uncertain" || exit 1
+          exit 1
+        fi
       fi
       v2_import_logs || exit 1
       v2_now

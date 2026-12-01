@@ -28,8 +28,16 @@ function clock_is_synced( line,readable) {
     close(clock_marker)
     return readable
 }
-function emit( i,k,path,chunk,sep,allowed) {
-    if(!groups)return
+function fail_reader() { fatal=1;exit 1 }
+function publish_drops( tmp) {
+    if(dropfile=="" || (drops_published && last_drops==dropped))return
+    tmp=dropfile ".new"
+    print dropped+0 > tmp
+    if(close(tmp)!=0 || system("mv " tmp " " dropfile)!=0)fail_reader()
+    drops_published=1;last_drops=dropped
+}
+function emit( i,k,path,chunk,sep,allowed,published_count) {
+    if(!groups){publish_drops();return}
     if(stream){
         slot=(slot+1)%4;path=spool "/" slot ".ready"
         allowed=(system("test ! -e " path)==0)
@@ -40,12 +48,20 @@ function emit( i,k,path,chunk,sep,allowed) {
     for(priority=0;priority<=7;priority++)for(i=1;i<=groups;i++){
         k=order[i];if(k=="" || level[k]!=priority)continue
         row=sprintf("{\"uptime_s\":%s,\"observed_at\":%s,\"severity\":%d,\"service\":%s,\"message\":%s,\"count\":%d,\"first_at\":%s,\"last_at\":%s}",uptime,first[k],level[k],quote(svc[k]),quote(msg[k]),counts[k],first[k],last[k])
-        if(allowed){if(stream){if(emitted_bytes+length(row)+1<=16000){print row > (spool "/current.tmp");emitted_bytes+=length(row)+1}else dropped+=counts[k]}else print row}
+        if(allowed){if(stream){if(emitted_bytes+length(row)+1<=16000){print row > (spool "/current.tmp");emitted_bytes+=length(row)+1;published_count+=counts[k]}else dropped+=counts[k]}else print row}
         delete counts[k];delete msg[k];delete svc[k];delete level[k];delete order[i];delete first[k];delete last[k]
     }
-    if(stream && allowed && emitted_bytes){close(spool "/current.tmp");system("mv " spool "/current.tmp " path)}
+    if(stream && allowed && emitted_bytes){
+        if(close(spool "/current.tmp")!=0)fail_reader()
+        if(system("mv " spool "/current.tmp " path)!=0){
+            dropped+=published_count
+            # A known failed rename did not publish this chunk. Never
+            # append a later slice to that stale temporary file.
+            if(system("rm -f " spool "/current.tmp")!=0)fail_reader()
+        }
+    }
     groups=0;seen=0;low_seen=0
-    if(dropfile!=""){print dropped+0 > dropfile;close(dropfile)}
+    publish_drops()
 }
 BEGIN {split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",months," ");for(i=1;i<=12;i++)month[months[i]]=i;
 sev["emerg"]=0;sev["alert"]=1;sev["crit"]=2;sev["err"]=3;sev["warn"]=4;sev["warning"]=4;sev["notice"]=5;sev["info"]=6;sev["debug"]=7;if(!budget)budget=100;if(clock_marker=="")clock_marker="/tmp/nicx-telemetry-clock-synced"}
@@ -87,4 +103,4 @@ sev["emerg"]=0;sev["alert"]=1;sev["crit"]=2;sev["err"]=3;sev["warn"]=4;sev["warn
     last[key]=timestamp
     counts[key]++
 }
-END { emit();if(dropfile!=""){print dropped+0 > dropfile;close(dropfile)} }
+END { if(!fatal)emit() }

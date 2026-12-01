@@ -240,6 +240,110 @@ v2_structural_emit timezone '{"zone":"UTC"}' || exit 57
         self.assertEqual(len([i for i in items if i['stream']=='structural']),2)
 
 
+    def structural_scan(self,body=''):
+        return self.shell("printf 'structural 60000 8 16384 n\\n' >> \"$STATE/limits\"\n"+body+'\nv2_structural_emit timezone \'{"zone":"UTC"}\' || exit 247')
+
+    def test_structural_immediate_eviction_does_not_suppress_retry(self):
+        self.structural_scan('queue_limit=0')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        witness=(self.state/'structural-timezone').read_text().split()[-1]
+        self.assertFalse((self.state/'spool'/witness).exists())
+        self.structural_scan()
+        self.structural_scan()
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_structural_later_eviction_retries_unchanged_state(self):
+        self.structural_scan()
+        self.shell('queue_limit=0;v2_trim || :')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.structural_scan()
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_structural_publication_restart_preserves_hint(self):
+        self.shell(r"""
+printf 'structural 60000 8 16384 n\n' >> "$STATE/limits"
+mv(){
+ case "$2" in "$STATE/spool/"*.structural.*)command mv "$@" || return 1;kill -KILL $$;;esac
+ command mv "$@"
+}
+v2_structural_emit timezone '{"zone":"UTC"}'
+""",crash=True)
+        before=next((self.state/'spool').glob('*')).read_bytes()
+        self.structural_scan()
+        self.assertEqual([p.read_bytes() for p in (self.state/'spool').glob('*')],[before])
+
+    def test_structural_unpublished_hint_does_not_suppress_retry(self):
+        self.shell(r"""
+printf 'structural 60000 8 16384 n\n' >> "$STATE/limits"
+mv(){
+ case "$2" in "$STATE/spool/"*.structural.*)kill -KILL $$;;esac
+ command mv "$@"
+}
+v2_structural_emit timezone '{"zone":"UTC"}'
+""",crash=True)
+        self.structural_scan()
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def structural_receipt(self,status,reason=None):
+        self.shell("printf 'structural 60000 8 16384 n\\n' >> \"$STATE/limits\";now_ms=9999999999999;v2_seal || exit 248")
+        batch=json.loads((self.state/'pending').read_text())
+        items=[dict(stream=i['stream'],seq=i['seq'],status=status,**({'reason':reason} if reason else {})) for i in batch['items']]
+        (self.state/'response').write_text(json.dumps(dict(schema_version=2,device_id=batch['device_id'],batch_id=batch['batch_id'],items=items)))
+
+    def test_structural_accepted_receipt_suppresses_unchanged_state(self):
+        self.structural_scan()
+        self.structural_receipt('stored')
+        self.shell('v2_ack || exit 249')
+        self.assertTrue((self.state/'structural-timezone').read_text().endswith(' -\n'))
+        self.structural_scan()
+        self.assertFalse(list((self.state/'spool').glob('*')))
+
+    def test_structural_rejected_receipt_retries_unchanged_state(self):
+        self.structural_scan()
+        self.structural_receipt('rejected','capacity_priority')
+        self.shell('v2_ack || exit 250')
+        self.assertFalse((self.state/'structural-timezone').exists())
+        self.structural_scan()
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_structural_old_ack_does_not_overwrite_newer_fingerprint(self):
+        self.structural_scan()
+        self.structural_receipt('stored')
+        self.shell(r"""
+printf 'structural 60000 8 16384 n\n' >> "$STATE/limits"
+v2_structural_emit timezone '{"zone":"Asia/Kolkata"}' || exit 251
+""")
+        before=(self.state/'structural-timezone').read_bytes()
+        self.shell('v2_ack || exit 252')
+        self.assertEqual((self.state/'structural-timezone').read_bytes(),before)
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_structural_ack_restart_preserves_accepted_witness(self):
+        self.structural_scan()
+        self.structural_receipt('duplicate')
+        self.shell(r"""
+rm(){
+ case "$*" in "-f $STATE/spool/"*)command rm "$@" || return 1;kill -KILL $$;;esac
+ command rm "$@"
+}
+v2_ack
+""",crash=True)
+        self.shell('v2_ack || exit 253')
+        self.structural_scan()
+        self.assertFalse(list((self.state/'spool').glob('*')))
+
+    def test_reader_epoch_health_preserves_provenance(self):
+        detail=json.loads(self.shell(r"""
+printf '11111111-1111-4111-8111-111111111111\n' > "$STATE/log-reader-epoch"
+printf '12\n' > "$STATE/log-dropped"
+: > "$STATE/log-backlog-uncertain"
+v2_capture_slow agent_health || exit 254
+cat "$STATE/v2-health.json"
+"""))
+        self.assertEqual(detail['reader_epoch'],'11111111-1111-4111-8111-111111111111')
+        self.assertEqual(detail['reader_dropped_occurrences'],12)
+        self.assertTrue(detail['reader_backlog_discard_uncertain'])
+
     def log_chunk(self, rows, slot=1):
         if not (self.state/'producer').exists(): self.shell('true')
         path=self.state/'logs'/f'{slot}.ready'

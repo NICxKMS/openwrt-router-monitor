@@ -133,6 +133,22 @@ export function v2Routes(fetcher:Fetcher){
     item.detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget'};
   }
   // Redaction can expand JSON. Enforce all limits on the actual RPC object.
+  let expandedBytes=jsonStorageBytes(body);
+  if(expandedBytes>MAX_BODY_BYTES){
+   // Prefer the greatest byte savings; stable order for equal savings.
+   // Exact per-item JSONB spacing estimates are additive here because
+   // the item count and array/object boundaries do not change.
+   const candidates=body.items.flatMap(item=>{
+    if(item.stream!=='logs'&&item.stream!=='critical')return [];
+    const detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget' as const};
+    const saved=jsonStorageBytes(item)-jsonStorageBytes({...item,detail});
+    return saved>0?[{item,detail,saved}]:[];
+   }).sort((a,b)=>b.saved-a.saved);
+   for(const {item,detail,saved} of candidates){
+    item.detail=detail;expandedBytes-=saved;
+    if(expandedBytes<=MAX_BODY_BYTES)break;
+   }
+  }
   const canonical=parsed(batchV2Schema,body);
   const result=await new Database(c.env,fetcher).v2Rpc('ingest',{
    p_token_hash:await sha256(token),p_batch:canonical,

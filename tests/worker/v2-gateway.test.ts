@@ -295,3 +295,21 @@ it('preserves log identity and group count when redaction expands message beyond
  expect(res.status).toBe(200);
  expect(await res.json()).toEqual(expected);
 });
+
+it('reduces only enough log message text to preserve an expanded batch',async()=>{
+ const items=Array.from({length:100},(_,i)=>({...batch.items[1],seq:i+1,detail:{severity:5,service:'kernel',message:'password=x '.repeat(40)+'x'.repeat(220),count:19}}));
+ const expected={...receipt,items:items.map(i=>({stream:'logs',seq:i.seq,status:'stored'}))};
+ const f=vi.fn<Fetcher>(async(_url,init)=>{
+  const actual=JSON.parse(String(init?.body)).p_batch.items;
+  expect(actual.map((i:any)=>i.seq)).toEqual(items.map(i=>i.seq));
+  const omitted=actual.filter((i:any)=>i.detail.message_omitted==='byte_budget');
+  expect(omitted.length).toBeGreaterThan(0);
+  expect(omitted.length).toBeLessThan(items.length);
+  expect(actual.every((i:any)=>i.detail.count===19)).toBe(true);
+  expect(JSON.stringify(actual)).not.toContain('password=x');
+  return Response.json(expected);
+ });
+ const res=await createApp(f).fetch(request('telemetry',{...batch,items}),env);
+ expect(res.status).toBe(200);
+ expect(await res.json()).toEqual(expected);
+});
