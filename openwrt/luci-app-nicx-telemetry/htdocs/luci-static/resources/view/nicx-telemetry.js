@@ -197,11 +197,33 @@ function makeStatusPanel(initial,config) {
     return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced]),update:update,unavailable:function(message){banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
-// Estimate planned work, not actual requests or bytes. Distinct deadlines
-// coalesce across streams and the independent 60-second heartbeat.
+// Mirrors v2-streams.tsv; parity tested against the shared registry.
+var v2ScheduleRows = [
+  ['cpu',10,60,5,300,12,4096],['memory',10,60,5,300,12,1024],['traffic',10,60,5,300,12,4096],
+  ['pressure',30,60,15,900,12,8192],['temperature',30,60,10,900,12,2048],['connectivity',30,60,15,900,12,4096],
+  ['wifi',30,120,30,900,8,12288],['sqm',15,60,15,900,12,4096],['cake_tins',60,120,60,900,8,8192],
+  ['process_cpu',30,60,30,1800,8,4096],['process_memory',120,120,60,1800,4,16384],['conntrack',30,60,15,900,12,2048],
+  ['routing',60,120,60,900,8,4096],['services',60,120,60,1800,8,4096],['hardware',300,300,120,3600,4,12288],
+  ['filesystem',300,300,60,3600,4,2048],['agent_health',60,120,30,900,8,4096]
+];
+// Reference charge / allocated spool bytes from three native WSL fixture
+// runs (benchmark-v2-cadence.py). Unavailable sources remain explicit;
+// these are illustrative local measurements, not calibrated router costs.
+var v2FixtureSizes = {
+ cpu:[704,4096,'partial'],memory:[392,4096,'valid'],traffic:[545,4096,'partial'],
+ pressure:[6657,8192,'partial'],temperature:[182,4096,'unavailable'],connectivity:[272,4096,'skipped'],
+ wifi:[230,4096,'unavailable'],sqm:[224,4096,'partial'],cake_tins:[260,4096,'partial'],
+ process_cpu:[371,4096,'unavailable'],process_memory:[6760,8192,'partial'],conntrack:[321,4096,'valid'],
+ routing:[719,4096,'partial'],services:[464,4096,'unavailable'],hardware:[5483,8192,'partial'],
+ filesystem:[302,4096,'partial'],agent_health:[569,4096,'valid']
+};
+// Aligned synthetic day, with a final open window counted in attempted work
+// but not published before its deadline. 60 s liveness is a separate
+// deadline opportunity, not an extra request at every existing deadline.
 function previewV2Cadence(rows,getValue) {
-    var due=new Set(),attempts=0,enabled=0,invalid=[];
-    for(var h=60;h<=86400;h+=60)due.add(h);
+    var day=86400, due=new Map(),attempts=0,published=0,enabled=0,invalid=[],perStream=[],charge=0,fixtureCharge=0;
+    function deadline(t){if(!due.has(t))due.set(t,{points:0,charge:0,fixture:0,allocation:0,fixtureAllocation:0,splits:1});return due.get(t);}
+    for(var h=60;h<=day;h+=60)deadline(h);
     rows.forEach(function(row){
         var key='v2_'+row[0]+'_';
         if(getValue(key+'enabled')==='0')return;
@@ -210,10 +232,43 @@ function previewV2Cadence(rows,getValue) {
            !Number.isInteger(pub)||pub<15||pub>3600||!Number.isInteger(points)||points<0||points>720||
            (points>0&&(pub<points*row[3]||pub>points*row[4]))){invalid.push(row[0]);return;}
         enabled++;
-        attempts+=86400*(points>0?points/pub:1/sample);
-        for(var t=pub;t<=86400;t+=pub)due.add(t);
+        var cap=row[5], size=row[6], ref=v2FixtureSizes[row[0]];
+        var total=0,sent=0,maxWindow=0,splitWindows=0;
+        for(var t=0;t<day;t+=pub){
+            var end=Math.min(day,t+pub),n;
+            if(points>0){
+                // Count mode follows floor(i * span_ms / points).
+                n=end===t+pub?points:Math.min(points,Math.ceil((end-t)*points/pub));
+            }else n=Math.ceil(end/sample)-Math.ceil(t/sample);
+            total+=n;
+            if(t+pub>day)continue;
+            sent+=n;maxWindow=Math.max(maxWindow,n);
+            if(n>cap)splitWindows++;
+            var slot=deadline(t+pub);
+            slot.points+=n;slot.charge+=n*(size+4);
+            slot.allocation+=n*Math.ceil(size/4096)*4096;
+            slot.fixture+=n*((ref?ref[0]:size)+4);
+            slot.fixtureAllocation+=n*(ref?ref[1]:Math.ceil(size/4096)*4096);
+            slot.splits=Math.max(slot.splits,Math.ceil(n/cap));
+        }
+        attempts+=total;published+=sent;charge+=total*size;
+        fixtureCharge+=total*(ref?ref[0]:size);
+        perStream.push({name:row[0],sample:sample,publish:pub,points:points,attempts:total,published:sent,maxWindow:maxWindow,splitWindows:splitWindows,
+            charge:total*size,fixtureCharge:ref?total*ref[0]:null,fixtureStatus:ref?ref[2]:'unknown',allocation:maxWindow*Math.ceil(size/4096)*4096,fixtureAllocation:ref?maxWindow*ref[1]:null});
     });
-    return {enabled:enabled,attempts:Math.ceil(attempts),deadlines:due.size,invalid:invalid};
+    var capBatches=0,fixtureBatches=0,peakAllocation=0,peakFixtureAllocation=0,splitDeadlines=0;
+    due.forEach(function(slot){
+        // Lower bound for the stated sizes, not a packing simulation or an
+        // upper request limit: real batching may split further or defer.
+        var n=Math.max(slot.splits,Math.ceil(slot.points/128),Math.ceil(slot.charge/(80000-2048)));
+        capBatches+=n;fixtureBatches+=Math.max(slot.splits,Math.ceil(slot.points/128),Math.ceil(slot.fixture/(80000-2048)));
+        if(n>1)splitDeadlines++;
+        peakAllocation=Math.max(peakAllocation,slot.allocation);
+        peakFixtureAllocation=Math.max(peakFixtureAllocation,slot.fixtureAllocation);
+    });
+    return {enabled:enabled,attempts:attempts,published:published,deadlines:due.size,invalid:invalid,perStream:perStream,
+        charge:charge,fixtureCharge:fixtureCharge,capBatches:capBatches,fixtureBatches:fixtureBatches,
+        peakAllocation:peakAllocation,peakFixtureAllocation:peakFixtureAllocation,splitDeadlines:splitDeadlines};
 }
 
 return view.extend({
@@ -251,14 +306,7 @@ return view.extend({
         s.tab('v2cadence', _('V2 stream schedules'));
         // All 17 registry rows: empty values use the compiled balanced defaults.
         // A positive point count selects count mode; zero selects interval mode.
-        var scheduleRows = [
-          ['cpu',10,60,5,300],['memory',10,60,5,300],['traffic',10,60,5,300],
-          ['pressure',30,60,15,900],['temperature',30,60,10,900],['connectivity',30,60,15,900],
-          ['wifi',30,120,30,900],['sqm',15,60,15,900],['cake_tins',60,120,60,900],
-          ['process_cpu',30,60,30,1800],['process_memory',120,120,60,1800],['conntrack',30,60,15,900],
-          ['routing',60,120,60,900],['services',60,120,60,1800],['hardware',300,300,120,3600],
-          ['filesystem',300,300,60,3600],['agent_health',60,120,30,900]
-        ];
+        var scheduleRows = v2ScheduleRows;
         scheduleRows.forEach(function(row){
             var key='v2_'+row[0]+'_', label=row[0].replace(/_/g,' ');
             var enabled=s.taboption('v2cadence',form.Flag,key+'enabled',label+' — '+_('enabled'));
@@ -269,11 +317,13 @@ return view.extend({
             publish.datatype='range(15,3600)';publish.placeholder=String(row[2]);
             var points=s.taboption('v2cadence',form.Value,key+'points',label+' — '+_('points per window (0 = interval)'));
             points.datatype='range(0,720)';points.placeholder='0';
-            points.validate=function(section,value){
-                if(!value||value==='0')return true;
-                var seconds=Number(publish.formvalue(section)||row[2]),n=Number(value);
-                return Number.isInteger(n)&&n>0&&n<=720&&seconds>=n*row[3]&&seconds<=n*row[4] ? true : _('Point count is outside the supported interval range.');
-            };
+            function validPair(seconds,n){
+                if(!Number.isInteger(seconds)||seconds<15||seconds>3600||!Number.isInteger(n)||n<0||n>720)
+                    return _('Enter whole seconds and a whole point count within the allowed range.');
+                return n===0||(seconds>=n*row[3]&&seconds<=n*row[4])?true:_('Point count is outside the supported interval range.');
+            }
+            points.validate=function(section,value){return validPair(Number(publish.formvalue(section)||row[2]),Number(value||0));};
+            publish.validate=function(section,value){return validPair(Number(value||row[2]),Number(points.formvalue(section)||0));};
             [enabled,sample,publish,points].forEach(function(opt){opt.depends('protocol_version','2');});
         });
         [['sample_interval', _('System samples (seconds)'), 5, 300],
@@ -298,6 +348,7 @@ return view.extend({
 
 
         var previewFeedback=E('p',{'class':'cbi-value-description','role':'status','aria-live':'polite'},_('Estimate planned V2 work using current form values.'));
+        var previewDetails=E('div',{'class':'nicx-muted'},'');
         var previewButton=E('button',{'type':'button','class':'cbi-button','click':function(){
             var preview=previewV2Cadence(scheduleRows,function(key){
                 var options=m.lookupOption(key,'main');
@@ -307,12 +358,28 @@ return view.extend({
                 }
                 return uci.get('nicx-telemetry','main',key);
             });
-            previewFeedback.textContent=preview.invalid.length?
-                _('Correct invalid schedules: ')+preview.invalid.join(', '):
-                _('%s enabled streams; approximately %s planned observations/day; %s distinct publication or heartbeat deadlines/day. Actual uploads may differ due to coalescing, retries, splits, skips and pressure.').format(preview.enabled,preview.attempts,preview.deadlines);
+            previewDetails.textContent='';
+            if(preview.invalid.length){previewFeedback.textContent=_('Correct invalid schedules: ')+preview.invalid.join(', ');return;}
+            previewFeedback.textContent=_('%s enabled streams; %s planned observations/day, %s in closed publication windows; %s distinct publication or heartbeat deadlines/day.').format(preview.enabled,preview.attempts,preview.published,preview.deadlines);
+            function mb(bytes){return (bytes/1000000).toFixed(2)+' MB';}
+            function kib(bytes){return Math.ceil(bytes/1024)+' KiB';}
+            var rows=preview.perStream.map(function(r){return E('li',{},r.name.replace(/_/g,' ')+': '+r.attempts+' '+_('points/day')+' · '+mb(r.charge)+' '+_('item charge at cap')+' · '+(r.fixtureCharge===null?_('no fixture'):mb(r.fixtureCharge)+' '+_('fixture charge')+' ('+r.fixtureStatus+')')+' · '+kib(r.allocation)+' / '+(r.fixtureAllocation===null?_('unknown'):kib(r.fixtureAllocation))+' '+_('largest window allocation (cap / fixture)')+' · '+r.splitWindows+' '+_('windows over point cap'));});
+            var allocation=finite(currentStatus&&currentStatus.state_bytes),limit=finite(currentStatus&&currentStatus.state_limit_bytes);
+            var saved=previewV2Cadence(scheduleRows,function(key){return uci.get('nicx-telemetry','main',key);});
+            var delta=preview.attempts-saved.attempts;
+            previewDetails.appendChild(E('div',{},[
+                E('p',{},_('Daily item charge: %s at protocol caps; %s using local fixture sizes. Charged JSON bytes include conservative punctuation overhead, not HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.').format(mb(preview.charge),mb(preview.fixtureCharge))),
+                E('p',{},_('Batch lower bounds assuming immediate sends at each aligned deadline: %s at caps; %s at fixture sizes. %s cap-sized deadlines require multiple batches. Not a request forecast: real sizes, packing, heartbeat coalescing, retries, splits and backoff change results.').format(preview.capBatches,preview.fixtureBatches,preview.splitDeadlines)),
+                E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with fixture sizes (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
+                E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state: %s / %s; not a forecast or current free memory.').format(kib(allocation),kib(limit))),
+                E('p',{},saved.invalid.length?_('Stored configuration has invalid schedules; no comparison available.'):_('Stored configuration: %s planned points/day. Draft difference: %s points/day. Stored settings may include unapplied changes; neither estimate proves the running schedule.').format(saved.attempts,(delta>0?'+':'')+delta)),
+                E('p',{},_('Reference sizes are three native WSL fixture runs, not measurements from your router. Unavailable, partial and skipped sources can seriously understate real payloads. Database allocation, CPU cost, compression, event streams and physical RAM are not estimated.')),
+                E('details',{},[E('summary',{},_('Per-stream resource estimate')),E('ul',{},rows)]),
+                E('p',{},_('Preview uses draft settings, not the running schedule. Save & Apply to change settings. The dashboard configuration view reports the applied policy revision; actual intervals may differ due to missed slots, failures and adaptive deferral.'))
+            ]));
         }},_('Preview V2 schedule workload'));
         var schedulePreview=E('section',{'class':'cbi-section nicx-section'},[
-            E('h3',{},_('V2 schedule estimate')),previewButton,previewFeedback
+            E('h3',{},_('V2 schedule estimate')),previewButton,previewFeedback,previewDetails
         ]);
 
         var config={enabled:uci.get('nicx-telemetry','main','enabled')};

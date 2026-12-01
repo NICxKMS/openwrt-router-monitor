@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach,it,expect} from 'vitest';
 import {cleanup,render,screen,within} from '@testing-library/react';
-import {V2CollectorDetail} from './V2CollectorDetail';
+import {V2CollectorDetail,V2StructuralDetail} from './V2CollectorDetail';
 afterEach(cleanup);
 it('distinguishes unavailable Wi-Fi and omitted clients from zero stations',()=>{
  const {rerender}=render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:false,radios:[]},wifi_uptime_s:10}}/>);
@@ -99,4 +99,13 @@ it('exposes cumulative IRQ counters without converting exact uint64 strings',()=
  expect(within(screen.getByRole('table',{name:'Network interrupt interval counts'})).getAllByText('Not reported')).toHaveLength(2);
  screen.getByText('Cumulative interrupt counters (exact)').click();
  expect(within(screen.getByRole('table',{name:'Cumulative interrupt counts'})).getByText('18446744073709551615')).toBeTruthy();
+});
+
+it('shows count-mode nominal spacing instead of inactive interval fallback',()=>{
+ render(<V2StructuralDetail kind="cadence" payload={{revision:2,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:5},memory:{sample_ms:10000,publish_ms:60000,points:0}}}}/>);
+ const cpu=within(screen.getByRole('row',{name:/cpu Count/}));
+ expect(cpu.getByText('12')).toBeTruthy();
+ expect(cpu.queryByText('10')).toBeNull();
+ expect(within(screen.getByRole('row',{name:/memory Interval/})).getByText('10')).toBeTruthy();
+ expect(screen.getByText(/not observed collection frequency/)).toBeTruthy();
 });

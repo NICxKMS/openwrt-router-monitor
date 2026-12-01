@@ -73,6 +73,21 @@ async function main(){
 
   await page.screenshot({path:'/tmp/nicx-luci-'+name+'-overview.png',fullPage:true});
   await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  const preview=page.getByRole('button',{name:'Preview V2 schedule workload'});
+  await preview.click();
+  await page.getByText(/Daily item charge:/).waitFor();
+  await page.getByText('Per-stream resource estimate',{exact:true}).click();
+  assert.equal(await page.getByText(/largest window allocation/).count(),17);
+  const pointInput=page.getByRole('textbox',{name:'cpu — points per window (0 = interval)',exact:true});
+  const originalPoints=await pointInput.inputValue();
+  await pointInput.fill('999');
+  await preview.click();
+  await page.getByText('Correct invalid schedules: cpu',{exact:true}).waitFor();
+  await page.getByRole('textbox',{name:'cpu — points per window (0 = interval)',exact:true}).fill('5');
+  await preview.click();
+  await page.getByText(/Stored configuration:/).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await pointInput.fill(originalPoints);
   await page.getByRole('textbox',{name:'System samples (seconds)'}).fill('20');
   await nav.getByRole('button',{name:'Connection',exact:true}).click();
   await page.getByText('Enrollment and credential recovery',{exact:true}).click();

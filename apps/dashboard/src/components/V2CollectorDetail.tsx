@@ -43,7 +43,7 @@ export function V2StructuralDetail({kind,payload}:{kind:string;payload:unknown})
  }
  if(kind==='cadence'){
   const r=structuralDetails.cadence.safeParse(payload);
-  if(r.success)return <div className="stack"><p>Router policy revision {r.data.revision}. Zero points means interval scheduling.</p><Table caption="Reported sampling and publication policy" columns={['Stream','Sample (s)','Publish (s)','Points per window']} rows={Object.entries(r.data.streams).map(([k,v])=>[k.replaceAll('_',' '),v.sample_ms/1000,v.publish_ms/1000,v.points])}/><Raw detail={payload}/></div>;
+  if(r.success)return <div className="stack"><p>Router policy revision {r.data.revision}. Reported applied policy, not observed collection frequency. Missing streams are not assumed active or disabled. Count-mode spacing is a nominal average; actual intervals may vary due to missed slots, failure or deferral.</p><Table caption="Reported sampling and publication policy" columns={['Stream','Mode','Nominal spacing (s)','Publish (s)','Points per window']} rows={Object.entries(r.data.streams).map(([k,v])=>[k.replaceAll('_',' '),v.points>0?'Count':'Interval',v.points>0?v.publish_ms/1000/v.points:v.sample_ms/1000,v.publish_ms/1000,v.points>0?v.points:null])}/><Raw detail={payload}/></div>;
  }
  if(kind==='timezone'){
   const r=structuralDetails.timezone.safeParse(payload);

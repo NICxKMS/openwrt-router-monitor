@@ -14,8 +14,8 @@ class LuciCopy(unittest.TestCase):
         script=r'''
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 const prefix=source.slice(0,source.indexOf('return view.extend('));
-const preview=new Function('rpc','ui','E','_',prefix+';return previewV2Cadence;')({declare:()=>()=>{}},{},()=>{},s=>s);
-const rows=[['cpu',10,60,5,300],['wifi',30,120,30,900],['memory',10,60,5,300]];
+const {preview,rows:all}=new Function('rpc','ui','E','_',prefix+';return {preview:previewV2Cadence,rows:v2ScheduleRows};')({declare:()=>()=>{}},{},()=>{},s=>s);
+const rows=all.filter(r=>['cpu','wifi','memory'].includes(r[0]));
 let values={v2_memory_enabled:'0',v2_cpu_points:'5'};
 let x=preview(rows,k=>values[k]);
 if(x.enabled!==2||x.attempts!==10080||x.deadlines!==1440||x.invalid.length)throw Error(JSON.stringify(x));
@@ -23,6 +23,15 @@ values.v2_cpu_publish='61';x=preview(rows,k=>values[k]);
 if(x.deadlines<=1440)throw Error('unaligned deadlines not counted');
 values.v2_cpu_points='999';x=preview(rows,k=>values[k]);
 if(x.invalid.join()!=='cpu')throw Error('invalid schedule not detected');
+values={v2_cpu_sample:'5',v2_cpu_publish:'120',v2_memory_enabled:'0',v2_wifi_enabled:'0'};
+x=preview(rows,k=>values[k]);
+if(x.attempts!==17280||x.published!==17280||x.perStream[0].splitWindows!==720||x.capBatches<=x.deadlines||x.peakAllocation!==24*4096)throw Error(JSON.stringify(x));
+values.v2_cpu_publish='61';values.v2_cpu_points='7';
+x=preview(rows,k=>values[k]);
+if(x.attempts<x.published||x.attempts-x.published>7||x.fixtureCharge>x.charge)throw Error(JSON.stringify(x));
+values.v2_cpu_points='0';values.v2_cpu_sample='17';
+x=preview(rows,k=>values[k]);
+if(x.attempts!==Math.ceil(86400/17)||x.published!==Math.ceil(Math.floor(86400/61)*61/17))throw Error(JSON.stringify(x));
 '''
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
