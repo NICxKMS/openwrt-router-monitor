@@ -1,8 +1,8 @@
-import {useRef,useState} from 'react';
+import {lazy,Suspense,useRef,useState} from 'react';
 import {db} from '../lib/client';
 import {useQuery} from '../lib/data';
 import {Button,Card,QueryState} from './ui/primitives';
-import {V2CollectorDetail} from './V2CollectorDetail';
+const V2CollectorDetail=lazy(()=>import('./V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 
 type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
 type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;rx_bytes?:string|null;tx_bytes?:string|null};
@@ -64,7 +64,7 @@ function Value({r,stream}:{r:Row;stream:string}){
 }
 function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
  const q=useQuery(async signal=>await db!.schema('monitor_v2').rpc('observation_detail',{p_device:id,p_producer:row.producer_key,p_stream:stream,p_seq:row.seq}).abortSignal(signal),[id,stream,row.producer_key,row.seq]);
- return <QueryState {...q}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels}/></QueryState>;
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels}/></Suspense></QueryState>;
 }
 // Deltas replace mutable aggregate buckets and append immutable raw
 // identities. Only a complete cached range is eligible for deltas.
@@ -122,7 +122,7 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   <QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
    {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??[]} stream={stream} range={range}/>}
-   {!result?.rows?.length?<p>No retained observations in this range.</p>:<div style={{overflowX:'auto'}}><table><thead><tr><th>Observation time</th><th>{events?'Event':'Values'}</th></tr></thead><tbody>{result.rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>}
+   {!result?.rows?.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{result.rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>}
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
    {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch});}}>Next records</Button>}
    {page&&<Button onClick={reset}>First records</Button>}

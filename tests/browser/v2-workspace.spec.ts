@@ -1,5 +1,11 @@
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+
+async function audit(page:Page,name:string){
+ const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
+ expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),name+' accessibility').toEqual([]);
+ expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' horizontal overflow').toBe(true);
+}
 
 test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
@@ -7,7 +13,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;
+ const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;
+ const modules:string[]=[];
+ page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
+ const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('https://fixture.supabase.co/**',async route=>{
   const r=route.request(),path=new URL(r.url()).pathname;
@@ -18,10 +27,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    paths.push(path);
    expect(r.headers()[r.method()==='POST'?'content-profile':'accept-profile']).toBe('monitor_v2');
    if(path.endsWith('/devices'))data=[{id:device,name:'V2 fixture router'}];
-   else if(path.endsWith('/device_live'))data={active_producer_key:1,commit_revision:2,state_revision:2,retention_epoch:0,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};
-   else if(path.endsWith('/collector_latest'))data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health,values_json:null,effective_at:now}:{detail:{cores:[25,26]},values_json:{cpu_pct:25},effective_at:now};
+   else if(path.endsWith('/device_live')){expect(new URL(r.url()).searchParams.get('select')).toBe('structure_revision,last_active_receipt_at,summary');data={structure_revision:structureRevision,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};}
+   else if(path.endsWith('/collector_latest')){expect(new URL(r.url()).searchParams.get('select')).toBe('detail');data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health}:{detail:{cores:[25,26]}};}
    else if(path.endsWith('/rpc/observation_detail'))data={wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
-   else if(path.endsWith('/rpc/current_structure'))data={timezone:{payload:{zone:'Asia/Kolkata'},effective_at:now},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}};
+   else if(path.endsWith('/rpc/current_structure')){
+    if(failStructure){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Fixture structure unavailable'})});return;}
+    data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
+    structureBytes+=Buffer.byteLength(JSON.stringify(data));
+   }
    else if(path.endsWith('/rpc/raw_history')){
     const args=r.postDataJSON();
     if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
@@ -52,9 +65,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:/sign in/i}).click();
  await expect(page.getByRole('heading',{name:'Router Monitor V2'})).toBeVisible();
  await expect(page.getByText('25%',{exact:true})).toBeVisible();
+ for(const name of ['V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History'])expect(loaded(name)).toBe(false);
  expect(paths.some(p=>p.endsWith('/collector_latest'))).toBe(false);
  await page.getByRole('button',{name:'View details'}).first().click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
+ expect(loaded('V2CollectorDetail')).toBe(true);
  await page.getByRole('button',{name:'View details'}).last().click();
  await expect(page.getByRole('heading',{name:'Reported data loss'})).toBeVisible();
  await expect(page.getByRole('row',{name:/WAN traffic/})).toBeVisible();
@@ -63,9 +78,41 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText('Router timezone: Asia/Kolkata. Billing calendar is independently configurable.')).toBeVisible();
  await expect(page.getByText('1 reported running packages · 5 omitted.')).toBeVisible();
  await expect(page.getByRole('table',{name:'Reported running package dependencies'})).toBeVisible();
+ await audit(page,'Overview with configuration');
+ const structureReadCount=()=>paths.filter(p=>p.endsWith('/rpc/current_structure')).length;
+ const initialStructureBytes=structureBytes;
+ const initialReads=structureReadCount();
+ // Change only general state revision and wait for a distinct live
+ // response, not an arbitrary sleep or a request that is still pending.
+ for(let i=0;i<3;i++){
+  stateRevision++;
+  const live=page.waitForResponse(r=>r.url().includes('/device_live')&&r.status()===200);
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await live;
+  await expect(page.getByText((25+stateRevision-2)+'%',{exact:true})).toBeVisible();
+  await expect(page.getByText('Router timezone: Asia/Kolkata. Billing calendar is independently configurable.')).toBeVisible();
+ }
+ expect(structureReadCount()).toBe(initialReads);
+ expect(structureBytes).toBe(initialStructureBytes);
+ structureRevision++;stateRevision++;structureZone='UTC';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Router timezone: UTC. Billing calendar is independently configurable.')).toBeVisible();
+ expect(structureReadCount()).toBe(initialReads+1);
+ structureRevision++;stateRevision++;structureZone='';failStructure=true;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'Fixture structure unavailable'})).toBeVisible();
+ await expect(page.getByText('Router timezone: UTC. Billing calendar is independently configurable.')).toHaveCount(0);
+ failStructure=false;
+ await page.getByRole('button',{name:'Refresh configuration'}).click();
+ await expect(page.getByRole('heading',{name:'Router timezone'})).toBeVisible();
+ await expect(page.getByText('Not received.',{exact:true})).toHaveCount(6);
+ console.log('Structure fixture: '+initialStructureBytes+' bytes per full initial snapshot; three unrelated refreshes used zero structural bytes.');
  await page.getByRole('button',{name:'History',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
+ expect(loaded('V2History')).toBe(true);
+ const scroll=page.getByRole('region',{name:'History records table scroll area'});
+ await scroll.focus();await expect(scroll).toBeFocused();
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/cpu pct: 40/)).toBeVisible();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
@@ -78,8 +125,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect(collectorA11y.violations).toEqual([]);
+ await audit(page,'History with collector detail');
  await page.getByRole('button',{name:'Logs',exact:true}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
+ await audit(page,'Logs');
  await page.getByRole('button',{name:'Usage',exact:true}).click();
  await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
  await expect(page.getByText(/2026-11-08 → 2026-12-08/)).toBeVisible();
@@ -90,15 +139,21 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText('2.0 h',{exact:true})).toBeVisible();
  await expect(page.getByText(/ISP quota:/)).toHaveCount(0);
  expect(settingsWrites).toBe(0);
+ expect(loaded('V2MonthlyUsage')).toBe(true);
+ await audit(page,'Usage');
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
+ expect(loaded('V2Diagnostics')).toBe(true);
+ await audit(page,'Diagnostics');
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
+ await audit(page,'Alerts');
  await page.getByRole('button',{name:'Settings',exact:true}).click();
  await page.getByLabel('New router name').fill('Test router');
  await page.getByRole('button',{name:'Create V2 enrollment code'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveValue('nxe_'+'a'.repeat(64));
+ await audit(page,'Settings');
  await page.getByRole('button',{name:'Hide credential'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveCount(0);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

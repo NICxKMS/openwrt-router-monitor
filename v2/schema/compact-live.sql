@@ -5,6 +5,7 @@ create table monitor_v2.device_live(
  device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
  active_producer_key bigint not null,
  state_revision bigint not null default 1,
+ structure_revision bigint not null default 1,
  commit_revision bigint not null default 0,
  retention_epoch bigint not null default 0,
  last_receipt_at timestamptz,
@@ -78,7 +79,9 @@ begin
  end if;
  insert into monitor_v2.device_live(device_id,active_producer_key) values(p_device,pk)
  on conflict(device_id) do update set active_producer_key=excluded.active_producer_key,
- state_revision=device_live.state_revision+1,last_active_receipt_at=null,registered_at=ts,
+ state_revision=device_live.state_revision+1,
+ structure_revision=device_live.structure_revision+case when active_boot is distinct from p_boot then 1 else 0 end,
+ last_active_receipt_at=null,registered_at=ts,
  summary=case when active_boot is distinct from p_boot then '{}'::jsonb else device_live.summary end;
  return jsonb_build_object('active',true,'producer_key',pk::text);
 end $$;
@@ -140,7 +143,7 @@ grant execute on function monitor_v2.prepare_registration(text,uuid,uuid,uuid,bi
 -- to extend history, never to replace live state. Details stay off live row.
 create function monitor_v2.publish_live(p_device uuid,p_producer bigint,p_commit bigint,p_received timestamptz) returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare active_key bigint; summary_json jsonb;
+declare active_key bigint; summary_json jsonb; structure_changed boolean:=false;
 begin
  select active_producer_key into active_key from monitor_v2.device_live where device_id=p_device;
  if active_key is null then raise exception 'producer not registered' using errcode='22023';end if;
@@ -153,6 +156,7 @@ begin
   on conflict(device_id,kind) do update set structural_id=excluded.structural_id,producer_key=excluded.producer_key,
    seq=excluded.seq,source_ms=excluded.source_ms,effective_at=excluded.effective_at,commit_revision=excluded.commit_revision
   where (excluded.source_ms,excluded.producer_key,excluded.seq)>(structural_latest.source_ms,structural_latest.producer_key,structural_latest.seq);
+  structure_changed:=found;
   -- Seed default billing calendar from a validated router timezone only
   -- when no owner policy exists. Later zone changes are explicit edits.
   insert into monitor_v2.billing_policies(device_id,revision,start_day,timezone,effective_at)
@@ -182,7 +186,8 @@ begin
    'clock_quality',clock_quality,'status',status,'values',values_json)),'{}') into summary_json
   from monitor_v2.collector_latest where device_id=p_device;
  end if;
- update monitor_v2.device_live set commit_revision=p_commit,state_revision=state_revision+1,last_receipt_at=p_received,
+ update monitor_v2.device_live set commit_revision=p_commit,state_revision=state_revision+1,
+ structure_revision=structure_revision+case when structure_changed then 1 else 0 end,last_receipt_at=p_received,
  last_active_receipt_at=case when active_key=p_producer then p_received else last_active_receipt_at end,
  summary=case when active_key=p_producer then summary_json else summary end where device_id=p_device;
 end $$;

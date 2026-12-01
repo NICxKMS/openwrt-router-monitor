@@ -5,25 +5,28 @@ import {useQuery} from './lib/data';
 import {actionError,copyText} from './lib/async';
 import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
-import {V2MonthlyUsage,decimalGB} from './components/V2MonthlyUsage';
-import {V2Diagnostics} from './components/V2Diagnostics';
-import {V2CollectorDetail,V2StructuralDetail} from './components/V2CollectorDetail';
+import {PageBoundary} from './components/PageBoundary';
+import {decimalGB} from './lib/v2-format';
+const V2MonthlyUsage=lazy(()=>import('./components/V2MonthlyUsage').then(m=>({default:m.V2MonthlyUsage})));
+const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({default:m.V2Diagnostics})));
+const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
+const V2StructuralDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2StructuralDetail})));
 const History=lazy(()=>import('./components/V2History'));
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
 const db2=()=>db!.schema('monitor_v2');
 type Device={id:string;name:string};
 type Collector={revision:string;source_ms:number;effective_at:string;status:number;clock_quality:number;values:Record<string,number|string|null>|null};
-type Live={active_producer_key:number;commit_revision:number;state_revision:number;retention_epoch:number;last_active_receipt_at:string|null;summary:Record<string,Collector>};
+type Live={structure_revision:number;last_active_receipt_at:string|null;summary:Record<string,Collector>};
 type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
 type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
 const when=(v:string|null)=>v?new Date(v).toLocaleString():'—';
 function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
- const q=useQuery<{detail:unknown;values_json:unknown;effective_at:string}>(async signal=>{const r=await db2().from('collector_latest').select('detail,values_json,effective_at').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown;values_json:unknown;effective_at:string}|null,error:r.error};},[id,stream,revision]);
- return <QueryState {...q}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></QueryState>;
+ const q=useQuery<{detail:unknown}>(async signal=>{const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></Suspense></QueryState>;
 }
 function LivePanel({id,refresh}:{id:string;refresh:number}){
- const q=useQuery<Live>(async signal=>{const r=await db2().from('device_live').select('active_producer_key,commit_revision,state_revision,retention_epoch,last_active_receipt_at,summary').eq('device_id',id).abortSignal(signal).maybeSingle();return {data:r.data as Live|null,error:r.error};},[id],[refresh]);
+ const q=useQuery<Live>(async signal=>{const r=await db2().from('device_live').select('structure_revision,last_active_receipt_at,summary').eq('device_id',id).abortSignal(signal).maybeSingle();return {data:r.data as Live|null,error:r.error};},[id],[refresh]);
  const [opened,setOpened]=useState('');
  const [structure,setStructure]=useState(false);
  const l=q.data;
@@ -36,15 +39,18 @@ function LivePanel({id,refresh}:{id:string;refresh:number}){
    <div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof current('traffic')?.rx_bytes_delta==='string'?String(current('traffic')?.rx_bytes_delta):null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
    {Object.entries(labels).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'}</span>} {c&&<Button aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
    <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
-   {structure&&<Structure id={id} revision={String(l.state_revision)}/>}
+   {structure&&<Structure id={id} revision={String(l.structure_revision)}/>}
   </>}</QueryState>
  </Card>;
 }
 function Structure({id,revision}:{id:string;revision:string}){
- const q=useQuery(async signal=>await db2().rpc('current_structure',{p_device:id}).abortSignal(signal),[id],[revision]);
+ const [retry,setRetry]=useState(0);
+ // Revision belongs to the scope: never show the previous boot's
+ // structural state while the new revision is being fetched.
+ const q=useQuery(async signal=>await db2().rpc('current_structure',{p_device:id}).abortSignal(signal),[id,revision],[retry]);
  const data=q.data as Record<string,{payload:unknown;effective_at?:string}>|null;
  const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
- return <QueryState {...q}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></QueryState>;
+ return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
 }
 function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'];existing?:Rule;onSaved:()=>void}){
  const [draft,setDraft]=useState<Rule>(existing??{metric,enabled:false,threshold:metric==='temperature'?85:90,hysteresis:5,duration_s:60,max_gap_s:120});
@@ -90,7 +96,7 @@ export default function V2Workspace({session}:{session:Session}){
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===page} disabled={!id&&p!=='Settings'} onClick={()=>setPage(p)}>{p}</Button>)}</nav>
-  <Suspense fallback={<p role="status">Loading view…</p>}>
+  <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
    {(!id||page==='Settings')?<Credentials key={id} id={id} onRefresh={()=>setRefresh(v=>v+1)}/>:<div key={id+page}>
     {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
     {page==='History'&&<History id={id} refreshBucket={refresh}/>}
@@ -99,6 +105,6 @@ export default function V2Workspace({session}:{session:Session}){
     {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
     {page==='Alerts'&&<Alerts id={id} refresh={refresh}/>}
    </div>}
-  </Suspense>
+  </Suspense></PageBoundary>
  </main>;
 }

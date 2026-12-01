@@ -374,6 +374,24 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox where device_id={d}"),'256')
         self.assertEqual(self.sql(f"select suppressed_count from monitor_v2.notification_enabled where device_id={d}"),'1')
 
+    def test_structural_revision_changes_once_across_concurrent_receipts(self):
+        def revision():
+            return int(self.sql(f"select structure_revision from monitor_v2.device_live where device_id={literal(self.device)}"))
+        def structural(seq,src,zone):
+            batch=self.batch()
+            batch['items']=[dict(stream='structural',seq=seq,source_ms=src,interval_start_ms=None,
+                policy_revision=1,observed_at=None,status='valid',detail=dict(kind='timezone',payload=dict(zone=zone)))]
+            return batch
+        initial=revision()
+        newest=structural(1,30000,'Asia/Kolkata')
+        older=structural(2,10000,'UTC')
+        self.race(self.ingest(newest),self.ingest(older))
+        self.assertEqual(revision(),initial+1)
+        self.assertEqual(json.loads(self.sql(rpc('current_structure',self.device)))['timezone']['payload']['zone'],'Asia/Kolkata')
+        self.sql(self.ingest(newest))
+        self.sql(self.ingest(self.batch()))
+        self.assertEqual(revision(),initial+1)
+
     def test_maintenance_race_preserves_receipt_for_replay(self):
         batch = self.batch()
         ack = json.loads(self.sql(self.ingest(batch)))

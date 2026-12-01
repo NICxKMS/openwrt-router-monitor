@@ -8,12 +8,8 @@ import {Button,Card,QueryState} from './ui/primitives';
 type Mode='calendar_month'|'billing_cycle';
 type Totals=UsageTotals;
 
-// Keep byte arithmetic exact through formatting, even beyond JS safe ints.
-export function decimalGB(value:string|null){
- if(value===null)return '—';
- const rounded=(BigInt(value)+5000000n)/10000000n;
- return (rounded/100n).toLocaleString('en-IN')+'.'+String(rounded%100n).padStart(2,'0')+' GB';
-}
+import {decimalGB} from '../lib/v2-format';
+export {decimalGB} from '../lib/v2-format';
 function combined(rx:string|null,tx:string|null){
  return rx===null||tx===null?null:String(BigInt(rx)+BigInt(tx));
 }
