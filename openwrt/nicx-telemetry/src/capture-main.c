@@ -9,6 +9,7 @@
 #include "services.h"
 #include "connectivity.h"
 #include "hardware.h"
+#include "qdisc.h"
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -85,6 +86,16 @@ int main(int argc,char **argv){
         if(proc>=0)close(proc);
         if(net>=0)close(net);
         if(freq>=0)close(freq);
+        return ok&&reply(&result,sizeof result)?0:1;
+    }
+    if(argc==2&&!strcmp(argv[1],"qdiscs")){
+        struct nv_qdiscs result={0};
+#ifdef NV_CAPTURE_NO_UBUS
+        result.status=NV_QDISC_UNAVAILABLE;
+        bool ok=nv_boot_ms(&result.source_ms);
+#else
+        bool ok=nv_capture_qdiscs(&result);
+#endif
         return ok&&reply(&result,sizeof result)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"pressure")){

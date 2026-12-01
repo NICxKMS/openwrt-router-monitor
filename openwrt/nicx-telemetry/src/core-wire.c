@@ -847,3 +847,78 @@ bool nv_wire_hardware(const struct nv_meta *m,const struct nv_hardware *h,const 
     }
     return false;
 }
+
+static bool qrow_ok(const struct nv_qdisc_row *r){
+    if(!nv_route_name(r->name,sizeof r->name)||r->handle>65535||r->kind>NV_QDISC_FQ_CODEL||
+       r->attachment>NV_ATTACH_PARENT||r->rate>NV_RATE_AUTORATE||r->tin_count>NV_CAKE_TINS||
+       !r->value[NV_Q_BYTES].present||!r->value[NV_Q_PACKETS].present||
+       (r->kind==NV_QDISC_FQ_CODEL&&r->tin_count))return false;
+    for(unsigned i=NV_Q_BANDWIDTH;i<NV_Q_FIELDS;i++)if(r->value[i].present&&r->value[i].value>NV_JSON_INT_MAX)return false;
+    for(unsigned i=0;i<r->tin_count;i++)for(unsigned k=NV_T_AVG;k<NV_T_FIELDS;k++)
+        if(r->tin[i].value[k].present&&r->tin[i].value[k].value>UINT32_MAX)return false;
+    return true;
+}
+static void qidentity(struct builder *b,J *row,const struct nv_qdisc_row *r){
+    char handle[16];int n=snprintf(handle,sizeof handle,"%x:",r->handle);
+    if(n<=0||(size_t)n>=sizeof handle){b->ok=false;return;}
+    str(b,row,"interface",r->name);str(b,row,"handle",handle);
+}
+static J *qdisc_row(struct builder *b,const struct nv_qdisc_row *r){
+    static const char *const keys[]={"bytes","packets","drops","overlimits","requeues","backlog_bytes","backlog_packets","ecn_marks"};
+    static const char *const attachment[]={"unknown","root","parent"};
+    static const char *const mode[]={"unknown","limited","unlimited","kernel_autorate_ingress"};
+    J *o=object(b);qidentity(b,o,r);
+    str(b,o,"kind",r->kind==NV_QDISC_CAKE?"cake":"fq_codel");str(b,o,"attachment",attachment[r->attachment]);
+    for(unsigned i=0;i<NV_Q_BANDWIDTH;i++)counter(b,o,keys[i],r->value[i].present,r->value[i].value);
+    integer(b,o,"bandwidth_bps",r->value[NV_Q_BANDWIDTH].present,r->value[NV_Q_BANDWIDTH].value);
+    str(b,o,"rate_mode",mode[r->rate]);
+    integer(b,o,"capacity_estimate_bps",r->value[NV_Q_CAPACITY].present,r->value[NV_Q_CAPACITY].value);
+    num(b,o,"max_tin_avg_delay_ms",r->value[NV_Q_AVG].present,(double)r->value[NV_Q_AVG].value/1000);
+    num(b,o,"max_tin_peak_delay_ms",r->value[NV_Q_PEAK].present,(double)r->value[NV_Q_PEAK].value/1000);
+    return o;
+}
+static J *tin_row(struct builder *b,const struct nv_qdisc_row *r){
+    static const char *const keys[]={"packets","bytes","drops","ecn_marks"};
+    static const char *const names3[]={"Bulk","Best Effort","Voice"};
+    static const char *const names4[]={"Bulk","Best Effort","Video","Voice"};
+    J *o=object(b),*a=array(b);qidentity(b,o,r);
+    for(unsigned i=0;i<r->tin_count;i++){
+        J *t=object(b);char name[16];int n=snprintf(name,sizeof name,"Tin %u",i);
+        if(n<=0||(size_t)n>=sizeof name){b->ok=false;break;}
+        str(b,t,"name",r->tin_count==3?names3[i]:r->tin_count==4?names4[i]:name);
+        for(unsigned k=0;k<NV_T_AVG;k++)if(r->tin[i].value[k].present)counter(b,t,keys[k],true,r->tin[i].value[k].value);
+        if(r->tin[i].value[NV_T_AVG].present)num(b,t,"avg_delay_ms",true,(double)r->tin[i].value[NV_T_AVG].value/1000);
+        if(r->tin[i].value[NV_T_PEAK].present)num(b,t,"peak_delay_ms",true,(double)r->tin[i].value[NV_T_PEAK].value/1000);
+        append(b,a,t);
+    }
+    field(b,o,"tins",a,true);return o;
+}
+static enum wire_result qdisc_detail(unsigned code,const struct nv_meta *m,const struct nv_qdiscs *q,bool oversize,char *out,size_t cap,size_t *len){
+    static const char *const status[]={"unavailable","query_failed","observed","oversize"};
+    bool observed=q->status==NV_QDISC_OBSERVED&&!oversize;
+    struct builder b={.ok=true};J *o=base(&b,code,m,false,0,observed?"partial":"unavailable",true),*d=object(&b);
+    if(code==8){
+        J *a=observed?array(&b):NULL;
+        if(observed)for(unsigned i=0;i<q->count;i++)append(&b,a,qdisc_row(&b,&q->row[i]));
+        field(&b,d,"qdiscs",a,observed);str(&b,d,"qdisc_status",status[oversize?NV_QDISC_OVERSIZE:q->status]);
+        num(&b,d,"qdisc_uptime_s",true,(double)q->source_ms/1000);
+    }else{
+        J *t=NULL;
+        if(observed){
+            t=object(&b);J *a=array(&b);
+            for(unsigned i=0;i<q->tin_count;i++)append(&b,a,tin_row(&b,&q->tin[i]));
+            field(&b,t,"queues",a,true);integer(&b,t,"queue_count",true,q->tin_total);integer(&b,t,"reported_count",true,q->tin_count);
+        }
+        field(&b,d,"cake_tins",t,observed);num(&b,d,"cake_tins_uptime_s",true,(double)q->source_ms/1000);
+    }
+    field(&b,o,"detail",d,true);return finish(&b,o,code,out,cap,len);
+}
+bool nv_wire_qdiscs(unsigned code,const struct nv_meta *m,const struct nv_qdiscs *q,char *out,size_t cap,size_t *len){
+    if((code!=8&&code!=9)||!meta_ok(m)||!q||q->source_ms!=m->source_ms||q->status>NV_QDISC_OVERSIZE||
+       q->count>NV_QDISC_MAX||q->tin_count>NV_CAKE_QUEUES||q->tin_count>q->tin_total||
+       (q->status!=NV_QDISC_OBSERVED&&(q->count||q->tin_count||q->tin_total)))return false;
+    for(unsigned i=0;i<q->count;i++)if(!qrow_ok(&q->row[i]))return false;
+    for(unsigned i=0;i<q->tin_count;i++)if(!qrow_ok(&q->tin[i])||!q->tin[i].tin_count)return false;
+    enum wire_result r=qdisc_detail(code,m,q,false,out,cap,len);
+    return r==WIRE_OK||(r==WIRE_SIZE&&qdisc_detail(code,m,q,true,out,cap,len)==WIRE_OK);
+}

@@ -8,7 +8,7 @@
 #include "connectivity.h"
 #include "hardware.h"
 
-#define NV_CORE_MASK ((1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<13)|(1u<<14)|(1u<<15)|(1u<<16))
+#define NV_CORE_MASK ((1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<7)|(1u<<8)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<13)|(1u<<14)|(1u<<15)|(1u<<16))
 /* Borrowed fixed read-only descriptors and trusted local configuration.
  * helper is a native executable; no remote-controlled executable/argv. */
 struct nv_driver_sources {

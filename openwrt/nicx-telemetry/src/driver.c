@@ -67,6 +67,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
             ok=nv_wire_connectivity(&md,c,d->wire,sizeof d->wire,&n);
             if(ok)result=publish(d,job,source,d->slow_publish,n);
         }else ok=false;
+    }else if(ok&&(job->code==8||job->code==9)&&len==sizeof(struct nv_qdiscs)){
+        const struct nv_qdiscs *q=data;source=q->source_ms;
+        if(sane_source(job,source)){
+            struct nv_meta md=meta(d,job,source,&proof);
+            ok=nv_wire_qdiscs(job->code,&md,q,d->wire,sizeof d->wire,&n);
+            if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
     }else if(ok&&job->code==10&&len==sizeof(struct nv_tasks)){
         const struct nv_tasks *tasks=data;source=tasks->source_ms;
         if(sane_source(job,source)){
@@ -174,6 +181,13 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
             d->src.probes.ipv4,d->src.probes.ipv6,path,"/etc/resolv.conf",NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_connectivity),child_done,d))return NV_START_ASYNC;
+        break;
+      }
+      case 8:
+      case 9:{
+        char *args[]={(char *)d->src.helper,"qdiscs",NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_qdiscs),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 10:{
