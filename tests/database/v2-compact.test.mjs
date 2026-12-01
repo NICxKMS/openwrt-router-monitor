@@ -1439,3 +1439,38 @@ test('independent uplink policies inherit defaults, isolate revisions and preser
  await db.exec("set request.jwt.claim.sub='"+other+"'");
  await assert.rejects(read('usbwan'),/device not owned/);
 });
+
+test('daily usage history preserves scope, exact integers, gaps, DST, skipped local dates and RLS',async()=>{
+ const d=uuid(),b=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'daily fixture')",[d,owner]);
+ // Fixture dates must remain inside the billing retention horizon for
+ // the accounting assertions; use the relative fixture for that part.
+ const current=(await q("select date_trunc('day',now(),'UTC')-interval '2 days' as start"))[0].start;
+ const at=new Date(current).toISOString(),after=new Date(Date.parse(at)+10000).toISOString();
+ const from=at.slice(0,10),to=new Date(Date.parse(at)+2*86400000).toISOString().slice(0,10);
+ await q('select monitor_v2.account_traffic($1,$2,0,10000,$3,0,$4,$5,now())',[d,b,'18446744073709551615',at,after]);
+ const read=async(a=from,z=to,zone='UTC',scope='combined')=>(await q('select monitor_v2.daily_usage_history($1,$2,$3,$4,$5) result',[d,a,z,zone,scope]))[0].result;
+ const r=await read();
+ assert.equal(r.rows.length,2);
+ assert.equal(r.rows[0].totals.rx_bytes_exact,'18446744073709551615');
+ assert.equal(r.rows[0].totals.tx_bytes_exact,'0');
+ assert.equal(r.rows[1].totals.rx_bytes_exact,null);
+ assert.equal(r.rows[1].totals.wall_coverage.rx_observed_wall_ms,'0');
+ assert.equal('unallocated_all_retained' in r.rows[0].totals,false);
+ assert.equal((await read(from,to,'UTC','wan')).rows[0].totals.rx_bytes_exact,null);
+ const fall=(await read('2026-11-01','2026-11-02','America/New_York')).rows[0];
+ assert.equal(Date.parse(fall.end_at)-Date.parse(fall.start_at),25*3600000);
+ const spring=(await read('2026-03-08','2026-03-09','America/New_York')).rows[0];
+ assert.equal(Date.parse(spring.end_at)-Date.parse(spring.start_at),23*3600000);
+ const skipped=(await read('2011-12-30','2011-12-31','Pacific/Apia')).rows[0];
+ assert.equal(skipped.totals,null);
+ await assert.rejects(read('2026-01-01','2026-02-02'),/invalid daily usage range/);
+ await assert.rejects(read(from,to,'Invalid/Zone'),/invalid daily usage range/);
+ await assert.rejects(read(from,to,'UTC','lan'),/invalid daily usage range/);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await read()).rows[0].totals.rx_bytes_exact,'18446744073709551615');
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(read(),/device not owned/);
+ await db.exec('reset role;set role anon');
+ await assert.rejects(read(),/permission denied/);
+});

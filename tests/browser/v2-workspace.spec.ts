@@ -35,7 +35,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -128,6 +128,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
+  }else if(path.endsWith('/daily-usage')){
+   dailyReads++;
+   const from=url.searchParams.get('from')!,to=url.searchParams.get('to')!,scope=url.searchParams.get('scope')!,timezone=url.searchParams.get('timezone')!;
+   expect(scope).toBe('usbwan');expect(timezone).toBe('Asia/Kolkata');
+   const rows=Array.from({length:(Date.parse(to)-Date.parse(from))/86400000},(_,i)=>{
+    const day=new Date(Date.parse(from)+i*86400000).toISOString().slice(0,10),start=Date.parse(day)-19800000;
+    return {day,start_at:new Date(start).toISOString(),end_at:new Date(start+86400000).toISOString(),totals:{rx_bytes_exact:i===0?maxCounter:null,tx_bytes_exact:i===0?'0':null,rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'0',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86400000',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
+   });
+   data={device_id:device,scope,timezone,from,to,computed_at:now,rows};
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
   else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null},{id:diagComplete,kind:'system',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:2}]};
   else if(path.endsWith('/diagnostic-requests/'+diagComplete))data={result:{kind:'system',request_id:diagComplete,snapshot:hardwareDetail}};
@@ -413,6 +422,27 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(usageExport.records[1].period).toBe('previous');
  expect(usageReads).toBe(beforeUsageExport);
  await audit(page,'Usage');
+ expect(dailyReads).toBe(0);
+ await page.getByRole('button',{name:'Show daily usage'}).click();
+ await expect(page.getByText(maxCounter+' B',{exact:true})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Retained daily usage by local calendar date'}).getByRole('row')).toHaveCount(8);
+ expect(dailyReads).toBe(1);
+ await page.getByLabel('Daily history start',{exact:true}).fill('2026-11-01');
+ await page.getByLabel('Daily history end (exclusive)',{exact:true}).fill('2026-11-03');
+ await page.getByRole('button',{name:'Apply daily range'}).click();
+ await expect(page.getByRole('rowheader',{name:'2026-11-02',exact:true})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Retained daily usage by local calendar date'}).getByRole('row')).toHaveCount(3);
+ const beforeDaily=dailyReads;
+ const dailyFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export daily JSON'}).click();
+ const dailyExport=JSON.parse(await readFile((await (await dailyFile).path())!,'utf8'));
+ expect(dailyExport.scope.metadata).toMatchObject({calendar_timezone:'Asia/Kolkata',scope:'usbwan',from:'2026-11-01',to:'2026-11-03'});
+ expect(dailyExport.records[0].totals.rx_bytes_exact).toBe(maxCounter);
+ expect(dailyExport.records[1].totals.rx_bytes_exact).toBeNull();
+ expect(dailyReads).toBe(beforeDaily);
+ await audit(page,'Daily usage');
+ await page.getByRole('button',{name:'Hide daily usage'}).click();
+
  await page.getByRole('button',{name:'Edit billing settings'}).click();
  await expect(page.getByLabel('Billing start day')).toBeVisible();
  await expect(page.getByLabel('Billing timezone')).toBeVisible();

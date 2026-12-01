@@ -29,3 +29,26 @@ export const monthlyUsageSchema=z.object({
  quota_gb:z.number().int().positive().max(100000).nullable().optional(),policy_revision:z.string(),policy_scope:trafficScopeSchema.default('combined'),current:usageTotalsSchema,previous:usageTotalsSchema,
 }).refine(v=>v.policy_scope==='combined'||v.policy_scope===v.scope,{message:'Mismatched billing policy scope'});
 export type UsageTotals=z.infer<typeof usageTotalsSchema>;
+
+export const dailyUsageQuerySchema=z.object({
+ from:z.iso.date(),to:z.iso.date(),timezone:z.string().min(1).max(128),scope:trafficScopeSchema,
+}).strict().refine(v=>{
+ const days=(Date.parse(v.to)-Date.parse(v.from))/86400000;
+ return v.from>='1900-01-01'&&v.to<='9999-12-31'&&days>=1&&days<=31;
+},{message:'Select 1–31 calendar days'});
+export const dailyUsageHistorySchema=z.object({
+ device_id:z.uuid(),scope:trafficScopeSchema,timezone:z.string(),from:z.iso.date(),to:z.iso.date(),computed_at:z.iso.datetime({offset:true}),
+ rows:z.array(z.object({
+  day:z.iso.date(),start_at:z.iso.datetime({offset:true}),end_at:z.iso.datetime({offset:true}),
+  totals:usageTotalsSchema.omit({unallocated_all_retained:true}).extend({wall_coverage:wallCoverageSchema}).nullable(),
+ }).strict()).min(1).max(31),
+}).strict().superRefine((v,c)=>{
+ const query=dailyUsageQuerySchema.safeParse({from:v.from,to:v.to,timezone:v.timezone,scope:v.scope});
+ if(!query.success){c.addIssue({code:'custom',message:'Invalid range'});return;}
+ const start=Date.parse(v.from);
+ if(v.rows.length!==(Date.parse(v.to)-start)/86400000||
+  v.rows.some((r,i)=>r.day!==new Date(start+i*86400000).toISOString().slice(0,10)||
+   (r.totals===null)!==(Date.parse(r.end_at)<=Date.parse(r.start_at))||
+   (i>0&&Date.parse(r.start_at)!==Date.parse(v.rows[i-1].end_at))))
+  c.addIssue({code:'custom',message:'Invalid daily usage boundaries'});
+});

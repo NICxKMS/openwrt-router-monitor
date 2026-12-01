@@ -1,4 +1,5 @@
-import {useState} from 'react';
+import {lazy,Suspense,useState} from 'react';
+const DailyUsage=lazy(()=>import('./V2DailyUsage'));
 import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
@@ -75,6 +76,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{d
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const [exportError,setExportError]=useState('');
+ const [daily,setDaily]=useState(false);
  const query=useQuery(async signal=>{
   const params=new URLSearchParams({mode,scope});
   if(reference)params.set('reference',reference);
@@ -128,6 +130,8 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{d
     }catch(e){setExportError(actionError(e));}}}>Export usage {format.toUpperCase()}</Button>)}</div>
     <p className="small muted">Export includes the selected ledger and comparison period, exact byte strings, calendar policy, coverage and uncertainty; no other ledger is added and no additional query is made.</p>
     {exportError&&<p role="alert">{exportError}</p>}
+    <Button aria-expanded={daily} onClick={()=>setDaily(v=>!v)}>{daily?'Hide daily usage':'Show daily usage'}</Button>
+    {daily&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone} device={deviceId} scope={scope} zone={summary.timezone} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
     {reference===null&&!edit&&<Button disabled={saving||!query.isCurrent||query.refreshing||!!query.refreshError} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.policy_scope===scope?summary.quota_gb?.toString()??"":""});}}>Edit billing settings</Button>}
    </>}
   </QueryState>

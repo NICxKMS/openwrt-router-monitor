@@ -1,0 +1,35 @@
+// @vitest-environment jsdom
+import {afterEach,it,expect,vi} from 'vitest';
+import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import V2DailyUsage,{dailyCoverage} from './V2DailyUsage';
+import {ownerApi} from '../lib/client';
+import {downloadV2Export} from '../lib/v2-export';
+vi.mock('../lib/client',()=>({ownerApi:vi.fn()}));
+vi.mock('../lib/v2-export',()=>({downloadV2Export:vi.fn()}));
+const device='00000000-0000-4000-8000-000000000001';
+afterEach(()=>{cleanup();vi.resetAllMocks()});
+it('shows exact daily counts, explicit gaps, coverage and bounded export without extra reads',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const p=new URLSearchParams(path.split('?')[1]),from=p.get('from')!,to=p.get('to')!;
+  const rows=Array.from({length:(Date.parse(to)-Date.parse(from))/86400000},(_,i)=>{
+   const start=new Date(Date.parse(from)+i*86400000).toISOString(),end=new Date(Date.parse(start)+86400000).toISOString();
+   return {day:start.slice(0,10),start_at:start,end_at:end,totals:{rx_bytes_exact:i===0?'18446744073709551615':null,tx_bytes_exact:i===0?'0':null,rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'10000',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86390000',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
+  });
+  return {device_id:device,scope:'usbwan',timezone:'UTC',from,to,computed_at:'2026-12-02T00:00:00Z',rows};
+ });
+ render(<V2DailyUsage device={device} scope="usbwan" zone="UTC"/>);
+ await screen.findByText('18446744073709551615 B');
+ expect(screen.getAllByText('Not reported').length).toBeGreaterThan(0);
+ expect(dailyCoverage('99999','100000')).toBe('99.99%');
+ fireEvent.change(screen.getByLabelText('Daily history start'),{target:{value:'2026-11-01'}});
+ fireEvent.change(screen.getByLabelText('Daily history end (exclusive)'),{target:{value:'2026-12-03'}});
+ fireEvent.click(screen.getByRole('button',{name:'Apply daily range'}));
+ await screen.findByText(/Select 1–31 valid/);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+ fireEvent.change(screen.getByLabelText('Daily history end (exclusive)'),{target:{value:'2026-11-03'}});
+ fireEvent.click(screen.getByRole('button',{name:'Apply daily range'}));
+ await waitFor(()=>expect(screen.getByRole('rowheader',{name:'2026-11-02'})).toBeTruthy());
+ fireEvent.click(screen.getByRole('button',{name:'Export daily JSON'}));
+ expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({kind:'daily-usage-usbwan',metadata:expect.objectContaining({from:'2026-11-01',to:'2026-11-03'})}),expect.arrayContaining([expect.objectContaining({totals:expect.objectContaining({rx_bytes_exact:'18446744073709551615'})})]),'json');
+ expect(ownerApi).toHaveBeenCalledTimes(2);
+});

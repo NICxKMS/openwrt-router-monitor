@@ -5,7 +5,7 @@ import {MAX_BODY_BYTES,jsonStorageBytes} from '@nicx/shared';
 import {eventStreams} from '@nicx/shared/v2/streams';
 import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
 import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
-import {trafficScopeSchema} from '@nicx/shared/v2/billing';
+import {trafficScopeSchema,dailyUsageQuerySchema,dailyUsageHistorySchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import type { NotificationTransport } from './v2-notifications';
 import {createV2TelegramTransport} from './v2-telegram';
@@ -307,6 +307,17 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
    ...(query.revision!==undefined?{p_revision:query.revision}:{}),
   },token);
   if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
+  return c.json(result);
+ });
+ app.get('/devices/:id/daily-usage',async c=>{
+  const token=bearer(c.req.header('Authorization'));
+  if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');
+  const device=parsed(z.uuid(),c.req.param('id')),query=parsed(dailyUsageQuerySchema,c.req.query());
+  const result=backendReply(dailyUsageHistorySchema,await new Database(c.env,fetcher).v2Rpc('daily_usage_history',{
+   p_device:device,p_from:query.from,p_to:query.to,p_zone:query.timezone,p_scope:query.scope,
+  },token));
+  if(result.device_id!==device||result.scope!==query.scope||result.timezone!==query.timezone||result.from!==query.from||result.to!==query.to)
+   throw new ApiError(503,'invalid_backend_response');
   return c.json(result);
  });
  app.put('/devices/:id/billing-policy',async c=>{
