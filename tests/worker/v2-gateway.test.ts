@@ -37,6 +37,29 @@ describe('experimental V2 gateway',()=>{
   const r=await createApp(f).fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000,challenge:batchId}),env);
   expect(r.status).toBe(200);expect(await r.json()).toEqual({schema_version:2,active:true,producer_key:'123'});
  });
+ it.each([
+  ['registration daily quota','registration_daily_quota'],
+  ['registration identity quota','registration_identity_quota'],
+  ['registration storage budget unavailable','registration_storage_unavailable'],
+  ['registration storage budget hard limit','registration_storage_limit'],
+ ])('returns bounded registration failure reason %s',async(message,error)=>{
+  const r=await createApp(async()=>Response.json({code:'P0001',message},{status:400})).fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000,challenge:batchId}),env);
+  expect(r.status).toBe(429);expect(await r.json()).toEqual({error});
+ });
+ it('exposes registration capacity only through an authenticated owner RPC',async()=>{
+  const owner=crypto.randomUUID(),status={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:'2026-12-02T00:00:00Z',storage_status:'hard_limit',revoked:false};
+  const f:Fetcher=async(url,init)=>{
+   if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
+   expect(String(url)).toMatch(/\/rpc\/registration_status$/);
+   expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device});
+   return Response.json(status);
+  };
+  const app=createApp(f);
+  const url='https://router.nicx.me/api/v2/devices/'+device+'/registration-status';
+  expect((await app.fetch(new Request(url,{headers:{Authorization:'Bearer '+token}}),env)).status).toBe(401);
+  const r=await app.fetch(new Request(url,{headers:{Authorization:'Bearer fixture.owner.session.jwt'}}),env);
+  expect(r.status).toBe(200);expect(await r.json()).toEqual(status);
+ });
  it('uses identical sanitized RPC input for JSON and gzip, preserving exact counter strings',async()=>{
   const inputs:unknown[]=[];
   const f=vi.fn<Fetcher>(async(url,init)=>{

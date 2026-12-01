@@ -1254,6 +1254,51 @@ print('201',end='')
         self.assertFalse(attempt.exists())
         self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
 
+    def test_v2_existing_binding_verifies_before_write_and_recovers_failed_commit(self):
+        config,prior,payload=self.setup_enrollment()
+        device='11111111-1111-4111-8111-111111111111'
+        candidate='nxd_'+'d'*64
+        self.write_tool('curl', """#!/usr/bin/env python3
+import os,sys,json
+from pathlib import Path
+a=sys.argv[1:]
+assert a[-1]=='https://fixture.workers.dev/api/v2/credential-check'
+assert json.loads(Path(a[a.index('--data-binary')+1][1:]).read_text())=={'device_id':'11111111-1111-4111-8111-111111111111'}
+assert 'nxd_'+'d'*64 in Path(a[a.index('--config')+1]).read_text()
+assert 'nxd_'+'d'*64 not in ' '.join(a)
+Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':os.getenv('NICX_DENY_BIND')!='1','protocol_version':2}))
+print('200',end='')
+""")
+        bind={'endpoint':payload['endpoint'],'device_id':device,'token':candidate}
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('bind_v2',bind),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertEqual((config/'token').read_text(),'a'*64+'\n')
+        self.env.pop('NICX_DENY_BIND')
+        self.env['NICX_UCI_FAULT']='commit'
+        self.assertEqual(self.rpc('bind_v2',bind),{'ok':False,'error':'v2_binding_recovery_required'})
+        self.assertEqual((config/'token').read_text().splitlines(),[candidate,payload['endpoint'],device])
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertFalse((self.state/'service-calls').exists())
+        self.env.pop('NICX_UCI_FAULT')
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('recover_v2',{}),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.env.pop('NICX_DENY_BIND')
+        result=self.rpc('recover_v2',{})
+        self.assertTrue(result['ok'],result)
+        self.assertEqual(result['device_id'],device)
+        self.assertEqual(result['endpoint'],payload['endpoint'])
+        self.assertNotIn(candidate,str(result))
+        self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
+        self.assertEqual(list(config.glob('token.*')),[])
+        self.assertTrue(self.rpc('recover_v2',{})['ok'])
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('set_token',{'token':candidate}),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.assertEqual((config/'token').read_text().splitlines(),[candidate,payload['endpoint'],device])
+        self.env.pop('NICX_DENY_BIND')
+        self.assertTrue(self.rpc('set_token',{'token':candidate})['ok'])
+
+
     def test_rpc_enroll_restores_old_enrollment_after_local_failure(self):
         config,prior,payload=self.setup_enrollment()
         for error in ('device_id','commit'):

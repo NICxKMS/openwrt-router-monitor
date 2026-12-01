@@ -61,6 +61,9 @@ it('keeps native ledger streams aligned with wire and bounds the saturated snaps
  expect(awk.match(/count=split\("([^"]+)"/)?.[1].split(' ')).toEqual(coverageStreams);
  const max=999999999,detail={...coverageDetail,coverage:{version:1,streams:Object.fromEntries(coverageStreams.map(s=>[s,Array(6).fill(max)]))},local_loss_count:max,skipped_slots:max,server_rejected_count:max};
  expect(agentCoverageSchema.safeParse(detail).success).toBe(true);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_slow_streams:['wifi','hardware']}).success).toBe(true);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_slow_streams:['wifi','wifi']}).success).toBe(false);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_slow_streams:['traffic']}).success).toBe(false);
  expect(observationSchema.safeParse({...base,stream:'agent_health',interval_start_ms:null,status:'partial',detail}).success).toBe(true);
 });
 

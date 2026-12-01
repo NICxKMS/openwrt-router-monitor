@@ -14,6 +14,13 @@ class V2Agent(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.state=self.fixture.state
+        self.fixture.write_tool('uci',r"""#!/bin/sh
+case "$*" in
+ *nicx-telemetry.main.diagnostics_enabled|*nicx-telemetry.main.v2_remote_diagnostics)
+    [ ! -e "$NICX_STATE/fixture-consent-off" ] && echo 1;;
+ *)exit 1;;
+esac
+""")
 
     def shell(self,body,crash=False):
         script=r'''
@@ -34,6 +41,35 @@ for t in 0 8570 8571 17142 59999 60000 68571;do v2_slot 60000 10000 7 "$t";echo 
 for t in 0 60000 68000 120000;do v2_slot 60000 17000 0 "$t";echo "$slot";done
 ''')
         self.assertEqual(result.splitlines(),['0','0','8571','17142','51428','60000','68571','0','51000','68000','119000'])
+
+    def test_interrupted_slow_attempt_is_sticky_uncertainty_not_exact_loss(self):
+        self.shell(r"""
+v2_slow_attempt_begin wifi || exit 201
+kill -KILL $$
+""",crash=True)
+        result=self.shell(r"""
+v2_slow_uncertain_json;echo
+v2_slow_attempt_begin hardware || exit 202
+v2_slow_attempt_finish || exit 203
+v2_slow_uncertain_json;echo
+v2_total_loss
+""")
+        self.assertEqual(result.splitlines(),['["wifi"]','["wifi"]','0'])
+        self.shell(r"""
+v2_slow_attempt_begin pressure || exit 204
+kill -KILL $$
+""",crash=True)
+        self.assertEqual(json.loads(self.shell('v2_slow_uncertain_json')),['pressure','wifi'])
+        self.assertEqual(json.loads(self.shell('v2_slow_uncertain_json')),['pressure','wifi'])
+        self.shell(r"""
+printf 'agent_health 60000 12 4096 k\n' >> "$STATE/limits"
+v2_capture_slow agent_health && v2_finish_slow agent_health || exit 205
+""")
+        item=json.loads(next((self.state/'spool').glob('*.agent_health.*')).read_text())
+        self.assertEqual(item['detail']['uncertain_slow_streams'],['pressure','wifi'])
+        self.assertEqual(item['detail']['local_loss_count'],0)
+        self.shell('boot_id=33333333-3333-4333-8333-333333333333;v2_init || exit 206')
+        self.assertFalse((self.state/'slow-uncertain').exists())
 
     def test_slow_status_and_failure_marker(self):
         result=self.shell(r"""
@@ -72,6 +108,45 @@ done
             "observationSchema.parse({...item,detail:sanitizeCollectorDetail(item.stream,item.detail)});}"],
             input=json.dumps(items),text=True,capture_output=True,cwd=root,timeout=20)
         self.assertEqual(proc.returncode,0,proc.stderr)
+
+    def test_oversized_wifi_keeps_radio_summary_and_original_capture_time(self):
+        # Full legal scalar ranges and maximum client/PHY population.
+        client={'client_id':'a'*32,'signal_dbm':-55,'rx_bytes':'18446744073709551615',
+                'tx_bytes':'18446744073709551615','tx_retries':'18446744073709551615','tx_failed':'18446744073709551615',
+                'rx_rate_mbps':99999.99,'tx_rate_mbps':99999.99,'connected_s':'4294967295',
+                'rx_phy':'EHT/MCS13/NSS16/320MHz/GI2','tx_phy':'EHT/MCS13/NSS16/320MHz/GI2',
+                'interval_s':30,'rx_bytes_delta':'18446744073709551615','tx_bytes_delta':'18446744073709551615',
+                'tx_retries_delta':'18446744073709551615','tx_failed_delta':'18446744073709551615'}
+        radios=[]
+        for r in range(4):
+            clients=[{**client,'client_id':f'{r*6+i:032x}'} for i in range(6)]
+            for i,c in enumerate(clients):
+                if r*6+i>=8:
+                    del c['rx_phy'],c['tx_phy']
+            radios.append({'name':f'wlan{r}','stations_available':True,'stations':6,'signal_samples':6,
+                           'frequency':5180,'width_mhz':160,'signal_avg_dbm':-55,
+                           'survey':{'active_ms':'18446744073709551615','busy_ms':'18446744073709551615',
+                                     'noise_dbm':-90,'window_s':30,'interval_busy_pct':25},'clients':clients})
+        raw={'wifi':{'available':True,'interfaces_complete':True,'country':'IN','phy_detail_limit':8,'phy_detail_reported':8,'radios':radios},'wifi_uptime_s':123.456}
+        (self.state/'wifi-fixture').write_text(json.dumps(raw,separators=(',',':'))+'\n')
+        self.shell(r"""
+collect_wifi(){ cp "$STATE/wifi-fixture" "$STATE/wifi.json"; }
+v2_capture_slow wifi && v2_finish_slow wifi || exit 207
+""")
+        item=json.loads(next((self.state/'spool').glob('*.wifi.*')).read_text())
+        self.assertEqual(item['source_ms'],123456)
+        self.assertEqual(item['status'],'partial')
+        self.assertEqual(item['detail']['wifi']['client_detail_omitted'],'byte_budget')
+        self.assertEqual(item['detail']['wifi']['phy_detail_reported'],0)
+        self.assertEqual(item['detail']['wifi']['radios'],[{**r,'clients':[]} for r in radios])
+        root=Path(__file__).resolve().parents[2]
+        result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';const item=JSON.parse(readFileSync(0,'utf8'));"
+            "observationSchema.parse(item);observationSchema.parse({...item,detail:sanitizeCollectorDetail(item.stream,item.detail)});"],
+            input=json.dumps(item),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
 
     def test_oversized_slow_record_preserves_source_time_and_explicit_reason(self):
         self.shell(r"""
@@ -699,6 +774,31 @@ v2_capture_slow sqm && exit 251
 v2_capture_slow cake_tins && exit 252
 test ! -e "$STATE/slow.result"
 """)
+
+    def test_saved_consent_blocks_private_send_after_session_opt_in(self):
+        self.shell(r"""
+remote_v2_diagnostics=1
+printf 'diagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+v2_emit diagnostics 10000 null valid ',"detail":{"kind":"system","request_id":"00000000-0000-4000-8000-000000000099","snapshot":{"status":"unavailable_or_oversize"}}' || exit 253
+now_ms=60000;v2_seal || exit 254
+v2_check_private_send telemetry || exit 255
+: > "$NICX_STATE/fixture-consent-off"
+v2_check_private_send telemetry && exit 253
+test "$(cat "$STATE/http.code")" = 0 || exit 254
+test -s "$STATE/pending" || exit 255
+cat "$STATE/response"
+""")
+        self.assertEqual(json.loads((self.state/'response').read_text()),{'error':'local_diagnostic_consent_changed'})
+        self.shell(r"""
+remote_v2_diagnostics=1
+printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
+printf '{"status":"unavailable_or_oversize"}\n' > "$STATE/diagnostic-capture"
+v2_capture_diagnostic && exit 253
+v2_finish_diagnostic && exit 254
+v2_purge_diagnostics || exit 255
+test ! -e "$STATE/pending"
+""")
+        self.assertFalse(list((self.state/'spool').glob('*.diagnostics.*')))
 
     def test_diagnostic_capture_is_bounded_and_revoked_consent_purges(self):
         self.shell(r"""

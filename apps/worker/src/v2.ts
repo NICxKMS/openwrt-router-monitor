@@ -76,6 +76,14 @@ export function v2Routes(fetcher:Fetcher){
   const device=parsed(z.uuid(),c.req.param('id'));
   return c.json(backendReply(z.object({revision:credentialRevision,revoked:z.boolean()}).strict(),await db.v2Rpc('credential_status',{p_owner:owner.id,p_device:device})));
  });
+ app.get('/devices/:id/registration-status',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  return c.json(backendReply(z.object({daily_used:z.number().int().min(0).max(64),daily_limit:z.literal(64),
+   lifetime_used:z.number().int().min(0).max(32768),lifetime_limit:z.literal(32768),next_day_at:z.iso.datetime({offset:true}),
+   storage_status:z.enum(['available','unavailable','hard_limit']),revoked:z.boolean()}).strict(),
+   await db.v2Rpc('registration_status',{p_owner:owner.id,p_device:device})));
+ });
  app.post('/devices/:id/rotate',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
   const device=parsed(z.uuid(),c.req.param('id'));

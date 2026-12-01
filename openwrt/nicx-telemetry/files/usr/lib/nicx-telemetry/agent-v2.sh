@@ -112,6 +112,43 @@ v2_record_slow_failure() {
     case "$stream" in structural|diagnostics);;*)v2_emit "$stream" "$source" null unavailable "$tail" || :;;esac
     rm -f "$STATE/failure-journal"
 }
+# Slow periodic collection may be interrupted before a result or loss
+# record is published. Keep a bounded sticky provenance flag, not an
+# invented exact loss count. A crash just after successful publication
+# is also uncertain, so never increment the ordinary failure ledger here.
+v2_slow_stream_valid() {
+    case "$1" in pressure|connectivity|wifi|sqm|cake_tins|process_cpu|process_memory|conntrack|routing|services|hardware|filesystem|agent_health)return 0;;*)return 1;;esac
+}
+v2_slow_attempt_begin() {
+    v2_slow_stream_valid "$1" && [ ! -e "$STATE/slow-attempt" ] || return 1
+    printf '%s\n' "$1" > "$STATE/slow-attempt.new" &&
+      mv "$STATE/slow-attempt.new" "$STATE/slow-attempt"
+}
+v2_slow_attempt_finish() { rm -f "$STATE/slow-attempt"; }
+v2_slow_attempt_recover() {
+    local stream
+    rm -f "$STATE/slow-attempt.new" "$STATE/slow-uncertain.new" || return 1
+    [ -e "$STATE/slow-attempt" ] || return 0
+    IFS= read -r stream < "$STATE/slow-attempt" && v2_slow_stream_valid "$stream" || return 1
+    # Unique fixed stream names only; a repeated restart cannot grow it.
+    {
+      [ ! -f "$STATE/slow-uncertain" ] || cat "$STATE/slow-uncertain"
+      printf '%s\n' "$stream"
+    } | LC_ALL=C sort -u > "$STATE/slow-uncertain.new" &&
+      mv "$STATE/slow-uncertain.new" "$STATE/slow-uncertain" || return 1
+    v2_slow_attempt_finish
+}
+v2_slow_uncertain_json() {
+    local stream comma=''
+    printf '['
+    if [ -f "$STATE/slow-uncertain" ];then
+      while IFS= read -r stream;do
+        v2_slow_stream_valid "$stream" || return 1
+        printf '%s"%s"' "$comma" "$stream";comma=,
+      done < "$STATE/slow-uncertain"
+    fi
+    printf ']'
+}
 v2_total_loss() {
     local totals
     totals=$(v2_coverage_read totals) || return 1
@@ -126,12 +163,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -179,7 +216,7 @@ v2_init() {
       fi
     fi
     rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" "$STATE/privacy-journal.new" "$STATE/skip-journal.new" || return 1
-    v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_skip_recover && v2_evict_recover
+    v2_slow_attempt_recover && v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_skip_recover && v2_evict_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -508,6 +545,31 @@ v2_ack() {
     rm -f "$STATE/pending" || return 1
     rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit"
 }
+# A session must have opted in, and the saved settings must still allow
+# diagnostics at each private capture/publication/send boundary. Opt-in
+# during a running session takes effect only on its normal reload.
+v2_diagnostic_consent() {
+    [ "$remote_v2_diagnostics" = 1 ] &&
+      [ "$(uget diagnostics_enabled)" = 1 ] && [ "$(uget v2_remote_diagnostics)" = 1 ]
+}
+v2_check_private_send() {
+    [ "$1" = telemetry ] || return 0
+    # The immutable selection is the authority for which records are in
+    # pending. Fail closed on unreadable metadata, never infer no private
+    # data from a grep I/O error.
+    [ -f "$STATE/selected" ] || return 1
+    local matched=0
+    grep -Eq '\.diagnostics\.' "$STATE/selected" || matched=$?
+    case "$matched" in
+      0)if ! v2_diagnostic_consent;then
+          printf '{"error":"local_diagnostic_consent_changed"}\n' > "$STATE/response" &&
+            printf '0\n' > "$STATE/http.code"
+          return 1
+        fi;;
+      1);;
+      *)return 1;;
+    esac
+}
 v2_send() (
     local path="$1" body="$2" status rc original_body="$2" transport_content_type=application/json
     rm -f "$STATE/http.code" "$STATE/response"
@@ -518,6 +580,7 @@ v2_send() (
       [ "$(wc -c < "$STATE/pending.gz")" -lt "$(wc -c < "$body")" ];then
        body="$STATE/pending.gz";transport_content_type=application/gzip
     fi
+    v2_check_private_send "$path" || return 1
     (https --request POST --data-binary "@$body" "$endpoint/api/v2/$path") > "$STATE/http.code";rc=$?
     read -r status < "$STATE/http.code"
     # A transport codec mismatch is not a poisoned observation. Try the
@@ -526,6 +589,7 @@ v2_send() (
        { [ "$status" = 415 ] || [ "$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)" = invalid_gzip ]; };then
       : > "$STATE/plain-transport"
       transport_content_type=application/json
+      v2_check_private_send "$path" || return 1
       (https --request POST --data-binary "@$original_body" "$endpoint/api/v2/$path") > "$STATE/http.code";rc=$?
       read -r status < "$STATE/http.code"
     fi
@@ -727,6 +791,48 @@ v2_extend_detail() {
       mv "$base.merge" "$base"
     fi
 }
+# Rare Wi-Fi budget fallback. Reproject the same captured snapshot;
+# never run iw twice or advance station/survey baselines again.
+v2_wifi_copy_scalars() {
+    local key type value
+    for key in "$@";do
+      json_get_type type "$key" || continue
+      json_get_var value "$key" || return 1
+      json_set_namespace V2W_
+      case "$type" in
+        string)json_add_string "$key" "$value";;
+        int)json_add_int "$key" "$value";;
+        double)json_add_double "$key" "$value";;
+        boolean)json_add_boolean "$key" "$value";;
+        *)json_set_namespace '';return 1;;
+      esac
+      json_set_namespace ''
+    done
+}
+v2_wifi_summary() (
+    local radio keys
+    json_set_namespace ''
+    parse_json_file "$1" || return 1
+    json_set_namespace V2W_;json_init;json_set_namespace ''
+    v2_wifi_copy_scalars wifi_uptime_s || return 1
+    json_select wifi || return 1
+    json_set_namespace V2W_;json_add_object wifi;json_set_namespace ''
+    v2_wifi_copy_scalars available interfaces_complete country phy_detail_limit || return 1
+    json_set_namespace V2W_;json_add_int phy_detail_reported 0;json_add_string client_detail_omitted byte_budget;json_add_array radios;json_set_namespace ''
+    json_select radios || return 1
+    json_get_keys keys
+    for radio in $keys;do
+      json_select "$radio" || return 1
+      json_set_namespace V2W_;json_add_object '';json_set_namespace ''
+      v2_wifi_copy_scalars name stations_available stations signal_samples frequency width_mhz signal_avg_dbm || return 1
+      json_set_namespace V2W_;json_add_array clients;json_close_array;json_add_object survey;json_set_namespace ''
+      json_select survey || return 1
+      v2_wifi_copy_scalars active_ms busy_ms frequency noise_dbm window_s interval_busy_pct || return 1
+      json_select ..;json_select ..
+      json_set_namespace V2W_;json_close_object;json_close_object;json_set_namespace ''
+    done
+    json_set_namespace V2W_;json_close_array;json_close_object;json_dump
+)
 # One slow job at a time. Only the main process queues completed results.
 v2_capture_slow() {
     local stream="$1" path stamp fragment value cpu pid name kind total available lost skipped softnet pressure_bytes cost
@@ -747,7 +853,14 @@ v2_capture_slow() {
         fi
         path="$STATE/v2-pressure.json";stamp='@.source_uptime_s';;
       connectivity)rm -f "$STATE/connectivity.json";collect_connectivity || return 1;path="$STATE/connectivity.json";stamp='@.connectivity_uptime_s';;
-      wifi)rm -f "$STATE/wifi.json";collect_wifi || return 1;path="$STATE/wifi.json";stamp='@.wifi_uptime_s';;
+      wifi)
+        rm -f "$STATE/wifi.json" "$STATE/v2-wifi-summary.json"
+        collect_wifi || return 1;path="$STATE/wifi.json";stamp='@.wifi_uptime_s'
+        cost=$(json_budget_bytes "$path") && v2_uint "$cost" || return 1
+        if [ "$cost" -gt 12000 ];then
+          v2_wifi_summary "$path" > "$STATE/v2-wifi-summary.json" || return 1
+          path="$STATE/v2-wifi-summary.json"
+        fi;;
       sqm)
         rm -f "$STATE/qdisc.json";collect_qdiscs || return 1
         path="$STATE/qdisc.json";stamp='@.qdisc_uptime_s'
@@ -835,8 +948,9 @@ v2_capture_slow() {
         json_dump > "$STATE/v2-conntrack.json"
         path="$STATE/v2-conntrack.json";stamp='@.source_uptime_s';;
       agent_health)
-        local coverage reader_dropped=null backlog_uncertain=false reader_epoch=null
+        local coverage reader_dropped=null backlog_uncertain=false reader_epoch=null uncertain_slow
         coverage=$(v2_coverage_read snapshot) || return 1
+        uncertain_slow=$(v2_slow_uncertain_json) || return 1
         total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
         if [ -r "$STATE/log-dropped" ];then
           read -r reader_dropped < "$STATE/log-dropped"
@@ -848,7 +962,7 @@ v2_capture_slow() {
           if valid_uuid "$reader_epoch";then reader_epoch="\"$reader_epoch\"";else reader_epoch=null;fi
         fi
         [ ! -e "$STATE/log-backlog-uncertain" ] || backlog_uncertain=true
-        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,"reader_epoch":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "$reader_epoch" "${coverage#\{}" > "$STATE/v2-health.json"
+        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,"reader_epoch":%s,"uncertain_slow_streams":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "$reader_epoch" "$uncertain_slow" "${coverage#\{}" > "$STATE/v2-health.json"
         path="$STATE/v2-health.json";stamp='@.source_uptime_s';;
       *)return 1;;
     esac
@@ -1159,7 +1273,7 @@ v2_structural_finish() {
 # Poll only following successful transport, with explicit local opt-in.
 # Restore the immutable upload acknowledgement even if polling fails.
 v2_after_upload() {
-    [ "$remote_v2_diagnostics" = 1 ] || return 0
+    v2_diagnostic_consent || return 0
     local previous=0 id kind seen='' seen_file=''
     v2_now
     [ ! -r "$STATE/diagnostic-poll-at" ] || read -r previous < "$STATE/diagnostic-poll-at"
@@ -1207,8 +1321,8 @@ v2_capture_system() (
     head -c 12001 "$STATE/hardware.json"
 )
 v2_capture_diagnostic() {
-    local id kind cost
-    [ "$remote_v2_diagnostics" = 1 ] || return 1
+    local id kind cost raw_cost
+    v2_diagnostic_consent || return 1
     read -r id kind < "$STATE/diagnostic-job" || return 1
     valid_uuid "$id" || return 1
     rm -f "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new"
@@ -1220,7 +1334,8 @@ v2_capture_diagnostic() {
         (ulimit -f 32;collect_qualcomm_snapshot "$kind") > "$STATE/diagnostic-capture.new" 2>/dev/null || rm -f "$STATE/diagnostic-capture.new";;
       *)return 1;;
     esac
-    if [ ! -s "$STATE/diagnostic-capture.new" ] || [ "$(wc -c < "$STATE/diagnostic-capture.new")" -gt 12000 ] ||
+    if [ ! -s "$STATE/diagnostic-capture.new" ] ||
+       ! { raw_cost=$(wc -c < "$STATE/diagnostic-capture.new") && v2_uint "$raw_cost" && [ "$raw_cost" -le 12000 ]; } ||
        ! { cost=$(json_budget_bytes "$STATE/diagnostic-capture.new") && v2_uint "$cost" && [ "$cost" -le 15000 ]; } ||
        ! parse_json_file "$STATE/diagnostic-capture.new";then
       printf '{"status":"unavailable_or_oversize"}\n' > "$STATE/diagnostic-capture.new" || return 1
@@ -1229,7 +1344,7 @@ v2_capture_diagnostic() {
 }
 v2_finish_diagnostic() {
     local id kind snapshot observation_wall=null rc diagnostic_hint_id
-    [ "$remote_v2_diagnostics" = 1 ] || return 1
+    v2_diagnostic_consent || return 1
     read -r id kind < "$STATE/diagnostic-job" || return 1
     IFS= read -r snapshot < "$STATE/diagnostic-capture" || return 1
     valid_uuid "$id" || return 1
@@ -1341,6 +1456,7 @@ v2_main() {
           [ "$slow_stream" != diagnostics ] || rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
           v2_failed_slow "$slow_stream" || exit 1
         fi
+        if v2_slow_stream_valid "$slow_stream";then v2_slow_attempt_finish || exit 1;fi
         slow_pid='';slow_stream=''
       fi
       if [ -z "$slow_pid" ] && [ "$remote_v2_diagnostics" = 1 ] && [ -s "$STATE/diagnostic-job" ];then
@@ -1363,6 +1479,7 @@ v2_main() {
       if [ -z "$slow_pid" ];then v2_now;now=$now_ms;fi
       if [ -z "$slow_pid" ] && v2_choose_slow "$now";then
         v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal" "$slow_span" "$slow_step" "$slow_count" || exit 1
+        v2_slow_attempt_begin "$slow_choice" || exit 1
         slow_stream=$slow_choice
         (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
       fi
@@ -1396,6 +1513,22 @@ v2_main() {
         else
           last_http=0;[ ! -r "$STATE/http.code" ] || read -r last_http < "$STATE/http.code"
           case "$last_http" in 401|403)last_error=credentials_rejected;;400|413|415)last_error=permanent_or_incompatible_payload;;429)last_error=rate_limited;;200)last_error=invalid_acknowledgment;;*)last_error=transport_failed;;esac
+          if [ "$last_http" = 0 ] && [ "$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)" = local_diagnostic_consent_changed ];then
+            if [ "$slow_stream" = diagnostics ];then
+              terminate_roots "$slow_pid";slow_pid='';slow_stream=''
+            fi
+            remote_v2_diagnostics=0
+            v2_purge_diagnostics || exit 1
+            recover_requested=0;backoff=5;last_error=local_diagnostic_consent_changed
+          fi
+          if [ "$last_http" = 429 ] && [ ! -f "$STATE/telemetry-attempted" ];then
+            case "$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)" in
+              registration_daily_quota)last_error=registration_daily_quota;;
+              registration_identity_quota)last_error=registration_identity_quota;;
+              registration_storage_unavailable)last_error=registration_storage_unavailable;;
+              registration_storage_limit)last_error=registration_storage_limit;;
+            esac
+          fi
           if [ "$recovery_rc" = 2 ];then
             last_error=isolated_payload_requires_review;recover_requested=1;backoff=900;transport_paused=1
           elif [ "$recovery" = 0 ] && [ -f "$STATE/telemetry-attempted" ];then

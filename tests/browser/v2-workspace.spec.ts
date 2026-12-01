@@ -10,7 +10,7 @@ async function audit(page:Page,name:string){
 test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
- const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
+ const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
  const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];
@@ -54,6 +54,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
   else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null}]};
   else if(path.endsWith('/cancel'))cancelled=true;
+  else if(path.endsWith('/registration-status'))data={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:now,storage_status:'hard_limit',revoked:false};
   else if(path.endsWith('/credential-status'))data={revision:String(credentialRevision),revoked:false};
   else if(path.endsWith('/rotate')){
    const body=r.postDataJSON();rotationBodies.push(body);
@@ -81,6 +82,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(loaded('V2CollectorDetail')).toBe(true);
  await page.getByRole('button',{name:'View details'}).last().click();
  await expect(page.getByRole('heading',{name:'Reported data loss'})).toBeVisible();
+ await expect(page.getByText(/Collection interrupted during a prior agent session/)).toBeVisible();
  await expect(page.getByRole('row',{name:/WAN traffic/})).toBeVisible();
  expect(paths.some(p=>p.endsWith('/rpc/current_structure'))).toBe(false);
  await page.getByRole('button',{name:'View router configuration and inventory'}).click();
@@ -159,6 +161,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
  await audit(page,'Alerts');
  await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await page.getByRole('button',{name:'Check registration capacity'}).click();
+ await expect(page.getByText('Lifetime: 32768 / 32768.')).toBeVisible();
+ await expect(page.getByText(/Rotating the token does not reset this limit/)).toBeVisible();
  await page.getByLabel('New router name').fill('Test router');
  await page.getByRole('button',{name:'Create V2 enrollment code'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveValue('nxe_'+'a'.repeat(64));

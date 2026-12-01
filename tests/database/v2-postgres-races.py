@@ -474,6 +474,10 @@ class PostgreSQLRaces(unittest.TestCase):
         first,other=uid(),uid()
         self.race(reg(first),reg(other),error='registration identity quota')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={d}"),'32768')
+        status=json.loads(self.sql(rpc('registration_status',self.owner,self.device)))
+        self.assertEqual(status['lifetime_used'],32768)
+        self.assertEqual(status['lifetime_limit'],32768)
+        self.sql(rpc('registration_status',uid(),self.device),error='device not owned')
         self.assertTrue(json.loads(self.sql(reg(first)))['active'])
         self.sql(reg(uid(),uid()),error='registration identity quota')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.boot_anchors where device_id={d}"),'1')
@@ -494,6 +498,52 @@ class PostgreSQLRaces(unittest.TestCase):
             self.assertTrue(self.confirm(ch,producer=target)['active'])
         finally:
             self.sql("update monitor_v2.storage_health set allocated_bytes=0,measured_at=now()")
+
+    def test_isolated_dump_restore_preserves_receipts_fences_billing_and_ownership(self):
+        batch=self.batch()
+        ack=json.loads(self.sql(self.ingest(batch)))
+        self.assertEqual(ack['items'][0]['status'],'stored')
+        d=literal(self.device)
+        self.sql(rpc('request_diagnostic',self.owner,self.device,uid(),'system'))
+        # The second batch is explicitly fenced, not guessed abandoned.
+        abandoned=self.batch();abandoned['batch_id']=uid()
+        fence=rpc('recover_batch',self.token,self.device,self.boot,self.producer,abandoned['batch_id'])
+        self.assertTrue(json.loads(self.sql(fence))['abandoned'])
+        other=uid()
+        self.sql(f"insert into auth.users values({literal(other)})",role=False)
+        tables=('devices','credentials','producers','boot_anchors','receipts','batch_fences',
+                'observations','traffic_unallocated','traffic_intervals','metric_rollups',
+                'device_live','diagnostic_requests','billing_policies')
+        # Per-table order-independent digest of all synthetic rows. Hashes
+        # are compared in memory only; no fixture credentials printed.
+        def digest(table):
+            return f"select count(*),md5(coalesce(string_agg(md5(to_jsonb(t)::text),',' order by md5(to_jsonb(t)::text)),'')) from monitor_v2.{table} t"
+        expected={t:self.sql(digest(t),role=False) for t in tables}
+        archive=self.sock/'restore-fixture.dump'
+        connection=['-h',str(self.sock),'-p','55439','-U','nicx_fixture']
+        self.sql('create database restore_fixture',role=False)
+        restored=self.command[:-1]+['restore_fixture']
+        def query(q,role=True):
+            return subprocess.check_output(restored+['-c',('set role service_role;' if role else '')+q],
+                                           env=self.env,text=True,timeout=30).strip()
+        try:
+            subprocess.run([str(self.bin/'pg_dump'),*connection,'-d','postgres','-Fc','-f',str(archive)],
+                           env=self.env,check=True,capture_output=True,timeout=60)
+            subprocess.run([str(self.bin/'pg_restore'),*connection,'-d','restore_fixture','--exit-on-error',str(archive)],
+                           env=self.env,check=True,capture_output=True,timeout=60)
+            self.assertEqual({t:query(digest(t),False) for t in tables},expected)
+            self.assertEqual(json.loads(query(self.ingest(batch))),ack)
+            self.assertTrue(json.loads(query(fence))['abandoned'])
+            self.assertEqual(query(digest('traffic_unallocated'),False),expected['traffic_unallocated'])
+            for owner,count in ((self.owner,'1'),(other,'0')):
+                self.assertEqual(query(f"set role authenticated;set request.jwt.claim.sub={literal(owner)};select count(*) from monitor_v2.devices where id={d}",False),count)
+            # Sequence positions must survive restore too.
+            new=self.batch();new['batch_id']=uid();new['items'][0].update(seq=2,source_ms=20000,interval_start_ms=10000)
+            self.assertEqual(json.loads(query(self.ingest(new)))['items'][0]['status'],'stored')
+            self.assertEqual(query(f"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where device_id={d} and scope='combined'"),'246')
+        finally:
+            self.sql('drop database restore_fixture',role=False)
+            archive.unlink(missing_ok=True)
 
     def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
         # Audit the actual catalog, not SQL text or a few representative RPCs.

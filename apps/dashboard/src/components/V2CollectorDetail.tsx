@@ -72,6 +72,7 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
    return <div className="stack">{!w.available?<p>Wi-Fi source unavailable.</p>:<>
     <Table caption="Wireless interfaces" columns={['Interface','Stations','Signal (dBm)','Frequency (MHz)','Channel busy (%)']} rows={w.radios.map(x=>[x.name,x.stations_available?x.stations:null,x.signal_avg_dbm,x.frequency,x.survey.interval_busy_pct])}/>
     {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption="Pseudonymous clients (reported subset)" columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)']} rows={x.clients.map(c=>[c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}</section>)}
+    {w.client_detail_omitted&&<p className="notice warn">Client detail omitted to fit the observation byte budget. Radio summaries and known station counts are retained.</p>}
     {w.interfaces_complete===false&&<p>Interface list was truncated.</p>}
    </>}<Raw detail={detail}/></div>;
   }

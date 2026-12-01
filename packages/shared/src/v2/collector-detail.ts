@@ -23,9 +23,9 @@ const radio=obj({
  frequency:count.optional(),width_mhz:count.optional(),signal_avg_dbm:signed.optional(),
  clients:z.array(client).max(24),survey:obj({active_ms:uint.optional(),busy_ms:uint.optional(),frequency:count.optional(),noise_dbm:signed.optional(),window_s:n.positive().optional(),interval_busy_pct:pct.optional()}),
 });
-const wifi=obj({wifi:obj({available:z.boolean(),radios:z.array(radio).max(4),interfaces_complete:z.boolean().optional(),country:z.string().regex(/^[A-Z]{2}$/).optional(),phy_detail_limit:count.optional(),phy_detail_reported:count.optional()}),wifi_uptime_s:n}).superRefine((v,c)=>{
- const w=v.wifi;
- if((!w.available&&w.radios.length>0)||w.radios.reduce((a,r)=>a+r.clients.length,0)>24||w.radios.some(r=>!r.stations_available&&(r.stations!==undefined||r.clients.length>0)||r.stations!==undefined&&r.clients.length>r.stations))
+const wifi=obj({wifi:obj({available:z.boolean(),radios:z.array(radio).max(4),interfaces_complete:z.boolean().optional(),country:z.string().regex(/^[A-Z]{2}$/).optional(),phy_detail_limit:count.optional(),phy_detail_reported:count.optional(),client_detail_omitted:z.literal('byte_budget').optional()}),wifi_uptime_s:n}).superRefine((v,c)=>{
+ const w=v.wifi,phy=w.radios.reduce((sum,r)=>sum+r.clients.filter(c=>c.rx_phy!==undefined||c.tx_phy!==undefined).length,0);
+ if((w.phy_detail_reported!==undefined&&w.phy_detail_reported!==phy)||(w.phy_detail_limit!==undefined&&phy>w.phy_detail_limit)||(w.client_detail_omitted&&(w.phy_detail_reported!==0||w.radios.some(r=>r.clients.length>0)))||(!w.available&&w.radios.length>0)||w.radios.reduce((a,r)=>a+r.clients.length,0)>24||w.radios.some(r=>!r.stations_available&&(r.stations!==undefined||r.clients.length>0)||r.stations!==undefined&&r.clients.length>r.stations))
   c.addIssue({code:'custom',message:'Inconsistent Wi-Fi availability'});
 });
 const probe=obj({observation_uptime_s:n,available:z.boolean(),reachable:z.boolean().optional(),packets_sent:count.optional(),packets_received:count.optional(),loss_pct:pct.optional(),latency_ms:n.optional(),jitter_ms:n.optional(),reason:z.literal('probe_failed_or_incomplete').optional()}).superRefine((v,c)=>{

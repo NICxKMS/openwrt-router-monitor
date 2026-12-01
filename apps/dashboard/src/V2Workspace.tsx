@@ -69,6 +69,23 @@ function Alerts({id,refresh}:{id:string;refresh:number}){
  async function ack(incident:string){setBusy(incident);setError('');try{await ownerApi('/api/v2/devices/'+id+'/alerts/'+incident+'/ack');setRev(v=>v+1);}catch(e){setError(actionError(e));}finally{setBusy('');}}
  return <div className="stack"><Card title="Incidents" description="Offline detection is automatic; threshold alerts use valid observations and configured duration."><QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><div key={a.id}><strong>{labels[a.metric]??a.metric}</strong> · {a.resolved_at?'Resolved':'Open'} · {when(a.opened_at)} {a.value!==null&&'· '+a.value.toFixed(1)} {a.acknowledged_at?' · Acknowledged':<Button disabled={!!busy} onClick={()=>void ack(a.id)}>Acknowledge</Button>}</div>)}</QueryState>{error&&<p role="alert">{error}</p>}</Card><Card title="Threshold rules" description="Memory means used percentage; temperature is °C. Unknown measurements do not resolve an incident."><QueryState {...rules}>{(['cpu','memory','temperature'] as const).map(metric=>{const r=rules.data?.find(x=>x.metric===metric);return <RuleEditor key={metric+JSON.stringify(r)} id={id} metric={metric} existing={r} onSaved={()=>setRev(v=>v+1)}/>;})}</QueryState></Card></div>;
 }
+type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean};
+function RegistrationCapacity({id}:{id:string}){
+ const [result,setResult]=useState<RegistrationStatus|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function read(){
+  setBusy(true);setError('');setResult(null);
+  try{setResult(await ownerApi('/api/v2/devices/'+id+'/registration-status',undefined,'GET') as RegistrationStatus);}
+  catch(e){setError(actionError(e));}finally{setBusy(false);}
+ }
+ return <div className="stack"><Button disabled={busy} onClick={()=>void read()}>{busy?'Checking registration capacity…':'Check registration capacity'}</Button>
+ {error&&<p role="alert" className="notice danger">{error}</p>}
+ {result&&<div className="notice" role="status"><strong>New registration capacity (snapshot)</strong>
+ <p>Today: {result.daily_used} / {result.daily_limit}. Daily allowance resets {when(result.next_day_at)}.</p>
+ <p>Lifetime: {result.lifetime_used} / {result.lifetime_limit}.</p>
+ <p>Storage admission: {result.storage_status==='available'?'Available':result.storage_status==='unavailable'?'Waiting for fresh storage measurement':'Hard storage limit reached'}. {result.revoked?'Device access revoked.':''}</p>
+ {result.lifetime_used>=result.lifetime_limit&&<p>Existing identities remain protected. Rotating the token does not reset this limit. Preserve this device history; enroll a separate device only if needed and capacity permits.</p>}
+ </div>}</div>;
+}
 type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
 function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
  const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
@@ -104,7 +121,7 @@ function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
  }
  return <Card title="Router credentials" description="One-use enrollment codes expire after ten minutes. Choose V2 in the router's LuCI enrollment dialog.">
   <form onSubmit={e=>{e.preventDefault();void act('enrollment');}}><label>New router name <Input required maxLength={128} value={name} onChange={e=>setName(e.target.value)}/></label><Button type="submit" disabled={busy||!!pending}>Create V2 enrollment code</Button></form>
-  {id&&<div className="stack"><Button disabled={busy||!!pending} onClick={()=>setConfirm('rotate')}>Rotate device token</Button><Button variant="destructive" disabled={busy||!!pending} onClick={()=>setConfirm('revoke')}>Revoke device access</Button>{confirm&&!pending&&<div className="notice warn"><p>{confirm==='rotate'?'This immediately invalidates the current token. Copy the replacement into LuCI.':'This stops all uploads until a new token is installed.'}</p><Button disabled={busy} onClick={()=>void act(confirm)}>Confirm {confirm}</Button><Button disabled={busy} onClick={()=>setConfirm(null)}>Cancel</Button></div>}</div>}
+  {id&&<div className="stack"><p>Existing device ID: <code>{id}</code></p><RegistrationCapacity key={id} id={id}/><p>To recover this device on a router without its saved credential, rotate the token below, then use Bind existing V2 device in LuCI with this ID and the replacement token. History remains attached to this device.</p><Button disabled={busy||!!pending} onClick={()=>setConfirm('rotate')}>Rotate device token</Button><Button variant="destructive" disabled={busy||!!pending} onClick={()=>setConfirm('revoke')}>Revoke device access</Button>{confirm&&!pending&&<div className="notice warn"><p>{confirm==='rotate'?'This immediately invalidates the current token. Copy the replacement into LuCI.':'This stops all uploads until a new token is installed.'}</p><Button disabled={busy} onClick={()=>void act(confirm)}>Confirm {confirm}</Button><Button disabled={busy} onClick={()=>setConfirm(null)}>Cancel</Button></div>}</div>}
   {pending&&<div className="notice warn" role="status"><p>{busy?'Confirming credential change…':'Credential change not confirmed. Retry the same operation; it cannot overwrite a newer credential revision.'} Keep this page open until confirmed. Leaving this page loses the in-memory replacement.</p><Button disabled={busy} onClick={()=>void act(pending.kind)}>Retry credential change</Button><Button disabled={busy} onClick={()=>{setPending(null);setConfirm(null);setError('Previous change may have committed. Read the latest revision before making another change.');}}>Discard unconfirmed attempt</Button></div>}
   {secret&&<div className="secret"><label>{secret.kind==='enrollment'?'Enrollment code':'Replacement device token'}<textarea readOnly value={secret.token}/></label>{secret.expires_at&&<p>Expires {when(secret.expires_at)}</p>}<Button onClick={()=>void copyText(secret.token).catch(e=>setError(actionError(e)))}>Copy</Button><Button onClick={()=>setSecret(null)}>Hide credential</Button></div>}
   {error&&<p role="alert" className="notice danger">{error}</p>}

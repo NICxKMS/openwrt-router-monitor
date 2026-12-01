@@ -36,6 +36,10 @@ export class Database {
       if(!response.ok){
         let message='',code='';try{const data=await response.json() as {message?:string;code?:string};message=data.message??'';code=data.code??'';}catch{}
         if(/unauthorized|invalid (?:device )?credential|invalid.token|revoked|expired.enrollment/i.test(message)||response.status===401)throw new ApiError(401,'unauthorized');
+        if(code==='P0001'){
+          const registrationErrors:Record<string,string>={'registration daily quota':'registration_daily_quota','registration identity quota':'registration_identity_quota','registration storage budget unavailable':'registration_storage_unavailable','registration storage budget hard limit':'registration_storage_limit'};
+          if(Object.hasOwn(registrationErrors,message))throw new ApiError(429,registrationErrors[message]);
+        }
         if(/rate.limit|quota|too.many|storage.budget|storage.limit|device limit/i.test(message)||response.status===429)throw new ApiError(429,'rate_limited');
         if(code==='40001')throw new ApiError(409,'config_changed_retry');
         if(['22023','23514','22P02','22007','22008'].includes(code))throw new ApiError(400,'validation_failed');
@@ -50,7 +54,7 @@ export class Database {
     }catch(error){if(error instanceof ApiError)throw error;const message=error instanceof Error?error.message:'';const reason=/redirect/i.test(message)?'redirect_mode':/Illegal invocation|receiver|incorrect.*this/i.test(message)?'fetch_receiver':/timeout|AbortSignal/i.test(message)?'timeout_signal':/header|ByteString|character/i.test(message)?'header_value':/URL/i.test(message)?'url_value':/JSON|json/i.test(message)?'json_response':/fetch|network|connection/i.test(message)?'network':'unknown';console.warn(JSON.stringify({event:'supabase_transport_failed',kind:error instanceof Error?error.name:'unknown',reason}));throw new ApiError(503,'backend_unavailable');}
   }
   rpc<T=unknown>(name:string,args:Record<string,unknown>={}):Promise<T>{return this.call('/rest/v1/rpc/'+name,{method:'POST',body:JSON.stringify(args)});}
-  v2Rpc<T=unknown>(name:'prepare_registration'|'confirm_registration'|'ingest'|'recover_batch'|'monthly_usage_summary'|'set_billing_policy'|'maintenance'|'request_diagnostic'|'poll_diagnostic'|'diagnostic_status'|'diagnostic_result'|'cancel_diagnostic'|'issue_enrollment'|'enroll_device'|'change_credential_cas'|'credential_status'|'set_alert_rule'|'ack_alert'|'check_credential',args:Record<string,unknown>,authToken?:string):Promise<T>{
+  v2Rpc<T=unknown>(name:'prepare_registration'|'confirm_registration'|'ingest'|'recover_batch'|'monthly_usage_summary'|'set_billing_policy'|'maintenance'|'request_diagnostic'|'poll_diagnostic'|'diagnostic_status'|'diagnostic_result'|'cancel_diagnostic'|'issue_enrollment'|'enroll_device'|'change_credential_cas'|'credential_status'|'registration_status'|'set_alert_rule'|'ack_alert'|'check_credential',args:Record<string,unknown>,authToken?:string):Promise<T>{
     return this.call('/rest/v1/rpc/'+name,{method:'POST',headers:{'Content-Profile':'monitor_v2','Accept-Profile':'monitor_v2'},body:JSON.stringify(args)},authToken);
   }
   async user(token:string):Promise<{id:string}>{

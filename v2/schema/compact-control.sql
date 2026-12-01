@@ -77,6 +77,26 @@ begin
  if not found then raise exception 'device not owned' using errcode='42501';end if;
  return result;
 end $$;
+-- Owner-only capacity snapshot; no credential, hash, boot or producer
+-- identifiers returned. Counts are advisory, not a reservation.
+create function monitor_v2.registration_status(p_owner uuid,p_device uuid) returns jsonb
+language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare c monitor_v2.credentials%rowtype; h monitor_v2.storage_health%rowtype; n bigint; ts timestamptz:=statement_timestamp();
+begin
+ select cr.* into c from monitor_v2.credentials cr join monitor_v2.devices d on d.id=cr.device_id
+ where d.id=p_device and d.owner_id=p_owner;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ select count(*) into n from monitor_v2.producers where device_id=p_device;
+ select * into h from monitor_v2.storage_health where singleton;
+ return jsonb_build_object('daily_used',case when c.registration_day=(ts at time zone 'UTC')::date then c.registration_count else 0 end,
+  'daily_limit',64,'lifetime_used',n,'lifetime_limit',32768,
+  'next_day_at',date_trunc('day',ts,'UTC')+interval '24 hours',
+  'storage_status',case when h.allocated_bytes is null or h.measured_at<ts-interval '15 minutes' then 'unavailable'
+   when h.allocated_bytes>=335544320 then 'hard_limit' else 'available' end,
+  'revoked',c.revoked);
+end $$;
+revoke execute on function monitor_v2.registration_status(uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.registration_status(uuid,uuid) to service_role;
 -- Client prepares the replacement before requesting mutation. CAS prevents
 -- an ambiguous retry from undoing a later rotation or revocation.
 create function monitor_v2.change_credential_cas(p_owner uuid,p_device uuid,p_expected bigint,p_new_hash text) returns jsonb

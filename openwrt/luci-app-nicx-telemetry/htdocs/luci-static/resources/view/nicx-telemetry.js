@@ -10,6 +10,8 @@ var status = rpc.declare({ object: 'nicx.telemetry', method: 'status', expect: {
 var test = rpc.declare({ object: 'nicx.telemetry', method: 'test', expect: {} });
 var enroll = rpc.declare({ object: 'nicx.telemetry', method: 'enroll', params: ['endpoint', 'enrollment_token', 'name', 'protocol_version'], expect: {} });
 var snapshot = rpc.declare({ object: 'nicx.telemetry', method: 'snapshot', params: ['kind'], expect: {} });
+var bindV2 = rpc.declare({ object: 'nicx.telemetry', method: 'bind_v2', params: ['endpoint', 'device_id', 'token'], expect: {} });
+var recoverV2 = rpc.declare({ object: 'nicx.telemetry', method: 'recover_v2', expect: {} });
 var setToken = rpc.declare({ object: 'nicx.telemetry', method: 'set_token', params: ['token'], expect: {} });
 var restart = rpc.declare({ object: 'nicx.telemetry', method: 'restart', expect: {} });
 
@@ -28,6 +30,14 @@ function actionError(error) {
         rate_limited: _('Server rate or storage limit reached; retrying with backoff.'),
         transport_failed: _('Upload transport failed; retrying without changing the pending body.'),
         v2_use_dashboard_diagnostics: _('For V2, request snapshots from the dashboard after enabling local consent.'),
+        v2_binding_recovery_required: _('The verified credential was saved but configuration was not committed. Use Recover saved V2 binding; do not create another device.'),
+        v2_binding_unavailable: _('No usable saved V2 binding. Rotate the selected device token in the dashboard and use Bind existing V2 device.'),
+        v2_binding_verification_failed: _('V2 credential verification failed. Check the origin, device ID and replacement token. Nothing was changed.'),
+        local_diagnostic_consent_changed: _('Private diagnostic upload was stopped after local consent changed.'),
+        registration_daily_quota: _('Daily registration allowance reached. Existing identities remain retryable; wait for the next UTC day.'),
+        registration_identity_quota: _('Lifetime registration ceiling reached. Preserve the existing history and seek owner recovery.'),
+        registration_storage_unavailable: _('New registration is paused until storage health is refreshed.'),
+        registration_storage_limit: _('New registration is paused by the storage hard limit.'),
         invalid_enrollment_token: _('Paste a valid one-use enrollment token from the dashboard.'),
         enrollment_failed: _('Enrollment was not confirmed. For V2, retry with the same unexpired code and endpoint before creating a new code. Check the connection; if the code expired or the router rebooted, use the dashboard to recover the device credential.'),
         enrollment_stop_failed: _('The router could not stop telemetry safely. Check the running status and use a fresh enrollment token to try again.'),
@@ -335,12 +345,41 @@ return view.extend({
             var cancel=E('button',{'type':'button','class':'cbi-button','click':function(){tokenInput.value='';ui.hideModal();setActionFeedback(tokenFeedback,_('Credential replacement cancelled.'),'cancelled');}},_('Cancel'));
             var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
                 var token=tokenInput.value;tokenInput.value='';cancel.disabled=true;tokenButton.disabled=true;
-                return runAction(submit,[modalFeedback,tokenFeedback],function(){return setToken(token).finally(function(){token='';});},_('Saving the new credential…'),_('Credential saved. The next upload will use it.'))
+                return runAction(submit,[modalFeedback,tokenFeedback],function(){return setToken(token).finally(function(){token='';});},_('Saving the new credential…'),function(result){return result.restart_required?_('Credential saved; restart telemetry.'):_('Credential saved. Check the running status and connection.');})
                     .then(function(result){if(result.ok)ui.hideModal();})
                     .finally(function(){cancel.disabled=false;tokenButton.disabled=false;});
             }},_('Replace credential'));
             ui.showModal(_('Replace device credential'),[E('p',{},_('Paste the credential returned by dashboard rotation. The router ID is kept.')),tokenInput,modalFeedback,E('div',{'class':'right'},[cancel,submit])]);
         }},_('Replace rotated credential'));
+        function applyV2Binding(result) {
+            if (!result.ok) return;
+            ['endpoint','device_id','protocol_version'].forEach(function(key) {
+                var value=key==='protocol_version'?'2':result[key];
+                uci.set('nicx-telemetry','main',key,value);
+                var option=m.lookupOption(key,'main')[0];
+                var widget=option && option.getUIElement('main');
+                if(widget)widget.setValue(value);
+            });
+        }
+        var bindFeedback=feedbackNode();
+        var bindButton=E('button',{'type':'button','class':'cbi-button','click':function(){
+            var origin=E('input',{'class':'cbi-input-text','type':'url','value':uci.get('nicx-telemetry','main','endpoint')||'','aria-label':_('Existing device Worker origin')});
+            var device=E('input',{'class':'cbi-input-text','type':'text','maxlength':'36','aria-label':_('Existing device ID')});
+            var secret=E('input',{'class':'cbi-input-text','type':'password','autocomplete':'off','maxlength':'68','aria-label':_('Replacement V2 token')});
+            var feedback=feedbackNode();
+            var cancel=E('button',{'type':'button','class':'cbi-button','click':function(){secret.value='';ui.hideModal();}},_('Cancel'));
+            var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
+                var token=secret.value;secret.value='';cancel.disabled=true;bindButton.disabled=true;
+                return runAction(submit,[feedback,bindFeedback],function(){return bindV2(origin.value,device.value,token).finally(function(){token='';});},_('Verifying and binding existing device…'),function(result){return result.restart_required?_('Binding saved; restart telemetry.'):_('Existing device binding saved.');})
+                  .then(function(result){if(result.ok){applyV2Binding(result);ui.hideModal();}})
+                  .finally(function(){cancel.disabled=false;bindButton.disabled=false;});
+            }},_('Verify and bind'));
+            ui.showModal(_('Bind existing V2 device'),[E('p',{},_('Rotate the selected device token in the dashboard first. This keeps its existing cloud identity and history; no new cloud device is created.')),E('label',{},[_('Worker origin'),origin]),E('label',{},[_('Device ID'),device]),E('label',{},[_('Replacement token'),secret]),feedback,E('div',{'class':'right'},[cancel,submit])]);
+        }},_('Bind existing V2 device'));
+        var recoveryFeedback=feedbackNode();
+        var recoveryButton=E('button',{'type':'button','class':'cbi-button','click':function(){
+            return runAction(recoveryButton,[recoveryFeedback],recoverV2,_('Verifying saved V2 credential and recovering configuration…'),function(result){return result.restart_required?_('Binding recovered; restart telemetry.'):_('Saved V2 binding recovered.');}).then(applyV2Binding);
+        }},_('Recover saved V2 binding'));
         var snapshotNode=feedbackNode();
         snapshotNode.textContent=_('No snapshot requested in this session.');
         var snapshotBoot=null, snapshotBusy=false, ownSnapshotActive=false, latestSnapshot=null, snapshotButtons=[], snapshotFeedback={};
@@ -405,7 +444,7 @@ return view.extend({
             E('p',{'class':'cbi-value-description'},_('Enroll using a code from the web dashboard, then test the saved connection. Credentials are never shown here.')),
             E('div',{'class':'nicx-action-grid'},[
                 E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback]),testAction.row,restartAction.row,
-                E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback])
+                E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback])
             ]),
             E('p',{'class':'cbi-value-description'},_('Save & Apply settings before restarting. Test connection verifies the saved HTTPS origin and device credential, not ISP speed.'))
         ]);
