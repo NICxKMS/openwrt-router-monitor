@@ -86,6 +86,12 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/spool-target" > "$out/spool-target.json"
   node --import tsx "$tests/spool-validate.mts" < "$out/spool-target.json"
   cmp "$out/spool.json" "$out/spool-target.json"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/discovery.c" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/discovery-test.c" -lubus -lubox -o "$out/discovery-target"
+  if [[ -n ${NICX_TARGET_UBUSD:-} || -n ${NICX_TARGET_UBUSD_LIBDIR:-} ]]; then
+    bash "$tests/discovery-fixture.sh" "$out/discovery-target"
+  else
+    echo 'SKIP private ubusd integration (set NICX_TARGET_UBUSD and NICX_TARGET_UBUSD_LIBDIR)'
+  fi
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${loop_sources[@]}" -ljson-c -lubox -lm -o "$out/loop-target"
   timeout 10 "${em[@]}" "$out/loop-target"
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
