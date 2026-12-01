@@ -2,7 +2,7 @@
 #include "driver.h"
 #include <string.h>
 
-static bool supported(const struct nv_policy p[NV_PERIODIC_COUNT]){
+bool nv_driver_policies_supported(const struct nv_policy p[NV_PERIODIC_COUNT]){
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)
         if(!nv_validate(i+1,&p[i])||(p[i].enabled&&!(NV_CORE_MASK&(1u<<i))))return false;
     return true;
@@ -172,7 +172,7 @@ bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     struct nv_policy p[NV_PERIODIC_COUNT];
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)p[i]=r->state.row[i].policy;
     struct nv_health health;
-    if(!supported(p)||!nv_health_snapshot(r,q,false,&health))return false;
+    if(!nv_driver_policies_supported(p)||!nv_health_snapshot(r,q,false,&health))return false;
     memset(d,0,sizeof *d);d->r=r;d->q=q;d->src=*src;
     nv_child_init(&d->traffic_child);nv_child_init(&d->slow_child);
     if(!nv_random_uuid(d->session))return false;
@@ -180,7 +180,7 @@ bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     return nv_loop_init(&d->loop,r,&ops,d,5000,1000);
 }
 bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_COUNT],struct nv_offload offload){
-    if(!d||!p||!supported(p)||offload.software<NV_UNKNOWN||offload.software>NV_ON||
+    if(!d||!p||!nv_driver_policies_supported(p)||offload.software<NV_UNKNOWN||offload.software>NV_ON||
        offload.hardware<NV_UNKNOWN||offload.hardware>NV_ON)return false;
     if(!nv_loop_reload(&d->loop,p))return false;
     d->src.offload=offload;return true;

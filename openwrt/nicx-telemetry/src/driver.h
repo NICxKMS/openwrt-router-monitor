@@ -35,6 +35,7 @@ struct nv_driver {
 };
 /* Refuse unsupported enabled streams instead of silently dropping them.
  * This core driver is not yet the complete production daemon. */
+bool nv_driver_policies_supported(const struct nv_policy p[NV_PERIODIC_COUNT]);
 bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     const struct nv_driver_sources *sources);
 bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_COUNT],struct nv_offload offload);

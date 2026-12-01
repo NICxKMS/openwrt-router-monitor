@@ -77,4 +77,5 @@ uint32_t nv_spool_pinned_mask(const struct nv_spool *q);
 bool nv_spool_request_recovery(struct nv_spool *q,bool poison,uint32_t withdraw);
 enum nv_fence_result { NV_FENCE_INVALID,NV_FENCE_SETTLED,NV_FENCE_REVIEW };
 enum nv_fence_result nv_spool_resolve_fence(struct nv_spool *q,const char *json,size_t len);
+bool nv_spool_audit(struct nv_spool *q);
 #endif

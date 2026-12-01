@@ -28,6 +28,12 @@ int main(int argc,char **argv) {
     struct nv_schedule all[NV_PERIODIC_COUNT],next[NV_PERIODIC_COUNT];
     struct nv_retired retired[NV_PERIODIC_COUNT];
     assert(!nv_load_policies(argv[1],p));
+    struct nv_configuration config;struct nv_local_settings settings;
+    assert(nv_load_configuration(argv[1],&config)&&config.local.enabled&&config.local.protocol_v2&&config.local.adaptive_sampling);
+    assert(config.local.private_allowed==((1u<<18)|(1u<<19)|(1u<<20))&&!strcmp(config.local.origin,"https://fixture.invalid"));
+    assert(nv_load_settings(argv[2],&settings)&&settings.private_allowed==((1u<<18)|(1u<<19)));
+    assert(config.policies[0].points==5);
+
     assert(p[0].mode==NV_COUNT&&p[0].points==5&&p[0].publish_s==60);
     assert(!p[6].enabled&&p[1].sample_s==17&&p[1].publish_s==71);
     memcpy(prior,p,sizeof prior);

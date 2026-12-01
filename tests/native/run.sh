@@ -91,12 +91,15 @@ bash "$tests/http-fixture.sh" host "$out/http-test" "$out/http-helper"
 "$out/recovery"
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
 bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
+scope_sources=("$src/scope.c" "$src/credential.c" "$src/clock.c" "$src/core.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$tests/scope-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${scope_sources[@]}" "${json_libs[@]}" -lm -o "$out/scope"
+"$out/scope"
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
   hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$tests/config-loop.c" -luci -lubox -o "$out/config-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$tests/config-loop.c" -luci -lubox -o "$out/config-target"
   em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:/usr/lib)
   "${em[@]}" "$out/foundation-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor-target"
@@ -147,19 +150,32 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/recovery-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${upload_sources[@]}" -lubox -ljson-c -lm -o "$out/upload-target"
   bash "$tests/http-fixture.sh" target "$out/upload-target" "$out/http-helper-target" upload
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${scope_sources[@]}" -ljson-c -lm -o "$out/scope-target"
+  "${em[@]}" "$out/scope-target"
+  daemon_sources=("$src/daemon.c" "$src/scope.c" "$src/config.c" "$src/driver.c" "$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/child.c" "$src/health.c" "$src/governor.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/loop.c")
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$src/daemon-main.c" -luci -lubox -ljson-c -lm -o "$out/daemon-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lm -o "$out/daemon-fixture-target"
+  python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'
 from pathlib import Path
 import os,sys
 p=Path(sys.argv[1])
 base=b"""config telemetry 'main'
+ option enabled '1'
+ option protocol_version '2'
+ option endpoint 'https://fixture.invalid'
+ option device_id '12345678-1234-4123-8123-123456789abc'
+ option logs_enabled '1'
+ option diagnostics_enabled '1'
+ option v2_remote_diagnostics '1'
  option v2_cpu_points '5'
  option v2_cpu_publish '60'
  option v2_wifi_enabled '0'
  option v2_memory_sample '17'
  option v2_memory_publish '71'
 """
-cases={'good':base,'reload':base.replace(b"points '5'",b"points '6'"),
+cases={'good':base,'reload':base.replace(b"points '5'",b"points '6'").replace(b"v2_remote_diagnostics '1'",b"v2_remote_diagnostics '0'"),
  'bad-count':base+b" option v2_hardware_points '720'\n",
  'bad-oversize':base+b'#'+b'a'*16384,'bad-nul':base+b'\0',
  'bad-list':base+b" list v2_hardware_points '3'\n",

@@ -675,3 +675,13 @@ bool nv_spool_withdraw(struct nv_spool *q,uint32_t mask){
     if(s.count==old.count&&s.withdraw_mask==old.withdraw_mask)return true;
     return commit(q,&s)&&delete_retired(q,&old);
 }
+
+bool nv_spool_audit(struct nv_spool *q){
+    if(!ready(q))return false;
+    unsigned char stored[INDEX_BYTES],expected[INDEX_BYTES];
+    encode(q,&q->state,expected);
+    if(!read_file(q->dirfd,INDEX,stored,sizeof stored,0,false)||memcmp(stored,expected,sizeof stored)||!reconcile(q)){
+        q->poisoned=true;return false;
+    }
+    return true;
+}
