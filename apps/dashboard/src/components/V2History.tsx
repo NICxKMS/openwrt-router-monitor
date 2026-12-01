@@ -1,17 +1,16 @@
-import {lazy,memo,Suspense,useMemo,useRef,useState} from 'react';
+import {lazy,memo,Suspense,useMemo,useState} from 'react';
 import {db} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {Button,Card,QueryState} from './ui/primitives';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+import {HistoryCache,historyDeltaArgs,historyFence,mergeHistory,type HistoryResult as Result,type HistoryRow as Row,type HistoryCursor as Cursor} from '../lib/v2-history-cache';
+export {mergeHistory} from '../lib/v2-history-cache';
 const V2FirmwareCompare=lazy(()=>import('./V2FirmwareCompare'));
 const V2LogSearch=lazy(()=>import('./V2LogSearch'));
 const V2CollectorDetail=lazy(()=>import('./V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 
 type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
-type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;valid_status_count?:number;secondary_mean?:number|null;secondary_min?:number|null;secondary_max?:number|null;secondary_count?:number;cpu_interval_mean?:number|null;cpu_window_ms?:number;rx_bytes?:string|null;tx_bytes?:string|null;rx_count?:number;tx_count?:number;rx_reported_interval_ms?:number;tx_reported_interval_ms?:number};
-type Cursor={at:string;producer:string;seq:number};
-type Result={reset_required:boolean;revision:string;retention_epoch:string;has_more?:boolean;cursor?:Cursor|null;rows?:Row[];range_truncated?:boolean;retention_floor?:string};
 const metricLabels:Record<string,string>={cpu:'CPU',memory:'Memory',temperature:'Temperature',traffic:'WAN traffic',pressure:'Memory pressure & softnet',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health',structural:'Configuration and inventory'};
 type RichDefinition={primary:{label:string;unit:string};secondary:{label:string;unit:string};description:string};
 const richMetrics:Record<string,RichDefinition>={
@@ -136,29 +135,14 @@ const HistoryTable=memo(function HistoryTable({rows,id,stream,events,tier,opened
  return !rows.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+new Date(r.effective_at??'').toLocaleString()+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>;
 });
 const EMPTY_ROWS:Row[]=[];
-// Deltas replace mutable aggregate buckets and append immutable raw
-// identities. Only a complete cached range is eligible for deltas.
-export function mergeHistory(base:Result,delta:Result,raw:boolean,limit:number):Result|null{
- if(base.reset_required||delta.reset_required||base.has_more||delta.has_more||base.retention_epoch!==delta.retention_epoch)return null;
- if(!/^\d+$/.test(base.revision)||!/^\d+$/.test(delta.revision)||BigInt(delta.revision)<BigInt(base.revision))return null;
- const key=(r:Row)=>raw?r.producer_key+':'+r.seq:r.bucket;
- const rows=new Map<string,Row>();
- for(const r of [...(base.rows??[]),...(delta.rows??[])]){
-  if(raw?(r.producer_key==null||r.seq==null||!r.effective_at):!r.bucket)return null;
-  rows.set(key(r)!,r);
- }
- const result=[...rows.values()].filter(r=>raw||!delta.retention_floor||Date.parse(r.bucket!)>=Date.parse(delta.retention_floor));
- if(result.length>limit)return null;
- result.sort((a,b)=>Date.parse(a.effective_at??a.bucket!)-Date.parse(b.effective_at??b.bucket!)||(raw?(BigInt(a.producer_key!)<BigInt(b.producer_key!)?-1:BigInt(a.producer_key!)>BigInt(b.producer_key!)?1:(a.seq??0)-(b.seq??0)):0));
- return {...delta,rows:result,cursor:null,has_more:false};
-}
-export default function V2History({id,events=false,refreshBucket=0}:{id:string;events?:boolean;refreshBucket?:number}){
+export default function V2History({id,events=false,refreshBucket=0,ownerId=''}:{id:string;events?:boolean;refreshBucket?:number;ownerId?:string}){
  const [searchMode,setSearchMode]=useState(false),[compareMode,setCompareMode]=useState(false);
  const [chartMetric,setChartMetric]=useState<ChartMetric>('primary'),[exportError,setExportError]=useState('');
- const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
+ const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string;generation?:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
  const range=historyRange(tier,anchor,offset);
- const cache=useRef<{key:string;result:Result}|null>(null);
- const scope=JSON.stringify([id,stream,tier,range.from,range.to,events]);
+ const [cache]=useState(()=>new HistoryCache());
+ const [invalidated,setInvalidated]=useState<{scope:string;fence:string;revision:string}|null>(null);
+ const scope=JSON.stringify([ownerId,id,stream,tier,range.from,range.to,events]);
  const query=useQuery<Result>(async signal=>{
   if(events&&searchMode||!events&&compareMode)return {data:null,error:null};
   const args={p_device:id,p_stream:stream,p_from:range.from,p_to:range.to};
@@ -166,24 +150,31 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   const raw=tier==='raw';
   const load=async(extra:Record<string,unknown>={})=>await (raw?db!.schema('monitor_v2').rpc('raw_history',{...args,p_limit:limit,...extra}):db!.schema('monitor_v2').rpc('rollup_history',{...args,p_resolution:tier,...extra})).abortSignal(signal);
   if(page){
-   const r=await load({p_snapshot:page.revision,p_epoch:page.epoch,p_after_at:page.cursor.at,p_after_producer:page.cursor.producer,p_after_seq:page.cursor.seq});
+   const r=await load({p_snapshot:page.revision,p_epoch:page.epoch,p_after_at:page.cursor.at,p_after_producer:page.cursor.producer,p_after_seq:page.cursor.seq,...(page.generation!==undefined?{p_generation:page.generation}:{})});
+   if(!signal.aborted&&(r.error||(r.data as Result|null)?.reset_required))cache.clear();
    return {data:r.data as Result|null,error:r.error};
   }
-  const previous=cache.current?.key===scope?cache.current.result:null;
+  const previous=cache.get(scope);
   if(previous&&!previous.has_more&&!previous.reset_required){
-   const r=await load({p_since:previous.revision,p_epoch:previous.retention_epoch});
-   if(r.error)return {data:null,error:r.error};
+   const r=await load(historyDeltaArgs(previous,raw));
+   if(signal.aborted)throw new Error('History request cancelled');
+   if(r.error){cache.clear();return {data:null,error:r.error};}
    const merged=r.data?mergeHistory(previous,r.data as Result,raw,raw?limit:2160):null;
-   if(merged&&!signal.aborted){cache.current={key:scope,result:merged};return {data:merged,error:null};}
+   if(merged){cache.put(scope,merged);return {data:merged,error:null};}
+   if(r.data&&((r.data as Result).reset_required||historyFence(r.data as Result)!==historyFence(previous))){
+    cache.clear();
+    setInvalidated({scope,fence:historyFence(previous),revision:previous.revision});setOpened(null);
+   }else cache.delete(scope);
   }
   if(signal.aborted)throw new Error('History request cancelled');
   const r=await load();
-  if(!r.error&&r.data&&!signal.aborted)cache.current={key:scope,result:r.data as Result};
+  if(!signal.aborted){if(!r.error&&r.data)cache.put(scope,r.data as Result);else cache.clear();}
   return {data:r.data as Result|null,error:r.error};
- },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch,searchMode,compareMode],[reload,page||searchMode||compareMode?0:refreshBucket],!page&&!searchMode&&!compareMode);
- function reset(){cache.current=null;setPage(null);setOpened(null);setExportError('');setReload(v=>v+1);}
- function current(){setAnchor(new Date());setOffset(0);setPage(null);setOpened(null);setReload(v=>v+1);}
- const result=query.data;
+ },[ownerId,id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch,page?.generation,searchMode,compareMode,reload],[page||searchMode||compareMode?0:refreshBucket],!page&&!searchMode&&!compareMode);
+ function reset(){setPage(null);setOpened(null);setExportError('');setReload(v=>v+1);}
+ function current(){cache.delete(scope);setAnchor(new Date());setOffset(0);setPage(null);setOpened(null);setReload(v=>v+1);}
+ const invalid=!!query.data&&invalidated?.scope===scope&&invalidated.fence===historyFence(query.data)&&invalidated.revision===query.data.revision;
+ const result=invalid?null:query.data;
  return <Card title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
   {!events&&<Button aria-pressed={compareMode} onClick={()=>{setCompareMode(v=>!v);reset();}}>{compareMode?'Browse telemetry history':'Compare firmware boots'}</Button>}
   {!events&&compareMode?<Suspense fallback={<p role="status">Loading firmware comparison…</p>}><V2FirmwareCompare key={id} id={id}/></Suspense>:<>
@@ -201,7 +192,7 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   <p>{new Date(range.from).toLocaleString()} → {new Date(range.to).toLocaleString()} (end exclusive)</p>
   <div role="group" aria-label="History range"><Button onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
   {events&&<Button aria-pressed={searchMode} onClick={()=>{setSearchMode(v=>!v);reset();}}>{searchMode?'Browse event pages':'Search retained range'}</Button>}
-  {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
+  {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query} loading={query.loading||invalid&&!query.refreshError&&!query.error} error={query.error||query.refreshError} refreshError={undefined}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={()=>{cache.clear();reset();}}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
    {!events&&chartStreams.has(stream)&&(!richMetrics[stream]||tier!=='raw')&&<Plot rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
    {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??EMPTY_ROWS}/>}
@@ -213,7 +204,7 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
    }catch(e){setExportError(actionError(e));}}}>Export page {format.toUpperCase()}</Button>)}</div>
    <p className="small muted">Exports contain this page, UTC timestamps and reported quality, not the whole retained database. CSV cells carry JSON values to preserve exact counters and distinguish missing fields.</p>
    {exportError&&<p role="alert">{exportError}</p>}
-   {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch});}}>Next records</Button>}
+   {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch,generation:result.generation});}}>Next records</Button>}
    {page&&<Button onClick={reset}>First records</Button>}
   </>}</QueryState>}</>}
  </Card>;

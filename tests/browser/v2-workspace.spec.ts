@@ -35,7 +35,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -105,14 +105,16 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
       return {producer_key:'9007199254740993',seq,effective_at:new Date(Date.parse(args.p_from)+seq*1000).toISOString(),clock_quality:2,status:1,event:{severity:5,service:'kernel',message:seq===501?'needle beyond first page':'unmatched',count:1000000}};
      });
      data={reset_required:false,revision:'9007199254740995',retention_epoch:'7',has_more:last<501,rows,cursor:{at:rows.at(-1)!.effective_at,producer:rows.at(-1)!.producer_key,seq:last}};
-    }else if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
+    }else if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:args.p_stream==='cpu'?[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]:[]};}
     else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:args.p_stream==='traffic'?{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}:args.p_stream==='cpu'?{cpu_pct:25,load1:1}:null,...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
    }else if(path.endsWith('/rpc/rollup_history')){
     historyReads++;const args=r.postDataJSON(),b=new Date(args.p_from).toISOString();
-    data={reset_required:false,revision:'2',retention_epoch:'0',rows:args.p_stream==='wifi'?[
+    if(args.p_since)rollupDeltaReads++;else rollupFullReads++;
+    const reset=!!args.p_since&&(args.p_generation!==producerA||args.p_rollup_epoch!==rollupEpoch);
+    data={reset_required:reset,revision:'2',retention_epoch:historyEpoch,rollup_epoch:rollupEpoch,generation:producerA,retention_floor:'2020-01-01T00:00:00Z',rows:reset||args.p_since||historyDeleted?[]:args.p_stream==='wifi'?[
      {bucket:b,mean:-70,min:-80,max:-60,count:2,sample_count:3,valid_status_count:1,secondary_mean:0,secondary_min:0,secondary_max:0,secondary_count:1},
      {bucket:new Date(Date.parse(b)+3600000).toISOString(),mean:null,min:null,max:null,count:0,sample_count:1,valid_status_count:0,secondary_mean:null,secondary_min:null,secondary_max:null,secondary_count:0}
-    ]:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};
+    ]:[{bucket:b,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};
    }
    else if(path.endsWith('/alert_rules'))data=[];
    else if(path.endsWith('/alert_incidents'))data=[];
@@ -242,6 +244,24 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('Chart metric').selectOption('weighted');
  await expect(page.getByRole('img',{name:'Historical % scatter chart'})).toHaveAccessibleDescription(/Plot range 30 to 30/);
  expect(historyReads).toBe(beforeMetric);
+ const fullBefore=rollupFullReads,deltaBefore=rollupDeltaReads;
+ await page.getByRole('button',{name:'Earlier',exact:true}).click();
+ await expect(page.getByText(/Mean 25/)).toBeVisible();
+ await expect.poll(()=>rollupFullReads).toBe(fullBefore+1);
+ await page.getByRole('button',{name:'Later',exact:true}).click();
+ await expect(page.getByText(/Mean 25/)).toBeVisible();
+ await expect.poll(()=>rollupDeltaReads).toBe(deltaBefore+1);
+ expect(rollupFullReads).toBe(fullBefore+1);
+ historyEpoch='1';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect.poll(()=>rollupDeltaReads).toBe(deltaBefore+2);
+ await expect(page.getByText(/Mean 25/)).toBeVisible();
+ expect(rollupFullReads).toBe(fullBefore+1);
+ historyEpoch='2';rollupEpoch='1';historyDeleted=true;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('No retained observations in this range.')).toBeVisible();
+ expect(rollupFullReads).toBe(fullBefore+2);
+ historyEpoch='3';rollupEpoch='2';historyDeleted=false;
  await page.getByLabel('Resolution').selectOption('raw');
  await page.getByLabel('Metric',{exact:true}).selectOption('traffic');
  await expect(page.getByText(/18446744073709551615 B/)).toBeVisible();

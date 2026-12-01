@@ -136,7 +136,7 @@ begin
  )
  delete from monitor_v2.metric_rollups r using victims v where r.device_id=p_device and (r.stream_id,r.resolution,r.bucket)=(v.stream_id,v.resolution,v.bucket);
  get diagnostics rollups=row_count;
- if observations+blocks+rollups+buckets+boundary_rows+unallocated_days>0 then update monitor_v2.device_live set retention_epoch=retention_epoch+1,state_revision=state_revision+1 where device_id=p_device;end if;
+ if observations+blocks+rollups+buckets+boundary_rows+unallocated_days>0 then update monitor_v2.device_live set retention_epoch=retention_epoch+1,rollup_epoch=rollup_epoch+case when rollups>0 then 1 else 0 end,state_revision=state_revision+1 where device_id=p_device;end if;
  return jsonb_build_object('observations',observations,'blocks',blocks,'compacted_blocks',compacted_blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups,'structural_versions',versions,'diagnostic_requests',requests,'batch_fences',fences);
 end $$;
 revoke execute on function monitor_v2.reclaim(uuid,integer) from public,anon,authenticated;

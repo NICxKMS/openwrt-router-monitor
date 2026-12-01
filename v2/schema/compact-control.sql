@@ -204,7 +204,7 @@ begin
  delete from monitor_v2.observation_blocks b using monitor_v2.receipts r where b.id=r.id and r.device_id=p_device;
  delete from monitor_v2.structural_versions where device_id=p_device;
  update monitor_v2.device_live set summary='{}'::jsonb,state_revision=state_revision+1,
- structure_revision=structure_revision+1,retention_epoch=retention_epoch+1
+ structure_revision=structure_revision+1,retention_epoch=retention_epoch+1,rollup_epoch=rollup_epoch+1
  where device_id=p_device returning retention_epoch into epoch;
  if not found then raise exception 'no registered history' using errcode='22023';end if;
  update monitor_v2.device_erase_intents set completed_epoch=epoch where device_id=p_device;

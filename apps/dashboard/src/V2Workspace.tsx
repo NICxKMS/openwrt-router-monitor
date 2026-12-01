@@ -239,8 +239,8 @@ export default function V2Workspace({session}:{session:Session}){
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
    {(!id||page==='Settings')?<Credentials key={id} id={id} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed}/>:<div key={id+page}>
     {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
-    {page==='History'&&<History id={id} refreshBucket={refresh}/>}
-    {page==='Logs'&&<History id={id} events refreshBucket={refresh}/>}
+    {page==='History'&&<History id={id} ownerId={session.user.id} refreshBucket={refresh}/>}
+    {page==='Logs'&&<History id={id} ownerId={session.user.id} events refreshBucket={refresh}/>}
     {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh}/>}
     {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
     {page==='Alerts'&&<Alerts id={id} refresh={refresh}/>}
