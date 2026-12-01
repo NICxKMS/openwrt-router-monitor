@@ -7,6 +7,7 @@
 #include "package-graph.h"
 #include "routing.h"
 #include "services.h"
+#include "connectivity.h"
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -67,6 +68,15 @@ int main(int argc,char **argv){
         bool ok=nv_boot_ms(&s.source_ms);
 #endif
         return ok&&reply(&s,sizeof s)?0:1;
+    }
+    if(argc==7&&!strcmp(argv[1],"connectivity")){
+        if((strcmp(argv[2],"0")&&strcmp(argv[2],"1"))||strlen(argv[3])>=16||strlen(argv[4])>=46)return 2;
+        struct nv_probe_config cfg={.enabled=!strcmp(argv[2],"1")};
+        memcpy(cfg.ipv4,argv[3],strlen(argv[3])+1);memcpy(cfg.ipv6,argv[4],strlen(argv[4])+1);
+        int net=directory(argv[5]);struct nv_connectivity result;
+        bool ok=nv_capture_connectivity(&cfg,net,argv[6],&result);
+        if(net>=0)close(net);
+        return ok&&reply(&result,sizeof result)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"pressure")){
         int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");

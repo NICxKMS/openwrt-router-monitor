@@ -7,6 +7,7 @@
 #include "process-memory.h"
 #include "routing.h"
 #include "services.h"
+#include "connectivity.h"
 #include <stddef.h>
 
 /* Metadata supplied by the sole spool writer. Sequence/revision are
@@ -33,4 +34,5 @@ bool nv_wire_tasks(const struct nv_meta *meta,const struct nv_tasks *now,const s
 bool nv_wire_task_memory(const struct nv_meta *meta,const struct nv_memory_reply *reply,char *out,size_t cap,size_t *len);
 bool nv_wire_routing(const struct nv_meta *meta,const struct nv_routing *r,char *out,size_t cap,size_t *len);
 bool nv_wire_services(const struct nv_meta *meta,const struct nv_services *s,char *out,size_t cap,size_t *len);
+bool nv_wire_connectivity(const struct nv_meta *meta,const struct nv_connectivity *c,char *out,size_t cap,size_t *len);
 #endif

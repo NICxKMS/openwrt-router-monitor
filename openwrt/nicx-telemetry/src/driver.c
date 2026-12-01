@@ -59,6 +59,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
             d->pressure=pressure;d->have_pressure=true;
             if(ok)result=publish(d,job,source,d->slow_publish,n);
         }else ok=false;
+    }else if(ok&&job->code==6&&len==sizeof(struct nv_connectivity)){
+        const struct nv_connectivity *c=data;source=c->source_ms;
+        if(sane_source(job,source)){
+            struct nv_meta md=meta(d,job,source,&proof);
+            ok=nv_wire_connectivity(&md,c,d->wire,sizeof d->wire,&n);
+            if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
     }else if(ok&&job->code==10&&len==sizeof(struct nv_tasks)){
         const struct nv_tasks *tasks=data;source=tasks->source_ms;
         if(sane_source(job,source)){
@@ -150,6 +157,16 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         if(!nv_capture_temperature(d->src.zone,&source,&temp,&valid))break;
         struct nv_meta md=meta(d,job,source,&proof);
         ok=nv_wire_temperature(&md,valid,temp,d->wire,sizeof d->wire,&len);break;
+      }
+      case 6:{
+        if(!d->src.proc_path||d->src.proc_path[0]!='/'||!nv_probe_config_valid(&d->src.probes))break;
+        char path[256];int n=snprintf(path,sizeof path,"%s/net",d->src.proc_path);
+        if(n<0||(size_t)n>=sizeof path)break;
+        char *args[]={(char *)d->src.helper,"connectivity",d->src.probes.enabled?"1":"0",
+            d->src.probes.ipv4,d->src.probes.ipv6,path,"/etc/resolv.conf",NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_connectivity),child_done,d))return NV_START_ASYNC;
+        break;
       }
       case 10:{
         if(!d->src.proc_path||d->src.proc_path[0]!='/')break;

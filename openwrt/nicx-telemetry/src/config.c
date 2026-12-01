@@ -142,6 +142,12 @@ static bool settings(struct uci_context *ctx,struct uci_section *s,struct nv_loc
        !local_text(ctx,s,"protocol_version",protocol,sizeof protocol)||
        !local_text(ctx,s,"endpoint",v.origin,sizeof v.origin)||
        !local_text(ctx,s,"device_id",v.device,sizeof v.device))return false;
+    if(!flag(ctx,s,"probes_enabled",false,&v.probes.enabled)||
+       !local_text(ctx,s,"probe_ipv4",v.probes.ipv4,sizeof v.probes.ipv4)||
+       !local_text(ctx,s,"probe_ipv6",v.probes.ipv6,sizeof v.probes.ipv6))return false;
+    if(!v.probes.ipv4[0])memcpy(v.probes.ipv4,"1.1.1.1",8);
+    if(!v.probes.ipv6[0])memcpy(v.probes.ipv6,"2606:4700:4700::1111",21);
+    if(!nv_probe_config_valid(&v.probes))return false;
     if(protocol[0]&&strcmp(protocol,"1")&&strcmp(protocol,"2"))return false;
     v.protocol_v2=!strcmp(protocol,"2");
     if(v.enabled&&(!v.protocol_v2||!nv_origin_valid(v.origin)||!nv_uuid(v.device)))return false;

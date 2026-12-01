@@ -672,3 +672,43 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
     num(&b,d,"source_uptime_s",true,(double)s->source_ms/1000);field(&b,o,"detail",d,true);
     return finish(&b,o,14,out,cap,len)==WIRE_OK;
 }
+
+bool nv_wire_connectivity(const struct nv_meta *m,const struct nv_connectivity *c,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!c||m->source_ms!=c->source_ms)return false;
+    bool known=false;
+    for(unsigned i=0;i<NV_PROBE_COUNT;i++){
+        const struct nv_probe *p=&c->row[i];
+        if(p->source_ms>c->source_ms||p->sent>2||p->received>p->sent||
+           (!p->available&&(p->reachable||p->sent||p->received||p->have_latency||p->have_spread))||
+           (p->available&&i<3&&(p->sent!=2||p->reachable!=(p->received>0)))||
+           (i==3&&(p->sent||p->received||p->have_spread))||
+           (p->have_latency&&(!p->reachable||!isfinite(p->latency_ms)||p->latency_ms<0))||
+           (p->have_spread&&(p->received!=2||!isfinite(p->spread_ms)||p->spread_ms<0)))return false;
+        known|=p->available;
+    }
+    if(c->disabled&&known)return false;
+    struct builder b={.ok=true};
+    J *o=base(&b,6,m,false,0,c->disabled?"skipped":known?"partial":"unavailable",true),*d=object(&b),*v=object(&b);
+    if(c->disabled)str(&b,v,"reason","optional probes disabled");
+    else{
+        const char *const names[]={"ipv4","ipv6","gateway","dns"};
+        for(unsigned i=0;i<NV_PROBE_COUNT;i++){
+            const struct nv_probe *p=&c->row[i];J *row=object(&b);
+            num(&b,row,"observation_uptime_s",true,(double)p->source_ms/1000);
+            field(&b,row,"available",json_object_new_boolean(p->available),true);
+            if(p->available){
+                field(&b,row,"reachable",json_object_new_boolean(p->reachable),true);
+                if(i<3){
+                    integer(&b,row,"packets_sent",true,p->sent);integer(&b,row,"packets_received",true,p->received);
+                    num(&b,row,"loss_pct",true,(double)(p->sent-p->received)*100/p->sent);
+                }
+                if(p->have_latency)num(&b,row,"latency_ms",true,p->latency_ms);
+                if(p->have_spread)num(&b,row,"jitter_ms",true,p->spread_ms);
+            }else str(&b,row,"reason","probe_failed_or_incomplete");
+            field(&b,v,names[i],row,true);
+        }
+        str(&b,v,"interpretation","Reachability hints; ICMP may be filtered; DNS includes local caching; spread is max minus min of two successful replies.");
+    }
+    field(&b,d,"connectivity",v,true);num(&b,d,"connectivity_uptime_s",true,(double)c->source_ms/1000);
+    field(&b,o,"detail",d,true);return finish(&b,o,6,out,cap,len)==WIRE_OK;
+}

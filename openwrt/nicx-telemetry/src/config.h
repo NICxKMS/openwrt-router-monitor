@@ -3,6 +3,7 @@
 #include "schedule.h"
 #include "core.h"
 #include "credential.h"
+#include "connectivity.h"
 
 /* Read a bounded committed UCI snapshot only. No delta files or writes.
  * On failure the output is unchanged. */
@@ -12,6 +13,7 @@ bool nv_load_offload(const char *dir,struct nv_offload *out);
 struct nv_local_settings {
     bool enabled,protocol_v2,adaptive_sampling;
     uint32_t private_allowed;
+    struct nv_probe_config probes;
     char origin[NV_ORIGIN_BYTES],device[37];
 };
 struct nv_configuration {

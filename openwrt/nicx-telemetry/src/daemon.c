@@ -155,6 +155,12 @@ static void reload(struct uloop_signal *sig){
     if(!nv_driver_reload(&d->driver,next.policies,offload)){
         d->config_error=true;(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
     }
+    if(d->driver.slow_child.active&&d->driver.slow_child.job.code==6&&
+       (d->driver.src.probes.enabled!=next.local.probes.enabled||
+        strcmp(d->driver.src.probes.ipv4,next.local.probes.ipv4)||strcmp(d->driver.src.probes.ipv6,next.local.probes.ipv6))){
+        if(!nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job)){stop(d,true);return;}
+    }
+    d->driver.src.probes=next.local.probes;
     d->driver.src.adaptive_sampling=next.local.adaptive_sampling;
     if(!next.local.adaptive_sampling)d->driver.governor=(struct nv_governor){0};
     d->cfg=next;d->config_error=false;
@@ -197,7 +203,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     struct nv_driver_sources src={.proc=dir(p->proc),.zone=dir(p->zone),.netfilter=dir(p->netfilter),
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
         .proc_path=p->proc,.helper=p->capture_helper,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
-        .adaptive_sampling=d.cfg.local.adaptive_sampling};
+        .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes};
     (void)nv_load_offload(p->config,&src.offload);
     bool loop_ready=!uloop_init(),driver_ready=false,upload_ready=false,signal_ready=false;
     if(!loop_ready)goto done;
