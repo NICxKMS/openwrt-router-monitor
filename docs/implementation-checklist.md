@@ -122,3 +122,10 @@ Production schema and separate offline data migration completed after verified l
 - [x] Slow periodic envelope-budget fallback with original source time and explicit reason; local test.
 - [x] Native billing-only WAL/vacuum benchmark and exact byte/interval assertions.
 - [ ] Core/event/diagnostic privacy, failure-marker atomicity, full budget audit, mixed-ingest churn, hardware and hosted validation. See V2 remaining objectives.
+
+### V2 typed core/structural, failure journal and notification outbox
+
+- [x] Typed detail for all periodic streams and six structural kinds; local contracts and core round-trip tests.
+- [x] Journal-first slow failure loss accounting, replay and duplicate-marker regression tests.
+- [x] Opt-in local incident notification outbox, ownership and lease/retry/cleanup tests.
+- [ ] Diagnostic snapshot privacy, full runtime loss accounting, provider integration and delivery ambiguity, full mixed native storage/WAL, device and hosted acceptance. See V2 objective tracker.

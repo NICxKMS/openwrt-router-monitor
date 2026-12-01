@@ -153,3 +153,14 @@ bounded unavailable marker at the source timestamp; marker delivery
 and crash-exact loss-ledger transitions remain unverified. The native
 billing-only WAL harness measures generated WAL for rapid commits, not
 retained WAL, long-term mixed-ingest bloat or hosted free-tier headroom.
+
+### V2 core/structural and notification checkpoint
+
+The 59725d4 candidate adds all periodic and structural contracts. Remote
+diagnostic snapshots and free-text privacy remain incomplete. The slow
+failure journal guarantees idempotent ledger recovery for a published RAM
+journal, not marker delivery, power-loss persistence or crash-exact ordinary
+loss paths. The opt-in outbox is database-only and disabled by default.
+Provider delivery, owner settings and delivery status, ordering and capacity
+policy remain open. The mixed PGlite benchmark is synthetic, not a hosted
+capacity or real-time runtime measurement.
