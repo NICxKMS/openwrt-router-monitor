@@ -249,3 +249,16 @@ under pressure. The dashboard renders structured live and historical
 details, distinguishes missing measurements from zero, and retains raw
 detail access. Coordinate the V2 agent and Worker upgrade. Other rich
 collector families still require strict privacy and completeness contracts.
+
+### Registration capacity
+
+New producer registration (including confirm after challenge) is
+serialized under the credential lock and bounded to 64 new identities
+per device per UTC day and 32,768 lifetime producer identities per
+device. A nonmissing cached V2 allocation measurement no older than
+15 minutes and below 320 MiB is required for new identities. Existing
+identity retries do not consume the new-identity allowance, and
+credential rotation does not reset it. Do not delete retired boot or
+producer identities to bypass the ceiling. Explicit owner exhaustion
+recovery/status and measured long-term metadata cost remain V2-36/19.
+These limits are experimental, not hosted quota guarantees.
