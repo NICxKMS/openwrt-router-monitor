@@ -354,18 +354,45 @@ begin
  from leased n join monitor_v2.alert_incidents a on (a.device_id,a.id)=(n.device_id,n.incident_id);
  return result;
 end $$;
+-- Pre-send check uses the same credential serialization as disable/revoke.
+-- No SQL transaction is held across external I/O. Revocation after this
+-- check cannot recall a request already in flight.
+create function monitor_v2.authorize_notification(p_owner uuid,p_device uuid,p_incident uuid,p_event text,p_lease uuid) returns boolean
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz;
+begin
+ perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
+ where c.device_id=p_device and d.owner_id=p_owner and not c.revoked for share of c;
+ if not found then return false;end if;
+ ts:=clock_timestamp();
+ return exists(select 1 from monitor_v2.notification_outbox n
+  join monitor_v2.notification_enabled e using(device_id)
+  where n.device_id=p_device and n.incident_id=p_incident and n.event=p_event
+   and n.lease_id=p_lease and n.delivered_at is null and n.failed_at is null
+   and n.lease_until>ts+interval '10 seconds' and n.created_at>=ts-interval '2 days'+interval '10 seconds');
+end $$;
+revoke execute on function monitor_v2.authorize_notification(uuid,uuid,uuid,text,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.authorize_notification(uuid,uuid,uuid,text,uuid) to service_role;
+
 create function monitor_v2.finish_notification(p_device uuid,p_incident uuid,p_event text,p_lease uuid,p_ok boolean) returns boolean
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp();
+declare ts timestamptz; expiry timestamptz; created timestamptz;
 begin
  if p_lease is null or p_ok is null then raise exception 'invalid notification outcome' using errcode='22023';end if;
+ select lease_until,created_at into expiry,created from monitor_v2.notification_outbox
+ where device_id=p_device and incident_id=p_incident and event=p_event and lease_id=p_lease
+   and delivered_at is null and failed_at is null for update;
+ if not found then return false;end if;
+ -- A completion waiting on a row lock must not use its earlier statement
+ -- timestamp to revive an expired lease.
+ ts:=clock_timestamp();
+ if expiry<=ts or created<ts-interval '2 days' then return false;end if;
  update monitor_v2.notification_outbox set
   delivered_at=case when p_ok then ts else null end,
   failed_at=case when not p_ok and attempts>=5 then ts else null end,
   available_at=case when p_ok then available_at else ts+make_interval(secs=>30*(1<<(attempts-1))) end,
   lease_id=null,lease_until=null
- where device_id=p_device and incident_id=p_incident and event=p_event and lease_id=p_lease
-   and delivered_at is null and failed_at is null and lease_until>ts;
+ where device_id=p_device and incident_id=p_incident and event=p_event and lease_id=p_lease;
  return found;
 end $$;
 create function monitor_v2.reclaim_notifications(p_device uuid,p_now timestamptz) returns void

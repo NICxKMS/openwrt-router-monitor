@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
-import { drainV2Notifications, V2_NOTIFICATION_BATCH_LIMIT, V2_NOTIFICATION_TIMEOUT_MS,
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+import { Database, type Fetcher } from '../../apps/worker/src/db';
+import { drainV2Notifications, v2NotificationQueue, V2_NOTIFICATION_BATCH_LIMIT, V2_NOTIFICATION_TIMEOUT_MS,
   type NotificationClaim, type NotificationQueue, type NotificationTransport } from '../../apps/worker/src/v2-notifications';
 
 const owner = '00000000-0000-4000-8000-000000000001';
@@ -116,6 +119,127 @@ describe('V2 bounded notification drain, injected transport only', () => {
     expect(f.claim).not.toHaveBeenCalled();
     f.authorize.mockResolvedValue({ allowed: true });
     await expect(drainV2Notifications(f.queue, f.transport)).rejects.toThrow('invalid_notification_authorization');
+    expect(f.send).not.toHaveBeenCalled();
+  });
+});
+
+
+// Exercise actual schema RPCs via the Worker's real Database adapter. Only
+// the HTTP framing and the provider are injected; no network or hosted DB.
+describe('V2 notification delivery with disposable SQL and fake provider', () => {
+  let db: PGlite;
+  const query = async (sql: string, values: unknown[] = []) => (await db.query(sql, values)).rows as Record<string, any>[];
+  beforeAll(async () => {
+    db = new PGlite();
+    await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
+    for (const file of ['runtime','billing','live','history','control','ingest','reclaim']) {
+      await db.exec(readFileSync(new URL('../../v2/schema/compact-'+file+'.sql',import.meta.url),'utf8'));
+    }
+  });
+  afterAll(async () => { await db?.close(); });
+  async function setup() {
+    const ownerId=crypto.randomUUID(), device=crypto.randomUUID(), incident=crypto.randomUUID();
+    await db.exec('reset role');
+    await query('insert into auth.users values($1)',[ownerId]);
+    await query("insert into monitor_v2.devices values($1,$2,'notification fixture')",[device,ownerId]);
+    await query('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','')]);
+    await db.exec('set role service_role');
+    await query('select monitor_v2.set_notification_enabled($1,$2,true)',[ownerId,device]);
+    await query("insert into monitor_v2.alert_incidents(device_id,id,metric,opened_at,value) values($1,$2,'cpu',now(),88)",[device,incident]);
+    const rpcCalls: string[]=[];
+    const fetcher: Fetcher=async (input,init) => {
+      const name=new URL(String(input)).pathname.split('/').pop()!;
+      expect(new Headers(init?.headers).get('Content-Profile')).toBe('monitor_v2');
+      expect(new Headers(init?.headers).get('Accept-Profile')).toBe('monitor_v2');
+      expect(init?.method).toBe('POST');
+      rpcCalls.push(name);
+      const args=JSON.parse(String(init?.body));
+      const keys: Record<string,string[]> = {
+        claim_notifications:['p_owner','p_limit'],
+        authorize_notification:['p_owner','p_device','p_incident','p_event','p_lease'],
+        finish_notification:['p_device','p_incident','p_event','p_lease','p_ok'],
+      };
+      expect(Object.keys(args).sort()).toEqual(keys[name].slice().sort());
+      const result=await query('select monitor_v2.'+name+'('+keys[name].map((_,i)=>'$'+(i+1)).join(',')+') result',keys[name].map(k=>args[k]));
+      return Response.json(result[0].result);
+    };
+    const queue=v2NotificationQueue(new Database({SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid'},fetcher));
+    const send=vi.fn<NotificationTransport['send']>(async ()=>'accepted');
+    const transport={ownerId,send};
+    const state=async()=>await query('select event,attempts,lease_id,delivered_at,failed_at from monitor_v2.notification_outbox where device_id=$1 order by event',[device]);
+    const retry=()=>query("update monitor_v2.notification_outbox set available_at=now()-interval '1 second' where device_id=$1",[device]);
+    const resolve=()=>query('update monitor_v2.alert_incidents set resolved_at=now() where device_id=$1 and id=$2',[device,incident]);
+    return {ownerId,device,incident,queue,send,transport,state,retry,resolve,rpcCalls};
+  }
+  it('retries lost provider acceptance with the same key and blocks recovery until opening terminal',async()=>{
+    const f=await setup();await f.resolve();
+    f.send.mockRejectedValueOnce(new Error('provider accepted but acknowledgement lost'));
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:0,ambiguous:1});
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+    await f.retry();
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
+    expect(f.send.mock.calls[0][0].idempotencyKey).toBe(f.send.mock.calls[1][0].idempotencyKey);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
+    expect(f.send.mock.calls.map(x=>x[0].event)).toEqual(['opened','opened','resolved']);
+    expect((await f.state()).map(r=>[r.event,r.attempts,Boolean(r.delivered_at)])).toEqual([['opened',2,true],['resolved',1,true]]);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+  });
+  it('bounds ambiguous retries, terminal opening releases recovery, and expiry cleans rows',async()=>{
+    const f=await setup();await f.resolve();f.send.mockResolvedValue('unknown');
+    for(let i=1;i<=5;i++){
+      await f.retry();
+      expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:0,ambiguous:1});
+      expect((await f.state())[0].attempts).toBe(i);
+      expect(f.send.mock.calls.at(-1)?.[0].event).toBe('opened');
+    }
+    expect((await f.state())[0].failed_at).toBeTruthy();
+    expect(await drainV2Notifications(f.queue,{...f.transport,send:async()=> 'accepted'})).toMatchObject({claimed:1,delivered:1});
+    await query("update monitor_v2.notification_outbox set created_at=now()-interval '3 days' where device_id=$1",[f.device]);
+    await query('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
+    expect(await f.state()).toEqual([]);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+  });
+  it('recovers from expired final lease without allowing stale completion',async()=>{
+    const f=await setup();await f.resolve();
+    await query("update monitor_v2.notification_outbox set attempts=4 where device_id=$1 and event='opened'",[f.device]);
+    const [leased]=await f.queue.claim(f.ownerId,1) as NotificationClaim[];
+    expect(leased.attempts).toBe(5);
+    await query("update monitor_v2.notification_outbox set lease_until=now()-interval '1 second' where device_id=$1 and event='opened'",[f.device]);
+    expect(await f.queue.finish(leased,true)).toBe(false);
+    expect(await f.queue.authorize(f.ownerId,leased)).toBe(false);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+    await query('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
+    expect((await f.state())[0].failed_at).toBeTruthy();
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
+    expect(f.send.mock.calls[0][0].event).toBe('resolved');
+  });
+  it.each(['disable','revoke'] as const)('does not send after %s between claim and preflight',async(kind)=>{
+    const f=await setup();
+    const claim=f.queue.claim;
+    const guarded={...f.queue,claim:async (owner:string,limit:number)=>{
+      const rows=await claim(owner,limit);
+      if(kind==='disable')await query('select monitor_v2.set_notification_enabled($1,$2,false)',[f.ownerId,f.device]);
+      else await query('select monitor_v2.change_credential($1,$2,null)',[f.ownerId,f.device]);
+      return rows;
+    }};
+    expect(await drainV2Notifications(guarded,f.transport)).toMatchObject({claimed:1,skipped:1,delivered:0});
+    expect(f.send).not.toHaveBeenCalled();
+    expect(await f.state()).toEqual([]);
+  });
+  it('does not record a send as delivered if disabled during the external call',async()=>{
+    const f=await setup();
+    f.send.mockImplementationOnce(async()=>{
+      await query('select monitor_v2.set_notification_enabled($1,$2,false)',[f.ownerId,f.device]);
+      return 'accepted';
+    });
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,stale:1,delivered:0});
+    expect(await f.state()).toEqual([]);
+  });
+  it('does not claim with another owner and does not lease without a provider',async()=>{
+    const f=await setup();
+    expect(await drainV2Notifications(f.queue,{...f.transport,ownerId:crypto.randomUUID()})).toMatchObject({claimed:0});
+    expect(await drainV2Notifications(f.queue)).toMatchObject({claimed:0});
+    expect((await f.state())[0].attempts).toBe(0);
     expect(f.send).not.toHaveBeenCalled();
   });
 });

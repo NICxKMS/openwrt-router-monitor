@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Database } from './db';
 
 export const V2_NOTIFICATION_BATCH_LIMIT = 2;
 export const V2_NOTIFICATION_TIMEOUT_MS = 5_000;
@@ -114,4 +115,16 @@ export async function drainV2Notifications(queue: NotificationQueue, transport?:
     else result.unsuccessful++;
   }
   return result;
+}
+
+
+export function v2NotificationQueue(db: Database): NotificationQueue {
+  const identity = (row: NotificationClaim) => ({
+    p_device: row.device_id, p_incident: row.incident_id, p_event: row.event, p_lease: row.lease_id,
+  });
+  return {
+    claim: (owner, limit) => db.v2Rpc('claim_notifications', { p_owner: owner, p_limit: limit }),
+    authorize: (owner, row) => db.v2Rpc('authorize_notification', { p_owner: owner, ...identity(row) }),
+    finish: (row, accepted) => db.v2Rpc('finish_notification', { ...identity(row), p_ok: accepted }),
+  };
 }
