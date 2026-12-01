@@ -1,5 +1,7 @@
 """Native BusyBox/jshn tests for experimental V2 spool and collector runtime."""
 import json
+import fcntl
+import time
 import os
 import signal
 from pathlib import Path
@@ -35,6 +37,280 @@ printf 'cpu 60000 12 4096 k\nmemory 60000 12 1024 k\ntraffic 60000 12 4096 a\nwi
         command=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         result=subprocess.run(command+['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+script],env=self.fixture.env,text=True,capture_output=True,timeout=20)
         self.assertEqual(result.returncode,-signal.SIGKILL,result.stderr)
+
+    def wait_until(self,predicate,timeout=15):
+        deadline=time.monotonic()+timeout
+        while time.monotonic()<deadline:
+            result=predicate()
+            if result:return result
+            time.sleep(.05)
+        trace=self.state/'fixture-main.trace'
+        self.fail('fixture condition did not become true; fixture trace: '+(trace.read_text()[-5000:] if trace.exists() else 'none'))
+
+    def test_session_epoch_reports_unknown_restart_gap_without_counting_it(self):
+        first=self.shell('v2_session_begin;cat "$STATE/session-epoch"').strip()
+        self.assertFalse((self.state/'session-gap').exists())
+        second=self.shell('v2_session_begin;cat "$STATE/session-epoch"').strip()
+        self.assertNotEqual(first,second)
+        detail=json.loads(self.shell("printf 'agent_health 120000 8 4096 k\\n' >> \"$STATE/limits\";v2_capture_slow agent_health || exit 1;cat \"$STATE/v2-health.json\""))
+        self.assertEqual(detail['session_epoch'],second)
+        self.assertTrue(detail['session_gap_uncertain'])
+        self.assertEqual(detail['skipped_slots'],0)
+        self.assertEqual(detail['local_loss_count'],0)
+        self.shell('boot_id=33333333-3333-4333-8333-333333333333;v2_init || exit 1')
+        self.assertFalse((self.state/'session-gap').exists())
+        self.assertFalse((self.state/'session-epoch').exists())
+
+    def runtime_fixture(self,logs=False):
+        # Real v2_main, scheduler, spool, gzip, registration, transport
+        # handling and ACK; replace only data sources and HTTPS server.
+        root=self.state
+        config=root/'config';config.mkdir(exist_ok=True)
+        token=config/'token';token.write_text('nxd_'+'a'*64+'\nhttps://fixture.example.org\n11111111-1111-4111-8111-111111111111\n')
+        token.chmod(0o600)
+        self.fixture.write_tool('uci',r"""#!/bin/sh
+case "$*" in
+ *nicx-telemetry.main.enabled) echo 1;;
+ *nicx-telemetry.main.endpoint) echo https://fixture.example.org;;
+ *nicx-telemetry.main.device_id) echo 11111111-1111-4111-8111-111111111111;;
+ *nicx-telemetry.main.logs_enabled) [ -e "$NICX_STATE/fixture-logs-on" ] && echo 1 || echo 0;;
+ *nicx-telemetry.main.diagnostics_enabled|*nicx-telemetry.main.v2_remote_diagnostics) echo 0;;
+ *nicx-telemetry.main.v2_traffic_enabled) echo 1;;
+ *nicx-telemetry.main.v2_*_enabled) echo 0;;
+ *nicx-telemetry.main.buffer_kb) echo 1024;;
+ *)exit 1;;
+esac
+""")
+        if logs:(root/'fixture-logs-on').touch()
+        self.fixture.write_tool('logread',"""#!/usr/bin/env python3
+import os,time
+from pathlib import Path
+root=Path(os.environ['NICX_STATE'])
+(root/'fixture-logread-pid').write_text(str(os.getpid()))
+print('Wed Nov 25 10:00:00 2026 daemon.err kernel: fixture log',flush=True)
+while True:time.sleep(.1)
+""")
+        self.fixture.write_tool('curl',"""#!/usr/bin/env python3
+import gzip,json,os,sys
+from pathlib import Path
+root=Path(os.environ['NICX_STATE'])
+args=sys.argv[1:];path=args[-1].rsplit('/',1)[-1]
+output=Path(args[args.index('--output')+1])
+raw=Path(args[args.index('--data-binary')+1][1:]).read_bytes()
+if raw.startswith(b'\\x1f\\x8b'):raw=gzip.decompress(raw)
+body=json.loads(raw)
+def respond(data,code=200):
+    output.write_text(json.dumps(data));print(code,end='')
+if path=='registration-challenge':
+    respond({'challenge':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'})
+elif path=='register':
+    respond({'schema_version':2,'active':True,'producer_key':'1'})
+elif path=='telemetry':
+    bid=body['batch_id']
+    ledger=root/'fixture-server.json'
+    state=json.loads(ledger.read_text()) if ledger.exists() else {'receipts':{},'items':{},'attempts':[],'bytes':0}
+    state['attempts'].append(bid)
+    if bid not in state['receipts']:
+        receipt={'schema_version':2,'device_id':body['device_id'],'batch_id':bid,'items':[]}
+        for item in body['items']:
+            key=body['producer_id']+':'+item['stream']+':'+str(item['seq'])
+            duplicate=key in state['items']
+            if not duplicate:
+                state['items'][key]=item
+                if item['stream']=='traffic':state['bytes']+=int(item['values']['rx_bytes_delta'])
+            receipt['items'].append({'stream':item['stream'],'seq':item['seq'],'status':'duplicate' if duplicate else 'stored'})
+        state['receipts'][bid]=receipt
+    tmp=ledger.with_suffix('.new');tmp.write_text(json.dumps(state));tmp.replace(ledger)
+    if (root/'fixture-lose-reply').exists():
+        sys.exit(7)
+    respond(state['receipts'][bid])
+elif path=='recover-batch':
+    state=json.loads((root/'fixture-server.json').read_text())
+    respond(state['receipts'].get(body['batch_id'],{'schema_version':2,'device_id':body['device_id'],'batch_id':body['batch_id'],'abandoned':True}))
+else:respond({'error':'unexpected_fixture_call'},400)
+""")
+        (root/'fixture-clock').write_text('120000\n')
+        command=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
+        body=r"""
+. "$NICX_LIB/agent-v2.sh"
+v2_now(){ read -r now_ms < "$root/fixture-clock";uptime=$((now_ms/1000)); }
+# Standalone BusyBox ash may prefer its own logread applet over PATH.
+v2_reader_logread(){ exec "$root/bin/logread" -f; }
+v2_structural_scan(){ return 0; }
+v2_capture(){
+    v2_now
+    [ "$1" = traffic ] || return 1
+    v2_emit traffic "$now_ms" "$((now_ms-10000))" valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"7"}'
+}
+v2_main
+"""
+        def start():
+            trace=(root/'fixture-main.trace').open('ab')
+            proc=subprocess.Popen(command+['-c',body],env=self.fixture.env,
+                stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=trace,start_new_session=True)
+            trace.close()
+            def cleanup():
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
+                # Only this newly-created synthetic process group.
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            self.addCleanup(cleanup)
+            return proc
+        return start,root/'v2'
+
+    def test_real_main_loop_lost_receipt_restart_replays_without_duplicate_bytes(self):
+        start,state=self.runtime_fixture()
+        proc=start()
+        ledger=self.state/'fixture-server.json'
+        self.wait_until(lambda:ledger.exists() and not (state/'pending').exists())
+        (self.state/'fixture-lose-reply').touch()
+        (self.state/'fixture-clock.new').write_text('180000\n')
+        (self.state/'fixture-clock.new').replace(self.state/'fixture-clock')
+        self.wait_until(lambda:ledger.exists() and json.loads(ledger.read_text())['bytes']==5 and (state/'pending').exists())
+        initial=json.loads(ledger.read_text())
+        pending=(state/'pending').read_bytes()
+        producer=(state/'producer').read_text()
+        self.assertEqual(initial['bytes'],5)
+        proc.terminate();self.assertEqual(proc.wait(timeout=8),0)
+        self.assertEqual((state/'pending').read_bytes(),pending)
+        (self.state/'fixture-lose-reply').unlink()
+        resumed=start()
+        self.wait_until(lambda:ledger.exists() and len(json.loads(ledger.read_text())['attempts'])>len(initial['attempts']) and not (state/'pending').exists())
+        result=json.loads(ledger.read_text())
+        self.assertEqual(result['attempts'][-2:],[initial['attempts'][-1]]*2)
+        self.assertEqual(result['bytes'],5)
+        self.assertEqual((state/'producer').read_text(),producer)
+        self.assertTrue((state/'session-gap').exists())
+        resumed.terminate();self.assertEqual(resumed.wait(timeout=8),0)
+
+    def test_real_reader_releases_inherited_lock_after_main_sigkill(self):
+        start,state=self.runtime_fixture(logs=True)
+        proc=start()
+        self.wait_until(lambda:(self.state/'fixture-logread-pid').exists() and (state/'log-dropped').exists(),timeout=12)
+        old_epoch=(state/'log-reader-epoch').read_text()
+        old_pid=int((self.state/'fixture-logread-pid').read_text())
+        proc.kill();self.assertEqual(proc.wait(timeout=5),-signal.SIGKILL)
+        def released():
+            with (self.state/'agent.lock').open('a') as lock:
+                try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:return False
+                return True
+        self.wait_until(released,timeout=12)
+        old_stat=Path(f'/proc/{old_pid}/stat')
+        if old_stat.exists():self.assertIn(old_stat.read_text().rsplit(') ',1)[1][0],('Z','X'))
+        resumed=start()
+        self.wait_until(lambda:(state/'log-reader-epoch').exists() and (state/'log-reader-epoch').read_text()!=old_epoch)
+        self.assertTrue((state/'log-backlog-uncertain').exists())
+        self.assertTrue((state/'session-gap').exists())
+        resumed.terminate();self.assertEqual(resumed.wait(timeout=8),0)
+        self.wait_until(released,timeout=8)
+
+    def assert_reader_lock_released(self):
+        def released():
+            with (self.state/'agent.lock').open('a') as lock:
+                try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:return False
+                return True
+        self.wait_until(released,timeout=12)
+
+    def test_supervisor_sigkill_cleans_orphaned_reader_processes(self):
+        start,state=self.runtime_fixture(logs=True)
+        proc=start()
+        self.wait_until(lambda:(state/'reader-supervisor').exists() and (state/'reader-awk').exists() and (self.state/'fixture-logread-pid').exists())
+        identities=[tuple(map(int,(state/f'reader-{name}').read_text().split())) for name in ('awk','logread','supervisor')]
+        os.kill(identities[-1][0],signal.SIGKILL)
+        self.assertEqual(proc.wait(timeout=12),1)
+        self.assert_reader_lock_released()
+        self.assertTrue((state/'log-backlog-uncertain').exists())
+        for pid,ticks in identities:
+            stat=Path(f'/proc/{pid}/stat')
+            try:fields=stat.read_text().rsplit(') ',1)[1].split()
+            except FileNotFoundError:continue
+            self.assertTrue(fields[0] in ('Z','X') or int(fields[19])!=ticks)
+        resumed=start()
+        self.wait_until(lambda:(state/'reader-supervisor').exists())
+        resumed.terminate();self.assertEqual(resumed.wait(timeout=8),0)
+        self.assert_reader_lock_released()
+
+    def test_abnormal_logread_exit_releases_lock_and_marks_unknown_occurrences(self):
+        start,state=self.runtime_fixture(logs=True)
+        proc=start()
+        self.wait_until(lambda:(self.state/'fixture-logread-pid').exists() and (state/'log-dropped').exists(),timeout=12)
+        os.kill(int((self.state/'fixture-logread-pid').read_text()),signal.SIGKILL)
+        self.assertEqual(proc.wait(timeout=15),1)
+        self.assert_reader_lock_released()
+        self.assertTrue((state/'log-backlog-uncertain').exists())
+
+    def test_reader_counter_publication_failure_is_not_reported_as_zero(self):
+        start,state=self.runtime_fixture(logs=True)
+        self.fixture.write_tool('mv',"""#!/bin/sh
+case "$1" in */log-dropped.new)exit 1;;esac
+exec /bin/mv "$@"
+""")
+        proc=start()
+        self.wait_until(lambda:(self.state/'fixture-logread-pid').exists())
+        self.assertEqual(proc.wait(timeout=18),1)
+        self.assert_reader_lock_released()
+        self.assertTrue((state/'log-backlog-uncertain').exists())
+        self.assertFalse((state/'log-dropped').exists())
+
+    def test_running_main_saved_optout_stops_reader_without_restart(self):
+        start,state=self.runtime_fixture(logs=True)
+        proc=start()
+        self.wait_until(lambda:(state/'log-dropped').exists() and (self.state/'fixture-server.json').exists(),timeout=12)
+        (self.state/'fixture-logs-on').unlink()
+        (self.state/'fixture-clock.new').write_text('180000\n')
+        (self.state/'fixture-clock.new').replace(self.state/'fixture-clock')
+        self.wait_until(lambda:(state/'log-backlog-uncertain').exists() and not (state/'reader-supervisor').exists())
+        self.assertIsNone(proc.poll())
+        self.assertFalse((state/'logpipe').exists())
+        self.assertFalse(list((state/'spool').glob('*.logs.*')))
+        self.assertFalse(list((state/'spool').glob('*.critical.*')))
+        self.assertFalse(list((state/'logs').glob('*.ready')))
+        # Re-enable must require a reload, not silently resume.
+        (self.state/'fixture-logs-on').touch()
+        (self.state/'fixture-clock.new').write_text('240000\n')
+        (self.state/'fixture-clock.new').replace(self.state/'fixture-clock')
+        time.sleep(1.5)
+        self.assertFalse((state/'reader-supervisor').exists())
+        proc.terminate();self.assertEqual(proc.wait(timeout=8),0)
+        self.assert_reader_lock_released()
+
+    def test_ack_sort_failure_retains_pending_and_original_observations(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"7"}' || exit 1
+now_ms=60000;v2_seal || exit 2
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        response={'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],
+                  'items':[{'stream':i['stream'],'seq':i['seq'],'status':'stored'} for i in batch['items']]}
+        (self.state/'response').write_text(json.dumps(response))
+        original=(self.state/'pending').read_bytes()
+        self.shell('sort(){ return 1; };v2_ack && exit 3; test -s "$STATE/pending"')
+        self.assertEqual((self.state/'pending').read_bytes(),original)
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.shell('v2_ack || exit 4')
+        self.assertFalse((self.state/'pending').exists())
+
+    def test_rejected_ack_failed_projection_keeps_pending_until_retry(self):
+        self.shell("""v2_emit traffic 10000 0 valid ',\"values\":{\"rx_bytes_delta\":\"5\",\"tx_bytes_delta\":\"7\"}' || exit 1
+now_ms=60000;v2_seal || exit 2""")
+        batch=json.loads((self.state/'pending').read_text())
+        response={'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],
+                  'items':[{'stream':i['stream'],'seq':i['seq'],'status':'rejected','reason':'traffic_overlap'} for i in batch['items']]}
+        (self.state/'response').write_text(json.dumps(response))
+        original=(self.state/'pending').read_bytes()
+        self.shell(r"""awk(){ case "$1" in *'split($1,f,".")'*)return 1;;esac;command awk "$@"; }
+v2_ack && exit 3
+test -s "$STATE/pending" """)
+        self.assertEqual((self.state/'pending').read_bytes(),original)
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        detail=json.loads(self.shell('v2_ack && v2_coverage_read snapshot'))
+        self.assertEqual(detail['server_rejected_count'],1)
+        self.assertFalse((self.state/'pending').exists())
 
     def test_count_scheduler_matches_fractional_slots_and_independent_phase(self):
         result=self.shell(r'''
@@ -577,6 +853,14 @@ mv(){
         self.log_import()
         self.assertEqual(self.shell('v2_total_loss').strip(),'1')
         self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+
+    def test_log_import_invalid_count_is_unknown_not_fabricated_occurrence(self):
+        self.log_chunk([self.log_record('invalid',count=0),self.log_record('valid',count=3)])
+        self.log_import()
+        items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
+        self.assertEqual([(i['detail']['message'],i['detail']['count']) for i in items],[('valid',3)])
+        self.assertTrue((self.state/'log-backlog-uncertain').exists())
         self.assertEqual(self.shell('v2_total_loss').strip(),'1')
 
     def test_log_import_budget_omits_message_preserves_group_count(self):

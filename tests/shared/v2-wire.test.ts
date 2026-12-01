@@ -260,3 +260,34 @@ it('retains typed inventory metadata while bounding descriptive redaction expans
  expect(observationSchema.safeParse({...item,detail:cleaned}).success).toBe(true);
  expect(cleaned.payload).toMatchObject({description:'[description omitted after redaction]',source_commit:payload.source_commit,kernel_config:{PSI:'y'}});
 });
+
+it('accepts only actual iw PHY projection and matches log class to severity',()=>{
+ const item={...base,stream:'wifi',status:'partial',interval_start_ms:null,detail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),rx_phy:'EHT/MCS13/NSS16/320MHz/GI2'}],survey:{}}]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const rx_phy of ['private.example','HE/MCS77','HE/MCS1/NSS0','HE/MCS1/80MHz/secret']){
+  const copy=structuredClone(item);copy.detail.wifi.radios[0].clients[0].rx_phy=rx_phy;
+  expect(observationSchema.safeParse(copy).success).toBe(false);
+ }
+ const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:3,service:'kernel',message:'hello'}};
+ expect(observationSchema.safeParse(log).success).toBe(false);
+ expect(observationSchema.safeParse({...log,detail:{...log.detail,severity:4}}).success).toBe(true);
+ expect(observationSchema.safeParse({...log,detail:{...log.detail,severity:4,first_at:'2026-12-01T00:00:01Z',last_at:'2026-12-01T00:00:00Z'}}).success).toBe(false);
+});
+it('redacts alternate log credential forms and keeps session uncertainty separate',()=>{
+ for(const message of ['refresh_token=fixture','SSID=private-network','ghp_fixture','sb_secret_fixture','BEGIN RSA PRIVATE KEY']){
+  const cleaned=sanitizeCollectorDetail('logs',{severity:5,service:'kernel',message});
+  expect(cleaned.message).toBe('[credential-bearing log redacted]');
+ }
+ expect(agentCoverageSchema.safeParse({...coverageDetail,session_epoch:id,session_gap_uncertain:true}).success).toBe(true);
+ expect(agentCoverageSchema.safeParse({...coverageDetail,session_epoch:'bad',session_gap_uncertain:true}).success).toBe(false);
+});
+
+it('withholds DNS backend free text at ingress without changing grouped event identity',()=>{
+ const item={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'AdGuardHome',message:'query private.example',count:7}};
+ const cleaned=sanitizeCollectorDetail('logs',item.detail);
+ expect(cleaned.message).toBe('[DNS log content withheld]');
+ expect(cleaned.count).toBe(7);
+ expect(observationSchema.safeParse({...item,detail:cleaned}).success).toBe(true);
+ expect(sanitizeCollectorDetail('logs',{...item.detail,service:'dnsmasq',message:'started, version 2.90 cachesize 1000'}).message).toBe('started, version 2.90 cachesize 1000');
+ expect(sanitizeCollectorDetail('logs',{...item.detail,service:'dnsmasq',message:'unknown format private.example'}).message).toBe('[DNS log content withheld]');
+});

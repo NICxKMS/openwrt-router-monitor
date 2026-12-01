@@ -11,11 +11,12 @@ const signed=z.number().finite().min(-200).max(0);
 const uint=z.string().regex(/^(0|[1-9][0-9]{0,19})$/).refine(v=>v.length<20||v<='18446744073709551615');
 const iface=z.string().regex(/^[A-Za-z0-9_.:-]{1,15}$/).refine(v=>v!=='.'&&v!=='..'&&redact(v)===v);
 const obj=<T extends z.ZodRawShape>(shape:T)=>z.object(shape).strict();
+const phy=z.string().regex(/^(?:HT|VHT|HE|EHT)\/MCS(?:[0-9]|[1-6][0-9]|7[0-6])(?:\/NSS(?:[1-9]|1[0-6]))?(?:\/(?:5|10|20|40|80|160|320|80\+80)MHz)?(?:\/(?:GI[012]|short-GI))?$/);
 const client=obj({
  client_id:z.string().regex(/^[a-f0-9]{32}$/),signal_dbm:signed.optional(),
  rx_bytes:uint.optional(),tx_bytes:uint.optional(),tx_retries:uint.optional(),tx_failed:uint.optional(),
  rx_rate_mbps:n.optional(),tx_rate_mbps:n.optional(),connected_s:uint.optional(),
- rx_phy:z.string().max(128).optional(),tx_phy:z.string().max(128).optional(),interval_s:n.positive().optional(),
+ rx_phy:phy.optional(),tx_phy:phy.optional(),interval_s:n.positive().optional(),
  rx_bytes_delta:uint.optional(),tx_bytes_delta:uint.optional(),tx_retries_delta:uint.optional(),tx_failed_delta:uint.optional(),
 });
 const radio=obj({
@@ -229,7 +230,15 @@ function cleanKeys(value:unknown):unknown {
 export function sanitizeCollectorDetail(stream:string,detail:Record<string,unknown>):Record<string,unknown>{
  if(stream==='logs'||stream==='critical'){
   // The wire schema has already validated the exact event shape.
-  const service=redact(String(detail.service)),message=redact(String(detail.message));
+  const sensitive=/(?:sb_secret_|sb_publishable_|refresh[ _-]*token|access[ _-]*key|client[ _-]*secret|passphrase|ssid[=: ]|wpa[ _-]*key|private[ _-]*key|begin [a-z ]*private key|gh[pousr]_[a-z0-9]|github_pat_|xox[baprs]-)/i;
+  const clean=(v:string)=>sensitive.test(v)?'[credential-bearing log redacted]':redact(v);
+  const service=clean(String(detail.service));
+  const dns=/(?:^|\/)(?:dnsmasq|adguardhome|unbound|smartdns|dnscrypt-proxy|stubby|https-dns-proxy|named)(?:[.-]|$)/i;
+  const dnsmasq=/(?:^|\/)dnsmasq(?:[.-]|$)/i;
+  const operational=/^(?:started, version [0-9.]+ (?:cachesize [0-9]+|cache disabled)|exiting on receipt of SIG(?:TERM|INT)|compile time options: (?:[a-zA-Z0-9_-]+ ?)+)$/;
+  const raw=String(detail.message);
+  const message=detail.message_omitted==='byte_budget'?raw:dns.test(String(detail.service))&&!(dnsmasq.test(String(detail.service))&&operational.test(raw))
+   ?'[DNS log content withheld]':clean(raw);
   return {...detail,service:service.length>80?'[service redacted]':service,
    ...(message.length>1024?{message:'[message omitted: byte budget]',message_omitted:'byte_budget'}:{message})};
  }

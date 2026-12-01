@@ -177,12 +177,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -197,6 +197,9 @@ v2_init() {
     # may not have executed its EXIT trap. Only the plain pending body is
     # authoritative. It will be compressed anew if retried.
     rm -f "$STATE/auth" "$STATE/pending.gz" "$STATE/upload-response" "$STATE/quarantine-last.new" "$STATE/coverage.new" "$STATE/coverage-delta" "$STATE/privacy-plan" "$STATE/"structural-*.new || return 1
+    # Only transient scratch files; the immutable pending body, selection,
+    # producer identity, journals and imported chunks remain authoritative.
+    rm -f "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/expected.unsorted" "$STATE/actual.unsorted" "$STATE/session-epoch.new" "$STATE/v2-queue-sizes" "$STATE/v2-queue-evict" || return 1
     # A seal interrupted before publication must not pin its candidate files.
     if [ -s "$STATE/pending" ];then
       [ -f "$STATE/selected" ] || return 1
@@ -525,8 +528,11 @@ v2_ack() {
       printf '%013d.%s %s\n' "$seq_value" "$stream" "$disposition" >> "$STATE/ack.new" || return 1
       json_select .. || return 1
     done
-    awk -F. '{print $1 "." $2}' "$STATE/selected" | LC_ALL=C sort > "$STATE/expected.new"
-    awk '{print $1}' "$STATE/ack.new" | LC_ALL=C sort > "$STATE/actual.new"
+    awk -F. '{print $1 "." $2}' "$STATE/selected" > "$STATE/expected.unsorted" &&
+      LC_ALL=C sort "$STATE/expected.unsorted" > "$STATE/expected.new" || return 1
+    awk '{print $1}' "$STATE/ack.new" > "$STATE/actual.unsorted" &&
+      LC_ALL=C sort "$STATE/actual.unsorted" > "$STATE/actual.new" || return 1
+    rm -f "$STATE/expected.unsorted" "$STATE/actual.unsorted" || return 1
     cmp -s "$STATE/expected.new" "$STATE/actual.new" || return 1
     # Keep the last disposition summary, not an additive retry counter.
     awk '$2=="rejected"{n++}END{print n+0}' "$STATE/ack.new" > "$STATE/last_rejected.new" &&
@@ -534,8 +540,9 @@ v2_ack() {
     local rejected_count
     read -r rejected_count < "$STATE/last_rejected" || return 1
     if [ "$rejected_count" -gt 0 ];then
-      awk '$2=="rejected"{split($1,f,".");print f[2],1}' "$STATE/ack.new" |
-        v2_coverage_apply rejected "$bid" || return 1
+      awk '$2=="rejected"{split($1,f,".");print f[2],1}' "$STATE/ack.new" > "$STATE/coverage-delta" &&
+        v2_coverage_apply rejected "$bid" < "$STATE/coverage-delta" || return 1
+      rm -f "$STATE/coverage-delta" || return 1
     fi
     # Resolve only the exact tracked structural identity. A newer
     # fingerprint may already be queued while this batch is in flight.
@@ -1005,7 +1012,12 @@ v2_capture_slow() {
         json_dump > "$STATE/v2-conntrack.json"
         path="$STATE/v2-conntrack.json";stamp='@.source_uptime_s';;
       agent_health)
-        local coverage reader_dropped=null backlog_uncertain=false reader_epoch=null uncertain_slow uncertain_fast
+        local coverage reader_dropped=null backlog_uncertain=false reader_epoch=null uncertain_slow uncertain_fast session_epoch=null session_gap=false
+        if [ -r "$STATE/session-epoch" ];then
+          read -r session_epoch < "$STATE/session-epoch"
+          if valid_uuid "$session_epoch";then session_epoch="\"$session_epoch\"";else session_epoch=null;fi
+        fi
+        [ ! -e "$STATE/session-gap" ] || session_gap=true
         coverage=$(v2_coverage_read snapshot) || return 1
         uncertain_slow=$(v2_slow_uncertain_json) && uncertain_fast=$(v2_attempt_uncertain_json fast) || return 1
         total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
@@ -1019,7 +1031,7 @@ v2_capture_slow() {
           if valid_uuid "$reader_epoch";then reader_epoch="\"$reader_epoch\"";else reader_epoch=null;fi
         fi
         [ ! -e "$STATE/log-backlog-uncertain" ] || backlog_uncertain=true
-        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,"reader_epoch":%s,"uncertain_slow_streams":%s,"uncertain_fast_streams":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "$reader_epoch" "$uncertain_slow" "$uncertain_fast" "${coverage#\{}" > "$STATE/v2-health.json"
+        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,"reader_epoch":%s,"session_epoch":%s,"session_gap_uncertain":%s,"uncertain_slow_streams":%s,"uncertain_fast_streams":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "$reader_epoch" "$session_epoch" "$session_gap" "$uncertain_slow" "$uncertain_fast" "${coverage#\{}" > "$STATE/v2-health.json"
         path="$STATE/v2-health.json";stamp='@.source_uptime_s';;
       *)return 1;;
     esac
@@ -1207,19 +1219,20 @@ v2_import_logs() {
       reserved=$((seq+1))
       read -r event < /proc/sys/kernel/random/uuid || return 1
       v2_log_cursor "$done" "$reserved" "$event" || return 1
-      stream=unknown
+      stream=unknown;severity=;uptime_s=;service=;message=;count=;first_at=;last_at=
       if parse_json "$record";then
         json_get_vars severity uptime_s service message count first_at last_at
         case "$severity" in 0|1|2|3)stream=critical;;4|5|6|7)stream=logs;;esac
       fi
       if [ "$stream" = unknown ];then
+        : > "$STATE/log-backlog-uncertain" || return 1
         v2_log_failed "$done" "$reserved" "$event" unknown || return 1
       else
         source=$(v2_ms "$uptime_s")
-        if ! v2_uint "$source" || [ -z "$message" ];then
+        if ! v2_uint "$source" || [ -z "$message" ] || ! v2_uint "$count" || [ "$count" -lt 1 ] || [ "$count" -gt 1000000 ];then
+          : > "$STATE/log-backlog-uncertain" || return 1
           v2_log_failed "$done" "$reserved" "$event" "$stream" || return 1
         else
-          v2_uint "$count" && [ "$count" -ge 1 ] && [ "$count" -le 1000000 ] || count=1
           detail=$(v2_log_detail full) || return 1
           v2_emit "$stream" "$source" null valid ",\"detail\":$detail"
           rc=$?
@@ -1298,35 +1311,34 @@ v2_structural_emit() {
 }
 v2_structural_scan() {
     # Read only existing allowlisted collectors; no command/config upload.
-    collect_inventory
-    collect_kernel_capabilities
-    collect_sqm_config
+    rm -f "$STATE/inventory.json" "$STATE/kernel-capabilities.last" "$STATE/sqm-config.last" "$STATE/router-timezone" || return 1
+    collect_inventory && collect_kernel_capabilities && collect_sqm_config
 }
 v2_structural_finish() {
     local payload zone
     if [ -s "$STATE/inventory.json" ];then
       IFS= read -r payload < "$STATE/inventory.json"
-      v2_structural_emit inventory "$payload" || v2_drop structural
+      v2_structural_emit inventory "$payload" || { v2_drop structural || return 1; }
     fi
     if [ -s "$STATE/kernel-capabilities.last" ];then
       IFS= read -r payload < "$STATE/kernel-capabilities.last"
-      v2_structural_emit capabilities "$payload" || v2_drop structural
+      v2_structural_emit capabilities "$payload" || { v2_drop structural || return 1; }
     fi
     if [ -s "$STATE/sqm-config.last" ];then
       IFS= read -r payload < "$STATE/sqm-config.last"
-      v2_structural_emit sqm_config "$payload" || v2_drop structural
+      v2_structural_emit sqm_config "$payload" || { v2_drop structural || return 1; }
     fi
     if [ -s "$STATE/router-timezone" ];then
       read -r zone < "$STATE/router-timezone"
-      case "$zone" in ''|*[!a-zA-Z0-9_+/-]*) ;;*)v2_structural_emit timezone "{\"zone\":\"$zone\"}" || v2_drop structural;;esac
+      case "$zone" in ''|*[!a-zA-Z0-9_+/-]*) ;;*)v2_structural_emit timezone "{\"zone\":\"$zone\"}" || { v2_drop structural || return 1; };;esac
     fi
     if [ -s "$STATE/packages.json" ];then
       IFS= read -r payload < "$STATE/packages.json"
-      v2_structural_emit package_dependencies "$payload" || v2_drop structural
+      v2_structural_emit package_dependencies "$payload" || { v2_drop structural || return 1; }
     fi
     # Generated policy rows are fixed identifiers and validated integers.
     payload=$(awk -v rev="${policy_revision:-0}" 'BEGIN{printf "{\"revision\":%s,\"streams\":{",rev} {printf "%s\"%s\":{\"publish_ms\":%s,\"sample_ms\":%s,\"points\":%s}",sep,$1,$2,$3,$4;sep=","}END{print "}}"}' "$STATE/policies")
-    v2_structural_emit cadence "$payload" || v2_drop structural
+    v2_structural_emit cadence "$payload" || { v2_drop structural || return 1; }
 }
 
 # Poll only following successful transport, with explicit local opt-in.
@@ -1484,7 +1496,7 @@ v2_refresh_private_consent() {
     fi
     if [ "$revoke_logs" = 1 ];then
       logs_enabled=0
-      stop_logs || return 1
+      v2_stop_logs || return 1
       : > "$STATE/log-backlog-uncertain" || return 1
       v2_purge_streams logs || return 1
       last_error=local_log_consent_changed
@@ -1494,6 +1506,103 @@ v2_refresh_private_consent() {
     backoff=5;next_send=0
 }
 
+# Launch a single supervisor before either reader. It owns the existing
+# tick loop and inherited lock. Each reader publishes its identity before
+# opening the FIFO, then checks its supervisor and main process. If the
+# supervisor dies, the main process can clean its recorded readers.
+v2_process_identity() {
+    local stat fields
+    v2_uint "$1" && [ "$1" -gt 0 ] || return 1
+    IFS= read -r stat < "/proc/$1/stat" || return 1
+    fields=${stat##*) };set -- $fields
+    [ "$#" -ge 20 ] && [ "$1" != Z ] && [ "$1" != X ] || return 1
+    shift 19
+    v2_uint "$1" || return 1
+    printf '%s\n' "$1"
+}
+v2_same_process() {
+    local identity
+    identity=$(v2_process_identity "$1" 2>/dev/null) && [ "$identity" = "$2" ]
+}
+v2_reader_identity() {
+    # Read /proc/self in this shell, not a command substitution ($$ is
+    # inherited by BusyBox subshells). Record PID and start ticks.
+    local kind="$1" stat pid fields
+    IFS= read -r stat < /proc/self/stat || return 1
+    pid=${stat%% *};fields=${stat##*) };set -- $fields
+    [ "$#" -ge 20 ] || return 1;shift 19
+    v2_uint "$pid" && v2_uint "$1" || return 1
+    printf '%s %s\n' "$pid" "$1" > "$STATE/reader-$kind.new" &&
+      mv "$STATE/reader-$kind.new" "$STATE/reader-$kind"
+}
+v2_reader_cleanup() {
+    local kind pid identity
+    for kind in awk logread;do
+      if [ -r "$STATE/reader-$kind" ];then
+        read -r pid identity < "$STATE/reader-$kind" &&
+          v2_same_process "$pid" "$identity" && kill -KILL "$pid" 2>/dev/null || :
+      fi
+    done
+}
+v2_reader_logread() { TZ=UTC0 exec logread -f; }
+v2_reader_worker() (
+    local kind="$1"
+    v2_reader_identity "$kind" || exit 1
+    v2_same_process "$supervisor_pid" "$supervisor_identity" &&
+      v2_same_process "$owner_pid" "$owner_identity" || exit 1
+    exec 8>&-
+    case "$kind" in
+      awk)exec awk -v stream=1 -v spool="$STATE/logs" -v threshold="$log_severity" -v budget=100 \
+        -v addresses=0 -v private_v2=1 -v no_wall=1 -v dropfile="$STATE/log-dropped" -f "$LIB/logs.awk" < "$STATE/logpipe";;
+      logread)v2_reader_logread > "$STATE/logpipe" 2>/dev/null;;
+      *)exit 1;;
+    esac
+)
+v2_reader_supervisor() (
+    local supervisor_pid supervisor_identity reader_pid reader_identity logger_pid logger_identity
+    v2_reader_identity supervisor || exit 1
+    read -r supervisor_pid supervisor_identity < "$STATE/reader-supervisor" || exit 1
+    trap 'v2_reader_cleanup' EXIT
+    trap 'exit 1' PIPE INT TERM
+    v2_same_process "$owner_pid" "$owner_identity" || exit 1
+    # Open read/write so child FIFO open cannot wedge startup.
+    # All workers close the inherited copy before exec.
+    exec 8<> "$STATE/logpipe" || exit 1
+    v2_reader_worker awk & reader_pid=$!
+    v2_reader_worker logread & logger_pid=$!
+    reader_identity=$(v2_process_identity "$reader_pid") &&
+      logger_identity=$(v2_process_identity "$logger_pid") || exit 1
+    while sleep 5;do
+      v2_same_process "$owner_pid" "$owner_identity" &&
+      v2_same_process "$reader_pid" "$reader_identity" &&
+      v2_same_process "$logger_pid" "$logger_identity" || exit 1
+      # A stuck reader cannot indefinitely block the supervisor.
+      timeout 2 sh -c 'printf "__NICX_TICK__\n" >&8' || exit 1
+    done
+)
+v2_stop_logs() {
+    stop_logs || return 1
+    v2_reader_cleanup
+    rm -f "$STATE/reader-awk" "$STATE/reader-logread" "$STATE/reader-supervisor" \
+      "$STATE/reader-awk.new" "$STATE/reader-logread.new" "$STATE/reader-supervisor.new"
+}
+v2_start_logs() {
+    local owner_pid=$$ owner_identity
+    owner_identity=$(v2_process_identity "$owner_pid") || return 1
+    rm -f "$STATE/logpipe" "$STATE/reader-awk" "$STATE/reader-logread" "$STATE/reader-supervisor" || return 1
+    mkfifo -m 600 "$STATE/logpipe" || return 1
+    v2_reader_supervisor & log_pid=$!
+    logread_pid=;tick_pid=
+}
+v2_session_begin() {
+    local epoch
+    if [ -e "$STATE/session-epoch" ];then
+      : > "$STATE/session-gap" || return 1
+    fi
+    read -r epoch < /proc/sys/kernel/random/uuid && valid_uuid "$epoch" || return 1
+    printf '%s\n' "$epoch" > "$STATE/session-epoch.new" &&
+      mv "$STATE/session-epoch.new" "$STATE/session-epoch"
+}
 v2_main() {
     # Use a separate RAM namespace, but share the agent kernel lock.
     local root="$STATE" last_error= last_http=0
@@ -1502,7 +1611,7 @@ v2_main() {
     STATE="$root/v2";load_config
     [ "$enabled" = 1 ] && valid_endpoint "$endpoint" && valid_uuid "$device_id" || exit 1
     read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
-    v2_init || exit 1
+    v2_init && v2_session_begin || exit 1
     local whole_state_limit=$((buffer_kb*1024)) spool_ceiling=$queue_limit
     : > "$STATE/limits";: > "$STATE/policies"
     local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 next_consent=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
@@ -1519,7 +1628,7 @@ v2_main() {
     privacy_addresses=0
     mkdir -p "$root/lock" || exit 1
     printf '%s\n' "$$" > "$root/lock/pid" || exit 1
-    trap 'terminate_roots "$send_pid" "$slow_pid" "$log_pid" "$logread_pid" "$tick_pid";rm -f "$root/lock/pid" "$STATE/auth" "$STATE/logpipe"' EXIT
+    trap 'terminate_roots "$send_pid" "$slow_pid";v2_stop_logs;rm -f "$root/lock/pid" "$STATE/auth" "$STATE/logpipe"' EXIT
     trap 'exit 0' INT TERM
     # The previous reader may have died with unflushed groups even if
     # current.tmp is absent. Keep uncertainty for this producer scope.
@@ -1527,12 +1636,13 @@ v2_main() {
       : > "$STATE/log-backlog-uncertain" || exit 1
     fi
     rm -f "$STATE/log-dropped" "$STATE/log-dropped.new" "$STATE/log-reader-epoch" || exit 1
-    if [ "$logs_enabled" = 1 ];then
+    if v2_log_consent;then
       rm -f "$STATE/logs/current.tmp" || exit 1
       read -r reader_epoch < /proc/sys/kernel/random/uuid || exit 1
       printf '%s\n' "$reader_epoch" > "$STATE/log-reader-epoch" || exit 1
-      start_logs || exit 1
+      v2_start_logs || exit 1
     else
+      logs_enabled=0
       v2_purge_streams logs || exit 1
     fi
     remote_v2_diagnostics=0
@@ -1549,9 +1659,9 @@ v2_main() {
         v2_refresh_private_consent || exit 1
         next_consent=$((now+5000))
       fi
-      if [ -n "$slow_pid" ] && ! kill -0 "$slow_pid" 2>/dev/null;then
+      if [ -n "$slow_pid" ] && ! child_alive "$slow_pid";then
         if wait "$slow_pid";then
-          if [ "$slow_stream" = structural ];then v2_structural_finish;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture";v2_drop diagnostics; };else v2_finish_slow "$slow_stream" || v2_failed_slow "$slow_stream" || exit 1;fi
+          if [ "$slow_stream" = structural ];then v2_structural_finish || exit 1;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" && v2_drop diagnostics || exit 1; };else v2_finish_slow "$slow_stream" || v2_failed_slow "$slow_stream" || exit 1;fi
         else
           [ "$slow_stream" != diagnostics ] || rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
           v2_failed_slow "$slow_stream" || exit 1
@@ -1586,14 +1696,14 @@ v2_main() {
         (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
       fi
       if [ "$logs_enabled" = 1 ];then
-        if ! kill -0 "$log_pid" 2>/dev/null || ! kill -0 "$logread_pid" 2>/dev/null || ! kill -0 "$tick_pid" 2>/dev/null;then
+        if ! child_alive "$log_pid";then
           : > "$STATE/log-backlog-uncertain" || exit 1
           exit 1
         fi
       fi
       v2_import_logs || exit 1
       v2_now
-      if [ -n "$send_pid" ] && ! kill -0 "$send_pid" 2>/dev/null;then
+      if [ -n "$send_pid" ] && ! child_alive "$send_pid";then
         local completed=0 recovery_rc=1
         if wait "$send_pid";then
           if [ "$recovery" = 1 ];then
@@ -1625,8 +1735,9 @@ v2_main() {
             v2_purge_diagnostics || exit 1
             recover_requested=0;backoff=5;last_error=local_diagnostic_consent_changed
           elif [ "$last_http" = 0 ] && [ "$refusal" = local_log_consent_changed ];then
-            terminate_roots "$log_pid" "$logread_pid" "$tick_pid"
-            log_pid=;logread_pid=;tick_pid=;logs_enabled=0
+            v2_stop_logs || exit 1
+            logs_enabled=0
+            : > "$STATE/log-backlog-uncertain" || exit 1
             v2_purge_streams logs || exit 1
             recover_requested=0;backoff=5;last_error=local_log_consent_changed
           fi

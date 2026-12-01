@@ -909,6 +909,19 @@ sqm.unrelated.interface='secret'
             if not addresses:self.assertNotIn('192.0.2.25',raw)
             self.assertEqual(sum(json.loads(row)['count'] for row in raw.splitlines()),6)
 
+    def test_v2_reader_suppresses_dns_and_alternate_secrets_and_unproven_wall_time(self):
+        prefix='Wed Nov 25 10:00:00 2026 daemon.err '
+        data=''.join(prefix+line+'\n' for line in [
+            'AdGuardHome: upstream lookup private.example','unbound: query private.example',
+            'kernel: refresh_token=fixture','kernel: SSID=private-network',
+            'kernel: sb_secret_fixture','kernel: ghp_fixture',
+            'kernel: ordinary queue failure'])
+        rows=[json.loads(x) for x in self.run_awk('logs.awk',data,uptime=50,threshold=7,synced=1,private_v2=1,no_wall=1).splitlines()]
+        self.assertEqual(sum(r['count'] for r in rows),5)
+        self.assertTrue(all(r['first_at'] is None and r['last_at'] is None for r in rows))
+        self.assertEqual({r['message'] for r in rows},{'[credential-bearing log redacted]','ordinary queue failure'})
+        self.assertNotIn('private',json.dumps(rows))
+
     def test_log_json_escapes_and_ipv6_redaction(self):
         line = 'Wed Nov 25 10:00:00 2026 daemon.err test: peer 2001:db8::42 says "failed" at C:\\tmp\\name\n'
         row = json.loads(self.run_awk('logs.awk', line, uptime=10, threshold=7, budget=100))
