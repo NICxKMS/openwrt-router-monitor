@@ -192,8 +192,8 @@ begin
      else
       insert into monitor_v2.traffic_intervals values(d,b,start_at,src,role_name);
      end if;
-     perform monitor_v2.account_traffic(d,b,start_at,src,(role_row->>'rx_bytes_delta')::numeric,(role_row->>'tx_bytes_delta')::numeric,case when quality='synchronized' then wall_start end,case when quality='synchronized' then observed end,ts,role_name);
     end loop;
+    perform monitor_v2.account_traffic_scopes(d,b,start_at,src,scopes,case when quality='synchronized' then wall_start end,case when quality='synchronized' then observed end,ts);
    end if;
   end if;
   idx:=null;sid:=null;

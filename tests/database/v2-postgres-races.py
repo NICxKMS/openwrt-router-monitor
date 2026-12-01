@@ -846,10 +846,24 @@ class PostgreSQLRaces(unittest.TestCase):
         # No owner-visible mutation path was introduced by packing.
         self.sql("set role authenticated;"+store('wan','1','1',90000),role=False,error='permission denied')
 
+    def test_packed_bucket_concurrent_scopes_preserve_presence_and_exact_bytes(self):
+        d=literal(self.device);b=literal(self.boot)
+        start="date_trunc('hour',now())-interval '1 day'"
+        def account(scope,rx,tx):
+            return f"select monitor_v2.account_traffic({d},{b},0,10000,{rx},{tx},{start},{start}+interval '10 seconds',now(),{literal(scope)})"
+        self.race(account('wan','0','null'),account('usbwan','null','18446744073709551615'))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}"),'1')
+        self.assertEqual(self.sql(f"select scope,rx_bytes::text,tx_bytes::text,rx_count,tx_count from monitor_v2.traffic_buckets where device_id={d} order by scope"),'usbwan|0|18446744073709551615|0|1\nwan|0|0|1|0')
+        self.assertEqual(self.sql(f"select (combined is null)::text from monitor_v2.traffic_bucket_sets where device_id={d}"),'true')
+        for user,n in [(self.owner,2),(uid(),0)]:
+            self.assertEqual(self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(user)};select count(*) from monitor_v2.traffic_buckets where device_id={d}",role=False),str(n))
+            self.assertEqual(self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(user)};select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}",role=False),str(n//2))
+        self.sql("set role authenticated;"+account('combined','1','1'),role=False,error='permission denied')
+
     def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
         # Audit the actual catalog, not SQL text or a few representative RPCs.
         tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
-          'name',c.relname,'rls',c.relrowsecurity,
+          'name',c.relname,'rls',c.relrowsecurity or (c.relname='traffic_buckets' and c.relkind='v' and coalesce(c.reloptions @> array['security_invoker=true'],false)),
           'anon',has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                  or has_any_column_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,REFERENCES'),
           'owner_read',has_table_privilege('authenticated',c.oid,'SELECT') or has_any_column_privilege('authenticated',c.oid,'SELECT'),
@@ -860,7 +874,7 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertTrue(all(t['rls'] and not t['anon'] and not t['owner_write'] for t in tables),tables)
         self.assertEqual({t['name'] for t in tables if t['owner_read']},{
             'devices','producers','receipts','observations','observation_blocks','structural_versions',
-            'traffic_intervals','traffic_buckets','traffic_boundary','traffic_unallocated','billing_policies',
+            'traffic_intervals','traffic_buckets','traffic_bucket_sets','traffic_boundary','traffic_unallocated','billing_policies',
             'device_live','collector_latest','structural_latest','diagnostic_requests','metric_rollups',
             'alert_rules','alert_incidents'})
         functions=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(

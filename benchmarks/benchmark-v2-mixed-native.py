@@ -180,15 +180,28 @@ def populate_horizons(device, owner, scopes, expected):
     # Values are decimal byte counts, with combined equal to the sum of
     # present roles; interval lengths partition a quarter-hour.
     weight="case scope when 'combined' then "+str(len(scopes)-1)+" else 1 end"
-    added=H.sql(f"""with inserted as (
-      insert into monitor_v2.traffic_buckets(device_id,bucket,rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms,scope,rx_wall,tx_wall)
-      select {d},at,1234567*({weight}),765432*({weight}),89,89,890000,890000,scope,
-       int4multirange(int4range(5000,895000)),int4multirange(int4range(5000,895000))
-      from generate_series({bounds}) at cross join {scope_rows} scope
-      on conflict do nothing returning scope,rx_bytes,tx_bytes
-    ) select coalesce(jsonb_object_agg(scope,jsonb_build_array(rx,tx,n)),'{{}}') from
-      (select scope,sum(rx_bytes) rx,sum(tx_bytes) tx,count(*) n from inserted group by scope) s""",role=False)
-    bucket_totals=json.loads(added)
+    packed_buckets=H.sql("select to_regclass('monitor_v2.traffic_bucket_sets') is not null",role=False)=='t'
+    if packed_buckets:
+        def slot(scope):
+            if scope not in scopes:return 'null'
+            factor=len(scopes)-1 if scope=='combined' else 1
+            return f"row({1234567*factor},{765432*factor},89,89,890000,890000,int4multirange(int4range(5000,895000)),int4multirange(int4range(5000,895000)),false,false)::monitor_v2.bucket_value"
+        n=int(H.sql(f"""with inserted as (
+          insert into monitor_v2.traffic_bucket_sets(device_id,bucket,combined,wan,usbwan)
+          select {d},at,{slot('combined')},{slot('wan')},{slot('usbwan')}
+          from generate_series({bounds}) at on conflict do nothing returning 1
+        ) select count(*) from inserted""",role=False))
+        bucket_totals={scope:[n*1234567*(len(scopes)-1 if scope=='combined' else 1),n*765432*(len(scopes)-1 if scope=='combined' else 1),n] for scope in scopes}
+    else:
+        added=H.sql(f"""with inserted as (
+          insert into monitor_v2.traffic_buckets(device_id,bucket,rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms,scope,rx_wall,tx_wall)
+          select {d},at,1234567*({weight}),765432*({weight}),89,89,890000,890000,scope,
+           int4multirange(int4range(5000,895000)),int4multirange(int4range(5000,895000))
+          from generate_series({bounds}) at cross join {scope_rows} scope
+          on conflict do nothing returning scope,rx_bytes,tx_bytes
+        ) select coalesce(jsonb_object_agg(scope,jsonb_build_array(rx,tx,n)),'{{}}') from
+          (select scope,sum(rx_bytes) rx,sum(tx_bytes) tx,count(*) n from inserted group by scope) s""",role=False)
+        bucket_totals=json.loads(added)
     fixture_boot=lit(str(uuid.uuid4()))
     packed=H.sql("select count(*) from information_schema.columns where table_schema='monitor_v2' and table_name='traffic_boundary' and column_name='wan_rx_bytes'",role=False)=='1'
     if packed:

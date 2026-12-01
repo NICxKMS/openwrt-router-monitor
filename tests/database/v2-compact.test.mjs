@@ -314,7 +314,7 @@ test('monthly and billing-cycle views share one ledger, independent of selection
   ['2026-12-07T18:30:00Z','700','70'], // Dec 8 local
  ];
  for(const [at,rx,tx] of entries)await q(
-  'insert into monitor_v2.traffic_buckets(device_id,bucket,rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms) values($1,$2,$3,$4,1,1,10000,10000)',
+  "insert into monitor_v2.traffic_bucket_sets(device_id,bucket,combined) values($1,$2,row($3::numeric,$4::numeric,1,1,10000::bigint,10000::bigint,'{}'::int4multirange,'{}'::int4multirange,false,false)::monitor_v2.bucket_value)",
   [separate,at,rx,tx]);
  const summary=async(mode,ref='2026-11-30T12:00:00Z',rev=null)=>(await q(
   'select monitor_v2.monthly_usage_summary($1,$2,$3,$4) result',[separate,mode,ref,rev]))[0].result;
@@ -1055,15 +1055,16 @@ test('scoped ledger maintenance respects per-table limits even when keys share a
  await q("update monitor_v2.boot_anchors set estimated_boot_at=now()-interval '500 days' where device_id=$1",[d]);
  for(const scope of ['combined','wan','usbwan']){
   await q("insert into monitor_v2.traffic_intervals values($1,$2,0,10000,$3)",[d,b,scope]);
-  await q("insert into monitor_v2.traffic_buckets(device_id,bucket,scope) values($1,'2024-01-01 UTC'::timestamptz,$2)",[d,scope]);
+  await q("select monitor_v2.account_traffic($1,$2,0,10000,1,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',now(),$3)",[d,b,scope]);
   await q("insert into monitor_v2.traffic_unallocated(device_id,received_day,scope) values($1,current_date-500,$2)",[d,scope]);
   await q("select monitor_v2.store_boundary($1,$2,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',10000,1,null,$3)",[d,b,scope]);
  }
  await db.exec('set role service_role');
  const result=(await q('select monitor_v2.reclaim($1,1) result',[d]))[0].result;
  for(const k of ['traffic_guards','billing_buckets','billing_boundaries','unallocated_days'])assert.equal(result[k],1,k);
- for(const table of ['traffic_intervals','traffic_buckets','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
- // The physical packed boundary row has one expiry time for all scopes.
+ for(const table of ['traffic_intervals','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
+ assert.equal((await q("select count(*)::int n from monitor_v2.traffic_buckets where device_id=$1",[d]))[0].n,0);
+ // Physical packed bucket and boundary rows have one expiry time for all scopes.
  assert.equal((await q('select count(*)::int n from monitor_v2.traffic_boundary where device_id=$1',[d]))[0].n,0);
 });
 

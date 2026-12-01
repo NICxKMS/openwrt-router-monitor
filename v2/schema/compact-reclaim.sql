@@ -114,9 +114,9 @@ begin
  where (t.device_id,t.boot_id,t.start_ms,t.scope)=(v.device_id,v.boot_id,v.start_ms,v.scope);
  get diagnostics guards=row_count;
  with victims as (
-  select bucket,scope from monitor_v2.traffic_buckets where device_id=p_device and bucket+interval '15 minutes'<ts-interval '400 days'
-  order by bucket,scope limit p_limit
- ) delete from monitor_v2.traffic_buckets t using victims v where t.device_id=p_device and t.bucket=v.bucket and t.scope=v.scope;
+  select bucket from monitor_v2.traffic_bucket_sets where device_id=p_device and bucket+interval '15 minutes'<ts-interval '400 days'
+  order by bucket limit p_limit
+ ) delete from monitor_v2.traffic_bucket_sets t using victims v where t.device_id=p_device and t.bucket=v.bucket;
  get diagnostics buckets=row_count;
  with victims as (
   select boot_id,start_ms,duration_ms,start_at,end_at from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
