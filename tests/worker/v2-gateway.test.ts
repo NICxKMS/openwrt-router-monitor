@@ -172,8 +172,8 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
   expect((await q('select count(*)::int n from monitor_v2.observations'))[0].n).toBe(2);
   expect((await q('select sum(rx_bytes)::text bytes from monitor_v2.traffic_unallocated'))[0].bytes).toBe('18446744073709551615');
-  const blocks=(await q('select items from monitor_v2.observation_blocks'))[0].items as {detail:unknown}[];
-  expect(blocks[0].detail).toEqual({severity:5,service:'kernel',message:'client [mac] password=[redacted]'});
+  const blocks=(await q('select items from monitor_v2.observation_blocks'))[0].items as unknown[];
+  expect(blocks).toEqual([{severity:5,service:'kernel',message:'client [mac] password=[redacted]'}]);
   const altered={...batch,sent_uptime_ms:61000};
   expect((await app.fetch(request('telemetry',altered),env)).status).toBe(400);
   expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
