@@ -57,7 +57,7 @@ The sample average remains available independently.
 ## Experimental V2 reliability boundary
 
 Native PostgreSQL 18.6 concurrency and targeted host BusyBox SIGKILL tests
-now pass (60e68ef). This does not establish hosted PostgREST, whole-loop or
+now pass (e817ad8). This does not establish hosted PostgREST, whole-loop or
 actual-device failure behavior. Consent opt-out on restart cannot recall
 previously submitted private data; it preserves non-private observations
 with unchanged identities rather than deleting entire mixed batches.
@@ -68,7 +68,7 @@ V2 report for the remaining accounting, collector, UI and release gates.
 
 ### V2 coverage counters
 
-The 1323999 candidate distinguishes per-stream missed slots, collection
+The a927e62 candidate distinguishes per-stream missed slots, collection
 failures, evictions, privacy discards, backend rejections and fenced
 discards. Counts are cumulative best-effort RAM-scope snapshots, not
 per-period losses, verified completeness or guaranteed delivery. Ordinary
@@ -83,7 +83,7 @@ and stronger clock provenance remain unimplemented.
 
 ### V2 WAN/USB scope limitations
 
-The ebca0b4 candidate accounts for the fixed wan and usbwan roles
+The 7c20ef4 candidate accounts for the fixed wan and usbwan roles
 separately, including continuous intervals lost from incomplete combined
 measurements. Combined totals still exclude incomplete aggregate intervals.
 Never sum combined and role ledgers; they overlap. A shared index within
@@ -98,7 +98,7 @@ storage and write churn require sustained measurement before release.
 
 ### V2 clock evidence limitations
 
-The 5290fbc candidate uses boot-bound NTP event evidence with a
+The 903eacd candidate uses boot-bound NTP event evidence with a
 30-minute expiry, two-second offset/duration consistency tolerance and
 two-minute server-estimated boot timeline tolerance. A clock step,
 stale evidence or missing proof excludes otherwise valid traffic bytes
@@ -111,7 +111,7 @@ interval sums, not unique wall-clock coverage or selected-month gaps.
 
 ### V2 unique wall coverage limitations
 
-The 0149ea5 candidate unions reported wall intervals with inward
+The 0c5bc09 candidate unions reported wall intervals with inward
 millisecond rounding and a 16-fragment cap per direction per scope
 bucket. Fragmentation can understate coverage; the sticky flag
 discloses that limitation without changing byte totals. The elapsed
@@ -124,7 +124,7 @@ indexes, not entire database storage or steady-state bloat.
 
 ### V2 collector quality limitations
 
-The dcf22c7 candidate validates five additional collector families and
+The 9734f14 candidate validates five additional collector families and
 removes recognized sensitive dictionary keys. Generic detail, structural
 and diagnostic content still uses best-effort redaction, not a complete
 privacy proof. Failure markers can themselves be lost under pressure;
@@ -136,7 +136,7 @@ deployment. No new storage layout or sustained performance claim.
 
 ### V2 rich collector checkpoint
 
-The bc3f12e candidate adds five more typed rich collector projections.
+The e222c00 candidate adds five more typed rich collector projections.
 The SQM/CAKE budget fallback can omit detail to preserve an explicit
 unavailable observation rather than silently reject an oversized item.
 Actual populated device fixtures, remaining collector budgets, hardware
@@ -145,7 +145,7 @@ accessibility remain unverified. Targeted axe results are not a full audit.
 
 ### V2 pressure/hardware and resource evidence
 
-The d487387 candidate completes typed rich periodic family projections,
+The 16d30af candidate completes typed rich periodic family projections,
 but does not prove target-device source correctness, full event privacy,
 or full dashboard parity. Oversized slow measurements may yield a
 bounded unavailable marker at the source timestamp; marker delivery
@@ -155,7 +155,7 @@ retained WAL, long-term mixed-ingest bloat or hosted free-tier headroom.
 
 ### V2 core/structural and notification checkpoint
 
-The 59725d4 candidate adds all periodic and structural contracts. Remote
+The affa829 candidate adds all periodic and structural contracts. Remote
 diagnostic snapshots and free-text privacy remain incomplete. The slow
 failure journal guarantees idempotent ledger recovery for a published RAM
 journal, not marker delivery, power-loss persistence or crash-exact ordinary
