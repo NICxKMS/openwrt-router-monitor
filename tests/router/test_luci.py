@@ -10,6 +10,22 @@ VIEW = ROOT/'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources/view/n
 
 @unittest.skipUnless(shutil.which('node'), 'requires host Node for LuCI source evaluation')
 class LuciCopy(unittest.TestCase):
+    def test_v2_schedule_preview_counts_distinct_deadlines(self):
+        script=r'''
+const source=require('fs').readFileSync(process.argv[1],'utf8');
+const prefix=source.slice(0,source.indexOf('return view.extend('));
+const preview=new Function('rpc','ui','E','_',prefix+';return previewV2Cadence;')({declare:()=>()=>{}},{},()=>{},s=>s);
+const rows=[['cpu',10,60,5,300],['wifi',30,120,30,900],['memory',10,60,5,300]];
+let values={v2_memory_enabled:'0',v2_cpu_points:'5'};
+let x=preview(rows,k=>values[k]);
+if(x.enabled!==2||x.attempts!==10080||x.deadlines!==1440||x.invalid.length)throw Error(JSON.stringify(x));
+values.v2_cpu_publish='61';x=preview(rows,k=>values[k]);
+if(x.deadlines<=1440)throw Error('unaligned deadlines not counted');
+values.v2_cpu_points='999';x=preview(rows,k=>values[k]);
+if(x.invalid.join()!=='cpu')throw Error('invalid schedule not detected');
+'''
+        subprocess.check_call(['node','-e',script,str(VIEW)])
+
     def test_local_status_does_not_treat_partial_service_memory_as_full(self):
         script=r"""
 const source=require('fs').readFileSync(process.argv[1],'utf8');

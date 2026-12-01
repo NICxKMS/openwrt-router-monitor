@@ -24,17 +24,17 @@ describe('experimental V2 gateway',()=>{
  });
  it('registers with scoped schema headers and never passes the raw token',async()=>{
   const f=vi.fn<Fetcher>(async(url,init)=>{
-   expect(String(url)).toBe(env.SUPABASE_URL+'/rest/v1/rpc/register_producer');
+   expect(String(url)).toBe(env.SUPABASE_URL+'/rest/v1/rpc/confirm_registration');
    const h=new Headers(init?.headers);
    expect(h.get('Content-Profile')).toBe('monitor_v2');
    expect(h.get('Accept-Profile')).toBe('monitor_v2');
    expect(h.get('Authorization')).toBeNull();
    expect(h.get('apikey')).toBe(env.SUPABASE_SECRET_KEY);
    expect(init?.redirect).toBe('manual');
-   expect(JSON.parse(String(init?.body))).toEqual({p_token_hash:await sha256(token),p_device:device,p_boot:boot,p_producer:producer,p_uptime_ms:60000});
+   expect(JSON.parse(String(init?.body))).toEqual({p_token_hash:await sha256(token),p_device:device,p_boot:boot,p_producer:producer,p_uptime_ms:60000,p_challenge:batchId});
    return Response.json({active:true,producer_key:'123'});
   });
-  const r=await createApp(f).fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000}),env);
+  const r=await createApp(f).fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000,challenge:batchId}),env);
   expect(r.status).toBe(200);expect(await r.json()).toEqual({schema_version:2,active:true,producer_key:'123'});
  });
  it('uses identical sanitized RPC input for JSON and gzip, preserving exact counter strings',async()=>{
@@ -104,8 +104,10 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   const app=createApp(async(url,init)=>{
    const body=JSON.parse(String(init?.body));
    try{
-    const rows=String(url).endsWith('/register_producer')
-     ?await q('select monitor_v2.register_producer($1,$2,$3,$4,$5) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_uptime_ms])
+    const rows=String(url).endsWith('/prepare_registration')
+     ?await q('select monitor_v2.prepare_registration($1,$2,$3,$4,$5) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_uptime_ms])
+     :String(url).endsWith('/confirm_registration')
+     ?await q('select monitor_v2.confirm_registration($1,$2,$3,$4,$5,$6) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_uptime_ms,body.p_challenge])
      :String(url).endsWith('/recover_batch')
       ?await q('select monitor_v2.recover_batch($1,$2,$3,$4,$5) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_batch_id])
       :await q('select monitor_v2.ingest($1,$2::jsonb) result',[body.p_token_hash,JSON.stringify(body.p_batch)]);
@@ -117,7 +119,10 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
     return Response.json({code:e.code,message:e.message},{status:400});
    }
   });
-  const hello=await app.fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000}),env);
+  const registration={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000};
+  const prepared=await app.fetch(request('registration-challenge',registration),env);
+  expect(prepared.status).toBe(200);
+  const hello=await app.fetch(request('register',{...registration,...await prepared.json()}),env);
   expect(hello.status).toBe(200);
   loseAck=true;
   expect((await app.fetch(request('telemetry',batch,token,true),env)).status).toBe(503);

@@ -80,6 +80,54 @@ end $$;
 revoke execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint) from public,anon,authenticated;
 grant execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint) to service_role;
 
+-- A fresh challenge binds registration to the active generation observed
+-- by the server at challenge creation. Delayed confirmations cannot replace
+-- a generation registered in the meantime. One outstanding challenge/device.
+create table monitor_v2.registration_challenges(
+ device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
+ challenge uuid not null,boot_id uuid not null,producer_id uuid not null,
+ expected_active bigint,uptime_ms bigint not null,issued_at timestamptz not null
+);
+alter table monitor_v2.registration_challenges enable row level security;
+revoke all on monitor_v2.registration_challenges from public,anon,authenticated,service_role;
+grant select,insert,update,delete on monitor_v2.registration_challenges to service_role;
+create function monitor_v2.prepare_registration(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz:=statement_timestamp(); c monitor_v2.credentials%rowtype; active bigint; ch uuid:=gen_random_uuid();
+begin
+ if p_device is null or p_boot is null or p_producer is null or p_uptime_ms is null or p_uptime_ms not between 0 and 10000000000000 then raise exception 'invalid registration' using errcode='22023';end if;
+ select * into c from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
+ if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ if c.window_start>ts-interval '1 minute' and c.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
+ update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
+ window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
+ select active_producer_key into active from monitor_v2.device_live where device_id=p_device;
+ insert into monitor_v2.registration_challenges values(p_device,ch,p_boot,p_producer,active,p_uptime_ms,ts)
+ on conflict(device_id) do update set challenge=excluded.challenge,boot_id=excluded.boot_id,producer_id=excluded.producer_id,
+ expected_active=excluded.expected_active,uptime_ms=excluded.uptime_ms,issued_at=excluded.issued_at;
+ return jsonb_build_object('challenge',ch);
+end $$;
+create function monitor_v2.confirm_registration(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint,p_challenge uuid) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz:=statement_timestamp(); r monitor_v2.registration_challenges%rowtype; active bigint; pk bigint;
+begin
+ perform 1 from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
+ if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ select active_producer_key into active from monitor_v2.device_live where device_id=p_device;
+ select id into pk from monitor_v2.producers where device_id=p_device and boot_id=p_boot and producer_id=p_producer;
+ -- A lost confirmation response can never reactivate a retired generation.
+ if pk is not null then return jsonb_build_object('active',pk=active,'producer_key',pk::text);end if;
+ select * into r from monitor_v2.registration_challenges where device_id=p_device;
+ if not found or p_challenge is null or r.challenge<>p_challenge or r.boot_id is distinct from p_boot or r.producer_id is distinct from p_producer
+ or r.expected_active is distinct from active or r.issued_at<ts-interval '60 seconds'
+ or p_uptime_ms is null or p_uptime_ms<r.uptime_ms or p_uptime_ms-r.uptime_ms>90000 then
+  raise exception 'registration challenge expired or superseded' using errcode='40001';end if;
+ delete from monitor_v2.registration_challenges where device_id=p_device;
+ return monitor_v2.register_producer(p_token_hash,p_device,p_boot,p_producer,p_uptime_ms);
+end $$;
+revoke execute on function monitor_v2.prepare_registration(text,uuid,uuid,uuid,bigint),monitor_v2.confirm_registration(text,uuid,uuid,uuid,bigint,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.prepare_registration(text,uuid,uuid,uuid,bigint),monitor_v2.confirm_registration(text,uuid,uuid,uuid,bigint,uuid) to service_role;
+
 -- One write per changed stream in a batch; an inactive producer is allowed
 -- to extend history, never to replace live state. Details stay off live row.
 create function monitor_v2.publish_live(p_device uuid,p_producer bigint,p_commit bigint,p_received timestamptz) returns void
@@ -150,15 +198,17 @@ create table monitor_v2.diagnostic_requests(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  id uuid not null,kind text not null check(kind in ('system','ppe','edma')),
  created_at timestamptz not null,expires_at timestamptz not null,
- producer_key bigint,claimed_ms bigint,completed_at timestamptz,result_seq bigint,cancelled_at timestamptz,
+ producer_key bigint,claimed_ms bigint,completed_at timestamptz,result_seq bigint,cancelled_at timestamptz,failed_at timestamptz,failure_reason text check(failure_reason in ('capture_unavailable','capacity_priority')),
  primary key(device_id,id),
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id),
  check(expires_at>created_at),
  check((producer_key is null)=(claimed_ms is null)),
  check((completed_at is null)=(result_seq is null)),
- check(cancelled_at is null or completed_at is null)
+ check(cancelled_at is null or (completed_at is null and failed_at is null)),
+ check((failed_at is null)=(failure_reason is null)),
+ check(failed_at is null or failure_reason='capture_unavailable' or completed_at is null)
 );
-create index diagnostic_request_open on monitor_v2.diagnostic_requests(device_id,expires_at) where completed_at is null and cancelled_at is null;
+create index diagnostic_request_open on monitor_v2.diagnostic_requests(device_id,expires_at) where completed_at is null and cancelled_at is null and failed_at is null;
 alter table monitor_v2.diagnostic_requests enable row level security;
 revoke all on monitor_v2.diagnostic_requests from public,anon,authenticated,service_role;
 grant select on monitor_v2.diagnostic_requests to authenticated;
@@ -178,7 +228,7 @@ begin
  if found then
   if r.kind<>p_kind then raise exception 'changed diagnostic request' using errcode='22023';end if;
  else
-  if exists(select 1 from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and cancelled_at is null and expires_at>ts)
+  if exists(select 1 from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and cancelled_at is null and failed_at is null and expires_at>ts)
    or (select count(*) from monitor_v2.diagnostic_requests where device_id=p_device and created_at>ts-interval '1 day')>=20
    then raise exception 'diagnostic request quota' using errcode='P0001';end if;
   insert into monitor_v2.diagnostic_requests(device_id,id,kind,created_at,expires_at)
@@ -191,15 +241,19 @@ grant execute on function monitor_v2.request_diagnostic(uuid,uuid,uuid,text) to 
 
 create function monitor_v2.poll_diagnostic(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); pk bigint; r monitor_v2.diagnostic_requests%rowtype;
+declare ts timestamptz:=statement_timestamp(); pk bigint; r monitor_v2.diagnostic_requests%rowtype; c monitor_v2.credentials%rowtype;
 begin
  if p_uptime_ms is null or p_uptime_ms not between 0 and 10000000000000 then raise exception 'invalid diagnostic poll' using errcode='22023';end if;
- perform 1 from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
+ select * into c from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
  select p.id into pk from monitor_v2.device_live l join monitor_v2.producers p on p.id=l.active_producer_key
  where l.device_id=p_device and p.boot_id=p_boot and p.producer_id=p_producer;
  if pk is null then raise exception 'producer not active' using errcode='22023';end if;
- select * into r from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and cancelled_at is null and expires_at>ts order by created_at limit 1;
+ if c.diagnostic_window_start>ts-interval '1 minute' and c.diagnostic_window_count>=10 then raise exception 'diagnostic poll rate limited' using errcode='P0001';end if;
+ update monitor_v2.credentials set diagnostic_window_start=case when diagnostic_window_start<=ts-interval '1 minute' then ts else diagnostic_window_start end,
+ diagnostic_window_count=case when diagnostic_window_start<=ts-interval '1 minute' then 1 else diagnostic_window_count+1 end where device_id=p_device;
+
+ select * into r from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and cancelled_at is null and failed_at is null and expires_at>ts order by created_at limit 1;
  if not found then return jsonb_build_object('request',null);end if;
  if r.producer_key is distinct from pk then
   update monitor_v2.diagnostic_requests set producer_key=pk,claimed_ms=p_uptime_ms where device_id=p_device and id=r.id;
@@ -212,9 +266,9 @@ grant execute on function monitor_v2.poll_diagnostic(text,uuid,uuid,uuid,bigint)
 create function monitor_v2.diagnostic_status(p_device uuid) returns jsonb
 language sql stable security invoker set search_path=pg_catalog as $$
  select coalesce(jsonb_agg(jsonb_build_object('id',id,'kind',kind,'created_at',created_at,'expires_at',expires_at,
- 'status',case when completed_at is not null then 'completed' when cancelled_at is not null then 'cancelled' when expires_at<=statement_timestamp() then 'expired'
+ 'status',case when failed_at is not null then 'failed' when completed_at is not null then 'completed' when cancelled_at is not null then 'cancelled' when expires_at<=statement_timestamp() then 'expired'
  when producer_key is not null then 'claimed' else 'pending' end,
- 'completed_at',completed_at,'producer_key',producer_key::text,'result_seq',result_seq) order by created_at desc),'[]'::jsonb)
+ 'failure_reason',failure_reason,'completed_at',completed_at,'producer_key',producer_key::text,'result_seq',result_seq) order by created_at desc),'[]'::jsonb)
  from (select * from monitor_v2.diagnostic_requests where device_id=p_device order by created_at desc limit 50) r
 $$;
 revoke execute on function monitor_v2.diagnostic_status(uuid) from public,anon;
@@ -229,7 +283,7 @@ begin
  where d.id=p_device and d.owner_id=p_owner for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
  update monitor_v2.diagnostic_requests set cancelled_at=coalesce(cancelled_at,statement_timestamp())
- where device_id=p_device and id=p_id and completed_at is null and (cancelled_at is not null or expires_at>statement_timestamp());
+ where device_id=p_device and id=p_id and completed_at is null and failed_at is null and (cancelled_at is not null or expires_at>statement_timestamp());
  if not found then raise exception 'diagnostic not cancellable' using errcode='22023';end if;
  return jsonb_build_object('ok',true);
 end $$;

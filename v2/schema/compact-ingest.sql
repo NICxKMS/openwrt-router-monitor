@@ -85,6 +85,12 @@ begin
    outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','pruned_identity'));continue;
   end if;
   if shed_ordinary and stream_id<>'traffic' then
+   if stream_id='diagnostics' then
+    update monitor_v2.diagnostic_requests r set failed_at=ts,failure_reason='capacity_priority'
+    where r.device_id=d and r.id=(item->'detail'->>'request_id')::uuid and r.kind=item->'detail'->>'kind'
+    and r.producer_key=pk and r.claimed_ms<=src and r.completed_at is null and r.cancelled_at is null and r.failed_at is null
+    and r.expires_at>ts and exists(select 1 from monitor_v2.device_live l where l.device_id=d and l.active_producer_key=pk);
+   end if;
    outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','capacity_priority'));continue;
   end if;
   -- Anchor cannot move when the service restarts or the same old boot returns.
@@ -144,10 +150,12 @@ begin
    -- Match exactly one unexpired request, claimed by the current producer,
    -- with a capture source at or after claim. Duplicate identities were
    -- handled earlier. This update rolls back if any later insert fails.
-   update monitor_v2.diagnostic_requests r set completed_at=ts,result_seq=n
+   update monitor_v2.diagnostic_requests r set completed_at=ts,result_seq=n,
+    failed_at=case when item->'detail'->'snapshot'->>'status'='unavailable_or_oversize' then ts end,
+    failure_reason=case when item->'detail'->'snapshot'->>'status'='unavailable_or_oversize' then 'capture_unavailable' end
     where r.device_id=d and r.id=(item->'detail'->>'request_id')::uuid
     and r.kind=item->'detail'->>'kind' and r.producer_key=pk and r.claimed_ms<=src
-    and r.completed_at is null and r.cancelled_at is null and r.expires_at>ts
+    and r.completed_at is null and r.cancelled_at is null and r.failed_at is null and r.expires_at>ts
     and exists(select 1 from monitor_v2.device_live l where l.device_id=d and l.active_producer_key=pk);
    if not found then
     outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','diagnostic_request'));continue;

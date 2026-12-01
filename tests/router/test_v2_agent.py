@@ -364,7 +364,7 @@ now_ms=60000;v2_seal || exit 113
         self.assertFalse((self.state/'isolation-limit').exists())
         self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
 
-    def test_recovery_does_not_discard_singleton_accounting(self):
+    def test_recovery_quarantines_singleton_with_explicit_loss(self):
         self.shell(r'''
 v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 118
 now_ms=60000;v2_seal || exit 119
@@ -372,9 +372,32 @@ now_ms=60000;v2_seal || exit 119
         original=(self.state/'pending').read_bytes()
         batch=json.loads(original)
         (self.state/'response').write_text(json.dumps({'schema_version':2,'device_id':batch['device_id'],'batch_id':batch['batch_id'],'abandoned':True}))
-        self.shell('v2_finish_recovery; test "$?" = 2')
-        self.assertEqual((self.state/'pending').read_bytes(),original)
-        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.shell('v2_finish_recovery; test "$?" = 3')
+        self.assertFalse((self.state/'pending').exists())
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
+        self.assertEqual((self.state/'lost').read_text().strip(),'1')
+        self.assertIn(batch['batch_id'],(self.state/'quarantine-last').read_text())
+        self.assertIn('.traffic.',(self.state/'quarantine-last').read_text())
+
+
+    def test_registration_requires_fresh_challenge_before_confirm(self):
+        result=self.shell(r'''
+v2_now(){ now_ms=61000; }
+v2_send(){
+  case "$1" in
+    registration-challenge)
+      printf '{"challenge":"00000000-0000-4000-8000-000000000099"}\n' > "$STATE/response";;
+    register)
+      [ "$(jsonfilter -i "$2" -e '@.challenge')" = 00000000-0000-4000-8000-000000000099 ] || return 1
+      [ "$(jsonfilter -i "$2" -e '@.uptime_ms')" = 61000 ] || return 1
+      printf '{"schema_version":2,"active":true,"producer_key":"1"}\n' > "$STATE/response";;
+    *)return 1;;
+  esac
+}
+now_ms=60000;v2_register || exit 120
+cat "$STATE/registered"
+''')
+        self.assertEqual(result.strip(),'1')
 
 if __name__=='__main__':
     unittest.main()

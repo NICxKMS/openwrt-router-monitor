@@ -94,6 +94,13 @@ Both server and frontend experimental flags remain unset in production.
 Experimental upload recovery uses an authenticated, credential-lock-serialized
 RPC: a committed batch returns its exact receipt; an uncommitted batch is
 fenced before smaller resealing is permitted. No timeout is proof of noncommit.
-Singleton rejection remains pinned for review; auth rejection pauses transport
-until restart. Recovery fences retain nine days, maximum 256 per device.
+Confirmed noncommitted singleton rejection records explicit loss; three
+consecutive isolations pause transport for review. Auth rejection pauses
+transport until restart. Recovery fences retain nine days, maximum 256 per device.
 See the progress report for limitations and release gates.
+
+Registration requires a fresh server challenge and compare-and-set confirmation.
+Update the experimental router and Worker together; old V2 agents cannot
+register with this contract. Diagnostic status includes terminal capture and
+capacity failures; history uses bounded revision deltas for complete ranges.
+See docs/v2-progress.md for remaining trust and resource validation gates.

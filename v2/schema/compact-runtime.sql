@@ -14,6 +14,8 @@ create table monitor_v2.credentials(
  revoked boolean not null default false,
  window_start timestamptz not null default now(),
  window_count integer not null default 0 check(window_count between 0 and 10),
+ diagnostic_window_start timestamptz not null default now(),
+ diagnostic_window_count integer not null default 0 check(diagnostic_window_count between 0 and 10),
  byte_day date not null default (now() at time zone 'UTC')::date,
  admitted_bytes bigint not null default 0 check(admitted_bytes between 0 and 100663296),
  ordinary_bytes bigint not null default 0 check(ordinary_bytes between 0 and 67108864),

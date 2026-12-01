@@ -5,7 +5,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const now=new Date().toISOString();
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;
+ const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('https://fixture.supabase.co/**',async route=>{
   const r=route.request(),path=new URL(r.url()).pathname;
@@ -22,7 +22,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    else if(path.endsWith('/rpc/current_structure'))data={timezone:{payload:{zone:'Asia/Kolkata'}}};
    else if(path.endsWith('/rpc/raw_history')){
     const args=r.postDataJSON();
-    data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:25},...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
+    if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
+    else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:25},...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
    }else if(path.endsWith('/rpc/rollup_history'))data={reset_required:false,revision:'2',retention_epoch:'0',rows:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2}]};
    else if(path.endsWith('/alert_rules'))data=[];
    else if(path.endsWith('/alert_incidents'))data=[];
@@ -55,6 +56,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'History',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/cpu pct: 40/)).toBeVisible();
+ await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
+ expect(deltaReads).toBeGreaterThan(0);
  await page.getByLabel('Resolution').selectOption('month');
  await expect(page.getByText(/Mean 25/)).toBeVisible();
  await page.getByLabel('Metric').selectOption('wifi');

@@ -93,12 +93,19 @@ export function v2Routes(fetcher:Fetcher){
   const {device_id}=parsed(z.object({device_id:z.uuid()}).strict(),await readJson(c.req.raw,4096));
   return c.json(backendReply(z.object({ok:z.literal(true),protocol_version:z.literal(2)}),await new Database(c.env,fetcher).v2Rpc('check_credential',{p_hash:await sha256(token),p_device:device_id})));
  });
- app.post('/register',async c=>{
+ app.post('/registration-challenge',async c=>{
   const token=deviceToken(c.req.header('Authorization'));
   const body=parsed(registration,await readJson(c.req.raw,4096));
-  const result=await new Database(c.env,fetcher).v2Rpc('register_producer',{
+  return c.json(backendReply(z.object({challenge:z.uuid()}).strict(),await new Database(c.env,fetcher).v2Rpc('prepare_registration',{
+   p_token_hash:await sha256(token),p_device:body.device_id,p_boot:body.boot_id,p_producer:body.producer_id,p_uptime_ms:body.uptime_ms,
+  })));
+ });
+ app.post('/register',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const body=parsed(registration.extend({challenge:z.uuid()}),await readJson(c.req.raw,4096));
+  const result=await new Database(c.env,fetcher).v2Rpc('confirm_registration',{
    p_token_hash:await sha256(token),p_device:body.device_id,p_boot:body.boot_id,
-   p_producer:body.producer_id,p_uptime_ms:body.uptime_ms,
+   p_producer:body.producer_id,p_uptime_ms:body.uptime_ms,p_challenge:body.challenge,
   });
   return c.json({schema_version:2,...backendReply(registrationReply,result)});
  });

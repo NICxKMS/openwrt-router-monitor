@@ -47,7 +47,7 @@ begin
   update monitor_v2.alert_incidents set resolved_at=statement_timestamp() where device_id=p_device and resolved_at is null;
   update monitor_v2.alert_rules set producer_key=null,last_ms=null,breach_ms=null where device_id=p_device;
   update monitor_v2.diagnostic_requests set cancelled_at=statement_timestamp()
-   where device_id=p_device and completed_at is null and cancelled_at is null and expires_at>statement_timestamp();
+   where device_id=p_device and completed_at is null and cancelled_at is null and failed_at is null and expires_at>statement_timestamp();
  end if;
  return jsonb_build_object('ok',true);
 end $$;

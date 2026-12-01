@@ -54,8 +54,9 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
    {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><div key={r.id} className="stack">
     <div><strong>{labels[r.kind]}</strong> · {r.status} · <time dateTime={r.created_at}>{new Date(r.created_at).toLocaleString()}</time></div>
     {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {new Date(r.expires_at).toLocaleString()} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
-    {r.status==='completed'&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'View result'}</Button>}
-    {opened===r.id&&r.status==='completed'&&<Result deviceId={deviceId} id={r.id} revision={revision}/>}
+    {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}
+    {(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'View result'}</Button>}
+    {opened===r.id&&(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Result deviceId={deviceId} id={r.id} revision={revision}/>}
    </div>)}
   </QueryState>
  </Card>;

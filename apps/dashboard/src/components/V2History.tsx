@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useRef,useState} from 'react';
 import {db} from '../lib/client';
 import {useQuery} from '../lib/data';
 import {Button,Card,QueryState} from './ui/primitives';
@@ -65,17 +65,50 @@ function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
  const q=useQuery(async signal=>await db!.schema('monitor_v2').rpc('observation_detail',{p_device:id,p_producer:row.producer_key,p_stream:stream,p_seq:row.seq}).abortSignal(signal),[id,stream,row.producer_key,row.seq]);
  return <QueryState {...q}><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{q.data==null?'No retained detail for this observation.':JSON.stringify(q.data,null,2)}</pre></QueryState>;
 }
-export default function V2History({id,events=false}:{id:string;events?:boolean}){
+// Deltas replace mutable aggregate buckets and append immutable raw
+// identities. Only a complete cached range is eligible for deltas.
+export function mergeHistory(base:Result,delta:Result,raw:boolean,limit:number):Result|null{
+ if(base.reset_required||delta.reset_required||base.has_more||delta.has_more||base.retention_epoch!==delta.retention_epoch)return null;
+ if(!/^\d+$/.test(base.revision)||!/^\d+$/.test(delta.revision)||BigInt(delta.revision)<BigInt(base.revision))return null;
+ const key=(r:Row)=>raw?r.producer_key+':'+r.seq:r.bucket;
+ const rows=new Map<string,Row>();
+ for(const r of [...(base.rows??[]),...(delta.rows??[])]){
+  if(raw?(r.producer_key==null||r.seq==null||!r.effective_at):!r.bucket)return null;
+  rows.set(key(r)!,r);
+ }
+ const result=[...rows.values()].filter(r=>raw||!delta.retention_floor||Date.parse(r.bucket!)>=Date.parse(delta.retention_floor));
+ if(result.length>limit)return null;
+ result.sort((a,b)=>Date.parse(a.effective_at??a.bucket!)-Date.parse(b.effective_at??b.bucket!)||(raw?(BigInt(a.producer_key!)<BigInt(b.producer_key!)?-1:BigInt(a.producer_key!)>BigInt(b.producer_key!)?1:(a.seq??0)-(b.seq??0)):0));
+ return {...delta,rows:result,cursor:null,has_more:false};
+}
+export default function V2History({id,events=false,refreshBucket=0}:{id:string;events?:boolean;refreshBucket?:number}){
  const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
  const range=historyRange(tier,anchor,offset);
+ const cache=useRef<{key:string;result:Result}|null>(null);
+ const scope=JSON.stringify([id,stream,tier,range.from,range.to,events]);
  const query=useQuery<Result>(async signal=>{
   const args={p_device:id,p_stream:stream,p_from:range.from,p_to:range.to};
-  const request=tier==='raw'?db!.schema('monitor_v2').rpc('raw_history',{...args,p_limit:events?100:400,...(page?{p_snapshot:page.revision,p_epoch:page.epoch,p_after_at:page.cursor.at,p_after_producer:page.cursor.producer,p_after_seq:page.cursor.seq}:{})}):db!.schema('monitor_v2').rpc('rollup_history',{...args,p_resolution:tier});
-  const r=await request.abortSignal(signal);
+  const limit=events?100:400;
+  const raw=tier==='raw';
+  const load=async(extra:Record<string,unknown>={})=>await (raw?db!.schema('monitor_v2').rpc('raw_history',{...args,p_limit:limit,...extra}):db!.schema('monitor_v2').rpc('rollup_history',{...args,p_resolution:tier,...extra})).abortSignal(signal);
+  if(page){
+   const r=await load({p_snapshot:page.revision,p_epoch:page.epoch,p_after_at:page.cursor.at,p_after_producer:page.cursor.producer,p_after_seq:page.cursor.seq});
+   return {data:r.data as Result|null,error:r.error};
+  }
+  const previous=cache.current?.key===scope?cache.current.result:null;
+  if(previous&&!previous.has_more&&!previous.reset_required){
+   const r=await load({p_since:previous.revision,p_epoch:previous.retention_epoch});
+   if(r.error)return {data:null,error:r.error};
+   const merged=r.data?mergeHistory(previous,r.data as Result,raw,raw?limit:2160):null;
+   if(merged&&!signal.aborted){cache.current={key:scope,result:merged};return {data:merged,error:null};}
+  }
+  if(signal.aborted)throw new Error('History request cancelled');
+  const r=await load();
+  if(!r.error&&r.data&&!signal.aborted)cache.current={key:scope,result:r.data as Result};
   return {data:r.data as Result|null,error:r.error};
- },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload]);
- function reset(){setPage(null);setOpened(null);setReload(v=>v+1);}
- function current(){setAnchor(new Date());setOffset(0);reset();}
+ },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload,page?0:refreshBucket]);
+ function reset(){cache.current=null;setPage(null);setOpened(null);setReload(v=>v+1);}
+ function current(){setAnchor(new Date());setOffset(0);setPage(null);setOpened(null);setReload(v=>v+1);}
  const result=query.data;
  return <Card title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
   <div className="two-col">

@@ -33,7 +33,7 @@ before(async()=>{
  await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,token]);
 });
-beforeEach(async()=>{await db.exec('reset role');await q('update monitor_v2.credentials set window_count=0');await db.exec('set role service_role')});
+beforeEach(async()=>{await db.exec('reset role');await q('update monitor_v2.credentials set window_count=0,diagnostic_window_count=0');await db.exec('set role service_role')});
 after(async()=>{await db?.close()});
 test('atomic mixed stream ingestion, accepted-only blocks, exact replay',async()=>{
  const batch=envelope([cpu(),item('wifi',1,30000,{detail:{stations:[]}}),item('memory',1,10000,{values:{mem_total_kb:444272,mem_available_kb:120000}}),traffic(1,0,10000)]);
@@ -841,4 +841,51 @@ test('recovery serializes a fence against ingestion and preserves committed rece
  await db.exec('set role service_role');
  const reclaimed=(await q('select monitor_v2.reclaim($1,5000) result',[device]))[0].result;
  assert.ok(reclaimed.batch_fences>=1);
+});
+
+test('registration challenge rejects delayed confirmations and preserves idempotent active identity',async()=>{
+ const b1=uuid(),g1=uuid(),b2=uuid(),g2=uuid();
+ const prepare=async(b,g)=>(await q('select monitor_v2.prepare_registration($1,$2,$3,$4,$5) result',[token,device,b,g,60000]))[0].result.challenge;
+ const confirm=async(b,g,c)=>(await q('select monitor_v2.confirm_registration($1,$2,$3,$4,$5,$6) result',[token,device,b,g,61000,c]))[0].result;
+ const old=await prepare(b1,g1),fresh=await prepare(b2,g2);
+ const active=await confirm(b2,g2,fresh);
+ assert.equal(active.active,true);
+ await assert.rejects(confirm(b1,g1,old),/expired or superseded/);
+ assert.deepEqual(await confirm(b2,g2,fresh),active);
+ const expired=await prepare(uuid(),uuid());
+ const eboot=uuid(),egen=uuid(),challenge=await prepare(eboot,egen);
+ await q("update monitor_v2.registration_challenges set issued_at=now()-interval '61 seconds' where device_id=$1",[device]);
+ await assert.rejects(confirm(eboot,egen,challenge),/expired or superseded/);
+ assert.notEqual(expired,challenge);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ await assert.rejects(prepare(b1,g1),/permission denied/);
+});
+
+test('diagnostic failures are terminal and distinguish capture failure from capacity shedding',async()=>{
+ const b=uuid(),g=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
+ const diag=(seq,snapshot)=>item('diagnostics',seq,10000+seq,{detail:{kind:'system',request_id:uuid(),snapshot}});
+ const first=make([diag(1,{status:'unavailable_or_oversize'})]);
+ await claimFixture(first);
+ assert.equal((await ingest(first)).items[0].status,'stored');
+ const status=async id=>(await q('select monitor_v2.diagnostic_status($1) result',[device]))[0].result.find(x=>x.id===id);
+ assert.equal((await status(first.items[0].detail.request_id)).status,'failed');
+ assert.equal((await status(first.items[0].detail.request_id)).failure_reason,'capture_unavailable');
+ const next=make([diag(2,{fixture:true})]);await claimFixture(next);
+ await q('update monitor_v2.storage_health set allocated_bytes=167772160');
+ const ack=await ingest(next);assert.equal(ack.items[0].reason,'capacity_priority');
+ assert.equal((await status(next.items[0].detail.request_id)).status,'failed');
+ assert.equal((await status(next.items[0].detail.request_id)).failure_reason,'capacity_priority');
+ assert.deepEqual(await ingest(next),ack);
+ await q('update monitor_v2.storage_health set allocated_bytes=0');
+});
+
+test('diagnostic poll rate allowance cannot consume WAN upload allowance',async()=>{
+ const b=uuid(),g=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
+ await register(make([]));registered.add(b+':'+g);
+ const poll=()=>q('select monitor_v2.poll_diagnostic($1,$2,$3,$4,$5)',[token,device,b,g,60000]);
+ const before=(await q('select window_count from monitor_v2.credentials where device_id=$1',[device]))[0].window_count;
+ for(let n=0;n<10;n++)await poll();
+ await assert.rejects(poll(),/diagnostic poll rate limited/);
+ assert.equal((await q('select window_count from monitor_v2.credentials where device_id=$1',[device]))[0].window_count,before);
+ assert.equal((await ingest(make([traffic(1,0,10000,'10','0')]))).items[0].status,'stored');
 });

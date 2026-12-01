@@ -37,7 +37,7 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit"
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak"
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
@@ -250,20 +250,29 @@ v2_ack() {
     # queue file is harmless. Pending remains until all deletes complete.
     while IFS= read -r name;do rm -f "$STATE/spool/$name" || return 1;done < "$STATE/selected"
     rm -f "$STATE/pending" || return 1
-    rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit"
+    rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit" "$STATE/quarantine-streak"
 }
 v2_send() (
-    local path="$1" body="$2" status rc transport_content_type=application/json
+    local path="$1" body="$2" status rc original_body="$2" transport_content_type=application/json
     rm -f "$STATE/http.code" "$STATE/response"
     make_curl_config "$STATE/auth" || return 1
     trap 'rm -f "$STATE/auth" "$STATE/pending.gz"' EXIT
-    if [ "$path" = telemetry ] && command -v gzip >/dev/null && [ "$(wc -c < "$body")" -ge 1024 ] &&
+    if [ "$path" = telemetry ] && [ ! -f "$STATE/plain-transport" ] && command -v gzip >/dev/null && [ "$(wc -c < "$body")" -ge 1024 ] &&
       timeout 3 gzip -c "$body" > "$STATE/pending.gz" &&
       [ "$(wc -c < "$STATE/pending.gz")" -lt "$(wc -c < "$body")" ];then
        body="$STATE/pending.gz";transport_content_type=application/gzip
     fi
     (https --request POST --data-binary "@$body" "$endpoint/api/v2/$path") > "$STATE/http.code";rc=$?
     read -r status < "$STATE/http.code"
+    # A transport codec mismatch is not a poisoned observation. Try the
+    # same immutable JSON body once, then persist plain transport for this scope.
+    if [ "$transport_content_type" = application/gzip ] && [ "$rc" = 0 ] &&
+       { [ "$status" = 415 ] || [ "$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)" = invalid_gzip ]; };then
+      : > "$STATE/plain-transport"
+      transport_content_type=application/json
+      (https --request POST --data-binary "@$original_body" "$endpoint/api/v2/$path") > "$STATE/http.code";rc=$?
+      read -r status < "$STATE/http.code"
+    fi
     [ "$rc" = 0 ] && [ "$status" = 200 ]
 )
 # Explicit fence/receipt response only. Never infer abandonment from a
@@ -291,9 +300,33 @@ v2_finish_recovery() {
     json_get_keys keys;set -- $keys;[ "$#" -eq 4 ] || return 1
     [ -f "$STATE/selected" ] || return 1
     count=$(awk 'END{print NR+0}' "$STATE/selected");v2_uint "$count" || return 1
-    # Preserve singleton/empty failures for operator inspection, including
-    # accounting data. Do not automatically delete a poisoned observation.
-    [ "$count" -gt 1 ] || return 2
+    # Isolate only after an explicit server fence; never let a poisoned
+    # singleton block all subsequent accounting indefinitely.
+    if [ "$count" -le 1 ];then
+      local streak=0
+      [ ! -r "$STATE/quarantine-streak" ] || read -r streak < "$STATE/quarantine-streak"
+      v2_uint "$streak" || streak=0
+      # Repeated singleton rejection suggests an incompatible deployment.
+      # Stop rather than systematically discarding the entire stream.
+      [ "$streak" -lt 3 ] || return 2
+      printf '%s\n' "$((streak+1))" > "$STATE/quarantine-streak.new" &&
+        mv "$STATE/quarantine-streak.new" "$STATE/quarantine-streak" || return 1
+      # A confirmed fence proves no commit under this batch identity.
+      # Record bounded identity-only loss before unpinning. No payload
+      # or credentials are copied to the quarantine summary.
+      local name=''
+      [ "$count" = 0 ] || read -r name < "$STATE/selected"
+      case "$name" in *[!0-9a-z_.]*|*..*)return 1;;esac
+      printf '%s %s\n' "$bid" "$name" > "$STATE/quarantine-last.new" &&
+        mv "$STATE/quarantine-last.new" "$STATE/quarantine-last" || return 1
+      if [ -n "$name" ] && [ -f "$STATE/spool/$name" ];then
+        rm -f "$STATE/spool/$name" || return 1
+        v2_drop
+      fi
+      rm -f "$STATE/pending" || return 1
+      rm -f "$STATE/selected" "$STATE/isolation-limit"
+      return 3
+    fi
     cap=$(((count+1)/2))
     printf '%s\n' "$cap" > "$STATE/isolation-limit.new" &&
       mv "$STATE/isolation-limit.new" "$STATE/isolation-limit" || return 1
@@ -306,6 +339,12 @@ v2_finish_recovery() {
 v2_register() {
     [ ! -s "$STATE/registered" ] || return 0
     printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","uptime_ms":%s}\n' "$device_id" "$boot_id" "$producer_id" "$now_ms" > "$STATE/hello" || return 1
+    v2_send registration-challenge "$STATE/hello" || return 1
+    local challenge
+    challenge=$(jsonfilter -i "$STATE/response" -e '@.challenge') || return 1
+    valid_uuid "$challenge" || return 1
+    v2_now
+    printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","uptime_ms":%s,"challenge":"%s"}\n' "$device_id" "$boot_id" "$producer_id" "$now_ms" "$challenge" > "$STATE/hello" || return 1
     v2_send register "$STATE/hello" || return 1
     parse_json_file "$STATE/response" || return 1
     local active version
@@ -588,7 +627,7 @@ v2_structural_finish() {
 # Restore the immutable upload acknowledgement even if polling fails.
 v2_after_upload() {
     [ "$remote_v2_diagnostics" = 1 ] || return 0
-    local previous=0 id kind seen=''
+    local previous=0 id kind seen='' seen_file=''
     v2_now
     [ ! -r "$STATE/diagnostic-poll-at" ] || read -r previous < "$STATE/diagnostic-poll-at"
     v2_uint "$previous" || previous=0
@@ -599,8 +638,8 @@ v2_after_upload() {
     if v2_send diagnostic-poll "$STATE/diagnostic-poll";then
       id=$(jsonfilter -i "$STATE/response" -e '@.request.id' 2>/dev/null)
       kind=$(jsonfilter -i "$STATE/response" -e '@.request.kind' 2>/dev/null)
-      [ ! -r "$STATE/diagnostic-seen" ] || read -r seen < "$STATE/diagnostic-seen"
-      if valid_uuid "$id" && [ "$id" != "$seen" ];then
+      [ ! -r "$STATE/diagnostic-seen" ] || read -r seen seen_file < "$STATE/diagnostic-seen"
+      if valid_uuid "$id" && { [ "$id" != "$seen" ] || [ ! -f "$STATE/spool/$seen_file" ]; };then
         case "$kind" in system|ppe|edma)
           # One job file. Do not replace a job being collected.
           if [ ! -s "$STATE/diagnostic-job" ];then
@@ -645,7 +684,11 @@ v2_finish_diagnostic() {
     case "$kind" in system|ppe|edma);;*)return 1;;esac
     v2_now
     v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":$snapshot}" || return 1
-    printf '%s\n' "$id" > "$STATE/diagnostic-seen.new" && mv "$STATE/diagnostic-seen.new" "$STATE/diagnostic-seen" || return 1
+    local file prefix
+    prefix=$(printf '%013d' "$seq")
+    set -- "$STATE/spool/$prefix".diagnostics.*
+    file="";[ ! -f "$1" ] || file=${1##*/}
+    printf '%s %s\n' "$id" "$file" > "$STATE/diagnostic-seen.new" && mv "$STATE/diagnostic-seen.new" "$STATE/diagnostic-seen" || return 1
     rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
 }
 v2_purge_diagnostics() {
@@ -748,7 +791,7 @@ v2_main() {
         if wait "$send_pid";then
           if [ "$recovery" = 1 ];then
             v2_finish_recovery;recovery_rc=$?
-            [ "$recovery_rc" != 0 ] || completed=1
+            case "$recovery_rc" in 0|3)completed=1;;esac
           else
             v2_ack && completed=1
           fi
@@ -758,16 +801,19 @@ v2_main() {
           backoff=5;next_send=$((now_ms+5000))
           # A fence is not an active upload. Only a real receipt refreshes
           # the liveness timestamp; unsealed work may be sent immediately.
-          if [ "$recovery" = 0 ] || [ ! -s "$STATE/isolation-limit" ];then
+          if [ "$recovery_rc" = 3 ];then last_error=isolated_payload_discarded
+          elif [ "$recovery" = 0 ] || [ ! -s "$STATE/isolation-limit" ];then
             heartbeat_due=$((now_ms+60000));printf '%s\n' "$now_ms" > "$STATE/last_ack"
           fi
         else
           last_http=0;[ ! -r "$STATE/http.code" ] || read -r last_http < "$STATE/http.code"
           case "$last_http" in 401|403)last_error=credentials_rejected;;400|413|415)last_error=permanent_or_incompatible_payload;;429)last_error=rate_limited;;200)last_error=invalid_acknowledgment;;*)last_error=transport_failed;;esac
           if [ "$recovery_rc" = 2 ];then
-            last_error=isolated_payload_requires_review;recover_requested=1;backoff=900
+            last_error=isolated_payload_requires_review;recover_requested=1;backoff=900;transport_paused=1
           elif [ "$recovery" = 0 ] && [ -f "$STATE/telemetry-attempted" ];then
-            case "$last_http" in 400|413|415)recover_requested=1;;esac
+            case "$last_http:$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)" in
+              400:validation_failed|400:invalid_json|413:body_too_large)recover_requested=1;;
+            esac
           fi
           case "$last_http" in 401|403)transport_paused=1;backoff=900;;400|413|415)
             [ "$recover_requested" = 1 ] && [ "$recovery" = 0 ] || backoff=900;;

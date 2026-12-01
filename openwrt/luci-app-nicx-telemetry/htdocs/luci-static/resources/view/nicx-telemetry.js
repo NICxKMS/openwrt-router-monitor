@@ -21,6 +21,7 @@ function actionError(error) {
         snapshot_in_progress: _('A snapshot is already waiting or uploading. Wait for its result below before requesting another.'),
         invalid_https_origin: _('Enter the saved HTTPS Worker origin without a path or trailing slash.'),
         credentials_rejected: _('Uploads paused: verify the router credential and endpoint, then restart telemetry. Collection continues within the RAM budget.'),
+        isolated_payload_discarded: _('A permanently rejected observation was discarded after server-confirmed noncommit. Usage may be incomplete.'),
         isolated_payload_requires_review: _('An isolated upload needs review. Its data is retained; no unsafe automatic deletion.'),
         permanent_or_incompatible_payload: _('Upload rejected; attempting safe batch recovery.'),
         invalid_acknowledgment: _('Server acknowledgment did not match the pending upload.'),
@@ -167,6 +168,25 @@ function makeStatusPanel(initial) {
     };
 }
 
+// Estimate planned work, not actual requests or bytes. Distinct deadlines
+// coalesce across streams and the independent 60-second heartbeat.
+function previewV2Cadence(rows,getValue) {
+    var due=new Set(),attempts=0,enabled=0,invalid=[];
+    for(var h=60;h<=86400;h+=60)due.add(h);
+    rows.forEach(function(row){
+        var key='v2_'+row[0]+'_';
+        if(getValue(key+'enabled')==='0')return;
+        var sample=Number(getValue(key+'sample')||row[1]),pub=Number(getValue(key+'publish')||row[2]),points=Number(getValue(key+'points')||0);
+        if(!Number.isInteger(sample)||sample<row[3]||sample>row[4]||
+           !Number.isInteger(pub)||pub<15||pub>3600||!Number.isInteger(points)||points<0||points>720||
+           (points>0&&(pub<points*row[3]||pub>points*row[4]))){invalid.push(row[0]);return;}
+        enabled++;
+        attempts+=86400*(points>0?points/pub:1/sample);
+        for(var t=pub;t<=86400;t+=pub)due.add(t);
+    });
+    return {enabled:enabled,attempts:Math.ceil(attempts),deadlines:due.size,invalid:invalid};
+}
+
 return view.extend({
     load: function() { return Promise.all([uci.load('nicx-telemetry'), status()]); },
     render: function(data) {
@@ -234,6 +254,24 @@ return view.extend({
         o = s.taboption('privacy', form.Flag, 'adguard_stats_enabled', _('Export AdGuard Home aggregate statistics'), _('Optional numeric one-hour DNS statistics only, no domains or client addresses. Local HTTP loopback listener required. If protected, configure a root-only adguard.netrc file using SSH; do not disable authentication.'));o.rmempty = false;o.default = '0';
         o = s.taboption('privacy', form.Value, 'adguard_stats_port', _('AdGuard Home local HTTP port'));o.datatype = 'range(1,65535)';o.default = '3000';o.depends('adguard_stats_enabled','1');
 
+
+        var previewFeedback=E('p',{'class':'cbi-value-description','role':'status','aria-live':'polite'},_('Estimate planned V2 work using current form values.'));
+        var previewButton=E('button',{'type':'button','class':'cbi-button','click':function(){
+            var preview=previewV2Cadence(scheduleRows,function(key){
+                var options=m.lookupOption(key,'main');
+                if(options&&options[0]&&typeof options[0].formvalue==='function'){
+                    var value=options[0].formvalue('main');
+                    if(value!=null)return String(value);
+                }
+                return uci.get('nicx-telemetry','main',key);
+            });
+            previewFeedback.textContent=preview.invalid.length?
+                _('Correct invalid schedules: ')+preview.invalid.join(', '):
+                _('%s enabled streams; approximately %s planned observations/day; %s distinct publication or heartbeat deadlines/day. Actual uploads may differ due to coalescing, retries, splits, skips and pressure.').format(preview.enabled,preview.attempts,preview.deadlines);
+        }},_('Preview V2 schedule workload'));
+        var schedulePreview=E('section',{'class':'cbi-section nicx-section'},[
+            E('h3',{},_('V2 schedule estimate')),previewButton,previewFeedback
+        ]);
 
         var health = makeStatusPanel(data[1]);
         function feedbackNode() { return E('p', {'class':'cbi-value-description', 'role':'status', 'aria-live':'polite'}, ''); }
@@ -379,7 +417,7 @@ return view.extend({
         return m.render().then(function(node){
             return E('div', {'class':'nicx-monitor'}, [
                 E('link', {'rel':'stylesheet','href':L.resource('nicx-telemetry.css')}),
-                health.node,controls,node,diagnostic
+                health.node,controls,node,schedulePreview,diagnostic
             ]);
         });
     }
