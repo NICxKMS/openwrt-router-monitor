@@ -126,12 +126,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -179,7 +179,7 @@ v2_init() {
       fi
     fi
     rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" "$STATE/privacy-journal.new" || return 1
-    v2_system_capture_cleanup && v2_failure_recover && v2_evict_recover
+    v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_evict_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -301,6 +301,7 @@ v2_discard_recover() {
         rm -f "$STATE/spool/$name" || return 1
       done
     } < "$journal" || return 1
+    if [ "$reason:$mode" = privacy:logs ];then v2_purge_log_backlog || return 1;fi
     rm -f "$STATE/coverage-delta" "$journal"
 }
 v2_discard_plan() {
@@ -373,6 +374,8 @@ v2_emit() {
       rm -f "$STATE/spool/$target.new";return 2
     fi
     mv "$STATE/spool/$target.new" "$STATE/spool/$target" || { rm -f "$STATE/spool/$target.new";return 1; }
+    # The log importer commits its cursor before any possible eviction.
+    [ "${log_import_defer_trim:-0}" != 1 ] || return 0
     # Emission and eviction are distinct. If pinned data alone prevents the
     # cap from being met, the new observation may already have been evicted.
     # Never let the caller count that same loss again. If trim itself failed
@@ -772,7 +775,7 @@ v2_capture_slow() {
         json_dump > "$STATE/v2-conntrack.json"
         path="$STATE/v2-conntrack.json";stamp='@.source_uptime_s';;
       agent_health)
-        local coverage reader_dropped=null
+        local coverage reader_dropped=null backlog_uncertain=false
         coverage=$(v2_coverage_read snapshot) || return 1
         total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
         if [ -r "$STATE/log-dropped" ];then
@@ -780,7 +783,8 @@ v2_capture_slow() {
           v2_uint "$reader_dropped" || reader_dropped=null
           [ "$reader_dropped" = null ] || [ "$reader_dropped" -le 999999999 ] || reader_dropped=999999999
         fi
-        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "${coverage#\{}" > "$STATE/v2-health.json"
+        [ ! -e "$STATE/log-backlog-uncertain" ] || backlog_uncertain=true
+        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "${coverage#\{}" > "$STATE/v2-health.json"
         path="$STATE/v2-health.json";stamp='@.source_uptime_s';;
       *)return 1;;
     esac
@@ -887,30 +891,133 @@ EOF
       mv "$root/status.new" "$root/status.json"
 }
 
-# Log grouping/redaction uses the existing native bounded reader.
+# One owned immutable chunk, one cursor, at most one in-flight record.
+# No trim/seal before cursor commit: the reserved sequence's published
+# file witnesses success. A failed pre-publication attempt may leave a gap.
+v2_log_cursor() {
+    printf '%s\n' "$*" > "$STATE/log-import.cursor.new" &&
+      mv "$STATE/log-import.cursor.new" "$STATE/log-import.cursor"
+}
+v2_log_recover() {
+    local done=0 reserved='' event='' failed='' extra='' prefix file
+    [ ! -e "$STATE/log-import.cursor.new" ] || rm -f "$STATE/log-import.cursor.new" || return 1
+    if [ ! -e "$STATE/log-import.ready" ];then
+      [ ! -e "$STATE/log-import.cursor" ] || rm -f "$STATE/log-import.cursor"
+      return $?
+    fi
+    [ -e "$STATE/log-import.cursor" ] || return 0
+    read -r done reserved event failed extra < "$STATE/log-import.cursor" || return 1
+    v2_uint "$done" && [ "$done" -le 12 ] && [ -z "$extra" ] || return 1
+    [ -n "$reserved" ] || return 0
+    v2_uint "$reserved" && valid_uuid "$event" && [ "$done" -lt 12 ] || return 1
+    case "$failed" in
+      logs|critical|unknown)
+        printf '%s 1\n' "$failed" | v2_coverage_apply failed "$event" || return 1
+        v2_log_cursor "$((done+1))";;
+      '')
+        prefix=$(printf '%013d' "$reserved")
+        for file in "$STATE/spool/$prefix".logs.* "$STATE/spool/$prefix".critical.*;do
+          if [ -f "$file" ];then v2_log_cursor "$((done+1))";return $?;fi
+        done
+        v2_log_cursor "$done";;
+      *)return 1;;
+    esac
+}
+v2_log_failed() {
+    v2_log_cursor "$1" "$2" "$3" "$4" && v2_log_recover
+}
+v2_log_detail() {
+    json_init;json_add_int severity "$severity";json_add_string service "$service"
+    json_add_string message "$message";json_add_int count "$count"
+    case "$first_at" in ""|null);;*)json_add_string first_at "$first_at";;esac
+    case "$last_at" in ""|null);;*)json_add_string last_at "$last_at";;esac
+    [ "$1" != omitted ] || json_add_string message_omitted byte_budget
+    json_dump
+}
 v2_import_logs() {
-    local chunk record severity stream source wall detail count fragment observed
+    local chunk record severity stream source detail count done=0 line=0 reserved event rc prefix file size
+    local service message first_at last_at uptime_s log_import_defer_trim=1 observation_wall=null
     [ "$logs_enabled" = 1 ] || return 0
-    for chunk in "$STATE/logs/"*.ready;do
-      [ -s "$chunk" ] || continue
-      while IFS= read -r record;do
-        if ! parse_json "$record";then v2_drop;continue;fi
-        json_get_vars severity uptime_s observed_at service message count first_at last_at
-        case "$severity" in 0|1|2|3)stream=critical;;4|5|6|7)stream=logs;;*)v2_drop;continue;;esac
-        source=$(v2_ms "$uptime_s");v2_uint "$source" || { v2_drop "$stream";continue; }
-        # First/last times are log-event timestamps; the monotonic source is
-        # group flush time. Preserve count; never expand repeated logs.
-        v2_uint "$count" || count=1
-        json_init;json_add_int severity "$severity";json_add_string service "$service";json_add_string message "$message";json_add_int count "$count"
-        case "$first_at" in ""|null) ;;*)json_add_string first_at "$first_at";;esac
-        case "$last_at" in ""|null) ;;*)json_add_string last_at "$last_at";;esac
-        detail=$(json_dump) || { v2_drop "$stream";continue; }
-        observation_wall=null
-        v2_emit "$stream" "$source" null valid ",\"detail\":$detail" || v2_drop "$stream"
-      done < "$chunk"
-      rm -f "$chunk"
-      break
+    v2_log_recover || return 1
+    if [ ! -e "$STATE/log-import.ready" ];then
+      for chunk in "$STATE/logs/"*.ready;do
+        [ -f "$chunk" ] || continue
+        mv "$chunk" "$STATE/log-import.ready" || return 1
+        break
+      done
+    fi
+    [ -e "$STATE/log-import.ready" ] || return 0
+    [ ! -e "$STATE/log-import.cursor" ] || read -r done < "$STATE/log-import.cursor" || return 1
+    v2_uint "$done" && [ "$done" -le 12 ] || return 1
+    size=$(wc -c < "$STATE/log-import.ready") || return 1
+    if [ "$size" -gt 16000 ];then
+      : > "$STATE/log-backlog-uncertain" || return 1
+      rm -f "$STATE/log-import.ready" && rm -f "$STATE/log-import.cursor"
+      return $?
+    fi
+    while IFS= read -r record || [ -n "$record" ];do
+      line=$((line+1))
+      if [ "$line" -gt 12 ];then
+        : > "$STATE/log-backlog-uncertain" || return 1
+        break
+      fi
+      [ "$line" -gt "$done" ] || continue
+      [ "$seq" -lt 9999999999999 ] || return 1
+      reserved=$((seq+1))
+      read -r event < /proc/sys/kernel/random/uuid || return 1
+      v2_log_cursor "$done" "$reserved" "$event" || return 1
+      stream=unknown
+      if parse_json "$record";then
+        json_get_vars severity uptime_s service message count first_at last_at
+        case "$severity" in 0|1|2|3)stream=critical;;4|5|6|7)stream=logs;;esac
+      fi
+      if [ "$stream" = unknown ];then
+        v2_log_failed "$done" "$reserved" "$event" unknown || return 1
+      else
+        source=$(v2_ms "$uptime_s")
+        if ! v2_uint "$source" || [ -z "$message" ];then
+          v2_log_failed "$done" "$reserved" "$event" "$stream" || return 1
+        else
+          v2_uint "$count" && [ "$count" -ge 1 ] && [ "$count" -le 1000000 ] || count=1
+          detail=$(v2_log_detail full) || return 1
+          v2_emit "$stream" "$source" null valid ",\"detail\":$detail"
+          rc=$?
+          if [ "$rc" = 2 ];then
+            reserved=$((seq+1))
+            v2_log_cursor "$done" "$reserved" "$event" || return 1
+            message='[message omitted: byte budget]'
+            detail=$(v2_log_detail omitted) || return 1
+            v2_emit "$stream" "$source" null valid ",\"detail\":$detail"
+            rc=$?
+          fi
+          case "$rc" in
+            0)v2_log_cursor "$line" || return 1;;
+            2)v2_log_failed "$done" "$reserved" "$event" "$stream" || return 1;;
+            *)return 1;;
+          esac
+        fi
+      fi
+      done=$line
+      if ! v2_trim;then
+        [ ! -e "$STATE/eviction-journal" ] || return 1
+        # Match ordinary emit's fallback when pinned data alone prevents
+        # the cap from being met, or the pre-plan allocation check fails.
+        prefix=$(printf '%013d' "$reserved")
+        for file in "$STATE/spool/$prefix".logs.* "$STATE/spool/$prefix".critical.*;do
+          [ ! -f "$file" ] || { printf '%s\n' "$file" | v2_evict_plan || return 1; }
+        done
+      fi
+    done < "$STATE/log-import.ready"
+    rm -f "$STATE/log-import.ready" && rm -f "$STATE/log-import.cursor"
+}
+# Raw reader groups and queued observations have different units.
+v2_purge_log_backlog() {
+    local file
+    for file in "$STATE/log-import.ready" "$STATE/logs/"*.ready "$STATE/logs/current.tmp";do
+      [ ! -s "$file" ] || { : > "$STATE/log-backlog-uncertain" || return 1; }
     done
+    rm -f "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" \
+      "$STATE/logs/"*.ready "$STATE/logs/current.tmp"
 }
 v2_structural_emit() {
     local kind="$1" payload="$2" fingerprint prior='' previous=0
@@ -1116,8 +1223,11 @@ v2_main() {
     trap 'terminate_roots "$send_pid" "$slow_pid" "$log_pid" "$logread_pid" "$tick_pid";rm -f "$root/lock/pid" "$STATE/auth" "$STATE/logpipe"' EXIT
     trap 'exit 0' INT TERM
     rm -f "$STATE/log-dropped" || exit 1
-    if [ "$logs_enabled" = 1 ];then start_logs;else
-      rm -f "$STATE/logs/"* || exit 1
+    if [ "$logs_enabled" = 1 ];then
+      if [ -s "$STATE/logs/current.tmp" ];then : > "$STATE/log-backlog-uncertain" || exit 1;fi
+      rm -f "$STATE/logs/current.tmp" || exit 1
+      start_logs
+    else
       v2_purge_streams logs || exit 1
     fi
     remote_v2_diagnostics=0
@@ -1162,7 +1272,7 @@ v2_main() {
           (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
         else v2_drop "$slow_choice";fi
       fi
-      v2_import_logs
+      v2_import_logs || exit 1
       v2_now
       if [ -n "$send_pid" ] && ! kill -0 "$send_pid" 2>/dev/null;then
         local completed=0 recovery_rc=1

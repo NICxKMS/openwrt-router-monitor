@@ -17,3 +17,9 @@ it('distinguishes old or invalid snapshots from zero reported losses',()=>{
  rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{}},local_loss_count:0,skipped_slots:0,server_rejected_count:0}}/>);
  expect(screen.getByText(/Complete coverage is not established/)).toBeTruthy();
 });
+
+it('reports uncertain raw reader loss separately from counted spool losses',()=>{
+ render(<V2Coverage detail={{...detail,reader_backlog_discard_uncertain:true,reader_dropped_occurrences:12}}/>);
+ expect(screen.getByText(/number of affected occurrences is not known/)).toBeTruthy();
+ expect(screen.getByText(/reset when the reader restarts/)).toBeTruthy();
+});

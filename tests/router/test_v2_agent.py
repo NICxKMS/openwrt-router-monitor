@@ -240,6 +240,136 @@ v2_structural_emit timezone '{"zone":"UTC"}' || exit 57
         self.assertEqual(len([i for i in items if i['stream']=='structural']),2)
 
 
+    def log_chunk(self, rows, slot=1):
+        if not (self.state/'producer').exists(): self.shell('true')
+        path=self.state/'logs'/f'{slot}.ready'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(''.join((json.dumps(r) if isinstance(r,dict) else r)+'\n' for r in rows))
+        return path
+
+    @staticmethod
+    def log_record(message='fixture',severity=5,count=1):
+        return dict(uptime_s=10,severity=severity,service='kernel',message=message,count=count,first_at=None,last_at=None)
+
+    def log_import(self,body='',crash=False):
+        return self.shell("printf 'logs 60000 100 2048 n\\ncritical 15000 16 2048 c\\n' >> \"$STATE/limits\"\nlogs_enabled=1\n"+body+'\nv2_import_logs || exit 244',crash=crash)
+
+    def test_log_import_restart_after_publication_preserves_sequence_identity(self):
+        self.log_chunk([self.log_record('first'),self.log_record('second',2)])
+        self.log_import(r"""
+mv(){
+ case "$2" in "$STATE/spool/"*.logs.*)command mv "$@" || return 1;kill -KILL $$;;esac
+ command mv "$@"
+}
+""",crash=True)
+        first=next((self.state/'spool').glob('*')).read_bytes()
+        self.assertTrue((self.state/'log-import.ready').exists())
+        self.log_import()
+        items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
+        self.assertEqual(sorted(i['detail']['message'] for i in items),['first','second'])
+        self.assertIn(first,[p.read_bytes() for p in (self.state/'spool').glob('*')])
+        self.assertFalse((self.state/'log-import.ready').exists())
+        self.log_import()
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),2)
+
+    def test_log_import_restart_before_publication_does_not_skip_record(self):
+        self.log_chunk([self.log_record('first')])
+        self.log_import(r"""
+mv(){
+ case "$2" in "$STATE/spool/"*.logs.*)kill -KILL $$;;esac
+ command mv "$@"
+}
+""",crash=True)
+        self.log_import()
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertEqual(json.loads(next((self.state/'spool').glob('*')).read_text())['detail']['message'],'first')
+
+    def test_log_import_restart_after_last_cursor_before_chunk_cleanup(self):
+        self.log_chunk([self.log_record('first')])
+        self.log_import(r"""
+rm(){
+ case "$*" in "-f $STATE/log-import.ready")kill -KILL $$;;esac
+ command rm "$@"
+}
+""",crash=True)
+        self.log_chunk([self.log_record('reused ring slot')])
+        self.log_import()
+        self.log_import()
+        items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
+        self.assertEqual(sorted(i['detail']['message'] for i in items),['first','reused ring slot'])
+
+    def test_log_import_malformed_failure_recovery_is_idempotent(self):
+        self.log_chunk(['not-json',self.log_record('valid')])
+        self.log_import(r"""
+mv(){
+ case "$2" in "$STATE/coverage.tsv")command mv "$@" || return 1;kill -KILL $$;;esac
+ command mv "$@"
+}
+""",crash=True)
+        self.log_import()
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+
+    def test_log_import_budget_omits_message_preserves_group_count(self):
+        self.log_chunk([self.log_record('\\'*1024,2,19)])
+        self.log_import()
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['detail']['message'],'[message omitted: byte budget]')
+        self.assertEqual(item['detail']['message_omitted'],'byte_budget')
+        self.assertEqual(item['detail']['count'],19)
+        self.assertEqual(self.shell('v2_total_loss').strip(),'0')
+        root=Path(__file__).resolve().parents[2]
+        result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';const i=observationSchema.parse(JSON.parse(readFileSync(0,'utf8')));"
+            "observationSchema.parse({...i,detail:sanitizeCollectorDetail(i.stream,i.detail)});"],
+            input=json.dumps(item),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_log_privacy_discards_raw_backlog_and_marks_uncertainty(self):
+        self.log_chunk([self.log_record('first'),self.log_record('unread')])
+        self.log_import(r"""
+mv(){
+ case "$2" in "$STATE/spool/"*.logs.*)command mv "$@" || return 1;kill -KILL $$;;esac
+ command mv "$@"
+}
+""",crash=True)
+        self.log_chunk([self.log_record('new raw slot')])
+        self.shell('v2_purge_streams logs || exit 245')
+        self.log_import()
+        self.assertFalse(list((self.state/'spool').glob('*')))
+        self.assertFalse(list((self.state/'logs').glob('*.ready')))
+        self.assertFalse((self.state/'log-import.ready').exists())
+        detail=json.loads(self.shell(r"""
+printf 'agent_health 120000 8 4096 k\n' >> "$STATE/limits"
+v2_capture_slow agent_health || exit 246
+cat "$STATE/v2-health.json"
+"""))
+        self.assertTrue(detail['reader_backlog_discard_uncertain'])
+        self.assertEqual(detail['local_loss_count'],1)
+
+    def test_log_import_rejects_oversized_raw_chunk_without_restart_loop(self):
+        self.log_chunk(['x'*16001])
+        self.log_import()
+        self.assertFalse((self.state/'log-import.ready').exists())
+        self.assertTrue((self.state/'log-backlog-uncertain').exists())
+        self.log_chunk([self.log_record('valid')])
+        self.log_import()
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_log_import_cursor_is_committed_before_queue_eviction(self):
+        self.log_chunk([self.log_record('first')])
+        self.log_import(r"""
+queue_limit=0
+v2_coverage_apply(){ kill -KILL $$; }
+""",crash=True)
+        self.assertEqual((self.state/'log-import.cursor').read_text().strip(),'1')
+        self.log_import()
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertFalse(list((self.state/'spool').glob('*')))
+
     def test_slow_worker_fairness_and_skipped_slots(self):
         result=self.shell(r'''
 printf 'cpu 60000 10000 0\nwifi 120000 30000 0\nsqm 60000 15000 0\nhardware 300000 300000 0\n' > "$STATE/policies"

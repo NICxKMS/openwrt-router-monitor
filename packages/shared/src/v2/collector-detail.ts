@@ -222,7 +222,9 @@ function cleanKeys(value:unknown):unknown {
 export function sanitizeCollectorDetail(stream:string,detail:Record<string,unknown>):Record<string,unknown>{
  if(stream==='logs'||stream==='critical'){
   // The wire schema has already validated the exact event shape.
-  return {...detail,service:redact(String(detail.service)),message:redact(String(detail.message))};
+  const service=redact(String(detail.service)),message=redact(String(detail.message));
+  return {...detail,service:service.length>80?'[service redacted]':service,
+   ...(message.length>1024?{message:'[message omitted: byte budget]',message_omitted:'byte_budget'}:{message})};
  }
  // Clock proofs and strict numeric/UUID metadata must survive redaction.
  const cleaned=sanitizeJson(cleanKeys(detail)) as Record<string,unknown>;

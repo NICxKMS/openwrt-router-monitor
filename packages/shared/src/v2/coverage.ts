@@ -11,7 +11,7 @@ export const coverageSchema=z.object({
 }).strict();
 export const agentCoverageSchema=z.object({
  coverage:coverageSchema,local_loss_count:counter,skipped_slots:counter,server_rejected_count:counter,
- reader_dropped_occurrences:counter.nullable(),
+ reader_dropped_occurrences:counter.nullable(),reader_backlog_discard_uncertain:z.boolean().optional(),
  queue_allocated_kb:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
  adaptive_active:z.union([z.literal(0),z.literal(1)]),source_uptime_s:z.number().finite().nonnegative().max(1e10),
 }).strict().superRefine((v,ctx)=>{

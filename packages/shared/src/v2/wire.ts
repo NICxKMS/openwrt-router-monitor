@@ -21,7 +21,7 @@ const uplinksSchema=z.object({wan:uplinkCounters.optional(),usbwan:uplinkCounter
 const coreStreams=['cpu','memory','traffic','temperature'] as const;
 const extraStreams=Object.keys(streams).filter(id=>!coreStreams.includes(id as typeof coreStreams[number])) as [Exclude<StreamId,typeof coreStreams[number]>,...Exclude<StreamId,typeof coreStreams[number]>[]];
 export const structuralKinds=['cadence','timezone','capabilities','package_dependencies','sqm_config','inventory'] as const;
-const logFields={severity:z.number().int().min(0).max(7),service:z.string().max(80),message:z.string().min(1).max(1024),count:z.number().int().min(1).max(1000000).optional(),first_at:z.iso.datetime({offset:true}).optional(),last_at:z.iso.datetime({offset:true}).optional()};
+const logFields={severity:z.number().int().min(0).max(7),service:z.string().max(80),message:z.string().min(1).max(1024),message_omitted:z.literal('byte_budget').optional(),count:z.number().int().min(1).max(1000000).optional(),first_at:z.iso.datetime({offset:true}).optional(),last_at:z.iso.datetime({offset:true}).optional()};
 const typed=<T extends z.ZodRawShape>(shape:T)=>z.object(shape).strict();
 export const observationSchema=z.union([
  typed({...base,stream:z.literal('cpu'),values:typed({cpu_pct:z.number().min(0).max(100).nullable(),load1:z.number().finite().nonnegative().nullable()}),detail}),
@@ -37,6 +37,7 @@ export const observationSchema=z.union([
  const fail=(message:string)=>ctx.addIssue({code:'custom',message});
  if(item.interval_start_ms!==null&&item.interval_start_ms>=item.source_ms)fail('Invalid observation interval');
  if(item.stream in allStreams && !(item.stream in streams) && (item.status!=='valid'||item.interval_start_ms!==null))fail('Events require a valid instantaneous observation');
+ if((item.stream==='logs'||item.stream==='critical')&&item.detail.message_omitted&&item.detail.message!=='[message omitted: byte budget]')fail('Invalid log omission marker');
  if(item.stream==='diagnostics'&&!validateDiagnosticSnapshot(item.detail.kind,item.detail.snapshot))fail('Invalid diagnostic snapshot');
  if(!validateCoreDetail(item.stream,item.detail))fail('Invalid core detail');
  if((item.stream==='cpu'||item.stream==='memory'||item.stream==='traffic')&&item.detail?.detail_omitted==='byte_budget'&&item.status==='valid')fail('Omitted core detail must not claim full availability');

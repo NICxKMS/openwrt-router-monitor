@@ -281,3 +281,17 @@ it('restricts uplink billing scope to known roles and forwards it under the owne
  expect((await get('usbwan')).status).toBe(200);
  expect(f).toHaveBeenCalledTimes(1);
 });
+
+it('preserves log identity and group count when redaction expands message beyond its budget',async()=>{
+ const item={...batch.items[1],detail:{severity:5,service:'kernel',message:'password=x '.repeat(90),count:19}};
+ const expected={...receipt,items:[receipt.items[1]]};
+ const f=vi.fn<Fetcher>(async(_url,init)=>{
+  const actual=JSON.parse(String(init?.body)).p_batch.items[0];
+  expect(actual.seq).toBe(item.seq);
+  expect(actual.detail).toEqual({severity:5,service:'kernel',message:'[message omitted: byte budget]',message_omitted:'byte_budget',count:19});
+  return Response.json(expected);
+ });
+ const res=await createApp(f).fetch(request('telemetry',{...batch,items:[item]}),env);
+ expect(res.status).toBe(200);
+ expect(await res.json()).toEqual(expected);
+});
