@@ -67,3 +67,13 @@ Production schema and separate offline data migration completed after verified l
 - [ ] Unique wall-clock coverage, per-uplink accounting, comprehensive
   unavailable/partial/reader and crash-exact ordinary loss tracking,
   real hardware measurements.
+
+### V2 independent uplink checkpoint
+
+- [x] Fixed WAN/USB role deltas survive partial aggregate observations.
+- [x] Scoped atomic overlap admission, exact receipts, boundary and
+  unallocated accounting, owner queries, bounded retention and UI scope.
+- [x] Native lock-race and synthetic scoped-ingestion regression tests.
+- [ ] Stronger clock/boot provenance, unique coverage, arbitrary uplink
+  discovery if required, long-term scoped ledger/WAL/vacuum measurements
+  and physical-router validation.

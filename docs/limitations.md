@@ -80,3 +80,18 @@ grouped observations. Billing interval-duration sums may overlap in wall
 time; they exclude uncertain and partially attributed intervals and must
 not be interpreted as unique uptime or total coverage. Per-uplink ledger
 and stronger clock provenance remain unimplemented.
+
+### V2 WAN/USB scope limitations
+
+The ebca0b4 candidate accounts for the fixed wan and usbwan roles
+separately, including continuous intervals lost from incomplete combined
+measurements. Combined totals still exclude incomplete aggregate intervals.
+Never sum combined and role ledgers; they overlap. A shared index within
+one sweep is rejected, but the backend cannot prove topology, detect all
+layered-interface overlap, or attest kernel/offload counter correctness.
+A role change requires a new baseline; missing measurements are not zero.
+The two roles use the same configured billing calendar, and combined
+quota is not a per-ISP quota. Existing aggregate-only history is not
+split. Separate clocks are not attested and per-scope overlap protection
+does not establish unique wall-clock coverage. Additional long-term
+storage and write churn require sustained measurement before release.

@@ -109,3 +109,18 @@ time. Show reported attributed WAN interval durations, not a completeness
 percentage, until independent clock/coverage provenance can establish
 unique coverage. Accept the measured modest host bulk-eviction overhead
 in exchange for explicit attribution; verify on actual hardware later.
+
+### V2 fixed-role accounting — 2026-12-01
+
+Use the existing network sweep and traffic observation. Keep the combined
+ledger conservative; preserve surviving WAN and USB WAN intervals in
+separate fixed-role scopes rather than invent complete aggregate data or
+add a new stream. One numeric ifindex per role and exact decimal bytes
+form a bounded projection. Use existing tables with scoped keys and
+shared atomic receipt admission; any overlapping scope rejects the whole
+item. No extra request or router collector. All views use the saved
+billing calendar; combined quota is not reused for individual uplinks.
+The accepted trade-off is up to three ledger scopes for fully observed
+dual-uplink intervals, with explicit storage benchmarking still required.
+Do not reconstruct role totals from aggregate-only history or sum
+combined and per-role totals.

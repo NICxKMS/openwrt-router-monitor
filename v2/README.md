@@ -159,3 +159,29 @@ dashboard uses the same specialized live/history renderer; monthly
 usage displays existing SQL-reported attributed interval duration/count
 for RX and TX, not unique time coverage, uptime or an ISP-meter guarantee.
 Per-uplink accounting and complete time/coverage provenance remain gates.
+
+### Independent uplink accounting
+
+The existing traffic observation may carry detail.uplinks: fixed wan
+and usbwan keys with numeric ifindex and exact decimal RX/TX delta
+strings. The two roles share the observed monotonic interval; only
+continuous, distinct link identities are emitted. A surviving role
+can have an interval even when the combined values are null. Aggregate
+values, if present, must agree with the sum of the included roles.
+The selected compact schema stores combined, wan and usbwan as
+separate scopes in the existing ledger and overlap tables. Receipt
+admission is atomic across scopes and exact replay does not add bytes.
+A role overlap rejects the entire observation. Historical aggregate-only
+observations cannot be split into role totals.
+
+The owner monthly usage endpoint accepts scope=combined (default),
+scope=wan or scope=usbwan. The dashboard switches scope without
+adding requests to the router or summing overlapping scopes. Combined
+usage includes only complete aggregate observations. The individual
+views may retain additional valid intervals; do not add them to
+combined usage. The router's saved billing timezone and cycle apply to
+all scopes; configured ISP quota is shown only for combined. Independent
+per-ISP calendars and arbitrary uplink identities are outside this
+checkpoint. Scope-aware reclamation preserves existing per-table limits.
+The experimental schema must be recreated/migrated together with the
+Worker before any V2 deployment; no live database was modified.

@@ -274,3 +274,13 @@ CPU/interface JSONB blocks 30,998,528 bytes; thirty-sample readable blocks
 memory marker is unchanged. Gzip variants are smaller but need decode
 machinery. Local projection and point timings are not complete RPC/ingest
 or hosted performance. No live mutations, migrations or new dependencies.
+
+### Scoped V2 accounting
+
+Run the existing compact ingestion benchmark with --uplinks=0, 1 or 2
+to compare aggregate-only, WAN and dual-uplink projections without
+changing the collection schedule. Example:
+node --import tsx benchmarks/benchmark-v2-ingest.ts 120 <native-fixture.json> --compact --uplinks=2
+Use isolated sequential runs and sufficiently long churn/maintenance
+cycles for a capacity or latency claim. The two-hour checkpoint
+preserves request and observation counts but is not a steady-state test.

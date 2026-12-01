@@ -115,3 +115,18 @@ measured 7.001/7.087 ms sealing and 32.487/35.914 ms bulk trim before/after.
 This is not physical router performance evidence. Typecheck, both
 dashboard builds, Worker dry run, preflight and diff check passed.
 No V2 live deployment or router modification.
+
+### V2 independent uplink accounting — 2026-12-01
+
+Implementation ebca0b4: 181 router, 256 application, 58 embedded database,
+12 native PostgreSQL 18.6 and two V2 browser tests passed (509 distinct
+executions; targeted subsets excluded). Typecheck, both builds, Worker
+dry run, preflight and diff checks passed. Fixtures cover disappearing,
+failed-discovery, resetting and shared-index uplinks; exact strings and
+aggregate consistency; retained boundary and clock-uncertain bytes;
+atomic overlap rejection under real lock contention; scoped RLS and
+bounded reclamation. Synthetic 120-minute workload used 4668 observations
+and 120 uploads for each 0/1/2-role configuration. Serialized bytes
+3484629/3543845/3595626; relation allocation 3637248/3686400/3719168
+bytes. Short-run host results are not long-term capacity or router
+performance guarantees. No live migration or router change occurred.
