@@ -57,7 +57,7 @@ create table monitor_v2.receipts(
  received_at timestamptz not null,
  unique(device_id,batch_id),unique(producer_key,id),
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id) on delete cascade
-) with (toast_tuple_target=768);
+) with (toast_tuple_target=768,autovacuum_vacuum_threshold=200,autovacuum_vacuum_scale_factor=0.05);
 create index receipt_time on monitor_v2.receipts(device_id,received_at,id);
 -- Explicit recovery fences. These are separate from accepted receipts;
 -- a fence cannot be confused with a successful observation commit.
@@ -77,7 +77,8 @@ create table monitor_v2.observation_blocks(
  check(first_effective_at<=last_effective_at),
  check(case when jsonb_typeof(items)='array' then jsonb_array_length(items) between 0 and 128 else false end),
  check(octet_length(items::text)<=131072)
-);
+) with (autovacuum_vacuum_threshold=100,autovacuum_vacuum_scale_factor=0.02,
+ toast.autovacuum_vacuum_threshold=200,toast.autovacuum_vacuum_scale_factor=0.02);
 -- Stable codes are wire-independent storage identifiers. Keep registry
 -- parity tested; never reorder or reuse a code for a new stream.
 create function monitor_v2.stream_code(p text) returns smallint
@@ -137,7 +138,11 @@ create table monitor_v2.observations(
  check(stream_id in (1,2,3,5,18) or detail_offset is not null),
  check((stream_id=18)=(structural_id is not null)),
  check(structural_id is null or detail_offset is null)
-);
+) with (autovacuum_vacuum_threshold=500,autovacuum_vacuum_scale_factor=0.02,
+ autovacuum_analyze_threshold=500,autovacuum_analyze_scale_factor=0.05);
+-- The retention job deletes a few minutes of records at a time. Allow
+-- native vacuum to recycle dead tuple/index pages before a full day of
+-- deletes accumulates. No table rewrite or scheduler-driven VACUUM.
 create index observation_time on monitor_v2.observations(producer_key,stream_id,effective_at,seq);
 create index observation_receipt on monitor_v2.observations(receipt_key);
 create index observation_structural on monitor_v2.observations(structural_id) where structural_id is not null;

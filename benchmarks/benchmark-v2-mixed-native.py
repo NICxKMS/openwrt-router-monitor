@@ -99,7 +99,10 @@ def allocation():
       'total',pg_total_relation_size(c.oid)) order by pg_total_relation_size(c.oid) desc)
       from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='monitor_v2' and c.relkind='r'"""))
-    return {'total':sum(x['total'] for x in rows),'relations':rows,
+    index_bytes=json.loads(H.sql("""select coalesce(jsonb_object_agg(c.relname,pg_total_relation_size(c.oid)),'{}')
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='monitor_v2' and c.relkind='i'""",role=False))
+    return {'total':sum(x['total'] for x in rows),'relations':rows,'index_bytes':index_bytes,
             'database_bytes':int(H.sql('select pg_database_size(current_database())',role=False)),
             'wal_retained_bytes':int(H.sql('select coalesce(sum(size),0) from pg_ls_waldir()',role=False))}
 
@@ -475,6 +478,21 @@ def run(args,cohorts,label):
     expected={s:[0,0] for s in ('combined','wan','usbwan')[:args.uplinks+1]}
     H.setUpClass()
     try:
+        if args.fast_autovac:
+            # Native background workers do not use the substituted SQL
+            # clock. Shorten only the private cluster launcher's sleep;
+            # compare both layouts under the identical real launcher.
+            H.sql("alter system set autovacuum_naptime='1s'",role=False)
+            H.sql("select pg_reload_conf()",role=False)
+            for _ in range(50):
+                if H.sql("show autovacuum_naptime",role=False)=='1s':break
+                time.sleep(.1)
+            else:raise AssertionError('private launcher setting did not reload')
+        print(json.dumps({'type':'vacuum-settings','variant':label,
+           'launcher_naptime':H.sql('show autovacuum_naptime',role=False),
+           'relations':json.loads(H.sql("""select jsonb_object_agg(relname,reloptions)
+            from pg_class c join pg_namespace n on n.oid=c.relnamespace
+            where n.nspname='monitor_v2' and relname in ('observations','receipts','observation_blocks')""",role=False))}),flush=True)
         set_clock(cohorts[0][0]['epoch'])
         H.sql(f"insert into auth.users values({lit(owner)});insert into monitor_v2.devices values({lit(device)},{lit(owner)},'mixed benchmark');"
               f"insert into monitor_v2.credentials(device_id,token_hash) values({lit(device)},{lit(token)})",role=False)
@@ -650,6 +668,7 @@ def main():
     parser.add_argument('--ages',default='4,2,0',help='descending distinct cohort ages in days, 0–6.9')
     parser.add_argument('--rolling',action='store_true',help='age prior receipts progressively and retain full receipt horizon during allocation gate')
     parser.add_argument('--clocked',action='store_true',help='test-only SQL clock substitution, actual five-minute maintenance cadence; no receipt aging or per-window quota resets')
+    parser.add_argument('--fast-autovac',action='store_true',help='private native clocked fixture only: launcher naptime 1s, same for both variants')
     parser.add_argument('--stress',action='store_true',help='exercise retained event caps, registration growth and viewer egress in the same database')
     parser.add_argument('--project-stress',action='store_true',help='after reporting allocation gate, saturate pools and measure additional-device physical guards')
     parser.add_argument('--uplinks',type=int,choices=[1,2],default=2)
@@ -658,6 +677,7 @@ def main():
     parser.add_argument('--baseline',help='trusted local commit with comparison compact SQL schema')
     args=parser.parse_args()
     CLOCKED=args.clocked
+    if args.fast_autovac and not args.clocked:parser.error('fast-autovac requires the disposable clocked workload')
     try:args.ages=[float(x) for x in args.ages.split(',')]
     except ValueError:parser.error('ages must be comma-separated integer days')
     if not 10<=args.minutes<=1440 or not args.fixture.is_file() or not args.ages or args.ages!=sorted(set(args.ages),reverse=True) or args.ages[-1]!=0 or not all(0<=x<=(14 if args.clocked else 6.9) for x in args.ages):
