@@ -16,6 +16,8 @@ export UBSAN_OPTIONS=halt_on_error=1
 "$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
 "$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
 "$out/foundation"
+"$cc" "${flags[@]}" "${san[@]}" "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
+"$out/governor"
 "$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch"
 "$out/dispatch"
 runtime_sources=("$src/schedule.c" "$src/dispatch.c" "$src/clock.c" "$src/runtime.c" "$tests/runtime-test.c")
@@ -56,6 +58,15 @@ node --import tsx "$tests/spool-validate.mts" < "$out/spool.json"
 loop_sources=("$src/pressure.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/core-wire.c" "$src/readers.c" "$src/loop.c" "$tests/loop-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
 timeout 10 "$out/loop"
+child_sources=("$src/child.c" "$src/schedule.c" "$tests/child-test.c")
+"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
+timeout 10 "$out/child"
+capture_sources=("$src/capture-main.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c")
+"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS "${capture_sources[@]}" -o "$out/capture"
+driver_sources=("$src/governor.c" "$src/driver.c" "$src/child.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/loop.c" "$tests/driver-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${driver_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
+timeout 15 "$out/driver" "$out/capture" > "$out/driver.json"
+node --import tsx "$tests/driver-validate.mts" < "$out/driver.json"
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
   hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
@@ -64,6 +75,8 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$tests/config-loop.c" -luci -lubox -o "$out/config-target"
   em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:/usr/lib)
   "${em[@]}" "$out/foundation-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor-target"
+  "${em[@]}" "$out/governor-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch-target"
   "${em[@]}" "$out/dispatch-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "${runtime_sources[@]}" -o "$out/runtime-target"
@@ -94,6 +107,14 @@ if [[ ${1:-} == --target ]]; then
   fi
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${loop_sources[@]}" -ljson-c -lubox -lm -o "$out/loop-target"
   timeout 10 "${em[@]}" "$out/loop-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${child_sources[@]}" -lubox -o "$out/child-target"
+  timeout 10 "${em[@]}" "$out/child-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${capture_sources[@]}" "$src/discovery.c" -lubus -lubox -o "$out/capture-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]}" -lubox -ljson-c -lm -o "$out/driver-target"
+  printf '#!/bin/sh\nexec "%s" -cpu cortex-a53 -L "%s" -E LD_LIBRARY_PATH=/lib:/usr/lib "%s" "$@"\n' "$NICX_QEMU" "$NICX_TARGET_ROOT" "$out/capture-target" > "$out/helper-target"
+  chmod 700 "$out/helper-target"
+  timeout 15 "${em[@]}" "$out/driver-target" "$out/helper-target" > "$out/driver-target.json"
+  node --import tsx "$tests/driver-validate.mts" < "$out/driver-target.json"
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'
 from pathlib import Path

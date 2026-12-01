@@ -559,3 +559,32 @@ bool nv_spool_abandoned(struct nv_spool *q,const char *json,size_t len){
     if(unlinkat(q->dirfd,BODY,0)){q->poisoned=true;return false;}
     return true;
 }
+
+bool nv_spool_privacy_purge(struct nv_spool *q,uint32_t mask){
+    if(!ready(q)||(mask&~((1u<<NV_STREAM_COUNT)-1)))return false;
+    // An ambiguous pending body is never edited. Caller must obtain
+    // a receipt or explicit noncommit fence before withdrawing its data.
+    for(size_t i=0;i<q->state.count;i++)
+        if(q->state.item[i].pinned&&(mask&(1u<<(q->state.item[i].code-1))))return false;
+    struct nv_spool_state old=q->state,s=old;
+    for(size_t i=old.count;i>0;i--){
+        unsigned code=old.item[i-1].code;
+        if(!(mask&(1u<<(code-1))))continue;
+        s.loss[code-1][NV_PRIVACY]=sat(s.loss[code-1][NV_PRIVACY],1);
+        remove_row(&s,i-1);
+    }
+    if(s.count==old.count)return true;
+    return commit(q,&s)&&delete_retired(q,&old);
+}
+
+bool nv_spool_release_retired(struct nv_spool *q,uint32_t mask,uint64_t revision,uint64_t now){
+    if(!ready(q)||(mask&~((1u<<NV_PERIODIC_COUNT)-1))||!revision||revision>NV_MAX_TIME||now>NV_WIRE_TIME_MAX)return false;
+    struct nv_spool_state s=q->state;bool changed=false;
+    for(size_t i=0;i<s.count;i++){
+        struct nv_spool_item *a=&s.item[i];
+        if(!a->pinned&&(mask&(1u<<(a->code-1)))&&a->revision<revision&&a->source<=now&&a->due>now){
+            a->due=now;changed=true;
+        }
+    }
+    return !changed||commit(q,&s);
+}

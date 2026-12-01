@@ -60,4 +60,10 @@ bool nv_spool_receipt(struct nv_spool *q,const char *json,size_t len);
 bool nv_spool_abandoned(struct nv_spool *q,const char *json,size_t len);
 /* Exact committed queue allocation (item pages), excluding journal/body. */
 size_t nv_spool_allocated(const struct nv_spool *q);
+/* Privacy withdrawal is atomic for unpinned observations. A target
+ * pinned in an ambiguous body requires receipt or explicit fence. */
+bool nv_spool_privacy_purge(struct nv_spool *q,uint32_t mask);
+/* Release old-policy tails on a durable publication request. Only
+ * metadata changes; immutable pending envelope is never touched. */
+bool nv_spool_release_retired(struct nv_spool *q,uint32_t mask,uint64_t revision,uint64_t now);
 #endif

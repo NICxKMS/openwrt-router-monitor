@@ -113,6 +113,11 @@ int main(void){
     n=receipt(r,sizeof r,batch3,"[{\"stream\":\"memory\",\"seq\":3,\"status\":\"stored\"}]");
     assert(nv_spool_receipt(&q,r,n));
     assert(q.state.count==pages+reserved-1);
+    assert(nv_spool_privacy_purge(&q,1u<<19));
+    assert(q.state.count==pages-1&&q.state.loss[19][NV_PRIVACY]==reserved);
+    assert(nv_spool_privacy_purge(&q,1u<<19));
+    assert(q.state.count==pages-1&&q.state.loss[19][NV_PRIVACY]==reserved);
+
     // Explicitly reject new producer creation on nonempty state.
     nv_spool_close(&q);assert(!nv_spool_open(&q,d,device,boot,producer,true));
     // Corruption fails closed instead of deleting retained data.
@@ -127,7 +132,7 @@ int main(void){
     }
     for(size_t i=0;i<reserved;i++){
         char file[32];int z=snprintf(file,sizeof file,"i20-%016" PRIu64,(uint64_t)i+2);
-        assert(z==20);assert(!unlinkat(d,file,0));
+        assert(z==20);assert(faccessat(d,file,F_OK,0)<0);
     }
     assert(!close(d)&&!rmdir(path));
     fprintf(stderr,"PASS immutable spool, strict exact receipts, fence/reseal, reserved eviction and process-death recovery\n");

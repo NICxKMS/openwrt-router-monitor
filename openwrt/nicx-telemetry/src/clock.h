@@ -20,4 +20,5 @@ bool nv_clock_evaluate(const char *first,const char *second,const char *boot,
     struct nv_clock *out);
 /* Read the boot-bound NTP proof around a realtime capture. */
 bool nv_clock_at(const char *path,const char *boot,uint64_t source_ms,struct nv_clock *out);
+bool nv_random_uuid(char out[37]);
 #endif

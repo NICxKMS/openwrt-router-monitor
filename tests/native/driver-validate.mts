@@ -1,0 +1,16 @@
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {batchV2Schema} from '../../packages/shared/src/v2/wire';
+import {agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
+const batch=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));
+assert.deepEqual(batch.items.map(i=>i.stream).sort(),['agent_health','conntrack','cpu','filesystem','memory','pressure','temperature']);
+assert(batch.items.every(i=>i.policy_revision===1));
+const mem=batch.items.find(i=>i.stream==='memory');
+assert.equal(mem.values.mem_available_kb,144192);
+const c=batch.items.find(i=>i.stream==='conntrack');
+assert.equal(c.detail.firewall.conntrack_count,0);
+assert.equal(c.detail.firewall.flow_offloading_hw,null);
+const temp=batch.items.find(i=>i.stream==='temperature');
+assert.equal(temp.values.temp_c,42);
+agentCoverageSchema.parse(batch.items.find(i=>i.stream==='agent_health').detail);
+console.log('PASS integrated core batch and health through shared schema');

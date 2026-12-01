@@ -3,7 +3,7 @@
 #include "runtime.h"
 #include <libubox/uloop.h>
 
-enum nv_start_result { NV_START_ASYNC, NV_START_PUBLISHED, NV_START_FAILED };
+enum nv_start_result { NV_START_ASYNC, NV_START_PUBLISHED, NV_START_FAILED, NV_START_FATAL };
 struct nv_loop;
 struct nv_loop_ops {
     /* Return PUBLISHED only after observation publication, not capture.

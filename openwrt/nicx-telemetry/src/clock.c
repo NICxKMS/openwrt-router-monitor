@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/random.h>
 
 bool nv_uuid(const char *s) {
     if (!s || strlen(s)!=36) return false;
@@ -104,4 +105,23 @@ bool nv_clock_at(const char *path,const char *boot,uint64_t source_ms,struct nv_
     if(!read_proof(path,first)||!nv_boot_ms(&before)||clock_gettime(CLOCK_REALTIME,&wall)||
        wall.tv_sec<0||!nv_boot_ms(&after)||!read_proof(path,second))return false;
     return nv_clock_evaluate(first,second,boot,source_ms,before,after,(uint64_t)wall.tv_sec,out);
+}
+
+bool nv_random_uuid(char out[37]){
+    if(!out)return false;
+    unsigned char bytes[16];size_t n=0;
+    while(n<sizeof bytes){
+        ssize_t got=getrandom(bytes+n,sizeof bytes-n,GRND_NONBLOCK);
+        if(got<0&&errno==EINTR)continue;
+        if(got<=0)return false;
+        n+=(size_t)got;
+    }
+    bytes[6]=(unsigned char)((bytes[6]&15)|64);
+    bytes[8]=(unsigned char)((bytes[8]&63)|128);
+    static const char hex[]="0123456789abcdef";size_t pos=0;
+    for(size_t i=0;i<16;i++){
+        if(i==4||i==6||i==8||i==10)out[pos++]='-';
+        out[pos++]=hex[bytes[i]>>4];out[pos++]=hex[bytes[i]&15];
+    }
+    out[pos]=0;return true;
 }
