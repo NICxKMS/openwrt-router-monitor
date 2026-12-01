@@ -1108,6 +1108,10 @@ test('CPU history exposes complete validated observation windows separately from
   assert.equal(hist[1].cpu_interval_avg,null);
   const tail=await rpc('history_tail',[id,from,to,new Date(start)]);
   assert.deepEqual(tail,hist);
+  // Frozen tier selection may deliberately choose a coarser tier to cover
+  // earlier retained buckets; compare raw results over identical bounds.
+  const frozen=await rpc('history_frozen',[id,new Date(start),to]);
+  assert.deepEqual(frozen,await rpc('history',[id,new Date(start),to]));
   const raw=await rpc('history',[id,new Date(start),to]);
   assert.equal(raw[0].cpu_window_s,10);
   assert.equal(raw[0].cpu_interval_avg,20);
