@@ -77,3 +77,20 @@ security and retention model, and readable APIs rather than replace them
 with a bespoke compressed-block or multi-store system. New storage-only
 tags are reserved; replay hashing remains canonical. Migrations and
 candidate deployment remain separate from live environments.
+
+### V2 transaction and RAM recovery checkpoint — 2026-12-01
+
+Use a disposable, socket-only native PostgreSQL cluster to verify actual
+credential-row lock contention, in addition to PGlite and Worker fixtures.
+Do not add Docker or an always-on local service for this purpose. Reserve a
+registration admission slot at challenge preparation, not a second time at
+confirmation; evaluate challenge expiry after acquiring the lock. Credential
+changes remove outstanding challenges atomically. Privacy opt-out unpublishes
+an affected sealed body before deleting only the revoked stream's records.
+Rebatch unaffected records with unchanged identities; SQL deduplicates them
+even if the earlier body was committed. A prior private upload cannot be
+recalled. One bounded RAM journal records singleton fence isolation identity,
+streak and independent cumulative quarantine loss. It is not persistent
+flash storage and cannot prove exact coverage across reboots. A partially
+published identity or batch must never permit sequence reuse or a cross-scope
+upload.

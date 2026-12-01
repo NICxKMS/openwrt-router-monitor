@@ -87,3 +87,17 @@ A short real transport-failure experiment on the router used an unreachable loop
 ### Historical follow-up deployment — 2026-11-29
 
 Production dashboard built from ee0ebffcf1fae1784331187dae27133f794b11ee; Worker version 84988aa8-5144-4de6-97a2-e75cb37c8ff5. Router package, Worker source, shared protocol and 20 database migrations unchanged. The verified frozen overlap CSV was imported in a rollback-only production rehearsal: zero rows inserted, all five original totals and overlap amounts unchanged. Hosted read-only permission checks passed. Missing calendar dates are blank, coverage is observed hours rather than an assumed 24-hour percentage, and incomplete allowance is labeled estimated. All 147 application tests, 43 Python tooling tests, 16 browser checks, TypeScript and preflight passed. Exact live dashboard asset returned HTTP 200 and cloud smoke checks passed. Production receipt age was 2.95 seconds with 362 samples in the preceding hour. No additional production data mutation, router restart or network changes were made.
+
+### Experimental V2 native reliability — 2026-12-01
+
+Implementation commit 60e68ef: 174 native/host router tests, 247 application,
+55 embedded V2 SQL tests, 11 real PostgreSQL 18.6 tests and two mocked V2
+browser walkthroughs passed. The native PostgreSQL harness asserts actual
+credential-row lock waits, and BusyBox tests terminate processes with
+SIGKILL during selected/pending publication, initialization, receipt cleanup,
+privacy purge and quarantine. Both transaction orders of a resealed subset
+preserved exact WAN totals without duplicate byte accounting. Typecheck,
+default and V2 builds, Worker dry-run, preflight and diff checks passed.
+See docs/v2-progress.md for results and the reproducible command in
+v2/README.md. No V2 live deployment, hosted Data API test or physical
+router validation occurred in this pass.

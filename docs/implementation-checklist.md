@@ -43,3 +43,16 @@ Live checks also confirmed synchronized clock, successfuluploadcounter, zero dro
 ## November 29 cutover
 
 Production schema and separate offline data migration completed after verified local backup and rollback rehearsal. The matching Worker and dashboard are deployed. Physical-router package signatures, installation, live uploads and timezone detection are verified. See verification.md and deployment-state.json for exact evidence and remaining acceptance gates. Full process-tree performance, sustained provider usage, isolated Beta hosting and controlled outage tests are not yet verified.
+
+## Experimental V2 reliability gates (not deployment acceptance)
+
+- [x] Native PostgreSQL fixture verifies actual credential-lock races for
+  registration, upload/recovery, credential rotation, maintenance, and
+  rebatching a non-private subset without duplicate WAN accounting.
+- [x] Native host fault injection interrupts selected/pending publication,
+  producer identity initialization, acknowledgment removal, privacy purge
+  and singleton isolation; same-boot recovery is verified.
+- [ ] Whole main-loop, real PostgREST and physical router failure injection;
+  per-stream loss/coverage, clock provenance and per-uplink accounting.
+- [ ] Sustained native storage, WAL/vacuum and actual-router performance
+  measurements, provider advisors, migration and authorized Beta soak.

@@ -53,3 +53,15 @@ It is unavailable when any included valid reading lacks duration provenance,
 including older rollups or detail stripped under storage pressure. The summed duration is not unique coverage:
 interval overlaps, clock alignment and range-edge clipping are not resolved.
 The sample average remains available independently.
+
+## Experimental V2 reliability boundary
+
+Native PostgreSQL 18.6 concurrency and targeted host BusyBox SIGKILL tests
+now pass (60e68ef). This does not establish hosted PostgREST, whole-loop or
+actual-device failure behavior. Consent opt-out on restart cannot recall
+previously submitted private data; it preserves non-private observations
+with unchanged identities rather than deleting entire mixed batches.
+Singleton loss is idempotent within the RAM scope, but ordinary queue
+losses and per-stream coverage are not yet crash-exact. Pinned data may
+exceed the measured queue target. A reboot loses RAM state. See the living
+V2 report for the remaining accounting, collector, UI and release gates.

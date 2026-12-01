@@ -50,8 +50,8 @@ Do not extrapolate that as a validated complete lifecycle budget.
 Rebenchmark the complete candidate before selecting final schema.
 
 See docs/v2-progress.md for implementation status, known limitations,
-benchmark evidence and the remaining release gates. Real PostgreSQL
-concurrency, provider advisors/API exposure, firmware-matched packages,
+benchmark evidence and the remaining release gates. Native PostgreSQL 18.6 lock-race tests pass; hosted PostgREST concurrency,
+provider advisors/API exposure, firmware-matched packages,
 private migration/restore rehearsal and approved Beta soak are still
 required. Do not apply these SQL files to a hosted environment or delete
 live data.
@@ -104,3 +104,34 @@ Update the experimental router and Worker together; old V2 agents cannot
 register with this contract. Diagnostic status includes terminal capture and
 capacity failures; history uses bounded revision deltas for complete ranges.
 See docs/v2-progress.md for remaining trust and resource validation gates.
+
+
+### Native PostgreSQL concurrency (disposable cluster)
+
+Run with native PostgreSQL binaries installed or extracted in a local cache,
+as a non-root user. No Docker, provider connection, system service, or
+database URL is required.
+
+```sh
+NICX_PG_BIN=/usr/lib/postgresql/18/bin pnpm test:v2:postgres
+```
+
+For relocated distro binaries also set NICX_PG_SHARE to the matching
+PostgreSQL shared files directory and LD_LIBRARY_PATH to matching extracted
+libraries, where required. The harness creates a private temporary cluster,
+binds only a Unix socket, removes inherited PG* connection settings, loads the
+seven selected schemas and shuts down/removes the cluster on completion. It
+asserts actual lock waits through pg_stat_activity. It does not verify hosted
+Supabase/PostgREST behavior or an installed router.
+
+Registration preparation charges admission once; confirmation of the same
+challenge does not charge it again. Expiry is checked after the credential
+lock is obtained, and rotation/revocation invalidates unused challenges.
+The internal registration helper is service-role-only and not a public
+Worker route. Local opt-out discards only the revoked streams and unseals
+private mixed batches; unaffected records retain their immutable observation
+identities, even when the original upload was already committed. Prior
+uploads cannot be recalled. A bounded atomic singleton quarantine journal
+prevents a retry or process crash from incrementing the same isolation streak
+or cumulative quarantine loss twice. Ordinary RAM losses remain best-effort,
+not a complete persisted traffic-coverage ledger.
