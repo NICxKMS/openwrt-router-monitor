@@ -135,3 +135,27 @@ uploads cannot be recalled. A bounded atomic singleton quarantine journal
 prevents a retry or process crash from incrementing the same isolation streak
 or cumulative quarantine loss twice. Ordinary RAM losses remain best-effort,
 not a complete persisted traffic-coverage ledger.
+
+### Per-stream reported loss and WAN duration
+
+The router reports sparse cumulative counters in the existing typed
+agent_health detail. coverage.version=1; each stream maps to a six-element
+tuple in this order: skipped slots, failed collection/queueing, evicted
+records, privacy discards, server rejections, fenced discards. Omitted
+streams have no losses reported by that snapshot, not proven complete
+coverage. Unknown contains unattributed/older counts. Local losses sum
+failed/evicted/privacy/fenced, while missed slots and rejections remain
+separate; individual and aggregate counters saturate at 999999999.
+Log reader dropped occurrences are separate, current-reader counts.
+The ledger is RAM-only, bounded, producer-scoped; atomic receipt/fence
+markers prevent the same pending batch from being counted repeatedly.
+Ordinary eviction and schedule transitions are best effort across arbitrary
+process kills. No new table, request cadence, flash writes or service.
+
+The new gateway requires the strict versioned agent_health detail, so
+coordinate the experimental router and Worker. Retained earlier detail
+is displayed as unavailable rather than fabricated zero. The owner
+dashboard uses the same specialized live/history renderer; monthly
+usage displays existing SQL-reported attributed interval duration/count
+for RX and TX, not unique time coverage, uptime or an ISP-meter guarantee.
+Per-uplink accounting and complete time/coverage provenance remain gates.

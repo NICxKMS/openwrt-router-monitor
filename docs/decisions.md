@@ -94,3 +94,18 @@ streak and independent cumulative quarantine loss. It is not persistent
 flash storage and cannot prove exact coverage across reboots. A partially
 published identity or batch must never permit sequence reuse or a cross-scope
 upload.
+
+### V2 per-stream coverage reporting — 2026-12-01
+
+Reuse existing agent_health observations rather than add a separate
+loss stream, table, request, or persistent router write. Keep a sparse,
+bounded producer-local cumulative counter ledger with exact pending-batch
+replay markers for receipt/fence losses. Missing slots, failed collection,
+eviction, consent discard, server rejection and fenced discard are
+distinct categories. Report current-reader log occurrences separately
+from grouped records. Require a strict typed health payload and use
+existing read/retention paths; never sum cumulative snapshots across
+time. Show reported attributed WAN interval durations, not a completeness
+percentage, until independent clock/coverage provenance can establish
+unique coverage. Accept the measured modest host bulk-eviction overhead
+in exchange for explicit attribution; verify on actual hardware later.

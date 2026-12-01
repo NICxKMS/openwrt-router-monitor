@@ -101,3 +101,17 @@ default and V2 builds, Worker dry-run, preflight and diff checks passed.
 See docs/v2-progress.md for results and the reproducible command in
 v2/README.md. No V2 live deployment, hosted Data API test or physical
 router validation occurred in this pass.
+
+### Experimental V2 data coverage — 2026-12-01
+
+Implementation 1323999: 179 native/host router, 253 application, 56
+embedded V2 database, 11 native PostgreSQL 18.6 and two mocked V2
+browser tests passed. Targeted suites overlap and are not counted twice.
+Actual SIGKILL tests verify rejected-receipt and fenced-discard counter
+replay. Strict wire tests cover maximum saturated health payload and
+unknown/inconsistent fields; owner and non-owner SQL reads exercise
+retained health detail. The host spool benchmark over 20 paired runs
+measured 7.001/7.087 ms sealing and 32.487/35.914 ms bulk trim before/after.
+This is not physical router performance evidence. Typecheck, both
+dashboard builds, Worker dry run, preflight and diff check passed.
+No V2 live deployment or router modification.

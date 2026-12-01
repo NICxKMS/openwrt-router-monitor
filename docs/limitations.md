@@ -65,3 +65,18 @@ Singleton loss is idempotent within the RAM scope, but ordinary queue
 losses and per-stream coverage are not yet crash-exact. Pinned data may
 exceed the measured queue target. A reboot loses RAM state. See the living
 V2 report for the remaining accounting, collector, UI and release gates.
+
+### V2 coverage counters
+
+The 1323999 candidate distinguishes per-stream missed slots, collection
+failures, evictions, privacy discards, backend rejections and fenced
+discards. Counts are cumulative best-effort RAM-scope snapshots, not
+per-period losses, verified completeness or guaranteed delivery. Ordinary
+process interruption can miss or overcount a transition, and gaps outside
+attempted slots, unsupported/partial measurements, grouped log filtering
+and loss of the health snapshot itself may be absent. Reboots reset RAM
+counters. The current-reader log occurrence counter is separate from
+grouped observations. Billing interval-duration sums may overlap in wall
+time; they exclude uncertain and partially attributed intervals and must
+not be interpreted as unique uptime or total coverage. Per-uplink ledger
+and stronger clock provenance remain unimplemented.

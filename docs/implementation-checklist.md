@@ -56,3 +56,14 @@ Production schema and separate offline data migration completed after verified l
   per-stream loss/coverage, clock provenance and per-uplink accounting.
 - [ ] Sustained native storage, WAL/vacuum and actual-router performance
   measurements, provider advisors, migration and authorized Beta soak.
+
+### V2 coverage checkpoint
+
+- [x] Per-stream bounded RAM loss categories, replay-idempotent rejected
+  receipts and fenced discards, strict health wire validation, isolated
+  historical/live readback and specialized dashboard display.
+- [x] Reported attributed WAN interval duration/count visible without
+  claiming completeness or inventing missing observations.
+- [ ] Unique wall-clock coverage, per-uplink accounting, comprehensive
+  unavailable/partial/reader and crash-exact ordinary loss tracking,
+  real hardware measurements.
