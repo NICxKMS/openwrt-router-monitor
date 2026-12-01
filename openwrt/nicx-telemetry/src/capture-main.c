@@ -4,6 +4,8 @@
 #include "child.h"
 #include "process-cpu.h"
 #include "service-roots.h"
+#include "routing.h"
+#include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -41,6 +43,17 @@ int main(int argc,char **argv){
         bool ok=nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result.memory);
         if(proc>=0)close(proc);
         return ok&&reply(&result,sizeof result)?0:1;
+    }
+    if(argc==5&&!strcmp(argv[1],"routing")){
+        int net=directory(argv[3]),sys=directory(argv[4]);struct nv_routing r={0};
+#ifndef NV_CAPTURE_NO_UBUS
+        bool ok=nv_capture_routing(argv[2],net,sys,&r);
+#else
+        bool ok=nv_boot_ms(&r.source_ms)&&nv_capture_link_errors(net,sys,&r);
+#endif
+        if(net>=0)close(net);
+        if(sys>=0)close(sys);
+        return ok&&reply(&r,sizeof r)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"pressure")){
         int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");

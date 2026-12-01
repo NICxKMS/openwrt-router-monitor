@@ -591,3 +591,62 @@ bool nv_wire_task_memory(const struct nv_meta *meta,const struct nv_memory_reply
     }
     return false;
 }
+
+static enum wire_result routing_detail(const struct nv_meta *m,const struct nv_routing *r,bool links,char *out,size_t cap,size_t *len){
+    struct builder b={.ok=true};
+    J *o=base(&b,13,m,false,0,r->route_ok||r->link_ok?"partial":"unavailable",true),*d=object(&b),*routes=object(&b),*rows=array(&b);
+    str(&b,routes,"status",r->route_ok?"observed":"query_failed");
+    integer(&b,routes,"total_interfaces",true,r->total);
+    static const char *const flags[]={"up","pending","available","default_ipv4","default_ipv6"};
+    for(unsigned i=0;i<r->reported;i++){
+        const struct nv_route_row *v=&r->route[i];J *row=object(&b);
+        str(&b,row,"interface",v->name);str(&b,row,"protocol",nv_route_protocol(v->protocol));
+        for(unsigned k=0;k<5;k++)if(v->present&(1u<<k))field(&b,row,flags[k],json_object_new_boolean((v->flags&(1u<<k))!=0),true);
+        if(v->have_uptime)integer(&b,row,"uptime_s",true,v->uptime);
+        if(v->device[0])str(&b,row,"device",v->device);
+        // WireGuard peer stats require a separate verified read-only
+        // source; never infer them from interface uptime or routes.
+        if(v->protocol==nv_route_protocol_code("wireguard"))str(&b,row,"handshake_status","unavailable");
+        append(&b,rows,row);
+    }
+    field(&b,routes,"rows",rows,true);field(&b,d,"routing_status",routes,true);
+    num(&b,d,"routing_status_uptime_s",true,(double)r->source_ms/1000);
+    if(links){
+        J *l=object(&b);
+        str(&b,l,"status",r->link_ok?"observed":"query_failed");
+        if(r->link_ok){
+            static const char *const names[]={"rx_errors","rx_dropped","rx_fifo","tx_errors","tx_dropped","tx_fifo","collisions","tx_carrier_errors"};
+            J *items=array(&b);integer(&b,l,"total_interfaces",true,r->link_total);
+            for(unsigned i=0;i<r->link_reported;i++){
+                const struct nv_link_error *v=&r->link[i];J *row=object(&b);str(&b,row,"interface",v->name);
+                for(unsigned k=0;k<8;k++)counter(&b,row,names[k],true,v->counts[k]);
+                if(v->ethernet){
+                    field(&b,row,"device_backed_ethernet",json_object_new_boolean(true),true);
+                    if(v->have_carrier)field(&b,row,"carrier",json_object_new_boolean(v->carrier),true);
+                    if(v->have_speed)integer(&b,row,"speed_mbps",true,v->speed);
+                    if(v->duplex)str(&b,row,"duplex",v->duplex==1?"full":"half");
+                }
+                append(&b,items,row);
+            }
+            field(&b,l,"rows",items,true);
+        }
+        field(&b,d,"link_errors",l,true);num(&b,d,"link_errors_uptime_s",true,(double)r->link_ms/1000);
+    }else str(&b,d,"link_errors_omitted","combined_byte_budget");
+    field(&b,o,"detail",d,true);return finish(&b,o,13,out,cap,len);
+}
+bool nv_wire_routing(const struct nv_meta *m,const struct nv_routing *r,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!r||r->link_ms!=m->source_ms||r->source_ms>r->link_ms||
+       r->reported>NV_ROUTE_ROWS||r->link_reported>NV_ROUTE_ROWS||r->reported>r->total||r->link_reported>r->link_total||
+       (!r->route_ok&&(r->total||r->reported))||(!r->link_ok&&(r->link_total||r->link_reported)))return false;
+    for(unsigned i=0;i<r->reported;i++){
+        const struct nv_route_row *v=&r->route[i];
+        if(!nv_route_name(v->name,sizeof v->name)||!nv_route_protocol(v->protocol)||(v->device[0]&&!nv_route_name(v->device,sizeof v->device))||
+           (v->present&~31u)||(v->flags&~v->present)||v->uptime>NV_JSON_INT_MAX)return false;
+    }
+    for(unsigned i=0;i<r->link_reported;i++){
+        const struct nv_link_error *v=&r->link[i];
+        if(!nv_route_name(v->name,sizeof v->name)||v->duplex>2||v->speed>NV_JSON_INT_MAX)return false;
+    }
+    enum wire_result result=routing_detail(m,r,true,out,cap,len);
+    return result==WIRE_OK||(result==WIRE_SIZE&&routing_detail(m,r,false,out,cap,len)==WIRE_OK);
+}

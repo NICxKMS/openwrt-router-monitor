@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "driver.h"
 #include <string.h>
+#include <stdio.h>
 
 bool nv_driver_policies_supported(const struct nv_policy p[NV_PERIODIC_COUNT]){
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)
@@ -69,6 +70,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
         if(sane_source(job,source)){
             struct nv_meta md=meta(d,job,source,&proof);
             ok=nv_wire_task_memory(&md,m,d->wire,sizeof d->wire,&n);
+            if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
+    }else if(ok&&job->code==13&&len==sizeof(struct nv_routing)){
+        const struct nv_routing *r=data;source=r->link_ms;
+        if(sane_source(job,source)){
+            struct nv_meta md=meta(d,job,source,&proof);
+            ok=nv_wire_routing(&md,r,d->wire,sizeof d->wire,&n);
             if(ok)result=publish(d,job,source,d->slow_publish,n);
         }else ok=false;
     }else ok=false;
@@ -151,6 +159,15 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         if(!nv_capture_conntrack(d->src.netfilter,d->src.offload,&source,&ct))break;
         struct nv_meta md=meta(d,job,source,&proof);
         ok=nv_wire_conntrack(&md,&ct,d->wire,sizeof d->wire,&len);break;
+      }
+      case 13:{
+        if(!d->src.proc_path||d->src.proc_path[0]!='/')break;
+        char path[256];int n=snprintf(path,sizeof path,"%s/net",d->src.proc_path);
+        if(n<0||(size_t)n>=sizeof path)break;
+        char *args[]={(char *)d->src.helper,"routing",(char *)d->src.ubus_socket,path,(char *)d->src.net_class,NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_routing),child_done,d))return NV_START_ASYNC;
+        break;
       }
       case 16:{
         struct nv_filesystems fs;

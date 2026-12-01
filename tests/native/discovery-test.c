@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "discovery.h"
 #include "service-roots.h"
+#include "routing.h"
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <assert.h>
@@ -34,6 +35,29 @@ static int service_handler(struct ubus_context *ctx,struct ubus_object *obj,stru
 static const struct ubus_method service_methods[]={UBUS_METHOD_NOARG("list",service_handler)};
 static struct ubus_object_type service_type=UBUS_OBJECT_TYPE("service-fixture",service_methods);
 static struct ubus_object service={.name="service",.type=&service_type,.methods=service_methods,.n_methods=1};
+static int routes_handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_request_data *req,const char *method,struct blob_attr *msg){
+    (void)obj;(void)method;(void)msg;
+    struct blob_buf b={0};blob_buf_init(&b,0);
+    void *interfaces=blobmsg_open_array(&b,"interface");
+    const char *const names[]={"wg0","lan","wan","backup"};
+    const char *const protocols[]={"wireguard","static","pppoe","dhcp"};
+    for(unsigned i=0;i<4;i++){
+        void *row=blobmsg_open_table(&b,NULL);
+        blobmsg_add_string(&b,"interface",names[i]);blobmsg_add_string(&b,"proto",protocols[i]);
+        blobmsg_add_u8(&b,"up",1);blobmsg_add_u32(&b,"uptime",10);
+        blobmsg_add_string(&b,"l3_device",i==0?"wg0":"eth0");
+        void *routes=blobmsg_open_array(&b,"route");
+        if(i>=2){
+            void *r=blobmsg_open_table(&b,NULL);blobmsg_add_string(&b,"target","0.0.0.0");blobmsg_add_u32(&b,"mask",0);
+            blobmsg_add_string(&b,"nexthop","192.0.2.55");blobmsg_close_table(&b,r);
+        }
+        blobmsg_close_array(&b,routes);blobmsg_close_table(&b,row);
+    }
+    blobmsg_close_array(&b,interfaces);ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
+}
+static const struct ubus_method routing_methods[]={UBUS_METHOD_NOARG("dump",routes_handler)};
+static struct ubus_object_type routing_type=UBUS_OBJECT_TYPE("routing-fixture",routing_methods);
+static struct ubus_object routing={.name="network.interface",.type=&routing_type,.methods=routing_methods,.n_methods=1};
 static const struct ubus_method methods[]={UBUS_METHOD_NOARG("status",handler)};
 static struct ubus_object_type type=UBUS_OBJECT_TYPE("fixture",methods);
 static struct ubus_object wan={.name="network.interface.wan",.type=&type,.methods=methods,.n_methods=1};
@@ -43,7 +67,7 @@ int main(int argc,char **argv){
     if(!strcmp(argv[1],"server")){
         assert(!uloop_init());
         struct ubus_context *ctx=ubus_connect(argv[2]);assert(ctx);
-        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&service));ubus_add_uloop(ctx);
+        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));ubus_add_uloop(ctx);
         int f=open(argv[3],O_WRONLY|O_CREAT|O_EXCL,0600);assert(f>=0&&!close(f));
         uloop_run();ubus_free(ctx);uloop_done();return 0;
     }
@@ -59,6 +83,12 @@ int main(int argc,char **argv){
     assert(nv_capture_task_memory(net,true,&mem)&&mem.available&&mem.count==1&&mem.row[0].pid==42);
     assert(mem.row[0].v[NV_TASK_RSS]==100&&mem.row[0].v[NV_TASK_PSS]==20&&mem.row[0].v[NV_TASK_USS]==5);
     assert(nv_capture_task_memory(net,false,&mem)&&mem.count==1&&mem.row[0].present==1);
+    struct nv_routing r;
+    assert(nv_capture_routing(argv[2],net,net,&r)&&r.route_ok&&r.total==3&&r.reported==3&&r.link_ok&&r.link_total==1);
+    assert(!strcmp(r.route[0].name,"wan")&&!strcmp(r.route[1].name,"wg0")&&!strcmp(r.route[2].name,"backup"));
+    assert(r.route[0].flags&(1u<<NV_ROUTE_DEFAULT4));
+    assert(r.link[0].counts[0]==9007199254740993ULL&&r.link[0].have_speed&&r.link[0].speed==1000);
+    puts("PASS private netifd routing dump, default candidates and standard link errors");
     assert(!close(net));
     puts("PASS private procd service roots, real proc fixture and RSS-only capture");
     puts("PASS native ubus double-sweep mapping change, missing LAN, surviving exact USB counters");
