@@ -1074,6 +1074,8 @@ test('boundary packing preserves separate scopes, zero/null, distinct endpoints 
  const epoch=Math.floor((Date.now()-86400000)/900000)*900000;
  const at=ms=>new Date(epoch+ms).toISOString();
  const store=(scope,rx,tx,start=0,end=10000,wallStart=-5000,wallEnd=5000)=>q('select monitor_v2.store_boundary($1,$2,$3,$4,$5,$6,$7,$8,$9)',[d,b,start,at(wallStart),at(wallEnd),end-start,rx,tx,scope]);
+ await assert.rejects(store('combined','1','0'),/unknown boundary boot/);
+ await q('insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) values($1,$2,$3)',[d,b,at(0)]);
  await store('combined','18446744073709551615','0');
  await store('wan','0',null);
  await store('usbwan',null,'5');
@@ -1092,6 +1094,15 @@ test('boundary packing preserves separate scopes, zero/null, distinct endpoints 
  await store('usbwan','7','3',20000,40000,895000,915000);
  rows=await q('select * from monitor_v2.traffic_boundary where device_id=$1',[d]);
  assert.equal(rows.length,3);
+ // A second device can legally reuse the exact same boot UUID and scope
+ // identity. It must receive an independent key, not collide or merge.
+ const d2=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'same boot UUID fixture')",[d2,owner]);
+ await q('insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) values($1,$2,$3)',[d2,b,at(0)]);
+ await q("select monitor_v2.store_boundary($1,$2,0,$3,$4,10000,6,0,'combined')",[d2,b,at(-5000),at(5000)]);
+ const otherRow=(await q('select boot_key from monitor_v2.traffic_boundary where device_id=$1',[d2]))[0];
+ assert.notEqual(String(otherRow.boot_key),String(rows[0].boot_key));
+ await assert.rejects(q('insert into monitor_v2.traffic_boundary(device_id,boot_id,boot_key,start_ms,start_at,end_at,duration_ms,rx_bytes) values($1,$2,$3,90000,$4,$5,10000,1)',[d2,b,rows[0].boot_key,at(0),at(10000)]),/foreign key/i);
  const summary=async(scope,from=at(-10000),to=at(920000))=>(await q('select monitor_v2.traffic_summary($1,$2,$3,$4) result',[d,from,to,scope]))[0].result;
  assert.equal((await summary('combined')).rx_bytes_exact,'18446744073709551615');
  assert.equal((await summary('wan')).rx_bytes_exact,'9');

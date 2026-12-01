@@ -91,20 +91,23 @@ grant execute on function monitor_v2.merge_bucket_value(monitor_v2.bucket_value,
 -- within-interval rate. One such row is normally needed per boundary at most.
 create table monitor_v2.traffic_boundary (
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
- boot_id uuid not null,start_ms bigint not null,
+ boot_id uuid not null,boot_key bigint not null,start_ms bigint not null,
  start_at timestamptz not null,end_at timestamptz not null,duration_ms bigint not null check(duration_ms between 1 and 3600000),
  rx_bytes numeric,tx_bytes numeric,wan_rx_bytes numeric,wan_tx_bytes numeric,usbwan_rx_bytes numeric,usbwan_tx_bytes numeric,
  -- Only genuinely equal interval metadata can share a physical row.
  -- Separate partial unique indexes preserve the old per-scope identity
  -- even when another scope uses different endpoints for the same start.
- primary key(device_id,boot_id,start_ms,duration_ms,start_at,end_at),
+ -- The FK proves the exact device/boot UUID mapping; the globally
+ -- unique anchor key avoids repeating both UUIDs in four indexes.
+ foreign key(device_id,boot_id,boot_key) references monitor_v2.boot_anchors(device_id,boot_id,boot_key) on delete cascade,
+ primary key(boot_key,start_ms,duration_ms,start_at,end_at),
  check(start_at<end_at),
  check(rx_bytes is not null or tx_bytes is not null or wan_rx_bytes is not null or wan_tx_bytes is not null or usbwan_rx_bytes is not null or usbwan_tx_bytes is not null),
  check(rx_bytes>=0 and tx_bytes>=0 and wan_rx_bytes>=0 and wan_tx_bytes>=0 and usbwan_rx_bytes>=0 and usbwan_tx_bytes>=0)
 );
-create unique index traffic_boundary_combined_identity on monitor_v2.traffic_boundary(device_id,boot_id,start_ms) where rx_bytes is not null or tx_bytes is not null;
-create unique index traffic_boundary_wan_identity on monitor_v2.traffic_boundary(device_id,boot_id,start_ms) where wan_rx_bytes is not null or wan_tx_bytes is not null;
-create unique index traffic_boundary_usbwan_identity on monitor_v2.traffic_boundary(device_id,boot_id,start_ms) where usbwan_rx_bytes is not null or usbwan_tx_bytes is not null;
+create unique index traffic_boundary_combined_identity on monitor_v2.traffic_boundary(boot_key,start_ms) where rx_bytes is not null or tx_bytes is not null;
+create unique index traffic_boundary_wan_identity on monitor_v2.traffic_boundary(boot_key,start_ms) where wan_rx_bytes is not null or wan_tx_bytes is not null;
+create unique index traffic_boundary_usbwan_identity on monitor_v2.traffic_boundary(boot_key,start_ms) where usbwan_rx_bytes is not null or usbwan_tx_bytes is not null;
 create index traffic_boundary_time on monitor_v2.traffic_boundary(device_id,end_at);
 -- No trustworthy wall time: retain exact totals but never attribute them
 -- to a billing calendar period. Received day is retention/provenance only.
@@ -140,13 +143,16 @@ create policy traffic_unallocated_owner on monitor_v2.traffic_unallocated for se
 -- identity across rows.
 create function monitor_v2.store_boundary(p_device uuid,p_boot uuid,p_start bigint,p_start_at timestamptz,p_end_at timestamptz,p_duration bigint,p_rx numeric,p_tx numeric,p_scope text) returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
+declare k bigint;
 begin
  if p_scope is null or p_scope not in ('combined','wan','usbwan') or (p_rx is null and p_tx is null) then
   raise exception 'invalid boundary scope' using errcode='22023';
  end if;
- insert into monitor_v2.traffic_boundary as t(device_id,boot_id,start_ms,start_at,end_at,duration_ms,
+ select boot_key into k from monitor_v2.boot_anchors where device_id=p_device and boot_id=p_boot;
+ if not found then raise exception 'unknown boundary boot' using errcode='22023';end if;
+ insert into monitor_v2.traffic_boundary as t(device_id,boot_id,boot_key,start_ms,start_at,end_at,duration_ms,
    rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes)
- values(p_device,p_boot,p_start,p_start_at,p_end_at,p_duration,
+ values(p_device,p_boot,k,p_start,p_start_at,p_end_at,p_duration,
   case when p_scope='combined' then p_rx end,case when p_scope='combined' then p_tx end,
   case when p_scope='wan' then p_rx end,case when p_scope='wan' then p_tx end,
   case when p_scope='usbwan' then p_rx end,case when p_scope='usbwan' then p_tx end)

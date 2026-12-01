@@ -248,12 +248,18 @@ def populate_horizons(device, owner, scopes, expected, rolling=False):
     packed=H.sql("select count(*) from information_schema.columns where table_schema='monitor_v2' and table_name='traffic_boundary' and column_name='wan_rx_bytes'",role=False)=='1'
     if packed:
         # Same logical rows, packed only because endpoints are identical.
+        narrow=H.sql("select count(*) from information_schema.columns where table_schema='monitor_v2' and table_name='traffic_boundary' and column_name='boot_key'",role=False)=='1'
+        boot_col=boot_val=''
+        if narrow:
+            H.sql(f"insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) values({d},{fixture_boot},now()-interval '400 days')",role=False)
+            key=H.sql(f"select boot_key from monitor_v2.boot_anchors where device_id={d} and boot_id={fixture_boot}",role=False)
+            boot_col=',boot_key';boot_val=','+key
         combined=len(scopes)-1
         role=lambda name,value:str(value) if name in scopes else 'null'
         n=int(H.sql(f"""with inserted as (
-          insert into monitor_v2.traffic_boundary(device_id,boot_id,start_ms,start_at,end_at,duration_ms,
+          insert into monitor_v2.traffic_boundary(device_id,boot_id{boot_col},start_ms,start_at,end_at,duration_ms,
            rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes)
-          select {d},{fixture_boot},i*900000,at+interval '14 minutes 55 seconds',at+interval '15 minutes 5 seconds',
+          select {d},{fixture_boot}{boot_val},i*900000,at+interval '14 minutes 55 seconds',at+interval '15 minutes 5 seconds',
            10000,{1234*combined},{765*combined},{role('wan',1234)},{role('wan',765)},{role('usbwan',1234)},{role('usbwan',765)}
           from (select at,row_number() over(order by at) i from generate_series({bounds}) at) t returning 1
         ) select count(*) from inserted""",role=False))
@@ -445,7 +451,14 @@ def project_stress(device,owner,token,base):
         H.sql(f"insert into monitor_v2.devices values({lit(other)},{lit(owner)},'synthetic additional router'); insert into monitor_v2.credentials(device_id,token_hash) values({lit(other)},{lit(uuid.uuid4().hex+uuid.uuid4().hex)})",role=False)
         for table in tables:
             cols=H.sql(f"select string_agg(column_name,',' order by ordinal_position) from information_schema.columns where table_schema='monitor_v2' and table_name={lit(table)} and column_name<>'device_id'",role=False)
-            H.sql(f"insert into monitor_v2.{table}(device_id,{cols}) select {lit(other)},{cols} from monitor_v2.{table} where device_id={d}",role=False)
+            if table=='traffic_boundary' and 'boot_key' in cols.split(','):
+                # Independent device identity: preserve the UUIDs but assign
+                # each copied boot its own genuine globally unique anchor.
+                H.sql(f"insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) select {lit(other)},a.boot_id,a.estimated_boot_at from monitor_v2.boot_anchors a where a.device_id={d} and exists(select 1 from monitor_v2.traffic_boundary b where b.device_id=a.device_id and b.boot_id=a.boot_id)",role=False)
+                cols=','.join(c for c in cols.split(',') if c!='boot_key')
+                H.sql(f"insert into monitor_v2.traffic_boundary(device_id,boot_key,{cols}) select {lit(other)},(select a.boot_key from monitor_v2.boot_anchors a where a.device_id={lit(other)} and a.boot_id=b.boot_id),{cols} from monitor_v2.traffic_boundary b where b.device_id={d}",role=False)
+            else:
+                H.sql(f"insert into monitor_v2.{table}(device_id,{cols}) select {lit(other)},{cols} from monitor_v2.{table} where device_id={d}",role=False)
         run_sql(['vacuum (analyze);'],role=False)
         physical=refresh()
         measurements.append({'devices':i+1,'v2_allocated_bytes':physical,'whole_database_bytes':allocation()['database_bytes']})

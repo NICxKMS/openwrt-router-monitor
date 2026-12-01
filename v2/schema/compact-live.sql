@@ -88,7 +88,7 @@ begin
   window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
  end if;
  update monitor_v2.credentials set registration_count=case when registration_day=today then registration_count+1 else 1 end,registration_day=today where device_id=p_device;
- insert into monitor_v2.boot_anchors values(p_device,p_boot,ts-p_uptime_ms*interval '1 millisecond') on conflict do nothing;
+ insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) values(p_device,p_boot,ts-p_uptime_ms*interval '1 millisecond') on conflict do nothing;
  insert into monitor_v2.producers(device_id,boot_id,producer_id) values(p_device,p_boot,p_producer) returning id into pk;
  if active_boot is distinct from p_boot then
   delete from monitor_v2.collector_latest where device_id=p_device;

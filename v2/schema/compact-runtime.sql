@@ -39,7 +39,10 @@ insert into monitor_v2.storage_health values(true,0,statement_timestamp());
 create table monitor_v2.boot_anchors(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  boot_id uuid not null,estimated_boot_at timestamptz not null,
- primary key(device_id,boot_id)
+ -- Exact global surrogate for narrow billing boundary indexes. UUID
+ -- identity stays device-scoped and immutable; never hash or truncate it.
+ boot_key bigint generated always as identity unique,
+ primary key(device_id,boot_id),unique(device_id,boot_id,boot_key)
 );
 create table monitor_v2.producers(
  id bigint generated always as identity primary key,
