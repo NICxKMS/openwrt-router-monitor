@@ -1057,12 +1057,51 @@ test('scoped ledger maintenance respects per-table limits even when keys share a
   await q("insert into monitor_v2.traffic_intervals values($1,$2,0,10000,$3)",[d,b,scope]);
   await q("insert into monitor_v2.traffic_buckets(device_id,bucket,scope) values($1,'2024-01-01 UTC'::timestamptz,$2)",[d,scope]);
   await q("insert into monitor_v2.traffic_unallocated(device_id,received_day,scope) values($1,current_date-500,$2)",[d,scope]);
-  await q("insert into monitor_v2.traffic_boundary(device_id,boot_id,start_ms,start_at,end_at,duration_ms,rx_bytes,scope) values($1,$2,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',10000,1,$3)",[d,b,scope]);
+  await q("select monitor_v2.store_boundary($1,$2,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',10000,1,null,$3)",[d,b,scope]);
  }
  await db.exec('set role service_role');
  const result=(await q('select monitor_v2.reclaim($1,1) result',[d]))[0].result;
  for(const k of ['traffic_guards','billing_buckets','billing_boundaries','unallocated_days'])assert.equal(result[k],1,k);
- for(const table of ['traffic_intervals','traffic_buckets','traffic_boundary','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
+ for(const table of ['traffic_intervals','traffic_buckets','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
+ // The physical packed boundary row has one expiry time for all scopes.
+ assert.equal((await q('select count(*)::int n from monitor_v2.traffic_boundary where device_id=$1',[d]))[0].n,0);
+});
+
+test('boundary packing preserves separate scopes, zero/null, distinct endpoints and uniqueness',async()=>{
+ const d=uuid(),b=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'boundary packing fixture')",[d,owner]);
+ const epoch=Math.floor((Date.now()-86400000)/900000)*900000;
+ const at=ms=>new Date(epoch+ms).toISOString();
+ const store=(scope,rx,tx,start=0,end=10000,wallStart=-5000,wallEnd=5000)=>q('select monitor_v2.store_boundary($1,$2,$3,$4,$5,$6,$7,$8,$9)',[d,b,start,at(wallStart),at(wallEnd),end-start,rx,tx,scope]);
+ await store('combined','18446744073709551615','0');
+ await store('wan','0',null);
+ await store('usbwan',null,'5');
+ let rows=await q('select * from monitor_v2.traffic_boundary where device_id=$1',[d]);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].rx_bytes.toString(),'18446744073709551615');
+ assert.equal(rows[0].tx_bytes.toString(),'0');
+ assert.equal(rows[0].wan_rx_bytes.toString(),'0');
+ assert.equal(rows[0].wan_tx_bytes,null);
+ assert.equal(rows[0].usbwan_rx_bytes,null);
+ assert.equal(rows[0].usbwan_tx_bytes.toString(),'5');
+ await assert.rejects(store('wan','1',null),/duplicate boundary scope identity/);
+ await assert.rejects(store('wan','1',null,0,20000,-5000,15000),/unique|duplicate/i);
+ // Different scopes may report different endpoints for the same start.
+ await store('wan','9','2',20000,30000,895000,905000);
+ await store('usbwan','7','3',20000,40000,895000,915000);
+ rows=await q('select * from monitor_v2.traffic_boundary where device_id=$1',[d]);
+ assert.equal(rows.length,3);
+ const summary=async(scope,from=at(-10000),to=at(920000))=>(await q('select monitor_v2.traffic_summary($1,$2,$3,$4) result',[d,from,to,scope]))[0].result;
+ assert.equal((await summary('combined')).rx_bytes_exact,'18446744073709551615');
+ assert.equal((await summary('wan')).rx_bytes_exact,'9');
+ assert.equal((await summary('usbwan')).tx_bytes_exact,'8');
+ const sliced=await summary('usbwan',at(900000),at(910000));
+ assert.equal(sliced.rx_bytes_exact,null);
+ assert.equal(sliced.rx_possible_additional,'7');
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(summary('wan'),/device not owned/);
+ await assert.rejects(store('wan','1',null,40000,50000),/permission denied/);
+ assert.equal((await q('select count(*)::int n from monitor_v2.traffic_boundary where device_id=$1',[d]))[0].n,0);
 });
 
 test('fresh boot-consistent clock evidence is required for calendar attribution; exact bytes survive downgrade',async()=>{

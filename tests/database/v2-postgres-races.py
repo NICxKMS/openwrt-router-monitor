@@ -828,6 +828,24 @@ class PostgreSQLRaces(unittest.TestCase):
             self.sql('drop database restore_fixture',role=False)
             archive.unlink(missing_ok=True)
 
+    def test_packed_boundary_concurrent_scope_merge_preserves_exact_identity(self):
+        d=literal(self.device);b=literal(self.boot)
+        def store(scope,rx,tx,start=0,seconds=10):
+            return f"select monitor_v2.store_boundary({d},{b},{start},'2026-01-01 00:14:55+00','2026-01-01 00:14:55+00'::timestamptz+interval '{seconds} seconds',{seconds*1000},{rx},{tx},{literal(scope)})"
+        # Competing scope writes share one interval, but no scope is
+        # overwritten or summed. The second writer must actually wait.
+        self.race(store('combined','18446744073709551615','0'),store('wan','0','null'))
+        self.sql(store('usbwan','null','7'))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_boundary where device_id={d}"),'1')
+        self.assertEqual(self.sql(f"select rx_bytes::text,tx_bytes::text,wan_rx_bytes::text,wan_tx_bytes is null,usbwan_rx_bytes is null,usbwan_tx_bytes::text from monitor_v2.traffic_boundary where device_id={d}"),'18446744073709551615|0|0|t|t|7')
+        self.race(store('wan','11','2',20000),store('wan','11','2',20000),error='duplicate boundary scope identity')
+        self.sql(store('wan','99','2',20000,20),error='duplicate key')
+        self.sql(store('usbwan','8','3',20000,20))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_boundary where device_id={d}"),'3')
+        self.assertEqual(self.sql(f"select sum(wan_rx_bytes)::text from monitor_v2.traffic_boundary where device_id={d}"),'11')
+        # No owner-visible mutation path was introduced by packing.
+        self.sql("set role authenticated;"+store('wan','1','1',90000),role=False,error='permission denied')
+
     def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
         # Audit the actual catalog, not SQL text or a few representative RPCs.
         tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(

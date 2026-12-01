@@ -33,13 +33,19 @@ create table monitor_v2.traffic_boundary (
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  boot_id uuid not null,start_ms bigint not null,
  start_at timestamptz not null,end_at timestamptz not null,duration_ms bigint not null check(duration_ms between 1 and 3600000),
- rx_bytes numeric,tx_bytes numeric,
- scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
- primary key(device_id,scope,boot_id,start_ms),
- check(start_at<end_at),check(rx_bytes is not null or tx_bytes is not null),
- check(rx_bytes>=0),check(tx_bytes>=0)
+ rx_bytes numeric,tx_bytes numeric,wan_rx_bytes numeric,wan_tx_bytes numeric,usbwan_rx_bytes numeric,usbwan_tx_bytes numeric,
+ -- Only genuinely equal interval metadata can share a physical row.
+ -- Separate partial unique indexes preserve the old per-scope identity
+ -- even when another scope uses different endpoints for the same start.
+ primary key(device_id,boot_id,start_ms,duration_ms,start_at,end_at),
+ check(start_at<end_at),
+ check(rx_bytes is not null or tx_bytes is not null or wan_rx_bytes is not null or wan_tx_bytes is not null or usbwan_rx_bytes is not null or usbwan_tx_bytes is not null),
+ check(rx_bytes>=0 and tx_bytes>=0 and wan_rx_bytes>=0 and wan_tx_bytes>=0 and usbwan_rx_bytes>=0 and usbwan_tx_bytes>=0)
 );
-create index traffic_boundary_time on monitor_v2.traffic_boundary(device_id,scope,end_at,start_at);
+create unique index traffic_boundary_combined_identity on monitor_v2.traffic_boundary(device_id,boot_id,start_ms) where rx_bytes is not null or tx_bytes is not null;
+create unique index traffic_boundary_wan_identity on monitor_v2.traffic_boundary(device_id,boot_id,start_ms) where wan_rx_bytes is not null or wan_tx_bytes is not null;
+create unique index traffic_boundary_usbwan_identity on monitor_v2.traffic_boundary(device_id,boot_id,start_ms) where usbwan_rx_bytes is not null or usbwan_tx_bytes is not null;
+create index traffic_boundary_time on monitor_v2.traffic_boundary(device_id,end_at);
 -- No trustworthy wall time: retain exact totals but never attribute them
 -- to a billing calendar period. Received day is retention/provenance only.
 create table monitor_v2.traffic_unallocated (
@@ -61,6 +67,7 @@ revoke all on monitor_v2.traffic_buckets,monitor_v2.traffic_boundary,monitor_v2.
 grant select on monitor_v2.traffic_buckets,monitor_v2.traffic_boundary,monitor_v2.traffic_unallocated to authenticated;
 grant select,insert,update,delete on monitor_v2.traffic_buckets,monitor_v2.traffic_unallocated to service_role;
 grant select,insert,delete on monitor_v2.traffic_boundary to service_role;
+grant update(rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes) on monitor_v2.traffic_boundary to service_role;
 grant delete on monitor_v2.traffic_intervals to service_role;
 create policy traffic_buckets_owner on monitor_v2.traffic_buckets for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_buckets.device_id));
 create policy traffic_boundary_owner on monitor_v2.traffic_boundary for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_boundary.device_id));
@@ -69,6 +76,34 @@ create policy traffic_unallocated_owner on monitor_v2.traffic_unallocated for se
 -- Called ONLY within the serialized ingest transaction after overlap admission.
 -- Non-null p_end_at means the source confirms synchronized wall time for both
 -- interval endpoints; elapsed duration itself is monotonic.
+-- Store exact crossing intervals without repeating metadata for matching
+-- scopes. A duplicate scope is an error, never an additive update.
+-- Distinct metadata remains distinct. Partial unique indexes preserve
+-- identity across rows.
+create function monitor_v2.store_boundary(p_device uuid,p_boot uuid,p_start bigint,p_start_at timestamptz,p_end_at timestamptz,p_duration bigint,p_rx numeric,p_tx numeric,p_scope text) returns void
+language plpgsql security invoker set search_path=pg_catalog as $$
+begin
+ if p_scope is null or p_scope not in ('combined','wan','usbwan') or (p_rx is null and p_tx is null) then
+  raise exception 'invalid boundary scope' using errcode='22023';
+ end if;
+ insert into monitor_v2.traffic_boundary as t(device_id,boot_id,start_ms,start_at,end_at,duration_ms,
+   rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes)
+ values(p_device,p_boot,p_start,p_start_at,p_end_at,p_duration,
+  case when p_scope='combined' then p_rx end,case when p_scope='combined' then p_tx end,
+  case when p_scope='wan' then p_rx end,case when p_scope='wan' then p_tx end,
+  case when p_scope='usbwan' then p_rx end,case when p_scope='usbwan' then p_tx end)
+ on conflict on constraint traffic_boundary_pkey do update set
+  rx_bytes=coalesce(t.rx_bytes,excluded.rx_bytes),tx_bytes=coalesce(t.tx_bytes,excluded.tx_bytes),
+  wan_rx_bytes=coalesce(t.wan_rx_bytes,excluded.wan_rx_bytes),wan_tx_bytes=coalesce(t.wan_tx_bytes,excluded.wan_tx_bytes),
+  usbwan_rx_bytes=coalesce(t.usbwan_rx_bytes,excluded.usbwan_rx_bytes),usbwan_tx_bytes=coalesce(t.usbwan_tx_bytes,excluded.usbwan_tx_bytes)
+ where case p_scope when 'combined' then t.rx_bytes is null and t.tx_bytes is null
+  when 'wan' then t.wan_rx_bytes is null and t.wan_tx_bytes is null
+  when 'usbwan' then t.usbwan_rx_bytes is null and t.usbwan_tx_bytes is null else false end;
+ if not found then raise exception 'duplicate boundary scope identity' using errcode='23505';end if;
+end $$;
+revoke execute on function monitor_v2.store_boundary(uuid,uuid,bigint,timestamptz,timestamptz,bigint,numeric,numeric,text) from public,anon,authenticated;
+grant execute on function monitor_v2.store_boundary(uuid,uuid,bigint,timestamptz,timestamptz,bigint,numeric,numeric,text) to service_role;
+
 create function monitor_v2.account_traffic(p_device uuid,p_boot uuid,p_start bigint,p_end bigint,p_rx numeric,p_tx numeric,p_start_at timestamptz,p_end_at timestamptz,p_received timestamptz,p_scope text default 'combined') returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare duration_ms bigint:=p_end-p_start; start_at timestamptz; bucket_at timestamptz; last_bucket timestamptz;
@@ -95,7 +130,7 @@ begin
  last_bucket:=date_bin(interval '15 minutes',p_end_at-interval '1 microsecond','2000-01-01 UTC'::timestamptz);
  contained:=start_at>=last_bucket;
  if not contained then
-  insert into monitor_v2.traffic_boundary values(p_device,p_boot,p_start,start_at,p_end_at,duration_ms,p_rx,p_tx,p_scope);
+  perform monitor_v2.store_boundary(p_device,p_boot,p_start,start_at,p_end_at,duration_ms,p_rx,p_tx,p_scope);
  end if;
  -- Split ONLY the coverage projection at quarter-hour boundaries; never
  -- proportionally split bytes. A crossing interval can create coverage-only
@@ -147,7 +182,12 @@ begin
    case when rx_bytes is not null then duration_ms else 0 end,
    case when tx_bytes is not null then duration_ms else 0 end,
    start_at>=p_from and end_at<=p_to
-  from monitor_v2.traffic_boundary where device_id=p_device and scope=p_scope and end_at>p_from and start_at<p_to and end_at<=p_to+interval '1 hour 2 seconds'
+  from (
+   select start_at,end_at,duration_ms,
+    case p_scope when 'combined' then rx_bytes when 'wan' then wan_rx_bytes else usbwan_rx_bytes end as rx_bytes,
+    case p_scope when 'combined' then tx_bytes when 'wan' then wan_tx_bytes else usbwan_tx_bytes end as tx_bytes
+   from monitor_v2.traffic_boundary where device_id=p_device and end_at>p_from and start_at<p_to and end_at<=p_to+interval '1 hour 2 seconds'
+  ) boundary where rx_bytes is not null or tx_bytes is not null
  )
  select jsonb_build_object(
   'rx_bytes_exact',case when sum(rx_count) filter(where complete)>0 then (sum(rx_bytes) filter(where complete))::text end,

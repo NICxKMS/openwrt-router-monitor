@@ -141,15 +141,29 @@ def populate_horizons(device, owner, scopes, expected):
       (select scope,sum(rx_bytes) rx,sum(tx_bytes) tx,count(*) n from inserted group by scope) s""",role=False)
     bucket_totals=json.loads(added)
     fixture_boot=lit(str(uuid.uuid4()))
-    added=H.sql(f"""with inserted as (
-      insert into monitor_v2.traffic_boundary(device_id,boot_id,start_ms,start_at,end_at,duration_ms,rx_bytes,tx_bytes,scope)
-      select {d},{fixture_boot},i*900000,at+interval '14 minutes 55 seconds',at+interval '15 minutes 5 seconds',
-       10000,1234*({weight}),765*({weight}),scope
-      from (select at,row_number() over(order by at) i from generate_series({bounds}) at) t
-      cross join {scope_rows} scope returning scope,rx_bytes,tx_bytes
-    ) select jsonb_object_agg(scope,jsonb_build_array(rx,tx,n)) from
-      (select scope,sum(rx_bytes) rx,sum(tx_bytes) tx,count(*) n from inserted group by scope) s""",role=False)
-    boundary_totals=json.loads(added)
+    packed=H.sql("select count(*) from information_schema.columns where table_schema='monitor_v2' and table_name='traffic_boundary' and column_name='wan_rx_bytes'",role=False)=='1'
+    if packed:
+        # Same logical rows, packed only because endpoints are identical.
+        combined=len(scopes)-1
+        role=lambda name,value:str(value) if name in scopes else 'null'
+        n=int(H.sql(f"""with inserted as (
+          insert into monitor_v2.traffic_boundary(device_id,boot_id,start_ms,start_at,end_at,duration_ms,
+           rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes)
+          select {d},{fixture_boot},i*900000,at+interval '14 minutes 55 seconds',at+interval '15 minutes 5 seconds',
+           10000,{1234*combined},{765*combined},{role('wan',1234)},{role('wan',765)},{role('usbwan',1234)},{role('usbwan',765)}
+          from (select at,row_number() over(order by at) i from generate_series({bounds}) at) t returning 1
+        ) select count(*) from inserted""",role=False))
+        boundary_totals={scope:[n*1234*(combined if scope=='combined' else 1),n*765*(combined if scope=='combined' else 1),n] for scope in scopes}
+    else:
+        added=H.sql(f"""with inserted as (
+          insert into monitor_v2.traffic_boundary(device_id,boot_id,start_ms,start_at,end_at,duration_ms,rx_bytes,tx_bytes,scope)
+          select {d},{fixture_boot},i*900000,at+interval '14 minutes 55 seconds',at+interval '15 minutes 5 seconds',
+           10000,1234*({weight}),765*({weight}),scope
+          from (select at,row_number() over(order by at) i from generate_series({bounds}) at) t
+          cross join {scope_rows} scope returning scope,rx_bytes,tx_bytes
+        ) select jsonb_object_agg(scope,jsonb_build_array(rx,tx,n)) from
+          (select scope,sum(rx_bytes) rx,sum(tx_bytes) tx,count(*) n from inserted group by scope) s""",role=False)
+        boundary_totals=json.loads(added)
     for scope in scopes:
         expected[scope]=[expected[scope][i]+int(bucket_totals[scope][i])+int(boundary_totals[scope][i]) for i in range(2)]
     # All retention tiers, populated only where genuine ingest has not

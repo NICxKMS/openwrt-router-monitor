@@ -118,9 +118,10 @@ begin
  ) delete from monitor_v2.traffic_buckets t using victims v where t.device_id=p_device and t.bucket=v.bucket and t.scope=v.scope;
  get diagnostics buckets=row_count;
  with victims as (
-  select boot_id,start_ms,scope from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
-  order by end_at,scope,boot_id,start_ms limit p_limit
- ) delete from monitor_v2.traffic_boundary t using victims v where t.device_id=p_device and (t.boot_id,t.start_ms,t.scope)=(v.boot_id,v.start_ms,v.scope);
+  select boot_id,start_ms,duration_ms,start_at,end_at from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
+  order by end_at,boot_id,start_ms,duration_ms,start_at limit p_limit
+ ) delete from monitor_v2.traffic_boundary t using victims v where t.device_id=p_device and
+  (t.boot_id,t.start_ms,t.duration_ms,t.start_at,t.end_at)=(v.boot_id,v.start_ms,v.duration_ms,v.start_at,v.end_at);
  get diagnostics boundary_rows=row_count;
  with victims as (
   select received_day,scope from monitor_v2.traffic_unallocated where device_id=p_device and received_day<(ts at time zone 'UTC')::date-400
