@@ -10,7 +10,7 @@ function Table({caption,columns,rows}:{caption:string;columns:string[];rows:unkn
 }
 export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detail:unknown;labels?:Record<string,string>}){
  if(detail===null||detail===undefined)return <p>No retained detail for this observation.</p>;
- if(typeof detail==='object'&&'collection_failure' in detail&&detail.collection_failure===true)return <p className="notice warn">Collection failed. No measurements were reported for this attempt.</p>;
+ if(typeof detail==='object'&&'collection_failure' in detail&&detail.collection_failure===true)return <p className="notice warn">{'reason' in detail&&detail.reason==='byte_budget'?'Collection exceeded its payload budget. No measurements were retained for this attempt.':'Collection failed. No measurements were reported for this attempt.'}</p>;
  if(stream==='agent_health')return <V2Coverage detail={detail} labels={labels}/>;
  if(stream==='wifi'){
   const r=collectorDetails.wifi.safeParse(detail);
@@ -75,6 +75,39 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
    {r.data.process_groups.filter(g=>g.members.length>0).map((g,i)=><details key={i}><summary>{g.name} reported members ({g.members.length}/{g.count})</summary><Table caption={g.name+' member memory (KiB)'} columns={['Task','PID','RSS','PSS','USS']} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])}/></details>)}
    <Table caption="Largest reported individual tasks (KiB)" columns={['Task','PID','RSS','PSS','USS','Swap']} rows={r.data.processes.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb,m.swap_kb])}/>
   </>}<Raw detail={detail}/></div>;}
+ }
+ if(stream==='pressure'){
+  const r=collectorDetails.pressure.safeParse(detail);
+  if(r.success){const {memory_activity:m,softnet:t}=r.data;return <div className="stack">
+   {'reason' in m?<p>Memory activity source unavailable.</p>:<>
+    <p>Memory activity window: {fmt(m.window_s)} seconds. Null deltas indicate missing baselines, not zero activity.</p>
+    <Table caption="Memory pressure and swap (KiB)" columns={['Metric','Value']} rows={ [['Slab',m.slab.total_kb],['Reclaimable slab',m.slab.reclaimable_kb],['Unreclaimable slab',m.slab.unreclaimable_kb],['Unreclaimable slab change',m.slab.unreclaimable_delta_kb],['Swap total',m.swap.total_kb],['Swap free',m.swap.free_kb]]}/>
+    {m.psi.length>0&&<Table caption="Pressure stall information (%)" columns={['Resource','Scope','10 s','60 s','300 s','Interval']} rows={m.psi.map(x=>[x.resource,x.scope,x.avg10,x.avg60,x.avg300,x.interval_pct])}/>}
+    {m.vm.length>0&&<Table caption="Virtual memory activity" columns={['Counter','Total','Interval change','Per second']} rows={m.vm.map(x=>[x.name,x.total,x.delta,x.per_s])}/>}
+    {m.zram.length>0&&<Table caption="Compressed swap (bytes)" columns={['Device','Original','Compressed','Allocated','Effective ratio']} rows={m.zram.map(x=>[x.name,x.original_bytes,x.compressed_bytes,x.allocated_bytes,x.effective_ratio])}/>}
+   </>}
+   {!t||'reason' in t?<p>{r.data.softnet_omitted?'Network CPU detail omitted by payload budget.':'Network CPU source unavailable.'}</p>:<>
+    <p>Network CPU window: {fmt(t.window_s)} seconds; {t.invalid_rows} invalid and {t.omitted_rows} omitted rows.</p>
+    <Table caption="Per-CPU network processing" columns={['CPU','Processed Δ','Dropped Δ','Time squeeze Δ','RPS Δ','Backlog']} rows={t.cores.map(x=>[x.cpu,x.processed_delta,x.dropped_delta,x.time_squeeze_delta,x.received_rps_delta,x.backlog])}/>
+    {t.softirq.length>0&&<Table caption="Network softirq interval counts" columns={['CPU','Rx Δ','Tx Δ']} rows={t.softirq.map(x=>[x.cpu,x.rx_delta,x.tx_delta])}/>}
+   </>}<Raw detail={detail}/></div>;}
+ }
+ if(stream==='hardware'){
+  const r=collectorDetails.hardware.safeParse(detail);
+  if(r.success){const {hardware:h,steering:s,memory:m,conntrack_events:c,cpu_frequency:f}=r.data;return <div className="stack">
+   {'irq_cpu_ids' in h?<><p>IRQ window: {fmt(h.irq_window_s)} seconds; {h.irq_omitted} omitted and {h.irq_invalid} invalid rows.</p>
+    <Table caption="Network interrupt interval counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.delta])}/></>:<p>IRQ source unavailable.</p>}
+   {s&&!s.reason?<><p>{s.queue_files_reported} of {s.queue_files_seen} queue masks reported.</p>
+    <Table caption="IRQ affinity (read-only)" columns={['IRQ','Configured CPUs','Effective CPUs']} rows={s.irqs.map(x=>[x.irq,x.smp_affinity_list,x.effective_affinity_list])}/>
+    <Table caption="Packet steering masks" columns={['Interface','Queue','RPS mask','XPS mask']} rows={s.queues.map(x=>[x.interface,x.queue,x.rps_cpus,x.xps_cpus])}/>
+   </>:<p>Steering detail not reported.</p>}
+   {m&&<><Table caption="Memory accounting categories (KiB)" columns={['Category','Measured value']} rows={Object.entries(m.accounting_kb)}/>
+    <p>Counter difference is an accounting residual, not a measured owner or a leak.</p>
+    {m.slab?.length?<Table caption="Largest reported slab caches (bytes)" columns={['Cache','Allocated','Active objects']} rows={m.slab.map(x=>[x.name,x.allocated_bytes,x.active_object_bytes])}/>:null}
+   </>}
+   {f?.length?<Table caption="CPU frequency policies (kHz)" columns={['Policy','Current','Minimum','Maximum']} rows={f.map(x=>[x.policy,x.scaling_cur_freq,x.scaling_min_freq,x.scaling_max_freq])}/>:null}
+   {c?.complete?<Table caption="Connection-tracking event counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.counters)}/>:<p>Connection-tracking event counters not reported completely.</p>}
+   {r.data.kernel_detail_omitted&&<p>Kernel detail omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
  }
  return <div className="stack"><p className="small muted">Structured summary unavailable for this retained payload.</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre></div>;
 }

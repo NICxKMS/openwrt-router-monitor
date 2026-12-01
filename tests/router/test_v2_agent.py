@@ -55,13 +55,13 @@ v2_total_loss
 
     def test_native_typed_slow_collectors_match_shared_wire_contract(self):
         self.shell(r"""
-printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\nsqm 60000 12 4096 n\ncake_tins 120000 8 8192 n\nrouting 120000 8 4096 n\nservices 120000 8 4096 n\nprocess_memory 120000 4 16384 o\n' >> "$STATE/limits"
-for stream in wifi connectivity process_cpu conntrack filesystem sqm cake_tins routing services process_memory;do
+printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\nsqm 60000 12 4096 n\ncake_tins 120000 8 8192 n\nrouting 120000 8 4096 n\nservices 120000 8 4096 n\nprocess_memory 120000 4 16384 o\npressure 60000 12 8192 k\nhardware 300000 4 12288 o\n' >> "$STATE/limits"
+for stream in wifi connectivity process_cpu conntrack filesystem sqm cake_tins routing services process_memory pressure hardware;do
   v2_capture_slow "$stream" && v2_finish_slow "$stream" || exit 204
 done
 """)
         items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
-        self.assertEqual({i['stream'] for i in items},{'wifi','connectivity','process_cpu','conntrack','filesystem','sqm','cake_tins','routing','services','process_memory'})
+        self.assertEqual({i['stream'] for i in items},{'wifi','connectivity','process_cpu','conntrack','filesystem','sqm','cake_tins','routing','services','process_memory','pressure','hardware'})
         root=Path(__file__).resolve().parents[2]
         proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
             "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
@@ -72,6 +72,22 @@ done
             "observationSchema.parse({...item,detail:sanitizeCollectorDetail(item.stream,item.detail)});}"],
             input=json.dumps(items),text=True,capture_output=True,cwd=root,timeout=20)
         self.assertEqual(proc.returncode,0,proc.stderr)
+
+    def test_oversized_slow_record_preserves_source_time_and_explicit_reason(self):
+        self.shell(r"""
+printf 'wifi 120000 8 1024 n\n' > "$STATE/limits"
+printf '12345\n{"wifi":{"available":true,"radios":[]},"padding":"' > "$STATE/slow.result"
+awk 'BEGIN{for(i=0;i<1500;i++)printf "x"}' >> "$STATE/slow.result"
+printf '"}\n' >> "$STATE/slow.result"
+v2_finish_slow wifi || exit 210
+v2_total_loss
+""")
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['source_ms'],12345)
+        self.assertEqual(item['status'],'unavailable')
+        self.assertEqual(item['detail'],{'collection_failure':True,'reason':'byte_budget'})
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertFalse((self.state/'slow.result').exists())
 
     def test_pending_is_immutable_and_ack_requires_every_identity(self):
         self.shell(r'''

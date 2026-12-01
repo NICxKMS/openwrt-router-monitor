@@ -42,3 +42,14 @@ it('displays service and process-memory completeness without guessing missing PS
  expect(within(screen.getByRole('row',{name:/dnsmasq/})).getByText('Not reported')).toBeTruthy();
  expect(screen.getByRole('region',{name:/Reported process and service groups/})).toHaveProperty('tabIndex',0);
 });
+
+it('reports missing pressure baselines and per-CPU IRQ identity without inventing zeroes',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="pressure" detail={{memory_activity:{uptime_s:10,window_s:null,reason:'unavailable_or_timeout'},softnet:{uptime_s:10,window_s:null,reason:'unavailable_or_timeout',cores:[]},source_uptime_s:10}}/>);
+ expect(screen.getByText('Memory activity source unavailable.')).toBeTruthy();
+ expect(screen.getByText('Network CPU source unavailable.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['100','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ expect(screen.getByRole('columnheader',{name:'CPU 3'})).toBeTruthy();
+ expect(within(screen.getByRole('row',{name:/100 DP_EXT_IRQ/})).getAllByText('Not reported')).toHaveLength(2);
+ rerender(<V2CollectorDetail stream="hardware" detail={{collection_failure:true,reason:'byte_budget'}}/>);
+ expect(screen.getByText(/exceeded its payload budget/)).toBeTruthy();
+});

@@ -86,8 +86,59 @@ const process_memory=obj({process_accounting:procAccounting,process_groups:z.arr
  if(('reason' in a&&(v.process_groups.length||v.processes.length))||(!('reason' in a)&&(a.pss_measured>a.scanned||a.scanned>a.observed))||v.process_groups.some(g=>g.pss_count>g.count||g.members.length>g.count)||v.process_groups.reduce((sum,g)=>sum+g.members.length,0)>64)
  c.addIssue({code:'custom',message:'Inconsistent process accounting'});
 });
-export const collectorDetails={wifi,connectivity,process_cpu,conntrack,filesystem,sqm,cake_tins,routing,services,process_memory} as const;
-export const collectionFailure=obj({collection_failure:z.literal(true)});
+const vmName=z.enum(['pgmajfault','pgfault','pswpin','pswpout','oom_kill','pgscan_kswapd','pgsteal_kswapd','pgscan_direct','pgsteal_direct','pgscan_proactive','pgsteal_proactive','compact_stall','compact_fail','compact_success','workingset_refault_anon','workingset_refault_file','allocstall_dma','allocstall_dma32','allocstall_normal','allocstall_movable','allocstall_highmem','allocstall_device']);
+const signedCount=z.number().int().min(-Number.MAX_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER);
+const zramName=z.string().regex(/^zram[0-9]{1,6}$/);
+const zramBase={name:zramName,original_bytes:count,compressed_bytes:count,allocated_bytes:count};
+const memActivity=obj({uptime_s:n,window_s:n.positive().nullable(),vm:z.array(obj({name:vmName,total:count,delta:nullableCount,per_s:n.nullable()})).max(22),
+ slab:obj({total_kb:nullableCount,reclaimable_kb:nullableCount,unreclaimable_kb:nullableCount,reclaimable_delta_kb:signedCount.nullable(),unreclaimable_delta_kb:signedCount.nullable()}),
+ swap:obj({total_kb:nullableCount,free_kb:nullableCount}),
+ psi:z.array(obj({resource:z.enum(['cpu','memory','io']),scope:z.enum(['some','full']),avg10:pct.nullable(),avg60:pct.nullable(),avg300:pct.nullable(),total_usec:count,delta_usec:nullableCount,interval_pct:pct.nullable()})).max(5),
+ zram:z.array(obj({...zramBase,limit_bytes:nullableCount,peak_bytes:nullableCount,same_pages:nullableCount,pages_compacted:nullableCount,huge_pages:nullableCount,huge_pages_since:nullableCount,compression_ratio:n.nullable(),effective_ratio:n.nullable(),failed_reads:nullableCount.optional(),failed_writes:nullableCount.optional(),invalid_io:nullableCount.optional(),notify_free:nullableCount.optional()})).max(4),
+}).superRefine((v,c)=>{
+ if(new Set(v.vm.map(x=>x.name)).size!==v.vm.length||new Set(v.psi.map(x=>x.resource+':'+x.scope)).size!==v.psi.length||v.psi.some(x=>x.resource==='cpu'&&x.scope==='full')||new Set(v.zram.map(x=>x.name)).size!==v.zram.length||
+ (v.window_s===null&&(v.vm.some(x=>x.delta!==null||x.per_s!==null)||v.psi.some(x=>x.delta_usec!==null||x.interval_pct!==null)||v.slab.reclaimable_delta_kb!==null||v.slab.unreclaimable_delta_kb!==null)))
+ c.addIssue({code:'custom',message:'Inconsistent memory activity baseline'});
+});
+const missingMemory=obj({uptime_s:n,window_s:z.null(),reason:z.literal('unavailable_or_timeout')});
+const cpuId=count.max(4095),u32=count.max(4294967295),delta32=u32.nullable();
+const softnetData=obj({uptime_s:n,window_s:n.positive().max(1800).nullable(),cores:z.array(obj({cpu:cpuId,processed_delta:delta32,dropped_delta:delta32,time_squeeze_delta:delta32,received_rps_delta:delta32,flow_limit_delta:delta32,backlog:u32,input_queue:u32,process_queue:u32})).max(16),invalid_rows:count,omitted_rows:count,softirq:z.array(obj({cpu:cpuId,rx_delta:delta32,tx_delta:delta32})).max(16)}).superRefine((v,c)=>{
+ const ids=new Set(v.cores.map(x=>x.cpu));
+ if(ids.size!==v.cores.length||new Set(v.softirq.map(x=>x.cpu)).size!==v.softirq.length||v.softirq.some(x=>!ids.has(x.cpu))||(v.window_s===null&&(v.cores.some(x=>[x.processed_delta,x.dropped_delta,x.time_squeeze_delta,x.received_rps_delta,x.flow_limit_delta].some(y=>y!==null))||v.softirq.some(x=>x.rx_delta!==null||x.tx_delta!==null))))
+ c.addIssue({code:'custom',message:'Inconsistent softnet baseline'});
+});
+const missingSoftnet=obj({uptime_s:n,window_s:z.null(),cores:z.array(z.never()).max(0),reason:z.literal('unavailable_or_timeout')});
+const pressure=obj({memory_activity:z.union([memActivity,missingMemory]),softnet:z.union([softnetData,missingSoftnet]).optional(),softnet_omitted:z.literal('combined_byte_budget').optional(),source_uptime_s:n}).superRefine((v,c)=>{
+ if(!!v.softnet===!!v.softnet_omitted)c.addIssue({code:'custom',message:'Expected softnet data or omission'});
+});
+const irqRow=obj({irq:count.max(999999999),action:z.string().max(128).regex(/^(DP_EXT_IRQ[-_0-9]*|ce[0-9]+|ath11k[-_a-zA-Z0-9]*|ppe[-_a-zA-Z0-9]*|edma[-_a-zA-Z0-9]*)$/),counts:z.array(uint).max(8),delta:z.array(nullableCount).max(8)});
+const irqSummary=z.union([obj({irq_rows:z.array(z.never()).max(0)}),obj({irq_rows:z.array(irqRow).max(24),irq_omitted:count,irq_invalid:count,irq_cpu_count:count.max(8),irq_window_s:n.positive().max(7200).nullable(),irq_cpu_ids:z.array(cpuId).max(8)}).superRefine((v,c)=>{
+ if(v.irq_cpu_ids.length!==v.irq_cpu_count||new Set(v.irq_cpu_ids).size!==v.irq_cpu_count||v.irq_rows.some(x=>x.counts.length!==v.irq_cpu_count||x.delta.length!==v.irq_cpu_count||(v.irq_window_s===null&&x.delta.some(y=>y!==null))))
+ c.addIssue({code:'custom',message:'Inconsistent IRQ CPU layout'});
+})]);
+const connEvents=obj({cpu_rows:count.max(64),complete:z.boolean(),counters:z.partialRecord(z.enum(['insert_failed','drop','early_drop','invalid','error','icmp_error','search_restart','clashres','chainlength']),uint)}).superRefine((v,c)=>{if(!v.complete&&Object.keys(v.counters).length)c.addIssue({code:'custom',message:'Incomplete conntrack counters'});});
+const steering=obj({irqs:z.array(obj({irq:count,smp_affinity_list:z.string().max(128).regex(/^[0-9,-]+$/).optional(),effective_affinity_list:z.string().max(128).regex(/^[0-9,-]+$/).optional()})).max(24),queues:z.array(obj({interface:iface,queue:z.string().regex(/^(rx|tx)-[0-9]{1,12}$/),rps_cpus:z.string().max(128).regex(/^[0-9a-fA-F,]+$/).optional(),xps_cpus:z.string().max(128).regex(/^[0-9a-fA-F,]+$/).optional()})).max(48),queue_files_seen:count.optional(),queue_files_reported:count.optional(),reason:z.literal('unavailable_or_oversize').optional()}).superRefine((v,c)=>{
+ if(v.reason?(v.irqs.length>0||v.queues.length>0):v.queue_files_reported!==v.queues.length||(v.queue_files_seen??-1)<v.queues.length)c.addIssue({code:'custom',message:'Inconsistent steering counts'});
+});
+const accountingKeys=z.enum(['free','anonymous','shared_and_tmpfs','file_cache','block_buffers','slab','other_reclaimable_kernel','kernel_stacks','shadow_call_stacks','page_tables','secondary_page_tables','per_cpu','hugetlb','total','available','measured_categories','counter_difference']);
+const kernelKeys=z.enum(['Active','Inactive','Active(anon)','Inactive(anon)','Active(file)','Inactive(file)','Unevictable','Mlocked','Dirty','Writeback','Mapped','SwapCached','SReclaimable','SUnreclaim','VmallocUsed','CmaTotal','CmaFree','AnonHugePages','ShmemHugePages','FileHugePages','KernelStack','PageTables','SecPageTables','Percpu','KReclaimable','Bounce','HardwareCorrupted','Zswap','Zswapped']);
+const socketCounters=obj({used:count.optional(),inuse:count.optional(),orphan:count.optional(),tw:count.optional(),alloc:count.optional(),mem:count.optional(),memory:count.optional()});
+const zoneName=z.string().regex(/^[0-9]{1,6}_[A-Za-z0-9_]{1,32}$/);
+const kernelMemory=obj({page_kb:count.optional(),accounting_kb:z.partialRecord(accountingKeys,signedCount).refine(v=>Object.entries(v).every(([k,x])=>k==='counter_difference'||x>=0)),kernel_kb:z.partialRecord(kernelKeys,count),dt_ram_bytes:count.optional(),
+ reservations:z.array(obj({id:z.string().regex(/^reservation-[0-9a-f]{16}$/).optional(),name:z.string().regex(/^[A-Za-z0-9_.,-]{1,64}$/),bytes:count,no_map:z.boolean().optional(),reusable:z.boolean().optional()})).max(32).optional(),
+ zones:z.array(obj({zone:zoneName,free:count.optional(),min:count.optional(),low:count.optional(),high:count.optional(),spanned:count.optional(),present:count.optional(),managed:count.optional()})).max(16),
+ free_blocks:z.array(obj({zone:zoneName,largest_order:z.number().int().min(-1).max(19),blocks_by_order:z.array(count).min(1).max(20)})).max(16),
+ slab:z.array(obj({name:z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),allocated_bytes:count,active_object_bytes:count})).max(12).optional(),
+ allocinfo:z.array(obj({name:z.string().regex(/^[A-Za-z0-9_./+-]+:[0-9]+$/).max(160),allocated_bytes:count,allocations:uint})).max(12).optional(),
+ swap:obj({total_kb:count.optional(),free_kb:count.optional()}),zram:z.array(obj({...zramBase,limit_bytes:count.optional(),peak_bytes:count.optional()})).max(4),
+ sockets:obj({used:count.optional(),TCP:socketCounters.optional(),UDP:socketCounters.optional(),UDPLITE:socketCounters.optional(),RAW:socketCounters.optional(),FRAG:socketCounters.optional()})});
+const hardware=obj({hardware:irqSummary,conntrack_events:connEvents.nullable(),hardware_uptime_s:n,
+ steering:steering.optional(),steering_uptime_s:n.optional(),steering_omitted:z.literal('combined_byte_budget').optional(),
+ memory:kernelMemory.optional(),cpu_frequency:z.array(obj({policy:z.string().regex(/^policy[0-9]{1,6}$/),scaling_cur_freq:count.optional(),scaling_min_freq:count.optional(),scaling_max_freq:count.optional()})).max(16).optional(),
+ cpu_softirq:z.partialRecord(z.enum(['HI','TIMER','NET_TX','NET_RX','BLOCK','IRQ_POLL','TASKLET','SCHED','HRTIMER','RCU']),uint).optional(),
+ diagnostic_uptime_s:n.optional(),kernel_detail_omitted:z.literal('combined_byte_budget').optional()});
+export const collectorDetails={wifi,connectivity,process_cpu,conntrack,filesystem,sqm,cake_tins,routing,services,process_memory,pressure,hardware} as const;
+export const collectionFailure=obj({collection_failure:z.literal(true),reason:z.literal('byte_budget').optional()});
 export function validateCollectorDetail(stream:string,status:string,detail:unknown):boolean{
  if(collectionFailure.safeParse(detail).success)return status==='unavailable';
  if(!Object.hasOwn(collectorDetails,stream))return true;
@@ -117,7 +168,8 @@ export function validateCollectorDetail(stream:string,status:string,detail:unkno
  if(stream==='sqm')return sqm.parse(detail).qdiscs===null?status==='unavailable':status==='partial';
  if(stream==='cake_tins')return cake_tins.parse(detail).cake_tins===null?status==='unavailable':status==='partial';
  if(stream==='process_memory')return 'reason' in process_memory.parse(detail).process_accounting?status==='unavailable':status==='partial';
- if(stream==='routing'||stream==='services')return status==='partial';
+ if(stream==='pressure'){const p=pressure.parse(detail);return 'reason' in p.memory_activity&&(!p.softnet||'reason' in p.softnet)?status==='unavailable':status==='partial';}
+ if(stream==='routing'||stream==='services'||stream==='hardware')return status==='partial';
  return ['valid','partial'].includes(status);
 }
 

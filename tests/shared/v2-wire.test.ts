@@ -158,3 +158,24 @@ it('validates rich queue, service, routing and process projections without priva
  expect(observationSchema.safeParse(item('process_memory',failed,'unavailable')).success).toBe(true);
  expect(observationSchema.safeParse(item('process_memory',failed)).success).toBe(false);
 });
+
+it('validates pressure baseline, directional CPU identity and fixed kernel projections',()=>{
+ const item=(stream:string,detail:unknown,status='partial')=>({...base,stream,interval_start_ms:null,status,detail});
+ const m={uptime_s:10,window_s:null,vm:[{name:'pgfault',total:100,delta:null,per_s:null}],slab:{total_kb:100,reclaimable_kb:20,unreclaimable_kb:80,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:0,free_kb:0},psi:[],zram:[]};
+ const core={cpu:3,processed_delta:null,dropped_delta:null,time_squeeze_delta:null,received_rps_delta:null,flow_limit_delta:null,backlog:0,input_queue:0,process_queue:0};
+ const t={uptime_s:11,window_s:null,cores:[core],softirq:[],invalid_rows:0,omitted_rows:0};
+ const p={memory_activity:m,softnet:t,source_uptime_s:12};
+ expect(observationSchema.safeParse(item('pressure',p)).success).toBe(true);
+ expect(observationSchema.safeParse(item('pressure',{...p,softnet:{...t,cores:[core,core]}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('pressure',{...p,memory_activity:{...m,vm:[{...m.vm[0],delta:1}]}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('pressure',{...p,memory_activity:{...m,psi:[{resource:'cpu',scope:'full',avg10:0,avg60:0,avg300:0,total_usec:0,delta_usec:null,interval_pct:null}]}})).success).toBe(false);
+ const missing={uptime_s:10,window_s:null,reason:'unavailable_or_timeout'};
+ expect(observationSchema.safeParse(item('pressure',{memory_activity:missing,softnet:{...missing,cores:[]},source_uptime_s:10},'unavailable')).success).toBe(true);
+ const irq={irq:100,action:'DP_EXT_IRQ-1',counts:['200','0'],delta:[10,0]};
+ const h={hardware:{irq_rows:[irq],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:10,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10};
+ expect(observationSchema.safeParse(item('hardware',h)).success).toBe(true);
+ expect(observationSchema.safeParse(item('hardware',{...h,hardware:{...h.hardware,irq_rows:[{...irq,counts:['200']}]}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('hardware',{...h,private_key:'secret'})).success).toBe(false);
+ expect(observationSchema.safeParse(item('hardware',{...h,steering:{irqs:[],queues:[{interface:'eth0',queue:'rx-0',rps_cpus:'f'}],queue_files_seen:1,queue_files_reported:1},steering_uptime_s:10})).success).toBe(true);
+ expect(observationSchema.safeParse(item('hardware',{collection_failure:true,reason:'byte_budget'},'unavailable')).success).toBe(true);
+});

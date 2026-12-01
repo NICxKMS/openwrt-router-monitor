@@ -296,8 +296,9 @@ v2_emit() {
     target=$(printf '%013d.%s.%013d.%s' "$seq" "$stream" "$due" "$class")
     printf '{"stream":"%s","seq":%s,"policy_revision":%s,"source_ms":%s,"interval_start_ms":%s,"observed_at":%s,"status":"%s"%s}\n' "$stream" "$seq" "${policy_revision:-0}" "$source" "$start" "${observation_wall:-null}" "$quality" "$tail" > "$STATE/spool/$target.new" || { rm -f "$STATE/spool/$target.new";return 1; }
     cost=$(json_budget_bytes "$STATE/spool/$target.new") || { rm -f "$STATE/spool/$target.new";return 1; }
-    if ! v2_uint "$cost" || [ "$cost" -gt "$max_bytes" ];then
-      rm -f "$STATE/spool/$target.new";return 1
+    if ! v2_uint "$cost";then rm -f "$STATE/spool/$target.new";return 1;fi
+    if [ "$cost" -gt "$max_bytes" ];then
+      rm -f "$STATE/spool/$target.new";return 2
     fi
     mv "$STATE/spool/$target.new" "$STATE/spool/$target" || { rm -f "$STATE/spool/$target.new";return 1; }
     # Emission and eviction are distinct. If pinned data alone prevents the
@@ -705,6 +706,19 @@ v2_slow_quality() (
     parse_json "$2" || return 1
     case "$stream" in
       agent_health)echo valid;;
+      pressure)
+        local available=0
+        if json_select memory_activity;then
+            json_get_var disabled reason
+            [ "$disabled" = unavailable_or_timeout ] || available=1
+            json_select ..
+        fi
+        if json_select softnet 2>/dev/null;then
+            json_get_var disabled reason
+            [ "$disabled" = unavailable_or_timeout ] || available=1
+            json_select ..
+        fi
+        if [ "$available" = 1 ];then echo partial;else echo unavailable;fi;;
       sqm|cake_tins)
         local field=qdiscs type
         [ "$stream" != cake_tins ] || field=cake_tins
@@ -748,7 +762,15 @@ v2_finish_slow() {
     { read -r source && IFS= read -r fragment; } < "$STATE/slow.result" || return 1
     quality=$(v2_slow_quality "$1" "$fragment") || return 1
     v2_emit "$1" "$source" null "$quality" ",\"detail\":$fragment"
-    rc=$?;rm -f "$STATE/slow.result";return "$rc"
+    rc=$?;rm -f "$STATE/slow.result"
+    # An oversized slow item is not a measurement. Preserve its original
+    # source time and explicit reason using the same bounded stream.
+    if [ "$rc" = 2 ];then
+        v2_emit "$1" "$source" null unavailable ',"detail":{"collection_failure":true,"reason":"byte_budget"}' || return 1
+        v2_drop "$1" || return 1
+        return 0
+    fi
+    return "$rc"
 }
 # One failed collection is counted once and gets a small explicit marker.
 # If the queue cannot retain even that marker, the existing loss ledger

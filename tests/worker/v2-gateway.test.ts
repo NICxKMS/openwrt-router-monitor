@@ -9,9 +9,9 @@ const token='nxd_'+'a'.repeat(64);
 const device='00000000-0000-4000-8000-000000000001',boot='00000000-0000-4000-8000-000000000002',producer='00000000-0000-4000-8000-000000000003',batchId='00000000-0000-4000-8000-000000000004';
 const batch={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:batchId,sent_uptime_ms:60000,items:[
  {stream:'traffic',seq:1,source_ms:10000,interval_start_ms:0,policy_revision:1,observed_at:null,status:'valid',values:{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}},
- {stream:'hardware',seq:1,source_ms:30000,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',detail:{client:'aa:bb:cc:dd:ee:ff',password:'private-value','192.168.1.2':{data:'private'},'aa:bb:cc:dd:ee:ff':true}},
+ {stream:'temperature',seq:1,source_ms:30000,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',values:{temp_c:40},detail:{client:'aa:bb:cc:dd:ee:ff',password:'private-value','192.168.1.2':{data:'private'},'aa:bb:cc:dd:ee:ff':true}},
 ]};
-const receipt={schema_version:2,device_id:device,batch_id:batchId,items:[{stream:'traffic',seq:1,status:'stored'},{stream:'hardware',seq:1,status:'stored'}]};
+const receipt={schema_version:2,device_id:device,batch_id:batchId,items:[{stream:'traffic',seq:1,status:'stored'},{stream:'temperature',seq:1,status:'stored'}]};
 function request(path:string,body:unknown,auth=token,gzip=false){
  const json=JSON.stringify(body);
  return new Request('https://router.nicx.me/api/v2/'+path,{method:'POST',headers:{'Content-Type':gzip?'application/gzip':'application/json',Authorization:'Bearer '+auth},body:gzip?new Uint8Array(gzipSync(json)):json});
