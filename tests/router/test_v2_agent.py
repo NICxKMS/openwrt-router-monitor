@@ -815,6 +815,73 @@ v2_now;now_ms=$((now_ms+60000));v2_seal || exit 26
             input=json.dumps(batch),text=True,capture_output=True,cwd=root,timeout=20)
         self.assertEqual(proc.returncode,0,proc.stderr)
 
+    def test_seal_discards_proven_oversize_without_blocking_later_points(self):
+        self.shell(r'''
+# Simulate a record retained under an older, larger item budget.
+sed 's/memory 60000 12 1024 k/memory 60000 12 4096 k/' "$STATE/limits" > "$STATE/limits.new"
+mv "$STATE/limits.new" "$STATE/limits"
+large=$(printf '%02000d' 0)
+v2_emit memory 10000 null partial ",\"detail\":{\"old_field\":\"$large\"}" || exit 1
+v2_emit memory 20000 null valid ',"values":{"mem_total_kb":100,"mem_available_kb":50}' || exit 2
+v2_emit traffic 20000 10000 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 3
+sed 's/memory 60000 12 4096 k/memory 60000 12 1024 k/' "$STATE/limits" > "$STATE/limits.new"
+mv "$STATE/limits.new" "$STATE/limits"
+now_ms=60000;v2_seal || exit 4
+test "$(v2_total_loss)" = 1 || exit 5
+before=$(sha256sum "$STATE/pending")
+v2_seal || exit 6
+test "$before" = "$(sha256sum "$STATE/pending")"
+''')
+        batch=json.loads((self.state/'pending').read_text())
+        self.assertEqual([i['seq'] for i in batch['items']],[3,2])
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),2)
+        self.assertEqual(int(self.shell('v2_total_loss').strip()),1)
+
+    def test_coincident_seal_and_state_budget_with_pinned_copies(self):
+        result=self.shell(r'''
+printf 'logs 60000 100 2048 n\ncritical 15000 16 2048 c\n' >> "$STATE/limits"
+whole_state_limit=1048576
+spool_ceiling=524288
+queue_limit=$spool_ceiling
+message=$(printf '%01000d' 0)
+for i in $(seq 1 12);do
+  v2_emit traffic "$((i*10000))" "$(((i-1)*10000))" valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"7"}' || exit 1
+done
+for i in $(seq 1 100);do
+  v2_emit logs 100000 null valid ",\"detail\":{\"severity\":5,\"service\":\"kernel\",\"message\":\"$message\",\"count\":1}" || exit 2
+done
+for i in $(seq 1 16);do
+  v2_emit critical 100000 null valid ",\"detail\":{\"severity\":2,\"service\":\"kernel\",\"message\":\"$message\",\"count\":1}" || exit 3
+done
+now_ms=240000;v2_seal || exit 4
+before=$(sha256sum "$STATE/pending")
+gzip -c "$STATE/pending" > "$STATE/pending.gz" || exit 5
+dd if=/dev/zero of="$STATE/cache-fixture" bs=1024 count=288 2>/dev/null || exit 6
+v2_state_budget || exit 7
+while read -r name;do test -f "$STATE/spool/$name" || exit 8;done < "$STATE/selected"
+test "$before" = "$(sha256sum "$STATE/pending")" || exit 9
+v2_status "$STATE" || exit 10
+cat "$STATE/status.json"
+''')
+        status=json.loads(result)
+        batch=json.loads((self.state/'pending').read_text())
+        self.assertEqual(sum(i['stream']=='traffic' for i in batch['items']),12)
+        self.assertLessEqual(len(batch['items']),128)
+        self.assertGreater(len(batch['items']),20)
+        self.assertGreater(status['dropped_samples'],0)
+        self.assertLessEqual(status['queue_bytes'],status['queue_limit_bytes'])
+        self.assertLessEqual(status['state_bytes'],status['state_limit_bytes'])
+        print('V2-27 allocated fixture:',json.dumps({k:status[k] for k in ('queue_bytes','queue_limit_bytes','state_bytes','state_limit_bytes','dropped_samples')}))
+        root=Path(__file__).resolve().parents[2]
+        proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {batchV2Schema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "const b=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));"
+            "for(const i of b.items)if(i.detail)i.detail=sanitizeCollectorDetail(i.stream,i.detail);batchV2Schema.parse(b);"],
+            input=json.dumps(batch),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
     def test_queue_pressure_cannot_evict_pending_files(self):
         self.shell(r'''
 v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 30

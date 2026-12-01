@@ -211,7 +211,7 @@ v2_init() {
     rm -f "$STATE/auth" "$STATE/pending.gz" "$STATE/upload-response" "$STATE/quarantine-last.new" "$STATE/coverage.new" "$STATE/coverage-delta" "$STATE/privacy-plan" "$STATE/"structural-*.new || return 1
     # Only transient scratch files; the immutable pending body, selection,
     # producer identity, journals and imported chunks remain authoritative.
-    rm -f "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/expected.unsorted" "$STATE/actual.unsorted" "$STATE/session-epoch.new" "$STATE/v2-queue-sizes" "$STATE/v2-queue-evict" || return 1
+    rm -f "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/expected.unsorted" "$STATE/actual.unsorted" "$STATE/session-epoch.new" "$STATE/v2-queue-sizes" "$STATE/v2-queue-evict" "$STATE/v2-seal-discard.new" || return 1
     # A seal interrupted before publication must not pin its candidate files.
     if [ -s "$STATE/pending" ];then
       [ -f "$STATE/selected" ] || return 1
@@ -543,6 +543,7 @@ v2_seal() {
     fi
     : > "$STATE/selected.new" || return 1
     : > "$STATE/pending.new" || return 1
+    : > "$STATE/v2-seal-discard.new" || return 1
     read -r batch_id < /proc/sys/kernel/random/uuid || return 1
     printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","batch_id":"%s","sent_uptime_ms":%s,"items":[' "$device_id" "$boot_id" "$producer_id" "$batch_id" "$now_ms" > "$STATE/pending.new" || return 1
     [ ! -r "$STATE/isolation-limit" ] || read -r item_limit < "$STATE/isolation-limit"
@@ -550,9 +551,13 @@ v2_seal() {
     # Single scan of locally generated, immutable spool files.
     set -- "$STATE/spool/"*
     if [ -f "$1" ];then
-      count=$(LC_ALL=C awk -v limits="$STATE/limits" -v now="$now_ms" -v item_limit="$item_limit" -v bodyfile="$STATE/pending.new" -v selected="$STATE/selected.new" -f "$LIB/v2-batch-select.awk" "$@") || return 1
+      count=$(LC_ALL=C awk -v limits="$STATE/limits" -v now="$now_ms" -v item_limit="$item_limit" -v bodyfile="$STATE/pending.new" -v selected="$STATE/selected.new" -v discardfile="$STATE/v2-seal-discard.new" -f "$LIB/v2-batch-select.awk" "$@") || return 1
       v2_uint "$count" || return 1
     fi
+    if [ -s "$STATE/v2-seal-discard.new" ];then
+      v2_evict_plan < "$STATE/v2-seal-discard.new" || return 1
+    fi
+    rm -f "$STATE/v2-seal-discard.new" || return 1
     [ "$count" -gt 0 ] || [ "$heartbeat" = 1 ] || { rm -f "$STATE/pending.new" "$STATE/selected.new";return 1; }
     printf ']}\n' >> "$STATE/pending.new" &&
       mv "$STATE/selected.new" "$STATE/selected" && mv "$STATE/pending.new" "$STATE/pending"

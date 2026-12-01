@@ -23,6 +23,18 @@ class Collectors(unittest.TestCase):
             pathlib.Path(variables['state']+'.new').replace(variables['state'])
         return result
 
+    def assert_v2_report_budget(self, stream, detail):
+        record={'stream':stream,'seq':1,'policy_revision':1,'source_ms':40000,
+                'interval_start_ms':None,'observed_at':None,'status':'partial','detail':detail}
+        proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "const item=observationSchema.parse(JSON.parse(readFileSync(0,'utf8')));"
+            "item.detail=sanitizeCollectorDetail(item.stream,item.detail);observationSchema.parse(item);"],
+            input=json.dumps(record),text=True,capture_output=True,cwd=ROOT,timeout=20)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
     def test_qualcomm_pinned_fixtures_preserve_scope_and_sparse_semantics(self):
         import re
         reports={}
@@ -646,6 +658,7 @@ class Collectors(unittest.TestCase):
             self.assertTrue(all(g['pss_count']==g['count'] for g in groups))
             self.assertEqual([g['rss_kb'] for g in groups],sorted([g['rss_kb'] for g in groups],reverse=True))
             self.assertLessEqual(sum(len(g['members']) for g in groups),64)
+            self.assert_v2_report_budget('process_memory',{**report,'processes_uptime_s':40})
 
     def test_running_package_dependency_graph_is_bounded_and_nonadditive(self):
         with tempfile.TemporaryDirectory() as d:
@@ -810,6 +823,7 @@ sqm.unrelated.interface='secret'
                 self.assertGreater(result['irq_omitted'],0)
                 self.assertEqual(len(result['irq_rows'])+result['irq_omitted'],24)
                 self.assertLessEqual(len(json.dumps(result).encode()),8100)
+                self.assert_v2_report_budget('hardware',{'hardware':result,'conntrack_events':None,'hardware_uptime_s':40})
             self.assertTrue(all(row['delta']==[899999999999999]*8 for row in second['irq_rows']))
 
     def test_irq_cpu_identity_and_invalid_row_never_reuses_counts(self):
