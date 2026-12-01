@@ -108,3 +108,10 @@ Production schema and separate offline data migration completed after verified l
 - [ ] Remaining rich collector contracts, comprehensive privacy audit,
   actual-device source quality, whole-runtime failure and accessibility
   validation, sustained storage and deployment acceptance.
+
+### V2 remaining-work register and richer collectors
+
+- [x] Canonical [remaining objectives](v2-remaining-objectives.md) with persistent IDs and AGENTS.md update rule.
+- [x] Typed SQM, CAKE, routing, services and process-memory projections and structured views, local tests.
+- [x] Targeted keyboard-scroll and axe checks; explicit oversized SQM/CAKE fallback.
+- [ ] Remaining rich/core/structural/diagnostic contracts, populated physical-device validation, full accessibility and byte-budget audit. See objective IDs V2-08 through V2-12 and V2-27.

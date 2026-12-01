@@ -133,3 +133,13 @@ output and synthetic browser fixtures do not replace actual wireless,
 routing, filesystem and process-accounting validation on the router.
 The stricter experimental wire requires coordinated agent/Worker
 deployment. No new storage layout or sustained performance claim.
+
+### V2 rich collector checkpoint
+
+The bc3f12e candidate adds five more typed rich collector projections.
+The SQM/CAKE budget fallback can omit detail to preserve an explicit
+unavailable observation rather than silently reject an oversized item.
+Actual populated device fixtures, remaining collector budgets, hardware
+and pressure details, structural/diagnostic privacy and complete workspace
+accessibility remain unverified. Targeted axe results are not a full audit.
+Track these in docs/v2-remaining-objectives.md.
