@@ -61,7 +61,10 @@ v2_coverage_apply() {
 v2_coverage_add() {
     printf '%s %s\n' "$1" "${3:-1}" | v2_coverage_apply "$2"
 }
-v2_drop() { v2_coverage_add "${1:-unknown}" failed; }
+# Known failures are journaled even when no observation marker is possible.
+v2_drop() {
+    v2_failure_begin "${1:-unknown}" && rm -f "$STATE/failure-journal"
+}
 v2_coverage_read() {
     local ledger=/dev/null
     [ ! -e "$STATE/coverage.tsv" ] || ledger="$STATE/coverage.tsv"
@@ -97,19 +100,28 @@ v2_failure_recover() {
     printf '%s 1\n' "$stream" | v2_coverage_apply failed "$event" || return 1
     rm -f "$STATE/failure-journal"
 }
-v2_record_slow_failure() {
-    local stream="$1" source="$2" reason="$3" event observation_wall=null tail
+v2_failure_begin() {
+    local stream="$1" event
     [ ! -e "$STATE/failure-journal" ] || return 1
-    read -r event < /proc/sys/kernel/random/uuid || return 1
+    read -r event < /proc/sys/kernel/random/uuid && valid_uuid "$event" || return 1
     printf '%s %s\n' "$event" "$stream" > "$STATE/failure-journal.new" &&
       mv "$STATE/failure-journal.new" "$STATE/failure-journal" || return 1
-    printf '%s 1\n' "$stream" | v2_coverage_apply failed "$event" || return 1
+    printf '%s 1\n' "$stream" | v2_coverage_apply failed "$event"
+}
+v2_record_slow_failure() {
+    local stream="$1" source="$2" reason="$3" observation_wall=null tail rc
+    v2_failure_begin "$stream" || return 1
     case "$reason" in
       byte_budget)tail=',"detail":{"collection_failure":true,"reason":"byte_budget"}';;
       *)tail=',"detail":{"collection_failure":true}';;
     esac
     # The ledger is authoritative; marker delivery is best effort.
-    case "$stream" in structural|diagnostics);;*)v2_emit "$stream" "$source" null unavailable "$tail" || :;;esac
+    case "$stream" in structural|diagnostics);;*)
+      v2_emit "$stream" "$source" null unavailable "$tail";rc=$?
+      # Post-publication maintenance failure must stop the writer, not
+      # turn an already committed failure marker into another failure.
+      [ "$rc" != 3 ] || return 1;;
+    esac
     rm -f "$STATE/failure-journal"
 }
 # Slow periodic collection may be interrupted before a result or loss
@@ -177,12 +189,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/ack-journal" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/ack-journal" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -233,7 +245,7 @@ v2_init() {
       fi
     fi
     rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" "$STATE/privacy-journal.new" "$STATE/skip-journal.new" || return 1
-    v2_attempt_recover fast && v2_attempt_recover slow && v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_skip_recover && v2_evict_recover
+    v2_attempt_recover fast && v2_attempt_recover slow && v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_skip_recover && v2_ack_recover && v2_evict_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -293,21 +305,24 @@ v2_skip_recover() {
     printf '%s %s\n' "$stream" "$count" | v2_coverage_apply skipped "$event" || return 1
     rm -f "$STATE/skip-journal"
 }
-# Keep skipped schedule slots distinct from lost queued records.
-v2_mark_attempt() {
-    local stream="$1" attempt_slot="$2" attempt_ordinal="$3" prior='' prior_slot='' skipped=0 slot ordinal event
-    [ ! -e "$STATE/skip-journal" ] || return 1
-    if [ -r "$STATE/schedule/$stream.last" ];then
-      read -r prior_slot prior < "$STATE/schedule/$stream.last" || return 1
-      v2_uint "$prior_slot" && v2_uint "$prior" || return 1
-    elif [ "$#" -eq 6 ] && v2_uint "${schedule_start_ms:-}";then
-      # Count the initial slots missed while other collectors ran. Do not
-      # estimate slots before this process started or while disabled.
-      v2_slot "$4" "$5" "$6" "$schedule_start_ms"
-      prior=$((ordinal-1))
-      [ "$attempt_ordinal" -lt "$ordinal" ] || skipped=$((attempt_ordinal-ordinal))
+# The cursor separates the last actual attempt (for fairness and adaptive
+# policy) from the last ordinal already accounted as attempted or missed.
+# It is process-local; a restart never infers time between sessions.
+v2_read_cursor() {
+    local stream="$1" extra
+    previous='';prior='';accounted=''
+    [ -e "$STATE/schedule/$stream.last" ] || return 0
+    read -r previous prior accounted extra < "$STATE/schedule/$stream.last" || return 1
+    [ -z "$extra" ] || return 1
+    if [ "$previous:$prior" != "-:-" ];then
+      v2_uint "$previous" && v2_uint "$prior" || return 1
     fi
-    if v2_uint "$prior" && [ "$attempt_ordinal" -gt "$prior" ];then skipped=$((attempt_ordinal-prior-1));fi
+    v2_uint "$accounted" || return 1
+    [ "$prior" = - ] || [ "$accounted" -ge "$prior" ]
+}
+v2_commit_cursor() {
+    local stream="$1" attempt_slot="$2" attempt_ordinal="$3" through="$4" skipped="$5" event
+    [ ! -e "$STATE/skip-journal" ] || return 1
     if [ "$skipped" -gt 0 ];then
       [ "$skipped" -le 999999999 ] || skipped=999999999
       read -r event < /proc/sys/kernel/random/uuid || return 1
@@ -315,20 +330,52 @@ v2_mark_attempt() {
         mv "$STATE/skip-journal.new" "$STATE/skip-journal" || return 1
       printf '%s %s\n' "$stream" "$skipped" | v2_coverage_apply skipped "$event" || return 1
     fi
-    # Cursor is reset on service restart; no additional rename on hot path.
-    printf '%s %s\n' "$attempt_slot" "$attempt_ordinal" > "$STATE/schedule/$stream.last" || return 1
+    printf '%s %s %s\n' "$attempt_slot" "$attempt_ordinal" "$through" > "$STATE/schedule/$stream.last" || return 1
     [ "$skipped" -eq 0 ] || rm -f "$STATE/skip-journal"
+}
+v2_mark_attempt() {
+    local stream="$1" attempt_slot="$2" attempt_ordinal="$3" previous prior accounted skipped=0 slot ordinal
+    [ ! -e "$STATE/skip-journal" ] || return 1
+    v2_read_cursor "$stream" || return 1
+    if [ -z "$accounted" ] && [ "$#" -eq 6 ] && v2_uint "${schedule_start_ms:-}";then
+      v2_slot "$4" "$5" "$6" "$schedule_start_ms"
+      accounted=$((ordinal-1))
+    fi
+    if [ -n "$accounted" ];then
+      [ "$attempt_ordinal" -gt "$accounted" ] || return 1
+      skipped=$((attempt_ordinal-accounted-1))
+    fi
+    v2_commit_cursor "$stream" "$attempt_slot" "$attempt_ordinal" "$attempt_ordinal" "$skipped"
+}
+# Account only closed slots, including those deferred by a busy/pressure-
+# limited slow lane that may never run again in this session. The current
+# slot stays eligible for collection. No extra collector or new state
+# file per stream: reuse the attempt cursor; journal positive gaps only.
+v2_account_tails() {
+    local now="$1" stream span step count slot ordinal previous prior accounted through skipped
+    v2_uint "${schedule_start_ms:-}" && v2_uint "$now" && [ "$now" -ge "$schedule_start_ms" ] || return 1
+    while read -r stream span step count;do
+      v2_read_cursor "$stream" || return 1
+      if [ -z "$accounted" ];then
+        v2_slot "$span" "$step" "$count" "$schedule_start_ms"
+        accounted=$((ordinal-1));previous=-;prior=-
+      fi
+      v2_slot "$span" "$step" "$count" "$now"
+      through=$((ordinal-1))
+      [ "$through" -gt "$accounted" ] || continue
+      skipped=$((through-accounted))
+      v2_commit_cursor "$stream" "$previous" "$prior" "$through" "$skipped" || return 1
+    done < "$STATE/policies"
 }
 # Earliest last-served slot wins; never-attempted families first. Fixed
 # registry order breaks ties only. Busy jobs are not spawned or queued.
 v2_choose_slow() {
-    local now="$1" stream span step count previous prior ordinal slot rank
+    local now="$1" stream span step count previous prior accounted ordinal slot rank
     slow_choice='';slow_rank=10000000000001
     while read -r stream span step count;do
       case "$stream" in cpu|memory|traffic|temperature)continue;;esac
       v2_slot "$span" "$step" "$count" "$now"
-      previous='';prior=''
-      [ ! -r "$STATE/schedule/$stream.last" ] || read -r previous prior < "$STATE/schedule/$stream.last"
+      v2_read_cursor "$stream" || return 2
       [ "$slot" != "$previous" ] || continue
       # Under sustained pressure defer every other optional planned attempt.
       # Preserve the original ordinal, so skipped attempts remain observable.
@@ -428,7 +475,7 @@ v2_state_budget() {
 v2_emit() {
     # stream, actual source_ms, interval start/null, status, typed/detail JSON tail.
     local stream="$1" source="$2" start="$3" quality="$4" tail="$5"
-    v2_evict_recover || return 1
+    v2_evict_recover || return 3
     local span max_points max_bytes class due target limit_row cost
     limit_row=$(awk -v s="$stream" '$1==s{print $2,$3,$4,$5;exit}' "$STATE/limits")
     set -- $limit_row;[ "$#" -eq 4 ] || return 1
@@ -469,10 +516,13 @@ v2_emit() {
     # cap from being met, the new observation may already have been evicted.
     # Never let the caller count that same loss again. If trim itself failed
     # before evicting the new record, discard only that unpinned record.
-    if ! v2_trim && [ -f "$STATE/spool/$target" ];then
-      # Do not create a second plan over an unfinished first plan.
-      [ ! -e "$STATE/eviction-journal" ] || return 0
-      printf '%s\n' "$STATE/spool/$target" | v2_evict_plan || { [ -e "$STATE/eviction-journal" ] && return 0;return 1; }
+    if ! v2_trim;then
+      # Do not create a second plan over an unfinished first plan,
+      # even if the new observation was already removed by that plan.
+      [ ! -e "$STATE/eviction-journal" ] || return 3
+      if [ -f "$STATE/spool/$target" ];then
+        printf '%s\n' "$STATE/spool/$target" | v2_evict_plan || return 3
+      fi
     fi
     return 0
 }
@@ -510,13 +560,15 @@ v2_seal() {
 v2_ack() {
     # Parse only bounded response files. Verify every exact selected identity,
     # including rejected items, before removing any queued data.
-    local version did bid expected keys key stream seq_value disposition reason name
+    local version did bid expected keys key stream seq_value disposition reason
+    [ ! -e "$STATE/ack-journal" ] || return 1
     parse_json_file "$STATE/response" || return 1
     json_get_var version schema_version;json_get_var did device_id;json_get_var bid batch_id
     expected=$(jsonfilter -i "$STATE/pending" -e '@.batch_id') || return 1
-    [ "$version" = 2 ] && [ "$did" = "$device_id" ] && [ "$bid" = "$expected" ] || return 1
+    [ "$version" = 2 ] && [ "$did" = "$device_id" ] && [ "$bid" = "$expected" ] && valid_uuid "$bid" || return 1
     json_select items || return 1;json_get_keys keys
-    : > "$STATE/ack.new" || return 1
+    set -- $keys;[ "$#" -le 128 ] || return 1
+    printf '%s\n' "$bid" > "$STATE/ack.new" || return 1
     for key in $keys;do
       json_select "$key" || return 1
       json_get_var stream stream;json_get_var seq_value seq;json_get_var disposition status;json_get_var reason reason
@@ -528,19 +580,44 @@ v2_ack() {
       printf '%013d.%s %s\n' "$seq_value" "$stream" "$disposition" >> "$STATE/ack.new" || return 1
       json_select .. || return 1
     done
+    v2_ack_compare "$STATE/ack.new" || return 1
+    # Keep only verified identity/disposition rows, not the response body.
+    # Publish before touching counters or files. Recovery must finish this
+    # receipt before privacy withdrawal can reseal any surviving records.
+    mv "$STATE/ack.new" "$STATE/ack-journal" || return 1
+    v2_apply_ack "$bid"
+}
+v2_ack_compare() {
+    local ack_file="$1"
     awk -F. '{print $1 "." $2}' "$STATE/selected" > "$STATE/expected.unsorted" &&
       LC_ALL=C sort "$STATE/expected.unsorted" > "$STATE/expected.new" || return 1
-    awk '{print $1}' "$STATE/ack.new" > "$STATE/actual.unsorted" &&
+    awk 'NR>1{if(NF!=2||$1!~/^[0-9]+[.][a-z_]+$/||$2!~/^(stored|duplicate|rejected)$/||NR>129){bad=1;exit 1}print $1}END{if(bad)exit 1}' "$ack_file" > "$STATE/actual.unsorted" &&
       LC_ALL=C sort "$STATE/actual.unsorted" > "$STATE/actual.new" || return 1
     rm -f "$STATE/expected.unsorted" "$STATE/actual.unsorted" || return 1
-    cmp -s "$STATE/expected.new" "$STATE/actual.new" || return 1
+    cmp -s "$STATE/expected.new" "$STATE/actual.new"
+}
+v2_ack_recover() {
+    local bid expected
+    [ -e "$STATE/ack-journal" ] || return 0
+    IFS= read -r bid < "$STATE/ack-journal" && valid_uuid "$bid" || return 1
+    if [ ! -e "$STATE/pending" ];then
+      # Pending is removed only after every disposition has been applied.
+      rm -f "$STATE/selected" "$STATE/isolation-limit" && rm -f "$STATE/ack-journal"
+      return $?
+    fi
+    expected=$(jsonfilter -i "$STATE/pending" -e '@.batch_id') || return 1
+    [ "$bid" = "$expected" ] && v2_ack_compare "$STATE/ack-journal" || return 1
+    v2_apply_ack "$bid"
+}
+v2_apply_ack() {
+    local bid="$1" name disposition
     # Keep the last disposition summary, not an additive retry counter.
-    awk '$2=="rejected"{n++}END{print n+0}' "$STATE/ack.new" > "$STATE/last_rejected.new" &&
+    awk '$2=="rejected"{n++}END{print n+0}' "$STATE/ack-journal" > "$STATE/last_rejected.new" &&
       mv "$STATE/last_rejected.new" "$STATE/last_rejected" || return 1
     local rejected_count
     read -r rejected_count < "$STATE/last_rejected" || return 1
     if [ "$rejected_count" -gt 0 ];then
-      awk '$2=="rejected"{split($1,f,".");print f[2],1}' "$STATE/ack.new" > "$STATE/coverage-delta" &&
+      awk '$2=="rejected"{split($1,f,".");print f[2],1}' "$STATE/ack-journal" > "$STATE/coverage-delta" &&
         v2_coverage_apply rejected "$bid" < "$STATE/coverage-delta" || return 1
       rm -f "$STATE/coverage-delta" || return 1
     fi
@@ -552,7 +629,7 @@ v2_ack() {
         case "$disposition" in stored|duplicate)v2_structural_outcome "$identity" accepted || return 1;;
           rejected)v2_structural_outcome "$identity" discarded || return 1;;esac;;
       esac
-    done < "$STATE/ack.new"
+    done < "$STATE/ack-journal"
     # A real receipt ends the isolation streak; preserve the cumulative
     # quarantine loss and last identity. Reset is itself idempotent.
     local quarantine_bid quarantine_name quarantine_streak quarantine_loss
@@ -564,7 +641,8 @@ v2_ack() {
     # queue file is harmless. Pending remains until all deletes complete.
     while IFS= read -r name;do rm -f "$STATE/spool/$name" || return 1;done < "$STATE/selected"
     rm -f "$STATE/pending" || return 1
-    rm -f "$STATE/selected" "$STATE/ack.new" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit"
+    rm -f "$STATE/selected" "$STATE/expected.new" "$STATE/actual.new" "$STATE/isolation-limit" &&
+      rm -f "$STATE/ack-journal"
 }
 # A session must have opted in, and the saved settings must still allow
 # diagnostics at each private capture/publication/send boundary. Opt-in
@@ -673,14 +751,7 @@ v2_finish_recovery() {
       else
         [ "$quarantine_name" = "$name" ] || return 1
       fi
-      if [ "$name" != "-" ] && [ -f "$STATE/spool/$name" ];then
-        local file_stream
-        v2_file_stream "$name"
-        printf '%s 1\n' "$file_stream" | v2_coverage_apply quarantined "$bid" || return 1
-      fi
-      [ "$name" = "-" ] || rm -f "$STATE/spool/$name" || return 1
-      rm -f "$STATE/pending" || return 1
-      rm -f "$STATE/selected" "$STATE/isolation-limit"
+      v2_apply_quarantine "$bid" "$name" || return 1
       return 3
     fi
     cap=$(((count+1)/2))
@@ -691,6 +762,32 @@ v2_finish_recovery() {
     rm -f "$STATE/pending" || return 1
     rm -f "$STATE/selected"
     return 0
+}
+# The quarantine witness is durable within this RAM producer scope.
+# A confirmed singleton fence may be completed without retransmitting.
+v2_apply_quarantine() {
+    local bid="$1" name="$2" file_stream
+    if [ "$name" != "-" ] && [ -f "$STATE/spool/$name" ];then
+      v2_file_stream "$name"
+      printf '%s 1\n' "$file_stream" | v2_coverage_apply quarantined "$bid" || return 1
+    fi
+    [ "$name" = "-" ] || rm -f "$STATE/spool/$name" || return 1
+    rm -f "$STATE/pending" || return 1
+    rm -f "$STATE/selected" "$STATE/isolation-limit"
+}
+v2_quarantine_recover_private() {
+    local quarantine_bid quarantine_name quarantine_streak quarantine_loss bid selected_count name=-
+    [ -s "$STATE/pending" ] || return 0
+    v2_quarantine_read || return 1
+    [ -n "$quarantine_bid" ] || return 0
+    bid=$(jsonfilter -i "$STATE/pending" -e '@.batch_id') || return 1
+    [ "$bid" = "$quarantine_bid" ] || return 0
+    [ "$quarantine_streak" -gt 0 ] || return 1
+    selected_count=$(awk 'END{print NR+0}' "$STATE/selected") || return 1
+    case "$selected_count" in 0);;1)IFS= read -r name < "$STATE/selected" || return 1;;*)return 1;;esac
+    [ "$name" = "$quarantine_name" ] || return 1
+    case "$name" in *[!0-9a-z_.-]*|*..*)return 1;;esac
+    v2_apply_quarantine "$bid" "$name"
 }
 v2_register() {
     [ ! -s "$STATE/registered" ] || return 0
@@ -718,13 +815,26 @@ v2_emit_core() {
     [ "$quality" != valid ] || quality=partial
     v2_emit "$stream" "$source" "$start" "$quality" "$values,$fallback"
 }
+v2_reset_failed_baseline() {
+    case "$1" in
+      cpu)rm -f "$STATE/cpu.previous" "$STATE/cpu.previous.new";;
+      traffic)rm -f "$STATE/network.previous" "$STATE/network.previous.new" "$STATE/traffic.clock" "$STATE/traffic.clock.new";;
+      pressure)rm -f "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new";;
+      wifi)rm -f "$STATE/stations.previous" "$STATE/stations.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new";;
+      process_cpu)rm -f "$STATE/process-cpu.previous" "$STATE/process-cpu.previous.new";;
+      process_memory)rm -f "$STATE/service-resources.previous" "$STATE/service-resources.previous.new";;
+      hardware)rm -f "$STATE/irq.previous" "$STATE/irq.previous.new";;
+      *)return 0;;
+    esac
+}
 v2_capture() {
     local stream="$1" source start_ms=null quality=valid value load total available duration frag rx tx previous_wall wall previous_src queued previous_iso start_wall
     v2_now;source=$now_ms;observation_wall=null
     [ "$stream" = traffic ] || { v2_clock_at "$source";observation_wall=$observed_at; }
     case "$stream" in
       cpu)
-        awk -v state="$STATE/cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json" || return 1
+        awk -v state="$STATE/cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json" ||
+          { v2_reset_failed_baseline cpu || return 3;return 1; }
         value=$(v2_scalar "$STATE/cpu.json" '@.cpu_pct')
         duration=$(v2_scalar "$STATE/cpu.json" '@.window_s');v2_interval "$source" "$duration"
         [ "$start_ms" != null ] || value=null
@@ -749,7 +859,7 @@ v2_capture() {
         v2_emit_core memory "$source" null "$quality" ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":$available}" "\"detail\":$frag" '"detail":{"detail_omitted":"byte_budget"}';;
       traffic)
         local network_v2=1
-        collect_network || return 1
+        collect_network || { v2_reset_failed_baseline traffic || return 3;return 1; }
         source=$(v2_ms "$uptime")
         rx=$(v2_scalar "$STATE/network.json" '@.rx_bytes_delta');tx=$(v2_scalar "$STATE/network.json" '@.tx_bytes_delta')
         duration=$(v2_scalar "$STATE/network.json" '@.elapsed_s')
@@ -1106,15 +1216,19 @@ v2_slow_quality() (
 )
 v2_finish_slow() {
     local source fragment observation_wall=null rc quality
-    { read -r source && IFS= read -r fragment; } < "$STATE/slow.result" || return 1
-    quality=$(v2_slow_quality "$1" "$fragment") || return 1
+    { read -r source && IFS= read -r fragment; } < "$STATE/slow.result" ||
+      { v2_reset_failed_baseline "$1" || return 3;return 1; }
+    quality=$(v2_slow_quality "$1" "$fragment") ||
+      { v2_reset_failed_baseline "$1" || return 3;return 1; }
     v2_emit "$1" "$source" null "$quality" ",\"detail\":$fragment"
-    rc=$?;rm -f "$STATE/slow.result"
+    rc=$?
+    # Cleanup after publication is not a second failed measurement.
+    rm -f "$STATE/slow.result" || return 3
     # An oversized slow item is not a measurement. Preserve its original
     # source time and explicit reason using the same bounded stream.
     if [ "$rc" = 2 ];then
-        v2_record_slow_failure "$1" "$source" byte_budget
-        return $?
+        v2_record_slow_failure "$1" "$source" byte_budget || return 3
+        return 0
     fi
     return "$rc"
 }
@@ -1126,6 +1240,19 @@ v2_failed_slow() {
     [ ! -e "$STATE/failure-journal" ] || return 1
     v2_now
     v2_record_slow_failure "$stream" "$now_ms" collection
+}
+# rc=3 denotes an unresolved state transition, never a known failed
+# measurement. Keep attempt witnesses intact and let restart recover.
+v2_complete_fast() {
+    local stream="$1" rc
+    v2_capture "$stream" </dev/null;rc=$?
+    case "$rc" in 0) ;;3)return 1;;*)v2_drop "$stream" || return 1;;esac
+    v2_attempt_finish fast
+}
+v2_complete_slow() {
+    local stream="$1" rc
+    v2_finish_slow "$stream";rc=$?
+    case "$rc" in 0) return 0;;3)return 1;;*)v2_failed_slow "$stream";;esac
 }
 v2_status() {
     local root="$1" lost=0 queued=0 ack=0 skipped=0 whole=0
@@ -1314,31 +1441,36 @@ v2_structural_scan() {
     rm -f "$STATE/inventory.json" "$STATE/kernel-capabilities.last" "$STATE/sqm-config.last" "$STATE/router-timezone" || return 1
     collect_inventory && collect_kernel_capabilities && collect_sqm_config
 }
+v2_structural_emit_or_loss() {
+    local rc
+    v2_structural_emit "$@";rc=$?
+    case "$rc" in 0)return 0;;3)return 1;;*)v2_drop structural;;esac
+}
 v2_structural_finish() {
     local payload zone
     if [ -s "$STATE/inventory.json" ];then
       IFS= read -r payload < "$STATE/inventory.json"
-      v2_structural_emit inventory "$payload" || { v2_drop structural || return 1; }
+      v2_structural_emit_or_loss inventory "$payload" || return 1
     fi
     if [ -s "$STATE/kernel-capabilities.last" ];then
       IFS= read -r payload < "$STATE/kernel-capabilities.last"
-      v2_structural_emit capabilities "$payload" || { v2_drop structural || return 1; }
+      v2_structural_emit_or_loss capabilities "$payload" || return 1
     fi
     if [ -s "$STATE/sqm-config.last" ];then
       IFS= read -r payload < "$STATE/sqm-config.last"
-      v2_structural_emit sqm_config "$payload" || { v2_drop structural || return 1; }
+      v2_structural_emit_or_loss sqm_config "$payload" || return 1
     fi
     if [ -s "$STATE/router-timezone" ];then
       read -r zone < "$STATE/router-timezone"
-      case "$zone" in ''|*[!a-zA-Z0-9_+/-]*) ;;*)v2_structural_emit timezone "{\"zone\":\"$zone\"}" || { v2_drop structural || return 1; };;esac
+      case "$zone" in ''|*[!a-zA-Z0-9_+/-]*) ;;*)v2_structural_emit_or_loss timezone "{\"zone\":\"$zone\"}" || return 1;;esac
     fi
     if [ -s "$STATE/packages.json" ];then
       IFS= read -r payload < "$STATE/packages.json"
-      v2_structural_emit package_dependencies "$payload" || { v2_drop structural || return 1; }
+      v2_structural_emit_or_loss package_dependencies "$payload" || return 1
     fi
     # Generated policy rows are fixed identifiers and validated integers.
     payload=$(awk -v rev="${policy_revision:-0}" 'BEGIN{printf "{\"revision\":%s,\"streams\":{",rev} {printf "%s\"%s\":{\"publish_ms\":%s,\"sample_ms\":%s,\"points\":%s}",sep,$1,$2,$3,$4;sep=","}END{print "}}"}' "$STATE/policies")
-    v2_structural_emit cadence "$payload" || { v2_drop structural || return 1; }
+    v2_structural_emit_or_loss cadence "$payload" || return 1
 }
 
 # Poll only following successful transport, with explicit local opt-in.
@@ -1425,9 +1557,16 @@ v2_finish_diagnostic() {
     v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":$snapshot}"
     rc=$?
     if [ "$rc" = 2 ];then
-      v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":{\"status\":\"unavailable_or_oversize\"}}" || return 1
-    elif [ "$rc" != 0 ];then return 1;fi
-    rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
+      v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":{\"status\":\"unavailable_or_oversize\"}}" || return $?
+    elif [ "$rc" != 0 ];then return "$rc";fi
+    rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" || return 3
+}
+v2_complete_diagnostic() {
+    local rc
+    v2_finish_diagnostic;rc=$?
+    case "$rc" in 0)return 0;;3)return 1;;esac
+    # Record a known failure before cleaning its transient capture.
+    v2_drop diagnostics && rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
 }
 # Local opt-out must never resend a sealed private body. Retain unrelated
 # observations with their original identities: if the old upload committed,
@@ -1447,7 +1586,7 @@ v2_unpublish_private() {
 }
 v2_purge_streams() {
     local mode="$1" file
-    v2_evict_recover || return 1
+    v2_ack_recover && v2_quarantine_recover_private && v2_evict_recover || return 1
     case "$mode" in
       logs)set -- "$STATE/spool/"*.logs.* "$STATE/spool/"*.critical.*;;
       diagnostics)set -- "$STATE/spool/"*.diagnostics.*;;
@@ -1614,7 +1753,7 @@ v2_main() {
     v2_init && v2_session_begin || exit 1
     local whole_state_limit=$((buffer_kb*1024)) spool_ceiling=$queue_limit
     : > "$STATE/limits";: > "$STATE/policies"
-    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 next_consent=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
+    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior accounted now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 next_consent=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
     while read -r stream sample publish min max points max_bytes class;do
       if v2_policy "$stream" "$sample" "$publish" "$min" "$max" >> "$STATE/policies";then
         read -r _ span step < "$STATE/schedule/$stream.policy"
@@ -1661,10 +1800,10 @@ v2_main() {
       fi
       if [ -n "$slow_pid" ] && ! child_alive "$slow_pid";then
         if wait "$slow_pid";then
-          if [ "$slow_stream" = structural ];then v2_structural_finish || exit 1;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" && v2_drop diagnostics || exit 1; };else v2_finish_slow "$slow_stream" || v2_failed_slow "$slow_stream" || exit 1;fi
+          if [ "$slow_stream" = structural ];then v2_structural_finish || exit 1;elif [ "$slow_stream" = diagnostics ];then v2_complete_diagnostic || exit 1;else v2_complete_slow "$slow_stream" || exit 1;fi
         else
-          [ "$slow_stream" != diagnostics ] || rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
-          v2_failed_slow "$slow_stream" || exit 1
+          v2_failed_slow "$slow_stream" && v2_reset_failed_baseline "$slow_stream" || exit 1
+          [ "$slow_stream" != diagnostics ] || rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" || exit 1
         fi
         if v2_slow_stream_valid "$slow_stream";then v2_slow_attempt_finish || exit 1;fi
         slow_pid='';slow_stream=''
@@ -1680,20 +1819,25 @@ v2_main() {
       fi
       while read -r stream span step count;do
         case "$stream" in cpu|memory|traffic|temperature);;*)continue;;esac
-        v2_slot "$span" "$step" "$count" "$now";previous=''
-        [ ! -r "$STATE/schedule/$stream.last" ] || read -r previous prior < "$STATE/schedule/$stream.last"
+        v2_slot "$span" "$step" "$count" "$now"
+        v2_read_cursor "$stream" || exit 1
         [ "$slot" != "$previous" ] || continue
         v2_attempt_begin fast "$stream" || exit 1
         v2_mark_attempt "$stream" "$slot" "$ordinal" "$span" "$step" "$count" || exit 1
-        v2_capture "$stream" </dev/null || v2_drop "$stream" || exit 1
-        v2_attempt_finish fast || exit 1
+        v2_complete_fast "$stream" || exit 1
       done < "$STATE/policies"
       if [ -z "$slow_pid" ];then v2_now;now=$now_ms;fi
-      if [ -z "$slow_pid" ] && v2_choose_slow "$now";then
-        v2_slow_attempt_begin "$slow_choice" || exit 1
-        v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal" "$slow_span" "$slow_step" "$slow_count" || exit 1
-        slow_stream=$slow_choice
-        (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
+      if [ -z "$slow_pid" ];then
+        v2_choose_slow "$now";local choose_rc=$?
+        case "$choose_rc" in
+          0)
+            v2_slow_attempt_begin "$slow_choice" || exit 1
+            v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal" "$slow_span" "$slow_step" "$slow_count" || exit 1
+            slow_stream=$slow_choice
+            (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!;;
+          1);;
+          *)exit 1;;
+        esac
       fi
       if [ "$logs_enabled" = 1 ];then
         if ! child_alive "$log_pid";then
@@ -1713,6 +1857,7 @@ v2_main() {
             v2_ack && completed=1
           fi
         fi
+        [ ! -e "$STATE/ack-journal" ] || exit 1
         if [ "$completed" = 1 ];then
           last_error=;last_http=200;recover_requested=0
           backoff=5;next_send=$((now_ms+5000))
@@ -1775,7 +1920,10 @@ v2_main() {
           (v2_register && : > "$STATE/telemetry-attempted" && v2_send telemetry "$STATE/pending" && v2_after_upload) & send_pid=$!
         fi
       fi
-      if [ "$now_ms" -ge "$next_status" ];then v2_state_budget || :;v2_status "$root";next_status=$((now_ms+10000));fi
+      if [ "$now_ms" -ge "$next_status" ];then
+        v2_account_tails "$now_ms" || exit 1
+        v2_state_budget || :;v2_status "$root";next_status=$((now_ms+10000))
+      fi
       sleep 1
     done
 }

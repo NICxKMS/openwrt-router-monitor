@@ -308,7 +308,7 @@ v2_ack && exit 3
 test -s "$STATE/pending" """)
         self.assertEqual((self.state/'pending').read_bytes(),original)
         self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
-        detail=json.loads(self.shell('v2_ack && v2_coverage_read snapshot'))
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
         self.assertEqual(detail['server_rejected_count'],1)
         self.assertFalse((self.state/'pending').exists())
 
@@ -768,7 +768,7 @@ rm(){
 }
 v2_ack
 """,crash=True)
-        self.shell('v2_ack || exit 253')
+        self.shell('test ! -e "$STATE/pending" && test ! -e "$STATE/ack-journal"')
         self.structural_scan()
         self.assertFalse(list((self.state/'spool').glob('*')))
 
@@ -1484,7 +1484,7 @@ now_ms=60000;v2_seal || exit 145
 """)
         self.assertEqual({i['stream'] for i in json.loads((self.state/'pending').read_text())['items']},{'traffic','cpu'})
 
-    def test_interrupted_ack_deletion_replays_exact_body(self):
+    def test_interrupted_ack_deletion_recovers_verified_receipt(self):
         self.shell(r"""
 v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 146
 v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":5,"load1":1}' || exit 147
@@ -1499,9 +1499,159 @@ v2_ack
 """,crash=True)
         self.assertEqual((self.state/'pending').read_bytes(),original)
         self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
-        self.shell('v2_ack || exit 149')
+        self.shell('test ! -e "$STATE/pending" && test ! -e "$STATE/ack-journal"')
         self.assertFalse((self.state/'pending').exists())
         self.assertEqual(list((self.state/'spool').glob('*')),[])
+
+
+    def test_verified_receipt_restart_precedes_privacy_discard(self):
+        self.shell(r"""
+printf 'logs 60000 100 2048 n\n' >> "$STATE/limits"
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 201
+v2_emit logs 10000 null valid ',"detail":{"severity":4,"service":"fixture","message":"fixture"}' || exit 202
+now_ms=60000;v2_seal || exit 203
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        items=[dict(stream=i['stream'],seq=i['seq'],status='rejected',reason='traffic_overlap') if i['stream']=='traffic' else dict(stream=i['stream'],seq=i['seq'],status='stored') for i in batch['items']]
+        (self.state/'response').write_text(json.dumps(dict(schema_version=2,device_id=batch['device_id'],batch_id=batch['batch_id'],items=items)))
+        self.shell(r"""
+rm(){
+ case "$2" in "$STATE/spool/"*)kill -KILL $$;;esac
+ command rm "$@"
+}
+v2_ack
+""",crash=True)
+        self.assertTrue((self.state/'ack-journal').exists())
+        # No original transport response is needed to finish the journal.
+        (self.state/'response').unlink()
+        detail=json.loads(self.shell('v2_purge_streams logs && v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'traffic':[0,0,0,0,1,0]})
+        self.assertFalse((self.state/'pending').exists())
+        self.assertFalse((self.state/'ack-journal').exists())
+        self.assertFalse(list((self.state/'spool').glob('*')))
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_receipt_kill_before_journal_preserves_immutable_pending(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 201
+now_ms=60000;v2_seal || exit 202
+""")
+        original=(self.state/'pending').read_bytes()
+        batch=json.loads(original)
+        item=batch['items'][0]
+        (self.state/'response').write_text(json.dumps(dict(schema_version=2,device_id=batch['device_id'],batch_id=batch['batch_id'],items=[dict(stream=item['stream'],seq=item['seq'],status='stored')])))
+        self.shell(r"""
+mv(){ [ "$2" != "$STATE/ack-journal" ] || kill -KILL $$; command mv "$@"; }
+v2_ack
+""",crash=True)
+        self.shell('test -s "$STATE/pending" && test ! -e "$STATE/ack-journal"')
+        self.assertEqual((self.state/'pending').read_bytes(),original)
+        self.shell('v2_ack || exit 203')
+
+    def test_receipt_kill_at_journal_publication_recovers_without_response(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 201
+now_ms=60000;v2_seal || exit 202
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        item=batch['items'][0]
+        (self.state/'response').write_text(json.dumps(dict(schema_version=2,device_id=batch['device_id'],batch_id=batch['batch_id'],items=[dict(stream=item['stream'],seq=item['seq'],status='rejected',reason='traffic_overlap')])))
+        self.shell(r"""
+mv(){
+ command mv "$@" || return 1
+ [ "$2" != "$STATE/ack-journal" ] || kill -KILL $$
+}
+v2_ack
+""",crash=True)
+        (self.state/'response').unlink()
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'traffic':[0,0,0,0,1,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+        self.assertFalse((self.state/'pending').exists())
+
+    def test_receipt_kill_after_pending_removal_cleans_journal(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 201
+now_ms=60000;v2_seal || exit 202
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        item=batch['items'][0]
+        (self.state/'response').write_text(json.dumps(dict(schema_version=2,device_id=batch['device_id'],batch_id=batch['batch_id'],items=[dict(stream=item['stream'],seq=item['seq'],status='rejected',reason='traffic_overlap')])))
+        self.shell(r"""
+rm(){
+ command rm "$@" || return 1
+ [ "$*" != "-f $STATE/pending" ] || kill -KILL $$
+}
+v2_ack
+""",crash=True)
+        self.assertFalse((self.state/'pending').exists())
+        self.assertTrue((self.state/'ack-journal').exists())
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'traffic':[0,0,0,0,1,0]})
+        self.assertFalse((self.state/'ack-journal').exists())
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_confirmed_private_singleton_fence_precedes_privacy_discard(self):
+        self.shell(r"""
+printf 'logs 60000 100 2048 n\n' >> "$STATE/limits"
+v2_emit logs 10000 null valid ',"detail":{"severity":4,"service":"fixture","message":"fixture"}' || exit 201
+now_ms=60000;v2_seal || exit 202
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        (self.state/'response').write_text(json.dumps(dict(schema_version=2,device_id=batch['device_id'],batch_id=batch['batch_id'],abandoned=True)))
+        self.shell(r"""
+rm(){ case "$2" in "$STATE/spool/"*)kill -KILL $$;;esac;command rm "$@"; }
+v2_finish_recovery
+""",crash=True)
+        detail=json.loads(self.shell('v2_purge_streams logs && v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'logs':[0,0,0,0,0,1]})
+        self.assertFalse((self.state/'pending').exists())
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_known_capture_failure_resets_only_affected_baseline(self):
+        detail=json.loads(self.shell(r"""
+printf 'old\n' > "$STATE/network.previous"
+printf 'old\n' > "$STATE/traffic.clock"
+printf 'other\n' > "$STATE/cpu.previous"
+v2_attempt_begin fast traffic || exit 201
+collect_network(){ printf 'partial\n' > "$STATE/network.previous.new";return 1; }
+v2_complete_fast traffic || exit 202
+test ! -e "$STATE/network.previous" && test ! -e "$STATE/network.previous.new" &&
+ test ! -e "$STATE/traffic.clock" && test -s "$STATE/cpu.previous" || exit 203
+v2_coverage_read snapshot
+"""))
+        self.assertEqual(detail['coverage']['streams'],{'traffic':[0,1,0,0,0,0]})
+
+    def test_invalid_slow_result_resets_affected_baseline(self):
+        detail=json.loads(self.shell(r"""
+printf 'partial\n' > "$STATE/stations.previous"
+printf 'partial\n' > "$STATE/survey.previous.new"
+printf 'other\n' > "$STATE/network.previous"
+printf '12345\nnot-json\n' > "$STATE/slow.result"
+v2_complete_slow wifi || exit 201
+test ! -e "$STATE/stations.previous" && test ! -e "$STATE/survey.previous.new" &&
+ test -s "$STATE/network.previous" || exit 202
+v2_coverage_read snapshot
+"""))
+        self.assertEqual(detail['coverage']['streams'],{'wifi':[0,1,0,0,0,0]})
+
+    def test_tail_accounting_reuses_fixed_cursor_file_allocation(self):
+        output=self.shell(r"""
+schedule_start_ms=0
+awk '{print $1,($3*1000),($2*1000),0}' "$LIB/v2-streams.tsv" > "$STATE/policies"
+v2_account_tails 3600000 || exit 201
+du -sk "$STATE/schedule"
+find "$STATE/schedule" -type f | wc -l
+# Repeated reconciliation must not create any more files or ledger rows.
+v2_account_tails 3600000 || exit 202
+du -sk "$STATE/schedule"
+find "$STATE/schedule" -type f | wc -l
+wc -c < "$STATE/coverage.tsv"
+""").splitlines()
+        self.assertEqual(output[0],output[2])
+        self.assertEqual(output[1],output[3])
+        self.assertEqual(int(output[1]),17)
+        self.assertLess(int(output[4]),4096)
 
     def test_interrupted_quarantine_is_idempotent_even_at_streak_limit(self):
         # Three distinct fenced singletons may be discarded; repeatedly
@@ -1670,6 +1820,157 @@ grep -q '^https://fixture.example.org$' "$STATE/scope"
         self.assertTrue((self.state/'pending').exists())
 
 
+
+    def test_closed_tail_slots_are_counted_before_next_attempt(self):
+        detail=json.loads(self.shell(r"""
+schedule_start_ms=100000
+printf 'wifi 120000 30000 0\nprocess_memory 120000 120000 0\n' > "$STATE/policies"
+v2_account_tails 180000 || exit 201
+v2_account_tails 180000 || exit 202
+# wifi: initial eligible ordinal 3, current 6, missed 3,4,5.
+# No attempt yet: it must still win slow-lane fairness.
+v2_choose_slow 180000 && test "$slow_choice" = wifi || exit 203
+v2_mark_attempt wifi 180000 6 120000 30000 0 || exit 204
+v2_account_tails 240000 || exit 205
+v2_mark_attempt wifi 240000 8 120000 30000 0 || exit 206
+v2_account_tails 240000 || exit 207
+v2_coverage_read snapshot
+"""))
+        self.assertEqual(detail['coverage']['streams'],{
+            'wifi':[4,0,0,0,0,0],'process_memory':[2,0,0,0,0,0]})
+        self.assertEqual(detail['skipped_slots'],6)
+        self.assertEqual(detail['local_loss_count'],0)
+        self.assertNotIn('traffic',detail['coverage']['streams'])
+
+    def test_closed_tail_preserves_count_mode_and_pressure_deferral(self):
+        detail=json.loads(self.shell(r"""
+schedule_start_ms=0
+printf 'process_memory 60000 120000 5\n' > "$STATE/policies"
+# Synthetic 5/60 schedule exercises the count-mode ordinal arithmetic.
+v2_mark_attempt process_memory 0 0 60000 120000 5 || exit 201
+adaptive_active=1
+v2_account_tails 12000 || exit 202
+v2_choose_slow 12000 && exit 203
+v2_account_tails 24000 || exit 204
+v2_choose_slow 24000 && test "$slow_choice" = process_memory || exit 205
+v2_mark_attempt process_memory 24000 2 60000 120000 5 || exit 206
+v2_account_tails 60000 || exit 207
+v2_coverage_read snapshot
+"""))
+        self.assertEqual(detail['coverage']['streams']['process_memory'],[3,0,0,0,0,0])
+
+    def test_tail_gap_crash_before_ledger_commit(self):
+        self.shell(r"""
+schedule_start_ms=100000
+printf 'wifi 120000 30000 0\n' > "$STATE/policies"
+v2_coverage_apply(){ kill -KILL $$; }
+v2_account_tails 180000
+""",crash=True)
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'wifi':[3,0,0,0,0,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_tail_gap_crash_after_ledger_commit(self):
+        self.shell(r"""
+schedule_start_ms=100000
+printf 'wifi 120000 30000 0\n' > "$STATE/policies"
+mv(){
+ case "$2" in "$STATE/coverage.tsv")command mv "$@" || return 1;kill -KILL $$;;esac
+ command mv "$@"
+}
+v2_account_tails 180000
+""",crash=True)
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'wifi':[3,0,0,0,0,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_tail_gap_crash_after_cursor_before_journal_cleanup(self):
+        self.shell(r"""
+schedule_start_ms=100000
+printf 'wifi 120000 30000 0\n' > "$STATE/policies"
+rm(){
+ case "$*" in "-f $STATE/skip-journal")kill -KILL $$;;esac
+ command rm "$@"
+}
+v2_account_tails 180000
+""",crash=True)
+        self.assertTrue((self.state/'schedule/wifi.last').exists())
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'wifi':[3,0,0,0,0,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_fast_failure_crash_before_ledger_commit(self):
+        self.shell(r"""
+v2_attempt_begin fast traffic || exit 201
+v2_capture(){ return 1; }
+v2_coverage_apply(){ kill -KILL $$; }
+v2_complete_fast traffic
+""",crash=True)
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'traffic':[0,1,0,0,0,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+        self.assertEqual(json.loads(self.shell('v2_attempt_uncertain_json fast')),['traffic'])
+
+    def test_fast_failure_crash_after_ledger_commit(self):
+        self.shell(r"""
+v2_attempt_begin fast traffic || exit 201
+v2_capture(){ return 1; }
+rm(){
+ case "$*" in "-f $STATE/failure-journal")kill -KILL $$;;esac
+ command rm "$@"
+}
+v2_complete_fast traffic
+""",crash=True)
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'traffic':[0,1,0,0,0,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_fast_published_record_is_not_counted_as_failed_when_trim_fails(self):
+        detail=json.loads(self.shell(r"""
+v2_attempt_begin fast traffic || exit 201
+v2_capture(){
+ v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}'
+}
+v2_trim(){ return 1; }
+v2_evict_plan(){ return 1; }
+v2_complete_fast traffic && exit 202
+test -s "$STATE/fast-attempt" || exit 203
+v2_coverage_read snapshot
+"""))
+        self.assertEqual(detail['local_loss_count'],0)
+        items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
+        self.assertEqual(len(items),1)
+        self.assertEqual(items[0]['values']['rx_bytes_delta'],'5')
+        self.assertEqual(json.loads(self.shell('v2_attempt_uncertain_json fast')),['traffic'])
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_slow_published_record_is_not_counted_as_failed_when_cleanup_fails(self):
+        detail=json.loads(self.shell(r"""
+v2_slow_attempt_begin wifi || exit 201
+printf '12345\n{"wifi":{"available":true,"radios":[]}}\n' > "$STATE/slow.result"
+rm(){
+ case "$*" in "-f $STATE/slow.result")return 1;;esac
+ command rm "$@"
+}
+v2_complete_slow wifi && exit 202
+test -s "$STATE/slow-attempt" || exit 203
+v2_coverage_read snapshot
+"""))
+        self.assertEqual(detail['local_loss_count'],0)
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertEqual(json.loads(self.shell('v2_attempt_uncertain_json slow')),['wifi'])
+
+    def test_health_record_eviction_is_reported_in_next_health_snapshot(self):
+        detail=json.loads(self.shell(r"""
+printf 'agent_health 120000 8 4096 k\n' >> "$STATE/limits"
+v2_capture_slow agent_health && v2_finish_slow agent_health || exit 201
+queue_limit=0;v2_trim || :
+v2_capture_slow agent_health || exit 202
+cat "$STATE/v2-health.json"
+"""))
+        self.assertEqual(detail['coverage']['streams'],{'agent_health':[0,0,1,0,0,0]})
+        self.assertEqual(detail['local_loss_count'],1)
+
     def test_skipped_slot_journal_recovers_before_ledger_publication(self):
         self.shell(r"""
 schedule_start_ms=100000
@@ -1765,7 +2066,7 @@ now_ms=60000;v2_seal || exit 180
 rm(){ case "$2" in "$STATE/spool/"*.traffic.*)kill -KILL "$$";;esac;command rm "$@"; }
 v2_ack
 """,crash=True)
-        detail=json.loads(self.shell('v2_ack && v2_coverage_read snapshot'))
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
         self.assertEqual(detail['server_rejected_count'],1)
         self.assertEqual(detail['local_loss_count'],0)
         self.assertEqual(detail['coverage']['streams']['traffic'],[0,0,0,0,1,0])
