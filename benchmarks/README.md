@@ -422,3 +422,19 @@ One day 35,132,526 JSON B and 4,341,494 selected compressed B.
 This is not yet a full eight-day receipt horizon, rolling sustained
 churn or actual provider quota proof. See progress for fixture checksum
 and exact verification. No retention reduction.
+
+
+## Clocked mixed workload (V2-17)
+
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/sample.json --minutes 1440 --ages 9,8,7,6,5,4,3,2,1,0 --rolling --clocked --full-horizons --stress --project-stress --raw-reference --baseline a648f0c
+
+Disposable test schema only: identical SQL clock substitution in both
+variants; fixed observation epochs, native receipt timestamps, actual
+five-minute maintenance calls, no ordinary rate/day counter resets.
+Real SQL transactions and native vacuum; elapsed days accelerated,
+not a physical or hosted soak. Post-workload stress still uses explicitly
+seeded quota counters and synthetic historical metadata. The prior
+eight-cohort mutation-based run allocated 177,338,047 B candidate
+whole DB, with 16.222% raw reduction (fails gates). Ten x ten-minute
+clocked smoke passes exact expiry, replay, scopes, event caps and
+project guard checks; this sparse workload is not the allocation gate.
