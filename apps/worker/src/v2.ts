@@ -81,8 +81,17 @@ export function v2Routes(fetcher:Fetcher){
   const device=parsed(z.uuid(),c.req.param('id'));
   return c.json(backendReply(z.object({daily_used:z.number().int().min(0).max(64),daily_limit:z.literal(64),
    lifetime_used:z.number().int().min(0).max(32768),lifetime_limit:z.literal(32768),next_day_at:z.iso.datetime({offset:true}),
-   storage_status:z.enum(['available','unavailable','hard_limit']),revoked:z.boolean()}).strict(),
+   storage_status:z.enum(['available','unavailable','hard_limit']),revoked:z.boolean(),predecessor_id:z.uuid().nullable().optional(),successor_id:z.uuid().nullable().optional()}).strict(),
    await db.v2Rpc('registration_status',{p_owner:owner.id,p_device:device})));
+ });
+ app.post('/devices/:id/successor',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({expected_revision:credentialRevision,successor_id:z.uuid(),credential_hash:credentialHash}).strict().refine(v=>v.successor_id!==device),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({ok:z.literal(true),predecessor_id:z.uuid(),successor_id:z.uuid()}).strict(),
+   await db.v2Rpc('create_successor',{p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_successor:body.successor_id,p_hash:body.credential_hash}));
+  if(reply.predecessor_id!==device||reply.successor_id!==body.successor_id)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
  });
  app.post('/devices/:id/rotate',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));

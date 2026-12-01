@@ -60,6 +60,22 @@ describe('experimental V2 gateway',()=>{
   const r=await app.fetch(new Request(url,{headers:{Authorization:'Bearer fixture.owner.session.jwt'}}),env);
   expect(r.status).toBe(200);expect(await r.json()).toEqual(status);
  });
+ it('requires an owner session and confirms the exact successor identity',async()=>{
+  const owner=crypto.randomUUID(),body={expected_revision:'2',successor_id:boot,credential_hash:'b'.repeat(64)},auth='fixture.owner.session.jwt';
+  let wrong=false;
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
+   expect(String(url)).toMatch(/create_successor$/);
+   expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_expected:'2',p_successor:boot,p_hash:body.credential_hash});
+   return Response.json({ok:true,predecessor_id:device,successor_id:wrong?producer:boot});
+  });
+  const app=createApp(f),path='devices/'+device+'/successor';
+  expect((await app.fetch(request(path,body),env)).status).toBe(401);expect(f).not.toHaveBeenCalled();
+  expect((await app.fetch(request(path,{...body,successor_id:device},auth),env)).status).toBe(400);
+  const r=await app.fetch(request(path,body,auth),env);expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({ok:true,predecessor_id:device,successor_id:boot});
+  wrong=true;expect((await app.fetch(request(path,body,auth),env)).status).toBe(503);
+ });
  it('uses identical sanitized RPC input for JSON and gzip, preserving exact counter strings',async()=>{
   const inputs:unknown[]=[];
   const f=vi.fn<Fetcher>(async(url,init)=>{

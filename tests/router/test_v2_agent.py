@@ -762,6 +762,43 @@ v2_capture_slow pressure && v2_finish_slow pressure || exit 89
         self.assertEqual(item['detail']['memory_activity']['uptime_s'],10)
         self.assertEqual(item['detail']['softnet']['uptime_s'],11)
 
+    def test_pressure_extreme_population_preserves_memory_and_network_sources(self):
+        limit=9007199254740991
+        names=('pgmajfault pgfault pswpin pswpout oom_kill pgscan_kswapd pgsteal_kswapd pgscan_direct '
+               'pgsteal_direct pgscan_proactive pgsteal_proactive compact_stall compact_fail compact_success '
+               'workingset_refault_anon workingset_refault_file allocstall_dma allocstall_dma32 allocstall_normal '
+               'allocstall_movable allocstall_highmem allocstall_device').split()
+        memory={'uptime_s':10,'window_s':1,'vm':[{'name':n,'total':limit,'delta':limit,'per_s':limit} for n in names],
+                'slab':{k:limit for k in ('total_kb','reclaimable_kb','unreclaimable_kb','reclaimable_delta_kb','unreclaimable_delta_kb')},
+                'swap':{'total_kb':limit,'free_kb':limit},
+                'psi':[{'resource':r,'scope':s,'avg10':100,'avg60':100,'avg300':100,'total_usec':limit,'delta_usec':1000000,'interval_pct':100}
+                       for r,s in [('cpu','some'),('memory','some'),('memory','full'),('io','some'),('io','full')]],
+                'zram':[{'name':'zram'+str(i),**{k:limit for k in ('original_bytes','compressed_bytes','allocated_bytes','limit_bytes','peak_bytes','same_pages','pages_compacted','huge_pages','huge_pages_since','failed_reads','failed_writes','invalid_io','notify_free')},'compression_ratio':1,'effective_ratio':1} for i in range(4)]}
+        net={'uptime_s':11,'window_s':1,'cores':[{'cpu':i,**{k:4294967295 for k in ('processed_delta','dropped_delta','time_squeeze_delta','received_rps_delta','flow_limit_delta','backlog','input_queue','process_queue')}} for i in range(16)],
+             'invalid_rows':0,'omitted_rows':0,'softirq':[{'cpu':i,'rx_delta':4294967295,'tx_delta':4294967295} for i in range(16)]}
+        for name,value in [('memory-pressure-fixture',{'memory_activity':memory}),('softnet-pressure-fixture',{'softnet':net})]:
+            (self.state/name).write_text(json.dumps(value,separators=(',',':'))+'\n')
+        self.shell(r"""
+printf 'pressure 60000 12 8192 k\n' >> "$STATE/limits"
+collect_memory_activity(){ cp "$STATE/memory-pressure-fixture" "$STATE/memory-activity.json"; }
+collect_softnet(){ cp "$STATE/softnet-pressure-fixture" "$STATE/softnet.json"; }
+uptime_now(){ uptime=12; }
+v2_capture_slow pressure && v2_finish_slow pressure || exit 89
+""")
+        item=json.loads(next((self.state/'spool').glob('*.pressure.*')).read_text())
+        self.assertEqual(item['source_ms'],12000)
+        self.assertEqual(item['status'],'partial')
+        self.assertEqual(item['detail']['memory_activity'],{**memory,'vm':[],'zram':[],'detail_omitted':'combined_byte_budget'})
+        self.assertEqual(item['detail']['softnet'],net)
+        root=Path(__file__).resolve().parents[2]
+        result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';const item=JSON.parse(readFileSync(0,'utf8'));"
+            "observationSchema.parse(item);observationSchema.parse({...item,detail:sanitizeCollectorDetail(item.stream,item.detail)});"],
+            input=json.dumps(item),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_capacity_shedding_ack_preserves_accounting(self):
         self.shell(r"""
 v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 90
@@ -1317,6 +1354,25 @@ cmp -s "$STATE/expected-pending" "$STATE/pending" || exit 243
 """)
         self.assertEqual(self.shell('v2_total_loss').strip(),'1')
         self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+
+    def test_successor_scope_switch_cannot_reseal_predecessor_records(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 251
+now_ms=60000;v2_seal || exit 252
+old_producer=$(cat "$STATE/producer")
+echo baseline > "$STATE/network.previous"
+echo clock > "$STATE/traffic.clock"
+device_id=00000000-0000-4000-8000-000000000099
+v2_init || exit 253
+test ! -e "$STATE/pending" && test ! -e "$STATE/network.previous" && test ! -e "$STATE/traffic.clock" || exit 254
+test "$(cat "$STATE/producer")" != "$old_producer" && test "$(cat "$STATE/sequence")" = 0 || exit 255
+v2_emit traffic 20000 10000 valid ',"values":{"rx_bytes_delta":"7","tx_bytes_delta":"0"}' || exit 251
+now_ms=120000;v2_seal || exit 252
+""")
+        batch=json.loads((self.state/'pending').read_text())
+        self.assertEqual(batch['device_id'],'00000000-0000-4000-8000-000000000099')
+        self.assertEqual(len(batch['items']),1)
+        self.assertEqual(batch['items'][0]['values']['rx_bytes_delta'],'7')
 
     def test_scope_cleanup_fails_closed(self):
         self.shell(r"""

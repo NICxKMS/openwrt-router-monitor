@@ -96,13 +96,13 @@ const vmName=z.enum(['pgmajfault','pgfault','pswpin','pswpout','oom_kill','pgsca
 const signedCount=z.number().int().min(-Number.MAX_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER);
 const zramName=z.string().regex(/^zram[0-9]{1,6}$/);
 const zramBase={name:zramName,original_bytes:count,compressed_bytes:count,allocated_bytes:count};
-const memActivity=obj({uptime_s:n,window_s:n.positive().nullable(),vm:z.array(obj({name:vmName,total:count,delta:nullableCount,per_s:n.nullable()})).max(22),
+const memActivity=obj({uptime_s:n,window_s:n.positive().nullable(),detail_omitted:z.literal('combined_byte_budget').optional(),vm:z.array(obj({name:vmName,total:count,delta:nullableCount,per_s:n.nullable()})).max(22),
  slab:obj({total_kb:nullableCount,reclaimable_kb:nullableCount,unreclaimable_kb:nullableCount,reclaimable_delta_kb:signedCount.nullable(),unreclaimable_delta_kb:signedCount.nullable()}),
  swap:obj({total_kb:nullableCount,free_kb:nullableCount}),
  psi:z.array(obj({resource:z.enum(['cpu','memory','io']),scope:z.enum(['some','full']),avg10:pct.nullable(),avg60:pct.nullable(),avg300:pct.nullable(),total_usec:count,delta_usec:nullableCount,interval_pct:pct.nullable()})).max(5),
  zram:z.array(obj({...zramBase,limit_bytes:nullableCount,peak_bytes:nullableCount,same_pages:nullableCount,pages_compacted:nullableCount,huge_pages:nullableCount,huge_pages_since:nullableCount,compression_ratio:n.nullable(),effective_ratio:n.nullable(),failed_reads:nullableCount.optional(),failed_writes:nullableCount.optional(),invalid_io:nullableCount.optional(),notify_free:nullableCount.optional()})).max(4),
 }).superRefine((v,c)=>{
- if(new Set(v.vm.map(x=>x.name)).size!==v.vm.length||new Set(v.psi.map(x=>x.resource+':'+x.scope)).size!==v.psi.length||v.psi.some(x=>x.resource==='cpu'&&x.scope==='full')||new Set(v.zram.map(x=>x.name)).size!==v.zram.length||
+ if((v.detail_omitted&&(v.vm.length!==0||v.zram.length!==0))||new Set(v.vm.map(x=>x.name)).size!==v.vm.length||new Set(v.psi.map(x=>x.resource+':'+x.scope)).size!==v.psi.length||v.psi.some(x=>x.resource==='cpu'&&x.scope==='full')||new Set(v.zram.map(x=>x.name)).size!==v.zram.length||
  (v.window_s===null&&(v.vm.some(x=>x.delta!==null||x.per_s!==null)||v.psi.some(x=>x.delta_usec!==null||x.interval_pct!==null)||v.slab.reclaimable_delta_kb!==null||v.slab.unreclaimable_delta_kb!==null)))
  c.addIssue({code:'custom',message:'Inconsistent memory activity baseline'});
 });

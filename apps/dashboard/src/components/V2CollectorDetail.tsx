@@ -136,6 +136,7 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
   const r=collectorDetails.pressure.safeParse(detail);
   if(r.success){const {memory_activity:m,softnet:t}=r.data;return <div className="stack">
    {'reason' in m?<p>Memory activity source unavailable.</p>:<>
+    {m.detail_omitted&&<p className="notice warn">VM and compressed swap detail omitted to fit the observation byte budget; pressure and slab gauges retained.</p>}
     <p>Memory activity window: {fmt(m.window_s)} seconds. Null deltas indicate missing baselines, not zero activity.</p>
     <Table caption="Memory pressure and swap (KiB)" columns={['Metric','Value']} rows={ [['Slab',m.slab.total_kb],['Reclaimable slab',m.slab.reclaimable_kb],['Unreclaimable slab',m.slab.unreclaimable_kb],['Unreclaimable slab change',m.slab.unreclaimable_delta_kb],['Swap total',m.swap.total_kb],['Swap free',m.swap.free_kb]]}/>
     {m.psi.length>0&&<Table caption="Pressure stall information (%)" columns={['Resource','Scope','10 s','60 s','300 s','Interval']} rows={m.psi.map(x=>[x.resource,x.scope,x.avg10,x.avg60,x.avg300,x.interval_pct])}/>}

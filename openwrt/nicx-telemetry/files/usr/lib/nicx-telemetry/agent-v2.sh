@@ -857,24 +857,57 @@ v2_wifi_summary() (
     done
     json_set_namespace V2W_;json_close_array;json_close_object;json_dump
 )
+# Preserve memory pressure gauges and PSI from the original capture if the
+# detailed memory and network snapshots cannot fit together. Extract only
+# fixed typed fields; do not round counters through a second numeric parser.
+v2_pressure_summary() {
+    local source="$1" target="$2" uptime window slab swap psi vm zram
+    uptime=$(v2_scalar "$source" '@.memory_activity.uptime_s') || return 1
+    window=$(v2_scalar "$source" '@.memory_activity.window_s') || return 1
+    slab=$(jsonfilter -i "$source" -e '@.memory_activity.slab') || return 1
+    swap=$(jsonfilter -i "$source" -e '@.memory_activity.swap') || return 1
+    psi=$(jsonfilter -i "$source" -e '@.memory_activity.psi') || return 1
+    vm=$(jsonfilter -i "$source" -e '@.memory_activity.vm') || return 1
+    zram=$(jsonfilter -i "$source" -e '@.memory_activity.zram') || return 1
+    case "$slab:$swap" in \{*\}:\{*\});;*)return 1;;esac
+    case "$psi:$vm:$zram" in \[*\]:\[*\]:\[*\]);;*)return 1;;esac
+    printf '{"memory_activity":{"uptime_s":%s,"window_s":%s,"slab":%s,"swap":%s,"psi":%s,"vm":[],"zram":[],"detail_omitted":"combined_byte_budget"}}\n' \
+      "$uptime" "$window" "$slab" "$swap" "$psi" > "$target"
+}
 # One slow job at a time. Only the main process queues completed results.
 v2_capture_slow() {
-    local stream="$1" path stamp fragment value cpu pid name kind total available lost skipped softnet pressure_bytes cost
+    local stream="$1" path stamp fragment value cpu pid name kind total available lost skipped cost
     rm -f "$STATE/slow.result" "$STATE/slow.new"
     case "$stream" in
       pressure)
-        rm -f "$STATE/memory-activity.json" "$STATE/softnet.json"
+        rm -f "$STATE/memory-activity.json" "$STATE/softnet.json" "$STATE/v2-pressure.full" "$STATE/v2-pressure.summary"
         collect_memory_activity || return 1
         collect_softnet || return 1
-        IFS= read -r fragment < "$STATE/memory-activity.json" || return 1
-        IFS= read -r softnet < "$STATE/softnet.json" || return 1
+        [ -s "$STATE/memory-activity.json" ] && [ -s "$STATE/softnet.json" ] || return 1
         uptime_now
-        softnet=${softnet#\{};softnet=${softnet%\}}
-        printf '%s,%s,"source_uptime_s":%s}\n' "${fragment%\}}" "$softnet" "$uptime" > "$STATE/v2-pressure.json"
-        pressure_bytes=$(json_budget_bytes "$STATE/v2-pressure.json") && v2_uint "$pressure_bytes" || return 1
-        if [ "$pressure_bytes" -gt 7800 ];then
-          printf '%s,"softnet_omitted":"combined_byte_budget","source_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/v2-pressure.json"
+        IFS= read -r fragment < "$STATE/memory-activity.json" || return 1
+        printf '%s,"source_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/v2-pressure.json" || return 1
+        # Try complete detail first, then a reduced memory projection
+        # with complete network detail. Finally omit the network section.
+        cp "$STATE/v2-pressure.json" "$STATE/v2-pressure.full" || return 1
+        if v2_extend_detail "$STATE/v2-pressure.json" "$STATE/softnet.json" 7800 softnet &&
+           ! grep -q '"softnet_omitted"' "$STATE/v2-pressure.json";then :
+        elif v2_pressure_summary "$STATE/memory-activity.json" "$STATE/v2-pressure.summary";then
+          IFS= read -r fragment < "$STATE/v2-pressure.summary" || return 1
+          printf '%s,"source_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/v2-pressure.json" || return 1
+          v2_extend_detail "$STATE/v2-pressure.json" "$STATE/softnet.json" 7800 softnet || return 1
+          # If even the summary cannot retain network data, prefer the
+          # fuller original memory activity snapshot when it fits.
+          if grep -q '"softnet_omitted"' "$STATE/v2-pressure.json" &&
+             v2_extend_detail "$STATE/v2-pressure.full" "$STATE/softnet.json" 7800 softnet;then
+            mv "$STATE/v2-pressure.full" "$STATE/v2-pressure.json" || return 1
+          fi
+        else
+          # An unavailable memory source has no arrays to project.
+          mv "$STATE/v2-pressure.full" "$STATE/v2-pressure.json" || return 1
+          v2_extend_detail "$STATE/v2-pressure.json" "$STATE/softnet.json" 7800 softnet || return 1
         fi
+        rm -f "$STATE/v2-pressure.full" "$STATE/v2-pressure.summary" || return 1
         path="$STATE/v2-pressure.json";stamp='@.source_uptime_s';;
       connectivity)rm -f "$STATE/connectivity.json";collect_connectivity || return 1;path="$STATE/connectivity.json";stamp='@.connectivity_uptime_s';;
       wifi)

@@ -1397,9 +1397,21 @@ if args[2]=='set':
     key,value=args[3].split('=',1);key=key.rsplit('.',1)[1]
     if fault==key:sys.exit(1)
     staged[key]=value;delta.write_text(json.dumps(staged))
+    if fault=='kill_stage' and key=='protocol_version':
+        import signal
+        os.kill(os.getppid(),signal.SIGKILL)
+        sys.exit(1)
 elif args[2]=='commit':
     if fault=='commit':sys.exit(1)
+    if fault=='kill_before_commit':
+        import signal
+        os.kill(os.getppid(),signal.SIGKILL)
+        sys.exit(1)
     settings.update(staged);config.write_text(json.dumps(settings))
+    if fault=='kill_after_commit':
+        import signal
+        os.kill(os.getppid(),signal.SIGKILL)
+        sys.exit(1)
 else:sys.exit(1)
 """)
         self.write_tool('telemetry-service', """#!/bin/sh
@@ -1575,6 +1587,57 @@ print('200',end='')
         self.env.pop('NICX_DENY_BIND')
         self.assertTrue(self.rpc('set_token',{'token':candidate})['ok'])
 
+
+    def test_v2_binding_sigkill_before_publish_and_on_both_sides_of_config_commit(self):
+        import signal
+        config,prior,payload=self.setup_enrollment()
+        device='11111111-1111-4111-8111-111111111111'
+        candidate='nxd_'+'d'*64
+        bound=[candidate,payload['endpoint'],device]
+        self.write_tool('curl',"""#!/usr/bin/env python3
+import sys,json
+from pathlib import Path
+a=sys.argv[1:]
+assert a[-1]=='https://fixture.workers.dev/api/v2/credential-check'
+assert json.loads(Path(a[a.index('--data-binary')+1][1:]).read_text())=={'device_id':'11111111-1111-4111-8111-111111111111'}
+assert 'nxd_'+'d'*64 in Path(a[a.index('--config')+1]).read_text()
+Path(a[a.index('--output')+1]).write_text('{"ok":true,"protocol_version":2}')
+print('200',end='')
+""")
+        binding={'endpoint':payload['endpoint'],'device_id':device,'token':candidate}
+        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
+        for fault in ('kill_stage','kill_before_commit','kill_after_commit'):
+            with self.subTest(fault=fault):
+                (self.state/'uci.json').write_text(json.dumps(prior))
+                (config/'token').write_text('a'*64+'\n')
+                (config/'token').chmod(0o600)
+                (self.state/'service-calls').unlink(missing_ok=True)
+                result=subprocess.run(shell+[str(rpc),'call','bind_v2'],input=json.dumps(binding)+'\n',
+                    env={**self.env,'NICX_UCI_FAULT':fault},text=True,capture_output=True,timeout=15)
+                self.assertEqual(result.returncode,-signal.SIGKILL,result.stderr)
+                self.assertNotIn(candidate,result.stdout+result.stderr)
+                self.assertFalse((self.state/'service-calls').exists())
+                if fault=='kill_stage':
+                    # Existing binding wasn't replaced; only verified retry
+                    # of the new binding may publish it.
+                    self.assertEqual((config/'token').read_text(),'a'*64+'\n')
+                    self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+                    self.assertEqual((config/'token.v2-next').read_text().splitlines(),bound)
+                    self.assertTrue(self.rpc('bind_v2',binding)['ok'])
+                else:
+                    self.assertEqual((config/'token').read_text().splitlines(),bound)
+                    if fault=='kill_before_commit':
+                        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+                        self.shell('load_config; make_curl_config "$STATE/auth" && exit 99; exit 0')
+                    else:
+                        self.assertEqual(json.loads((self.state/'uci.json').read_text())['device_id'],device)
+                    self.assertTrue(self.rpc('recover_v2',{})['ok'])
+                self.assertEqual((config/'token').read_text().splitlines(),bound)
+                self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
+                self.assertFalse((self.state/'credential-work').exists())
+                self.assertFalse((config/'token.v2-next').exists())
+                self.assertEqual((self.state/'service-calls').read_text().splitlines(),['start'])
 
     def test_rpc_enroll_restores_old_enrollment_after_local_failure(self):
         config,prior,payload=self.setup_enrollment()

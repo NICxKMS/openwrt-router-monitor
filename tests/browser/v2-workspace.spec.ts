@@ -13,7 +13,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];
+ const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -54,8 +54,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
   else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null}]};
   else if(path.endsWith('/cancel'))cancelled=true;
-  else if(path.endsWith('/registration-status'))data={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:now,storage_status:'hard_limit',revoked:false};
+  else if(path.endsWith('/registration-status'))data={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:now,storage_status:capacityAvailable?'available':'hard_limit',revoked:false};
   else if(path.endsWith('/credential-status'))data={revision:String(credentialRevision),revoked:false};
+  else if(path.endsWith('/successor')){
+   const body=r.postDataJSON();successorBodies.push(body);
+   expect(body.expected_revision).toBe('2');expect(body.credential_hash).toMatch(/^[0-9a-f]{64}$/);
+   if(successorBodies.length===1){await route.abort();return;}
+   expect(body).toEqual(successorBodies[0]);data={ok:true,predecessor_id:device,successor_id:body.successor_id};
+  }
   else if(path.endsWith('/rotate')){
    const body=r.postDataJSON();rotationBodies.push(body);
    expect(body.expected_revision).toBe('1');
@@ -181,6 +187,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const hash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),replacement);
  expect(rotationBodies).toEqual([{expected_revision:'1',credential_hash:hash},{expected_revision:'1',credential_hash:hash}]);
  await page.getByRole('button',{name:'Hide credential'}).click();
+ capacityAvailable=true;
+ await page.getByRole('button',{name:'Check registration capacity'}).click();
+ await page.getByRole('button',{name:'Retire exhausted device and create successor'}).click();
+ await page.getByRole('button',{name:'Confirm permanent retirement'}).click();
+ await expect(page.getByRole('button',{name:'Retry successor creation'})).toBeEnabled();
+ await expect(page.getByRole('button',{name:'Check registration capacity'})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
+ await page.getByRole('button',{name:'Retry successor creation'}).click();
+ await expect(page.getByLabel('Successor replacement token')).toHaveValue(/^nxd_[a-f0-9]{64}$/);
+ const successorToken=await page.getByLabel('Successor replacement token').inputValue();
+ const successorHash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),successorToken);
+ expect(successorBodies).toHaveLength(2);expect(successorBodies[0].credential_hash).toBe(successorHash);
+ await expect(page.getByText(successorBodies[0].successor_id,{exact:true})).toBeVisible();
+ await audit(page,'Successor recovery');
+ await page.getByRole('button',{name:'Hide successor credential'}).click();
+ await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  expect(errors).toEqual([]);
 });
