@@ -34,15 +34,20 @@ cmp -s "$scratch/derived.der" "$scratch/public.der" || { echo "Signing key pair 
 for package in nicx-telemetry luci-app-nicx-telemetry;do
   # Direct recipe builds avoid compiling curl, libc, LuCI and other existing
   # dependencies again. Use only for these audited script/asset-only recipes.
+  # Preserve LuCI source assets: package-only SDKs may not have jsmin or
+  # csstidy, and failed minification can leave empty .js.o/.css.o files.
   for step in clean compile;do
     (umask 022; NICX_MONITOR_RELEASE_VERSION="${version%-r1}" make -r -C "$sdk/package/$package" \
-      TOPDIR="$sdk" BUILD_SUBDIR="package/$package" BUILD_KEY_APK_SEC="$private_key" BUILD_KEY_APK_PUB="$public_key" CONFIG_SIGN_EACH_PACKAGE=y "$step")
+      TOPDIR="$sdk" BUILD_SUBDIR="package/$package" BUILD_KEY_APK_SEC="$private_key" BUILD_KEY_APK_PUB="$public_key" CONFIG_SIGN_EACH_PACKAGE=y LUCI_MINIFY_JS=0 LUCI_MINIFY_CSS=0 "$step")
   done
   matches=$(find "$sdk/bin/packages" -type f -name "$package-$version.apk")
   [ "$(printf '%s\n' "$matches" | grep -c .)" -eq 1 ] || { echo "Expected exactly one $package APK" >&2;exit 1; }
   "$apk" --keys-dir "$scratch" verify "$matches"
   "$apk" adbdump "$matches" > "$scratch/metadata"
   grep -Eq '^ +arch: noarch$' "$scratch/metadata" || { echo 'Expected noarch APK' >&2;exit 1; }
+  if grep -Eq '^[[:space:]]*(- )?name: .*\.(js|css)\.o$' "$scratch/metadata"; then
+    echo 'Unexpected LuCI minification scratch artifact in APK.' >&2;exit 1
+  fi
   cp "$matches" "$output/"
 done
 (cd "$output";sha256sum ./*.apk > SHA256SUMS; sha256sum "$scratch/public.der" | cut -d' ' -f1 > SIGNING_KEY_SHA256; printf '%s\n' "$source_commit" > SOURCE_COMMIT)
