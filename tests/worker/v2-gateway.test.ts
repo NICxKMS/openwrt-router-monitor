@@ -205,7 +205,7 @@ it('authenticates owner requests and active-device polling with allowlisted kind
  expect(await (await app.fetch(request('diagnostic-poll',poll),env)).json()).toEqual({request:job});
 });
 
-it('provisions and rotates V2 credentials without sending plaintext secrets to SQL',async()=>{
+it('provisions and rotates V2 credentials with client-held identity and only hashes in SQL',async()=>{
  const calls:Record<string,unknown>[]=[];
  const owner=crypto.randomUUID();
  const f:Fetcher=async(url,init)=>{
@@ -215,7 +215,9 @@ it('provisions and rotates V2 credentials without sending plaintext secrets to S
   if(path.endsWith('/issue_enrollment'))return Response.json({expires_at:new Date(Date.now()+600000).toISOString()});
   if(path.endsWith('/enroll_device'))return Response.json({device_id:body.p_device});
   if(path.endsWith('/check_credential'))return Response.json({ok:true,protocol_version:2});
-  return Response.json({ok:true});
+  if(path.endsWith('/credential_status'))return Response.json({revision:'1',revoked:false});
+  if(path.endsWith('/change_credential_cas'))return Response.json({ok:true,revision:String(BigInt(body.p_expected)+1n)});
+  throw new Error('Unexpected RPC');
  };
  const app=createApp(f);
  const issue=await app.fetch(request('enrollment',{name:'Lab'},'fixture.owner.session.jwt'),env);
@@ -223,16 +225,29 @@ it('provisions and rotates V2 credentials without sending plaintext secrets to S
  const code=(await issue.json()).token;
  expect(code).toMatch(/^nxe_[a-f0-9]{64}$/);
  expect(calls[0]).toEqual({p_owner:owner,p_name:'Lab',p_hash:await sha256(code)});
- const enrolled=await app.fetch(request('devices/enroll',{enrollment_token:code}),env);
- expect(enrolled.status).toBe(201);const d=await enrolled.json();
- expect(d.protocol_version).toBe(2);
- expect(calls[1].p_token_hash).toBe(await sha256(d.token));
- expect(calls[1].p_hash).toBe(await sha256(code));
- const rotated=await app.fetch(request('devices/'+d.device_id+'/rotate',{},'fixture.owner.session.jwt'),env);
- expect(rotated.status).toBe(200);const next=(await rotated.json()).token;
- expect(next).not.toBe(d.token);expect(calls[2].p_new_hash).toBe(await sha256(next));
- expect((await app.fetch(request('credential-check',{device_id:d.device_id},next),env)).status).toBe(200);
+ const enrollment={enrollment_token:code,device_id:device,credential_hash:await sha256(token)};
+ for(let i=0;i<2;i++){
+  const enrolled=await app.fetch(request('devices/enroll',enrollment),env);
+  expect(enrolled.status).toBe(201);expect(await enrolled.json()).toEqual({device_id:device,protocol_version:2});
+ }
+ expect(calls[1]).toEqual({p_hash:await sha256(code),p_token_hash:enrollment.credential_hash,p_device:device});
+ expect(calls[2]).toEqual(calls[1]);
+ expect((await app.fetch(request('devices/enroll',{enrollment_token:code}),env)).status).toBe(400);
+ const status=await app.fetch(new Request('https://router.nicx.me/api/v2/devices/'+device+'/credential-status',{headers:{Authorization:'Bearer fixture.owner.session.jwt'}}),env);
+ expect(await status.json()).toEqual({revision:'1',revoked:false});
+ const next='nxd_'+'b'.repeat(64),change={expected_revision:'1',credential_hash:await sha256(next)};
+ for(let i=0;i<2;i++){
+  const rotated=await app.fetch(request('devices/'+device+'/rotate',change,'fixture.owner.session.jwt'),env);
+  expect(rotated.status).toBe(200);expect(await rotated.json()).toEqual({ok:true,revision:'2'});
+ }
+ expect(calls[4]).toEqual({p_owner:owner,p_device:device,p_expected:'1',p_new_hash:change.credential_hash});
+ expect(calls[5]).toEqual(calls[4]);
+ expect((await app.fetch(request('devices/'+device+'/revoke',{expected_revision:'2'},'fixture.owner.session.jwt'),env)).status).toBe(200);
+ expect(calls[6]).toEqual({p_owner:owner,p_device:device,p_expected:'2',p_new_hash:null});
+ expect((await app.fetch(request('credential-check',{device_id:device},next),env)).status).toBe(200);
  expect(JSON.stringify(calls)).not.toContain(next);
+ expect(JSON.stringify(calls)).not.toContain(token);
+ expect(JSON.stringify(calls)).not.toContain(code);
 });
 
 it('requires explicit matching recovery identity and returns the original receipt or fence',async()=>{

@@ -126,12 +126,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -178,8 +178,8 @@ v2_init() {
         : > "$STATE/coverage.new" && mv "$STATE/coverage.new" "$STATE/coverage.tsv" || return 1
       fi
     fi
-    rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" "$STATE/privacy-journal.new" || return 1
-    v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_evict_recover
+    rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" "$STATE/privacy-journal.new" "$STATE/skip-journal.new" || return 1
+    v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_skip_recover && v2_evict_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -227,11 +227,25 @@ v2_slot() {
       slot=$((w*span+i*span/count));ordinal=$((w*count+i))
     fi
 }
+# Persist a known gap before changing the ledger or the scheduling cursor.
+# The cursor is process-local and intentionally discarded at restart;
+# replay only the already determined skipped-slot count, not downtime.
+v2_skip_recover() {
+    local event stream count extra
+    [ -e "$STATE/skip-journal" ] || return 0
+    read -r event stream count extra < "$STATE/skip-journal" || return 1
+    valid_uuid "$event" && v2_uint "$count" && [ "$count" -gt 0 ] &&
+      [ "$count" -le 999999999 ] && [ -z "$extra" ] || return 1
+    printf '%s %s\n' "$stream" "$count" | v2_coverage_apply skipped "$event" || return 1
+    rm -f "$STATE/skip-journal"
+}
 # Keep skipped schedule slots distinct from lost queued records.
 v2_mark_attempt() {
-    local stream="$1" attempt_slot="$2" attempt_ordinal="$3" prior='' prior_slot='' skipped=0 slot ordinal
+    local stream="$1" attempt_slot="$2" attempt_ordinal="$3" prior='' prior_slot='' skipped=0 slot ordinal event
+    [ ! -e "$STATE/skip-journal" ] || return 1
     if [ -r "$STATE/schedule/$stream.last" ];then
-      read -r prior_slot prior < "$STATE/schedule/$stream.last"
+      read -r prior_slot prior < "$STATE/schedule/$stream.last" || return 1
+      v2_uint "$prior_slot" && v2_uint "$prior" || return 1
     elif [ "$#" -eq 6 ] && v2_uint "${schedule_start_ms:-}";then
       # Count the initial slots missed while other collectors ran. Do not
       # estimate slots before this process started or while disabled.
@@ -242,10 +256,14 @@ v2_mark_attempt() {
     if v2_uint "$prior" && [ "$attempt_ordinal" -gt "$prior" ];then skipped=$((attempt_ordinal-prior-1));fi
     if [ "$skipped" -gt 0 ];then
       [ "$skipped" -le 999999999 ] || skipped=999999999
-      v2_coverage_add "$stream" skipped "$skipped" || return 1
+      read -r event < /proc/sys/kernel/random/uuid || return 1
+      printf '%s %s %s\n' "$event" "$stream" "$skipped" > "$STATE/skip-journal.new" &&
+        mv "$STATE/skip-journal.new" "$STATE/skip-journal" || return 1
+      printf '%s %s\n' "$stream" "$skipped" | v2_coverage_apply skipped "$event" || return 1
     fi
     # Cursor is reset on service restart; no additional rename on hot path.
-    printf '%s %s\n' "$attempt_slot" "$attempt_ordinal" > "$STATE/schedule/$stream.last"
+    printf '%s %s\n' "$attempt_slot" "$attempt_ordinal" > "$STATE/schedule/$stream.last" || return 1
+    [ "$skipped" -eq 0 ] || rm -f "$STATE/skip-journal"
 }
 # Earliest last-served slot wins; never-attempted families first. Fixed
 # registry order breaks ties only. Busy jobs are not spawned or queued.
@@ -1323,14 +1341,14 @@ v2_main() {
         v2_slot "$span" "$step" "$count" "$now";previous=''
         [ ! -r "$STATE/schedule/$stream.last" ] || read -r previous prior < "$STATE/schedule/$stream.last"
         [ "$slot" != "$previous" ] || continue
-        if v2_mark_attempt "$stream" "$slot" "$ordinal" "$span" "$step" "$count";then v2_capture "$stream" </dev/null || v2_drop "$stream";else v2_drop "$stream";fi
+        v2_mark_attempt "$stream" "$slot" "$ordinal" "$span" "$step" "$count" || exit 1
+        v2_capture "$stream" </dev/null || v2_drop "$stream" || exit 1
       done < "$STATE/policies"
       if [ -z "$slow_pid" ];then v2_now;now=$now_ms;fi
       if [ -z "$slow_pid" ] && v2_choose_slow "$now";then
-        if v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal" "$slow_span" "$slow_step" "$slow_count";then
-          slow_stream=$slow_choice
-          (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
-        else v2_drop "$slow_choice";fi
+        v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal" "$slow_span" "$slow_step" "$slow_count" || exit 1
+        slow_stream=$slow_choice
+        (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
       fi
       if [ "$logs_enabled" = 1 ];then
         if ! kill -0 "$log_pid" 2>/dev/null || ! kill -0 "$logread_pid" 2>/dev/null || ! kill -0 "$tick_pid" 2>/dev/null;then

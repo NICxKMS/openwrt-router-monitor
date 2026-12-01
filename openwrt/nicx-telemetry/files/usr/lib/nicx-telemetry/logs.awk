@@ -12,7 +12,7 @@ function quote(s, i,c,out) {
 function redact(s, lower) {
     lower=tolower(s)
     # Secret-bearing lines are entirely suppressed; token spellings vary by service.
-    if(lower ~ /(authorization|bearer|password|passwd|psk|secret|token|api.key|private.key|cookie)/) return "[credential-bearing log redacted]"
+    if(lower ~ /(authorization|bearer|password|passwd|psk|secret|token|api.key|private.key|cookie|nxd_[[:xdigit:]]|nxe_[[:xdigit:]]|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+)/) return "[credential-bearing log redacted]"
     if(!addresses) {
         gsub(/[[:xdigit:]][[:xdigit:]](:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])/,"[MAC]",s)
         gsub(/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/,"[IP]",s)
@@ -84,7 +84,7 @@ sev["emerg"]=0;sev["alert"]=1;sev["crit"]=2;sev["err"]=3;sev["warn"]=4;sev["warn
         if(seen>=budget || (severity>3 && low_seen>=int(budget*0.8))){dropped++;next}
         seen++;if(severity>3)low_seen++
     }else if(++seen>budget){dropped++;next}
-    message=redact(message);key=severity SUBSEP service SUBSEP message
+    service=substr(redact(service),1,64);message=redact(message);key=severity SUBSEP service SUBSEP message
     if(!(key in counts)){
         slot_index=0
         if(stream && groups>=12){

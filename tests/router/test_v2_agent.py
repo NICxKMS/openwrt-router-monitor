@@ -1078,6 +1078,49 @@ grep -q '^https://fixture.example.org$' "$STATE/scope"
         self.assertTrue((self.state/'pending').exists())
 
 
+    def test_skipped_slot_journal_recovers_before_ledger_publication(self):
+        self.shell(r"""
+schedule_start_ms=100000
+mv(){
+ case "$2" in "$STATE/skip-journal")command mv "$@" || return 1;kill -KILL $$;;esac
+ command mv "$@"
+}
+v2_mark_attempt wifi 180000 6 120000 30000 0
+""",crash=True)
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'wifi':[3,0,0,0,0,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+        self.assertFalse((self.state/'skip-journal').exists())
+
+    def test_skipped_slot_journal_recovers_after_ledger_publication(self):
+        self.shell(r"""
+v2_mark_attempt wifi 90000 3 || exit 201
+mv(){
+ case "$2" in "$STATE/coverage.tsv")command mv "$@" || return 1;kill -KILL $$;;esac
+ command mv "$@"
+}
+v2_mark_attempt wifi 180000 6
+""",crash=True)
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'wifi':[2,0,0,0,0,0]})
+        self.assertEqual(json.loads(self.shell('v2_coverage_read snapshot')),detail)
+
+    def test_skipped_slot_failed_cursor_write_does_not_recount(self):
+        self.shell(r"""
+schedule_start_ms=100000
+mv(){
+ command mv "$@" || return 1
+ case "$2" in "$STATE/coverage.tsv")mkdir "$STATE/schedule/wifi.last" || return 1;;esac
+}
+v2_mark_attempt wifi 180000 6 120000 30000 0 && exit 202
+v2_mark_attempt wifi 180000 6 120000 30000 0 && exit 203
+rmdir "$STATE/schedule/wifi.last"
+""")
+        detail=json.loads(self.shell('v2_coverage_read snapshot'))
+        self.assertEqual(detail['coverage']['streams'],{'wifi':[3,0,0,0,0,0]})
+        self.assertEqual(detail['local_loss_count'],0)
+        self.assertFalse((self.state/'skip-journal').exists())
+
     def test_coverage_separates_streams_reasons_and_initial_slots(self):
         result=self.shell(r"""
 schedule_start_ms=100000

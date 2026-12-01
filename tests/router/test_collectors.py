@@ -774,6 +774,28 @@ sqm.unrelated.interface='secret'
         self.assertNotIn('aa:bb', rows[0]['message'])
         self.assertEqual(rows[0]['severity'], 3)
 
+    def test_logs_redact_bare_credentials_and_sensitive_service_names(self):
+        prefix='Wed Nov 25 10:00:00 2026 daemon.err '
+        key='nxd_'+'a'*64
+        code='nxe_'+'b'*64
+        jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature'
+        data=''.join(prefix+line+'\n' for line in [
+            'test: '+key,
+            'test: '+code,
+            'test: '+jwt,
+            key+': failed',
+            '192.0.2.25: failed',
+            'test: psk=wifi-credential',
+        ])
+        for addresses in (0,1):
+            raw=self.run_awk('logs.awk',data,uptime=10,threshold=7,addresses=addresses)
+            self.assertNotIn(key,raw)
+            self.assertNotIn(code,raw)
+            self.assertNotIn(jwt,raw)
+            self.assertNotIn('wifi-credential',raw)
+            if not addresses:self.assertNotIn('192.0.2.25',raw)
+            self.assertEqual(sum(json.loads(row)['count'] for row in raw.splitlines()),6)
+
     def test_log_json_escapes_and_ipv6_redaction(self):
         line = 'Wed Nov 25 10:00:00 2026 daemon.err test: peer 2001:db8::42 says "failed" at C:\\tmp\\name\n'
         row = json.loads(self.run_awk('logs.awk', line, uptime=10, threshold=7, budget=100))

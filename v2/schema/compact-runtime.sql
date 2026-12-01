@@ -12,6 +12,7 @@ create table monitor_v2.credentials(
  device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
  token_hash text not null unique check(token_hash~'^[0-9a-f]{64}$'),
  revoked boolean not null default false,
+ credential_revision bigint not null default 1 check(credential_revision>0),
  window_start timestamptz not null default now(),
  window_count integer not null default 0 check(window_count between 0 and 10),
  diagnostic_window_start timestamptz not null default now(),

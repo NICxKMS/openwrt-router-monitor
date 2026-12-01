@@ -374,6 +374,38 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox where device_id={d}"),'256')
         self.assertEqual(self.sql(f"select suppressed_count from monitor_v2.notification_enabled where device_id={d}"),'1')
 
+    def test_concurrent_credential_cas_retries_and_revoke_fence(self):
+        replacement=uuid.uuid4().hex+uuid.uuid4().hex
+        def change(revision,hash):
+            return f"select monitor_v2.change_credential_cas({literal(self.owner)},{literal(self.device)},{revision},{literal(hash) if hash else 'null'})"
+        first,second=self.race(change(1,replacement),change(1,replacement))
+        self.assertEqual(json.loads(first),{'ok':True,'revision':'2'})
+        self.assertEqual(json.loads(second),json.loads(first))
+        self.sql(change(2,None))
+        self.sql(change(1,replacement),error='credential revision changed')
+        fresh=uuid.uuid4().hex+uuid.uuid4().hex
+        self.sql(change(3,fresh))
+        self.sql(change(2,None),error='credential revision changed')
+        self.assertEqual(json.loads(self.sql(rpc('credential_status',self.owner,self.device))),{'revision':'4','revoked':False})
+        self.assertEqual(json.loads(self.sql(rpc('check_credential',fresh,self.device))),{'ok':True,'protocol_version':2})
+        self.sql(rpc('check_credential',replacement,self.device),error='invalid credential')
+
+    def test_concurrent_enrollment_same_attempt_is_one_device(self):
+        code=uuid.uuid4().hex+uuid.uuid4().hex
+        key=uuid.uuid4().hex+uuid.uuid4().hex
+        device=uid()
+        self.sql(rpc('issue_enrollment',self.owner,code,'fixture enrollment'))
+        query=rpc('enroll_device',code,key,device)
+        first,second=self.race(query,query)
+        self.assertEqual(json.loads(first),{'device_id':device})
+        self.assertEqual(json.loads(second),json.loads(first))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.devices where owner_id={literal(self.owner)}"),'2')
+        self.sql(rpc('enroll_device',code,key,uid()),error='invalid credential')
+        self.sql(rpc('enroll_device',code,self.token,device),error='invalid credential')
+        self.sql(f"update monitor_v2.enrollment_codes set expires_at=clock_timestamp()+interval '400 milliseconds' where owner_id={literal(self.owner)}")
+        lock=f"select pg_advisory_xact_lock(hashtextextended({literal(self.owner)},24612))"
+        self.race(lock,query,error='expired enrollment',before_release=lambda _:time.sleep(.5))
+
     def test_structural_revision_changes_once_across_concurrent_receipts(self):
         def revision():
             return int(self.sql(f"select structure_revision from monitor_v2.device_live where device_id={literal(self.device)}"))

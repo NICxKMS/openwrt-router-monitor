@@ -29,7 +29,7 @@ function actionError(error) {
         transport_failed: _('Upload transport failed; retrying without changing the pending body.'),
         v2_use_dashboard_diagnostics: _('For V2, request snapshots from the dashboard after enabling local consent.'),
         invalid_enrollment_token: _('Paste a valid one-use enrollment token from the dashboard.'),
-        enrollment_failed: _('Enrollment was not confirmed. Check the connection and token expiry; create a fresh token if needed.'),
+        enrollment_failed: _('Enrollment was not confirmed. For V2, retry with the same unexpired code and endpoint before creating a new code. Check the connection; if the code expired or the router rebooted, use the dashboard to recover the device credential.'),
         enrollment_stop_failed: _('The router could not stop telemetry safely. Check the running status and use a fresh enrollment token to try again.'),
         enrollment_config_write_failed: _('The router could not save the new enrollment settings. The previous enrollment was kept. Use a fresh token to try again.'),
         enrollment_credential_write_failed: _('The router could not store the new enrollment credential. Use a fresh enrollment token to try again.'),

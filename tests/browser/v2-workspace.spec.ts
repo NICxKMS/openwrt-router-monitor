@@ -13,7 +13,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;
+ const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -54,6 +54,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
   else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null}]};
   else if(path.endsWith('/cancel'))cancelled=true;
+  else if(path.endsWith('/credential-status'))data={revision:String(credentialRevision),revoked:false};
+  else if(path.endsWith('/rotate')){
+   const body=r.postDataJSON();rotationBodies.push(body);
+   expect(body.expected_revision).toBe('1');
+   expect(body.credential_hash).toMatch(/^[0-9a-f]{64}$/);
+   expect(Object.keys(body).sort()).toEqual(['credential_hash','expected_revision']);
+   if(rotationBodies.length===1){credentialRevision=2;await route.abort();return;}
+   expect(body).toEqual(rotationBodies[0]);data={ok:true,revision:'2'};
+  }
   else if(path.endsWith('/enrollment'))data={token:'nxe_'+'a'.repeat(64),expires_at:now};
   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
  });
@@ -156,6 +165,17 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Settings');
  await page.getByRole('button',{name:'Hide credential'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveCount(0);
+ await page.getByRole('button',{name:'Rotate device token',exact:true}).click();
+ await page.getByRole('button',{name:'Confirm rotate',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
+ await expect(page.getByLabel('Replacement device token')).toHaveCount(0);
+ await audit(page,'Unconfirmed credential change');
+ await page.getByRole('button',{name:'Retry credential change'}).click();
+ await expect(page.getByLabel('Replacement device token')).toHaveValue(/^nxd_[a-f0-9]{64}$/);
+ const replacement=await page.getByLabel('Replacement device token').inputValue();
+ const hash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),replacement);
+ expect(rotationBodies).toEqual([{expected_revision:'1',credential_hash:hash},{expected_revision:'1',credential_hash:hash}]);
+ await page.getByRole('button',{name:'Hide credential'}).click();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  expect(errors).toEqual([]);
 });

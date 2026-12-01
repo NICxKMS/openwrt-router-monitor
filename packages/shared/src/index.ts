@@ -107,11 +107,13 @@ export function counterDelta(current:string, previous:string, elapsed:number, re
 
 export function redact(input:string, addresses=true):string {
   let text=input
-    .replace(/("(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|preshared[_-]?key|authorization)"\s*:\s*)"(?:[^"\\\r\n]|\\[^\r\n])*"/gi,'$1"[redacted]"')
+    .replace(/("(?:password|passwd|secret|token|psk|cookie|set[_-]?cookie|api[_-]?key|private[_-]?key|preshared[_-]?key|authorization)"\s*:\s*)"(?:[^"\\\r\n]|\\[^\r\n])*"/gi,'$1"[redacted]"')
     .replace(/\b(?:authorization\s*:\s*)?(?:bearer|basic)\s+[^\s,;]+/gi,'[credential redacted]')
-    .replace(/\b(password|passwd|secret|token|api[_-]?key|private[_-]?key|preshared[_-]?key)\s*[=:]\s*(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|[^\s,;]+)/gi,'$1=[redacted]')
+    .replace(/\b(password|passwd|secret|token|psk|api[_-]?key|private[_-]?key|preshared[_-]?key)\s*[=:]\s*(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|[^\s,;]+)/gi,'$1=[redacted]')
     .replace(/\b(?:nxd_|nxe_)[a-f0-9]{64}\b/gi,'[credential redacted]')
     .replace(/\bsb_secret_[A-Za-z0-9_-]+\b/g,'[credential redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[credential redacted]')
+    .replace(/\b(?:set-cookie|cookie)\s*[:=][^\r\n]*/gi,'[cookie redacted]')
     .replace(/https?:\/\/[^\s/@:]+:[^\s/@]+@/gi,'https://[redacted]@');
   if(addresses) text=text.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g,'[ip]').replace(/\b(?:[a-f0-9]{2}:){5}[a-f0-9]{2}\b/gi,'[mac]').replace(/(?<![\w])(?:[a-f0-9]{0,4}:){2,}[a-f0-9:.]{0,39}(?:%[a-z0-9]+)?/gi,'[ip6]');
   return text;

@@ -9,6 +9,8 @@ import {trafficScopeSchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
 
+const credentialRevision=z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v=>BigInt(v)<=9223372036854775807n);
+const credentialHash=z.string().regex(/^[a-f0-9]{64}$/);
 const registration=z.object({
  schema_version:z.literal(2),device_id:z.uuid(),boot_id:z.uuid(),producer_id:z.uuid(),
  uptime_ms:z.number().int().min(0).max(1e13),
@@ -54,8 +56,8 @@ export function v2Routes(fetcher:Fetcher){
   if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
   await next();
  });
- // Codes and device credentials are generated at the edge, persisted
- // only as hashes, and returned only to the authorized recipient.
+ // Enrollment codes are generated at the edge; V2 device credentials
+ // are generated and retained by clients before a mutating request.
  app.post('/enrollment',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
   const {name}=parsed(z.object({name:z.string().trim().min(1).max(128)}).strict(),await readJson(c.req.raw,4096));
@@ -64,22 +66,31 @@ export function v2Routes(fetcher:Fetcher){
   return c.json({token,...result},201);
  });
  app.post('/devices/enroll',async c=>{
-  const body=parsed(z.object({enrollment_token:z.string().regex(/^nxe_[a-f0-9]{64}$/),name:z.string().max(128).optional(),model:z.string().max(128).optional()}).strict(),await readJson(c.req.raw,4096));
-  const token=issueToken('nxd_'),device=crypto.randomUUID();
-  const result=backendReply(z.object({device_id:z.uuid()}),await new Database(c.env,fetcher).v2Rpc('enroll_device',{p_hash:await sha256(body.enrollment_token),p_token_hash:await sha256(token),p_device:device}));
-  if(result.device_id!==device)throw new ApiError(503,'invalid_backend_response');
-  return c.json({device_id:device,token,protocol_version:2},201);
+  const body=parsed(z.object({enrollment_token:z.string().regex(/^nxe_[a-f0-9]{64}$/),device_id:z.uuid(),credential_hash:credentialHash,name:z.string().max(128).optional(),model:z.string().max(128).optional()}).strict(),await readJson(c.req.raw,4096));
+  const result=backendReply(z.object({device_id:z.uuid()}).strict(),await new Database(c.env,fetcher).v2Rpc('enroll_device',{p_hash:await sha256(body.enrollment_token),p_token_hash:body.credential_hash,p_device:body.device_id}));
+  if(result.device_id!==body.device_id)throw new ApiError(503,'invalid_backend_response');
+  return c.json({device_id:body.device_id,protocol_version:2},201);
+ });
+ app.get('/devices/:id/credential-status',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  return c.json(backendReply(z.object({revision:credentialRevision,revoked:z.boolean()}).strict(),await db.v2Rpc('credential_status',{p_owner:owner.id,p_device:device})));
  });
  app.post('/devices/:id/rotate',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
-  const device=parsed(z.uuid(),c.req.param('id')),token=issueToken('nxd_');
-  backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('change_credential',{p_owner:owner.id,p_device:device,p_new_hash:await sha256(token)}));
-  return c.json({token});
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({expected_revision:credentialRevision,credential_hash:credentialHash}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({ok:z.literal(true),revision:credentialRevision}).strict(),await db.v2Rpc('change_credential_cas',{p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_new_hash:body.credential_hash}));
+  if(BigInt(reply.revision)!==BigInt(body.expected_revision)+1n)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
  });
  app.post('/devices/:id/revoke',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
   const device=parsed(z.uuid(),c.req.param('id'));
-  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('change_credential',{p_owner:owner.id,p_device:device,p_new_hash:null})));
+  const body=parsed(z.object({expected_revision:credentialRevision}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({ok:z.literal(true),revision:credentialRevision}).strict(),await db.v2Rpc('change_credential_cas',{p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_new_hash:null}));
+  if(BigInt(reply.revision)!==BigInt(body.expected_revision)+1n)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
  });
  app.put('/devices/:id/alert-rule',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));

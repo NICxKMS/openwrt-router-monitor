@@ -1209,26 +1209,49 @@ exec sleep 60
         self.assertNotIn('d'*64,str(rotated))
 
     def test_rpc_v2_enrollment_commits_protocol_with_credential(self):
+        import hashlib
         config,prior,payload=self.setup_enrollment()
         self.write_tool('curl', """#!/usr/bin/env python3
-import sys,json
+import sys,json,os
 from pathlib import Path
 args=sys.argv[1:]
 assert args[-1].endswith('/api/v2/devices/enroll')
+root=Path(os.environ['NICX_STATE'])
+body=json.loads(Path(args[args.index('--data-binary')+1][1:]).read_text())
+assert 'token' not in body
+expected=root/'enrollment-request.json'
+if expected.exists():assert json.loads(expected.read_text())==body
+else:expected.write_text(json.dumps(body))
+if os.environ.get('NICX_LOST_ENROLLMENT')=='1':sys.exit(28)
 Path(args[args.index('--output')+1]).write_text(json.dumps({
-    'device_id':'11111111-1111-4111-8111-111111111111','token':'c'*64,
-    'protocol_version':2
+    'device_id':body['device_id'],'protocol_version':2
 }))
 print('201',end='')
 """)
-        payload['protocol_version']=2
+        payload.update(protocol_version=2,enrollment_token='nxe_'+'e'*64)
+        self.env['NICX_LOST_ENROLLMENT']='1'
+        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'enrollment_failed'})
+        attempt=self.state/'enrollment-attempt'
+        self.assertEqual(attempt.stat().st_mode & 0o777,0o600)
+        _,_,candidate_id,candidate_token=attempt.read_text().split()
+        self.assertRegex(candidate_token,r'^nxd_[a-f0-9]{64}$')
+        body=json.loads((self.state/'enrollment-request.json').read_text())
+        self.assertEqual(body['device_id'],candidate_id)
+        self.assertEqual(body['credential_hash'],hashlib.sha256(candidate_token.encode()).hexdigest())
+        self.assertNotIn(candidate_token,json.dumps(body))
+        self.assertNotIn(payload['enrollment_token'],attempt.read_text())
+        self.env.pop('NICX_LOST_ENROLLMENT')
         self.env['NICX_UCI_FAULT']='protocol_version'
         self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'enrollment_config_write_failed'})
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         self.assertEqual((config/'token').read_text().strip(),'a'*64)
+        self.assertEqual(attempt.read_text().split()[-1],candidate_token)
         self.env.pop('NICX_UCI_FAULT')
         result=self.rpc('enroll',payload)
         self.assertTrue(result['ok'],result)
+        self.assertEqual(result['device_id'],candidate_id)
+        self.assertEqual((config/'token').read_text().splitlines(),[candidate_token,payload['endpoint'],candidate_id])
+        self.assertFalse(attempt.exists())
         self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
 
     def test_rpc_enroll_restores_old_enrollment_after_local_failure(self):

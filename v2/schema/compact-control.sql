@@ -4,20 +4,22 @@ create table monitor_v2.enrollment_codes(
  owner_id uuid primary key references auth.users(id) on delete cascade,
  token_hash text not null unique check(token_hash~'^[0-9a-f]{64}$'),
  name text not null check(length(name) between 1 and 128),
- expires_at timestamptz not null
+ expires_at timestamptz not null,
+ consumed_device uuid references monitor_v2.devices(id) on delete cascade
 );
 alter table monitor_v2.enrollment_codes enable row level security;
 revoke all on monitor_v2.enrollment_codes from public,anon,authenticated,service_role;
 grant select,insert,update,delete on monitor_v2.enrollment_codes to service_role;
 create function monitor_v2.issue_enrollment(p_owner uuid,p_hash text,p_name text) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare expiry timestamptz:=statement_timestamp()+interval '10 minutes';
+declare expiry timestamptz;
 begin
  if p_owner is null or p_hash is null or p_hash!~'^[0-9a-f]{64}$' or p_name is null or length(btrim(p_name)) not between 1 and 128 then raise exception 'invalid enrollment' using errcode='22023';end if;
  perform pg_advisory_xact_lock(hashtextextended(p_owner::text,24612));
+ expiry:=clock_timestamp()+interval '10 minutes';
  if (select count(*) from monitor_v2.devices where owner_id=p_owner)>=5 then raise exception 'device limit' using errcode='P0001';end if;
- insert into monitor_v2.enrollment_codes values(p_owner,p_hash,btrim(p_name),expiry)
- on conflict(owner_id) do update set token_hash=excluded.token_hash,name=excluded.name,expires_at=excluded.expires_at;
+ insert into monitor_v2.enrollment_codes(owner_id,token_hash,name,expires_at) values(p_owner,p_hash,btrim(p_name),expiry)
+ on conflict(owner_id) do update set token_hash=excluded.token_hash,name=excluded.name,expires_at=excluded.expires_at,consumed_device=null;
  return jsonb_build_object('expires_at',expiry);
 end $$;
 create function monitor_v2.enroll_device(p_hash text,p_token_hash text,p_device uuid) returns jsonb
@@ -28,12 +30,21 @@ begin
  select owner_id into own from monitor_v2.enrollment_codes where token_hash=p_hash;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
  perform pg_advisory_xact_lock(hashtextextended(own::text,24612));
- select * into e from monitor_v2.enrollment_codes where owner_id=own and token_hash=p_hash and expires_at>statement_timestamp() for update;
- if not found then raise exception 'expired enrollment' using errcode='28000';end if;
+ select * into e from monitor_v2.enrollment_codes where owner_id=own and token_hash=p_hash for update;
+ if not found or e.expires_at<=clock_timestamp() then raise exception 'expired enrollment' using errcode='28000';end if;
+ if e.consumed_device is not null then
+  -- A consumed code can only acknowledge the exact original device and
+  -- still-current client-held credential. Never create/restore a device.
+  if e.consumed_device<>p_device then raise exception 'invalid credential' using errcode='28000';end if;
+  perform 1 from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and credential_revision=1 and not revoked for update;
+  if not found then raise exception 'invalid credential' using errcode='28000';end if;
+  if e.expires_at<=clock_timestamp() then raise exception 'expired enrollment' using errcode='28000';end if;
+  return jsonb_build_object('device_id',p_device);
+ end if;
  if (select count(*) from monitor_v2.devices where owner_id=own)>=5 then raise exception 'device limit' using errcode='P0001';end if;
  insert into monitor_v2.devices values(p_device,own,e.name);
  insert into monitor_v2.credentials(device_id,token_hash) values(p_device,p_token_hash);
- delete from monitor_v2.enrollment_codes where owner_id=own;
+ update monitor_v2.enrollment_codes set consumed_device=p_device where owner_id=own;
  return jsonb_build_object('device_id',p_device);
 end $$;
 create function monitor_v2.change_credential(p_owner uuid,p_device uuid,p_new_hash text default null) returns jsonb
@@ -41,7 +52,7 @@ language plpgsql security invoker set search_path=pg_catalog as $$
 begin
  if p_new_hash is not null and p_new_hash!~'^[0-9a-f]{64}$' then raise exception 'invalid credential hash' using errcode='22023';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
- update monitor_v2.credentials set token_hash=coalesce(p_new_hash,token_hash),revoked=(p_new_hash is null) where device_id=p_device;
+ update monitor_v2.credentials set token_hash=coalesce(p_new_hash,token_hash),revoked=(p_new_hash is null),credential_revision=credential_revision+1 where device_id=p_device;
  if not found then raise exception 'credential not found' using errcode='22023';end if;
  -- A challenge belongs to the authorization epoch that issued it.
  delete from monitor_v2.registration_challenges where device_id=p_device;
@@ -55,6 +66,42 @@ begin
  end if;
  return jsonb_build_object('ok',true);
 end $$;
+-- Owner control exposes only the revision and revoked flag, never a hash.
+create function monitor_v2.credential_status(p_owner uuid,p_device uuid) returns jsonb
+language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare result jsonb;
+begin
+ select jsonb_build_object('revision',c.credential_revision::text,'revoked',c.revoked) into result
+ from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
+ where d.id=p_device and d.owner_id=p_owner;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ return result;
+end $$;
+-- Client prepares the replacement before requesting mutation. CAS prevents
+-- an ambiguous retry from undoing a later rotation or revocation.
+create function monitor_v2.change_credential_cas(p_owner uuid,p_device uuid,p_expected bigint,p_new_hash text) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare c monitor_v2.credentials%rowtype;
+begin
+ if p_expected is null or p_expected not between 1 and 9223372036854775806 or
+    (p_new_hash is not null and p_new_hash!~'^[0-9a-f]{64}$') then
+  raise exception 'invalid credential change' using errcode='22023';
+ end if;
+ if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
+ select * into c from monitor_v2.credentials where device_id=p_device for update;
+ if not found then raise exception 'credential not found' using errcode='22023';end if;
+ if c.credential_revision=p_expected+1 and
+    ((p_new_hash is null and c.revoked) or (p_new_hash=c.token_hash and not c.revoked)) then
+  return jsonb_build_object('ok',true,'revision',c.credential_revision::text);
+ end if;
+ if c.credential_revision<>p_expected then raise exception 'credential revision changed' using errcode='40001';end if;
+ -- Do not permit reuse of the currently installed credential.
+ if p_new_hash=c.token_hash then raise exception 'replacement must differ' using errcode='22023';end if;
+ perform monitor_v2.change_credential(p_owner,p_device,p_new_hash);
+ return jsonb_build_object('ok',true,'revision',(p_expected+1)::text);
+end $$;
+revoke execute on function monitor_v2.credential_status(uuid,uuid),monitor_v2.change_credential_cas(uuid,uuid,bigint,text) from public,anon,authenticated;
+grant execute on function monitor_v2.credential_status(uuid,uuid),monitor_v2.change_credential_cas(uuid,uuid,bigint,text) to service_role;
 create function monitor_v2.check_credential(p_hash text,p_device uuid) returns jsonb
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 begin
