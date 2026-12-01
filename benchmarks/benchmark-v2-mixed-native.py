@@ -27,17 +27,47 @@ H = fixture.PostgreSQLRaces
 lit, rpc = fixture.literal, fixture.rpc
 
 
-def workload(minutes, path, age, uplinks):
+def workload(minutes, path, age, uplinks, epoch=None):
     result = subprocess.run(['node', '--import', 'tsx', 'benchmarks/benchmark-v2-ingest.ts',
-                             str(minutes), str(path), '--emit-only', f'--uplinks={uplinks}', f'--age-days={age}'],
+                             str(minutes), str(path), '--emit-only', f'--uplinks={uplinks}', f'--age-days={age}']+([f'--epoch-ms={epoch}'] if epoch is not None else []),
                             cwd=ROOT, check=True, capture_output=True, text=True, timeout=180)
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     assert rows[0]['type'] == 'workload'
     return rows[0], rows[1:]
 
 
+# Test-only clock injection. The actual production SQL remains unchanged;
+# both comparison schemas get exactly the same clock substitution. A
+# session-local GUC avoids rewriting receipt rows just to advance time.
+CLOCKED=False
+CLOCK_CALL=re.compile(r'\b(?:now|clock_timestamp|statement_timestamp|transaction_timestamp)\(\)',re.I)
+CLOCK_SQL="""create function public.nicx_fixture_now() returns timestamptz
+language sql stable security invoker set search_path=pg_catalog as $$
+ select coalesce(to_timestamp(nullif(current_setting('nicx.fixture_clock',true),'')::double precision/1000),statement_timestamp())
+$$;
+"""
+real_sql=H.sql
+def clock_sql(query):
+    return CLOCK_CALL.sub('public.nicx_fixture_now()',query) if CLOCKED else query
+
+@classmethod
+def fixture_sql(cls, query, role=True, error=None):
+    return real_sql(clock_sql(query),role=role,error=error)
+H.sql=fixture_sql
+
+def set_clock(epoch_ms):
+    if CLOCKED:H.env['PGOPTIONS']=f'-c nicx.fixture_clock={int(epoch_ms)}'
+
+def schema_fixture(directory, revision=None):
+    for name in fixture.SCHEMA:
+        file=f'compact-{name}.sql'
+        source=(subprocess.check_output(['git','show',revision+':v2/schema/'+file],cwd=ROOT,text=True)
+                if revision else (ROOT/'v2/schema'/file).read_text())
+        (directory/file).write_text((CLOCK_SQL if CLOCKED and name=='runtime' else '')+clock_sql(source))
+
+
 def run_sql(lines, role=True):
-    result = subprocess.run(H.command, input=('set role service_role;\n' if role else '')+'\n'.join(lines)+'\n',
+    result = subprocess.run(H.command, input=('set role service_role;\n' if role else '')+'\n'.join(clock_sql(line) for line in lines)+'\n',
                             env=H.env, text=True, capture_output=True, timeout=300)
     if result.returncode:
         raise RuntimeError(result.stderr[-2000:])
@@ -49,6 +79,7 @@ def measured(lines, role=True):
     durations = [float(m.group(1)) for line in output if (m:=re.fullmatch(r'Time: ([0-9.]+) ms.*',line))]
     replies = [json.loads(line) for line in output if line.startswith('{')]
     assert len(replies)==len(durations),output[:3]
+    assert all(line=='maintenance:false' for line in output if line.startswith('maintenance:')),output[:3]
     return replies,{'count':len(durations),'median_ms':round(statistics.median(durations),3),
                     'p95_ms':round(sorted(durations)[min(len(durations)-1,math.ceil(len(durations)*.95)-1)],3)}
 
@@ -444,8 +475,10 @@ def run(args,cohorts,label):
     expected={s:[0,0] for s in ('combined','wan','usbwan')[:args.uplinks+1]}
     H.setUpClass()
     try:
+        set_clock(cohorts[0][0]['epoch'])
         H.sql(f"insert into auth.users values({lit(owner)});insert into monitor_v2.devices values({lit(device)},{lit(owner)},'mixed benchmark');"
               f"insert into monitor_v2.credentials(device_id,token_hash) values({lit(device)},{lit(token)})",role=False)
+        if args.clocked:reclaim(device)
         H.sql('checkpoint',role=False)
         initial=allocation()['total']
         all_start=lsn()
@@ -453,17 +486,22 @@ def run(args,cohorts,label):
         for index,(info,batches) in enumerate(cohorts):
             age=args.ages[index]
             boot,producer=info['boot'],info['producer']
-            uptime=round(time.time()*1000)-info['epoch']
+            uptime=0 if args.clocked else round(time.time()*1000)-info['epoch']
+            if args.clocked:
+                set_clock(info['epoch'])
+                # Gaps exist only in small smoke runs; one full maintenance
+                # convergence covers the gap without mutating receipt times.
+                if index:reclaim(device)
             reset=f'update monitor_v2.credentials set window_count=0 where device_id={lit(device)}'
-            H.sql(reset)
+            if not args.clocked:H.sql(reset)
             rolling_reclaim=None
-            if args.rolling and index:
+            if args.rolling and index and not args.clocked:
                 # Age previously committed receipts by the simulated interval,
                 # then reclaim before the next day to allow normal page reuse.
                 delta=args.ages[index-1]-age
                 H.sql(f"update monitor_v2.receipts set received_at=received_at-interval '{delta} days' where device_id={lit(device)}",role=False)
                 rolling_reclaim,_=reclaim(device)
-            if index:
+            if index and not args.clocked:
                 # Distinct simulated day cohorts share the real wall clock.
                 # Reset byte-day only at the declared day boundary, not each
                 # upload. Keep actual per-day pool admission within a cohort.
@@ -480,7 +518,12 @@ def run(args,cohorts,label):
                 wire+=len(encoded)
                 compressed=len(gzip.compress(encoded,compresslevel=6,mtime=0))
                 compressed_wire+=compressed;chosen_wire+=min(len(encoded),compressed) if len(encoded)>=1024 else len(encoded)
-                lines += [reset+';',r'\timing on',ingest(batch,token)+';',r'\timing off']
+                if args.clocked:
+                    lines.append(f"select set_config('nicx.fixture_clock','{info['epoch']+batch['sent_uptime_ms']}',false);")
+                    if batch['sent_uptime_ms']%300000==0:
+                        lines.append("select 'maintenance:'||(monitor_v2.maintenance()->>'busy');")
+                else:lines.append(reset+';')
+                lines += [r'\timing on',ingest(batch,token)+';',r'\timing off']
                 for item in batch['items']:
                     if item['stream']!='traffic' or item['values']['rx_bytes_delta'] is None:
                         continue
@@ -490,12 +533,14 @@ def run(args,cohorts,label):
             started=time.monotonic()
             replies,timings=measured(lines)
             elapsed=time.monotonic()-started
+            if args.clocked:set_clock(info['epoch']+batches[-1]['sent_uptime_ms'])
             ingest_wal=wal(before)
             assert len(replies)==len(batches)
             assert sum(len(r['items']) for r in replies)==n
             assert all(i['status']=='stored' for r in replies for i in r['items']),Counter(i.get('reason',i['status']) for r in replies for i in r['items'])
             assert json.loads(H.sql(ingest(batches[0],token)))==replies[0]
-            if args.rolling:
+            if args.clocked:pass # native receipts already carry the simulated commit time
+            elif args.rolling:
                 # Within-day receipt ages reflect actual publication windows;
                 # split uploads in the same window share a simulated time.
                 values=','.join(f"({lit(b['batch_id'])}::uuid,{(args.minutes*60000-b['sent_uptime_ms'])/1000})" for b in batches)
@@ -511,11 +556,13 @@ def run(args,cohorts,label):
             if index==0:
                 first_boot,first_batch,first_ack=boot,batches[0],replies[0]
             if args.rolling and index and args.ages[0]-age>=3 and not first_pruned:
-                assert rolling_reclaim['observations']>0
+                if args.clocked:
+                    assert H.sql(f"select count(*) from monitor_v2.stream_watermarks where producer_key in (select id from monitor_v2.producers where boot_id={lit(first_boot)})")!='0'
+                else:assert rolling_reclaim['observations']>0
                 assert json.loads(H.sql(ingest(first_batch,token)))==first_ack
                 replay={**first_batch,'batch_id':str(uuid.uuid4()),'items':[x for x in first_batch['items'] if x['stream']=='cpu']}
                 assert replay['items']
-                H.sql(reset)
+                if not args.clocked:H.sql(reset)
                 assert all(x['reason']=='pruned_identity' for x in json.loads(H.sql(ingest(replay,token)))['items'])
                 first_pruned=True
             if not args.rolling and index==0 and age>=3:
@@ -526,6 +573,10 @@ def run(args,cohorts,label):
                 assert replay['items']
                 assert all(x['reason']=='pruned_identity' for x in json.loads(H.sql(ingest(replay,token)))['items'])
                 first_boot,first_batch=boot,batches[0]
+            if args.clocked and index==len(cohorts)-1 and args.ages[0]-age>=8:
+                assert H.sql(f"select count(*) from monitor_v2.receipts where batch_id={lit(first_batch['batch_id'])}")=='0'
+                expired=json.loads(H.sql(ingest(first_batch,token)))
+                assert all(x['status']=='rejected' and x['reason']=='pruned_identity' for x in expired['items']),expired
             if not args.rolling and index==len(cohorts)-1 and args.ages[0]>=3:
                 H.sql(f"update monitor_v2.receipts set received_at=now()-interval '9 days' where producer_key in (select id from monitor_v2.producers where device_id={lit(device)} and boot_id={lit(first_boot)})",role=False)
                 expiry_removed,_=reclaim(device)
@@ -543,7 +594,7 @@ def run(args,cohorts,label):
             detail=retained_detail()
             if label=='candidate':assert detail['unreferenced_nonnull_slots']==0,detail
             billing={}
-            days=9 if args.rolling else 7
+            days=math.ceil(args.ages[0])+2 if args.clocked else 9 if args.rolling else 7
             for scope,totals in expected.items():
                 query=f"select monitor_v2.traffic_summary({lit(device)},date_trunc('day',now(),'UTC')-interval '{days} days',date_trunc('day',now(),'UTC')+interval '1 day',{lit(scope)})"
                 data,stats=owner_query(owner,query)
@@ -565,7 +616,8 @@ def run(args,cohorts,label):
                 **({'expiry_reclaim':expiry_removed} if not args.rolling and index==len(cohorts)-1 and args.ages[0]>=3 else {})}),flush=True)
         if args.rolling:
             assert first_pruned
-            assert json.loads(H.sql(ingest(first_batch,token)))==first_ack
+            if not args.clocked or args.ages[0]<8:assert json.loads(H.sql(ingest(first_batch,token)))==first_ack
+            else:assert json.loads(H.sql(ingest(batches[0],token)))==replies[0]
         if args.stress:
             bounded_event_stress(device,owner,token,info,batches)
             registration_growth(device)
@@ -585,17 +637,19 @@ def run(args,cohorts,label):
             print(json.dumps({'type':'raw-row-reference','variant':label,**raw_row_reference()}),flush=True)
         print(json.dumps({'variant':label,'initial_allocation':initial,'final_allocation':final['total'],'final_database_bytes':final['database_bytes'],
                           'total_wal_including_fixture_aging':wal(all_start),'final_counts':counts(),
-                          'scope':'accelerated native mixed fixture, not wall-clock steady state or hosted','ages_days':args.ages}),flush=True)
+                          'scope':'accelerated native mixed fixture, not wall-clock steady state or hosted','clocked':args.clocked,'ages_days':args.ages}),flush=True)
         if args.project_stress:project_stress(device,owner,token,batches[-1])
     finally:
         H.doClassCleanups()
 
 def main():
+    global CLOCKED
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixture',type=Path)
     parser.add_argument('--minutes',type=int,default=120,help='minutes per cohort (10–1440)')
     parser.add_argument('--ages',default='4,2,0',help='descending distinct cohort ages in days, 0–6.9')
     parser.add_argument('--rolling',action='store_true',help='age prior receipts progressively and retain full receipt horizon during allocation gate')
+    parser.add_argument('--clocked',action='store_true',help='test-only SQL clock substitution, actual five-minute maintenance cadence; no receipt aging or per-window quota resets')
     parser.add_argument('--stress',action='store_true',help='exercise retained event caps, registration growth and viewer egress in the same database')
     parser.add_argument('--project-stress',action='store_true',help='after reporting allocation gate, saturate pools and measure additional-device physical guards')
     parser.add_argument('--uplinks',type=int,choices=[1,2],default=2)
@@ -603,25 +657,32 @@ def main():
     parser.add_argument('--raw-reference',action='store_true',help='compare retained raw allocation against a matched inline JSONB row layout')
     parser.add_argument('--baseline',help='trusted local commit with comparison compact SQL schema')
     args=parser.parse_args()
+    CLOCKED=args.clocked
     try:args.ages=[float(x) for x in args.ages.split(',')]
     except ValueError:parser.error('ages must be comma-separated integer days')
-    if not 10<=args.minutes<=1440 or not args.fixture.is_file() or not args.ages or args.ages!=sorted(set(args.ages),reverse=True) or args.ages[-1]!=0 or not all(0<=x<=6.9 for x in args.ages):
+    if not 10<=args.minutes<=1440 or not args.fixture.is_file() or not args.ages or args.ages!=sorted(set(args.ages),reverse=True) or args.ages[-1]!=0 or not all(0<=x<=(14 if args.clocked else 6.9) for x in args.ages):
         parser.error('fixture required; minutes 10–1440; distinct descending ages 0–6.9 ending in 0')
     # First cohort must exercise expiry, not leave uninitialized replay test.
     if args.ages[0]<3:parser.error('first cohort age must be at least 3 days')
     if args.project_stress and not args.stress:parser.error('project stress requires event/retention stress')
     if args.stress and (not args.rolling or not args.full_horizons or args.minutes<5):parser.error('stress requires rolling full horizons')
-    cohorts=[workload(args.minutes,args.fixture,age,args.uplinks) for age in args.ages]
+    if args.clocked and (not args.rolling or any(not x.is_integer() for x in args.ages)):parser.error('clocked requires rolling and whole-day ages')
+    end_epoch=int(time.time()*1000)//60000*60000
+    cohorts=[workload(args.minutes,args.fixture,0 if args.clocked else age,args.uplinks,
+                      end_epoch-int(age*86400000)-args.minutes*60000 if args.clocked else None) for age in args.ages]
     if args.baseline:
         rev=subprocess.check_output(['git','rev-parse','--verify','--end-of-options',args.baseline+'^{commit}'],cwd=ROOT,text=True).strip()
         with tempfile.TemporaryDirectory(prefix='nicx-benchmark-schema-') as temp:
-            for name in fixture.SCHEMA:
-                file=f'compact-{name}.sql'
-                (Path(temp)/file).write_bytes(subprocess.check_output(['git','show',rev+':v2/schema/'+file],cwd=ROOT))
+            schema_fixture(Path(temp),rev)
             H.schema_dir=Path(temp)
             run(args,cohorts,'baseline')
         H.schema_dir=ROOT/'v2/schema'
-    run(args,cohorts,'candidate')
+    if args.clocked:
+        with tempfile.TemporaryDirectory(prefix='nicx-clocked-schema-') as temp:
+            schema_fixture(Path(temp))
+            H.schema_dir=Path(temp)
+            run(args,cohorts,'candidate')
+    else:run(args,cohorts,'candidate')
 
 
 if __name__=='__main__':
