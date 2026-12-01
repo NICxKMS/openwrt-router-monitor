@@ -386,3 +386,17 @@ it('reduces only enough log message text to preserve an expanded batch',async()=
  expect(res.status).toBe(200);
  expect(await res.json()).toEqual(expected);
 });
+
+it('authenticates and routes independent uplink policy edits without accepting arbitrary scopes',async()=>{
+ const jwt='fixture.owner.session.jwt',owner='00000000-0000-4000-8000-000000000099';
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
+  expect(new Headers(init?.headers).get('Authorization')).toBeNull();
+  expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_expected:'3',p_day:25,p_zone:'UTC',p_quota_gb:75,p_scope:'usbwan'});
+  return Response.json({revision:'4',scope:'usbwan'});
+ });
+ const app=createApp(f),path='https://router.nicx.me/api/v2/devices/'+device+'/billing-policy';
+ const put=(scope:string)=>app.fetch(new Request(path,{method:'PUT',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify({scope,expected_revision:'3',start_day:25,timezone:'UTC',quota_gb:75})}),env);
+ expect((await put('lan')).status).toBe(400);
+ expect((await put('usbwan')).status).toBe(200);
+});

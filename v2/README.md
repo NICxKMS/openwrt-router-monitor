@@ -18,8 +18,10 @@ not additional migrations.
 The traffic ledger separates short-lived overlap guards from exact
 quarter-hour totals, boundary-crossing intervals and clock-unallocated
 bytes. monthly_usage_summary accepts calendar_month or billing_cycle,
-with a shared timezone and revisioned custom day (1–31, clamped per
-month). Selection does not mutate the ledger or policy. Current/previous
+with a revisioned custom day (1–31, clamped per month) and timezone.
+WAN and USB WAN may independently override the combined default calendar
+and quota, without rewriting byte ledgers. Inherited combined quotas are
+not applied to individual uplinks. Selection does not mutate the ledger or policy. Current/previous
 periods return retained observations, not historical as-of snapshots.
 The isolated fallback timezone is Asia/Kolkata; the first valid router timezone seeds the policy if no owner settings exist. The owner can configure timezone, start day and optional quota. ISP quota/reset remains tied
 to billing-cycle view.

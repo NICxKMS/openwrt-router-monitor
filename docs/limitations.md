@@ -90,8 +90,10 @@ Never sum combined and role ledgers; they overlap. A shared index within
 one sweep is rejected, but the backend cannot prove topology, detect all
 layered-interface overlap, or attest kernel/offload counter correctness.
 A role change requires a new baseline; missing measurements are not zero.
-The two roles use the same configured billing calendar, and combined
-quota is not a per-ISP quota. Existing aggregate-only history is not
+The experimental V2 dashboard supports separate revisioned calendars and
+quotas for WAN and USB WAN, inheriting the combined calendar until an
+explicit override is saved. Combined quota is not inherited by uplinks.
+Arbitrary additional uplinks remain unsupported. Existing aggregate-only history is not
 split. Separate clocks are not attested and per-scope overlap protection
 does not establish unique wall-clock coverage. Additional long-term
 storage and write churn require sustained measurement before release.

@@ -314,12 +314,12 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   const owner=await db.user(bearer(c.req.header('Authorization')));
   const device=parsed(z.uuid(),c.req.param('id'));
   const body=parsed(z.object({
-   expected_revision:z.string().regex(/^(0|[1-9][0-9]{0,17})$/),
+   expected_revision:z.string().regex(/^(0|[1-9][0-9]{0,17})$/),scope:trafficScopeSchema.optional(),
    start_day:z.number().int().min(1).max(31),
    timezone:z.string().min(1).max(128),quota_gb:z.number().int().min(1).max(100000).nullable().optional(),
   }).strict(),await readJson(c.req.raw,4096));
   const result=await db.v2Rpc('set_billing_policy',{
-   p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,...(body.quota_gb!==undefined?{p_quota_gb:body.quota_gb}:{}),
+   p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,...(body.quota_gb!==undefined?{p_quota_gb:body.quota_gb}:{}),...(body.scope?{p_scope:body.scope}:{}),
   });
   if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
   return c.json(result);

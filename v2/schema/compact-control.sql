@@ -536,7 +536,7 @@ end $$;
 create function monitor_v2.create_successor(p_owner uuid,p_device uuid,p_expected bigint,p_successor uuid,p_hash text) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare c monitor_v2.credentials%rowtype; link monitor_v2.device_successors%rowtype;
- name text; ts timestamptz; allocated bigint; measured timestamptz; r record;
+ name text; ts timestamptz; allocated bigint; measured timestamptz;
 begin
  if p_owner is null or p_device is null or p_successor is null or p_successor=p_device
     or p_expected is null or p_expected not between 1 and 9223372036854775806
@@ -573,10 +573,11 @@ begin
  insert into monitor_v2.devices values(p_successor,p_owner,left(name,116)||' (successor)');
  insert into monitor_v2.credentials(device_id,token_hash) values(p_successor,p_hash);
  insert into monitor_v2.device_successors values(p_device,p_successor,p_expected,ts);
- select * into r from monitor_v2.billing_policies where device_id=p_device order by revision desc limit 1;
- if found then
-  perform monitor_v2.set_billing_policy(p_owner,p_successor,0,r.start_day,r.timezone,r.quota_gb);
- end if;
+ -- Copy current explicit calendars only; never copy predecessor ledgers.
+ insert into monitor_v2.billing_policies(device_id,revision,start_day,timezone,effective_at,quota_gb,scope)
+ select p_successor,row_number() over(order by scope),start_day,timezone,ts,quota_gb,scope
+ from (select distinct on(scope) scope,start_day,timezone,quota_gb
+       from monitor_v2.billing_policies where device_id=p_device order by scope,revision desc) latest;
  -- Copy rule settings only. No inherited incidents, leases, or notification
  -- opt-in; alert evaluation starts at the new producer's first sample.
  insert into monitor_v2.alert_rules(device_id,metric,enabled,threshold,hysteresis,duration_s,max_gap_s)
@@ -689,7 +690,7 @@ begin
  when 'billing_buckets' then source:='monitor_v2.traffic_buckets t';columns:='t.device_id,t.bucket,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms,t.rx_wall,t.tx_wall,t.rx_wall_limited,t.tx_wall_limited';keys:=array['scope','bucket'];types:=array['text','timestamptz'];
  when 'billing_boundaries' then source:='monitor_v2.traffic_boundary t';columns:='t.device_id,t.boot_id,t.boot_key,t.start_ms,t.start_at,t.end_at,t.duration_ms,t.rx_bytes,t.tx_bytes,t.wan_rx_bytes,t.wan_tx_bytes,t.usbwan_rx_bytes,t.usbwan_tx_bytes';keys:=array['boot_key','start_ms','duration_ms','start_at','end_at'];types:=array['bigint','bigint','bigint','timestamptz','timestamptz'];
  when 'billing_unallocated' then source:='monitor_v2.traffic_unallocated t';columns:='t.device_id,t.received_day,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms';keys:=array['scope','received_day'];types:=array['text','date'];
- when 'billing_policies' then source:='monitor_v2.billing_policies t';columns:='t.device_id,t.revision,t.start_day,t.timezone,t.effective_at,t.quota_gb';keys:=array['revision'];types:=array['bigint'];
+ when 'billing_policies' then source:='monitor_v2.billing_policies t';columns:='t.device_id,t.revision,t.start_day,t.timezone,t.effective_at,t.quota_gb,t.scope';keys:=array['revision'];types:=array['bigint'];
  when 'alert_rules' then source:='monitor_v2.alert_rules t';columns:='t.device_id,t.metric,t.enabled,t.threshold,t.hysteresis,t.duration_s,t.max_gap_s';keys:=array['metric'];types:=array['text'];
  when 'alert_incidents' then source:='monitor_v2.alert_incidents t';columns:='t.device_id,t.id,t.metric,t.opened_at,t.resolved_at,t.acknowledged_at,t.value';keys:=array['id'];types:=array['uuid'];
  when 'diagnostic_requests' then source:='monitor_v2.diagnostic_requests t';columns:='t.device_id,t.id,t.kind,t.created_at,t.expires_at,t.producer_key,t.claimed_ms,t.completed_at,t.result_seq,t.cancelled_at,t.failed_at,t.failure_reason';keys:=array['id'];types:=array['uuid'];

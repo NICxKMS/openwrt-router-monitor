@@ -1407,3 +1407,35 @@ test('rich accepted observations accumulate once across all UTC tiers, including
  await db.exec("set request.jwt.claim.sub='"+other+"'");
  await assert.rejects(q("select monitor_v2.rollup_history($1,'wifi','hour',date_trunc('hour',now(),'UTC')-interval '1 hour',date_trunc('hour',now(),'UTC')+interval '1 hour')",[d]),/device not owned/);
 });
+
+test('independent uplink policies inherit defaults, isolate revisions and preserve ledgers',async()=>{
+ const d=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'scoped policy fixture')",[d,owner]);
+ await q("insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)",[d,key]);
+ const edit=async(scope,revision,day,zone,quota,who=owner)=>(await q("select monitor_v2.set_billing_policy($1,$2,$3,$4,$5,$6,$7) result",[who,d,revision,day,zone,quota,scope]))[0].result;
+ const read=async(scope,revision=null,reference=null)=>(await q("select monitor_v2.monthly_usage_summary($1,'billing_cycle',coalesce($2::timestamptz,clock_timestamp()),$3,$4) result",[d,reference,revision,scope]))[0].result;
+ assert.equal((await edit('combined',0,8,'Asia/Kolkata',250)).revision,'1');
+ let usb=await read('usbwan');
+ assert.equal(usb.billing_start_day,8);assert.equal(usb.policy_scope,'combined');assert.equal(usb.quota_gb,null);
+ assert.equal((await edit('usbwan',1,25,'America/New_York',75)).revision,'2');
+ assert.equal((await edit('wan',1,15,'UTC',100)).revision,'3');
+ assert.equal((await edit('combined',1,9,'Asia/Kolkata',300)).revision,'4');
+ assert.equal((await edit('wan',3,15,'UTC',100)).revision,'3');
+ assert.deepEqual([(await read('wan')).billing_start_day,(await read('wan')).quota_gb],[15,100]);
+ assert.deepEqual([(await read('usbwan')).billing_start_day,(await read('usbwan')).timezone,(await read('usbwan')).quota_gb],[25,'America/New_York',75]);
+ assert.equal((await read('combined')).billing_start_day,9);
+ assert.equal((await read('usbwan',1)).billing_start_day,8);
+ assert.equal((await read('usbwan',1)).quota_gb,null);
+ assert.equal((await read('wan',0)).policy_revision,'0');
+ await assert.rejects(read('wan',2),/unknown billing revision/);
+ await assert.rejects(edit('wan',1,10,'UTC',null),/revision conflict/);
+ await assert.rejects(edit('lan',4,10,'UTC',null),/invalid billing policy/);
+ await assert.rejects(edit('usbwan',2,10,'UTC',null,other),/device not owned/);
+ assert.equal((await q("select count(*)::int n from monitor_v2.billing_policies where device_id=$1",[d]))[0].n,4);
+ assert.equal((await q("select count(*)::int n from monitor_v2.traffic_bucket_sets where device_id=$1",[d]))[0].n,0);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await read('usbwan')).policy_scope,'usbwan');
+ await assert.rejects(edit('usbwan',2,10,'UTC',null),/permission denied/);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(read('usbwan'),/device not owned/);
+});

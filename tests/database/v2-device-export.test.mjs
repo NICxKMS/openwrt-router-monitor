@@ -25,6 +25,7 @@ before(async()=>{
  const r=(await q('select monitor_v2.ingest($1,$2::jsonb) result',[token,JSON.stringify(batch)]))[0].result;
  assert.ok(r.items.every(x=>x.status==='stored'),JSON.stringify(r));
  await q("select monitor_v2.set_billing_policy($1,$2,1,8,'UTC',null)",[owner,device]);
+ await q("select monitor_v2.set_billing_policy($1,$2,2,25,'UTC',75,'usbwan')",[owner,device]);
  await actor();
 });
 after(async()=>{await db?.close()});
@@ -86,4 +87,18 @@ test('telemetry and retention changes invalidate continuation, never return mixe
  await q('update monitor_v2.device_live set state_revision=state_revision+1 where device_id=$1',[device]);
  await actor();
  assert.equal((await page('rollups',null,again.snapshot)).reset_required,true);
+});
+
+test('exports all scoped billing revisions with unique continuation cursors',async()=>{
+ await actor();
+ let cursor=null,snapshot=null,rows=[];
+ do{
+  const result=await page('billing_policies',cursor,snapshot,1);
+  assert.equal(result.reset_required,false);
+  rows.push(...result.rows);
+  snapshot=result.snapshot;
+  cursor=result.has_more?result.next:null;
+  if(result.has_more)assert.ok(cursor);
+ }while(cursor);
+ assert.deepEqual(rows.map(row=>[String(row.revision),row.scope,row.start_day,row.quota_gb]),[['1','combined','1',null],['2','combined','8',null],['3','usbwan','25','75']]);
 });
