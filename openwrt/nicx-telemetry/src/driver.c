@@ -35,6 +35,7 @@ static void reset_baseline(struct nv_driver *d,unsigned code){
     if(code==3){d->have_traffic=false;d->have_clock=false;}
     if(code==4)d->have_pressure=false;
     if(code==10)d->have_tasks=false;
+    if(code==15)d->have_hardware=false;
 }
 static void child_done(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len){
     struct nv_driver *d=arg;
@@ -97,6 +98,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
             struct nv_meta md=meta(d,job,source,&proof);
             ok=nv_wire_services(&md,s,d->wire,sizeof d->wire,&n);
             if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
+    }else if(ok&&job->code==15&&len==sizeof(struct nv_hardware)){
+        const struct nv_hardware *h=data;source=h->source_ms;
+        if(sane_source(job,source)){
+            struct nv_meta md=meta(d,job,source,&proof);
+            ok=nv_wire_hardware(&md,h,d->have_hardware?&d->hardware:NULL,d->wire,sizeof d->wire,&n);
+            if(ok){d->hardware=*h;d->have_hardware=h->irq.available;result=publish(d,job,source,d->slow_publish,n);}
         }else ok=false;
     }else ok=false;
     if(!ok)reset_baseline(d,job->code);
@@ -202,6 +210,13 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         char *args[]={(char *)d->src.helper,"services",(char *)d->src.ubus_socket,"/etc/init.d",NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_services),child_done,d))return NV_START_ASYNC;
+        break;
+      }
+      case 15:{
+        if(!d->src.proc_path||d->src.proc_path[0]!='/')break;
+        char *args[]={(char *)d->src.helper,"hardware",(char *)d->src.proc_path,(char *)d->src.net_class,"/sys/devices/system/cpu/cpufreq",NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_hardware),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 16:{

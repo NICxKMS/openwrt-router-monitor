@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {batchV2Schema} from '../../packages/shared/src/v2/wire';
 import {agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
 const batch=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));
-assert.deepEqual(batch.items.map(i=>i.stream).sort(),['agent_health','connectivity','conntrack','cpu','filesystem','memory','pressure','process_cpu','process_memory','routing','services','temperature']);
+assert.deepEqual(batch.items.map(i=>i.stream).sort(),['agent_health','connectivity','conntrack','cpu','filesystem','hardware','memory','pressure','process_cpu','process_memory','routing','services','temperature']);
 assert(batch.items.every(i=>i.policy_revision===1));
 const mem=batch.items.find(i=>i.stream==='memory');
 assert.equal(mem.values.mem_available_kb,144192);

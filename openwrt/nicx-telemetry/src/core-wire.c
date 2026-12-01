@@ -712,3 +712,138 @@ bool nv_wire_connectivity(const struct nv_meta *m,const struct nv_connectivity *
     field(&b,d,"connectivity",v,true);num(&b,d,"connectivity_uptime_s",true,(double)c->source_ms/1000);
     field(&b,o,"detail",d,true);return finish(&b,o,6,out,cap,len)==WIRE_OK;
 }
+
+static const struct nv_irq_row *old_irq(const struct nv_hardware *old,const struct nv_irq_row *r){
+    if(old&&old->irq.available)for(unsigned i=0;i<old->irq.count;i++)
+        if(old->irq.row[i].irq==r->irq&&!strcmp(old->irq.row[i].action,r->action))return &old->irq.row[i];
+    return NULL;
+}
+static bool hardware_ok(const struct nv_hardware *h){
+    if(!h||h->source_ms>NV_SOURCE_TIME_MAX||h->irq.cpus>NV_IRQ_CPUS||h->irq.count>NV_IRQ_MAX||
+       h->ct.rows>64||h->steering_count>NV_STEER_MAX||h->steering_count>h->steering_seen||h->freq_count>NV_FREQ_MAX||
+       (h->irq.available!=(h->irq.cpus!=0))||(!h->irq.available&&h->irq.count)||
+       (!h->steering_ok&&(h->steering_count||h->steering_seen))||
+       (h->ct.complete&&(!h->ct.available||!h->ct.rows)))return false;
+    for(unsigned i=0;i<h->irq.cpus;i++){
+        if(h->irq.ids[i]>4095)return false;
+        for(unsigned j=0;j<i;j++)if(h->irq.ids[i]==h->irq.ids[j])return false;
+    }
+    for(unsigned i=0;i<h->irq.count;i++){
+        const struct nv_irq_row *r=&h->irq.row[i];
+        if(r->irq>999999999||!nv_irq_action(r->action)||
+           (r->affinity[0]&&!nv_steer_mask(r->affinity,sizeof r->affinity,true))||
+           (r->effective[0]&&!nv_steer_mask(r->effective,sizeof r->effective,true)))return false;
+        for(unsigned j=0;j<i;j++)if(h->irq.row[j].irq==r->irq)return false;
+    }
+    for(unsigned i=0;i<h->steering_count;i++){
+        const struct nv_steer_row *r=&h->steering[i];
+        size_t n=strnlen(r->queue,sizeof r->queue);
+        if(!nv_route_name(r->name,sizeof r->name)||n<4||n>=sizeof r->queue||
+           memcmp(r->queue,r->tx?"tx-":"rx-",3)||!nv_steer_mask(r->mask,sizeof r->mask,false))return false;
+        for(size_t k=3;k<n;k++)if(r->queue[k]<'0'||r->queue[k]>'9')return false;
+    }
+    for(unsigned i=0;i<h->freq_count;i++){
+        if(h->freq[i].id>999999)return false;
+        for(unsigned k=0;k<3;k++)if(h->freq[i].value[k].present&&h->freq[i].value[k].value>NV_JSON_INT_MAX)return false;
+    }
+    for(unsigned i=0;i<NV_CT_EVENTS;i++)if(h->ct.count[i].present&&!h->ct.complete)return false;
+    return true;
+}
+static bool hardware_measured(const struct nv_hardware *h,bool steering,bool extras){
+    if(h->irq.available||(steering&&h->steering_ok))return true;
+    for(unsigned i=0;i<NV_CT_EVENTS;i++)if(h->ct.complete&&h->ct.count[i].present)return true;
+    if(extras){
+        for(unsigned i=0;i<h->freq_count;i++)for(unsigned k=0;k<3;k++)if(h->freq[i].value[k].present)return true;
+        for(unsigned i=0;i<NV_SOFTIRQ_TYPES;i++)if(h->softirq[i].present)return true;
+    }
+    return false;
+}
+static enum wire_result hardware_detail(const struct nv_meta *m,const struct nv_hardware *h,const struct nv_hardware *old,
+    unsigned irq_limit,bool steering,bool extras,char *out,size_t cap,size_t *len){
+    bool window=old&&old->irq.available&&h->irq.available&&h->source_ms>old->source_ms&&h->source_ms-old->source_ms<=7200000;
+    struct builder b={.ok=true};
+    J *o=base(&b,15,m,false,0,hardware_measured(h,steering,extras)?"partial":"unavailable",true),*d=object(&b),*irq=object(&b),*rows=array(&b);
+    unsigned report=h->irq.count<irq_limit?h->irq.count:irq_limit;
+    for(unsigned i=0;i<report;i++){
+        const struct nv_irq_row *r=&h->irq.row[i],*before=old_irq(old,r);
+        J *row=object(&b),*counts=array(&b),*delta=array(&b);
+        integer(&b,row,"irq",true,r->irq);str(&b,row,"action",r->action);
+        for(unsigned k=0;k<h->irq.cpus;k++){
+            char text[21];int n=snprintf(text,sizeof text,"%" PRIu64,r->count[k]);
+            if(n<1||(size_t)n>=sizeof text){b.ok=false;break;}
+            append(&b,counts,json_object_new_string(text));
+            bool have=false;uint64_t value=0;
+            if(window&&before)for(unsigned j=0;j<old->irq.cpus;j++)if(old->irq.ids[j]==h->irq.ids[k]&&r->count[k]>=before->count[j]){
+                value=r->count[k]-before->count[j];have=value<=NV_JSON_INT_MAX;break;
+            }
+            // JSON null is a valid array element; unlike append(), allow it.
+            J *v=have?json_object_new_uint64(value):NULL;
+            if((have&&!v)||!delta||json_object_array_add(delta,v)<0){if(v)json_object_put(v);b.ok=false;}
+        }
+        field(&b,row,"counts",counts,true);field(&b,row,"delta",delta,true);append(&b,rows,row);
+    }
+    field(&b,irq,"irq_rows",rows,true);
+    if(h->irq.available){
+        J *ids=array(&b);
+        for(unsigned i=0;i<h->irq.cpus;i++)append(&b,ids,json_object_new_uint64(h->irq.ids[i]));
+        integer(&b,irq,"irq_omitted",true,(uint64_t)h->irq.omitted+h->irq.count-report);
+        integer(&b,irq,"irq_invalid",true,h->irq.invalid);integer(&b,irq,"irq_cpu_count",true,h->irq.cpus);
+        num(&b,irq,"irq_window_s",window,window?(double)(h->source_ms-old->source_ms)/1000:0);
+        field(&b,irq,"irq_cpu_ids",ids,true);
+    }
+    field(&b,d,"hardware",irq,true);
+    J *ct=NULL;
+    if(h->ct.available){
+        ct=object(&b);J *counts=object(&b);
+        integer(&b,ct,"cpu_rows",true,h->ct.rows);field(&b,ct,"complete",json_object_new_boolean(h->ct.complete),true);
+        if(h->ct.complete)for(unsigned i=0;i<NV_CT_EVENTS;i++)if(h->ct.count[i].present)counter(&b,counts,nv_ct_names[i],true,h->ct.count[i].value);
+        field(&b,ct,"counters",counts,true);
+    }
+    field(&b,d,"conntrack_events",ct,h->ct.available);num(&b,d,"hardware_uptime_s",true,(double)h->source_ms/1000);
+    if(steering){
+        J *s=object(&b),*irqs=array(&b),*queues=array(&b);
+        if(h->steering_ok){
+            for(unsigned i=0;i<h->irq.count;i++){
+                const struct nv_irq_row *r=&h->irq.row[i];
+                J *row=object(&b);integer(&b,row,"irq",true,r->irq);
+                if(r->affinity[0])str(&b,row,"smp_affinity_list",r->affinity);
+                if(r->effective[0])str(&b,row,"effective_affinity_list",r->effective);
+                append(&b,irqs,row);
+            }
+            for(unsigned i=0;i<h->steering_count;i++){
+                const struct nv_steer_row *r=&h->steering[i];J *row=object(&b);
+                str(&b,row,"interface",r->name);str(&b,row,"queue",r->queue);str(&b,row,r->tx?"xps_cpus":"rps_cpus",r->mask);append(&b,queues,row);
+            }
+            integer(&b,s,"queue_files_seen",true,h->steering_seen);integer(&b,s,"queue_files_reported",true,h->steering_count);
+        }else str(&b,s,"reason","unavailable_or_oversize");
+        field(&b,s,"irqs",irqs,true);field(&b,s,"queues",queues,true);field(&b,d,"steering",s,true);
+        num(&b,d,"steering_uptime_s",true,(double)h->source_ms/1000);
+    }else str(&b,d,"steering_omitted","combined_byte_budget");
+    if(extras){
+        J *freq=array(&b),*soft=object(&b);
+        const char *const keys[]={"scaling_cur_freq","scaling_min_freq","scaling_max_freq"};
+        for(unsigned i=0;i<h->freq_count;i++){
+            const struct nv_freq_row *r=&h->freq[i];J *row=object(&b);char name[16];
+            int n=snprintf(name,sizeof name,"policy%u",r->id);
+            if(n<=0||(size_t)n>=sizeof name){b.ok=false;break;}
+            str(&b,row,"policy",name);
+            for(unsigned k=0;k<3;k++)if(r->value[k].present)integer(&b,row,keys[k],true,r->value[k].value);
+            append(&b,freq,row);
+        }
+        for(unsigned i=0;i<NV_SOFTIRQ_TYPES;i++)if(h->softirq[i].present)counter(&b,soft,nv_softirq_names[i],true,h->softirq[i].value);
+        field(&b,d,"cpu_frequency",freq,true);field(&b,d,"cpu_softirq",soft,true);
+        num(&b,d,"diagnostic_uptime_s",true,(double)h->source_ms/1000);
+    }else str(&b,d,"kernel_detail_omitted","combined_byte_budget");
+    field(&b,o,"detail",d,true);
+    return finish(&b,o,15,out,cap,len);
+}
+bool nv_wire_hardware(const struct nv_meta *m,const struct nv_hardware *h,const struct nv_hardware *old,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!hardware_ok(h)||(old&&!hardware_ok(old))||h->source_ms!=m->source_ms)return false;
+    const unsigned limits[]={24,24,16,8,0};
+    for(unsigned i=0;i<sizeof limits/sizeof limits[0];i++){
+        enum wire_result r=hardware_detail(m,h,old,limits[i],i==0,i<2,out,cap,len);
+        if(r==WIRE_OK)return true;
+        if(r==WIRE_ERROR)return false;
+    }
+    return false;
+}

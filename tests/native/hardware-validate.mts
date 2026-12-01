@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {observationSchema} from '../../packages/shared/src/v2/wire';
+const r=readFileSync(0,'utf8').trim().split('\n').map(s=>observationSchema.parse(JSON.parse(s)));
+assert.equal(r.length,4);
+assert.deepEqual(r[0].detail.hardware.irq_rows[0].delta,[null,null]);
+assert.deepEqual(r[1].detail.hardware.irq_cpu_ids,[3,0]);
+assert.deepEqual(r[1].detail.hardware.irq_rows[0].delta,[5,10]);
+assert.deepEqual(r[1].detail.hardware.irq_rows[1].delta,[null,3]);
+assert.equal(r[1].detail.hardware.irq_rows[0].counts[1],'9007199254741003');
+assert.equal(r[1].detail.conntrack_events.counters.insert_failed,'8589934590');
+assert.equal(r[1].detail.cpu_softirq.NET_RX,'9007199254740994');
+assert.equal(r[1].detail.steering.queues[0].rps_cpus,'f');
+assert.equal(r[2].detail.steering_omitted,'combined_byte_budget');
+assert.equal(r[3].status,'unavailable');
+console.log('PASS native IRQ identity/reset, conntrack exact counters, steering, frequency and budget fallback');

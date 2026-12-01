@@ -8,6 +8,7 @@
 #include "routing.h"
 #include "services.h"
 #include "connectivity.h"
+#include "hardware.h"
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -76,6 +77,14 @@ int main(int argc,char **argv){
         int net=directory(argv[5]);struct nv_connectivity result;
         bool ok=nv_capture_connectivity(&cfg,net,argv[6],&result);
         if(net>=0)close(net);
+        return ok&&reply(&result,sizeof result)?0:1;
+    }
+    if(argc==5&&!strcmp(argv[1],"hardware")){
+        int proc=directory(argv[2]),net=directory(argv[3]),freq=directory(argv[4]);struct nv_hardware result;
+        bool ok=nv_capture_hardware(proc,net,freq,&result);
+        if(proc>=0)close(proc);
+        if(net>=0)close(net);
+        if(freq>=0)close(freq);
         return ok&&reply(&result,sizeof result)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"pressure")){
