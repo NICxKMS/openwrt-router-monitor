@@ -438,3 +438,5 @@ eight-cohort mutation-based run allocated 177,338,047 B candidate
 whole DB, with 16.222% raw reduction (fails gates). Ten x ten-minute
 clocked smoke passes exact expiry, replay, scopes, event caps and
 project guard checks; this sparse workload is not the allocation gate.
+
+At exact clean f28607e the full ten-day clocked command above completed: whole DB 209,131,199 -> 181,720,767 B, candidate raw 112,918,528 vs 129,425,408 B equal-info inline (12.754%, 178,293 rows, zero mismatches); both storage gates fail. All matched chart p95 and project/expiry/event checks pass. WAL 1,033,998,144 -> 911,321,432 B. Native autovac only once for observations in each variant; accelerated SQL time does not accelerate native autovacuum scheduling. See progress for exact query metrics and limitations.
