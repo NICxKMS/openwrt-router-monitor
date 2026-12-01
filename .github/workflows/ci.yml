@@ -11,7 +11,7 @@ permissions:
 jobs:
   verify:
     name: Required repository checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -21,9 +21,10 @@ jobs:
           version: 10.33.2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.22.1
+          node-version: 24.23.0
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+      - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
       - run: python3 -B -m unittest discover -s scripts/tests -v
       - run: pnpm preflight && pnpm test && pnpm typecheck
@@ -45,16 +46,22 @@ jobs:
         run: node tests/router/luci-browser.cjs
       - name: V2 embedded database and targeted tests
         run: pnpm test:v2
-      - name: Install native PostgreSQL test binaries
-        run: sudo apt-get install -y postgresql-16
+      - name: Install native PostgreSQL 17 test binaries
+        run: |
+          set -euo pipefail
+          # Ubuntu 26.04 ships PostgreSQL 18; use the official signed PGDG
+          # repository to match the deployed Supabase major version.
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-17 postgresql-client-17
       - name: V2 native transaction races (private socket-only fixture)
         run: |
           set -eu
-          "$NICX_PG_BIN/postgres" --version
+          "$NICX_PG_BIN/postgres" --version | grep -E '^postgres \(PostgreSQL\) 17\.'
           pnpm test:v2:postgres
         env:
-          NICX_PG_BIN: /usr/lib/postgresql/16/bin
-          NICX_PG_SHARE: /usr/share/postgresql/16
+          NICX_PG_BIN: /usr/lib/postgresql/17/bin
+          NICX_PG_SHARE: /usr/share/postgresql/17
       - name: V2 browser and accessibility fixture
         run: pnpm test:browser:v2
       - run: pnpm build
