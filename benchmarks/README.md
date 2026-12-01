@@ -5,10 +5,12 @@ Physical JIDU6111 measurements are recorded in [the initial short-run report](ji
 Copy `router-benchmark.sh` to `/tmp` on the router after installing the packages. Run comparable observation windows with telemetry stopped and enabled. The script itself is read-only and never changes routing, offload, Wi-Fi, services, debugfs, packages or credentials. Stop/start telemetry yourself in LuCI between runs; do not stop network services. Save results off the router before reboot.
 
 ```sh
-sh /tmp/router-benchmark.sh 120 baseline > /tmp/baseline.csv
+sh /tmp/router-benchmark.sh 120 baseline v1 > /tmp/baseline.csv
 # Enable telemetry in LuCI; wait for startup to finish.
-sh /tmp/router-benchmark.sh 120 telemetry > /tmp/telemetry.csv
+sh /tmp/router-benchmark.sh 120 telemetry v1 > /tmp/telemetry.csv
 ```
+
+For a matched V2 run, use the third argument `v2` (including the stopped baseline). It measures `v2/spool`, selected V2 state and the entire RAM namespace, identifies the running protocol from the process command line without printing it, and rejects mismatched or reset CPU windows. Missing allocation reads remain blank. This does not make a host fixture a physical-device benchmark.
 
 On the host:
 
