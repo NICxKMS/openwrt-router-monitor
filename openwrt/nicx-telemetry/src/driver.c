@@ -32,6 +32,7 @@ static void reset_baseline(struct nv_driver *d,unsigned code){
     if(code==1){d->have_cpu=false;d->cpu_valid=false;}
     if(code==3){d->have_traffic=false;d->have_clock=false;}
     if(code==4)d->have_pressure=false;
+    if(code==10)d->have_tasks=false;
 }
 static void child_done(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len){
     struct nv_driver *d=arg;
@@ -55,6 +56,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
             ok=nv_wire_pressure(&m,&pressure,d->have_pressure?&d->pressure:NULL,d->wire,sizeof d->wire,&n);
             d->pressure=pressure;d->have_pressure=true;
             if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
+    }else if(ok&&job->code==10&&len==sizeof(struct nv_tasks)){
+        const struct nv_tasks *tasks=data;source=tasks->source_ms;
+        if(sane_source(job,source)){
+            struct nv_meta m=meta(d,job,source,&proof);
+            ok=nv_wire_tasks(&m,tasks,d->have_tasks?&d->tasks:NULL,d->wire,sizeof d->wire,&n);
+            if(ok){d->tasks=*tasks;d->have_tasks=tasks->valid;result=publish(d,job,source,d->slow_publish,n);}
         }else ok=false;
     }else ok=false;
     if(!ok)reset_baseline(d,job->code);
@@ -115,6 +123,13 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         if(!nv_capture_temperature(d->src.zone,&source,&temp,&valid))break;
         struct nv_meta md=meta(d,job,source,&proof);
         ok=nv_wire_temperature(&md,valid,temp,d->wire,sizeof d->wire,&len);break;
+      }
+      case 10:{
+        if(!d->src.proc_path||d->src.proc_path[0]!='/')break;
+        char *args[]={(char *)d->src.helper,"process-cpu",(char *)d->src.proc_path,NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_tasks),child_done,d))return NV_START_ASYNC;
+        break;
       }
       case 12:{
         struct nv_conntrack ct;

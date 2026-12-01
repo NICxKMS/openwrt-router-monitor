@@ -2,11 +2,13 @@
 #include "pressure.h"
 #include "discovery.h"
 #include "child.h"
+#include "process-cpu.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
 
+_Static_assert(sizeof(struct nv_tasks)<=NV_CHILD_BYTES,"task reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_links)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
 static bool reply(const void *p,size_t len){
@@ -21,6 +23,12 @@ static bool reply(const void *p,size_t len){
 }
 static int directory(const char *p){return open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);}
 int main(int argc,char **argv){
+    if(argc==3&&!strcmp(argv[1],"process-cpu")){
+        int proc=directory(argv[2]);static struct nv_tasks tasks;
+        bool ok=nv_capture_tasks(proc,&tasks);
+        if(proc>=0)close(proc);
+        return ok&&reply(&tasks,sizeof tasks)?0:1;
+    }
     if(argc==2&&!strcmp(argv[1],"pressure")){
         int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");
         static char scratch[NV_PROC_SCRATCH_MAX];

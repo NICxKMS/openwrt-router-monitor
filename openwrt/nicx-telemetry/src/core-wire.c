@@ -426,3 +426,26 @@ bool nv_wire_pressure(const struct nv_meta *meta,const struct nv_pressure *p,con
     }
     return false;
 }
+
+bool nv_wire_tasks(const struct nv_meta *meta,const struct nv_tasks *now,const struct nv_tasks *old,char *out,size_t cap,size_t *len){
+    struct nv_task_cpu m;
+    if(!meta_ok(meta)||!now||now->source_ms!=meta->source_ms||!nv_tasks_measure(old,now,&m))return false;
+    struct builder b={.ok=true};
+    const char *status=m.status==NV_TASK_OBSERVED?"observed":m.status==NV_TASK_NO_COMPARABLE?"no_comparable_tasks":"baseline_unavailable";
+    J *o=base(&b,10,meta,false,0,m.status==NV_TASK_OBSERVED?"partial":"unavailable",true),*d=object(&b),*a=array(&b),*c=object(&b);
+    for(size_t i=0;i<m.reported;i++){
+        J *r=object(&b);
+        str(&b,r,"name",m.top[i].name);
+        integer(&b,r,"pid",true,m.top[i].pid);
+        num(&b,r,"cpu_pct",true,m.top[i].pct);
+        append(&b,a,r);
+    }
+    field(&b,d,"processes_cpu",a,true);
+    num(&b,d,"processes_uptime_s",true,(double)now->source_ms/1000);
+    str(&b,c,"status",status);
+    integer(&b,c,"scanned",true,m.scanned);integer(&b,c,"matched",true,m.matched);
+    integer(&b,c,"active",true,m.active);integer(&b,c,"reported",true,m.reported);
+    field(&b,c,"limited",json_object_new_boolean(m.limited),true);
+    field(&b,d,"process_cpu_coverage",c,true);field(&b,o,"detail",d,true);
+    return finish(&b,o,10,out,cap,len)==WIRE_OK;
+}

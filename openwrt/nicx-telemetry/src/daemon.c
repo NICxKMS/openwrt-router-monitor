@@ -191,7 +191,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!nv_scope_open(&d.scope,d.root,d.cfg.local.origin,d.cfg.local.device,boot,d.cfg.policies,now))goto early;
     struct nv_driver_sources src={.proc=dir(p->proc),.zone=dir(p->zone),.netfilter=dir(p->netfilter),
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
-        .helper=p->capture_helper,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
+        .proc_path=p->proc,.helper=p->capture_helper,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
         .adaptive_sampling=d.cfg.local.adaptive_sampling};
     (void)nv_load_offload(p->config,&src.offload);
     bool loop_ready=!uloop_init(),driver_ready=false,upload_ready=false,signal_ready=false;

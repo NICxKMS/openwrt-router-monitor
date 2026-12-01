@@ -6,12 +6,12 @@
 #include "readers.h"
 #include "governor.h"
 
-#define NV_CORE_MASK ((1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<11)|(1u<<15)|(1u<<16))
+#define NV_CORE_MASK ((1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<9)|(1u<<11)|(1u<<15)|(1u<<16))
 /* Borrowed fixed read-only descriptors and trusted local configuration.
  * helper is a native executable; no remote-controlled executable/argv. */
 struct nv_driver_sources {
     int proc,zone,netfilter,overlay,tmp;
-    const char *clock_proof,*helper,*ubus_socket,*net_class;
+    const char *clock_proof,*helper,*ubus_socket,*net_class,*proc_path;
     struct nv_offload offload;
     bool adaptive_sampling;
 };
@@ -25,6 +25,8 @@ struct nv_driver {
     struct nv_links traffic;
     struct nv_clock traffic_clock;
     struct nv_pressure pressure;
+    struct nv_tasks tasks;
+    bool have_tasks;
     bool have_cpu,have_traffic,have_clock,have_pressure,cpu_valid;
     struct nv_governor governor;
     double cpu_busy;
