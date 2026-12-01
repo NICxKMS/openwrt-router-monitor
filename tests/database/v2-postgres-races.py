@@ -878,11 +878,19 @@ class PostgreSQLRaces(unittest.TestCase):
             'device_live','collector_latest','structural_latest','diagnostic_requests','metric_rollups',
             'alert_rules','alert_incidents'})
         functions=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
-          'name',p.proname,'definer',p.prosecdef,'fixed_path',coalesce(p.proconfig @> array['search_path=pg_catalog'],false),
+          'name',p.proname,'signature',oidvectortypes(p.proargtypes),'definer',p.prosecdef,
+          'fixed_path',coalesce(p.proconfig @> array['search_path=pg_catalog'],false),
+          'public',exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.grantee=0 and a.privilege_type='EXECUTE'),
           'anon',has_function_privilege('anon',p.oid,'EXECUTE'),
+          'service',has_function_privilege('service_role',p.oid,'EXECUTE'),
           'owner',has_function_privilege('authenticated',p.oid,'EXECUTE')))
           from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='monitor_v2'"""))
-        self.assertTrue(all(not f['definer'] and f['fixed_path'] and not f['anon'] for f in functions),functions)
+        self.assertTrue(all(f['fixed_path'] and not f['anon'] and not f['public'] for f in functions),functions)
+        # The sole reviewed elevation is the owner- and generation-fenced
+        # full-device erase RPC. No arbitrary definer or overload is allowed.
+        definers=[f for f in functions if f['definer']]
+        self.assertEqual([(f['name'],f['signature'],f['owner'],f['service']) for f in definers],
+                         [('confirm_device_erase','uuid, uuid, uuid, bigint',False,True)])
         self.assertEqual({f['name'] for f in functions if f['owner']},{
             'stream_code','stream_name','tier_span','tier_bucket_end','tier_cutoff','billing_bounds',
             'traffic_summary','monthly_usage_summary','current_structure','diagnostic_status',
