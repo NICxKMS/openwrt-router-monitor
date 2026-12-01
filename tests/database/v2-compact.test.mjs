@@ -127,7 +127,7 @@ test('compact ownership filters live details and restricts receipt internals',as
 });
 
 test('billing retains exact contained sums and separately reports boundary and clock uncertainty',async()=>{
- const b=uuid(),g=uuid(),date=new Date(Date.now()-600000);
+ const b=uuid(),g=uuid(),date=new Date(Date.now()-3600000);
  const end=new Date(Math.floor(date.getTime()/900000)*900000);
  const observedAt=ms=>new Date(+end+ms).toISOString();
  const items=[
@@ -1023,4 +1023,91 @@ test('fresh boot-consistent clock evidence is required for calendar attribution;
  const summary=(await q('select monitor_v2.traffic_summary($1,$2,$3) result',[d,at(0),at(3600000)]))[0].result;
  assert.equal(summary.rx_bytes_exact,'20');assert.equal(summary.unallocated_all_retained.rx_bytes,'80');
  assert.equal(summary.unallocated_all_retained.rx_reported_interval_ms,'80000');
+});
+
+test('wall coverage unions reported overlaps across clock epochs, scopes and boots without changing byte totals',async()=>{
+ const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ const boundary=Math.floor((Date.now()-600000)/900000)*900000;
+ const at=ms=>new Date(boundary+ms).toISOString();
+ await q("insert into monitor_v2.devices values($1,$2,'wall coverage fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ const make=(items,bootId=b,producerId=g,anchor=boundary-12000)=>envelope(items,{device_id:d,boot_id:bootId,producer_id:producerId,sent_uptime_ms:Date.now()-anchor});
+ await register(make([]),key);
+ const row=(ifindex,rx,tx)=>({ifindex,rx_bytes_delta:rx,tx_bytes_delta:tx});
+ const first={...traffic(1,0,10000,'30','9'),interval_start_at:at(-12000),observed_at:at(-2000),detail:{clock_proof:proof(),uplinks:{wan:row(1,'10','3'),usbwan:row(2,'20','6')}}};
+ const second={...traffic(2,10000,20000,null,null),status:'partial',interval_start_at:at(-7000),observed_at:at(3000),detail:{clock_proof:proof(10000),uplinks:{wan:row(1,'7','2')}}};
+ const third={...traffic(3,20000,30000,'11',null),status:'partial',interval_start_at:at(3000),observed_at:at(13000),detail:{clock_proof:proof(20000)}};
+ const uncertain=traffic(4,30000,40000,'99','0');
+ const batch=make([first,second,third,uncertain]);const ack=await ingest(batch,key);
+ assert.ok(ack.items.every(i=>i.status==='stored'));assert.deepEqual(await ingest(batch,key),ack);
+ // Different boot has an independently admitted monotonic interval but
+ // overlaps the first boot's reported wall interval. Coverage must union.
+ const b2=uuid(),g2=uuid();
+ const reboot={...traffic(1,0,10000,'13','5'),interval_start_at:at(0),observed_at:at(10000),detail:{clock_proof:proof()}};
+ const next=make([reboot],b2,g2,boundary);
+ await register(next,key);assert.equal((await ingest(next,key)).items[0].status,'stored');
+ const summary=async(scope,from=-15000,to=15000)=>(await q('select monitor_v2.traffic_summary($1,$2,$3,$4) result',[d,at(from),at(to),scope]))[0].result;
+ const c=await summary('combined');
+ assert.deepEqual(c.wall_coverage,{elapsed_ms:'30000',rx_observed_wall_ms:'23000',tx_observed_wall_ms:'20000',rx_unconfirmed_ms:'7000',tx_unconfirmed_ms:'10000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false});
+ // Neither splitting nor unioning coverage changes the byte attribution.
+ assert.equal(c.rx_bytes_exact,null);
+ assert.equal(c.rx_possible_additional,'54');
+ const full=await summary('combined',-900000,900000);
+ assert.equal(full.rx_bytes_exact,'54');assert.equal(full.tx_bytes_exact,'14');
+ assert.equal(full.unallocated_all_retained.rx_bytes,'99');
+ const wan=await summary('wan');assert.equal(wan.wall_coverage.rx_observed_wall_ms,'15000');
+ assert.equal(wan.wall_coverage.tx_observed_wall_ms,'15000');
+ assert.equal((await summary('usbwan')).wall_coverage.rx_observed_wall_ms,'10000');
+ const clipped=await summary('combined',-1000,6000);
+ assert.equal(clipped.wall_coverage.rx_observed_wall_ms,'6000'); // gap [-1000,0)
+ assert.equal(clipped.wall_coverage.tx_observed_wall_ms,'6000');
+ const coverageOnly=await q("select rx_count,tx_count,rx_wall::text rx,tx_wall::text tx from monitor_v2.traffic_buckets where device_id=$1 and scope='wan' and bucket=$2",[d,at(0)]);
+ assert.deepEqual(coverageOnly,[{rx_count:0,tx_count:0,rx:'{[0,3000)}',tx:'{[0,3000)}'}]);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.deepEqual((await summary('combined')).wall_coverage,c.wall_coverage);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(summary('combined'),/device not owned/);
+});
+test('wall coverage cap is bounded, monotonic and conservatively disclosed; bytes are not capped',async()=>{
+ const d=uuid(),b=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'fragment cap fixture')",[d,owner]);
+ const anchor=Math.floor((Date.now()-3600000)/900000)*900000;
+ const at=ms=>new Date(anchor+ms).toISOString();
+ const account=async(start,end,rx,tx,scope='combined')=>q('select monitor_v2.account_traffic($1,$2,$3,$4,$5,$6,$7,$8,now(),$9)',[d,b,start,end,rx,tx,at(start),at(end),scope]);
+ for(let i=0;i<25;i++)await account(i*2000,i*2000+1000,'10',null);
+ const summary=async(from=0,to=900000)=>(await q('select monitor_v2.traffic_summary($1,$2,$3) result',[d,at(from),at(to)]))[0].result;
+ let v=await summary();
+ assert.equal(v.rx_bytes_exact,'250');assert.equal(v.tx_bytes_exact,null);
+ assert.equal(v.wall_coverage.rx_observed_wall_ms,'16000');
+ assert.equal(v.wall_coverage.tx_observed_wall_ms,'0');
+ assert.equal(v.wall_coverage.rx_fragment_limit,true);
+ assert.equal(v.wall_coverage.tx_fragment_limit,false);
+ assert.equal(v.wall_coverage.rx_unconfirmed_ms,'884000');
+ const count=async()=>(await q("select count(*)::int n from monitor_v2.traffic_buckets b cross join lateral unnest(b.rx_wall) where b.device_id=$1",[d]))[0].n;
+ assert.equal(await count(),16);
+ // Closing all gaps later can recover recorded coverage; sticky flag
+ // is conservative since previously dropped fragments are not remembered.
+ await account(0,50000,'3','0');
+ v=await summary();
+ assert.equal(v.rx_bytes_exact,'253');assert.equal(v.tx_bytes_exact,'0');
+ assert.equal(v.wall_coverage.rx_observed_wall_ms,'50000');assert.equal(v.wall_coverage.tx_observed_wall_ms,'50000');
+ assert.equal(v.wall_coverage.rx_fragment_limit,true);assert.equal(await count(),1);
+});
+test('reported wall coverage clips submillisecond boundaries and excludes future time',async()=>{
+ const d=uuid(),b=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'coverage clipping fixture')",[d,owner]);
+ const anchor=Math.floor((Date.now()-3600000)/900000)*900000;
+ const base=new Date(anchor).toISOString().slice(0,19);
+ await q('select monitor_v2.account_traffic($1,$2,0,1000,1,null,$3,$4,now())',[d,b,base+'.000500Z',base+'.999500Z']);
+ const summary=async(from,to)=>(await q('select monitor_v2.traffic_summary($1,$2,$3) result',[d,from,to]))[0].result.wall_coverage;
+ const v=await summary(base+'.000000Z',base+'.999900Z');
+ assert.equal(v.elapsed_ms,'999');assert.equal(v.rx_observed_wall_ms,'998');assert.equal(v.rx_unconfirmed_ms,'1');
+ const tiny=await summary(base+'.000100Z',base+'.000900Z');
+ assert.equal(tiny.elapsed_ms,'0');assert.equal(tiny.rx_observed_wall_ms,'0');
+ const future=await summary(new Date(Date.now()+86400000),new Date(Date.now()+172800000));
+ assert.equal(future.elapsed_ms,'0');assert.equal(future.rx_unconfirmed_ms,'0');
+ const old=await summary(new Date(Date.now()-402*86400000),new Date(Date.now()-401*86400000));
+ assert.equal(old.retention_limited,true);assert.equal(old.rx_observed_wall_ms,'0');
+ const elapsed=await summary(new Date(Date.now()-10000),new Date(Date.now()+86400000));
+ assert.ok(Number(elapsed.elapsed_ms)>=10000&&Number(elapsed.elapsed_ms)<20000);
 });

@@ -305,6 +305,29 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(summary['unallocated_all_retained']['rx_reported_interval_ms'],'10000')
         self.sql("set role authenticated;select monitor_v2.traffic_clock_valid('{}',0,10000)",role=False,error='permission denied')
 
+
+    def test_overlapping_reported_wall_time_unions_under_credential_lock(self):
+        anchor=datetime.fromisoformat(self.sql(f"select estimated_boot_at from monitor_v2.boot_anchors where device_id={literal(self.device)} and boot_id={literal(self.boot)}"))
+        anchor=anchor.replace(microsecond=anchor.microsecond//1000*1000)
+        epoch=uid()
+        first=self.batch()
+        first['items'][0].update(observed_at=(anchor+timedelta(seconds=10)).isoformat(),
+            interval_start_at=anchor.isoformat(),detail={'clock_proof':{'start_epoch':epoch,'end_epoch':epoch,'start_sync_ms':0,'end_sync_ms':0}})
+        second=self.batch()
+        second['items'][0].update(seq=2,source_ms=20000,interval_start_ms=10000,
+            observed_at=(anchor+timedelta(seconds=15)).isoformat(),interval_start_at=(anchor+timedelta(seconds=5)).isoformat(),
+            detail={'clock_proof':{'start_epoch':epoch,'end_epoch':epoch,'start_sync_ms':0,'end_sync_ms':0}})
+        a,b=self.race(self.ingest(first),self.ingest(second))
+        self.assertEqual(json.loads(a)['items'][0]['status'],'stored')
+        self.assertEqual(json.loads(b)['items'][0]['status'],'stored')
+        summary=json.loads(self.sql(f"select monitor_v2.traffic_summary({literal(self.device)},now()-interval '1 day',now()+interval '1 day')"))
+        self.assertEqual(summary['rx_bytes_exact'],'246')
+        self.assertEqual(summary['rx_reported_interval_ms'],'20000')
+        self.assertEqual(summary['wall_coverage']['rx_observed_wall_ms'],'15000')
+        self.assertEqual(summary['wall_coverage']['tx_observed_wall_ms'],'15000')
+        self.assertEqual(json.loads(self.sql(self.ingest(first))),json.loads(a))
+        self.sql("set role authenticated;select monitor_v2.coverage_merge('{}','{}')",role=False,error='permission denied')
+
     def test_maintenance_race_preserves_receipt_for_replay(self):
         batch = self.batch()
         ack = json.loads(self.sql(self.ingest(batch)))

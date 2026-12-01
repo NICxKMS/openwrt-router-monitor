@@ -93,3 +93,11 @@ it('validates clock provenance shape while permitting downgrade of stale evidenc
  for(const proof of [{...clock_proof,start_epoch:'invalid'},{...clock_proof,start_sync_ms:-1},{...clock_proof,end_sync_ms:'10000'},{...clock_proof,extra:true}])
   expect(observationSchema.safeParse({...traffic,detail:{clock_proof:proof}}).success).toBe(false);
 });
+
+import {wallCoverageSchema} from '../../packages/shared/src/v2/billing';
+it('validates wall coverage as exact nonnegative integer durations with reconciled gaps',()=>{
+ const v={elapsed_ms:'100000',rx_observed_wall_ms:'75000',tx_observed_wall_ms:'100000',rx_unconfirmed_ms:'25000',tx_unconfirmed_ms:'0',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ expect(wallCoverageSchema.safeParse(v).success).toBe(true);
+ for(const bad of [{...v,rx_observed_wall_ms:'100001'},{...v,tx_unconfirmed_ms:'1'},{...v,elapsed_ms:'invalid'},{...v,rx_observed_wall_ms:'-1'},{...v,tx_unconfirmed_ms:0},{...v,extra:true}])
+  expect(wallCoverageSchema.safeParse(bad).success).toBe(false);
+});

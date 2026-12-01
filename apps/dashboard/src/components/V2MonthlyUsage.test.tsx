@@ -69,3 +69,22 @@ it('reports clock-uncertain retained duration separately from selected period us
  expect(notice.textContent).toContain('download 1.0 h, upload <0.1 h');
  expect(notice.textContent).toContain('not a gap count for this period');
 });
+
+it('shows unique coverage independently of bytes and excludes future time from the denominator',async()=>{
+ const wall={elapsed_ms:'100000',rx_observed_wall_ms:'75000',tx_observed_wall_ms:'99999',rx_unconfirmed_ms:'25000',tx_unconfirmed_ms:'1',rx_fragment_limit:true,tx_fragment_limit:false,retention_limited:true};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:wall}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('Download: 75.00% of elapsed wall time reported');
+ expect(screen.getByText('Upload: 99.99% of elapsed wall time reported')).toBeTruthy();
+ expect(screen.getByText(/Future time is excluded/)).toBeTruthy();
+ expect(screen.getByText(/fragmented coverage exceeded/)).toBeTruthy();
+ expect(screen.getByText(/extends beyond the billing retention window/)).toBeTruthy();
+ expect(screen.getByText(/not verified uptime or proof of billing completeness/)).toBeTruthy();
+});
+it('does not show a percentage when the period has no elapsed time',async()=>{
+ const wall={elapsed_ms:'0',rx_observed_wall_ms:'0',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'0',tx_unconfirmed_ms:'0',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:wall}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('No elapsed time in this period.');
+ expect(screen.queryByLabelText('Download reported wall-time coverage')).toBeNull();
+});

@@ -24,6 +24,31 @@ export function reportedHours(value:string|undefined){
  const tenths=(ms+180000n)/360000n;
  return (tenths/10n).toLocaleString('en-IN')+'.'+String(tenths%10n)+' h';
 }
+function WallCoverage({value}:{value:Totals['wall_coverage']}){
+ if(!value)return <p className="small muted">Unique reported wall-time coverage unavailable.</p>;
+ const elapsed=BigInt(value.elapsed_ms);
+ function share(covered:string){
+  // Floor instead of rounding up: never turn near-complete into 100%.
+  return elapsed===0n?0:Number(BigInt(covered)*10000n/elapsed)/100;
+ }
+ return <section className="stack" aria-label="Reported wall-time coverage">
+  <strong>Reported wall-time coverage (lower bound)</strong>
+  {elapsed===0n?<p>No elapsed time in this period.</p>:<>
+   <p className="small muted">Elapsed period: {reportedHours(value.elapsed_ms)}. Future time is excluded.</p>
+   {(['rx','tx'] as const).map(direction=>{
+    const label=direction==='rx'?'Download':'Upload',known=direction==='rx'?value.rx_observed_wall_ms:value.tx_observed_wall_ms,unknown=direction==='rx'?value.rx_unconfirmed_ms:value.tx_unconfirmed_ms;
+    const percent=share(known);
+    return <div className="stack" key={direction}><span>{label}: {percent.toFixed(2)}% of elapsed wall time reported</span>
+     <progress max={100} value={percent} aria-label={label+' reported wall-time coverage'}/>
+     <span className="small muted">{reportedHours(known)} recorded · {reportedHours(unknown)} unconfirmed</span>
+    </div>;
+   })}
+  </>}
+  {(value.rx_fragment_limit||value.tx_fragment_limit)&&<p className="notice warn">Some fragmented coverage exceeded the storage limit. Recorded coverage is a conservative lower bound; measured byte totals are unaffected.</p>}
+  {value.retention_limited&&<p className="notice warn">This period extends beyond the billing retention window. Older observations may have expired.</p>}
+  <p className="small muted">Overlapping reported wall intervals count once. Unconfirmed time may include time before enrollment, offline or unavailable measurements, uncertain clocks and retention gaps. This is not verified uptime or proof of billing completeness.</p>
+ </section>;
+}
 function Usage({value}:{value:Totals}){
  return <>
   <div className="billing-total"><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
@@ -36,6 +61,7 @@ function Usage({value}:{value:Totals}){
    <div className="billing-breakdown"><div><span>Download</span><strong>{reportedHours(value.rx_reported_interval_ms)}</strong><span className="small muted">{value.rx_count==null?'Interval count unavailable':value.rx_count.toLocaleString()+' intervals'}</span></div><div><span>Upload</span><strong>{reportedHours(value.tx_reported_interval_ms)}</strong><span className="small muted">{value.tx_count==null?'Interval count unavailable':value.tx_count.toLocaleString()+' intervals'}</span></div></div>
    <p className="small muted">Sum of exactly attributed reported intervals only. Gaps, uncertain clocks and overlapping wall time can affect this number; it is not verified uptime or a completeness percentage.</p>
   </div>
+  <WallCoverage value={value.wall_coverage}/>
   {(value.rx_possible_additional!==null||value.tx_possible_additional!==null)&&<p className="notice warn">Possible additional boundary usage: download {decimalGB(value.rx_possible_additional)}, upload {decimalGB(value.tx_possible_additional)}. Exact attribution is unavailable.</p>}
  </>;
 }
@@ -92,6 +118,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
     <Usage value={summary.current}/>
     {scope==='combined'&&mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
     <div className="previous-billing"><span>Previous period ({summary.previous_start_date} → {summary.start_date})</span><strong>{decimalGB(combined(summary.previous.rx_bytes_exact,summary.previous.tx_bytes_exact))}</strong></div>
+    {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
     <p className="small muted">Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
     {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.quota_gb?.toString()??""});}}>Edit billing settings</Button>}

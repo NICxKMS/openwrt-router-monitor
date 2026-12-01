@@ -1,5 +1,16 @@
 -- Exact traffic ledger: accepted byte totals independent of raw/guard expiry.
 -- Load after compact-runtime.sql and before compact-ingest.sql.
+-- Wall coverage is distinct from byte totals and monotonic duration sums.
+-- Limit each 15-minute direction to 16 disjoint, millisecond-resolution
+-- spans. If a merge would exceed that bound, keep the existing coverage
+-- and mark the projection incomplete. Bytes are never shed by this cap.
+create function monitor_v2.coverage_merge(p_old int4multirange,p_new int4multirange) returns int4multirange
+language sql immutable strict security invoker set search_path=pg_catalog as $$
+ select case when (select count(*) from unnest(p_old+p_new))<=16 then p_old+p_new else p_old end
+$$;
+revoke execute on function monitor_v2.coverage_merge(int4multirange,int4multirange) from public,anon,authenticated;
+grant execute on function monitor_v2.coverage_merge(int4multirange,int4multirange) to service_role;
+
 create table monitor_v2.traffic_buckets (
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  bucket timestamptz not null,
@@ -10,6 +21,10 @@ create table monitor_v2.traffic_buckets (
  rx_covered_ms bigint not null default 0 check(rx_covered_ms>=0),
  tx_covered_ms bigint not null default 0 check(tx_covered_ms>=0),
  scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
+ rx_wall int4multirange not null default '{}' check(rx_wall <@ int4multirange(int4range(0,900000))),
+ tx_wall int4multirange not null default '{}' check(tx_wall <@ int4multirange(int4range(0,900000))),
+ rx_wall_limited boolean not null default false,
+ tx_wall_limited boolean not null default false,
  primary key(device_id,scope,bucket)
 );
 -- Preserve intervals crossing a bucket boundary; do not invent a uniform
@@ -56,7 +71,8 @@ create policy traffic_unallocated_owner on monitor_v2.traffic_unallocated for se
 -- interval endpoints; elapsed duration itself is monotonic.
 create function monitor_v2.account_traffic(p_device uuid,p_boot uuid,p_start bigint,p_end bigint,p_rx numeric,p_tx numeric,p_start_at timestamptz,p_end_at timestamptz,p_received timestamptz,p_scope text default 'combined') returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare duration_ms bigint:=p_end-p_start; start_at timestamptz; bucket_at timestamptz;
+declare duration_ms bigint:=p_end-p_start; start_at timestamptz; bucket_at timestamptz; last_bucket timestamptz;
+ contained boolean; lo integer; hi integer; span int4multirange;
 begin
  if p_end_at is null or p_start_at is null then
   insert into monitor_v2.traffic_unallocated values(p_device,(p_received at time zone 'UTC')::date,
@@ -68,19 +84,45 @@ begin
    rx_covered_ms=traffic_unallocated.rx_covered_ms+excluded.rx_covered_ms,tx_covered_ms=traffic_unallocated.tx_covered_ms+excluded.tx_covered_ms;
   return;
  end if;
+ -- Keep even internal service calls bounded: never iterate over an
+ -- invalid or unbounded wall-clock span.
+ if not isfinite(p_start_at) or not isfinite(p_end_at) or p_end_at<=p_start_at
+ or p_end_at-p_start_at>interval '1 hour 2 seconds' or duration_ms is null
+ or duration_ms not between 1 and 3600000 then
+  raise exception 'invalid coverage interval' using errcode='22023';
+ end if;
  start_at:=p_start_at;
- bucket_at:=date_bin(interval '15 minutes',p_end_at-interval '1 microsecond','2000-01-01 UTC'::timestamptz);
- if start_at>=bucket_at then
-  insert into monitor_v2.traffic_buckets values(p_device,bucket_at,
-   coalesce(p_rx,0),coalesce(p_tx,0),(p_rx is not null)::int,(p_tx is not null)::int,
-   case when p_rx is not null then duration_ms else 0 end,case when p_tx is not null then duration_ms else 0 end,p_scope)
+ last_bucket:=date_bin(interval '15 minutes',p_end_at-interval '1 microsecond','2000-01-01 UTC'::timestamptz);
+ contained:=start_at>=last_bucket;
+ if not contained then
+  insert into monitor_v2.traffic_boundary values(p_device,p_boot,p_start,start_at,p_end_at,duration_ms,p_rx,p_tx,p_scope);
+ end if;
+ -- Split ONLY the coverage projection at quarter-hour boundaries; never
+ -- proportionally split bytes. A crossing interval can create coverage-only
+ -- bucket rows with zero byte counts. Contained intervals use one upsert.
+ bucket_at:=date_bin(interval '15 minutes',start_at,'2000-01-01 UTC'::timestamptz);
+ while bucket_at<=last_bucket loop
+  lo:=ceil(extract(epoch from greatest(start_at,bucket_at)-bucket_at)*1000)::int;
+  hi:=floor(extract(epoch from least(p_end_at,bucket_at+interval '15 minutes')-bucket_at)*1000)::int;
+  span:=int4multirange(int4range(lo,greatest(lo,hi)));
+  insert into monitor_v2.traffic_buckets(device_id,bucket,rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms,scope,rx_wall,tx_wall)
+  values(p_device,bucket_at,
+   case when contained then coalesce(p_rx,0) else 0 end,case when contained then coalesce(p_tx,0) else 0 end,
+   (contained and p_rx is not null)::int,(contained and p_tx is not null)::int,
+   case when contained and p_rx is not null then duration_ms else 0 end,
+   case when contained and p_tx is not null then duration_ms else 0 end,p_scope,
+   case when p_rx is not null then span else '{}'::int4multirange end,
+   case when p_tx is not null then span else '{}'::int4multirange end)
   on conflict(device_id,scope,bucket) do update set
    rx_bytes=traffic_buckets.rx_bytes+excluded.rx_bytes,tx_bytes=traffic_buckets.tx_bytes+excluded.tx_bytes,
    rx_count=traffic_buckets.rx_count+excluded.rx_count,tx_count=traffic_buckets.tx_count+excluded.tx_count,
-   rx_covered_ms=traffic_buckets.rx_covered_ms+excluded.rx_covered_ms,tx_covered_ms=traffic_buckets.tx_covered_ms+excluded.tx_covered_ms;
- else
-  insert into monitor_v2.traffic_boundary values(p_device,p_boot,p_start,start_at,p_end_at,duration_ms,p_rx,p_tx,p_scope);
- end if;
+   rx_covered_ms=traffic_buckets.rx_covered_ms+excluded.rx_covered_ms,tx_covered_ms=traffic_buckets.tx_covered_ms+excluded.tx_covered_ms,
+   rx_wall=monitor_v2.coverage_merge(traffic_buckets.rx_wall,excluded.rx_wall),
+   tx_wall=monitor_v2.coverage_merge(traffic_buckets.tx_wall,excluded.tx_wall),
+   rx_wall_limited=traffic_buckets.rx_wall_limited or monitor_v2.coverage_merge(traffic_buckets.rx_wall,excluded.rx_wall)<>traffic_buckets.rx_wall+excluded.rx_wall,
+   tx_wall_limited=traffic_buckets.tx_wall_limited or monitor_v2.coverage_merge(traffic_buckets.tx_wall,excluded.tx_wall)<>traffic_buckets.tx_wall+excluded.tx_wall;
+  bucket_at:=bucket_at+interval '15 minutes';
+ end loop;
 end $$;
 revoke execute on function monitor_v2.account_traffic(uuid,uuid,bigint,bigint,numeric,numeric,timestamptz,timestamptz,timestamptz,text) from public,anon,authenticated;
 grant execute on function monitor_v2.account_traffic(uuid,uuid,bigint,bigint,numeric,numeric,timestamptz,timestamptz,timestamptz,text) to service_role;
@@ -91,10 +133,10 @@ grant execute on function monitor_v2.account_traffic(uuid,uuid,bigint,bigint,num
 -- distinguish no observations from valid zero traffic.
 create function monitor_v2.traffic_summary(p_device uuid,p_from timestamptz,p_to timestamptz,p_scope text default 'combined') returns jsonb
 language plpgsql stable security invoker set search_path=pg_catalog as $$
-declare result jsonb;
+declare result jsonb; coverage jsonb; elapsed_end timestamptz; elapsed_ms bigint; rx_ms bigint; tx_ms bigint; rx_limited boolean; tx_limited boolean;
 begin
  if p_scope is null or p_scope not in ('combined','wan','usbwan') then raise exception 'invalid traffic scope' using errcode='22023';end if;
- if p_from is null or p_to is null or p_from>=p_to or p_to-p_from>interval '401 days' then raise exception 'invalid billing range';end if;
+ if p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>interval '401 days' then raise exception 'invalid billing range';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device) then raise exception 'device not owned' using errcode='42501';end if;
  with candidates as (
   select rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms,
@@ -121,7 +163,29 @@ begin
    'rx_count',coalesce(sum(rx_count),0),'tx_count',coalesce(sum(tx_count),0),
    'rx_reported_interval_ms',coalesce(sum(rx_covered_ms),0)::text,'tx_reported_interval_ms',coalesce(sum(tx_covered_ms),0)::text)
    from monitor_v2.traffic_unallocated where device_id=p_device and scope=p_scope)) into result from candidates;
- return result;
+ -- Clip to elapsed wall time, not future calendar days. Missing
+ -- coverage includes time before enrollment, offline/unsupported sources,
+ -- retention expiry, rounding, and cap losses; it is NOT proven downtime.
+ elapsed_end:=greatest(p_from,least(p_to,statement_timestamp()));
+ elapsed_ms:=floor(extract(epoch from elapsed_end-p_from)*1000)::bigint;
+ select coalesce(sum((select sum(upper(r)-lower(r)) from unnest(b.rx_wall*c.clip) r)),0)::bigint,
+        coalesce(sum((select sum(upper(r)-lower(r)) from unnest(b.tx_wall*c.clip) r)),0)::bigint,
+        coalesce(bool_or(b.rx_wall_limited),false),coalesce(bool_or(b.tx_wall_limited),false)
+ into rx_ms,tx_ms,rx_limited,tx_limited
+ from monitor_v2.traffic_buckets b
+ cross join lateral (
+  select ceil(extract(epoch from greatest(p_from,b.bucket)-b.bucket)*1000)::int lo,
+         floor(extract(epoch from least(elapsed_end,b.bucket+interval '15 minutes')-b.bucket)*1000)::int hi
+ ) limits
+ cross join lateral (select int4multirange(int4range(limits.lo,greatest(limits.lo,limits.hi))) clip) c
+ where b.device_id=p_device and b.scope=p_scope and elapsed_end>p_from
+  and b.bucket>=p_from-interval '15 minutes' and b.bucket<elapsed_end and b.bucket+interval '15 minutes'>p_from;
+ coverage:=jsonb_build_object('elapsed_ms',elapsed_ms::text,
+  'rx_observed_wall_ms',rx_ms::text,'tx_observed_wall_ms',tx_ms::text,
+  'rx_unconfirmed_ms',greatest(0,elapsed_ms-rx_ms)::text,'tx_unconfirmed_ms',greatest(0,elapsed_ms-tx_ms)::text,
+  'rx_fragment_limit',rx_limited,'tx_fragment_limit',tx_limited,
+  'retention_limited',p_from<statement_timestamp()-interval '400 days');
+ return result||jsonb_build_object('wall_coverage',coverage);
 end $$;
 revoke execute on function monitor_v2.traffic_summary(uuid,timestamptz,timestamptz,text) from public,anon;
 grant execute on function monitor_v2.traffic_summary(uuid,timestamptz,timestamptz,text) to authenticated,service_role;
