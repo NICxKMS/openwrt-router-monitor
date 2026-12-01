@@ -108,3 +108,16 @@ wall adjustments and unusually delayed registration may affect
 attribution; actual hardware validation is required. Legacy log
 timestamp behavior is unchanged. Retained uncertain durations are
 interval sums, not unique wall-clock coverage or selected-month gaps.
+
+### V2 unique wall coverage limitations
+
+The 0149ea5 candidate unions reported wall intervals with inward
+millisecond rounding and a 16-fragment cap per direction per scope
+bucket. Fragmentation can understate coverage; the sticky flag
+discloses that limitation without changing byte totals. The elapsed
+denominator includes time before enrollment and absent or unsupported
+uplinks; unconfirmed duration is not proof of downtime or lost bytes.
+Reported clock evidence is not external attestation. A static native
+400-day, three-scope fixture used 24.56 MB for contiguous coverage
+and 70.62 MB with maximum fragmentation, including billing bucket
+indexes, not entire database storage or steady-state bloat.

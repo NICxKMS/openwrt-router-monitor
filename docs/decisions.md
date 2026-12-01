@@ -137,3 +137,16 @@ unallocated ledger durations, expose them separately from the selected
 billing period and avoid claiming unique coverage. Keep V1 log marker
 behavior separate. Clock attestation, concurrent event ordering, delayed
 registration tolerance and actual-router cadence are still open gates.
+
+### V2 unique reported wall-time coverage — 2026-12-01
+
+Store directional, bucket-relative millisecond multiranges in existing
+billing buckets rather than retain an unbounded per-observation wall
+history. Union overlapping intervals across boots; split only coverage
+at quarter-hour boundaries. Cap at 16 disjoint ranges per direction,
+preserve previous coverage when a merge exceeds the cap and disclose
+the limitation. Do not reduce exact byte totals or invent missing data.
+Clip the denominator to elapsed calendar time and distinguish
+unconfirmed time from verified downtime. Accept the measured static
+allocation trade-off provisionally; worst-case fragmentation and
+steady-state write/WAL costs remain storage-budget gates.

@@ -87,3 +87,13 @@ Production schema and separate offline data migration completed after verified l
 - [ ] Unique wall-clock coverage and gap bounds, physical-router NTP
   cadence/ordering/clock discontinuity validation, external attestation
   limitations and hosted acceptance.
+
+### V2 wall-coverage checkpoint
+
+- [x] Bounded directional wall-time union per scope, overlap handling
+  across boots, bucket-boundary clipping, explicit storage limitations.
+- [x] Elapsed-period denominator and unconfirmed-time reporting with
+  owner-only reads and byte totals unchanged.
+- [x] Static native 400-day billing bucket allocation and read benchmark.
+- [ ] Sustained churn, WAL/vacuum, physical device and hosted validation;
+  distinguish specific causes of unconfirmed measurement gaps.

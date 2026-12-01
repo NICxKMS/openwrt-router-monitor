@@ -204,3 +204,21 @@ selected-period loss or unique wall-clock coverage metric. These bounds
 and actual NTP event cadence require router testing; source-reported
 evidence is not external attestation. Legacy log clock behavior is
 unchanged. Coordinate the experimental router and Worker/schema upgrade.
+
+### Unique reported wall-time coverage
+
+Quarter-hour billing buckets retain bounded, per-direction integer
+millisecond multiranges for each existing traffic scope. Overlapping
+reported wall intervals merge; intervals crossing a bucket boundary
+split only for coverage, not byte attribution. Fractional endpoints
+round inward. Each direction admits at most 16 disjoint ranges per
+bucket; a merge exceeding the cap retains the existing projection and
+sets a sticky limitation flag. Byte totals remain independent.
+The owner summary returns wall_coverage with elapsed time (future
+excluded), recorded and unconfirmed milliseconds, fragmentation flags
+and a retention flag. These are lower-bound reported wall intervals,
+not verified uptime or ISP-meter completeness. Missing or old
+aggregate-only intervals cannot be reconstructed. The same billing
+retention policy applies to the coverage projection. No new telemetry
+stream, upload request or database table. The experimental schema and
+dashboard must be upgraded together before V2 deployment.

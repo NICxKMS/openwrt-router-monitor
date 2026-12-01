@@ -145,3 +145,16 @@ Two-hour synthetic dual-uplink workload used 4668 observations,
 120 requests, 3714146 serialized bytes, 3694592 allocated relation
 bytes and no unallocated rows for valid synthetic evidence. No
 production migration, physical NTP validation or hosted acceptance.
+
+### V2 unique wall-time coverage — 2026-12-01
+
+Implementation 0149ea5: 185 router, 261 application, 62 embedded SQL,
+14 native PostgreSQL 18.6 and two mocked browser tests passed (524
+distinct executions). Typecheck, both builds, Worker dry run, preflight
+and diff checks passed. Tests cover overlapping reported intervals,
+clock epochs and boots, directional scope, cap/bridge behavior,
+boundary clipping, fractional endpoint rounding and elapsed denominator.
+The native lock race preserves exact byte totals while unioning time.
+Static 400-day three-scope benchmark: 115200 rows, empty coverage
+21872640 bytes, contiguous 24559616 bytes, maximum 16 fragments
+70615040 bytes. Not hosted, router, WAL or steady-state evidence.

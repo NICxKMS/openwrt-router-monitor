@@ -284,3 +284,17 @@ node --import tsx benchmarks/benchmark-v2-ingest.ts 120 <native-fixture.json> --
 Use isolated sequential runs and sufficiently long churn/maintenance
 cycles for a capacity or latency claim. The two-hour checkpoint
 preserves request and observation counts but is not a steady-state test.
+
+### V2 native wall-coverage allocation
+
+Use the same NICX_PG_BIN, optional NICX_PG_SHARE and LD_LIBRARY_PATH
+as the native PostgreSQL tests, then run:
+
+    python3 benchmarks/benchmark-v2-coverage.py
+
+The harness creates a private temporary socket-only cluster. It inserts
+400 days of synthetic quarter-hour buckets across all three scopes for
+empty, contiguous and 16-fragment coverage. Reports table/index
+allocation after vacuum/analyze and median owner query timings including
+psql startup. It does not measure a deployed database, ingest churn,
+WAL, or whole-project free-tier capacity.
