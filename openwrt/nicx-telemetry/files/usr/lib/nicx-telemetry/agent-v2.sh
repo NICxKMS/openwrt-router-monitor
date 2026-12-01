@@ -1473,6 +1473,26 @@ v2_structural_finish() {
     v2_structural_emit_or_loss cadence "$payload" || return 1
 }
 
+# Validate the fixed Worker response shape. Server-side expiry uses the
+# authoritative clock; an unsynchronized router must not invent UTC.
+v2_parse_diagnostic_poll() (
+    local keys type id kind expires key
+    parse_json_file "$STATE/response" || return 1
+    json_get_keys keys;set -- $keys;[ "$#" -eq 1 ] && [ "$1" = request ] || return 1
+    json_get_type type request;[ "$type" = object ] || return 1
+    json_select request || return 1
+    json_get_keys keys;set -- $keys;[ "$#" -eq 3 ] || return 1
+    for key in id kind expires_at;do
+      json_get_type type "$key";[ "$type" = string ] || return 1
+    done
+    json_get_var id id;json_get_var kind kind;json_get_var expires expires_at
+    case "$id" in *[!0-9a-fA-F-]*)return 1;;esac
+    printf '%s\n' "$id" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' || return 1
+    case "$kind" in system|ppe|edma);;*)return 1;;esac
+    case "$expires" in *[!0-9TZ:+.-]*)return 1;;esac
+    printf '%s\n' "$expires" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$' || return 1
+    printf '%s %s\n' "$id" "$kind"
+)
 # Poll only following successful transport, with explicit local opt-in.
 # Restore the immutable upload acknowledgement even if polling fails.
 v2_after_upload() {
@@ -1486,8 +1506,9 @@ v2_after_upload() {
     mv "$STATE/response" "$STATE/upload-response" || return 1
     printf '{"schema_version":2,"device_id":"%s","boot_id":"%s","producer_id":"%s","uptime_ms":%s}\n' "$device_id" "$boot_id" "$producer_id" "$now_ms" > "$STATE/diagnostic-poll"
     if v2_send diagnostic-poll "$STATE/diagnostic-poll";then
-      id=$(jsonfilter -i "$STATE/response" -e '@.request.id' 2>/dev/null)
-      kind=$(jsonfilter -i "$STATE/response" -e '@.request.kind' 2>/dev/null)
+      local job=''
+      job=$(v2_parse_diagnostic_poll) || job=''
+      id=${job%% *};kind=${job#* }
       [ ! -r "$STATE/diagnostic-seen" ] || read -r seen seen_file < "$STATE/diagnostic-seen"
       case "$seen_file" in ''|*[!0-9a-z_.-]*|*..*)seen='';;esac
       if v2_diagnostic_consent && valid_uuid "$id" && { [ "$id" != "$seen" ] || [ ! -f "$STATE/spool/$seen_file" ]; };then
@@ -1506,8 +1527,16 @@ v2_after_upload() {
 # On-demand system diagnostics are cumulative-only: the periodic IRQ
 # baseline and steering/hardware caches belong to the scheduled collector.
 v2_system_capture_cleanup() {
-    local work="$STATE/diagnostic-system"
+    local work="$STATE/diagnostic-system" scratch
+    [ ! -L "$work" ] || return 1
     [ -d "$work" ] || return 0
+    # Only V2 owns this private directory. A killed Qualcomm reader may
+    # leave its bounded raw debugfs file; do not remove unrelated RPC work.
+    for scratch in "$work"/qualcomm.*;do
+      [ -d "$scratch" ] || continue
+      [ ! -L "$scratch" ] || return 1
+      rm -f "$scratch/raw" && rmdir "$scratch" || return 1
+    done
     rm -f "$work/irq.previous" "$work/irq.previous.new" "$work/irq.json" \
       "$work/hardware.new" "$work/hardware.json" "$work/hardware.dirty" \
       "$work/steering.new" "$work/steering.json" "$work/steering.dirty" || return 1
@@ -1523,6 +1552,16 @@ v2_capture_system() (
     collect_hardware_detail && [ -s "$STATE/hardware.json" ] || return 1
     head -c 12001 "$STATE/hardware.json"
 )
+v2_capture_qualcomm() (
+    local parent="$STATE" kind="$1"
+    v2_system_capture_cleanup || return 1
+    mkdir -m 700 "$parent/diagnostic-system" || return 1
+    trap 'STATE="$parent";v2_system_capture_cleanup' EXIT
+    trap 'exit 1' INT TERM
+    STATE="$parent/diagnostic-system"
+    . "$LIB/qualcomm-snapshot.sh"
+    collect_qualcomm_snapshot "$kind"
+)
 v2_capture_diagnostic() {
     local id kind cost raw_cost
     v2_diagnostic_consent || return 1
@@ -1533,8 +1572,7 @@ v2_capture_diagnostic() {
       system)
         v2_capture_system > "$STATE/diagnostic-capture.new" || rm -f "$STATE/diagnostic-capture.new";;
       ppe|edma)
-        . "$LIB/qualcomm-snapshot.sh"
-        (ulimit -f 32;collect_qualcomm_snapshot "$kind") > "$STATE/diagnostic-capture.new" 2>/dev/null || rm -f "$STATE/diagnostic-capture.new";;
+        (ulimit -f 32;v2_capture_qualcomm "$kind") > "$STATE/diagnostic-capture.new" 2>/dev/null || rm -f "$STATE/diagnostic-capture.new";;
       *)return 1;;
     esac
     if [ ! -s "$STATE/diagnostic-capture.new" ] ||
@@ -1542,6 +1580,12 @@ v2_capture_diagnostic() {
        ! { cost=$(json_budget_bytes "$STATE/diagnostic-capture.new") && v2_uint "$cost" && [ "$cost" -le 15000 ]; } ||
        ! parse_json_file "$STATE/diagnostic-capture.new";then
       printf '{"status":"unavailable_or_oversize"}\n' > "$STATE/diagnostic-capture.new" || return 1
+    fi
+    # Do not publish a captured body if the saved consent changed during
+    # collection or if the job disappeared/replaced before completion.
+    if ! v2_diagnostic_consent || [ "$(cat "$STATE/diagnostic-job" 2>/dev/null)" != "$id $kind" ];then
+      rm -f "$STATE/diagnostic-capture.new"
+      return 1
     fi
     mv "$STATE/diagnostic-capture.new" "$STATE/diagnostic-capture"
 }

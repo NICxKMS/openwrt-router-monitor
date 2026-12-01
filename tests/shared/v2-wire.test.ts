@@ -225,6 +225,14 @@ it('accepts only source-matched bounded Qualcomm diagnostic projections',()=>{
   Object.assign(v.detail.snapshot.sources.rx_ring_stats.rows[0],change);
   expect(observationSchema.safeParse(v).success).toBe(false);
  }
+ for(const status of ['deadline_exceeded','report_budget_exceeded']){
+  const limited=structuredClone(good) as any;
+  limited.detail.snapshot.sources.rx_ring_stats={status,rows:[]};
+  expect(observationSchema.safeParse(limited).success).toBe(true);
+  expect(observationSchema.safeParse({...limited,detail:sanitizeCollectorDetail('diagnostics',limited.detail)}).success).toBe(true);
+  limited.detail.snapshot.sources.rx_ring_stats.rows=good.detail.snapshot.sources.rx_ring_stats.rows;
+  expect(observationSchema.safeParse(limited).success).toBe(false);
+ }
  expect(observationSchema.safeParse({...good,detail:{...good.detail,kind:'system'}}).success).toBe(false);
  expect(observationSchema.safeParse({...good,detail:{...good.detail,snapshot:{raw:'private config'}}}).success).toBe(false);
  const system={...good,detail:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10}}};
@@ -274,7 +282,7 @@ it('accepts only actual iw PHY projection and matches log class to severity',()=
  expect(observationSchema.safeParse({...log,detail:{...log.detail,severity:4,first_at:'2026-12-01T00:00:01Z',last_at:'2026-12-01T00:00:00Z'}}).success).toBe(false);
 });
 it('redacts alternate log credential forms and keeps session uncertainty separate',()=>{
- for(const message of ['refresh_token=fixture','SSID=private-network','ghp_fixture','sb_secret_fixture','BEGIN RSA PRIVATE KEY']){
+ for(const message of ['refresh_token=fixture','SSID=private-network','ghp_fixture','sb_secret_fixture','BEGIN RSA PRIVATE KEY','AKIA'+'A'.repeat(16),'AIza'+'A'.repeat(35),'sk_live_fixture','npm_fixture','ssh-ed25519 AAAAfixture','ftp://private.example/path','admin@private.example','password is fixture']){
   const cleaned=sanitizeCollectorDetail('logs',{severity:5,service:'kernel',message});
   expect(cleaned.message).toBe('[credential-bearing log redacted]');
  }

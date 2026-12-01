@@ -1305,7 +1305,7 @@ v2_after_upload || exit 95
 test ! -e "$STATE/diagnostic-job" || exit 96
 remote_v2_diagnostics=1
 v2_now(){ now_ms=120000; }
-v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system"}}\n' > "$STATE/response"; }
+v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system","expires_at":"2026-12-01T11:00:00Z"}}\n' > "$STATE/response"; }
 v2_after_upload || exit 97
 cat "$STATE/response"
 cat "$STATE/diagnostic-job"
@@ -1315,6 +1315,46 @@ v2_after_upload || exit 98
 cat "$STATE/response"
 """)
         self.assertEqual(result.splitlines(),['{"fixture":"ack"}','00000000-0000-4000-8000-000000000099 system','{"fixture":"ack"}'])
+
+    def test_diagnostic_poll_rejects_malformed_or_extra_claim_fields(self):
+        job={'id':'00000000-0000-4000-8000-000000000099','kind':'system','expires_at':'2026-12-01T11:00:00+00:00'}
+        cases=[{'request':None}, {'request':{**job,'command':'fixture'}},
+               {'request':{**job,'kind':'arbitrary'}}, {'request':{**job,'id':'------------------------------------'}},
+               {'request':{**job,'id':job['id']+'\nextra'}},
+               {'request':{**job,'expires_at':42}}, {'request':{**job,'expires_at':'not-a-time'}},
+               {'request':job,'other':True}, {'request':{'id':job['id'],'kind':'system'}}]
+        for bad in cases:
+            (self.state/'fixture-poll').write_text(json.dumps(bad))
+            self.shell(r"""
+remote_v2_diagnostics=1
+printf '{"fixture":"ack"}\n' > "$STATE/response"
+rm -f "$STATE/diagnostic-poll-at"
+v2_now(){ now_ms=120000; }
+v2_send(){ cp "$STATE/fixture-poll" "$STATE/response"; }
+v2_after_upload || exit 1
+test ! -e "$STATE/diagnostic-job" || exit 2
+grep -q '"fixture":"ack"' "$STATE/response" || exit 3
+""")
+        (self.state/'fixture-poll').write_text(json.dumps({'request':job}))
+        self.shell(r"""
+remote_v2_diagnostics=1
+v2_now(){ now_ms=180000; }
+v2_send(){ cp "$STATE/fixture-poll" "$STATE/response"; }
+v2_after_upload || exit 1
+test -s "$STATE/diagnostic-job" || exit 2
+""")
+
+    def test_v2_log_reader_suppresses_alternate_private_content(self):
+        awk=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+        prefix='Wed Nov 25 10:00:00 2026 daemon.err '
+        messages=['AKIA'+'A'*16,'AIza'+'A'*35,'sk_live_fixture','npm_fixture',
+                  'ssh-ed25519 AAAAfixture','ftp://private.example/path','admin@private.example']
+        data=''.join(prefix+'kernel: '+m+'\n' for m in messages)
+        data+=prefix+'DNSMASQ: private.example\n'+prefix+'kernel: ordinary queue failure\n'
+        r=subprocess.run(awk+['-v','private_v2=1','-v','no_wall=1','-v','threshold=7','-v','uptime=50','-f',str(test_envelope.LIB/'logs.awk')],input=data,text=True,capture_output=True,check=True)
+        rows=[json.loads(x) for x in r.stdout.splitlines()]
+        self.assertEqual(sum(x['count'] for x in rows),len(messages)+1)
+        self.assertEqual({x['message'] for x in rows},{'[credential-bearing log redacted]','ordinary queue failure'})
 
     def test_diagnostic_publication_witness_prevents_restart_recapture(self):
         self.shell(r"""
@@ -1333,7 +1373,7 @@ v2_finish_diagnostic
 remote_v2_diagnostics=1
 printf '{"fixture":"ack"}\n' > "$STATE/response"
 v2_now(){ now_ms=120000; }
-v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system"}}\n' > "$STATE/response"; }
+v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system","expires_at":"2026-12-01T11:00:00Z"}}\n' > "$STATE/response"; }
 v2_after_upload || exit 241
 test ! -e "$STATE/diagnostic-job" || exit 242
 # Missing witness after privacy/eviction does not pretend delivery.
@@ -1501,6 +1541,113 @@ v2_capture traffic || exit 234
             "for(const i of JSON.parse(readFileSync(0,'utf8')))observationSchema.parse(i);"],
             input=json.dumps(list(items.values())),text=True,capture_output=True,cwd=root,timeout=20)
         self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_interrupted_qualcomm_capture_cleans_only_owned_raw_scratch(self):
+        self.shell(r"""
+mkdir -p "$STATE/diagnostic-system/qualcomm.fixture" "$STATE/qualcomm.rpc"
+printf 'private raw input\n' > "$STATE/diagnostic-system/qualcomm.fixture/raw"
+printf 'unrelated local rpc\n' > "$STATE/qualcomm.rpc/raw"
+""")
+        self.shell(r"""
+test ! -e "$STATE/diagnostic-system" || exit 1
+test -s "$STATE/qualcomm.rpc/raw" || exit 2
+""")
+
+    def test_diagnostic_capture_rechecks_consent_and_job_after_read(self):
+        for action in ('touch "$STATE/fixture-consent-off"',
+                       'printf "00000000-0000-4000-8000-000000000098 system\n" > "$STATE/diagnostic-job"'):
+            self.shell(r"""
+remote_v2_diagnostics=1
+rm -f "$STATE/fixture-consent-off"
+printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
+v2_capture_system(){
+ printf '{"status":"unavailable_or_oversize"}\n'
+ """+action+r"""
+}
+v2_capture_diagnostic && exit 1
+test ! -e "$STATE/diagnostic-capture" && test ! -e "$STATE/diagnostic-capture.new" || exit 2
+""")
+
+    def test_qualcomm_source_deadline_round_trips_actual_bounded_report(self):
+        fixture=self.state/'fixture-edma/edma/stats'
+        fixture.mkdir(parents=True)
+        (fixture/'rx_ring_stats').write_text('rxfill[20]:alloc_failed = 0\nrxfill[20]:page_alloc_failed = 1\n')
+        snapshot=json.loads(self.shell(r"""
+. "$LIB/qualcomm-snapshot.sh"
+tick=0
+uptime_now(){ tick=$((tick+5));uptime=$tick; }
+collect_qualcomm_snapshot edma "$STATE/fixture-edma"
+"""))
+        self.assertEqual(snapshot['sources']['rx_ring_stats']['status'],'observed')
+        self.assertEqual(snapshot['sources']['tx_ring_stats']['status'],'deadline_exceeded')
+        self.assertEqual(snapshot['sources']['err_stats']['rows'],[])
+        root=Path(__file__).resolve().parents[2]
+        item={'stream':'diagnostics','seq':1,'policy_revision':1,'source_ms':30000,
+              'interval_start_ms':None,'observed_at':None,'status':'valid',
+              'detail':{'kind':'edma','request_id':'11111111-1111-4111-8111-111111111111','snapshot':snapshot}}
+        r=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';const i=JSON.parse(readFileSync(0,'utf8'));"
+            "observationSchema.parse(i);observationSchema.parse({...i,detail:sanitizeCollectorDetail(i.stream,i.detail)});"],
+            cwd=root,input=json.dumps(item),text=True,capture_output=True,timeout=20)
+        self.assertEqual(r.returncode,0,r.stderr)
+
+    def test_dense_qualcomm_capture_stays_bounded_through_spool_and_wire(self):
+        fixture=self.state/'fixture-qualcomm'
+        stats=fixture/'edma/stats'
+        stats.mkdir(parents=True)
+        maximum='18446744073709551615'
+        for name,scope,fields in (
+                ('rx_ring_stats','rxdesc',('src_port_inval','src_port_inval_type','src_port_inval_netdev')),
+                ('tx_ring_stats','txcmpl',('invalid_buffer','errors','desc_with_more_bit','no_pending_desc'))):
+            (stats/name).write_text(''.join(f'{scope}[{i}]:{field} = {maximum}\n' for i in range(64) for field in fields))
+        (stats/'err_stats').write_text(''.join(f'{field} = {maximum}\n' for field in
+            ('axi read error','axi write error','Rx descriptor fifo full','Rx buffer size error',
+             'Tx SRAM full','Tx data length error','Tx timeout','Tx completion buffer full')))
+        for name,sections in {
+            'bm':[('BM SILENT_DROP:','port','4294967295'),('BM OVERFLOW_DROP:','port','4294967295'),('BM USED/REACT:','port','2047/511')],
+            'parse':[('PARSE TPRX/IPRX:','port','4294967295/4294967295')],
+            'port_rx':[('PORT RX/RX_DROP:','port','4294967295/4294967295'),('VPORT RX/RX_DROP:','port','4294967295/4294967295')],
+            'vlan_rx':[('VLAN RX:','vsi','4294967295')],
+            'l2_forward':[('L2 RX/RX_DROP:','vsi','4294967295/4294967295')],
+            'vlan_tx':[('VLAN TX:','vsi','4294967295')],
+            'port_tx':[('VPORT TX/TX_DROP:','port','4294967295/4294967295'),('PORT TX/TX_DROP:','port','4294967295/4294967295')],
+            'qm':[('QUEUE TX/PEND/DROP:','queue','4294967295/8191/4294967295')]
+        }.items():
+            (fixture/name).write_text('\n'.join(label+' '+' '.join(f'{value}({idx}={i})' for i in range(64)) for label,idx,value in sections)+'\n')
+        (fixture/'cpu_code').write_text('CPU CODE: '+' '.join(f'4294967295(cpucode:{i})' for i in range(256))+'\n')
+        lib=self.state/'fixture-lib';lib.mkdir()
+        for path in test_envelope.LIB.iterdir():
+            if path.name!='qualcomm-snapshot.sh':(lib/path.name).symlink_to(path)
+        source=(test_envelope.LIB/'qualcomm-snapshot.sh').read_text()
+        (lib/'qualcomm-snapshot.sh').write_text(source.replace('/sys/kernel/debug/ppe',str(fixture)))
+        self.fixture.env['NICX_LIB']=str(lib)
+        self.shell(r"""
+remote_v2_diagnostics=1
+printf 'diagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+for kind in ppe edma;do
+ printf '00000000-0000-4000-8000-000000000099 %s\n' "$kind" > "$STATE/diagnostic-job"
+ v2_capture_diagnostic && v2_finish_diagnostic || exit 1
+done
+test ! -e "$STATE/diagnostic-system" || exit 2
+""")
+        items=[json.loads(f.read_text()) for f in (self.state/'spool').glob('*.diagnostics.*')]
+        self.assertEqual(len(items),2)
+        for item in items:
+            snapshot=item['detail']['snapshot']
+            self.assertIn('sources',snapshot)
+            self.assertTrue(any(s['rows'] for s in snapshot['sources'].values()))
+        root=Path(__file__).resolve().parents[2]
+        r=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {jsonStorageBytes} from './packages/shared/src/index.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';for(const i of JSON.parse(readFileSync(0,'utf8'))){"
+            "observationSchema.parse(i);const sanitized={...i,detail:sanitizeCollectorDetail(i.stream,i.detail)};"
+            "observationSchema.parse(sanitized);if(jsonStorageBytes(sanitized)>16384)throw Error('size');}"],
+            cwd=root,input=json.dumps(items),text=True,capture_output=True,timeout=20)
+        self.assertEqual(r.returncode,0,r.stderr)
 
     def test_diagnostic_final_envelope_budget_returns_failure_marker(self):
         self.shell(r"""

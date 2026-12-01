@@ -250,7 +250,7 @@ function cleanKeys(value:unknown):unknown {
 export function sanitizeCollectorDetail(stream:string,detail:Record<string,unknown>):Record<string,unknown>{
  if(stream==='logs'||stream==='critical'){
   // The wire schema has already validated the exact event shape.
-  const sensitive=/(?:sb_secret_|sb_publishable_|refresh[ _-]*token|access[ _-]*key|client[ _-]*secret|passphrase|ssid[=: ]|wpa[ _-]*key|private[ _-]*key|begin [a-z ]*private key|gh[pousr]_[a-z0-9]|github_pat_|xox[baprs]-)/i;
+  const sensitive=/(?:sb_secret_|sb_publishable_|refresh[ _-]*token|access[ _-]*key|client[ _-]*secret|passphrase|ssid[=: ]|wpa[ _-]*key|private[ _-]*key|begin [a-z ]*private key|gh[pousr]_[a-z0-9]|github_pat_|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|sk_(?:live|test)_[A-Za-z0-9]+|npm_[A-Za-z0-9]+|(?:password|passwd|secret|token|psk|api[_ -]?key|authorization)\s+(?:is\s+)?[^\s,;]+|ssh-(?:rsa|ed25519)\s+|[a-z][a-z0-9+.-]*:\/\/|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i;
   const clean=(v:string)=>sensitive.test(v)?'[credential-bearing log redacted]':redact(v);
   const service=clean(String(detail.service));
   const dns=/(?:^|\/)(?:dnsmasq|adguardhome|unbound|smartdns|dnscrypt-proxy|stubby|https-dns-proxy|named)(?:[.-]|$)/i;
