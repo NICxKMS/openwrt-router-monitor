@@ -55,7 +55,10 @@ create table monitor_v2.receipts(
  received_at timestamptz not null,
  unique(device_id,batch_id),unique(producer_key,id),
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id) on delete cascade
-);
+) with (toast_tuple_target=512);
+-- Receipt dispositions repeat stream/status keys. Lower the native TOAST
+-- target to compress typical sub-2 KiB receipts without changing their
+-- immutable JSONB contents, exact replay semantics or retention horizon.
 create index receipt_time on monitor_v2.receipts(device_id,received_at,id);
 -- Explicit recovery fences. These are separate from accepted receipts;
 -- a fence cannot be confused with a successful observation commit.
