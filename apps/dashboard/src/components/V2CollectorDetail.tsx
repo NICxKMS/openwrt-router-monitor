@@ -12,9 +12,10 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
  if(detail===null||detail===undefined)return <p>No retained detail for this observation.</p>;
  if(typeof detail==='object'&&'collection_failure' in detail&&detail.collection_failure===true)return <p className="notice warn">{'reason' in detail&&detail.reason==='byte_budget'?'Collection exceeded its payload budget. No measurements were retained for this attempt.':'Collection failed. No measurements were reported for this attempt.'}</p>;
  if(stream==='agent_health')return <V2Coverage detail={detail} labels={labels}/>;
+ if((stream==='cpu'||stream==='memory')&&typeof detail==='object'&&'detail_omitted' in detail&&detail.detail_omitted==='byte_budget')return <p className="notice warn">Detailed measurements omitted by the payload budget. Core values are retained when available.</p>;
  if(stream==='cpu'){
   const r=coreDetails.cpu.safeParse(detail);
-  if(r.success){const c=r.data.cpu;return <div className="stack">
+  if(r.success&&'cpu' in r.data){const c=r.data.cpu;return <div className="stack">
    <p>{Object.keys(c.cores).length} of {c.observed_cores} cores reported. Sampling window: {fmt(c.window_s)} seconds.</p>
    <Table caption="CPU utilization by core (%)" columns={['Core','Busy']} rows={Object.entries(c.cores)}/>
    <Table caption="Aggregate CPU time distribution (%)" columns={['Mode','Share']} rows={Object.entries(c.modes)}/>

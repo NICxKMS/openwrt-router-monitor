@@ -144,8 +144,8 @@ const cpuData=obj({cpu_pct:pct.nullable(),cores:z.record(cpuKey,pct.nullable()).
  scheduler:z.partialRecord(z.enum(['ctxt','intr','softirq','procs_running','procs_blocked','processes']),uint),
  window_s:n.positive().nullable(),observed_cores:count.max(64),core_limit:z.literal(16)});
 export const coreDetails={
- cpu:obj({cpu:cpuData}),
- memory:obj({mem_total_kb:nullableCount.optional(),mem_available_kb:nullableCount.optional(),mem_free_kb:count.optional(),cached_kb:count.optional(),slab_kb:count.optional(),sreclaimable_kb:count.optional(),sunreclaim_kb:count.optional()}),
+ cpu:z.union([obj({cpu:cpuData}),obj({detail_omitted:z.literal('byte_budget')})]),
+ memory:obj({mem_total_kb:nullableCount.optional(),mem_available_kb:nullableCount.optional(),mem_free_kb:count.optional(),cached_kb:count.optional(),slab_kb:count.optional(),sreclaimable_kb:count.optional(),sunreclaim_kb:count.optional(),detail_omitted:z.literal('byte_budget').optional()}),
  traffic:obj({interfaces:z.array(obj({name:iface,role:z.enum(['wan','usbwan','lan']),rx_bytes:uint,tx_bytes:uint,rx_delta:nullableCount,tx_delta:nullableCount,elapsed_s:n.positive().nullable(),reset:z.boolean()})).max(3).optional(),
  rx_bytes_delta:nullableCount.optional(),tx_bytes_delta:nullableCount.optional(),elapsed_s:n.positive().nullable().optional(),uplink_elapsed_s:n.positive().nullable().optional(),
  uplinks:obj({wan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional(),usbwan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional()}).optional(),

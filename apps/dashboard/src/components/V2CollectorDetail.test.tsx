@@ -62,3 +62,10 @@ it('shows core memory gauges and exact interface strings without conflating gaug
  expect(screen.getByText('18446744073709551615')).toBeTruthy();
  expect(within(screen.getByRole('row',{name:/eth0/})).getAllByText('Not reported')).toHaveLength(3);
 });
+
+it('explains core detail omission without implying missing scalar measurements',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="cpu" detail={{detail_omitted:'byte_budget'}}/>);
+ expect(screen.getByText(/Detailed measurements omitted by the payload budget/)).toBeTruthy();
+ rerender(<V2CollectorDetail stream="memory" detail={{detail_omitted:'byte_budget'}}/>);
+ expect(screen.getByText(/Core values are retained when available/)).toBeTruthy();
+});

@@ -11,7 +11,7 @@ BEGIN{
     for(i=1;i<=6;i++)col[reasons[i]]=i
     while((rc=getline line < ledger)>0){
         n=split(line,f," ")
-        if(f[1]=="@rejected"||f[1]=="@quarantined"||f[1]=="@failed"||f[1]=="@evicted"){
+        if(f[1]=="@rejected"||f[1]=="@quarantined"||f[1]=="@failed"||f[1]=="@evicted"||f[1]=="@privacy"){
             if(n!=2||!validid(f[2])||f[1] in markers)bad()
             markers[f[1]]=f[2];continue
         }
@@ -24,7 +24,7 @@ BEGIN{
         if(!(reason in col))bad()
         if((reason=="rejected"||reason=="quarantined")&&event=="")bad()
         if(event!=""){
-            if((reason!="rejected"&&reason!="quarantined"&&reason!="failed"&&reason!="evicted")||!validid(event))bad()
+            if((reason!="rejected"&&reason!="quarantined"&&reason!="failed"&&reason!="evicted"&&reason!="privacy")||!validid(event))bad()
             if(markers["@" reason]==event)replay=1
         }
     }else if(mode!="snapshot"&&mode!="totals")bad()

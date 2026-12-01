@@ -39,6 +39,7 @@ export const observationSchema=z.union([
  if(item.stream in allStreams && !(item.stream in streams) && (item.status!=='valid'||item.interval_start_ms!==null))fail('Events require a valid instantaneous observation');
  if(item.stream==='diagnostics'&&!validateDiagnosticSnapshot(item.detail.kind,item.detail.snapshot))fail('Invalid diagnostic snapshot');
  if(!validateCoreDetail(item.stream,item.detail))fail('Invalid core detail');
+ if((item.stream==='cpu'||item.stream==='memory'||item.stream==='traffic')&&item.detail?.detail_omitted==='byte_budget'&&item.status==='valid')fail('Omitted core detail must not claim full availability');
  if(item.stream==='structural'&&!validateStructuralDetail(item.detail.kind,item.detail.payload))fail('Invalid structural detail');
  if('values' in item){
   const values=item.values as Record<string,unknown>;

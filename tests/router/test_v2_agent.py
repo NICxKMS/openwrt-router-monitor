@@ -423,6 +423,97 @@ test ! -s "$STATE/pending" || exit 102
 """)
         self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
 
+    def test_system_diagnostic_preserves_periodic_irq_baseline_and_cache(self):
+        self.shell(r"""
+remote_v2_diagnostics=1
+printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
+root="$STATE"
+sample_irq(){
+ printf 'CPU0 CPU1\n97: %s %s ce1\n' "$1" "$2" |
+   awk -v state="$STATE/irq.previous" -v now="$3" -f "$LIB/irq-detail.awk" > "$STATE/irq.json" &&
+   mv "$STATE/irq.previous.new" "$STATE/irq.previous"
+}
+sample_irq 100 200 10 || exit 225
+cp "$STATE/irq.previous" "$STATE/expected-baseline"
+printf 'periodic hardware\n' > "$STATE/hardware.json"
+printf 'periodic steering\n' > "$STATE/steering.json"
+collect_hardware_detail(){
+ sample_irq 130 230 20 || return 1
+ printf '{"hardware":%s,"conntrack_events":null,"hardware_uptime_s":20}\n' "$(cat "$STATE/irq.json")" > "$STATE/hardware.json"
+ printf 'diagnostic steering\n' > "$STATE/steering.json"
+ : > "$STATE/hardware.dirty"
+}
+v2_capture_diagnostic || exit 226
+cmp -s "$STATE/expected-baseline" "$STATE/irq.previous" || exit 227
+test "$(cat "$STATE/hardware.json")" = 'periodic hardware' || exit 228
+test "$(cat "$STATE/steering.json")" = 'periodic steering' || exit 229
+test ! -e "$STATE/hardware.dirty" && test ! -d "$STATE/diagnostic-system" || exit 230
+sample_irq 150 250 30 || exit 231
+""")
+        diagnostic=json.loads((self.state/'diagnostic-capture').read_text())
+        self.assertIsNone(diagnostic['hardware']['irq_window_s'])
+        self.assertEqual(diagnostic['hardware']['irq_rows'][0]['delta'],[None,None])
+        periodic=json.loads((self.state/'irq.json').read_text())
+        self.assertEqual(periodic['irq_window_s'],20)
+        self.assertEqual(periodic['irq_rows'][0]['delta'],[50,50])
+
+    def test_interrupted_system_capture_directory_is_cleaned_on_restart(self):
+        self.shell(r"""
+mkdir "$STATE/diagnostic-system"
+printf 'partial\n' > "$STATE/diagnostic-system/irq.previous.new"
+printf 'private cache\n' > "$STATE/diagnostic-system/hardware.json"
+""")
+        self.shell('test ! -d "$STATE/diagnostic-system"')
+        self.assertFalse((self.state/'diagnostic-system').exists())
+
+    def test_core_budget_fallback_preserves_measurements(self):
+        self.shell(r"""
+# Force oversized optional details; preserve exact scalar values.
+v2_emit_core cpu 20000 10000 valid ',"values":{"cpu_pct":25,"load1":1}' "\"detail\":{\"cpu\":\"$(printf '%05000d' 0)\"}" '"detail":{"detail_omitted":"byte_budget"}' || exit 232
+v2_emit_core memory 20000 null valid ',"values":{"mem_total_kb":1000,"mem_available_kb":500}' "\"detail\":{\"cached_kb\":$(printf '%02000d' 0)}" '"detail":{"detail_omitted":"byte_budget"}' || exit 233
+collect_network(){
+ uptime=20
+ printf '{"interfaces":[{"oversize":"%05000d"}],"rx_bytes_delta":123,"tx_bytes_delta":7,"elapsed_s":10,"uplinks":{"wan":{"ifindex":1,"rx_bytes_delta":"100","tx_bytes_delta":"5"},"usbwan":{"ifindex":2,"rx_bytes_delta":"23","tx_bytes_delta":"2"}},"uplink_elapsed_s":10}\n' 0 > "$STATE/network.json"
+}
+epoch=11111111-1111-4111-8111-111111111111
+printf '1800000010 10000 "2027-01-15T08:00:10Z" %s 5000\n' "$epoch" > "$STATE/traffic.clock"
+v2_clock_at(){
+ clock_epoch=$epoch;clock_sync_ms=5000;clock_wall=1800000020
+ observed_at='"2027-01-15T08:00:20Z"'
+}
+v2_capture traffic || exit 234
+""")
+        items={i['stream']:i for i in (json.loads(p.read_text()) for p in (self.state/'spool').glob('*'))}
+        self.assertEqual(items['cpu']['values']['cpu_pct'],25)
+        self.assertEqual(items['memory']['values']['mem_available_kb'],500)
+        self.assertEqual(items['traffic']['values']['rx_bytes_delta'],'123')
+        self.assertEqual(items['traffic']['detail']['uplinks']['wan']['rx_bytes_delta'],'100')
+        self.assertEqual(items['traffic']['detail']['uplinks']['usbwan']['rx_bytes_delta'],'23')
+        self.assertEqual(items['traffic']['detail']['clock_proof']['start_epoch'],'11111111-1111-4111-8111-111111111111')
+        self.assertEqual(items['traffic']['interval_start_at'],'2027-01-15T08:00:10Z')
+        for item in items.values():
+            self.assertEqual(item['status'],'partial')
+            self.assertEqual(item['detail']['detail_omitted'],'byte_budget')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'0')
+        root=Path(__file__).resolve().parents[2]
+        result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "for(const i of JSON.parse(readFileSync(0,'utf8')))observationSchema.parse(i);"],
+            input=json.dumps(list(items.values())),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_diagnostic_final_envelope_budget_returns_failure_marker(self):
+        self.shell(r"""
+printf 'diagnostics 15000 2 512 o\n' >> "$STATE/limits"
+printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
+printf '{"oversize":"%02000d"}\n' 0 > "$STATE/diagnostic-capture"
+v2_finish_diagnostic || exit 235
+""")
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['detail']['snapshot'],{'status':'unavailable_or_oversize'})
+        self.assertEqual(item['detail']['request_id'],'00000000-0000-4000-8000-000000000099')
+
     def test_combined_details_handle_empty_objects_and_byte_budget(self):
         self.shell(r"""
 printf '{}\n' > "$STATE/base"
@@ -704,8 +795,42 @@ v2_purge_streams logs
 """,crash=True)
         self.assertFalse((self.state/'pending').exists())
         self.assertEqual(len(list((self.state/'spool').glob('*'))),2)
-        self.shell('v2_purge_streams logs && now_ms=60000 && v2_seal')
+        self.assertTrue((self.state/'privacy-journal').exists())
+        # Recovery must finish even if consent is re-enabled before restart.
+        self.shell('now_ms=60000;v2_seal')
+        self.assertFalse((self.state/'privacy-journal').exists())
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
         self.assertEqual(json.loads((self.state/'pending').read_text())['items'],[i for i in original['items'] if i['stream']=='traffic'])
+
+    def test_privacy_journal_recovers_before_ledger_commit(self):
+        self.shell(r"""
+printf 'logs 60000 100 2048 n\n' >> "$STATE/limits"
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 236
+v2_emit logs 10000 null valid ',"detail":{"severity":4,"service":"fixture","message":"private"}' || exit 237
+now_ms=60000;v2_seal || exit 238
+v2_coverage_apply(){ kill -KILL $$; }
+v2_purge_streams logs
+""",crash=True)
+        self.assertTrue((self.state/'privacy-journal').exists())
+        self.assertFalse((self.state/'pending').exists())
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),2)
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertFalse((self.state/'privacy-journal').exists())
+
+    def test_privacy_journal_preserves_unrelated_pending_body(self):
+        self.shell(r"""
+printf 'logs 60000 100 2048 n\n' >> "$STATE/limits"
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 239
+now_ms=60000;v2_seal || exit 240
+cp "$STATE/pending" "$STATE/expected-pending"
+v2_emit logs 70000 null valid ',"detail":{"severity":4,"service":"fixture","message":"private"}' || exit 241
+v2_purge_streams logs || exit 242
+cmp -s "$STATE/expected-pending" "$STATE/pending" || exit 243
+""")
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
 
     def test_scope_cleanup_fails_closed(self):
         self.shell(r"""

@@ -225,3 +225,13 @@ it('accepts only source-matched bounded Qualcomm diagnostic projections',()=>{
  const system={...good,detail:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10}}};
  expect(observationSchema.safeParse(system).success).toBe(true);
 });
+
+it('requires partial quality for budget-omitted core details',()=>{
+ const cpu={...base,stream:'cpu',status:'partial',values:{cpu_pct:25,load1:1},detail:{detail_omitted:'byte_budget'}};
+ expect(observationSchema.safeParse(cpu).success).toBe(true);
+ expect(observationSchema.safeParse({...cpu,status:'valid'}).success).toBe(false);
+ const memory={...base,stream:'memory',interval_start_ms:null,status:'partial',values:{mem_total_kb:1000,mem_available_kb:0},detail:{detail_omitted:'byte_budget'}};
+ expect(observationSchema.safeParse(memory).success).toBe(true);
+ expect(observationSchema.safeParse({...memory,status:'valid'}).success).toBe(false);
+ expect(observationSchema.safeParse({...cpu,detail:{detail_omitted:'byte_budget',secret:'private'}}).success).toBe(false);
+});

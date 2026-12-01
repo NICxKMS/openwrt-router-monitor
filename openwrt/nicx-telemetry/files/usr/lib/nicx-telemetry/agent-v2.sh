@@ -126,12 +126,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/log-dropped" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -145,7 +145,7 @@ v2_init() {
     # Credentials and compressed bodies are transient; a killed uploader
     # may not have executed its EXIT trap. Only the plain pending body is
     # authoritative. It will be compressed anew if retried.
-    rm -f "$STATE/auth" "$STATE/pending.gz" "$STATE/upload-response" "$STATE/quarantine-last.new" "$STATE/coverage.new" "$STATE/coverage-delta" || return 1
+    rm -f "$STATE/auth" "$STATE/pending.gz" "$STATE/upload-response" "$STATE/quarantine-last.new" "$STATE/coverage.new" "$STATE/coverage-delta" "$STATE/privacy-plan" || return 1
     # A seal interrupted before publication must not pin its candidate files.
     if [ -s "$STATE/pending" ];then
       [ -f "$STATE/selected" ] || return 1
@@ -178,8 +178,8 @@ v2_init() {
         : > "$STATE/coverage.new" && mv "$STATE/coverage.new" "$STATE/coverage.tsv" || return 1
       fi
     fi
-    rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" || return 1
-    v2_failure_recover && v2_evict_recover
+    rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" "$STATE/privacy-journal.new" || return 1
+    v2_system_capture_cleanup && v2_failure_recover && v2_evict_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -275,43 +275,54 @@ v2_choose_slow() {
 # A published eviction plan is an irrevocable local discard decision.
 # Count the entire plan once, then delete it. No new seal may include
 # journaled files. Restart completes the same plan before collection.
-v2_evict_recover() {
-    local event file name
-    [ -e "$STATE/eviction-journal" ] || return 0
+v2_discard_recover() {
+    local journal="$1" reason="$2" event name mode='' extra
+    [ -e "$journal" ] || return 0
     {
-      read -r event || return 1
-      valid_uuid "$event" || return 1
+      read -r event mode extra || return 1
+      valid_uuid "$event" && [ -z "$extra" ] || return 1
+      case "$reason:$mode" in evicted:|privacy:logs|privacy:diagnostics);;*)return 1;;esac
       while IFS= read -r name;do
-        # Journal contains basenames only, and only spool identities.
         case "$name" in *[!0-9a-z_.]*|.*|*..*)return 1;;esac
         case "$name" in ?????????????.*.?????????????.[onkac]);;*)return 1;;esac
         v2_file_stream "$name"
+        case "$reason:$mode:$file_stream" in
+          evicted::*|privacy:logs:logs|privacy:logs:critical|privacy:diagnostics:diagnostics);;*)return 1;;
+        esac
         printf '%s 1\n' "$file_stream" || return 1
       done
-    } < "$STATE/eviction-journal" > "$STATE/coverage-delta" || return 1
-    read -r event < "$STATE/eviction-journal" || return 1
-    v2_coverage_apply evicted "$event" < "$STATE/coverage-delta" || return 1
+    } < "$journal" > "$STATE/coverage-delta" || return 1
+    read -r event mode < "$journal" || return 1
+    if [ "$reason" = privacy ];then v2_unpublish_private "$mode" || return 1;fi
+    v2_coverage_apply "$reason" "$event" < "$STATE/coverage-delta" || return 1
     {
       read -r event
       while IFS= read -r name;do
         rm -f "$STATE/spool/$name" || return 1
       done
-    } < "$STATE/eviction-journal" || return 1
-    rm -f "$STATE/coverage-delta" "$STATE/eviction-journal"
+    } < "$journal" || return 1
+    rm -f "$STATE/coverage-delta" "$journal"
 }
-v2_evict_plan() {
-    local event file
-    [ ! -e "$STATE/eviction-journal" ] || return 1
+v2_discard_plan() {
+    local journal="$1" reason="$2" mode="$3" event file
+    [ ! -e "$journal" ] || return 1
     read -r event < /proc/sys/kernel/random/uuid || return 1
     {
-      printf '%s\n' "$event" || return 1
+      printf '%s%s\n' "$event" "${mode:+ $mode}" || return 1
       while IFS= read -r file;do
         [ -f "$file" ] || return 1
         printf '%s\n' "${file##*/}" || return 1
       done
-    } > "$STATE/eviction-journal.new" || return 1
-    mv "$STATE/eviction-journal.new" "$STATE/eviction-journal" || return 1
-    v2_evict_recover
+    } > "$journal.new" || return 1
+    mv "$journal.new" "$journal" || return 1
+    v2_discard_recover "$journal" "$reason"
+}
+v2_evict_recover() {
+    v2_discard_recover "$STATE/eviction-journal" evicted &&
+      v2_discard_recover "$STATE/privacy-journal" privacy
+}
+v2_evict_plan() {
+    v2_discard_plan "$STATE/eviction-journal" evicted ''
 }
 v2_trim() {
     # Reserve space for the sealed body separately. Never evict a selected file.
@@ -555,6 +566,16 @@ v2_register() {
     [ "$active" = 1 ] && [ "$version" = 2 ] || return 1
     printf '1\n' > "$STATE/registered"
 }
+# Retain typed core values when optional detail alone exceeds its envelope
+# budget. Retry only a proven pre-publication size failure (return 2).
+v2_emit_core() {
+    local stream="$1" source="$2" start="$3" quality="$4" values="$5" detail="$6" fallback="$7" rc
+    v2_emit "$stream" "$source" "$start" "$quality" "$values,$detail"
+    rc=$?
+    [ "$rc" = 2 ] || return "$rc"
+    [ "$quality" != valid ] || quality=partial
+    v2_emit "$stream" "$source" "$start" "$quality" "$values,$fallback"
+}
 v2_capture() {
     local stream="$1" source start_ms=null quality=valid value load total available duration frag rx tx previous_wall wall previous_src queued previous_iso start_wall
     v2_now;source=$now_ms;observation_wall=null
@@ -569,7 +590,7 @@ v2_capture() {
         [ "$value" != null ] || quality=partial
         v2_cpu_pct=$value
         read -r frag < "$STATE/cpu.json"
-        v2_emit cpu "$source" "$start_ms" "$quality" ",\"values\":{\"cpu_pct\":$value,\"load1\":$load},\"detail\":{\"cpu\":$frag}";;
+        v2_emit_core cpu "$source" "$start_ms" "$quality" ",\"values\":{\"cpu_pct\":$value,\"load1\":$load}" "\"detail\":{\"cpu\":$frag}" '"detail":{"detail_omitted":"byte_budget"}';;
       memory)
         awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json" || return 1
         total=$(v2_scalar "$STATE/memory.json" '@.mem_total_kb');available=$(v2_scalar "$STATE/memory.json" '@.mem_available_kb')
@@ -583,7 +604,7 @@ v2_capture() {
         local pressure_total=$total
         if [ "$available" = null ];then pressure_total=0;fi
         pressure_update "${v2_cpu_pct:-null}" "$available" "$pressure_total" "$((queued*1024))" "$queue_limit"
-        v2_emit memory "$source" null "$quality" ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":$available},\"detail\":$frag";;
+        v2_emit_core memory "$source" null "$quality" ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":$available}" "\"detail\":$frag" '"detail":{"detail_omitted":"byte_budget"}';;
       traffic)
         local network_v2=1
         collect_network || return 1
@@ -618,7 +639,14 @@ v2_capture() {
         [ "$rx" != null ] && [ "$tx" != null ] || quality=partial
         read -r frag < "$STATE/network.json"
         frag="${frag%\}},\"clock_proof\":$proof_json}"
-        v2_emit traffic "$source" "$start_ms" "$quality" ",\"interval_start_at\":$start_wall,\"values\":{\"rx_bytes_delta\":$rx,\"tx_bytes_delta\":$tx},\"detail\":$frag";;
+        local core_values=",\"interval_start_at\":$start_wall,\"values\":{\"rx_bytes_delta\":$rx,\"tx_bytes_delta\":$tx}" rc uplinks
+        v2_emit traffic "$source" "$start_ms" "$quality" "$core_values,\"detail\":$frag"
+        rc=$?
+        [ "$rc" = 2 ] || return "$rc"
+        uplinks=$(jsonfilter -i "$STATE/network.json" -e '@.uplinks') || return 1
+        case "$uplinks" in \{*\});;*)return 1;;esac
+        # Never shed per-role accounting or clock proof with interface detail.
+        v2_emit traffic "$source" "$start_ms" partial "$core_values,\"detail\":{\"uplinks\":$uplinks,\"clock_proof\":$proof_json,\"detail_omitted\":\"byte_budget\"}";;
       temperature)
         value=null
         [ ! -r /sys/class/thermal/thermal_zone0/temp ] || value=$(awk '$1~/^-?[0-9]+$/&&$1>=-100000&&$1<=200000{print $1/1000;ok=1}END{if(!ok)print "null"}' /sys/class/thermal/thermal_zone0/temp)
@@ -960,6 +988,26 @@ v2_after_upload() {
     mv "$STATE/upload-response" "$STATE/response" || return 1
     printf '200\n' > "$STATE/http.code"
 }
+# On-demand system diagnostics are cumulative-only: the periodic IRQ
+# baseline and steering/hardware caches belong to the scheduled collector.
+v2_system_capture_cleanup() {
+    local work="$STATE/diagnostic-system"
+    [ -d "$work" ] || return 0
+    rm -f "$work/irq.previous" "$work/irq.previous.new" "$work/irq.json" \
+      "$work/hardware.new" "$work/hardware.json" "$work/hardware.dirty" \
+      "$work/steering.new" "$work/steering.json" "$work/steering.dirty" || return 1
+    rmdir "$work"
+}
+v2_capture_system() (
+    local parent="$STATE"
+    v2_system_capture_cleanup || return 1
+    mkdir -m 700 "$parent/diagnostic-system" || return 1
+    trap 'STATE="$parent";v2_system_capture_cleanup' EXIT
+    trap 'exit 1' INT TERM
+    STATE="$parent/diagnostic-system"
+    collect_hardware_detail && [ -s "$STATE/hardware.json" ] || return 1
+    head -c 12001 "$STATE/hardware.json"
+)
 v2_capture_diagnostic() {
     local id kind
     [ "$remote_v2_diagnostics" = 1 ] || return 1
@@ -968,10 +1016,7 @@ v2_capture_diagnostic() {
     rm -f "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new"
     case "$kind" in
       system)
-        rm -f "$STATE/hardware.json"
-        if collect_hardware_detail && [ -s "$STATE/hardware.json" ];then
-          head -c 12001 "$STATE/hardware.json" > "$STATE/diagnostic-capture.new"
-        fi;;
+        v2_capture_system > "$STATE/diagnostic-capture.new" || rm -f "$STATE/diagnostic-capture.new";;
       ppe|edma)
         . "$LIB/qualcomm-snapshot.sh"
         (ulimit -f 32;collect_qualcomm_snapshot "$kind") > "$STATE/diagnostic-capture.new" 2>/dev/null || rm -f "$STATE/diagnostic-capture.new";;
@@ -985,13 +1030,17 @@ v2_capture_diagnostic() {
     mv "$STATE/diagnostic-capture.new" "$STATE/diagnostic-capture"
 }
 v2_finish_diagnostic() {
-    local id kind snapshot observation_wall=null
+    local id kind snapshot observation_wall=null rc
     read -r id kind < "$STATE/diagnostic-job" || return 1
     IFS= read -r snapshot < "$STATE/diagnostic-capture" || return 1
     valid_uuid "$id" || return 1
     case "$kind" in system|ppe|edma);;*)return 1;;esac
     v2_now
-    v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":$snapshot}" || return 1
+    v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":$snapshot}"
+    rc=$?
+    if [ "$rc" = 2 ];then
+      v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":{\"status\":\"unavailable_or_oversize\"}}" || return 1
+    elif [ "$rc" != 0 ];then return 1;fi
     local file prefix
     prefix=$(printf '%013d' "$seq")
     set -- "$STATE/spool/$prefix".diagnostics.*
@@ -1003,28 +1052,36 @@ v2_finish_diagnostic() {
 # observations with their original identities: if the old upload committed,
 # server-side per-item deduplication makes the new batch safe; otherwise
 # those observations are still deliverable. Cannot undo a prior upload.
-v2_purge_streams() {
-    local mode="$1" pattern file file_stream
+v2_unpublish_private() {
+    local mode="$1" pattern match=1
     case "$mode" in logs)pattern='\.(logs|critical)\.';;diagnostics)pattern='\.diagnostics\.';;*)return 1;;esac
-    local match=1
     if [ -s "$STATE/pending" ];then
       grep -Eq "$pattern" "$STATE/selected";match=$?
       [ "$match" -le 1 ] || return 1
     fi
     if [ "$match" -eq 0 ];then
-      # Unpublish the private body before removing any record. A crash
-      # before spool cleanup leaves no sendable body, and startup repeats
-      # the opt-out cleanup before starting the transport.
       rm -f "$STATE/pending" "$STATE/pending.gz" || return 1
       rm -f "$STATE/selected" "$STATE/isolation-limit" || return 1
     fi
+}
+v2_purge_streams() {
+    local mode="$1" file
+    v2_evict_recover || return 1
     case "$mode" in
       logs)set -- "$STATE/spool/"*.logs.* "$STATE/spool/"*.critical.*;;
       diagnostics)set -- "$STATE/spool/"*.diagnostics.*;;
+      *)return 1;;
     esac
-    for file in "$@";do
-      [ ! -f "$file" ] || { rm -f "$file" || return 1;v2_file_stream "$file";v2_coverage_add "$file_stream" privacy || return 1; }
-    done
+    # Publish the discard intent BEFORE unpublishing the private body.
+    # Even an empty plan can cover selected records missing after an ACK
+    # interruption. Recovery runs regardless of the current consent value.
+    {
+      for file in "$@";do
+        [ ! -f "$file" ] || printf '%s\n' "$file"
+      done
+    } > "$STATE/privacy-plan" || return 1
+    v2_discard_plan "$STATE/privacy-journal" privacy "$mode" < "$STATE/privacy-plan" || return 1
+    rm -f "$STATE/privacy-plan"
 }
 v2_purge_diagnostics() {
     v2_purge_streams diagnostics || return 1
