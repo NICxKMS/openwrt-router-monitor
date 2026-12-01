@@ -844,7 +844,7 @@ v2_capture() {
         duration=$(v2_scalar "$STATE/cpu.json" '@.window_s');v2_interval "$source" "$duration"
         [ "$start_ms" != null ] || value=null
         read -r load _ < /proc/loadavg;case "$load" in ''|*[!0-9.]*|*.*.*)load=null;;esac
-        [ "$value" != null ] || quality=partial
+        [ "$value" != null ] && [ "$load" != null ] || quality=partial
         v2_cpu_pct=$value
         read -r frag < "$STATE/cpu.json"
         v2_emit_core cpu "$source" "$start_ms" "$quality" ",\"values\":{\"cpu_pct\":$value,\"load1\":$load}" "\"detail\":{\"cpu\":$frag}" '"detail":{"detail_omitted":"byte_budget"}';;
@@ -853,14 +853,24 @@ v2_capture() {
         total=$(v2_scalar "$STATE/memory.json" '@.mem_total_kb');available=$(v2_scalar "$STATE/memory.json" '@.mem_available_kb')
         if [ "$total" = null ] || [ "$total" = 0 ];then total=null;available=null;fi
         [ "$available" != null ] || quality=partial
+        # A contradictory total/available pair is not a valid measurement.
+        # Keep the positive total, but do not publish contradictory detail.
+        if [ "$available" != null ] && [ "$available" -gt "$total" ];then
+          v2_emit memory "$source" null partial ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":null}"
+          return $?
+        fi
         read -r frag < "$STATE/memory.json"
         # Reuse the existing hysteresis and PSS-protection flag. Core sampling
         # and traffic accounting remain independent of optional deferral.
-        queued=$(du -sk "$STATE/spool") || queued=0
-        queued=${queued%%[!0-9]*};v2_uint "$queued" || queued=0
-        local pressure_total=$total
-        if [ "$available" = null ];then pressure_total=0;fi
-        pressure_update "${v2_cpu_pct:-null}" "$available" "$pressure_total" "$((queued*1024))" "$queue_limit"
+        # Unknown queue allocation must not clear a pressure condition.
+        if queued=$(du -sk "$STATE/spool");then
+          queued=${queued%%[!0-9]*}
+          if v2_uint "$queued";then
+            local pressure_total=$total
+            if [ "$available" = null ];then pressure_total=0;fi
+            pressure_update "${v2_cpu_pct:-null}" "$available" "$pressure_total" "$((queued*1024))" "$queue_limit"
+          fi
+        fi
         v2_emit_core memory "$source" null "$quality" ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":$available}" "\"detail\":$frag" '"detail":{"detail_omitted":"byte_budget"}';;
       traffic)
         local network_v2=1
@@ -870,7 +880,14 @@ v2_capture() {
         duration=$(v2_scalar "$STATE/network.json" '@.elapsed_s')
         [ "$duration" != null ] || duration=$(v2_scalar "$STATE/network.json" '@.uplink_elapsed_s')
         v2_interval "$source" "$duration"
-        if [ "$start_ms" = null ] || [ "$((source-start_ms))" -gt 3600000 ];then rx=null;tx=null;start_ms=null;fi
+        if [ "$duration" != null ] && { [ "$start_ms" = null ] || [ "$((source-start_ms))" -gt 3600000 ]; };then
+          # Do not publish per-role/detail deltas after invalidating their
+          # interval. The next counter sweep retains its fresh baseline.
+          rm -f "$STATE/traffic.clock" || return 1
+          v2_emit traffic "$source" null unavailable ',"values":{"rx_bytes_delta":null,"tx_bytes_delta":null}'
+          return $?
+        fi
+        if [ "$start_ms" = null ];then rx=null;tx=null;fi
         # Same boot and uninterrupted fresh clock epoch at both ends.
         # A step or stale marker does not erase measured counter bytes.
         local previous_epoch='' previous_sync=0 proof_json=null
@@ -1135,7 +1152,8 @@ v2_capture_slow() {
         [ ! -e "$STATE/session-gap" ] || session_gap=true
         coverage=$(v2_coverage_read snapshot) || return 1
         uncertain_slow=$(v2_slow_uncertain_json) && uncertain_fast=$(v2_attempt_uncertain_json fast) || return 1
-        total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
+        total=$(du -sk "$STATE/spool") || return 1
+        total=${total%%[!0-9]*};v2_uint "$total" || return 1
         if [ -r "$STATE/log-dropped" ];then
           read -r reader_dropped < "$STATE/log-dropped"
           v2_uint "$reader_dropped" || reader_dropped=null
@@ -1157,6 +1175,58 @@ v2_capture_slow() {
     printf '%s\n%s\n' "$value" "$fragment" > "$STATE/slow.new" &&
       mv "$STATE/slow.new" "$STATE/slow.result"
 }
+# Test fixed data containers, not timestamps or a failed source's metadata.
+v2_quality_has_keys() (
+    local key keys
+    for key in "$@";do json_select "$key" 2>/dev/null || return 1;done
+    json_get_keys keys
+    [ -n "$keys" ]
+)
+v2_hardware_has_data() (
+    local value key keys field
+    if json_select hardware 2>/dev/null;then
+      json_get_var value irq_cpu_count
+      if v2_uint "$value" && [ "$value" -gt 0 ];then return 0;fi
+      json_select ..
+    fi
+    if json_select conntrack_events 2>/dev/null;then
+      json_get_var value complete
+      if [ "$value" = 1 ] && v2_quality_has_keys counters;then return 0;fi
+      json_select ..
+    fi
+    if json_select steering 2>/dev/null;then
+      json_get_var value reason
+      if [ -z "$value" ];then
+        json_get_var value queue_files_seen
+        v2_uint "$value" && return 0
+      fi
+      json_select ..
+    fi
+    if json_select memory 2>/dev/null;then
+      for key in page_kb dt_ram_bytes;do json_get_var value "$key";v2_uint "$value" && return 0;done
+      for key in accounting_kb kernel_kb zones free_blocks slab allocinfo reservations swap zram;do
+        v2_quality_has_keys "$key" && return 0
+      done
+      if json_select sockets 2>/dev/null;then
+        json_get_var value used;v2_uint "$value" && return 0
+        for key in TCP UDP UDPLITE RAW FRAG;do v2_quality_has_keys "$key" && return 0;done
+        json_select ..
+      fi
+      json_select ..
+    fi
+    v2_quality_has_keys cpu_softirq && return 0
+    if json_select cpu_frequency 2>/dev/null;then
+      json_get_keys keys
+      for key in $keys;do
+        json_select "$key" || return 1
+        for field in scaling_cur_freq scaling_min_freq scaling_max_freq;do
+          json_get_var value "$field";v2_uint "$value" && return 0
+        done
+        json_select ..
+      done
+    fi
+    return 1
+)
 # Conservative status: known source absence is not a zero measurement.
 # Rich collectors with incomplete internal coverage stay partial.
 v2_slow_quality() (
@@ -1165,18 +1235,28 @@ v2_slow_quality() (
     case "$stream" in
       agent_health)echo valid;;
       pressure)
-        local available=0
-        if json_select memory_activity;then
-            json_get_var disabled reason
-            [ "$disabled" = unavailable_or_timeout ] || available=1
+        # A successful parser may produce empty arrays and null gauges
+        # after all its source reads fail. Timestamps alone are not data.
+        if json_select memory_activity 2>/dev/null;then
+          for family in vm psi zram;do
+            v2_quality_has_keys "$family" && observed=1
+          done
+          if json_select slab 2>/dev/null;then
+            for family in total_kb reclaimable_kb unreclaimable_kb;do
+              json_get_var available "$family";v2_uint "$available" && observed=1
+            done
             json_select ..
-        fi
-        if json_select softnet 2>/dev/null;then
-            json_get_var disabled reason
-            [ "$disabled" = unavailable_or_timeout ] || available=1
+          fi
+          if json_select swap 2>/dev/null;then
+            for family in total_kb free_kb;do
+              json_get_var available "$family";v2_uint "$available" && observed=1
+            done
             json_select ..
+          fi
+          json_select ..
         fi
-        if [ "$available" = 1 ];then echo partial;else echo unavailable;fi;;
+        v2_quality_has_keys softnet cores && observed=1
+        if [ "$observed" = 1 ];then echo partial;else echo unavailable;fi;;
       sqm|cake_tins)
         local field=qdiscs type
         [ "$stream" != cake_tins ] || field=cake_tins
@@ -1212,6 +1292,31 @@ v2_slow_quality() (
         if v2_uint "$count" && v2_uint "$max" && [ "$max" -gt 0 ];then echo valid
         elif v2_uint "$count" || v2_uint "$max";then echo partial
         else echo unavailable;fi;;
+      routing)
+        for family in routing_status link_errors;do
+          if json_select "$family" 2>/dev/null;then
+            json_get_var available status
+            [ "$available" != observed ] || observed=1
+            json_select ..
+          fi
+        done
+        if [ "$observed" = 1 ];then echo partial;else echo unavailable;fi;;
+      services)
+        json_select services || return 1
+        json_get_keys keys
+        for family in $keys;do
+          json_get_type available "$family"
+          [ "$available" != boolean ] || observed=1
+        done
+        json_select ..
+        if json_select adguard_stats 2>/dev/null;then
+          json_get_var available status
+          [ "$available" != observed ] || observed=1
+          json_select ..
+        fi
+        if [ "$observed" = 1 ];then echo partial;else echo unavailable;fi;;
+      hardware)
+        if v2_hardware_has_data;then echo partial;else echo unavailable;fi;;
       filesystem)
         json_select storage || return 1
         json_get_keys keys
@@ -1269,9 +1374,10 @@ v2_status() {
 $totals
 EOF
     [ ! -r "$STATE/last_ack" ] || read -r ack < "$STATE/last_ack"
-    queued=$(du -sk "$STATE/spool");queued=${queued%%[!0-9]*}
-    v2_uint "$lost" || lost=0;v2_uint "$ack" || ack=0;v2_uint "$queued" || queued=0
-    whole=$(du -sk "$STATE");whole=${whole%%[!0-9]*};v2_uint "$whole" || whole=0
+    queued=$(du -sk "$STATE/spool") || return 1;queued=${queued%%[!0-9]*}
+    whole=$(du -sk "$STATE") || return 1;whole=${whole%%[!0-9]*}
+    v2_uint "$lost" && v2_uint "$skipped" && v2_uint "$rejected" &&
+      v2_uint "$ack" && v2_uint "$queued" && v2_uint "$whole" || return 1
     printf '{"running":true,"status_uptime_s":%s,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"queue_limit_bytes":%s,"state_bytes":%s,"state_limit_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"server_rejected_count":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$status_uptime" "$boot_id" "$device_id" "$((queued*1024))" "$queue_limit" "$((whole*1024))" "$whole_state_limit" "$lost" "$skipped" "$rejected" "$ack" "${last_error:-}" > "$root/status.new" &&
       mv "$root/status.new" "$root/status.json"
 }

@@ -454,6 +454,67 @@ v2_total_loss
         self.assertEqual(item['status'],'unavailable')
         self.assertEqual(item['detail'],{'collection_failure':True})
 
+    def test_source_quality_distinguishes_failure_and_observed_zero(self):
+        result=self.shell(r'''
+v2_slow_quality routing '{"routing_status":{"status":"query_failed","total_interfaces":0,"rows":[]}}'
+v2_slow_quality routing '{"routing_status":{"status":"observed","total_interfaces":0,"rows":[]}}'
+v2_slow_quality routing '{"routing_status":{"status":"query_failed","total_interfaces":0,"rows":[]},"link_errors":{"status":"observed","total_interfaces":0,"rows":[]}}'
+v2_slow_quality services '{"services":{"dnsmasq":null,"firewall":null},"adguard_stats":{"status":"disabled"}}'
+v2_slow_quality services '{"services":{"dnsmasq":false}}'
+v2_slow_quality services '{"services":{},"adguard_stats":{"status":"observed","queries":0,"blocked_filtering":0}}'
+du(){ return 1; }
+v2_capture_slow agent_health && exit 1
+test ! -e "$STATE/slow.result"
+''')
+        self.assertEqual(result.splitlines(),['unavailable','partial','partial','unavailable','partial','partial'])
+
+    def test_hardware_quality_counts_observed_zero_not_empty_placeholders(self):
+        result=self.shell(r"""
+v2_slow_quality hardware '{"hardware":{"irq_rows":[]},"conntrack_events":null}'
+v2_slow_quality hardware '{"hardware":{"irq_rows":[],"irq_cpu_count":0},"conntrack_events":{"complete":false,"counters":{}},"memory":{"accounting_kb":{},"kernel_kb":{},"zones":[],"free_blocks":[],"swap":{},"zram":[],"sockets":{"TCP":{}}},"cpu_frequency":[{"policy":"policy0"}]}'
+v2_slow_quality hardware '{"hardware":{"irq_rows":[],"irq_cpu_count":4},"conntrack_events":null}'
+v2_slow_quality hardware '{"hardware":{"irq_rows":[]},"conntrack_events":{"complete":true,"counters":{"drop":"0"}}}'
+v2_slow_quality hardware '{"hardware":{"irq_rows":[]},"conntrack_events":null,"memory":{"accounting_kb":{"free":0}}}'
+v2_slow_quality hardware '{"hardware":{"irq_rows":[]},"conntrack_events":null,"steering":{"queue_files_seen":0,"irqs":[],"queues":[]}}'
+v2_slow_quality hardware '{"hardware":{"irq_rows":[]},"conntrack_events":null,"cpu_frequency":[{"policy":"policy0","scaling_cur_freq":800000}]}'
+v2_slow_quality hardware '{"hardware":{"irq_rows":[]},"conntrack_events":null,"cpu_softirq":{"NET_RX":"0"}}'
+""")
+        self.assertEqual(result.splitlines(),['unavailable','unavailable']+['partial']*6)
+
+    def test_pressure_quality_distinguishes_empty_reads_and_zero_gauges(self):
+        result=self.shell(r"""
+m='{"uptime_s":10,"window_s":null,"vm":[],"psi":[],"zram":[],"slab":{"total_kb":null,"reclaimable_kb":null,"unreclaimable_kb":null,"reclaimable_delta_kb":null,"unreclaimable_delta_kb":null},"swap":{"total_kb":null,"free_kb":null}}'
+t='{"uptime_s":10,"window_s":null,"cores":[],"softirq":[],"invalid_rows":1,"omitted_rows":0}'
+v2_slow_quality pressure "{\"memory_activity\":$m,\"softnet\":$t}"
+m=$(printf '%s' "$m" | sed 's/"total_kb":null/"total_kb":0/')
+v2_slow_quality pressure "{\"memory_activity\":$m,\"softnet\":$t}"
+""")
+        self.assertEqual(result.splitlines(),['unavailable','partial'])
+
+    def test_status_allocation_failure_does_not_publish_fake_zero(self):
+        self.shell(r"""
+v2_status "$STATE" || exit 1
+cp "$STATE/status.json" "$STATE/status.fixture"
+du(){ return 1; }
+v2_status "$STATE" && exit 2
+cmp "$STATE/status.fixture" "$STATE/status.json"
+""")
+
+    def test_invalid_traffic_interval_does_not_publish_role_bytes(self):
+        self.shell(r'''
+collect_network(){
+  uptime=20
+  printf '%s\n' '{"interfaces":[],"rx_bytes_delta":5,"tx_bytes_delta":7,"elapsed_s":60,"uplinks":{"wan":{"ifindex":1,"rx_bytes_delta":"5","tx_bytes_delta":"7"}},"uplink_elapsed_s":60}' > "$STATE/network.json"
+}
+v2_capture traffic || exit 1
+''')
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['status'],'unavailable')
+        self.assertEqual(item['source_ms'],20000)
+        self.assertIsNone(item['interval_start_ms'])
+        self.assertEqual(item['values'],{'rx_bytes_delta':None,'tx_bytes_delta':None})
+        self.assertNotIn('detail',item)
+
     def test_native_typed_slow_collectors_match_shared_wire_contract(self):
         self.shell(r"""
 printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\nsqm 60000 12 4096 n\ncake_tins 120000 8 8192 n\nrouting 120000 8 4096 n\nservices 120000 8 4096 n\nprocess_memory 120000 4 16384 o\npressure 60000 12 8192 k\nhardware 300000 4 12288 o\nagent_health 120000 8 4096 k\n' >> "$STATE/limits"

@@ -349,3 +349,48 @@ it('keeps task names in the source grammar after privacy projection and rejects 
   expect(observationSchema.safeParse({...item,detail:{...detail,processes_cpu:[row,detail.processes_cpu[1]]}}).success).toBe(false);
  }
 });
+
+
+it('retains explicit failed routing and service provenance without implying observations',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null};
+ const failed={routing_status:{status:'query_failed',total_interfaces:0,rows:[]},routing_status_uptime_s:10};
+ const service={services:{dnsmasq:null,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats:{status:'disabled'}};
+ for(const [stream,detail] of [['routing',failed],['services',service]] as const){
+  const item={...base,stream,detail,status:'unavailable'};
+  expect(observationSchema.safeParse(item).success).toBe(true);
+  expect(observationSchema.safeParse({...item,status:'partial'}).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...base,stream:'routing',status:'partial',detail:{...failed,routing_status:{...failed.routing_status,status:'observed'}}}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,stream:'services',status:'partial',detail:{...service,services:{dnsmasq:false}}}).success).toBe(true);
+});
+
+
+it('distinguishes empty hardware placeholders from observed zero counters',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'hardware'};
+ const missing={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,
+  memory:{accounting_kb:{},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{TCP:{}}},
+  cpu_frequency:[{policy:'policy0'}]};
+ expect(observationSchema.safeParse({...base,status:'unavailable',detail:missing}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,status:'partial',detail:missing}).success).toBe(false);
+ for(const detail of [
+  {...missing,conntrack_events:{cpu_rows:1,complete:true,counters:{drop:'0'}}},
+  {...missing,memory:{...missing.memory,accounting_kb:{free:0}}},
+  {...missing,steering:{irqs:[],queues:[],queue_files_seen:0,queue_files_reported:0}},
+  {...missing,cpu_frequency:[{policy:'policy0',scaling_cur_freq:800000}]},
+  {...missing,cpu_softirq:{NET_RX:'0'}},
+ ]){
+  expect(observationSchema.safeParse({...base,status:'partial',detail}).success).toBe(true);
+  expect(observationSchema.safeParse({...base,status:'unavailable',detail}).success).toBe(false);
+ }
+});
+
+
+it('does not count pressure timestamps or invalid rows as measured data',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'pressure'};
+ const missing={memory_activity:{uptime_s:10,window_s:null,vm:[],psi:[],zram:[],slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:null,free_kb:null}},softnet:{uptime_s:10,window_s:null,cores:[],softirq:[],invalid_rows:1,omitted_rows:0},source_uptime_s:10};
+ expect(observationSchema.safeParse({...base,status:'unavailable',detail:missing}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,status:'partial',detail:missing}).success).toBe(false);
+ const zero={...missing,memory_activity:{...missing.memory_activity,swap:{total_kb:0,free_kb:0}}};
+ expect(observationSchema.safeParse({...base,status:'partial',detail:zero}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,status:'unavailable',detail:zero}).success).toBe(false);
+});

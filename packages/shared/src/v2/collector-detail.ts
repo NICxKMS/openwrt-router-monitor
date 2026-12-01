@@ -234,8 +234,33 @@ export function validateCollectorDetail(stream:string,status:string,detail:unkno
  if(stream==='cake_tins')return cake_tins.parse(detail).cake_tins===null?status==='unavailable':status==='partial';
  if(stream==='process_cpu'){const p=process_cpu.parse(detail).process_cpu_coverage;return !p?['valid','partial'].includes(status):p.status!=='observed'?status==='unavailable':status==='partial';}
  if(stream==='process_memory')return 'reason' in process_memory.parse(detail).process_accounting?status==='unavailable':status==='partial';
- if(stream==='pressure'){const p=pressure.parse(detail);return 'reason' in p.memory_activity&&(!p.softnet||'reason' in p.softnet)?status==='unavailable':status==='partial';}
- if(stream==='routing'||stream==='services'||stream==='hardware')return status==='partial';
+ if(stream==='pressure'){
+  const p=pressure.parse(detail),m=p.memory_activity,t=p.softnet;
+  const measured=(!('reason' in m)&&(m.vm.length>0||m.psi.length>0||m.zram.length>0||
+   [m.slab.total_kb,m.slab.reclaimable_kb,m.slab.unreclaimable_kb,m.swap.total_kb,m.swap.free_kb].some(v=>v!==null)))||
+   (!!t&&!('reason' in t)&&t.cores.length>0);
+  return status===(measured?'partial':'unavailable');
+ }
+ if(stream==='routing'){
+  const r=routing.parse(detail);
+  return status===(r.routing_status.status==='observed'||r.link_errors?.status==='observed'?'partial':'unavailable');
+ }
+ if(stream==='services'){
+  const s=services.parse(detail);
+  return status===(Object.values(s.services).some(v=>typeof v==='boolean')||s.adguard_stats?.status==='observed'?'partial':'unavailable');
+ }
+ if(stream==='hardware'){
+  const h=hardware.parse(detail),m=h.memory;
+  const hasKeys=(v:object|undefined)=>!!v&&Object.keys(v).length>0;
+  const measured=('irq_cpu_count' in h.hardware&&h.hardware.irq_cpu_count>0)||
+   (h.conntrack_events?.complete&&hasKeys(h.conntrack_events.counters))||
+   (h.steering&&!h.steering.reason&&h.steering.queue_files_seen!==undefined)||
+   (m&&(m.page_kb!==undefined||m.dt_ram_bytes!==undefined||
+    [m.accounting_kb,m.kernel_kb,m.zones,m.free_blocks,m.slab,m.allocinfo,m.reservations,m.swap,m.zram].some(hasKeys)||
+    Object.values(m.sockets).some(v=>typeof v==='number'||hasKeys(v))))||
+   hasKeys(h.cpu_softirq)||h.cpu_frequency?.some(p=>p.scaling_cur_freq!==undefined||p.scaling_min_freq!==undefined||p.scaling_max_freq!==undefined);
+  return status===(measured?'partial':'unavailable');
+ }
  return ['valid','partial'].includes(status);
 }
 
