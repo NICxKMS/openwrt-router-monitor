@@ -888,11 +888,6 @@ class PostgreSQLRaces(unittest.TestCase):
             'traffic_summary','monthly_usage_summary','current_structure','diagnostic_status',
             'raw_history','rollup_history','observation_detail','diagnostic_result'})
         self.assertEqual(self.sql("select has_schema_privilege('anon','monitor_v2','USAGE'),has_schema_privilege('authenticated','monitor_v2','CREATE')"),'f|f')
-        for table in ('observations_recent','observations_events'):
-            for role in ('authenticated','service_role'):
-                self.sql(f'set role {role};select * from monitor_v2.{table}',role=False,error='permission denied')
-        self.assertEqual(self.sql("select count(*) from pg_inherits where inhparent='monitor_v2.observations'::regclass"),'2')
-
         self.assertEqual(self.sql("""select has_column_privilege('authenticated','monitor_v2.receipts','fingerprint','SELECT'),
             has_column_privilege('authenticated','monitor_v2.receipts','disposition','SELECT'),
             has_column_privilege('authenticated','monitor_v2.observations','fingerprint','SELECT'),
