@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {diagnosticRequests,diagnosticResult,diagnosticJob} from '@nicx/shared/v2/diagnostics';
 import {ownerApi} from '../lib/client';
-import {useQuery} from '../lib/query';
+import {useV2Query as useQuery} from '../lib/query';
 import {actionError} from '../lib/async';
 import {Button,Card,QueryState} from './ui/primitives';
 import {V2CollectorDetail} from './V2CollectorDetail';
@@ -42,7 +42,7 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
  const [error,setError]=useState('');
  const [cancelBusy,setCancelBusy]=useState<string|null>(null);
  const [opened,setOpened]=useState<string|null>(null);
- const q=useQuery(async signal=>({data:diagnosticRequests.parse((await ownerApi(path,undefined,'GET',signal)).requests),error:null}),[deviceId],[refreshBucket,revision]);
+ const q=useQuery(async signal=>({data:diagnosticRequests.parse((await ownerApi(path,undefined,'GET',signal)).requests),error:null}),[deviceId],[refreshBucket,revision],true);
  const outstanding=q.data?.some(r=>r.status==='pending'||r.status==='claimed');
  async function submit(){
   if(busy)return;

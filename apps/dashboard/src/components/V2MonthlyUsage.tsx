@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
-import {useQuery} from '../lib/query';
+import {useV2Query as useQuery} from '../lib/query';
 import {actionError} from '../lib/async';
 import {Button,Card,QueryState} from './ui/primitives';
 
@@ -80,7 +80,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
   const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
   if(data.scope!==scope)throw new Error('Unexpected traffic ledger scope');
   return {data,error:null};
- },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0]);
+ },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope?query.data:null;
  function choose(next:Mode){
   setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');

@@ -1,6 +1,6 @@
 import {lazy,memo,Suspense,useMemo,useRef,useState} from 'react';
 import {db} from '../lib/client';
-import {useQuery} from '../lib/query';
+import {useV2Query as useQuery} from '../lib/query';
 import {Button,Card,QueryState} from './ui/primitives';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
@@ -150,7 +150,7 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   const r=await load();
   if(!r.error&&r.data&&!signal.aborted)cache.current={key:scope,result:r.data as Result};
   return {data:r.data as Result|null,error:r.error};
- },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload,page?0:refreshBucket]);
+ },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload,page?0:refreshBucket],!page);
  function reset(){cache.current=null;setPage(null);setOpened(null);setExportError('');setReload(v=>v+1);}
  function current(){setAnchor(new Date());setOffset(0);setPage(null);setOpened(null);setReload(v=>v+1);}
  const result=query.data;

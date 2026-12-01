@@ -347,12 +347,26 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now.toISOString()};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:+now/1000+86400,iat:+now/1000})).toString('base64url'),'fixture-signature'].join('.');
  let inventory:'empty'|'error'|'one'='empty',deviceReads=0,liveReads=0;
+ let holdLive:Promise<void>|null=null,releaseLive:()=>void=()=>{};
+ function holdNext(){holdLive=new Promise<void>(resolve=>{releaseLive=resolve;});}
+ function release(){const done=releaseLive;holdLive=null;done();}
  const errors:string[]=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>{
   let visibility:DocumentVisibilityState='visible';
   Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>visibility});
   Object.defineProperty(document,'fixtureVisibility',{value:(next:DocumentVisibilityState)=>{visibility=next;document.dispatchEvent(new Event('visibilitychange'));}});
+  const nativeFetch=window.fetch.bind(window);
+  const counters={liveAborts:0};
+  Object.defineProperty(window,'fixtureReadCounters',{value:counters});
+  window.fetch=(input,init)=>{
+   const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+   const signal=init?.signal;
+   if(!url.includes('/device_live')||!signal)return nativeFetch(input,init);
+   const aborted=()=>{counters.liveAborts++;};
+   signal.addEventListener('abort',aborted,{once:true});
+   return nativeFetch(input,init).finally(()=>signal.removeEventListener('abort',aborted));
+  };
  });
  await page.route('https://fixture.supabase.co/**',async route=>{
   const p=new URL(route.request().url()).pathname;
@@ -364,8 +378,12 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
    return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='one'?[{id,name:'Polling fixture'}]:[]);
   }
   if(p.endsWith('/device_live')){
-   liveReads++;
-   return reply({structure_revision:1,last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(liveReads),source_ms:liveReads*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:liveReads,load1:0}}}});
+   const n=++liveReads;
+   const pending=holdLive;
+   if(pending)await pending;
+   try{
+    return await reply({structure_revision:1,last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(n),source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}});
+   }catch(error){if(!pending)throw error;/* deliberate client cancellation */}
   }
   throw new Error('Unexpected fixture read '+p);
  });
@@ -433,5 +451,33 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.clock.runFor(61000);
  await expect(page.getByRole('heading',{name:(afterManual+1)+'%',exact:true})).toBeVisible();
  expect(liveReads).toBe(afterManual+1);
+ // Observe the real browser Fetch AbortSignal while the response is held,
+ // not just the absence of new requests after hiding or pausing.
+ const aborts=()=>page.evaluate(()=>(window as Window&{fixtureReadCounters:{liveAborts:number}}).fixtureReadCounters.liveAborts);
+ const firstAbort=await aborts();
+ holdNext();
+ await page.clock.fastForward(61000);
+ await expect.poll(()=>liveReads).toBe(afterManual+2);
+ await visible('hidden');
+ await expect.poll(aborts).toBe(firstAbort+1);
+ release();
+ await visible('visible');
+ await expect(page.getByRole('heading',{name:(afterManual+3)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(afterManual+3);
+ await expect(page.getByText('Could not refresh observations',{exact:true})).toHaveCount(0);
+
+ holdNext();
+ await page.clock.fastForward(61000);
+ await expect.poll(()=>liveReads).toBe(afterManual+4);
+ await page.getByRole('button',{name:'Pause auto-refresh'}).click();
+ await expect.poll(aborts).toBe(firstAbort+2);
+ release();
+ await visible('hidden');
+ await page.clock.fastForward(180000);
+ await visible('visible');
+ expect(liveReads).toBe(afterManual+4);
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(afterManual+5);
  expect(errors).toEqual([]);
 });
