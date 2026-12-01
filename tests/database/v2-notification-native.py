@@ -62,6 +62,23 @@ class NotificationRaces(base.PostgreSQLRaces):
         self.assertNotEqual(retry['lease_id'],self.row['lease_id'])
         self.assertEqual(self.sql(self.finish()),'f')
 
+    def test_delivery_status_is_owner_scoped_and_exact(self):
+        self.lease()
+        d=base.literal(self.device)
+        self.sql(f"update monitor_v2.notification_enabled set suppressed_count=9007199254740993 where device_id={d}")
+        status=base.rpc('notification_status',self.owner,self.device)
+        result=json.loads(self.sql(status))
+        self.assertEqual(result['suppressed_count'],'9007199254740993')
+        self.assertEqual((result['enabled'],result['retained'],result['leased'],result['pending']),(True,1,1,0))
+        self.sql(base.rpc('notification_status',base.uid(),self.device),error='device not owned')
+        self.sql('set role authenticated;'+status,role=False,error='permission denied')
+        self.sql('set role anon;'+status,role=False,error='permission denied')
+        self.assertEqual(self.sql(self.finish()),'t')
+        self.assertEqual(json.loads(self.sql(status))['provider_accepted'],1)
+        self.sql(base.rpc('set_notification_enabled',self.owner,self.device,False))
+        result=json.loads(self.sql(status))
+        self.assertEqual((result['enabled'],result['retained'],result['suppressed_count']),(False,0,'0'))
+
 if __name__=='__main__':
     suite=unittest.TestSuite(NotificationRaces(name) for name in dir(NotificationRaces) if name.startswith('test_delivery_'))
     result=unittest.TextTestRunner(verbosity=2).run(suite)

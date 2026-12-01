@@ -299,6 +299,38 @@ begin
   delete from monitor_v2.notification_outbox where device_id=p_device;
  end if;
 end $$;
+-- Bounded owner status. No destination, token, lease UUID or message
+-- body is exposed; suppression is exact decimal text for the current opt-in.
+create function monitor_v2.notification_status(p_owner uuid,p_device uuid) returns jsonb
+language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare opted boolean; is_revoked boolean; suppressed text; counts jsonb; ts timestamptz:=statement_timestamp();
+begin
+ select e.device_id is not null,c.revoked,coalesce(e.suppressed_count,0)::text
+ into opted,is_revoked,suppressed
+ from monitor_v2.devices d join monitor_v2.credentials c on c.device_id=d.id
+ left join monitor_v2.notification_enabled e on e.device_id=d.id
+ where d.id=p_device and d.owner_id=p_owner;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ with states as (
+  select case
+   when delivered_at is not null then 'accepted'
+   when failed_at is not null or created_at<ts-interval '2 days'
+    or (attempts>=5 and coalesce(lease_until<=ts,true)) then 'unconfirmed'
+   when lease_until>ts then 'leased'
+   else 'pending' end state
+  from monitor_v2.notification_outbox where device_id=p_device
+ )
+ select jsonb_build_object('retained',count(*),
+  'pending',count(*) filter(where state='pending'),
+  'leased',count(*) filter(where state='leased'),
+  'provider_accepted',count(*) filter(where state='accepted'),
+  'failed_or_unconfirmed',count(*) filter(where state='unconfirmed')) into counts from states;
+ return counts||jsonb_build_object('device_id',p_device,'enabled',opted,'revoked',is_revoked,
+  'suppressed_count',suppressed,'observed_at',ts,'retained_limit',256);
+end $$;
+revoke execute on function monitor_v2.notification_status(uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.notification_status(uuid,uuid) to service_role;
+
 create function monitor_v2.queue_notification() returns trigger
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare event_name text; at_time timestamptz;

@@ -7,6 +7,7 @@ import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '
 import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
 import {trafficScopeSchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
+import type { NotificationTransport } from './v2-notifications';
 import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
 
 const credentialRevision=z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v=>BigInt(v)<=9223372036854775807n);
@@ -50,7 +51,7 @@ function verifyReceipt(body:BatchV2,value:unknown){
 /** Experimental routes, disabled unless explicitly enabled on an isolated
  * deployment. They inherit the parent app's transport/origin/rate middleware.
  * No V1 route falls back to V2 or vice versa. */
-export function v2Routes(fetcher:Fetcher){
+export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTransport){
  const app=new Hono<{Bindings:Env}>();
  app.use('*',async(c,next)=>{
   if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
@@ -127,6 +128,34 @@ export function v2Routes(fetcher:Fetcher){
    await db.v2Rpc('confirm_device_erase',{p_owner:owner.id,p_device:device,p_challenge:body.challenge,p_expected:body.expected_revision}));
   if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
   return c.json(reply);
+ });
+ const retainedCount=z.number().int().min(0).max(256);
+ const notificationStatus=z.object({
+  device_id:z.uuid(),enabled:z.boolean(),revoked:z.boolean(),
+  suppressed_count:z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v=>BigInt(v)<=9223372036854775807n),
+  observed_at:z.iso.datetime({offset:true}),retained_limit:z.literal(256),
+  retained:retainedCount,pending:retainedCount,leased:retainedCount,
+  provider_accepted:retainedCount,failed_or_unconfirmed:retainedCount,
+ }).strict().refine(v=>v.retained===v.pending+v.leased+v.provider_accepted+v.failed_or_unconfirmed);
+ async function readNotificationStatus(db:Database,owner:string,device:string){
+  const status=backendReply(notificationStatus,await db.v2Rpc('notification_status',{p_owner:owner,p_device:device}));
+  if(status.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  // Only an explicitly injected V2 transport counts. Legacy Telegram
+  // configuration must never silently route V2 data.
+  return {...status,delivery_available:!status.revoked&&notificationTransport?.ownerId===owner};
+ }
+ app.get('/devices/:id/notifications',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  return c.json(await readNotificationStatus(db,owner.id,parsed(z.uuid(),c.req.param('id'))));
+ });
+ app.put('/devices/:id/notifications',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const {enabled}=parsed(z.object({enabled:z.boolean()}).strict(),await readJson(c.req.raw,1024));
+  await db.v2Rpc('set_notification_enabled',{p_owner:owner.id,p_device:device,p_enabled:enabled});
+  // Read the actual result, including a concurrent owner update. Do not
+  // return an invented preference when the commit or reply is uncertain.
+  return c.json(await readNotificationStatus(db,owner.id,device));
  });
  app.put('/devices/:id/alert-rule',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
