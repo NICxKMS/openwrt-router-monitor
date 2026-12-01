@@ -16,6 +16,7 @@ class V2Agent(unittest.TestCase):
         self.state=self.fixture.state
         self.fixture.write_tool('uci',r"""#!/bin/sh
 case "$*" in
+ *nicx-telemetry.main.logs_enabled) [ ! -e "$NICX_STATE/fixture-log-consent-off" ] && echo 1;;
  *nicx-telemetry.main.diagnostics_enabled|*nicx-telemetry.main.v2_remote_diagnostics)
     [ ! -e "$NICX_STATE/fixture-consent-off" ] && echo 1;;
  *)exit 1;;
@@ -70,6 +71,49 @@ v2_capture_slow agent_health && v2_finish_slow agent_health || exit 205
         self.assertEqual(item['detail']['local_loss_count'],0)
         self.shell('boot_id=33333333-3333-4333-8333-333333333333;v2_init || exit 206')
         self.assertFalse((self.state/'slow-uncertain').exists())
+
+    def test_independent_fast_and_slow_attempts_recover_without_exact_loss(self):
+        self.shell(r"""
+v2_attempt_begin fast traffic || exit 200
+v2_attempt_begin slow hardware || exit 201
+v2_attempt_recover fast && v2_attempt_recover slow || exit 202
+v2_attempt_uncertain_json fast;echo
+v2_attempt_uncertain_json slow;echo
+v2_attempt_begin fast cpu && v2_attempt_finish fast || exit 203
+v2_attempt_uncertain_json fast;echo
+v2_total_loss
+""")
+        self.assertEqual(json.loads(self.shell('v2_attempt_uncertain_json fast')),['traffic'])
+        self.assertEqual(json.loads(self.shell('v2_attempt_uncertain_json slow')),['hardware'])
+        self.assertEqual(self.shell('v2_total_loss').strip(),'0')
+        self.shell(r"""
+printf 'agent_health 60000 12 4096 k\n' >> "$STATE/limits"
+v2_capture_slow agent_health && v2_finish_slow agent_health || exit 205
+""")
+        item=json.loads(next((self.state/'spool').glob('*.agent_health.*')).read_text())
+        self.assertEqual(item['detail']['uncertain_fast_streams'],['traffic'])
+        self.assertEqual(item['detail']['uncertain_slow_streams'],['hardware'])
+
+    def test_saved_log_opt_out_refuses_private_batch_and_preserves_core(self):
+        self.shell(r"""
+logs_enabled=1
+remote_v2_diagnostics=1
+printf 'logs 60000 100 2048 n\ncritical 15000 16 2048 c\n' >> "$STATE/limits"
+v2_emit logs 1000 null valid ',"detail":{"severity":5,"service":"test","message":"private fixture"}' || exit 200
+v2_emit cpu 2000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 201
+now_ms=60000;v2_seal 1 || exit 202
+v2_check_private_send telemetry || exit 203
+: > "$NICX_STATE/fixture-log-consent-off"
+if v2_check_private_send telemetry;then exit 204;fi
+test "$(cat "$STATE/http.code")" = 0 || exit 205
+v2_purge_streams logs || exit 206
+test ! -e "$STATE/pending" || exit 207
+v2_seal 1 && v2_check_private_send telemetry || exit 208
+""")
+        self.assertFalse(list((self.state/'spool').glob('*.logs.*')))
+        self.assertEqual(len(list((self.state/'spool').glob('*.cpu.*'))),1)
+        self.assertEqual(json.loads((self.state/'response').read_text())['error'],'local_log_consent_changed')
+        self.assertEqual([i['stream'] for i in json.loads((self.state/'pending').read_text())['items']],['cpu'])
 
     def test_slow_status_and_failure_marker(self):
         result=self.shell(r"""

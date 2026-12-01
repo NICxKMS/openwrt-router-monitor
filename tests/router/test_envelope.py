@@ -99,7 +99,7 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertTrue((self.state/'packages.dirty').is_file())
         a=lambda data:next(x for x in data['package_dependencies'] if x['package']=='pkg-a-1.0-r1')
         self.assertEqual(a(initial)['running_dependencies'],['pkg-b-1.0-r1'])
-        fail_parser='timeout(){ if [ "$2" = awk ];then return 1;fi;command timeout "$@"; }'
+        fail_parser='timeout(){ if [ "$4" = awk ];then return 1;fi;command timeout "$@"; }'
         roots.write_text('200 a pkg-a-1.0-r1\n201 b pkg-b-1.0-r1\n202 c pkg-c-1.0-r1\n')
         self.assertEqual(collect(fail_parser),initial)
         # Same byte length and preserved mtime do not allow a stale graph.
@@ -263,7 +263,7 @@ collect_connectivity;cat "$STATE/connectivity.json"
 uget(){ case "$1" in probes_enabled)echo 1;;esac; }
 uptime_now(){ uptime=20; }
 timeout(){
-    case "$2" in
+    case "$4" in
         ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
         *)return 2;;
     esac
@@ -1270,6 +1270,15 @@ Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':os.getenv('NICX_DENY_
 print('200',end='')
 """)
         bind={'endpoint':payload['endpoint'],'device_id':device,'token':candidate}
+        # A previous interrupted credential operation may leave private RAM
+        # files. Only its reserved directory can be reclaimed under the lock.
+        abandoned=self.state/'credential-work'
+        abandoned.mkdir(mode=0o700)
+        (abandoned/'auth').write_text('fixture')
+        unrelated=self.state/'rpc.unrelated'
+        unrelated.mkdir()
+        (unrelated/'sentinel').write_text('keep')
+        (config/'salt.next').write_text('incomplete fixture')
         self.env['NICX_DENY_BIND']='1'
         self.assertEqual(self.rpc('bind_v2',bind),{'ok':False,'error':'v2_binding_verification_failed'})
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
@@ -1291,6 +1300,13 @@ print('200',end='')
         self.assertNotIn(candidate,str(result))
         self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
         self.assertEqual(list(config.glob('token.*')),[])
+        self.assertFalse(abandoned.exists())
+        self.assertFalse((config/'salt.next').exists())
+        self.assertEqual((unrelated/'sentinel').read_text(),'keep')
+        abandoned.symlink_to(unrelated,target_is_directory=True)
+        self.assertEqual(self.rpc('recover_v2',{}),{'ok':False,'error':'local_state_unavailable'})
+        self.assertEqual((unrelated/'sentinel').read_text(),'keep')
+        abandoned.unlink()
         self.assertTrue(self.rpc('recover_v2',{})['ok'])
         self.env['NICX_DENY_BIND']='1'
         self.assertEqual(self.rpc('set_token',{'token':candidate}),{'ok':False,'error':'v2_binding_verification_failed'})

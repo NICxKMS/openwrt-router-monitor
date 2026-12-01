@@ -105,6 +105,49 @@ class PostgreSQLRaces(unittest.TestCase):
     def confirm(self, challenge, boot=None, producer=None, token=None):
         return json.loads(self.sql(self.confirm_query(challenge, boot, producer, token)))
 
+    def test_legacy_cutover_preserves_source_precision_without_billing_replay(self):
+        # Synthetic rows with the V1 bandwidth schema's column semantics.
+        # The archive is rehearsal-only, not an installed V2 table or a
+        # private production migration. No legacy token is made active.
+        d=literal(self.device); owner=literal(self.owner)
+        cut="2026-11-01 00:00:00+00"
+        self.sql(f"""
+        create temporary table legacy_bucket(device_id uuid,bucket timestamptz,
+          role text,interface_name text,rx_bytes numeric,tx_bytes numeric,
+          coverage_s double precision,uncertain_intervals bigint,
+          primary key(device_id,bucket,role,interface_name));
+        insert into legacy_bucket values
+          ({d},'2026-10-31 23:45:00+00','wan','eth0',123,7,300,1),
+          ({d},'2026-10-31 23:30:00+00','usbwan','usb0',null,0,null,0);
+        create temporary table legacy_day(device_id uuid,day date,
+          interface_name text,role text,rx_bytes numeric,tx_bytes numeric,
+          coverage_s double precision,cutover_at timestamptz,
+          recovered_rx_bytes numeric,recovered_tx_bytes numeric);
+        insert into legacy_day values
+          ({d},'2026-10-31','eth0','wan',100,8,600,'2026-11-01',123,7);
+        create temporary table archive_bucket as table legacy_bucket;
+        create temporary table archive_day as table legacy_day;
+        do $$$$begin
+          if exists(select * from legacy_bucket except all select * from archive_bucket)
+           or exists(select * from archive_bucket except all select * from legacy_bucket)
+           or exists(select * from legacy_day except all select * from archive_day)
+           or exists(select * from archive_day except all select * from legacy_day)
+          then raise exception 'archive mismatch';end if;
+          if exists(select 1 from archive_bucket where bucket+interval '15 min' > '{cut}')
+           or exists(select 1 from archive_day where least(day::timestamp at time zone 'UTC'+interval '1 day',cutover_at) > '{cut}')
+          then raise exception 'cross-cutover legacy row';end if;
+          if (select sum(rx_bytes-recovered_rx_bytes) from archive_day)<>-23
+          then raise exception 'signed legacy correction lost';end if;
+        end$$$$;
+        """.replace('$$$$','$$'),role=False)
+        policy=json.loads(self.sql(f"select monitor_v2.set_billing_policy({owner},{d},0,8,'Asia/Kolkata',null)"))
+        self.assertEqual(policy['start_day'],8)
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_buckets where device_id={d}"),'0')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_unallocated where device_id={d}"),'0')
+        result=json.loads(self.sql(self.ingest(self.batch())))
+        self.assertEqual(result['items'][0]['status'],'stored')
+        self.assertEqual(self.sql(f"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where device_id={d}"),'123')
+
     def batch(self):
         return {'schema_version': 2, 'device_id': self.device, 'boot_id': self.boot,
                 'producer_id': self.producer, 'batch_id': uid(), 'sent_uptime_ms': 61000,

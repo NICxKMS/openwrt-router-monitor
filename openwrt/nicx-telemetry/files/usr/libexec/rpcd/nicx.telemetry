@@ -10,6 +10,21 @@ private_work() {
     trap 'rm -rf "$STATE";flock -u 8' EXIT
     trap 'exit 1' INT TERM
 }
+credential_private_work() {
+    # Caller already owns credential.lock. Never remove another RPC's
+    # temporary work or follow a directory symlink.
+    init_state_dirs || return 1
+    local work="$STATE/credential-work"
+    [ ! -L "$work" ] || return 1
+    if [ -e "$work" ];then
+        [ -d "$work" ] && [ "$(stat -c '%a:%u' "$work")" = "700:$(id -u)" ] || return 1
+        rm -rf "$work" || return 1
+    fi
+    mkdir -m 700 "$work" || return 1
+    STATE=$work
+    trap 'rm -rf "$STATE";flock -u 8' EXIT
+    trap 'exit 1' INT TERM
+}
 read_input() {
     init_state_dirs || return 1
     IFS= read -r input
@@ -39,8 +54,11 @@ enroll_cleanup() {
     flock -u 8
 }
 ensure_privacy_salt() {
-    [ ! -e "$CONFIG_DIR/privacy-salt" ] || return 0
-    salt_tmp=$(mktemp "$CONFIG_DIR/salt.XXXXXX") || return 1
+    if [ -e "$CONFIG_DIR/privacy-salt" ] || [ -L "$CONFIG_DIR/privacy-salt" ];then
+        load_privacy_salt >/dev/null;return $?
+    fi
+    salt_tmp="$CONFIG_DIR/salt.next"
+    rm -f "$salt_tmp" || return 1
     dd if=/dev/urandom of="$STATE/salt-source" bs=32 count=1 2>/dev/null &&
         [ "$(wc -c < "$STATE/salt-source")" -eq 32 ] || return 1
     salt_hash=$(sha256sum < "$STATE/salt-source") || return 1
@@ -189,7 +207,7 @@ case "$1" in
                 credential_lock "$STATE" || { reply_error credential_operation_in_progress;exit 0; }
                 load_config
                 valid_endpoint "$endpoint" || { reply_error invalid_https_origin;exit 0; }
-                private_work || { reply_error local_state_unavailable;exit 0; }
+                credential_private_work || { reply_error local_state_unavailable;exit 0; }
                 make_curl_config "$STATE/auth" || { reply_error credential_missing_or_unsafe_permissions;exit 0; }
                 if [ "$(uget protocol_version)" = 2 ];then
                     printf '{"device_id":"%s"}\n' "$device_id" > "$STATE/request"
@@ -212,7 +230,7 @@ case "$1" in
                 load_config
                 if [ "$(uget protocol_version)" = 2 ];then
                     root_state=$STATE
-                    private_work || { reply_error local_state_unavailable;exit 0; }
+                    credential_private_work || { reply_error local_state_unavailable;exit 0; }
                     credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt=''
                     trap enroll_cleanup EXIT
                     v2_token_valid || { reply_error invalid_device_credential;exit 0; }
@@ -236,8 +254,8 @@ case "$1" in
                 fi
                 root_state=$STATE
                 credential_lock "$root_state" || { reply_error credential_operation_in_progress;exit 0; }
-                private_work || { reply_error local_state_unavailable;exit 0; }
-                credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt=''
+                credential_private_work || { reply_error local_state_unavailable;exit 0; }
+                credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt="$root_state/enrollment-attempt"
                 trap enroll_cleanup EXIT
                 if [ "$2" = recover_v2 ];then
                     v2_read_binding || { reply_error v2_binding_unavailable;exit 0; }
@@ -260,7 +278,7 @@ case "$1" in
                 fi
                 root_state=$STATE
                 credential_lock "$root_state" || { reply_error credential_operation_in_progress;exit 0; }
-                private_work || { reply_error local_state_unavailable;exit 0; }
+                credential_private_work || { reply_error local_state_unavailable;exit 0; }
                 credential_tmp='';previous_token='';salt_tmp='';candidate_device='';candidate_token='';candidate_hash='';enrollment_attempt=''
                 trap enroll_cleanup EXIT
                 if [ "$protocol_version" = 2 ];then

@@ -540,6 +540,45 @@ class Collectors(unittest.TestCase):
             self.assertEqual([g['name'] for g in f['process_groups']],[g['name'] for g in b['process_groups']])
             self.assertTrue(all(not g['members'] for g in b['process_groups']))
 
+    def test_irq_parser_rejects_out_of_range_duplicate_cpu_ids_and_long_actions(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'previous')
+            for header in (' CPU0 CPU00',' CPU0 CPU9999',' CPU00000000000000000001 CPU2'):
+                out=json.loads(self.run_awk('irq-detail.awk',header+'\n101: 1 2 GIC DP_EXT_IRQ\n',state=state,now=20))
+                self.assertEqual(out['irq_rows'],[])
+                self.assertEqual(out['irq_cpu_count'],0)
+            out=json.loads(self.run_awk('irq-detail.awk',' CPU0 CPU2\n101: 1 2 GIC ath11k-'+('x'*130)+'\n102: 3 4 GIC ce1\n',state=state,now=20))
+            self.assertEqual(out['irq_invalid'],1)
+            self.assertEqual([r['irq'] for r in out['irq_rows']],[102])
+            self.assertEqual(out['irq_cpu_ids'],[0,2])
+
+    def test_process_memory_extreme_names_shrink_ranked_subset_without_losing_totals(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);mapping=root/'services';paths=[]
+            mapping.write_text(''.join(f'{pid} svc{pid}{"a"*70} pkg{pid}{"b"*150}\n' for pid in range(100,164)))
+            for pid in range(100,164):
+                name=f'task{pid}'+('c'*70)
+                proc=root/str(pid);proc.mkdir()
+                status=proc/'status';paths.append(str(status))
+                status.write_text(f'Name: {name}\nPid: {pid}\nPPid: 1\nVmRSS: {pid*1000000} kB\n')
+                (proc/'stat').write_text(f'{pid} ({name}) S '+' '.join(['0']*18+['100'])+'\n')
+                (proc/'smaps_rollup').write_text(f'Pss: {pid*500000} kB\n')
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def read(*options):
+                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(LIB/'process-memory.awk'),str(mapping),*paths],text=True)
+            full=json.loads(read('-v','summary_only=1'))
+            self.assertGreater(len(json.dumps(full,separators=(',',':')).encode()),10500)
+            for budget in (10500,5000,1000):
+                raw=read('-v',f'max_bytes={budget}')
+                self.assertLessEqual(len(raw.encode()),budget)
+                result=json.loads(raw);a=result['process_accounting'];groups=result['process_groups']
+                self.assertEqual(a,full['process_accounting'])
+                self.assertEqual(sum(g['count'] for g in groups)+result['process_group_omitted_count'],a['scanned'])
+                self.assertEqual(sum(g['rss_kb'] for g in groups)+result['process_group_omitted_rss_kb'],a['rss_kb'])
+                self.assertEqual(sum(g['pss_kb'] or 0 for g in groups)+result['process_group_omitted_pss_kb'],a['measured_pss_kb'])
+                self.assertEqual([g['name'] for g in groups],[g['name'] for g in full['process_groups'][:len(groups)]])
+            self.assertEqual(len(json.loads(read('-v','max_bytes=1000'))['process_groups']),0)
+
     def test_sparse_admission_checks_timestamp_and_exact_expanded_cost(self):
         def check(data,key='stamp',uptime=10):
             return self.run_awk('sparse-admission.awk',data+'\n',key=key,uptime=uptime).strip()
@@ -698,6 +737,21 @@ sqm.unrelated.interface='secret'
             self.assertEqual(second['irq_rows'][0]['delta'],[20,5,0,None])
             self.assertNotIn('private-name',json.dumps(second))
             self.assertNotIn('0001:',json.dumps(second))
+
+    def test_irq_extreme_rows_fit_combined_payload_budget(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'irq')
+            header=' '.join('CPU%d'%i for i in range(8))+'\n'
+            def fixture(n):
+                return header+''.join(f'{i+1}: '+(' '.join([str(n)]*8))+' GIC ath11k_'+'x'*120+'\n' for i in range(24))
+            first=json.loads(self.run_awk('irq-detail.awk',fixture(100000000000000),state=state,now=10))
+            pathlib.Path(state+'.new').replace(state)
+            second=json.loads(self.run_awk('irq-detail.awk',fixture(999999999999999),state=state,now=40))
+            for result in (first,second):
+                self.assertGreater(result['irq_omitted'],0)
+                self.assertEqual(len(result['irq_rows'])+result['irq_omitted'],24)
+                self.assertLessEqual(len(json.dumps(result).encode()),8100)
+            self.assertTrue(all(row['delta']==[899999999999999]*8 for row in second['irq_rows']))
 
     def test_irq_cpu_identity_and_invalid_row_never_reuses_counts(self):
         with tempfile.TemporaryDirectory() as d:

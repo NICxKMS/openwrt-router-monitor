@@ -12,6 +12,7 @@ export const coverageSchema=z.object({
 export const agentCoverageSchema=z.object({
  coverage:coverageSchema,local_loss_count:counter,skipped_slots:counter,server_rejected_count:counter,
  reader_dropped_occurrences:counter.nullable(),reader_backlog_discard_uncertain:z.boolean().optional(),reader_epoch:z.uuid().nullable().optional(),
+ uncertain_fast_streams:z.array(z.enum(['cpu','memory','traffic','temperature'])).max(4).refine(v=>new Set(v).size===v.length).optional(),
  uncertain_slow_streams:z.array(z.enum(['pressure','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health'])).max(13).refine(v=>new Set(v).size===v.length).optional(),
  queue_allocated_kb:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
  adaptive_active:z.union([z.literal(0),z.literal(1)]),source_uptime_s:z.number().finite().nonnegative().max(1e10),

@@ -33,6 +33,7 @@ function actionError(error) {
         v2_binding_recovery_required: _('The verified credential was saved but configuration was not committed. Use Recover saved V2 binding; do not create another device.'),
         v2_binding_unavailable: _('No usable saved V2 binding. Rotate the selected device token in the dashboard and use Bind existing V2 device.'),
         v2_binding_verification_failed: _('V2 credential verification failed. Check the origin, device ID and replacement token. Nothing was changed.'),
+        local_log_consent_changed: _('Private log upload was stopped after saved logging consent changed.'),
         local_diagnostic_consent_changed: _('Private diagnostic upload was stopped after local consent changed.'),
         registration_daily_quota: _('Daily registration allowance reached. Existing identities remain retryable; wait for the next UTC day.'),
         registration_identity_quota: _('Lifetime registration ceiling reached. Preserve the existing history and seek owner recovery.'),

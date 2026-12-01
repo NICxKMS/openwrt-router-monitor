@@ -119,36 +119,50 @@ v2_record_slow_failure() {
 v2_slow_stream_valid() {
     case "$1" in pressure|connectivity|wifi|sqm|cake_tins|process_cpu|process_memory|conntrack|routing|services|hardware|filesystem|agent_health)return 0;;*)return 1;;esac
 }
-v2_slow_attempt_begin() {
-    v2_slow_stream_valid "$1" && [ ! -e "$STATE/slow-attempt" ] || return 1
-    printf '%s\n' "$1" > "$STATE/slow-attempt.new" &&
-      mv "$STATE/slow-attempt.new" "$STATE/slow-attempt"
+v2_fast_stream_valid() {
+    case "$1" in cpu|memory|traffic|temperature)return 0;;*)return 1;;esac
 }
-v2_slow_attempt_finish() { rm -f "$STATE/slow-attempt"; }
-v2_slow_attempt_recover() {
-    local stream
-    rm -f "$STATE/slow-attempt.new" "$STATE/slow-uncertain.new" || return 1
-    [ -e "$STATE/slow-attempt" ] || return 0
-    IFS= read -r stream < "$STATE/slow-attempt" && v2_slow_stream_valid "$stream" || return 1
-    # Unique fixed stream names only; a repeated restart cannot grow it.
+v2_attempt_begin() {
+    local lane="$1" stream="$2"
+    case "$lane" in fast|slow);;*)return 1;;esac
+    "v2_${lane}_stream_valid" "$stream" && [ ! -e "$STATE/$lane-attempt" ] || return 1
+    printf '%s\n' "$stream" > "$STATE/$lane-attempt.new" &&
+      mv "$STATE/$lane-attempt.new" "$STATE/$lane-attempt"
+}
+v2_attempt_finish() {
+    case "$1" in fast|slow);;*)return 1;;esac
+    rm -f "$STATE/$1-attempt"
+}
+v2_attempt_recover() {
+    local lane="$1" stream
+    case "$lane" in fast|slow);;*)return 1;;esac
+    rm -f "$STATE/$lane-attempt.new" "$STATE/$lane-uncertain.new" || return 1
+    [ -e "$STATE/$lane-attempt" ] || return 0
+    IFS= read -r stream < "$STATE/$lane-attempt" && "v2_${lane}_stream_valid" "$stream" || return 1
     {
-      [ ! -f "$STATE/slow-uncertain" ] || cat "$STATE/slow-uncertain"
+      if [ -f "$STATE/$lane-uncertain" ];then cat "$STATE/$lane-uncertain" || return 1;fi
       printf '%s\n' "$stream"
-    } | LC_ALL=C sort -u > "$STATE/slow-uncertain.new" &&
-      mv "$STATE/slow-uncertain.new" "$STATE/slow-uncertain" || return 1
-    v2_slow_attempt_finish
+    } > "$STATE/$lane-uncertain.input" || return 1
+    LC_ALL=C sort -u "$STATE/$lane-uncertain.input" > "$STATE/$lane-uncertain.new" &&
+      mv "$STATE/$lane-uncertain.new" "$STATE/$lane-uncertain" &&
+      rm -f "$STATE/$lane-uncertain.input" || return 1
+    v2_attempt_finish "$lane"
 }
-v2_slow_uncertain_json() {
-    local stream comma=''
+v2_attempt_uncertain_json() {
+    local lane="$1" stream comma=''
+    case "$lane" in fast|slow);;*)return 1;;esac
     printf '['
-    if [ -f "$STATE/slow-uncertain" ];then
+    if [ -f "$STATE/$lane-uncertain" ];then
       while IFS= read -r stream;do
-        v2_slow_stream_valid "$stream" || return 1
+        "v2_${lane}_stream_valid" "$stream" || return 1
         printf '%s"%s"' "$comma" "$stream";comma=,
-      done < "$STATE/slow-uncertain"
+      done < "$STATE/$lane-uncertain"
     fi
     printf ']'
 }
+v2_slow_attempt_begin() { v2_attempt_begin slow "$1"; }
+v2_slow_attempt_finish() { v2_attempt_finish slow; }
+v2_slow_uncertain_json() { v2_attempt_uncertain_json slow; }
 v2_total_loss() {
     local totals
     totals=$(v2_coverage_read totals) || return 1
@@ -163,12 +177,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/logs/"* "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/"structural-* "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -216,7 +230,7 @@ v2_init() {
       fi
     fi
     rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" "$STATE/privacy-journal.new" "$STATE/skip-journal.new" || return 1
-    v2_slow_attempt_recover && v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_skip_recover && v2_evict_recover
+    v2_attempt_recover fast && v2_attempt_recover slow && v2_system_capture_cleanup && v2_log_recover && v2_failure_recover && v2_skip_recover && v2_evict_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -552,23 +566,33 @@ v2_diagnostic_consent() {
     [ "$remote_v2_diagnostics" = 1 ] &&
       [ "$(uget diagnostics_enabled)" = 1 ] && [ "$(uget v2_remote_diagnostics)" = 1 ]
 }
+v2_log_consent() {
+    # V1/V2 default is enabled unless explicitly off, but a failed UCI
+    # read at the private-send boundary must not authorize new exposure.
+    [ "$logs_enabled" = 1 ] && [ "$(uget logs_enabled)" = 1 ]
+}
 v2_check_private_send() {
     [ "$1" = telemetry ] || return 0
-    # The immutable selection is the authority for which records are in
-    # pending. Fail closed on unreadable metadata, never infer no private
-    # data from a grep I/O error.
     [ -f "$STATE/selected" ] || return 1
-    local matched=0
-    grep -Eq '\.diagnostics\.' "$STATE/selected" || matched=$?
-    case "$matched" in
-      0)if ! v2_diagnostic_consent;then
-          printf '{"error":"local_diagnostic_consent_changed"}\n' > "$STATE/response" &&
-            printf '0\n' > "$STATE/http.code"
-          return 1
-        fi;;
-      1);;
-      *)return 1;;
-    esac
+    local matched=0 reason='' pattern mode
+    for mode in diagnostics logs;do
+      case "$mode" in diagnostics)pattern='\.diagnostics\.';;logs)pattern='\.(logs|critical)\.';;esac
+      matched=0;grep -Eq "$pattern" "$STATE/selected" || matched=$?
+      case "$matched" in
+        0)case "$mode" in
+            diagnostics)v2_diagnostic_consent || reason=local_diagnostic_consent_changed;;
+            logs)v2_log_consent || reason=local_log_consent_changed;;
+          esac;;
+        1);;
+        *)return 1;;
+      esac
+      [ -z "$reason" ] || break
+    done
+    if [ -n "$reason" ];then
+      printf '{"error":"%s"}\n' "$reason" > "$STATE/response" &&
+        printf '0\n' > "$STATE/http.code"
+      return 1
+    fi
 }
 v2_send() (
     local path="$1" body="$2" status rc original_body="$2" transport_content_type=application/json
@@ -576,7 +600,7 @@ v2_send() (
     make_curl_config "$STATE/auth" || return 1
     trap 'rm -f "$STATE/auth" "$STATE/pending.gz"' EXIT
     if [ "$path" = telemetry ] && [ ! -f "$STATE/plain-transport" ] && command -v gzip >/dev/null && [ "$(wc -c < "$body")" -ge 1024 ] &&
-      timeout 3 gzip -c "$body" > "$STATE/pending.gz" &&
+      timeout -k 1 3 gzip -c "$body" > "$STATE/pending.gz" &&
       [ "$(wc -c < "$STATE/pending.gz")" -lt "$(wc -c < "$body")" ];then
        body="$STATE/pending.gz";transport_content_type=application/gzip
     fi
@@ -948,9 +972,9 @@ v2_capture_slow() {
         json_dump > "$STATE/v2-conntrack.json"
         path="$STATE/v2-conntrack.json";stamp='@.source_uptime_s';;
       agent_health)
-        local coverage reader_dropped=null backlog_uncertain=false reader_epoch=null uncertain_slow
+        local coverage reader_dropped=null backlog_uncertain=false reader_epoch=null uncertain_slow uncertain_fast
         coverage=$(v2_coverage_read snapshot) || return 1
-        uncertain_slow=$(v2_slow_uncertain_json) || return 1
+        uncertain_slow=$(v2_slow_uncertain_json) && uncertain_fast=$(v2_attempt_uncertain_json fast) || return 1
         total=$(du -sk "$STATE/spool");total=${total%%[!0-9]*};v2_uint "$total" || total=0
         if [ -r "$STATE/log-dropped" ];then
           read -r reader_dropped < "$STATE/log-dropped"
@@ -962,7 +986,7 @@ v2_capture_slow() {
           if valid_uuid "$reader_epoch";then reader_epoch="\"$reader_epoch\"";else reader_epoch=null;fi
         fi
         [ ! -e "$STATE/log-backlog-uncertain" ] || backlog_uncertain=true
-        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,"reader_epoch":%s,"uncertain_slow_streams":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "$reader_epoch" "$uncertain_slow" "${coverage#\{}" > "$STATE/v2-health.json"
+        uptime_now;printf '{"queue_allocated_kb":%s,"adaptive_active":%s,"source_uptime_s":%s,"reader_dropped_occurrences":%s,"reader_backlog_discard_uncertain":%s,"reader_epoch":%s,"uncertain_slow_streams":%s,"uncertain_fast_streams":%s,%s\n' "$total" "${adaptive_active:-0}" "$uptime" "$reader_dropped" "$backlog_uncertain" "$reader_epoch" "$uncertain_slow" "$uncertain_fast" "${coverage#\{}" > "$STATE/v2-health.json"
         path="$STATE/v2-health.json";stamp='@.source_uptime_s';;
       *)return 1;;
     esac
@@ -1473,13 +1497,15 @@ v2_main() {
         v2_slot "$span" "$step" "$count" "$now";previous=''
         [ ! -r "$STATE/schedule/$stream.last" ] || read -r previous prior < "$STATE/schedule/$stream.last"
         [ "$slot" != "$previous" ] || continue
+        v2_attempt_begin fast "$stream" || exit 1
         v2_mark_attempt "$stream" "$slot" "$ordinal" "$span" "$step" "$count" || exit 1
         v2_capture "$stream" </dev/null || v2_drop "$stream" || exit 1
+        v2_attempt_finish fast || exit 1
       done < "$STATE/policies"
       if [ -z "$slow_pid" ];then v2_now;now=$now_ms;fi
       if [ -z "$slow_pid" ] && v2_choose_slow "$now";then
-        v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal" "$slow_span" "$slow_step" "$slow_count" || exit 1
         v2_slow_attempt_begin "$slow_choice" || exit 1
+        v2_mark_attempt "$slow_choice" "$slow_slot" "$slow_ordinal" "$slow_span" "$slow_step" "$slow_count" || exit 1
         slow_stream=$slow_choice
         (v2_capture_slow "$slow_stream") </dev/null & slow_pid=$!
       fi
@@ -1513,13 +1539,20 @@ v2_main() {
         else
           last_http=0;[ ! -r "$STATE/http.code" ] || read -r last_http < "$STATE/http.code"
           case "$last_http" in 401|403)last_error=credentials_rejected;;400|413|415)last_error=permanent_or_incompatible_payload;;429)last_error=rate_limited;;200)last_error=invalid_acknowledgment;;*)last_error=transport_failed;;esac
-          if [ "$last_http" = 0 ] && [ "$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)" = local_diagnostic_consent_changed ];then
+          local refusal
+          refusal=$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)
+          if [ "$last_http" = 0 ] && [ "$refusal" = local_diagnostic_consent_changed ];then
             if [ "$slow_stream" = diagnostics ];then
               terminate_roots "$slow_pid";slow_pid='';slow_stream=''
             fi
             remote_v2_diagnostics=0
             v2_purge_diagnostics || exit 1
             recover_requested=0;backoff=5;last_error=local_diagnostic_consent_changed
+          elif [ "$last_http" = 0 ] && [ "$refusal" = local_log_consent_changed ];then
+            terminate_roots "$log_pid" "$logread_pid" "$tick_pid"
+            log_pid=;logread_pid=;tick_pid=;logs_enabled=0
+            v2_purge_streams logs || exit 1
+            recover_requested=0;backoff=5;last_error=local_log_consent_changed
           fi
           if [ "$last_http" = 429 ] && [ ! -f "$STATE/telemetry-attempted" ];then
             case "$(jsonfilter -i "$STATE/response" -e '@.error' 2>/dev/null)" in
