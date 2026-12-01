@@ -449,3 +449,145 @@ bool nv_wire_tasks(const struct nv_meta *meta,const struct nv_tasks *now,const s
     field(&b,d,"process_cpu_coverage",c,true);field(&b,o,"detail",d,true);
     return finish(&b,o,10,out,cap,len)==WIRE_OK;
 }
+
+static bool sum_mem(uint64_t *sum,uint64_t v){
+    if(v>NV_JSON_INT_MAX-*sum)return false;
+    *sum+=v;return true;
+}
+static bool task_mem_ok(const struct nv_task_mem *r){
+    if(!r->pid||!nv_mem_label(r->name,sizeof r->name,false)||
+       !(r->present&(1u<<NV_TASK_RSS))||(r->present&~((1u<<NV_TASK_MEM_FIELDS)-1)))return false;
+    for(unsigned i=0;i<NV_TASK_MEM_FIELDS;i++)if((r->present&(1u<<i))&&r->v[i]>NV_JSON_INT_MAX)return false;
+    return true;
+}
+static size_t lookup_task(const struct nv_mem_capture *m,uint32_t pid){
+    size_t lo=0,hi=m->count;
+    while(lo<hi){size_t mid=lo+(hi-lo)/2;if(m->row[mid].pid<pid)lo=mid+1;else hi=mid;}
+    return lo<m->count&&m->row[lo].pid==pid?lo:m->count;
+}
+struct mem_group {
+    const char *name,*package;
+    bool service,shown;
+    unsigned count,measured;
+    uint64_t rss,pss;
+};
+struct mem_summary{
+    struct mem_group group[NV_MEM_TASKS];
+    size_t group_count,assignment[NV_MEM_TASKS];
+    uint64_t rss,pss;
+    unsigned measured;
+};
+static const struct nv_service_root *root_for(const struct nv_service_roots *roots,const struct nv_task_mem *row){
+    for(size_t i=0;i<roots->count;i++)
+        if(roots->row[i].pid==row->pid&&roots->row[i].start==row->start)return &roots->row[i];
+    return NULL;
+}
+static bool summarize(const struct nv_memory_reply *reply,struct mem_summary *s){
+    const struct nv_mem_capture *m=&reply->memory;const struct nv_service_roots *roots=&reply->roots;
+    if(m->count>NV_MEM_TASKS||m->observed<m->count||m->observed>4096||roots->count>NV_SERVICE_ROOTS)return false;
+    for(size_t i=0;i<roots->count;i++){
+        const struct nv_service_root *r=&roots->row[i];
+        if(r->pid<=1||!nv_mem_label(r->name,sizeof r->name,false)||
+           (r->package[0]&&!nv_mem_label(r->package,sizeof r->package,true)))return false;
+        for(size_t j=0;j<i;j++)if(roots->row[j].pid==r->pid)return false;
+    }
+    for(size_t i=0;i<m->count;i++)
+        if(!task_mem_ok(&m->row[i])||(i&&m->row[i-1].pid>=m->row[i].pid))return false;
+    for(size_t i=0;i<m->count;i++){
+        const struct nv_task_mem *r=&m->row[i],*ancestor=r;
+        const struct nv_service_root *service=NULL;
+        // Identity and birth ordering prevent adoption of a reused parent.
+        // Stop on an absent ancestor, cycle, or unbounded chain.
+        for(unsigned depth=0;depth<32;depth++){
+            service=root_for(roots,ancestor);
+            if(service||ancestor->ppid<=1||ancestor->ppid==ancestor->pid)break;
+            size_t parent=lookup_task(m,ancestor->ppid);
+            if(parent==m->count||m->row[parent].start>ancestor->start)break;
+            ancestor=&m->row[parent];
+        }
+        const char *name=service?service->name:ancestor->name;
+        size_t g=0;
+        while(g<s->group_count&&(s->group[g].service!=(service!=NULL)||strcmp(s->group[g].name,name)))g++;
+        if(g==s->group_count){
+            s->group_count++;s->group[g].name=name;s->group[g].service=service!=NULL;
+            s->group[g].package=service&&service->package[0]?service->package:NULL;
+        }else if(service&&(!service->package[0]||!s->group[g].package||strcmp(s->group[g].package,service->package)))
+            s->group[g].package=NULL;
+        struct mem_group *group=&s->group[g];
+        s->assignment[i]=g;group->count++;
+        if(!sum_mem(&group->rss,r->v[NV_TASK_RSS])||!sum_mem(&s->rss,r->v[NV_TASK_RSS]))return false;
+        if(r->present&(1u<<NV_TASK_PSS)){
+            group->measured++;s->measured++;
+            if(!sum_mem(&group->pss,r->v[NV_TASK_PSS])||!sum_mem(&s->pss,r->v[NV_TASK_PSS]))return false;
+        }
+    }
+    return true;
+}
+static J *task_mem_json(struct builder *b,const struct nv_task_mem *r,bool full){
+    static const char *const names[]={"rss_kb","pss_kb","uss_kb","pss_anon_kb","pss_file_kb","pss_shmem_kb","swap_pss_kb","private_hugetlb_kb","swap_kb"};
+    J *o=object(b);integer(b,o,"pid",true,r->pid);integer(b,o,"ppid",true,r->ppid);str(b,o,"name",r->name);
+    for(unsigned i=0;i<(full?NV_TASK_MEM_FIELDS:3);i++)integer(b,o,names[i],(r->present&(1u<<i))!=0,r->v[i]);
+    return o;
+}
+static enum wire_result memory_detail(const struct nv_meta *meta,const struct nv_memory_reply *reply,
+    struct mem_summary *s,bool members,unsigned groups,unsigned tasks,char *out,size_t cap,size_t *len){
+    const struct nv_mem_capture *m=&reply->memory;
+    struct builder b={.ok=true};
+    J *o=base(&b,11,meta,false,0,m->available?"partial":"unavailable",true),*d=object(&b),*a=object(&b),*g= array(&b),*p=array(&b);
+    if(!m->available)str(&b,a,"reason","scan timed out or unavailable");
+    else{
+        integer(&b,a,"observed",true,m->observed);integer(&b,a,"scanned",true,m->count);
+        integer(&b,a,"pss_measured",true,s->measured);integer(&b,a,"omitted",true,m->observed-m->count);
+        integer(&b,a,"rss_kb",true,s->rss);integer(&b,a,"measured_pss_kb",s->measured!=0,s->pss);
+        uint64_t shown_rss=0,shown_pss=0;unsigned shown_count=0,member_count=0;
+        for(size_t i=0;i<s->group_count;i++)s->group[i].shown=false;
+        for(unsigned k=0;k<groups;k++){
+            size_t best=s->group_count;
+            for(size_t i=0;i<s->group_count;i++){
+                const struct mem_group *v=&s->group[i];
+                if(v->shown)continue;
+                if(best==s->group_count||v->rss>s->group[best].rss||
+                   (v->rss==s->group[best].rss&&strcmp(v->name,s->group[best].name)<0))best=i;
+            }
+            if(best==s->group_count)break;
+            struct mem_group *v=&s->group[best];v->shown=true;
+            J *row=object(&b),*list=array(&b);
+            str(&b,row,"name",v->name);str(&b,row,"kind",v->service?"service":"process");str(&b,row,"package",v->package);
+            integer(&b,row,"count",true,v->count);integer(&b,row,"pss_count",true,v->measured);
+            integer(&b,row,"rss_kb",true,v->rss);integer(&b,row,"pss_kb",v->measured!=0,v->pss);
+            unsigned n=0;
+            for(size_t i=0;members&&i<m->count&&n<12&&member_count<64;i++)if(s->assignment[i]==best){
+                append(&b,list,task_mem_json(&b,&m->row[i],false));n++;member_count++;
+            }
+            field(&b,row,"members",list,true);append(&b,g,row);
+            shown_count+=v->count;shown_rss+=v->rss;shown_pss+=v->pss;
+        }
+        integer(&b,d,"process_group_omitted_count",true,m->count-shown_count);
+        integer(&b,d,"process_group_omitted_rss_kb",true,s->rss-shown_rss);
+        integer(&b,d,"process_group_omitted_pss_kb",s->measured!=0,s->pss-shown_pss);
+        bool seen[NV_MEM_TASKS]={0};
+        for(unsigned k=0;k<tasks;k++){
+            size_t best=m->count;
+            for(size_t i=0;i<m->count;i++)if(!seen[i]&&(best==m->count||m->row[i].v[NV_TASK_RSS]>m->row[best].v[NV_TASK_RSS]))best=i;
+            if(best==m->count)break;
+            seen[best]=true;append(&b,p,task_mem_json(&b,&m->row[best],true));
+        }
+    }
+    field(&b,d,"process_accounting",a,true);field(&b,d,"process_groups",g,true);field(&b,d,"processes",p,true);
+    num(&b,d,"processes_uptime_s",true,(double)m->source_ms/1000);field(&b,o,"detail",d,true);
+    return finish(&b,o,11,out,cap,len);
+}
+bool nv_wire_task_memory(const struct nv_meta *meta,const struct nv_memory_reply *reply,char *out,size_t cap,size_t *len){
+    if(!meta_ok(meta)||!reply||reply->memory.source_ms!=meta->source_ms)return false;
+    struct mem_summary s={0};
+    if(!summarize(reply,&s))return false;
+    // Reuse the same measurements when trimming display detail, never
+    // perform a second smaps walk. Totals and omitted accounting survive.
+    const unsigned limits[][2]={{32,8},{32,8},{16,8},{8,4},{0,0}};
+    for(unsigned i=0;i<sizeof limits/sizeof limits[0];i++){
+        enum wire_result r=memory_detail(meta,reply,&s,i==0,limits[i][0],limits[i][1],out,cap,len);
+        if(r==WIRE_OK)return true;
+        if(r==WIRE_ERROR)return false;
+    }
+    return false;
+}

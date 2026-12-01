@@ -5,7 +5,7 @@
 
 /* Exec-only, fixed-size private collector reply. No untrusted shell or
  * inherited daemon descriptors/environment. The child must not fork. */
-#define NV_CHILD_BYTES 65536u
+#define NV_CHILD_BYTES 81920u
 struct nv_child;
 typedef void (*nv_child_done)(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len);
 struct nv_child {

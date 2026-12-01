@@ -64,6 +64,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
             ok=nv_wire_tasks(&m,tasks,d->have_tasks?&d->tasks:NULL,d->wire,sizeof d->wire,&n);
             if(ok){d->tasks=*tasks;d->have_tasks=tasks->valid;result=publish(d,job,source,d->slow_publish,n);}
         }else ok=false;
+    }else if(ok&&job->code==11&&len==sizeof(struct nv_memory_reply)){
+        const struct nv_memory_reply *m=data;source=m->memory.source_ms;
+        if(sane_source(job,source)){
+            struct nv_meta md=meta(d,job,source,&proof);
+            ok=nv_wire_task_memory(&md,m,d->wire,sizeof d->wire,&n);
+            if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
     }else ok=false;
     if(!ok)reset_baseline(d,job->code);
     if(result==NV_START_FATAL){d->loop.failed=true;nv_loop_stop(&d->loop);return;}
@@ -129,6 +136,14 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         char *args[]={(char *)d->src.helper,"process-cpu",(char *)d->src.proc_path,NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_tasks),child_done,d))return NV_START_ASYNC;
+        break;
+      }
+      case 11:{
+        if(!d->src.proc_path||d->src.proc_path[0]!='/')break;
+        char *args[]={(char *)d->src.helper,"process-memory",(char *)d->src.proc_path,
+            d->governor.active?"rss":"pss",(char *)d->src.ubus_socket,"/lib/apk/db/installed",NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_memory_reply),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 12:{

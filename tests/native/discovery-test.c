@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "discovery.h"
+#include "service-roots.h"
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <assert.h>
@@ -21,6 +22,18 @@ static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_
     blobmsg_add_string(&b,"private_fixture","192.0.2.55");
     ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
 }
+static int service_handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_request_data *req,const char *method,struct blob_attr *msg){
+    (void)obj;(void)method;(void)msg;
+    struct blob_buf b={0};blob_buf_init(&b,0);
+    void *service=blobmsg_open_table(&b,"dnsmasq"),*instances=blobmsg_open_table(&b,"instances"),*instance=blobmsg_open_table(&b,"main");
+    blobmsg_add_u32(&b,"pid",42);
+    blobmsg_add_string(&b,"command","nxd_private_fixture_must_not_escape");
+    blobmsg_close_table(&b,instance);blobmsg_close_table(&b,instances);blobmsg_close_table(&b,service);
+    ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
+}
+static const struct ubus_method service_methods[]={UBUS_METHOD_NOARG("list",service_handler)};
+static struct ubus_object_type service_type=UBUS_OBJECT_TYPE("service-fixture",service_methods);
+static struct ubus_object service={.name="service",.type=&service_type,.methods=service_methods,.n_methods=1};
 static const struct ubus_method methods[]={UBUS_METHOD_NOARG("status",handler)};
 static struct ubus_object_type type=UBUS_OBJECT_TYPE("fixture",methods);
 static struct ubus_object wan={.name="network.interface.wan",.type=&type,.methods=methods,.n_methods=1};
@@ -30,7 +43,7 @@ int main(int argc,char **argv){
     if(!strcmp(argv[1],"server")){
         assert(!uloop_init());
         struct ubus_context *ctx=ubus_connect(argv[2]);assert(ctx);
-        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb));ubus_add_uloop(ctx);
+        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&service));ubus_add_uloop(ctx);
         int f=open(argv[3],O_WRONLY|O_CREAT|O_EXCL,0600);assert(f>=0&&!close(f));
         uloop_run();ubus_free(ctx);uloop_done();return 0;
     }
@@ -40,7 +53,14 @@ int main(int argc,char **argv){
     assert(nv_discover_links(argv[2],net,&links)&&!links.discovery_complete&&links.count==1);
     assert(links.rows[0].role==NV_USBWAN&&!strcmp(links.rows[0].name,"usb0")&&links.rows[0].rx==9007199254740993ULL);
     assert(links.source_ms>0);
+    struct nv_service_roots roots;
+    assert(nv_service_roots(argv[2],net,&roots)&&roots.count==1&&roots.row[0].pid==42&&!strcmp(roots.row[0].name,"dnsmasq")&&roots.row[0].start==7);
+    struct nv_mem_capture mem;
+    assert(nv_capture_task_memory(net,true,&mem)&&mem.available&&mem.count==1&&mem.row[0].pid==42);
+    assert(mem.row[0].v[NV_TASK_RSS]==100&&mem.row[0].v[NV_TASK_PSS]==20&&mem.row[0].v[NV_TASK_USS]==5);
+    assert(nv_capture_task_memory(net,false,&mem)&&mem.count==1&&mem.row[0].present==1);
     assert(!close(net));
+    puts("PASS private procd service roots, real proc fixture and RSS-only capture");
     puts("PASS native ubus double-sweep mapping change, missing LAN, surviving exact USB counters");
     return 0;
 }

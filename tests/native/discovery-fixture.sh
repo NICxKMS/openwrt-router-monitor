@@ -28,6 +28,10 @@ for n in eth0 usb0;do
   printf '9007199254740993\n' > "$t/net/$n/statistics/rx_bytes"
   printf '0\n' > "$t/net/$n/statistics/tx_bytes"
 done
+mkdir "$t/net/42"
+printf '42 (dnsmasq) S 1 2 3 4 5 6 7 8 9 10 11 0 0 0 0 0 0 0 7 0\n' > "$t/net/42/stat"
+printf 'Name:\tdnsmasq\nPid:\t42\nPPid:\t1\nVmRSS:\t100 kB\n' > "$t/net/42/status"
+printf 'Pss: 20 kB\nPrivate_Clean: 2 kB\nPrivate_Dirty: 3 kB\n' > "$t/net/42/smaps_rollup"
 em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:/usr/lib)
 "$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH="$t/lib:/lib:/usr/lib" "$NICX_TARGET_UBUSD" -A "$t/acl" -s "$t/bus" > "$t/daemon.log" 2>&1 &
 daemon=$!

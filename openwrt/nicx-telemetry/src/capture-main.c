@@ -3,11 +3,13 @@
 #include "discovery.h"
 #include "child.h"
 #include "process-cpu.h"
+#include "service-roots.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
 
+_Static_assert(sizeof(struct nv_memory_reply)<=NV_CHILD_BYTES,"memory reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_tasks)<=NV_CHILD_BYTES,"task reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_links)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
@@ -28,6 +30,17 @@ int main(int argc,char **argv){
         bool ok=nv_capture_tasks(proc,&tasks);
         if(proc>=0)close(proc);
         return ok&&reply(&tasks,sizeof tasks)?0:1;
+    }
+    if(argc==6&&!strcmp(argv[1],"process-memory")){
+        if(strcmp(argv[3],"rss")&&strcmp(argv[3],"pss"))return 2;
+        int proc=directory(argv[2]);static struct nv_memory_reply result;
+#ifndef NV_CAPTURE_NO_UBUS
+        (void)nv_service_roots(argv[4],proc,&result.roots);
+        (void)nv_service_packages(argv[5],&result.roots);
+#endif
+        bool ok=nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result.memory);
+        if(proc>=0)close(proc);
+        return ok&&reply(&result,sizeof result)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"pressure")){
         int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");
