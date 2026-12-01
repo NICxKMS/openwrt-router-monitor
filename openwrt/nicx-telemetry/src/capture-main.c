@@ -4,6 +4,7 @@
 #include "child.h"
 #include "process-cpu.h"
 #include "service-roots.h"
+#include "package-graph.h"
 #include "routing.h"
 #include "clock.h"
 #include <errno.h>
@@ -37,8 +38,8 @@ int main(int argc,char **argv){
         if(strcmp(argv[3],"rss")&&strcmp(argv[3],"pss"))return 2;
         int proc=directory(argv[2]);static struct nv_memory_reply result;
 #ifndef NV_CAPTURE_NO_UBUS
-        (void)nv_service_roots(argv[4],proc,&result.roots);
-        (void)nv_service_packages(argv[5],&result.roots);
+        if(nv_service_roots(argv[4],proc,&result.roots)&&nv_service_packages(argv[5],&result.roots))
+            (void)nv_capture_package_graph(argv[5],&result.roots,&result.graph);
 #endif
         bool ok=nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result.memory);
         if(proc>=0)close(proc);

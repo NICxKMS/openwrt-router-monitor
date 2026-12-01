@@ -14,6 +14,17 @@ bool nv_mem_smaps(const char *s,size_t n,struct nv_task_mem *out);
 bool nv_capture_task_memory(int procfd,bool pss,struct nv_mem_capture *out);
 bool nv_mem_identity(int procfd,uint32_t pid,uint64_t *start);
 bool nv_mem_label(const char *s,size_t cap,bool package);
-struct nv_memory_reply {struct nv_mem_capture memory;struct nv_service_roots roots;};
+#define NV_GRAPH_ROOTS 24u
+#define NV_GRAPH_RELATED 12u
+struct nv_package_row {
+    unsigned root,related[NV_GRAPH_RELATED],count,resolved,unresolved;
+    bool limited;
+};
+struct nv_package_graph {
+    bool available;
+    unsigned count,omitted;
+    struct nv_package_row row[NV_GRAPH_ROOTS];
+};
+struct nv_memory_reply {struct nv_mem_capture memory;struct nv_service_roots roots;struct nv_package_graph graph;};
 bool nv_service_packages(const char *path,struct nv_service_roots *roots);
 #endif

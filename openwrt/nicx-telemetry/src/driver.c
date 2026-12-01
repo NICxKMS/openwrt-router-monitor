@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "driver.h"
+#include "structural.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -70,7 +71,11 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
         if(sane_source(job,source)){
             struct nv_meta md=meta(d,job,source,&proof);
             ok=nv_wire_task_memory(&md,m,d->wire,sizeof d->wire,&n);
-            if(ok)result=publish(d,job,source,d->slow_publish,n);
+            if(ok){
+                result=publish(d,job,source,d->slow_publish,n);
+                if(result==NV_START_PUBLISHED&&job->revision==d->r->state.revision&&
+                   !nv_structural_packages(d->q,m,job->revision))result=NV_START_FATAL;
+            }
         }else ok=false;
     }else if(ok&&job->code==13&&len==sizeof(struct nv_routing)){
         const struct nv_routing *r=data;source=r->link_ms;

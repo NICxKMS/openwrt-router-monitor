@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {batchV2Schema} from '../../packages/shared/src/v2/wire';
+const rows=readFileSync(0,'utf8').trim().split('\n').map(s=>batchV2Schema.parse(JSON.parse(s)).items[0]);
+assert.equal(rows.length,5);
+assert.equal(rows[0].detail.payload.streams.memory.sample_ms,12000);
+assert.equal(rows[0].detail.payload.streams.memory.points,5);
+assert.equal(rows[3].detail.payload.revision,2);
+assert.equal(rows[3].detail.payload.streams.cpu,undefined);
+assert.deepEqual(rows[4].detail.payload.package_dependencies[0],{package:'app-1-r1',running_dependencies:['worker-3-r1'],resolved_package_count:2,unresolved_references:1,limited:false});
+console.log('PASS cadence and package dependency structural batches through shared schema');

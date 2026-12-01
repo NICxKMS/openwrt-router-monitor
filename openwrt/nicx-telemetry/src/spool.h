@@ -20,6 +20,11 @@ struct nv_spool_item {
     uint32_t length,cost,check,allocated;
     bool pinned;
 };
+
+#define NV_STRUCT_KINDS 6u
+#define NV_DIGEST_BYTES 32u
+struct nv_struct_witness {uint64_t seq,source;unsigned char digest[NV_DIGEST_BYTES];bool accepted;};
+
 struct nv_spool_state {
     size_t count;
     struct nv_spool_item item[NV_SPOOL_ITEMS];
@@ -31,6 +36,7 @@ struct nv_spool_state {
     uint64_t sent_ms;
     uint32_t withdraw_mask,isolation_limit,quarantine_streak;
     bool recover_poison,review_required;
+    struct nv_struct_witness structural[NV_STRUCT_KINDS];
 };
 struct nv_spool {
     int dirfd,lockfd;
@@ -78,4 +84,11 @@ bool nv_spool_request_recovery(struct nv_spool *q,bool poison,uint32_t withdraw)
 enum nv_fence_result { NV_FENCE_INVALID,NV_FENCE_SETTLED,NV_FENCE_REVIEW };
 enum nv_fence_result nv_spool_resolve_fence(struct nv_spool *q,const char *json,size_t len);
 bool nv_spool_audit(struct nv_spool *q);
+/* Same journal transaction ties structural content to an exact queued
+ * identity. Only a stored/duplicate receipt converts it to accepted. */
+bool nv_spool_structural_needed(const struct nv_spool *q,unsigned kind,const unsigned char digest[NV_DIGEST_BYTES],uint64_t now);
+enum nv_spool_result nv_spool_put_structural(struct nv_spool *q,unsigned kind,const unsigned char digest[NV_DIGEST_BYTES],
+    uint64_t seq,uint64_t revision,uint64_t source,const char *json,size_t len);
+/* Settle one explicitly failed event reservation, exactly once. */
+bool nv_spool_fail_event(struct nv_spool *q,unsigned code,uint64_t seq,enum nv_loss_reason reason);
 #endif

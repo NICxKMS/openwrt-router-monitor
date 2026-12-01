@@ -4,6 +4,7 @@
 #include "scope.h"
 #include "driver.h"
 #include "upload.h"
+#include "structural.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -127,12 +128,16 @@ static bool status_write(struct daemon_state *d,bool running){
 static void stop(struct daemon_state *d,bool failed){
     d->failed|=failed;nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
 }
+static bool cadence(struct daemon_state *d){
+    uint64_t now;
+    return nv_boot_ms(&now)&&nv_structural_cadence(&d->scope.spool,&d->scope.runtime,now);
+}
 static void status_tick(struct uloop_timeout *t){
     struct daemon_state *d=(struct daemon_state *)((char *)t - offsetof(struct daemon_state,status_timer));
     // Reconcile bounded spool files every minute, before exposing health.
     if(++d->status_ticks>=6){
         d->status_ticks=0;
-        if(!nv_spool_audit(&d->scope.spool)){stop(d,true);return;}
+        if(!nv_spool_audit(&d->scope.spool)||!cadence(d)){stop(d,true);return;}
     }
     if(!d->upload.running||!status_write(d,true)||uloop_timeout_set(t,10000))stop(d,true);
 }
@@ -153,7 +158,7 @@ static void reload(struct uloop_signal *sig){
     d->driver.src.adaptive_sampling=next.local.adaptive_sampling;
     if(!next.local.adaptive_sampling)d->driver.governor=(struct nv_governor){0};
     d->cfg=next;d->config_error=false;
-    if(!nv_upload_reload(&d->upload,next.local.private_allowed)||!status_write(d,true))stop(d,true);
+    if(!cadence(d)||!nv_upload_reload(&d->upload,next.local.private_allowed)||!status_write(d,true))stop(d,true);
 }
 static bool read_boot(const char *path,char boot[37]){
     int fd=dir(path);if(fd<0)return false;
@@ -198,6 +203,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!loop_ready)goto done;
     driver_ready=nv_driver_init(&d.driver,&d.scope.runtime,&d.scope.spool,&src);
     if(!driver_ready)goto done;
+    if(!cadence(&d)){d.failed=true;goto done;}
     struct nv_upload_ops ops={.consent=authorize,.settled=settled};
     upload_ready=nv_upload_init(&d.upload,&d.scope.spool,p->http_helper,d.credentials,"token",d.scope.origin,d.cfg.local.private_allowed,&ops,&d);
     if(!upload_ready)goto done;
