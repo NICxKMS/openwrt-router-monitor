@@ -139,3 +139,22 @@ it('removes address keys recursively and preserves typed log timestamps',()=>{
  expect(cleaned).toEqual({...event,message:'client [ip]'});
  expect(observationSchema.safeParse({...base,stream:'logs',interval_start_ms:null,detail:cleaned}).success).toBe(true);
 });
+
+it('validates rich queue, service, routing and process projections without private source fields',()=>{
+ const item=(stream:string,detail:unknown,status='partial')=>({...base,stream,interval_start_ms:null,status,detail});
+ const q={qdiscs:null,qdisc_status:'oversize',qdisc_uptime_s:10};
+ expect(observationSchema.safeParse(item('sqm',q,'unavailable')).success).toBe(true);
+ expect(observationSchema.safeParse(item('sqm',q)).success).toBe(false);
+ const tin={cake_tins:{queues:[{interface:'wan0',handle:'1:',tins:[{name:'Voice',bytes:'0',avg_delay_ms:0}]}],queue_count:1,reported_count:1},cake_tins_uptime_s:10};
+ expect(observationSchema.safeParse(item('cake_tins',tin)).success).toBe(true);
+ expect(observationSchema.safeParse(item('cake_tins',{...tin,cake_tins:{...tin.cake_tins,reported_count:2}})).success).toBe(false);
+ const route={routing_status:{status:'observed',total_interfaces:1,rows:[{interface:'wan',protocol:'dhcp',up:true}]},routing_status_uptime_s:10};
+ expect(observationSchema.safeParse(item('routing',route)).success).toBe(true);
+ expect(observationSchema.safeParse(item('routing',{...route,routing_status:{...route.routing_status,rows:[{...route.routing_status.rows[0],address:'192.168.0.1'}]}})).success).toBe(false);
+ const services={services:{dnsmasq:true,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats:{status:'observed',queries:100,blocked_filtering:0,requested_window_s:3600,blocked_pct:0}};
+ expect(observationSchema.safeParse(item('services',services)).success).toBe(true);
+ expect(observationSchema.safeParse(item('services',{...services,adguard_stats:{...services.adguard_stats,top_queries:['private.example']}})).success).toBe(false);
+ const failed={process_accounting:{reason:'scan timed out or unavailable'},process_groups:[],processes:[],processes_uptime_s:10};
+ expect(observationSchema.safeParse(item('process_memory',failed,'unavailable')).success).toBe(true);
+ expect(observationSchema.safeParse(item('process_memory',failed)).success).toBe(false);
+});

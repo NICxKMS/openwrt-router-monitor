@@ -55,13 +55,13 @@ v2_total_loss
 
     def test_native_typed_slow_collectors_match_shared_wire_contract(self):
         self.shell(r"""
-printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\n' >> "$STATE/limits"
-for stream in wifi connectivity process_cpu conntrack filesystem;do
+printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\nsqm 60000 12 4096 n\ncake_tins 120000 8 8192 n\nrouting 120000 8 4096 n\nservices 120000 8 4096 n\nprocess_memory 120000 4 16384 o\n' >> "$STATE/limits"
+for stream in wifi connectivity process_cpu conntrack filesystem sqm cake_tins routing services process_memory;do
   v2_capture_slow "$stream" && v2_finish_slow "$stream" || exit 204
 done
 """)
         items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
-        self.assertEqual({i['stream'] for i in items},{'wifi','connectivity','process_cpu','conntrack','filesystem'})
+        self.assertEqual({i['stream'] for i in items},{'wifi','connectivity','process_cpu','conntrack','filesystem','sqm','cake_tins','routing','services','process_memory'})
         root=Path(__file__).resolve().parents[2]
         proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
             "import {observationSchema} from './packages/shared/src/v2/wire.ts';"

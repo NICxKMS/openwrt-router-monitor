@@ -600,10 +600,20 @@ v2_capture_slow() {
         path="$STATE/v2-pressure.json";stamp='@.source_uptime_s';;
       connectivity)rm -f "$STATE/connectivity.json";collect_connectivity || return 1;path="$STATE/connectivity.json";stamp='@.connectivity_uptime_s';;
       wifi)rm -f "$STATE/wifi.json";collect_wifi || return 1;path="$STATE/wifi.json";stamp='@.wifi_uptime_s';;
-      sqm)rm -f "$STATE/qdisc.json";collect_qdiscs || return 1;path="$STATE/qdisc.json";stamp='@.qdisc_uptime_s';;
+      sqm)
+        rm -f "$STATE/qdisc.json";collect_qdiscs || return 1
+        path="$STATE/qdisc.json";stamp='@.qdisc_uptime_s'
+        if [ "$(json_budget_bytes "$path")" -gt 3750 ];then
+            value=$(v2_scalar "$path" "$stamp")
+            printf '{"qdiscs":null,"qdisc_status":"oversize","qdisc_uptime_s":%s}\n' "$value" > "$path" || return 1
+        fi;;
       cake_tins)
         rm -f "$STATE/cake-tins.last" "$STATE/cake-tins.json";collect_qdiscs || return 1
-        path="$STATE/cake-tins.json";stamp='@.cake_tins_uptime_s';;
+        path="$STATE/cake-tins.json";stamp='@.cake_tins_uptime_s'
+        if [ "$(json_budget_bytes "$path")" -gt 7800 ];then
+            value=$(v2_scalar "$path" "$stamp")
+            printf '{"cake_tins":null,"cake_tins_uptime_s":%s}\n' "$value" > "$path" || return 1
+        fi;;
       process_cpu)
         collect_process_cpu || return 1
         [ -s "$STATE/process-cpu.previous" ] || return 1
@@ -695,6 +705,15 @@ v2_slow_quality() (
     parse_json "$2" || return 1
     case "$stream" in
       agent_health)echo valid;;
+      sqm|cake_tins)
+        local field=qdiscs type
+        [ "$stream" != cake_tins ] || field=cake_tins
+        json_get_type type "$field"
+        case "$type" in null)echo unavailable;;array|object)echo partial;;*)return 1;;esac;;
+      process_memory)
+        json_select process_accounting || return 1
+        json_get_var disabled reason
+        if [ "$disabled" = 'scan timed out or unavailable' ];then echo unavailable;else echo partial;fi;;
       wifi)
         json_select wifi || return 1
         json_get_var available available

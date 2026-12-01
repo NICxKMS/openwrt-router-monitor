@@ -27,3 +27,18 @@ it('shows a failed attempt without fabricating numeric values',()=>{
  expect(screen.getByText(/Collection failed/)).toBeTruthy();
  expect(screen.queryByRole('table')).toBeNull();
 });
+
+it('distinguishes absent queue measurements from no supported shapers',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="sqm" detail={{qdiscs:null,qdisc_status:'oversize',qdisc_uptime_s:10}}/>);
+ expect(screen.getByText(/Queue measurements unavailable/)).toBeTruthy();
+ rerender(<V2CollectorDetail stream="sqm" detail={{qdiscs:[],qdisc_status:'observed',qdisc_uptime_s:10}}/>);
+ expect(screen.getByText('No supported shapers reported.')).toBeTruthy();
+});
+it('displays service and process-memory completeness without guessing missing PSS',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="services" detail={{services:{dnsmasq:true,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10}}/>);
+ expect(within(screen.getByRole('row',{name:/firewall/})).getByText('Not reported')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="process_memory" detail={{process_accounting:{observed:1,scanned:1,pss_measured:0,omitted:0,rss_kb:100,measured_pss_kb:null},process_groups:[{name:'dnsmasq',kind:'service',package:'dnsmasq',count:1,pss_count:0,rss_kb:100,pss_kb:null,members:[]}],processes:[],processes_uptime_s:10}}/>);
+ expect(screen.getByText(/PSS measured for 0/)).toBeTruthy();
+ expect(within(screen.getByRole('row',{name:/dnsmasq/})).getByText('Not reported')).toBeTruthy();
+ expect(screen.getByRole('region',{name:/Reported process and service groups/})).toHaveProperty('tabIndex',0);
+});

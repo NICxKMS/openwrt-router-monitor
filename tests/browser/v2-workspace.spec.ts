@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 
 test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
@@ -70,6 +71,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByLabel('Resolution')).toHaveCount(0);
  await page.getByRole('button',{name:'View observation detail'}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
+ const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
+ expect(collectorA11y.violations).toEqual([]);
  await page.getByRole('button',{name:'Logs',exact:true}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
  await page.getByRole('button',{name:'Usage',exact:true}).click();
