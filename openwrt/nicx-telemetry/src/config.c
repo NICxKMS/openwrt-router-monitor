@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "config.h"
+#include "metadata.h"
 #include "clock.h"
 #include <uci.h>
 #include <stdio.h>
@@ -177,4 +178,72 @@ bool nv_load_configuration(const char *dir,struct nv_configuration *out){
     }
     if(ok)*out=v;
     uci_free_context(ctx);return ok;
+}
+
+static bool metadata_text(const char *s,size_t cap,const char *extra){
+    if(!s||!s[0]||strlen(s)>=cap)return false;
+    unsigned dots=0;
+    for(const char *p=s;*p;p++){
+        char c=*p;
+        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||strchr(extra,c)))return false;
+        if(c=='.'&&++dots>=3)return false;
+    }
+    return strcmp(s,".")&&strcmp(s,"..")&&!strcasestr(s,"nxd_")&&!strcasestr(s,"nxe_")&&!strcasestr(s,"sb_secret_")&&!strstr(s,"eyJ")&&!strchr(s,':');
+}
+static void meta_option(struct uci_context *ctx,struct uci_section *s,const char *name,char *out,size_t cap,const char *extra){
+    char buf[129];
+    if(cap<=sizeof buf&&local_text(ctx,s,name,buf,cap)&&metadata_text(buf,cap,extra))
+        memcpy(out,buf,strlen(buf)+1);
+}
+static int64_t meta_rate(struct uci_context *ctx,struct uci_section *s,const char *key){
+    const char *v=uci_lookup_option_string(ctx,s,key);
+    uint32_t n;
+    return v&&!parse_u32(v,&n)&&n<=1000000000u?(int64_t)n:-1;
+}
+bool nv_load_metadata(const char *dir,struct nv_metadata *out){
+    if(!dir||!out)return false;
+    struct nv_metadata m={0};
+    struct uci_context *ctx=uci_alloc_context();
+    if(!ctx)return false;
+    struct uci_package *pkg=NULL;
+    if(load_committed(ctx,dir,"system",&pkg)){
+        struct uci_element *e;
+        uci_foreach_element(&pkg->sections,e){
+            struct uci_section *s=uci_to_section(e);
+            if(strcmp(s->type,"system"))continue;
+            meta_option(ctx,s,"zonename",m.zone,sizeof m.zone,"_+/-");
+            break;
+        }
+    }
+    uci_free_context(ctx);
+    ctx=uci_alloc_context();if(!ctx)return false;
+    pkg=NULL;
+    m.sqm_status=NV_SQM_QUERY_FAILED;
+    if(load_committed(ctx,dir,"sqm",&pkg)){
+        struct uci_element *e;
+        m.sqm_status=NV_SQM_OBSERVED;
+        uci_foreach_element(&pkg->sections,e){
+            struct uci_section *s=uci_to_section(e);
+            if(strcmp(s->type,"queue"))continue;
+            unsigned index=m.total++;
+            if(m.count>=NV_SQM_QUEUES)continue;
+            struct nv_sqm_queue q={.enabled=-1,.ingress_kbps=-1,.egress_kbps=-1};
+            if(s->anonymous){
+                int n=snprintf(q.section,sizeof q.section,"@queue[%u]",index);
+                if(n<0||(size_t)n>=sizeof q.section)continue;
+            }else{
+                if(!metadata_text(e->name,sizeof q.section,"_"))continue;
+                memcpy(q.section,e->name,strlen(e->name)+1);
+            }
+            meta_option(ctx,s,"interface",q.interface,sizeof q.interface,"_.-");
+            meta_option(ctx,s,"qdisc",q.qdisc,sizeof q.qdisc,"_.-");
+            meta_option(ctx,s,"script",q.script,sizeof q.script,"_.-");
+            const char *v=uci_lookup_option_string(ctx,s,"enabled");
+            if(v&&(!strcmp(v,"0")||!strcmp(v,"1")))q.enabled=v[0]-'0';
+            q.ingress_kbps=meta_rate(ctx,s,"download");
+            q.egress_kbps=meta_rate(ctx,s,"upload");
+            m.queues[m.count++]=q;
+        }
+    }
+    uci_free_context(ctx);*out=m;return true;
 }

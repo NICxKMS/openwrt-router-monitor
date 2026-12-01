@@ -130,7 +130,9 @@ static void stop(struct daemon_state *d,bool failed){
 }
 static bool cadence(struct daemon_state *d){
     uint64_t now;
-    return nv_boot_ms(&now)&&nv_structural_cadence(&d->scope.spool,&d->scope.runtime,now);
+    struct nv_metadata meta;
+    return nv_boot_ms(&now)&&nv_structural_cadence(&d->scope.spool,&d->scope.runtime,now)&&
+        nv_load_metadata(d->paths->config,&meta)&&nv_structural_metadata(&d->scope.spool,&meta,d->scope.runtime.state.revision,now);
 }
 static void status_tick(struct uloop_timeout *t){
     struct daemon_state *d=(struct daemon_state *)((char *)t - offsetof(struct daemon_state,status_timer));

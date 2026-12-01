@@ -59,6 +59,21 @@ int main(void){
     assert(nv_capture_package_graph(db,&m.roots,&m.graph)&&!m.graph.available);
     assert(nv_structural_packages(&q,&m,2)&&!q.state.count);
     assert(!unlink(db));
+    struct nv_metadata meta={.zone="Asia/Kolkata",.sqm_status=NV_SQM_QUERY_FAILED};
+    assert(nv_structural_metadata(&q,&meta,2,1809000)&&q.state.count==2);
+    /* A valid timezone and a failed configuration read are independent. */
+    char batch[37]="33333333-3333-4333-8333-000000000006",body[NV_BATCH_BYTES];size_t len;
+    assert(nv_spool_seal(&q,batch,1810000,false,2)==NV_SPOOL_STORED);
+    assert(nv_spool_read_pending(&q,body,sizeof body,&len));
+    assert(fwrite(body,1,len,stdout)==len&&putchar('\n')!=EOF);
+    char response[1024];
+    int n=snprintf(response,sizeof response,"{\"schema_version\":2,\"device_id\":\"%s\",\"batch_id\":\"%s\",\"items\":[{\"stream\":\"structural\",\"seq\":%" PRIu64 ",\"status\":\"stored\"},{\"stream\":\"structural\",\"seq\":%" PRIu64 ",\"status\":\"stored\"}]}",dev,batch,q.state.item[0].seq,q.state.item[1].seq);
+    assert(n>0&&(size_t)n<sizeof response&&nv_spool_receipt(&q,response,(size_t)n)&&!q.state.count);
+    assert(nv_structural_metadata(&q,&meta,2,1811000)&&!q.state.count);
+    meta.sqm_status=NV_SQM_OBSERVED;meta.total=13;meta.count=1;
+    meta.queues[0]=(struct nv_sqm_queue){.section="@queue[0]",.interface="eth0",.enabled=1,.ingress_kbps=30000,.egress_kbps=-1,.qdisc="cake"};
+    assert(nv_structural_metadata(&q,&meta,2,1812000)&&q.state.count==1);ack(7,false,1813000);
+
     uint64_t seq;
     assert(nv_spool_reserve_event(&q,19,&seq)&&nv_spool_fail_event(&q,19,seq,NV_FAILED));
     assert(!nv_spool_fail_event(&q,19,seq,NV_FAILED)&&q.state.loss[18][NV_FAILED]==1);

@@ -116,3 +116,49 @@ bool nv_structural_packages(struct nv_spool *q,const struct nv_memory_reply *m,u
     if(p)json_object_put(p);
     return ok;
 }
+
+/* Optional fields have an explicit JSON null, not a fabricated zero. */
+static bool nullable(J *o,const char *key,J *v,bool present){
+    if(present)return field(o,key,v);
+    if(v)json_object_put(v);
+    return o&&json_object_object_add(o,key,NULL)==0;
+}
+bool nv_structural_metadata(struct nv_spool *q,const struct nv_metadata *m,uint64_t revision,uint64_t now){
+    if(!q||!m||m->sqm_status>NV_SQM_OBSERVED||m->count>NV_SQM_QUEUES||m->count>m->total)return false;
+    bool ok=true;
+    if(m->zone[0]){
+        J *z=json_object_new_object();
+        ok=z&&field(z,"zone",json_object_new_string(m->zone))&&publish(q,NV_STRUCT_TIMEZONE,z,revision,now);
+        if(z)json_object_put(z);
+    }
+    if(!ok)return false;
+    static const char *const status[]={"unavailable","query_failed","observed"};
+    J *p=json_object_new_object(),*data=NULL,*rows=NULL;
+    ok=p&&field(p,"sqm_config_status",json_object_new_string(status[m->sqm_status]));
+    bool observed=m->sqm_status==NV_SQM_OBSERVED;
+    if(ok&&observed){
+        data=json_object_new_object();rows=json_object_new_array();
+        ok=data&&rows&&field(data,"queue_count",json_object_new_uint64(m->total))&&
+            field(data,"reported_count",json_object_new_uint64(m->count));
+        for(unsigned i=0;ok&&i<m->count;i++){
+            const struct nv_sqm_queue *v=&m->queues[i];
+            J *r=json_object_new_object();
+            ok=r&&field(r,"section",json_object_new_string(v->section))&&
+                nullable(r,"interface",v->interface[0]?json_object_new_string(v->interface):NULL,v->interface[0]!=0)&&
+                nullable(r,"enabled",v->enabled>=0?json_object_new_boolean(v->enabled):NULL,v->enabled>=0)&&
+                nullable(r,"ingress_kbps",v->ingress_kbps>=0?json_object_new_int64(v->ingress_kbps):NULL,v->ingress_kbps>=0)&&
+                nullable(r,"egress_kbps",v->egress_kbps>=0?json_object_new_int64(v->egress_kbps):NULL,v->egress_kbps>=0)&&
+                nullable(r,"qdisc",v->qdisc[0]?json_object_new_string(v->qdisc):NULL,v->qdisc[0]!=0)&&
+                nullable(r,"script",v->script[0]?json_object_new_string(v->script):NULL,v->script[0]!=0);
+            if(ok){ok=add(rows,r);r=NULL;}
+            if(r)json_object_put(r);
+        }
+        if(ok){ok=field(data,"queues",rows);rows=NULL;}
+    }
+    if(ok){ok=nullable(p,"sqm_config",data,observed);data=NULL;}
+    if(ok)ok=publish(q,NV_STRUCT_SQM,p,revision,now);
+    if(rows)json_object_put(rows);
+    if(data)json_object_put(data);
+    if(p)json_object_put(p);
+    return ok;
+}

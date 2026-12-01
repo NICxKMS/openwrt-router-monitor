@@ -254,6 +254,9 @@ d=p/'bad-symlink';d.mkdir();(d/'nicx-telemetry').symlink_to(p/'good/nicx-telemet
 d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
 (p/'good'/'firewall').write_text("config defaults\n option flow_offloading '1'\n")
 (p/'reload'/'firewall').write_text("config defaults\n option flow_offloading 'invalid'\n list flow_offloading_hw '1'\n")
+(p/'good'/'system').write_text("config system\n option zonename 'Asia/Kolkata'\n option hostname 'private-host'\n")
+(p/'good'/'sqm').write_text("config queue 'wan'\n option interface 'eth0'\n option enabled '1'\n option download '30000'\n option upload '0'\n option qdisc 'cake'\n option script 'piece_of_cake.qos'\n"+
+ "config queue\n option interface '192.168.1.1'\n list enabled '1'\n option download '1000000001'\n option upload '-1'\n"+"config queue\n"*12)
 
 PY
   timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
