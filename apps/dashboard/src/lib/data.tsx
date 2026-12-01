@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
-import { nowRange, summaryRefreshBucket, historyResolution, mergeHistoryTail, freshnessCadence, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
+import { snapshotAnchor, snapshotRange, nowRange, summaryRefreshBucket, historyResolution, mergeHistoryTail, freshnessCadence, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
 
 interface Store {
   session: Session;
@@ -12,6 +12,7 @@ interface Store {
   latest: Sample | null;
   liveLatest: Sample | null;
   range: TimeRange;
+  snapshotAnchor?: number | null;
   setRange: (r: TimeRange) => void;
   paused: boolean;
   setPaused: (p: boolean) => void;
@@ -42,6 +43,7 @@ interface Registry {
   track: (id: string, promise: Promise<void>) => void;
 }
 
+const EMPTY_HISTORY:Sample[]=[];
 const Context = createContext<Store | null>(null);
 const QueryContext = createContext<Registry | null>(null);
 
@@ -81,8 +83,9 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const [openAlerts, setOpenAlerts] = useState<AlertRecord[]>([]);
   const [alertsDevice,setAlertsDevice]=useState('');
   const alertCache=useRef<{key:string;epoch:number;manual:number;at:number;rows:AlertRecord[]}|null>(null);
-  const [range, setRange] = useState<TimeRange>(() => {
-    const stored = readPreference<TimeRange | null>('range', null);
+  const beta=import.meta.env.VITE_MONITOR_CHANNEL==='beta';
+  const [selectedRange, setRange] = useState<TimeRange>(() => {
+    const stored = readPreference<TimeRange | null>(beta?'beta-range':'range', null);
     return stored && typeof stored.hours === 'number' && Number.isFinite(Date.parse(stored.from)) && Number.isFinite(Date.parse(stored.to))
       ? stored
       : nowRange();
@@ -158,17 +161,21 @@ export function MonitorProvider({ session, children }: { session: Session; child
     [],
   );
 
-  useEffect(() => writePreference('range', range), [range]);
+  useEffect(() => writePreference(beta?'beta-range':'range', selectedRange), [beta,selectedRange]);
+  const device = useMemo(() => devices.find((d) => d.id === selected) || devices[0] || null, [devices, selected]);
+  const anchor=beta?snapshotAnchor(device):null;
+  const range=useMemo(()=>beta&&selectedRange.live
+    ? snapshotRange(anchor??Date.parse(selectedRange.to),selectedRange.hours)
+    :selectedRange,[beta,anchor,selectedRange]);
   const activeRange = useMemo(() => (range.live ? nowRange(range.hours) : range), [range, tick]);
   const rangeKey = timeRangeKey(range);
   const visible = useRef(document.visibilityState !== 'hidden');
-  const device = useMemo(() => devices.find((d) => d.id === selected) || devices[0] || null, [devices, selected]);
   // Background ticks advance live reads. Frozen reads retry only after an initial failure.
   const liveTick = range.live ? tick : 0;
   const metricRetry = range.live ? 0 : historyRetry;
   const deviceReadBucket=range.live?summaryRefreshBucket(refreshAt,60):0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     writePreference('theme', theme);
   }, [theme]);
@@ -179,7 +186,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
     const controller=new AbortController();
     const request=db!
         .from('devices')
-        .select('id,name,model,created_at,last_seen_at,last_boot_id,revoked_at,dropped_samples,dropped_logs,storage_degraded_at,config')
+        .select('id,name,model,created_at,last_seen_at,last_boot_id,revoked_at,dropped_samples,dropped_logs,storage_degraded_at,storage_mode,notification_enabled_at,config')
         .order('created_at');
     const work = withTimeout(typeof request.abortSignal==='function'?request.abortSignal(controller.signal):request)
       .then(({ data, error }) => {
@@ -216,11 +223,11 @@ export function MonitorProvider({ session, children }: { session: Session; child
   useEffect(() => {
     const change = () => {
       visible.current = document.visibilityState !== 'hidden';
-      if (visible.current && !paused) poll(true);
+      if (visible.current && !paused && !beta) poll(true);
     };
     document.addEventListener('visibilitychange', change);
     const timer =
-      !paused
+      !paused && !beta
         ? setInterval(() => {
             if (visible.current) poll();
           }, refreshSeconds * 1000)
@@ -229,7 +236,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       if (timer !== undefined) clearInterval(timer);
       document.removeEventListener('visibilitychange', change);
     };
-  }, [paused, poll, refreshSeconds, tick]);
+  }, [beta, paused, poll, refreshSeconds, tick]);
 
   useEffect(() => {
     retryHistoryRead.current = false;
@@ -273,7 +280,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
             controller.signal.throwIfAborted();
             const request=incremental
               ?db!.rpc('history_tail',{...historyArgs,p_tail_from:new Date(tailStart).toISOString()})
-              :db!.rpc('history',historyArgs);
+              :db!.rpc(beta?'history_frozen':'history',historyArgs);
             const paged=typeof request.range==='function';
             const ordered=typeof request.order==='function'?request.order('bucket',{ascending:true}):request;
             const page=await cancellable(paged?ordered.range(offset,offset+pageSize-1):ordered);
@@ -398,7 +405,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   }, [manualEpoch]);
 
   useEffect(() => {
-    if (!device || paused) return;
+    if (!device || paused || beta) return;
     let channel: ReturnType<NonNullable<typeof db>['channel']> | null = null;
     const connect = () => {
       if (document.visibilityState === 'hidden') return;
@@ -427,7 +434,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       document.removeEventListener('visibilitychange', visibility);
       if (channel) void db!.removeChannel(channel);
     };
-  }, [device?.id, paused, poll, refreshSeconds]);
+  }, [beta, device?.id, paused, poll, refreshSeconds]);
 
   const selectDevice = useCallback((id: string) => {
     setSelected(id);
@@ -448,7 +455,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const routerZone = routerTimezone(scopedLiveLatest);
   const zone = resolveTimezone(zoneSelection,routerZone);
   const scopedLatest = latestDevice === device?.id ? (range.live ? latest : dataRange === rangeKey ? snapshot : null) : null;
-  const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : [];
+  const scopedHistory = latestDevice === device?.id && dataRange === rangeKey ? history : EMPTY_HISTORY;
   const scopedAlerts = useMemo(() => device ? openAlerts.filter(alert=>alert.device_id===device.id) : [], [device?.id,openAlerts]);
   const alertsAvailable=Boolean(device&&alertsDevice===device.id);
 
@@ -464,6 +471,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       openAlerts: scopedAlerts,
       alertsAvailable,
       range: activeRange,
+      snapshotAnchor: anchor,
       setRange,
       paused,
       setPaused,
@@ -482,7 +490,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
       manualRefresh,
       lastRefreshAt,
       error: deviceError || metricError,
-      transport: paused ? 'Paused' : transport,
+      transport: beta?'Frozen preview · manual refresh':paused ? 'Paused' : transport,
       loading,
     }),
     [
@@ -496,6 +504,8 @@ export function MonitorProvider({ session, children }: { session: Session; child
       scopedAlerts,
       alertsAvailable,
       activeRange,
+      anchor,
+      beta,
       paused,
       refreshSeconds,
       setRefreshSeconds,
@@ -536,6 +546,8 @@ export function useQuery<T>(
   const [result, setResult] = useState<{ data: T | null; scope: unknown[] } | null>(null);
   const [errorState, setErrorState] = useState<{ message: string; scope: unknown[]; background: boolean } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [retryVersion,setRetryVersion]=useState(0);
+  const retry=useCallback(()=>{setErrorState(null);setRetryVersion(n=>n+1);},[]);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const registry = useContext(QueryContext);
   const id = useId();
@@ -545,7 +557,7 @@ export function useQuery<T>(
   const refreshError = matchingError && matchingError.background ? matchingError.message : '';
   const scopeAtEffectRef = useRef(isCurrent);
   useEffect(() => { scopeAtEffectRef.current = isCurrent; });
-  const allDeps = [...scopeDeps, ...refreshDeps, registry?.epoch];
+  const allDeps = [...scopeDeps, ...refreshDeps, registry?.epoch,retryVersion];
 
   useEffect(() => {
     let active = true;
@@ -592,7 +604,8 @@ export function useQuery<T>(
     refreshError,
     loading: !isCurrent && !blockingError,
     refreshing,
-    refreshedAt,
+    refreshedAt: isCurrent ? refreshedAt : null,
+    retry,
     isCurrent,
   };
 }

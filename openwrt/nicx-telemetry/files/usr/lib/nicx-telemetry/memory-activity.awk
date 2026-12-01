@@ -45,7 +45,7 @@ function read_psi(resource,    path,line,a,i,k,pair,scope,key,sep,n,total,delta,
         if(!("total" in fields))continue
         psi_seen[key]=1
         delta=diff("psi:" key,0);pct="null"
-        if(delta!="null"&&delta<=window*1000000)pct=sprintf("%.4f",100*delta/(window*1000000))
+        if(delta!="null"&&delta+0<=window*1000000)pct=sprintf("%.4f",100*delta/(window*1000000))
         printf "%s{\"resource\":\"%s\",\"scope\":\"%s\",\"avg10\":%s,\"avg60\":%s,\"avg300\":%s,\"total_usec\":%s,\"delta_usec\":%s,\"interval_pct\":%s}",psi_sep,resource,scope,("avg10" in fields?fields["avg10"]:"null"),("avg60" in fields?fields["avg60"]:"null"),("avg300" in fields?fields["avg300"]:"null"),fields["total"],delta,pct
         psi_sep=","
     }

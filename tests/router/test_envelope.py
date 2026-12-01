@@ -153,6 +153,24 @@ now=10;check
         data=json.loads(self.shell('collect_package_dependencies "$STATE/installed"; cat "$STATE/packages.json"'))
         self.assertEqual(data['package_dependencies'][0]['package'],'pkg-a-1.0-r1')
         self.assertFalse((self.state/'package-dependencies.cache').exists())
+    def test_ack_recovery_replays_absolute_count_and_cleanup(self):
+        self.shell(r'''echo 12 > "$STATE/dropped";echo 7 > "$STATE/ack.target"
+        echo '{}' > "$STATE/pending";echo 5 > "$STATE/pending.drops";echo '{}' > "$STATE/snapshot.pending"
+        recover_ack || exit 1;recover_ack || exit 1
+        [ "$(cat "$STATE/dropped")" = 7 ] && [ ! -e "$STATE/pending" ] && [ ! -e "$STATE/snapshot.pending" ]''')
+        self.shell(r'''echo 7 > "$STATE/ack.target";echo 7 > "$STATE/dropped"
+        recover_ack || exit 1;[ "$(cat "$STATE/dropped")" = 7 ]''')
+
+    def test_seal_recovery_removes_only_committed_selection(self):
+        self.shell(r'''echo '{}' > "$STATE/queue/0000000001.s";echo '{}' > "$STATE/queue/0000000002.s"
+        printf '%s\n' "$STATE/queue/0000000001.s" > "$STATE/selected"
+        recover_sealed_selection || exit 1;[ -f "$STATE/queue/0000000001.s" ] || exit 2
+        echo '{}' > "$STATE/pending";recover_sealed_selection || exit 1;recover_sealed_selection || exit 1
+        [ ! -e "$STATE/queue/0000000001.s" ] && [ -f "$STATE/queue/0000000002.s" ] && [ -f "$STATE/pending" ]''')
+
+    def test_legacy_address_privacy_opt_in_cannot_enable_export(self):
+        output=self.shell('uget(){ [ "$1" != privacy_addresses ] || echo 1; };load_config;echo "$privacy_addresses"')
+        self.assertEqual(output.strip(),'0')
 
     def test_routing_status_distinguishes_interface_state_and_private_wg_handshakes(self):
         key='A'*43+'='
@@ -257,12 +275,29 @@ collect_connectivity;cat "$STATE/connectivity.json"
         self.assertNotIn('loss_pct',ipv4)
         self.assertEqual(ipv4['observation_uptime_s'],20)
 
+    @unittest.skipUnless(os.environ.get('NICX_BUSYBOX'), 'requires native BusyBox timeout')
+    def test_wifi_capture_kills_term_resistant_command(self):
+        # Run the actual BusyBox timeout applet against a single local process
+        # that ignores TERM. The collector must return unavailable, then recover.
+        self.write_tool('timeout', '#!/bin/sh\nexec "'+os.environ['NICX_BUSYBOX']+'" timeout "$@"\n')
+        self.write_tool('iw', '#!/usr/bin/env python3\nimport signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\nprint("partial",flush=True)\ntime.sleep(30)\n')
+        started=time.monotonic()
+        result=self.shell(r"""
+wifi_capture 8192 dev && exit 40
+cat "$STATE/iw.status"
+""")
+        self.assertLess(time.monotonic()-started,7)
+        self.assertNotEqual(result.strip(),'0')
+        self.write_tool('iw', '#!/bin/sh\nprintf "%s\\n" "complete"\n')
+        self.assertIn('complete',self.shell('wifi_capture 8192 dev || exit 41;cat "$STATE/iw.raw"'))
+
     def test_connectivity_records_measured_loss_and_rtt_without_running_network(self):
         self.write_tool('ping','#!/bin/sh\nexit 2\n')
         output=self.shell(r"""
 uget(){ case "$1" in probes_enabled)echo 1;;esac; }
 uptime_now(){ uptime=20; }
 timeout(){
+    [ "$1" = -k ] && [ "$2" = 1 ] || return 2
     case "$4" in
         ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
         *)return 2;;
@@ -289,6 +324,74 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertIsNone(first['samples'][0]['observed_at'])
         self.assertEqual(first['logs'],[])
         self.assertEqual(list((self.state/'queue').glob('*')),[])
+
+    def test_package_dependency_cache_invalidates_on_membership_and_apk_changes(self):
+        installed=self.state/'apk-installed'
+        installed.write_text('P:package-a\nV:1.0-r1\nD:package-b\n\nP:package-b\nV:1.0-r1\n\n')
+        installed.write_text(installed.read_text()+'\n'*140000)
+        roots=self.state/'service-roots'
+        roots.write_text('10 a package-a-1.0-r1\n20 b package-b-1.0-r1\n')
+        # BusyBox ash may prefer its own timeout applet over a PATH fixture.
+        command='timeout(){ case "$*" in *package-dependencies.awk*)echo scan >> "$STATE/package-scans";;esac; /usr/bin/timeout "$@"; };collect_package_dependencies "$STATE/apk-installed";cat "$STATE/packages.json"'
+        original=json.loads(self.shell(command))
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),1)
+        roots.write_text('99 b package-b-1.0-r1\n55 a package-a-1.0-r1\n')
+        self.assertEqual(json.loads(self.shell(command)),original)
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),1)
+        roots.write_text('55 a package-a-1.0-r1\n')
+        report=json.loads(self.shell(command))
+        self.assertEqual(len(report['package_dependencies']),1)
+        self.assertEqual(report['package_dependencies'][0]['running_dependencies'],[])
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),2)
+        installed.write_text(installed.read_text().replace('D:package-b','D:missing-dependency'))
+        changed=json.loads(self.shell(command))
+        self.assertEqual(changed['package_dependencies'][0]['unresolved_references'],1)
+        self.assertEqual(len((self.state/'package-scans').read_text().splitlines()),3)
+        installed.unlink()
+        self.assertIsNone(json.loads(self.shell(command))['package_dependency_omitted'])
+        self.assertFalse((self.state/'package-dependencies.cache').exists())
+
+    def test_diagnostic_only_batch_can_be_sealed_without_metric_or_log(self):
+        (self.state/'snapshot').write_text(json.dumps({'request_id':'11111111-1111-4111-8111-111111111111','kind':'memory','snapshot':{}})+'\n')
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;diagnostics_enabled=1;remote_diagnostics_enabled=1;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual(body['samples'],[])
+        self.assertEqual(body['logs'],[])
+        self.assertEqual(body['diagnostics']['kind'],'memory')
+        self.assertTrue((self.state/'snapshot.pending').exists())
+        self.assertFalse((self.state/'snapshot').exists())
+
+    def test_enqueue_empty_source_and_trim_failure(self):
+        output=self.shell(r'''touch "$STATE/item"
+if enqueue s "$STATE/item";then exit 41;fi
+test "$(cat "$STATE/dropped")" = 1 || exit 42
+echo '{}' > "$STATE/item"
+trim_queue(){ return 1; }
+enqueue s "$STATE/item" || exit 43
+ls "$STATE/queue"
+''')
+        self.assertEqual(len(output.splitlines()),1)
+
+    def test_oversized_and_empty_legacy_queue_records_do_not_block_valid_records(self):
+        queue=self.state/'queue';queue.mkdir()
+        (queue/'0000000001.s').write_text(json.dumps({'seq':1,'detail':'x'*46000}))
+        (queue/'0000000002.s').write_text('')
+        (queue/'0000000003.s').write_text(json.dumps({'seq':3}))
+        (queue/'0000000004.c').write_text(json.dumps({'seq':4,'message':'x'*46000}))
+        (queue/'0000000005.c').write_text(json.dumps({'seq':5}))
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual([r['seq'] for r in body['samples']],[3])
+        self.assertEqual([r['seq'] for r in body['logs']],[5])
+        self.assertEqual(body['dropped_samples'],3)
+        self.assertEqual(list(queue.iterdir()),[])
+
+    def test_valid_record_deferred_for_batch_space_is_not_discarded(self):
+        queue=self.state/'queue';queue.mkdir()
+        for i in (1,2,3):
+            (queue/f'{i:010}.s').write_text(json.dumps({'seq':i,'detail':'x'*30000}))
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual([r['seq'] for r in body['samples']],[1,2])
+        self.assertEqual(body['dropped_samples'],0)
+        self.assertTrue((queue/'0000000003.s').exists())
 
     def test_batch_selection_keeps_limits_order_and_multiline_records(self):
         queue=self.state/'queue';queue.mkdir()
@@ -318,7 +421,7 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(body['samples'][0]['seq'],1)
         self.assertTrue(body['logs'])
         self.assertIn('inventory',body);self.assertIn('diagnostics',body)
-        self.assertLess(len(json.dumps(body,ensure_ascii=False).encode()),96*1024)
+        self.assertLess(len((self.state/'pending').read_bytes()),96*1024)
         self.assertLessEqual(len(body['logs']),100)
         self.assertEqual(len(list(queue.iterdir()))+len(body['samples'])+len(body['logs']),104)
         self.assertEqual(len({r['seq'] for r in body['samples']}),len(body['samples']))
@@ -566,8 +669,10 @@ collect_sample;cat "$STATE/sample"
         self.assertLessEqual(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
 
     def test_cpu_timestamp_precedes_slow_network_and_oversize_detail_is_not_retried_forever(self):
-        output=self.shell(r"""collect_network() {
-    sleep 0.1;uptime_now
+        output=self.shell(r"""fixture_uptime=100
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network() {
+    fixture_uptime=101;uptime_now
     awk 'BEGIN{printf "{\"interfaces\":[";for(i=0;i<12;i++)printf "%s{\"name\":\"fixture%d\",\"role\":\"other\",\"rx_bytes\":\"100000000000\",\"tx_bytes\":\"100000000000\",\"rx_delta\":null,\"tx_delta\":null,\"elapsed_s\":null,\"reset\":true}",i?",":"",i;print "],\"rx_bytes_delta\":null,\"tx_bytes_delta\":null,\"elapsed_s\":null}"}' > "$STATE/network.json"
 }
 awk 'BEGIN{printf "{\"oversize\":\"";for(i=0;i<12400;i++)printf "x";print "\"}"}' > "$STATE/detail.json"
@@ -577,7 +682,8 @@ collect_sample;cat "$STATE/sample"
 test ! -e "$STATE/detail.dirty" && printf 'not-retried\n'
 """)
         sample,end=json.JSONDecoder().raw_decode(output)
-        self.assertLess(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
+        self.assertEqual(sample['detail']['cpu_uptime_s'],100)
+        self.assertEqual(sample['uptime_s'],101)
         self.assertNotIn('oversize',sample['detail'])
         self.assertIn('not-retried',output[end:])
 
@@ -692,6 +798,7 @@ collect_worker_health;cat "$STATE/monitor-health.json"
         self.assertEqual(health['attempted_body_bytes'],6)
         self.assertEqual(health['acknowledged_body_bytes'],3)
         self.assertEqual(status['failed_uploads'],1);self.assertEqual(status['successful_uploads'],1)
+        self.assertGreaterEqual(float(status['status_uptime_s']),float(status['last_success_uptime_s']))
         self.assertGreater(status['parent_rss_kb'],0);self.assertGreaterEqual(status['parent_peak_rss_kb'],status['parent_rss_kb'])
         self.assertIsNone(status['parent_cpu_pct']);self.assertIn('parent only',status['usage_scope'])
 
@@ -713,6 +820,43 @@ write_status;cat "$STATE/status.json"
         self.assertNotIn('service_cpu_pct',second)
         self.assertIn('parent_rss_kb',second)
 
+    def test_busy_workers_keep_due_deadlines_and_resume_after_completion(self):
+        self.shell(r"""
+now=100
+next_detail=1000;next_process=1000;next_qdisc=1000
+next_wifi=90;next_probe=95
+detail_pid=;process_pid=;qdisc_pid=;wifi_pid=101;probe_pid=102
+wifi_interval=30;adaptive_active=0
+child_alive(){ case "$1" in 101|102)return 0;;*)return 1;;esac; }
+observe_worker(){ printf '%s\n' "$1" >> "$STATE/started"; }
+schedule_workers
+test "$next_wifi" -eq 90 && test "$next_probe" -eq 95 || exit 40
+test ! -e "$STATE/started" || exit 41
+wifi_pid=;probe_pid=;now=101
+schedule_workers
+wait "$wifi_pid";wait "$probe_pid"
+test "$next_wifi" -eq 131 && test "$next_probe" -eq 131 || exit 42
+test "$(sort "$STATE/started" | tr '\n' ' ')" = 'probe wifi ' || exit 43
+""")
+
+    def test_heavy_worker_scheduler_prioritizes_older_deadline(self):
+        self.shell(r"""
+now=100
+next_detail=99;next_process=90;next_wifi=1000;next_probe=1000;next_qdisc=1000
+detail_pid=;process_pid=;wifi_pid=;probe_pid=;qdisc_pid=
+detail_interval=300;process_interval=60;adaptive_active=0
+child_alive(){ [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+observe_worker(){ printf '%s\n' "$1" >> "$STATE/started"; }
+schedule_workers
+test "$next_process" -eq 160 && test "$next_detail" -eq 99 || exit 40
+wait "$process_pid"
+now=101;adaptive_active=1
+schedule_workers
+wait "$detail_pid"
+test "$next_detail" -eq 701 || exit 41
+test "$(tr '\n' ' ' < "$STATE/started")" = 'process detail ' || exit 42
+""")
+
     def test_worker_health_counts_completed_runs_and_nonzero_exits(self):
         output=self.shell(r"""
 fixture_time=10
@@ -725,9 +869,68 @@ attempted_body_bytes=200;acknowledged_body_bytes=100
 collect_worker_health;cat "$STATE/monitor-health.json"
 """)
         report=json.loads(output)['monitor_health']
-        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17}])
+        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17,'state':'unknown','next_due_uptime_s':None,'launched':None,'unrecorded_runs':None}])
         self.assertEqual(report['attempted_body_bytes'],200)
         self.assertEqual(report['acknowledged_body_bytes'],100)
+
+    def test_worker_health_includes_running_waiting_and_unrecorded_runs(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=100; }
+detail_launches=1;detail_pid=101;next_detail=400
+process_launches=2;process_pid=102;next_process=90
+wifi_launches=3;wifi_pid=;next_wifi=130
+probe_launches=0;probe_pid=;next_probe=108
+qdisc_launches=1;qdisc_pid=;next_qdisc=99
+child_alive(){ case "$1" in 101|102)return 0;;*)return 1;;esac; }
+printf '%s\n' '1 0 20 21 0' > "$STATE/worker-process"
+printf '%s\n' '2 1 60 62 7' > "$STATE/worker-wifi"
+printf '%s\n' 'invalid record' > "$STATE/worker-qdisc"
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        workers={r['name']:r for r in json.loads(output)['monitor_health']['workers']}
+        self.assertEqual(len(workers),5)
+        self.assertEqual((workers['detail']['state'],workers['detail']['completed'],workers['detail']['unrecorded_runs']),('running',0,0))
+        self.assertEqual((workers['process']['state'],workers['process']['unrecorded_runs']),('running',0))
+        self.assertEqual((workers['wifi']['state'],workers['wifi']['unrecorded_runs'],workers['wifi']['exit_code']),('waiting',1,7))
+        self.assertEqual((workers['probe']['state'],workers['probe']['launched'],workers['probe']['exit_code']),('waiting',0,None))
+        self.assertEqual((workers['qdisc']['state'],workers['qdisc']['completed'],workers['qdisc']['unrecorded_runs']),('due',None,None))
+        self.assertEqual(workers['qdisc']['next_due_uptime_s'],99)
+
+    def test_worker_health_observes_real_child_and_completion(self):
+        output=self.shell(r"""
+wifi_launches=1;next_wifi=100000000
+fixture_wait(){
+    local attempt=0
+    while [ ! -e "$STATE/release-worker" ] && [ "$attempt" -lt 100 ];do
+        sleep 0.05;attempt=$((attempt+1))
+    done
+    test -e "$STATE/release-worker"
+}
+observe_worker wifi fixture_wait & wifi_pid=$!
+collect_worker_health;cat "$STATE/monitor-health.json"
+: > "$STATE/release-worker"
+wait "$wifi_pid" || exit 40
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        decoder=json.JSONDecoder()
+        first,end=decoder.raw_decode(output)
+        second=json.loads(output[end:])
+        self.assertEqual(first['monitor_health']['workers'][0]['state'],'running')
+        self.assertEqual(first['monitor_health']['workers'][0]['unrecorded_runs'],0)
+        completed=second['monitor_health']['workers'][0]
+        self.assertEqual((completed['completed'],completed['exit_code'],completed['unrecorded_runs']),(1,0,0))
+
+    def test_worker_health_rejects_malformed_timestamp(self):
+        output=self.shell(r"""
+wifi_launches=1;next_wifi=100000000
+printf '%s\n' '1 0 10.2.3 12 0' > "$STATE/worker-wifi"
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        worker=json.loads(output)['monitor_health']['workers'][0]
+        self.assertIsNone(worker['completed'])
+        self.assertIsNone(worker['exit_code'])
+        self.assertIsNone(worker['started_uptime_s'])
+        self.assertIsNone(worker['unrecorded_runs'])
 
     def test_atomic_enqueue_copy_failure_does_not_publish_partial_record(self):
         output=self.shell(r"""
@@ -738,6 +941,19 @@ cat "$STATE/dropped"
 """)
         self.assertEqual(output.strip(),'1')
         self.assertEqual(list((self.state/'queue').iterdir()),[])
+
+    def test_rpc_status_returns_router_uptime_and_preserves_cached_fields(self):
+        (self.state/'lock').mkdir()
+        (self.state/'lock'/'pid').write_text(str(os.getpid())+'\n')
+        (self.state/'status.json').write_text(json.dumps({'running':True,'status_uptime_s':'10','last_success_uptime_s':'9','snapshot':{'request_id':'fixture','state':'uploaded'}}))
+        result=self.rpc('status',{})
+        self.assertTrue(result['running'])
+        self.assertEqual(result['status_uptime_s'],'10')
+        self.assertEqual(result['last_success_uptime_s'],'9')
+        self.assertEqual(result['snapshot']['state'],'uploaded')
+        self.assertGreater(float(result['router_uptime_s']),10)
+        (self.state/'status.json').write_text('{invalid')
+        self.assertEqual(self.rpc('status',{})['error'],'local_state_unavailable')
 
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"
@@ -912,6 +1128,51 @@ test ! -e "$STATE/service-resources.dirty" || exit 43
         data=json.loads(self.shell('collect_sample;cat "$STATE/sample"'))
         self.assertNotIn('dense',data['detail'])
         self.assertLess(len(json.dumps(data['detail']).encode()),16384)
+
+    def test_large_sparse_groups_get_a_turn_under_continuous_contention(self):
+        # Every group would fit alone, but not all together. Keep earlier
+        # producers continuously dirty, and ensure the last group gets a turn.
+        groups=('monitor-health','qdisc','kernel-capabilities','memory-activity',
+                'softnet','detail','process','service-resources','wifi',
+                'connectivity','sqm-config','adguard-stats','cake-tins','link-errors','routing-status','hardware','steering','packages')
+        for name in groups:
+            (self.state/f'{name}.json').write_text(json.dumps({name:'x'*8500},separators=(',',':'))+'\n')
+        output=self.shell(r"""
+uptime_now(){ uptime=100; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+echo 100 > "$STATE/memory-activity.last"
+for i in $(seq 1 18);do
+    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
+        : > "$STATE/$part.dirty"
+    done
+    collect_sample;cat "$STATE/sample"
+done
+""")
+        samples=[]
+        decoder=json.JSONDecoder()
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip())
+            samples.append(sample)
+            self.assertLessEqual(len(output.lstrip()[:end].encode()),13510)
+            output=output.lstrip()[end:]
+        self.assertEqual(len(samples),18)
+        for name in groups:
+            self.assertTrue(any(name in s['detail'] for s in samples),name)
+        self.assertTrue(all(len(json.dumps(s['detail']).encode())<=16384 for s in samples))
+        self.assertTrue(all(len(json.dumps(s,separators=(',',':')).encode())<=13510 for s in samples))
+
+    def test_immediately_evicted_sample_retains_sparse_observation(self):
+        self.shell(r"""
+printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":1}' > "$STATE/qdisc.json"
+: > "$STATE/qdisc.dirty"
+printf '%04000d' 1 > "$STATE/item"
+enqueue c "$STATE/item" || exit 40
+queue_limit=$(queue_bytes)
+collect_sample
+test -e "$STATE/qdisc.dirty" && test ! -e "$STATE/qdisc.consuming" || exit 41
+test -f "$STATE/queue/0000000001.c" || exit 42
+test "$(cat "$STATE/dropped")" -eq 1 || exit 43
+""")
 
     def test_failed_sample_publication_retains_sparse_observations(self):
         self.shell(r"""

@@ -21,7 +21,7 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
     // including fallback maintenance and the full storage-deletion drain.
     for(let batch=0;batch<2;batch++){
       let rows:Notification[];
-      try{rows=await db.rpc<Notification[]>('claim_notification_attempts',{p_limit:5});}
+      try{rows=await db.rpc<Notification[]>('claim_notification_attempts',{p_limit:5,p_owner:env.TELEGRAM_OWNER_ID});}
       catch(error){notificationError=error;break;}
       for(const row of rows){
         let ok=false,error='notification_destination_not_configured_for_owner';

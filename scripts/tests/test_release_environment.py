@@ -27,6 +27,15 @@ class ReleaseEnvironmentTest(unittest.TestCase):
             gate.check_agents(release, [])
         gate.check_agents(ReleaseVersion.parse("v1.2.0-beta.1"), [])
 
+    def test_beta_frozen_devices_without_credentials_are_not_live_agents(self):
+        beta = ReleaseVersion.parse("v1.1.5-beta.1")
+        snapshot = {"version": "1.0.0-r1", "fresh": False, "has_credential": False}
+        gate.check_agents(beta, [snapshot])
+        with self.assertRaises(ValueError):
+            gate.check_agents(beta, [{**snapshot, "has_credential": True}])
+        with self.assertRaises(ValueError):
+            gate.check_agents(ReleaseVersion.parse("v1.1.5"), [snapshot])
+
     def test_schema_history_uses_verified_legacy_aliases(self):
         paths = ["202611250001_core", "20261129172712_historical_billing_as_of"]
         rows = [{"version":"20261125074027","name":"nicx_monitor_core"}, {"version":"20261129172712","name":"historical_billing_as_of"}]

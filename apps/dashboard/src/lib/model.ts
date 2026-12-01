@@ -10,6 +10,8 @@ export interface Device {
   dropped_samples?: number;
   dropped_logs?: number;
   storage_degraded_at?: string | null;
+  notification_enabled_at?: string | null;
+  storage_mode?: 'normal' | 'degraded' | 'blocked' | null;
   config: Record<string, unknown>;
 }
 export interface AlertRecord {
@@ -26,13 +28,14 @@ export interface Sample {
   bucket?: string;
   received_at?: string;
   observed_at?: string;
-  effective_at?: string;
+  effective_at?: string | null;
   boot_id?: string;
   seq?: number;
   uptime_s?: number;
   cpu_pct: number | null;
   cpu_min?: number | null;
   cpu_max?: number | null;
+  cpu_mean_method?: 'window_weighted' | 'sample_mean' | 'observation' | 'unavailable';
   load1?: number | null;
   mem_available_kb: number | null;
   mem_total_kb?: number | null;
@@ -76,6 +79,19 @@ export const nowRange = (hours = 6): TimeRange => {
   const now=Date.now();
   return {from:new Date(now-hours*3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours};
 };
+
+/** Frozen preview presets use the recorded contact, not the browser clock. */
+export function snapshotAnchor(device:Device|null):number|null {
+  const value=Date.parse(device?.last_seen_at??device?.created_at??'');
+  return Number.isFinite(value)?value+1:null;
+}
+/** Convert the exclusive snapshot history boundary back to its inclusive contact instant. */
+export function snapshotClock(anchor:number|null|undefined,fallback:number):number {
+  return anchor==null?fallback:anchor-1;
+}
+export function snapshotRange(anchor:number,hours=6):TimeRange {
+  return {from:new Date(anchor-hours*3600000).toISOString(),to:new Date(anchor).toISOString(),live:false,hours};
+}
 
 /** Match the server's whole-window rollup selection, not the range preset label. */
 export function historyResolution(from:number,to:number,now:number):number{
@@ -154,6 +170,17 @@ export function summarizeCpuIntervals(history: Sample[]) {
 /** Freshness must allow a full adaptive sample interval as well as upload cadence.
  * Missing reports fall back conservatively to configured upload and worst adaptive sampling.
  */
+/** Effective observation time is separate from the transport receipt. */
+export function observationStamp(sample:Sample|null|undefined):string|null {
+  const value=sample?.effective_at;
+  return typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
+}
+export function observationStale(device:Device|null,sample:Sample|null,deadlineMs:number,now=Date.now()):boolean {
+  const stamp=observationStamp(sample);
+  return !stamp || Boolean(device?.last_boot_id&&sample?.boot_id!==device.last_boot_id)
+    || now-Date.parse(stamp)>=deadlineMs || Date.parse(stamp)>now+300000;
+}
+
 export function freshnessCadence(config: Row, sample: Sample | null) {
   const cadence=object(object(sample?.detail).cadence);
   const valid=(value:unknown,min:number,max:number)=>typeof value==='number'&&Number.isInteger(value)&&value>=min&&value<=max?value:null;
@@ -506,6 +533,26 @@ export function memoryCategories(sample: Partial<Sample> | null): Row[] {
   }));
 }
 
+// Keep missing directions unknown, and do not sum coverage across simultaneous interfaces.
+export function dailyUsageSummary(records:Row[]):Row[]{
+  const grouped=new Map<string,Row[]>();
+  for(const row of records){
+    const day=String(row.day??'');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day))continue;
+    const list=grouped.get(day);if(list)list.push(row);else grouped.set(day,[row]);
+  }
+  return [...grouped.entries()].sort(([a],[b])=>b.localeCompare(a)).map(([day,items])=>{
+    const traffic=sumTrafficBytes(items.map(r=>({rx_bytes_delta:num(r.rx_bytes),tx_bytes_delta:num(r.tx_bytes)})));
+    return {day,rx_bytes:traffic?.rx??null,tx_bytes:traffic?.tx??null,total:traffic?.total??null,records:items.length};
+  });
+}
+
+export function probeState(raw:unknown):'reachable'|'failed'|'unavailable'{
+  const probe=object(raw);
+  if(probe.available===false)return 'unavailable';
+  return probe.reachable===true?'reachable':probe.reachable===false?'failed':'unavailable';
+}
+
 export function wifiBand(freqMhz: unknown): string {
   const f = typeof freqMhz === 'number' ? freqMhz : null;
   if (f === null) return '';
@@ -591,6 +638,22 @@ export const ALERT_METRICS: Record<
     hint: 'Percentage of nf_conntrack_max currently allocated.',
   },
 };
+
+export function incidentEvidence(ruleKey:unknown,openedAt:unknown,now=Date.now()):{page:string;section?:string;range:TimeRange}|null{
+  const event=typeof openedAt==='string'?Date.parse(openedAt):NaN;
+  if(!Number.isFinite(event)||event>now)return null;
+  const key=typeof ruleKey==='string'?ruleKey:'';
+  // Alert timestamps are detection/receipt times, not necessarily the instant of the fault.
+  const end=Math.min(now,event+30*60000);
+  const range={from:new Date(event-90*60000).toISOString(),to:new Date(end).toISOString(),live:false,hours:0};
+  if(key.startsWith('oom:'))return {page:'Memory',section:'Available memory',range};
+  if(key.startsWith('ath11k:'))return {page:'Wi-Fi',section:'Radios and channel state',range};
+  if(key.startsWith('reachability:'))return {page:'Internet & ISP',section:'Internet reachability',range};
+  if(key==='monthly_quota')return {page:'Network',section:'Daily internet usage',range};
+  if(key.startsWith('reboot:'))return {page:'CPU & system',section:'Processor utilization',range};
+  // Unknown threshold rules and heartbeat failures: inspect logs, not an invented cause.
+  return {page:'Logs',range};
+}
 
 export function ruleCategoryLabel(ruleKey: unknown): string {
   if (typeof ruleKey !== 'string') return 'Rule';

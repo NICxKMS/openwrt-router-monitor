@@ -47,9 +47,8 @@ load_config() {
     # Reserve 512 KiB for immutable pending batch, log staging and temporary bodies.
     queue_limit=$((buffer_kb * 1024 - 524288))
     logs_enabled=$(uget logs_enabled); log_severity=$(clamp "$(uget log_severity)" 0 7 5)
-    privacy_addresses=$(uget privacy_addresses); diagnostics_enabled=$(uget diagnostics_enabled)
+    privacy_addresses=0; diagnostics_enabled=$(uget diagnostics_enabled)
     [ "$logs_enabled" = 0 ] || logs_enabled=1
-    [ "$privacy_addresses" = 1 ] || privacy_addresses=0
     local_sample_interval=$sample_interval;local_upload_interval=$upload_interval
     local_wifi_interval=$wifi_interval;local_process_interval=$process_interval;local_detail_interval=$detail_interval
     local_logs_enabled=$logs_enabled
@@ -137,15 +136,19 @@ trim_queue() {
     done
 }
 enqueue() {
-    priority=$1; source_file=$2
+    local priority="$1" source_file="$2" target
     case "$priority" in s|l|c);;*)return 1;;esac
+    [ -s "$source_file" ] || { add_drop 1;return 1; }
     next_seq
     target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
     # Publish only a complete queue record. Failed copies must not become poison batches.
     if ! cp "$source_file" "$target.new" || ! mv "$target.new" "$target";then
         rm -f "$target.new";add_drop 1;return 1
     fi
-    trim_queue
+    trim_queue || :
+    # A full higher-priority queue may evict the incoming item itself.
+    # The caller must not consume cached sparse observations in that case.
+    [ -f "$target" ]
 }
 make_curl_config() {
     [ -f "$credential" ] && [ ! -L "$credential" ] || return 1

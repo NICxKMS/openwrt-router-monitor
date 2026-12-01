@@ -1093,7 +1093,7 @@ EOF
     queued=$(du -sk "$STATE/spool");queued=${queued%%[!0-9]*}
     v2_uint "$lost" || lost=0;v2_uint "$ack" || ack=0;v2_uint "$queued" || queued=0
     whole=$(du -sk "$STATE");whole=${whole%%[!0-9]*};v2_uint "$whole" || whole=0
-    printf '{"running":true,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"queue_limit_bytes":%s,"state_bytes":%s,"state_limit_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"server_rejected_count":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$boot_id" "$device_id" "$((queued*1024))" "$queue_limit" "$((whole*1024))" "$whole_state_limit" "$lost" "$skipped" "$rejected" "$ack" "${last_error:-}" > "$root/status.new" &&
+    printf '{"running":true,"status_uptime_s":%s,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"queue_limit_bytes":%s,"state_bytes":%s,"state_limit_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"server_rejected_count":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$(awk '{print $1}' /proc/uptime)" "$boot_id" "$device_id" "$((queued*1024))" "$queue_limit" "$((whole*1024))" "$whole_state_limit" "$lost" "$skipped" "$rejected" "$ack" "${last_error:-}" > "$root/status.new" &&
       mv "$root/status.new" "$root/status.json"
 }
 

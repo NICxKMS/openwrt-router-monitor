@@ -1,6 +1,7 @@
 import { bytes, fmt, mib, num, object, rows, sentenceCase, type Row } from '../lib/model';
 import { CollectorLag, DataTable } from './Shared';
 import { Card, Empty } from './ui/primitives';
+import { DiagnosticDisclosure } from './Workspace';
 
 const cpuStates = [
   ['user', 'User'], ['nice', 'Low priority'], ['system', 'Kernel'], ['idle', 'Idle'],
@@ -19,10 +20,18 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
   const hardware = object(detail.hardware);
   const irqCpuIds = Array.isArray(hardware.irq_cpu_ids) ? hardware.irq_cpu_ids : [];
 
-  if (!Object.keys(modes).length && !cores.length && !Object.keys(scheduler).length && !tasks.length && !frequencies.length) return null;
+  if (!Object.keys(modes).length && !cores.length && !Object.keys(scheduler).length && !tasks.length && !frequencies.length && !Object.keys(softirq).length && !rows(object(detail.hardware).irq_rows).length) return null;
   return (
     <>
-      <Card title="CPU time by state" description={num(cpu.window_s)!==null?`Share of CPU ticks over ${fmt(cpu.window_s,' s',1)}. I/O wait and idle are excluded from the utilization gauge; guest time is split out of user and nice.`:'Share of CPU ticks between observations; exact interval unknown.'}>
+        <Card title="Top tasks by CPU" description="Share of total machine CPU between process samples. Short-lived tasks may finish between samples." action={<CollectorLag uptimeKey="processes_uptime_s" label="Tasks" />}>
+          {tasks.length ? <DataTable data={tasks.map((task) => ({ ...task, id: String(task.pid) }))} columns={[
+            { key: 'name', label: 'Task' },
+            { key: 'pid', label: 'PID' },
+            { key: 'cpu_pct', label: 'CPU', render: (value) => fmt(value, '%', 1) },
+          ]} /> : <Empty title="No task CPU interval yet" />}
+        </Card>
+      <DiagnosticDisclosure title="Advanced CPU diagnostics" description="CPU states, scheduler counters, IRQ distribution and frequency policies.">
+      <Card title="CPU time by state" description={num(cpu.window_s)!==null?`Share of CPU ticks over ${fmt(cpu.window_s,' s',1)}. I/O wait and idle are excluded from utilization; guest time is split out of user and nice.`:'Share of CPU ticks between observations; exact interval unknown.'}>
         {Object.keys(modes).length || cores.length ? (
           <DataTable
             data={cpuStates.map(([key, state], index) => ({
@@ -39,14 +48,6 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
           />
         ) : <Empty title="Waiting for a second CPU sample" />}
       </Card>
-      <div className="two-col">
-        <Card title="Top tasks by CPU" description="Share of total machine CPU between process samples. Short-lived tasks may finish between samples." action={<CollectorLag uptimeKey="processes_uptime_s" label="Tasks" />}>
-          {tasks.length ? <DataTable data={tasks.map((task) => ({ ...task, id: String(task.pid) }))} columns={[
-            { key: 'name', label: 'Task' },
-            { key: 'pid', label: 'PID' },
-            { key: 'cpu_pct', label: 'CPU', render: (value) => fmt(value, '%', 1) },
-          ]} /> : <Empty title="No task CPU interval yet" />}
-        </Card>
         <Card title="Scheduler and interrupts" description="Runnable and blocked tasks are current counts. Other counters accumulate since boot.">
           <DataTable data={[
             ...[
@@ -57,7 +58,6 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
             ...Object.entries(softirq).map(([label, count]) => ({ label, count })),
           ]} columns={[{ key: 'label', label: 'Counter' }, { key: 'count', label: 'Count' }]} />
         </Card>
-      </div>
       {rows(object(detail.hardware).irq_rows).length>0 && <Card title="Network interrupt distribution" description="Allowlisted Qualcomm/network IRQ events, not CPU time. Counts since boot; changes over the observed interval." action={<CollectorLag uptimeKey="hardware_uptime_s" label="IRQ" />}>
         <p className="small muted">{irqCpuIds.length ? irqCpuIds.map(id=>`CPU ${id}`).join(' / ') : 'CPU ordering not reported'} · {num(hardware.irq_window_s)!==null ? fmt(hardware.irq_window_s,' s',1) : 'Interval unavailable'}{Number(hardware.irq_invalid)>0 || Number(hardware.irq_omitted)>0 ? ' · Some rows omitted or invalid' : ''}</p>
         <DataTable data={rows(object(detail.hardware).irq_rows).map(r=>({...r,id:String(r.irq)}))} columns={[
@@ -75,6 +75,7 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
           })),
         ]} />
       </Card>}
+      </DiagnosticDisclosure>
     </>
   );
 }
@@ -134,16 +135,17 @@ export function MemoryBreakdown({ memory }: { memory: Row }) {
   const segments=[...groups,{label:'Unattributed',value:difference??0,color:'unattributed'}];
   return (
     <>
-      <div className="two-col">
-        <Card title="Linux RAM accounting" description="The counter difference is unattributed Linux-managed RAM, not automatically driver memory. Available is an overlapping reclaimability estimate; do not add it to measured categories. Negative differences can occur from overlapping or changing counters." action={<CollectorLag uptimeKey="detail_uptime_s" label="RAM accounting" />}>
+      <Card title="Linux RAM accounting" description="The counter difference is unattributed Linux-managed RAM, not automatically driver memory. Available is an overlapping reclaimability estimate; do not add it to measured categories. Negative differences can occur from overlapping or changing counters." action={<CollectorLag uptimeKey="detail_uptime_s" label="RAM accounting" />}>
           <div className="accounting-totals"><div><span>Linux-managed</span><strong>{mib(managed)}</strong></div><div><span>Accounted categories</span><strong>{mib(measured)}</strong></div><div><span>Unattributed difference</span><strong>{mib(difference)}</strong></div></div>
           {partition ? <div className="ram-composition">
             <div className="ram-stack" role="img" aria-label="Linux-managed memory accounting categories">{segments.filter(g=>g.value>0).map(g=><div key={g.color} className={'ram-segment '+g.color} style={{width:(g.value/managed!*100)+'%'}} title={g.label+': '+mib(g.value)}/>)}</div>
             <div className="ram-legend">{segments.filter(g=>g.value>0).map(g=><div key={g.color}><i className={'ram-segment '+g.color} aria-hidden="true"/><span>{g.label}</span><strong>{mib(g.value)}</strong></div>)}</div>
           </div> : <p className="notice warn">A complete nonnegative partition is not available. Individual reported counters remain below; no proportional allocation is invented.</p>}
           {missingCategories.length>0&&<p className="small muted">Not reported: {missingCategories.map(k=>accountingLabels[k]).join(', ')}. These counters are not assumed to be zero; unmeasured RAM may also appear in the counter difference when that difference is reported.</p>}
-          <DataTable data={Object.entries(accountingLabels).map(([key,label])=>({label,value:accounting[key]}))} columns={[{ key: 'label', label: 'Category' }, { key: 'value', label: 'Memory', render: (v) => { const kb = num(v); return kb===null?'Not reported':bytes(kb*1024); } }]} />
+          <details className="inline-evidence"><summary>Show individual RAM counters</summary><DataTable data={Object.entries(accountingLabels).map(([key,label])=>({label,value:accounting[key]}))} columns={[{ key: 'label', label: 'Category' }, { key: 'value', label: 'Memory', render: (v) => { const kb = num(v); return kb===null?'Not reported':bytes(kb*1024); } }]} /></details>
         </Card>
+      <DiagnosticDisclosure title="Advanced RAM diagnostics" description="Firmware reservations, allocator internals, slab, swap and sockets.">
+      <div className="two-col">
         <Card title="Firmware memory reservations" description="Regions declared in the running device tree. Reusable regions can also appear in Linux RAM counters.">
           {dtRam !== null && (
             <div className="physical-summary"><div><span>Device-tree RAM</span><strong>{bytes(dtRam)}</strong></div>{managed!==null&&<div><span>Difference from Linux-managed</span><strong>{bytes(dtRam-managed*1024)}</strong></div>}</div>
@@ -154,21 +156,19 @@ export function MemoryBreakdown({ memory }: { memory: Row }) {
             { key: 'no_map', label: 'Mapping', render: (value, row) => row.reusable ? 'Reusable' : value ? 'Excluded from linear map' : 'Reserved' },
           ]} /> : <Empty title="No named reservations reported" />}
         </Card>
-      </div>
-      <div className="two-col">
         <Card title="Kernel memory counters" description="These counters overlap other memory views.">
           <DataTable data={Object.entries(kernel).map(([counter, value]) => ({ counter, value }))} columns={[
             { key: 'counter', label: 'Counter' }, { key: 'value', label: 'Memory', render: (v) => { const kb = num(v); return bytes(kb === null ? null : kb * 1024); } },
           ]} />
         </Card>
-        <Card title="Free page blocks" description={`Counts by block order, starting at order 0. Base page size ${num(memory.page_kb) ?? 'unknown'} KiB.`}>
+      </div>
+      <Card title="Free page blocks" description={`Counts by block order, starting at order 0. Base page size ${num(memory.page_kb) ?? 'unknown'} KiB.`}>
           {zones.length ? <DataTable data={zones.map((zone) => ({ ...zone, ...buddy.find((row) => row.zone === zone.zone) }))} columns={[
             { key: 'zone', label: 'Zone' }, { key: 'present', label: 'Present pages' }, { key: 'managed', label: 'Managed pages' },
             { key: 'free', label: 'Free pages' }, { key: 'min', label: 'Minimum' }, { key: 'low', label: 'Low' }, { key: 'high', label: 'High' },
             { key: 'blocks_by_order', label: 'Free blocks by order', render: (v) => Array.isArray(v) ? v.join(' / ') : '—' },
           ]} /> : <Empty title="Page-zone counters unavailable" />}
         </Card>
-      </div>
       <div className="two-col">
         <Card title="Largest slab caches" description="Backing pages include capacity that is currently unused.">
           {slab.length ? <DataTable data={slab} columns={[
@@ -200,6 +200,7 @@ export function MemoryBreakdown({ memory }: { memory: Row }) {
           ]} />
         </Card>
       </div>
+      </DiagnosticDisclosure>
     </>
   );
 }

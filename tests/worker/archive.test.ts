@@ -52,3 +52,23 @@ describe('diagnostic archive failure recovery',()=>{
   expect(queued).toMatch(new RegExp('^'+device+'/[a-f0-9-]{36}\\.json\\.gz$'));
  });
 });
+
+it('does not create new Beta archives without scheduled cleanup, while returning existing archives',async()=>{
+ let objectPath:string|null=null;
+ const calls:string[]=[];
+ const app=createApp(async(input)=>{
+   const url=new URL(String(input));calls.push(url.pathname);
+   if(url.pathname==='/auth/v1/user')return Response.json({id:owner});
+   if(url.pathname==='/rest/v1/devices')return Response.json([{id:device}]);
+   if(url.pathname==='/rest/v1/diagnostics')return Response.json([{payload:{kind:'fixture'},object_path:objectPath}]);
+   throw new Error('Unexpected archive or cleanup operation');
+ });
+ const beta={...env,APP_ORIGIN:'https://beta.router.nicx.me',PREVIEW_FALLBACK_ORIGIN:'https://beta-nicx-router-monitor.nicx.workers.dev'};
+ const request=()=>new Request(`${beta.APP_ORIGIN}/api/v1/devices/${device}/diagnostics/${snapshot}/archive`,{method:'POST',headers:{Authorization:'Bearer user.jwt.fixture-signature'}});
+ const blocked=await app.fetch(request(),beta);
+ expect(blocked.status).toBe(403);expect(await blocked.json()).toEqual({error:'preview_archive_disabled'});
+ expect(calls).toEqual(['/auth/v1/user','/rest/v1/devices','/rest/v1/diagnostics']);
+ objectPath=device+'/'+snapshot+'.json.gz';
+ const existing=await app.fetch(request(),beta);
+ expect(existing.status).toBe(200);expect(await existing.json()).toEqual({object_path:objectPath});
+});

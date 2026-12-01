@@ -40,17 +40,24 @@ function History({focus}:{focus:'cpu'|'memory'}){
   const end=range.live?refreshAt:Date.parse(range.to);
   const start=Math.max(Date.parse(range.from),end-WINDOW);
   const result=useQuery(async signal=>{
-    if(!db||!device||!Number.isFinite(start)||!Number.isFinite(end)||start>=end)return {data:{raw:[] as Row[],start,end},error:null};
-    const {data,error}=await db.from('metric_samples')
+    if(!db||!device||!Number.isFinite(start)||!Number.isFinite(end)||start>=end)return {data:{raw:[] as Row[],start,end,capped:false},error:null};
+    const read=(lo:number,hi:number,limit:number)=>db!.from('metric_samples')
       .select('effective_at,boot_id,uptime_s,seq,service_resources:detail->service_resources,service_resources_uptime_s:detail->service_resources_uptime_s')
-      .eq('device_id',device.id).gte('effective_at',new Date(start).toISOString()).lt('effective_at',new Date(end).toISOString())
+      .eq('device_id',device.id).gte('effective_at',new Date(lo).toISOString()).lt('effective_at',new Date(hi).toISOString())
       .not('detail->>service_resources_uptime_s','is',null)
       .order('effective_at',{ascending:false}).order('boot_id',{ascending:false}).order('seq',{ascending:false})
-      .limit(LIMIT+1).abortSignal(signal);
-    return {data:{raw:(data??[]) as Row[],start,end},error};
-  },[device?.id,range.live,range.live?'live':range.from,range.live?'live':range.to],[range.live?summaryRefreshBucket(refreshAt):0]);
+      .limit(limit).abortSignal(signal);
+    const main=await read(start,end,LIMIT+1);
+    if(main.error)return {data:null,error:main.error};
+    // Separate bounded trailing read: do not let newer out-of-window samples
+    // displace the main history. Minimum agent cadence is 5s.
+    const trailing=range.live?{data:[],error:null}:await read(end,end+3600000,721);
+    if(trailing.error)return {data:null,error:trailing.error};
+    const raw=[...(trailing.data??[]).slice(0,720),...(main.data??[]).slice(0,LIMIT)] as Row[];
+    return {data:{raw,start,end,capped:(main.data?.length??0)>LIMIT||(trailing.data?.length??0)>720},error:null};
+  },[device?.id,range.live,range.live?Math.min(range.hours*3600000,WINDOW):range.from,range.live?'live':range.to],[range.live?summaryRefreshBucket(refreshAt):0]);
   const raw=result.data?.raw??[];
-  const observations=useMemo(()=>result.data?sparseObservations(result.data.raw.slice(0,LIMIT),'service_resources_uptime_s',result.data.start,result.data.end):[],[result.data]);
+  const observations=useMemo(()=>result.data?sparseObservations(result.data.raw,'service_resources_uptime_s',result.data.start,result.data.end):[],[result.data]);
   const names=useMemo(()=>Array.from(new Set(observations.flatMap(o=>rows(object(o.row.service_resources).rows).flatMap(r=>typeof r.name==='string'?[r.name]:[])))).sort(),[observations]);
   const name=names.includes(selection)?selection:names.includes('nicx-telemetry')?'nicx-telemetry':names[0]??'';
   const data=useMemo(()=>serviceSeries(observations,name),[observations,name]);
@@ -64,6 +71,6 @@ function History({focus}:{focus:'cpu'|'memory'}){
       <Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={data} metric={metric} label={focus==='cpu'?'Whole-router service CPU':'Verified charged service RAM'} unit={unit} height={220} group="service-resource" rangeOverride={chartRange}/></Suspense></>:<Empty title="No verified values for this service">Missing, partial and unavailable accounting is not zero.</Empty>}
     </>:<Empty title="No services in these observations"/>}
     <p className="small muted">Last two hours within the selected window. Observed service names can span restarts; CPU intervals and memory gauges are separate measurements. Missing reports and reboot gaps are not interpolated. Live refresh is approximately two minutes.</p>
-    {raw.length>LIMIT&&<p className="notice warn">History capped to the latest {LIMIT} reports.</p>}
+    {result.data?.capped&&<p className="notice warn">History read reached its bounded report limit; some observations may be omitted.</p>}
   </QueryState>;
 }

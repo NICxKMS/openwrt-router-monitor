@@ -11,6 +11,8 @@ import {
   fmt,
   formatMbps,
   freshnessCadence,
+  observationStamp,
+  observationStale,
   latestSeen,
   mergeHistoryTail,
   historyResolution,
@@ -26,6 +28,7 @@ import {
   relativeAge,
   retainedSampleEstimate,
   ruleCategoryLabel,
+  incidentEvidence,
   safeCsv,
   sentenceCase,
   serviceCheckLabel,
@@ -296,4 +299,29 @@ it('combines complete interval-weighted rollups without using bucket means',()=>
  const b={...base,cpu_pct:10,sample_count:1,cpu_count:1,cpu_window_s:20,cpu_interval_avg:10};
  expect(summarizeCpuIntervals([a,b])).toEqual({avg:2900/60,duration:60});
  expect(summarizeCpuIntervals([a,{...b,cpu_window_s:null}])).toBeNull();
+});
+
+
+it('routes incident investigations to retained evidence without inventing a cause or future readings',()=>{
+ const now=Date.parse('2026-11-29T12:00:00Z'),event='2026-11-29T11:50:00Z';
+ expect(incidentEvidence('oom:boot',event,now)).toEqual({page:'Memory',section:'Available memory',range:{from:'2026-11-29T10:20:00.000Z',to:'2026-11-29T12:00:00.000Z',live:false,hours:0}});
+ expect(incidentEvidence('reachability:dns',event,now)?.page).toBe('Internet & ISP');
+ expect(incidentEvidence('opaque-threshold-id',event,now)?.page).toBe('Logs');
+ expect(incidentEvidence('offline','bad date',now)).toBeNull();
+ expect(incidentEvidence('offline','2026-11-30T00:00:00Z',now)).toBeNull();
+});
+
+it('never substitutes receipt time for the effective observation and detects previous boots',()=>{
+ const now=Date.parse('2026-11-30T10:00:00Z');
+ const router={id:'d',name:'router',model:null,last_seen_at:new Date(now).toISOString(),last_boot_id:'boot-current',revoked_at:null,config:{}};
+ const base:Sample={boot_id:'boot-current',received_at:new Date(now).toISOString(),cpu_pct:50,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:10};
+ expect(observationStamp(base)).toBeNull();
+ expect(observationStale(router,base,120000,now)).toBe(true);
+ const delayed={...base,effective_at:new Date(now-300000).toISOString()};
+ expect(observationStamp(delayed)).toBe(delayed.effective_at);
+ expect(observationStale(router,delayed,120000,now)).toBe(true);
+ const fresh={...base,effective_at:new Date(now-10000).toISOString()};
+ expect(observationStale(router,fresh,120000,now)).toBe(false);
+ expect(observationStale({...router,last_boot_id:'boot-next'},fresh,120000,now)).toBe(true);
+ expect(observationStale(router,{...base,effective_at:new Date(now+360000).toISOString()},120000,now)).toBe(true);
 });
