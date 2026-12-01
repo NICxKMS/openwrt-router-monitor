@@ -1,4 +1,4 @@
-import {collectorDetails,coreDetails} from '@nicx/shared/v2/collector-detail';
+import {collectorDetails,coreDetails,structuralDetails} from '@nicx/shared/v2/collector-detail';
 import {V2Coverage} from './V2Coverage';
 
 const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):typeof v==='boolean'?v?'Yes':'No':String(v);
@@ -8,9 +8,40 @@ function Raw({detail}:{detail:unknown}){
 function Table({caption,columns,rows}:{caption:string;columns:string[];rows:unknown[][]}){
  return <div role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table><caption>{caption}</caption><thead><tr>{columns.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=>j===0?<th key={j} scope="row">{fmt(v)}</th>:<td key={j}>{fmt(v)}</td>)}</tr>)}</tbody></table></div>;
 }
+export function V2StructuralDetail({kind,payload}:{kind:string;payload:unknown}){
+ if(kind==='package_dependencies'){
+  const r=structuralDetails.package_dependencies.safeParse(payload);
+  if(r.success){const p=r.data;return <div className="stack">
+   {p.package_dependency_omitted===null?<p>Package graph source unavailable; completeness unknown.</p>:<p>{p.package_dependencies.length} reported running packages · {p.package_dependency_omitted} omitted.</p>}
+   {p.package_dependencies.length>0&&<Table caption="Reported running package dependencies" columns={['Package','Running dependencies','Resolved packages','Unresolved references','Limited']} rows={p.package_dependencies.map(x=>[x.package,x.running_dependencies.join(', ')||'None reported',x.resolved_package_count,x.unresolved_references,x.limited])}/>}
+   <p className="small muted">Dependency links may overlap across services. They are not additive memory totals.</p><Raw detail={payload}/></div>;}
+ }
+ if(kind==='inventory'){
+  const r=structuralDetails.inventory.safeParse(payload);
+  if(r.success){const {kernel_config,...fields}=r.data;return <div className="stack"><Table caption="Firmware and agent inventory" columns={['Field','Reported value']} rows={Object.entries(fields).map(([k,v])=>[k.replaceAll('_',' '),v||null])}/><Table caption="Kernel build configuration" columns={['Option','Setting']} rows={Object.entries(kernel_config)}/><Raw detail={payload}/></div>;}
+ }
+ if(kind==='capabilities'){
+  const r=structuralDetails.capabilities.safeParse(payload);
+  if(r.success)return <div className="stack"><Table caption="Kernel source capabilities" columns={['Source','Compiled','Runtime state']} rows={Object.entries(r.data.kernel_capabilities).map(([k,v])=>[k.replaceAll('_',' '),v.compiled,v.state.replaceAll('_',' ')])}/><Raw detail={payload}/></div>;
+ }
+ if(kind==='sqm_config'){
+  const r=structuralDetails.sqm_config.safeParse(payload);
+  if(r.success){const c=r.data.sqm_config;return <div className="stack">{c?<><p>{c.reported_count} of {c.queue_count} configured queues reported.</p><Table caption="Configured SQM queues" columns={['Section','Interface','Enabled','Ingress (kbps)','Egress (kbps)','Qdisc','Script']} rows={c.queues.map(x=>[x.section,x.interface,x.enabled,x.ingress_kbps,x.egress_kbps,x.qdisc,x.script])}/></>:<p>SQM configuration unavailable ({r.data.sqm_config_status.replaceAll('_',' ')}).</p>}<Raw detail={payload}/></div>;}
+ }
+ if(kind==='cadence'){
+  const r=structuralDetails.cadence.safeParse(payload);
+  if(r.success)return <div className="stack"><p>Router policy revision {r.data.revision}. Zero points means interval scheduling.</p><Table caption="Reported sampling and publication policy" columns={['Stream','Sample (s)','Publish (s)','Points per window']} rows={Object.entries(r.data.streams).map(([k,v])=>[k.replaceAll('_',' '),v.sample_ms/1000,v.publish_ms/1000,v.points])}/><Raw detail={payload}/></div>;
+ }
+ if(kind==='timezone'){
+  const r=structuralDetails.timezone.safeParse(payload);
+  if(r.success)return <p>Router timezone: {r.data.zone}. Billing calendar is independently configurable.</p>;
+ }
+ return <div className="stack"><p>Structured configuration view unavailable for this retained payload.</p><Raw detail={payload}/></div>;
+}
 export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detail:unknown;labels?:Record<string,string>}){
  if(detail===null||detail===undefined)return <p>No retained detail for this observation.</p>;
  if(typeof detail==='object'&&'collection_failure' in detail&&detail.collection_failure===true)return <p className="notice warn">{'reason' in detail&&detail.reason==='byte_budget'?'Collection exceeded its payload budget. No measurements were retained for this attempt.':'Collection failed. No measurements were reported for this attempt.'}</p>;
+ if(stream==='structural'&&typeof detail==='object'&&'kind' in detail&&typeof detail.kind==='string'&&'payload' in detail)return <V2StructuralDetail kind={detail.kind} payload={detail.payload}/>;
  if(stream==='agent_health')return <V2Coverage detail={detail} labels={labels}/>;
  if((stream==='cpu'||stream==='memory')&&typeof detail==='object'&&'detail_omitted' in detail&&detail.detail_omitted==='byte_budget')return <p className="notice warn">Detailed measurements omitted by the payload budget. Core values are retained when available.</p>;
  if(stream==='cpu'){
@@ -54,7 +85,9 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
  }
  if(stream==='process_cpu'){
   const r=collectorDetails.process_cpu.safeParse(detail);
-  if(r.success)return <div className="stack">{r.data.processes_cpu.length?<Table caption="Top reported tasks · share of total CPU capacity" columns={['Task','PID','CPU (%)']} rows={r.data.processes_cpu.map(x=>[x.name,x.pid,x.cpu_pct])}/>:<p>No ranked tasks reported; baseline or activity may be missing.</p>}<Raw detail={detail}/></div>;
+  if(r.success){const c=r.data.process_cpu_coverage;return <div className="stack">
+   {c&&<p>{c.status==='baseline_unavailable'?'Task CPU baseline unavailable.':c.status==='no_comparable_tasks'?'No comparable task identities in the interval.':c.active===0?'No positive CPU deltas among comparable tasks.':'Task CPU coverage is a measured subset.'} {c.matched} of {c.scanned} scanned tasks comparable; {c.active} active; {c.reported} ranked.{c.limited?' Scan limit reached.':''}</p>}
+   {r.data.processes_cpu.length?<Table caption="Top reported tasks · share of total CPU capacity" columns={['Task','PID','CPU (%)']} rows={r.data.processes_cpu.map(x=>[x.name,x.pid,x.cpu_pct])}/>:!c&&<p>No ranked tasks reported; baseline or activity may be missing.</p>}<Raw detail={detail}/></div>;}
  }
  if(stream==='conntrack'){
   const r=collectorDetails.conntrack.safeParse(detail);

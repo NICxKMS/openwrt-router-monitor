@@ -141,7 +141,7 @@ collect_package_dependencies() (
             fi
             if [ -n "$digest" ] && [ -s "$cache" ] &&
                { IFS= read -r cached_digest && IFS= read -r cached_owners && IFS= read -r fragment; } < "$cache" &&
-               [ "v1:$digest" = "$cached_digest" ] && [ "$owners" = "$cached_owners" ] && [ -n "$fragment" ];then
+               [ "v2:$digest" = "$cached_digest" ] && [ "$owners" = "$cached_owners" ] && [ -n "$fragment" ];then
                 printf '%s\n' "$fragment" > "$STATE/packages.new" || exit 1
             elif timeout 3 awk -f "$LIB/package-dependencies.awk" "$db" "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
                  [ -s "$STATE/packages.new" ] && [ "$(wc -c < "$STATE/packages.new")" -le 11000 ];then
@@ -150,7 +150,7 @@ collect_package_dependencies() (
                     after=$(timeout 3 sha256sum "$db" 2>/dev/null) || after=''
                     if [ "${after%% *}" = "$digest" ];then
                         IFS= read -r fragment < "$STATE/packages.new"
-                        if printf '%s\n%s\n%s\n' "v1:$digest" "$owners" "$fragment" > "$cache.new";then
+                        if printf '%s\n%s\n%s\n' "v2:$digest" "$owners" "$fragment" > "$cache.new";then
                             mv "$cache.new" "$cache"
                         fi
                     else
@@ -192,7 +192,7 @@ collect_package_dependencies() (
 collect_process_cpu() {
     local proc="${1:-/proc}" previous="$STATE/process-cpu.previous"
     [ ! -e "$previous.new" ] || rm -f "$previous.new"
-    if LC_ALL=C timeout 3 awk -v direct=1 -v state="$previous" -f "$LIB/process-cpu.awk" "$proc/stat" "$proc/"[0-9]*/stat > "$STATE/process-cpu.input" 2>/dev/null &&
+    if LC_ALL=C timeout 3 awk -v direct=1 -v state="$previous" -v coverage_file="${process_cpu_coverage_file:-}" -f "$LIB/process-cpu.awk" "$proc/stat" "$proc/"[0-9]*/stat > "$STATE/process-cpu.input" 2>/dev/null &&
        [ -s "$previous.new" ] && mv "$previous.new" "$previous";then
         return 0
     fi

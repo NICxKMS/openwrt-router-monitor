@@ -235,3 +235,23 @@ it('requires partial quality for budget-omitted core details',()=>{
  expect(observationSchema.safeParse({...memory,status:'valid'}).success).toBe(false);
  expect(observationSchema.safeParse({...cpu,detail:{detail_omitted:'byte_budget',secret:'private'}}).success).toBe(false);
 });
+
+it('rejects contradictory task CPU coverage and distinguishes absent baselines',()=>{
+ const detail={processes_cpu:[],processes_uptime_s:10,process_cpu_coverage:{status:'baseline_unavailable',scanned:3,matched:0,active:0,reported:0,limited:false}};
+ const item={...base,stream:'process_cpu',interval_start_ms:null,status:'unavailable',detail};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ expect(observationSchema.safeParse({...item,status:'valid'}).success).toBe(false);
+ const zero={...item,status:'partial',detail:{...detail,process_cpu_coverage:{...detail.process_cpu_coverage,status:'observed',matched:3}}};
+ expect(observationSchema.safeParse(zero).success).toBe(true);
+ expect(observationSchema.safeParse({...zero,detail:{...zero.detail,process_cpu_coverage:{...zero.detail.process_cpu_coverage,active:4}}}).success).toBe(false);
+});
+
+it('retains typed inventory metadata while bounding descriptive redaction expansion',()=>{
+ const payload={agent_version:'1.2.0',model:'JIDU',kernel:'6.18.65',version:'SNAPSHOT',revision:'r1',target:'qualcommax/be1',
+  description:'password=x '.repeat(22),kernel_config:{PSI:'y'},source_commit:'a'.repeat(40)};
+ const item={...base,stream:'structural',interval_start_ms:null,detail:{kind:'inventory',payload}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ const cleaned=sanitizeCollectorDetail('structural',item.detail);
+ expect(observationSchema.safeParse({...item,detail:cleaned}).success).toBe(true);
+ expect(cleaned.payload).toMatchObject({description:'[description omitted after redaction]',source_commit:payload.source_commit,kernel_config:{PSI:'y'}});
+});

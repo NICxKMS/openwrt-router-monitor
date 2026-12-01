@@ -33,7 +33,13 @@ const probe=obj({observation_uptime_s:n,available:z.boolean(),reachable:z.boolea
  c.addIssue({code:'custom',message:'Inconsistent probe availability'});
 });
 const connectivity=obj({connectivity:obj({ipv4:probe.optional(),ipv6:probe.optional(),gateway:probe.optional(),dns:probe.optional(),reason:z.literal('optional probes disabled').optional(),interpretation:z.literal('Reachability hints; ICMP may be filtered; DNS includes local caching; spread is max minus min of two successful replies.').optional()}),connectivity_uptime_s:n});
-const process_cpu=obj({processes_cpu:z.array(obj({name:z.string().min(1).max(64),pid:count.positive(),cpu_pct:pct})).max(8),processes_uptime_s:n});
+const process_cpu=obj({processes_cpu:z.array(obj({name:z.string().min(1).max(64),pid:count.positive(),cpu_pct:pct})).max(8),processes_uptime_s:n,process_cpu_coverage:obj({
+ status:z.enum(['baseline_unavailable','no_comparable_tasks','observed']),scanned:count.max(512),matched:count.max(512),active:count.max(512),reported:count.max(8),limited:z.boolean(),
+}).optional()}).superRefine((v,c)=>{
+ const p=v.process_cpu_coverage;
+ if(p&&(p.matched>p.scanned||p.active>p.matched||p.reported!==Math.min(8,p.active)||p.reported!==v.processes_cpu.length||(p.status==='observed')!==(p.matched>0)))
+  c.addIssue({code:'custom',message:'Inconsistent task CPU coverage'});
+});
 const conntrack=obj({firewall:obj({conntrack_count:nullableCount,conntrack_max:nullableCount,flow_offloading:z.boolean().nullable(),flow_offloading_hw:z.boolean().nullable()}),source_uptime_s:n});
 const volume=obj({total_kb:count,used_kb:count,available_kb:count}).superRefine((v,c)=>{
  if(v.used_kb>v.total_kb||v.available_kb>v.total_kb)c.addIssue({code:'custom',message:'Invalid filesystem total'});
@@ -205,6 +211,7 @@ export function validateCollectorDetail(stream:string,status:string,detail:unkno
  }
  if(stream==='sqm')return sqm.parse(detail).qdiscs===null?status==='unavailable':status==='partial';
  if(stream==='cake_tins')return cake_tins.parse(detail).cake_tins===null?status==='unavailable':status==='partial';
+ if(stream==='process_cpu'){const p=process_cpu.parse(detail).process_cpu_coverage;return !p?['valid','partial'].includes(status):p.status!=='observed'?status==='unavailable':status==='partial';}
  if(stream==='process_memory')return 'reason' in process_memory.parse(detail).process_accounting?status==='unavailable':status==='partial';
  if(stream==='pressure'){const p=pressure.parse(detail);return 'reason' in p.memory_activity&&(!p.softnet||'reason' in p.softnet)?status==='unavailable':status==='partial';}
  if(stream==='routing'||stream==='services'||stream==='hardware')return status==='partial';
@@ -225,6 +232,11 @@ export function sanitizeCollectorDetail(stream:string,detail:Record<string,unkno
   const service=redact(String(detail.service)),message=redact(String(detail.message));
   return {...detail,service:service.length>80?'[service redacted]':service,
    ...(message.length>1024?{message:'[message omitted: byte budget]',message_omitted:'byte_budget'}:{message})};
+ }
+ if(stream==='structural'&&detail.kind==='inventory'){
+  const p=inventory.parse(detail.payload);
+  const safe=(v:string)=>{const r=redact(v);return r.length<=256?r:'[description omitted after redaction]';};
+  return {...detail,payload:{...p,agent_version:redact(p.agent_version)===p.agent_version?p.agent_version:'redacted',model:safe(p.model),kernel:safe(p.kernel),version:safe(p.version),revision:safe(p.revision),target:safe(p.target),description:safe(p.description)}};
  }
  // Clock proofs and strict numeric/UUID metadata must survive redaction.
  const cleaned=sanitizeJson(cleanKeys(detail)) as Record<string,unknown>;

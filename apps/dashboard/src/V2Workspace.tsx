@@ -7,7 +7,7 @@ import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
 import {V2MonthlyUsage,decimalGB} from './components/V2MonthlyUsage';
 import {V2Diagnostics} from './components/V2Diagnostics';
-import {V2CollectorDetail} from './components/V2CollectorDetail';
+import {V2CollectorDetail,V2StructuralDetail} from './components/V2CollectorDetail';
 const History=lazy(()=>import('./components/V2History'));
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
@@ -18,7 +18,6 @@ type Live={active_producer_key:number;commit_revision:number;state_revision:numb
 type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
 type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
 const when=(v:string|null)=>v?new Date(v).toLocaleString():'—';
-function Payload({value}:{value:unknown}){return <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'30rem',overflow:'auto'}}>{value==null?'No retained detail':JSON.stringify(value,null,2)}</pre>;}
 function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
  const q=useQuery<{detail:unknown;values_json:unknown;effective_at:string}>(async signal=>{const r=await db2().from('collector_latest').select('detail,values_json,effective_at').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown;values_json:unknown;effective_at:string}|null,error:r.error};},[id,stream,revision]);
  return <QueryState {...q}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></QueryState>;
@@ -43,7 +42,9 @@ function LivePanel({id,refresh}:{id:string;refresh:number}){
 }
 function Structure({id,revision}:{id:string;revision:string}){
  const q=useQuery(async signal=>await db2().rpc('current_structure',{p_device:id}).abortSignal(signal),[id],[revision]);
- return <QueryState {...q}><Payload value={q.data}/></QueryState>;
+ const data=q.data as Record<string,{payload:unknown;effective_at?:string}>|null;
+ const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
+ return <QueryState {...q}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></QueryState>;
 }
 function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'];existing?:Rule;onSaved:()=>void}){
  const [draft,setDraft]=useState<Rule>(existing??{metric,enabled:false,threshold:metric==='temperature'?85:90,hysteresis:5,duration_s:60,max_gap_s:120});

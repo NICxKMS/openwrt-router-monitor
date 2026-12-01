@@ -21,7 +21,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    else if(path.endsWith('/device_live'))data={active_producer_key:1,commit_revision:2,state_revision:2,retention_epoch:0,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};
    else if(path.endsWith('/collector_latest'))data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health,values_json:null,effective_at:now}:{detail:{cores:[25,26]},values_json:{cpu_pct:25},effective_at:now};
    else if(path.endsWith('/rpc/observation_detail'))data={wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
-   else if(path.endsWith('/rpc/current_structure'))data={timezone:{payload:{zone:'Asia/Kolkata'}}};
+   else if(path.endsWith('/rpc/current_structure'))data={timezone:{payload:{zone:'Asia/Kolkata'},effective_at:now},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}};
    else if(path.endsWith('/rpc/raw_history')){
     const args=r.postDataJSON();
     if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
@@ -58,6 +58,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'View details'}).last().click();
  await expect(page.getByRole('heading',{name:'Reported data loss'})).toBeVisible();
  await expect(page.getByRole('row',{name:/WAN traffic/})).toBeVisible();
+ expect(paths.some(p=>p.endsWith('/rpc/current_structure'))).toBe(false);
+ await page.getByRole('button',{name:'View router configuration and inventory'}).click();
+ await expect(page.getByText('Router timezone: Asia/Kolkata. Billing calendar is independently configurable.')).toBeVisible();
+ await expect(page.getByText('1 reported running packages · 5 omitted.')).toBeVisible();
+ await expect(page.getByRole('table',{name:'Reported running package dependencies'})).toBeVisible();
  await page.getByRole('button',{name:'History',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();

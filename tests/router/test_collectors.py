@@ -563,6 +563,35 @@ class Collectors(unittest.TestCase):
             self.assertEqual(a['unresolved_references'],1)
             self.assertFalse(a['limited'])
 
+    def test_package_graph_retains_bounded_subset_at_worst_case_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            names=['pkg'+str(i).zfill(2)+'x'*72 for i in range(24)]
+            version='v'+'a'*78
+            installed=root/'installed';services=root/'services'
+            installed.write_text(''.join(f'P:{name}\nV:{version}\nD:{" ".join(n for n in names if n!=name)}\n\n' for name in names))
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            rows=[f'{i+1} x {name}-{version}\n' for i,name in enumerate(names)]
+            services.write_text(''.join(rows))
+            cmd=args+['-f',str(LIB/'package-dependencies.awk'),str(installed),str(services)]
+            raw=subprocess.check_output(cmd,text=True)
+            services.write_text(''.join(reversed(rows)))
+            self.assertEqual(subprocess.check_output(cmd,text=True),raw)
+            data=json.loads(raw)
+            self.assertLessEqual(len(raw.encode()),10500)
+            self.assertGreater(len(data['package_dependencies']),0)
+            self.assertGreater(data['package_dependency_omitted'],0)
+            self.assertEqual(len(data['package_dependencies'])+data['package_dependency_omitted'],24)
+            self.assertTrue(all(r['limited'] for r in data['package_dependencies']))
+            item={'stream':'structural','seq':1,'policy_revision':1,'source_ms':10000,'interval_start_ms':None,'observed_at':None,'status':'valid','detail':{'kind':'package_dependencies','payload':data}}
+            result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+                "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+                "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+                "import {readFileSync} from 'node:fs';const i=observationSchema.parse(JSON.parse(readFileSync(0,'utf8')));"
+                "observationSchema.parse({...i,detail:sanitizeCollectorDetail(i.stream,i.detail)});"],
+                input=json.dumps(item),text=True,capture_output=True,cwd=ROOT,timeout=20)
+            self.assertEqual(result.returncode,0,result.stderr)
+
     def test_sqm_config_allowlisted_baseline_zero_and_unknown(self):
         fixture="""sqm.@queue[0]=queue
 sqm.@queue[0].interface='wan'

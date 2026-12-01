@@ -729,6 +729,8 @@ v2_capture_slow() {
             printf '{"cake_tins":null,"cake_tins_uptime_s":%s}\n' "$value" > "$path" || return 1
         fi;;
       process_cpu)
+        local process_cpu_coverage_file="$STATE/v2-process-cpu-coverage.json" cpu_coverage
+        rm -f "$process_cpu_coverage_file" || return 1
         collect_process_cpu || return 1
         [ -s "$STATE/process-cpu.previous" ] || return 1
         json_init;json_add_array processes_cpu
@@ -736,7 +738,11 @@ v2_capture_slow() {
           json_add_object '';json_add_string name "$name";json_add_int pid "$pid";json_add_double cpu_pct "$cpu";json_close_object
         done < "$STATE/process-cpu.input"
         json_close_array;uptime_now;json_add_double processes_uptime_s "$uptime"
-        json_dump > "$STATE/v2-process-cpu.json";path="$STATE/v2-process-cpu.json";stamp='@.processes_uptime_s';;
+        [ -s "$process_cpu_coverage_file" ] || return 1
+        IFS= read -r cpu_coverage < "$process_cpu_coverage_file" || return 1
+        fragment=$(json_dump) || return 1
+        printf '%s,"process_cpu_coverage":%s}\n' "${fragment%\}}" "$cpu_coverage" > "$STATE/v2-process-cpu.json" || return 1
+        path="$STATE/v2-process-cpu.json";stamp='@.processes_uptime_s';;
       process_memory)rm -f "$STATE/process.json";collect_processes memory_only || return 1;path="$STATE/process.json";stamp='@.processes_uptime_s';;
       routing)
         rm -f "$STATE/routing-status.json" "$STATE/link-errors.json"
@@ -842,6 +848,10 @@ v2_slow_quality() (
         [ "$stream" != cake_tins ] || field=cake_tins
         json_get_type type "$field"
         case "$type" in null)echo unavailable;;array|object)echo partial;;*)return 1;;esac;;
+      process_cpu)
+        json_select process_cpu_coverage || { echo partial;return; }
+        json_get_var available status
+        case "$available" in observed)echo partial;;baseline_unavailable|no_comparable_tasks)echo unavailable;;*)return 1;;esac;;
       process_memory)
         json_select process_accounting || return 1
         json_get_var disabled reason

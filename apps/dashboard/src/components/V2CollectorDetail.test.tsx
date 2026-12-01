@@ -69,3 +69,18 @@ it('explains core detail omission without implying missing scalar measurements',
  rerender(<V2CollectorDetail stream="memory" detail={{detail_omitted:'byte_budget'}}/>);
  expect(screen.getByText(/Core values are retained when available/)).toBeTruthy();
 });
+
+it('shows bounded structural package dependency coverage and unavailable graph distinctly',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="structural" detail={{kind:'package_dependencies',payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:['libubox-1.0'],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:7}}}/>);
+ expect(screen.getByText('1 reported running packages · 7 omitted.')).toBeTruthy();
+ expect(screen.getByRole('row',{name:/dnsmasq/})).toBeTruthy();
+ rerender(<V2CollectorDetail stream="structural" detail={{kind:'package_dependencies',payload:{package_dependencies:[],package_dependency_omitted:null}}}/>);
+ expect(screen.getByText(/source unavailable; completeness unknown/)).toBeTruthy();
+});
+it('distinguishes comparable zero task CPU deltas from baseline absence',()=>{
+ const detail={processes_cpu:[],processes_uptime_s:10,process_cpu_coverage:{status:'observed',scanned:3,matched:2,active:0,reported:0,limited:false}};
+ const {rerender}=render(<V2CollectorDetail stream="process_cpu" detail={detail}/>);
+ expect(screen.getByText(/No positive CPU deltas among comparable tasks/)).toBeTruthy();
+ rerender(<V2CollectorDetail stream="process_cpu" detail={{...detail,process_cpu_coverage:{...detail.process_cpu_coverage,status:'baseline_unavailable',matched:0}}}/>);
+ expect(screen.getByText(/Task CPU baseline unavailable/)).toBeTruthy();
+});

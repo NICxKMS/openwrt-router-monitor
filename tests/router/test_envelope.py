@@ -70,6 +70,21 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(scan(),[])
         self.assertFalse((self.state/'process-cpu.previous').exists())
 
+    def test_process_cpu_coverage_distinguishes_baseline_zero_and_activity(self):
+        proc=self.state/'proc';proc.mkdir();task=proc/'101';task.mkdir()
+        def sample(idle,ticks,start=10):
+            (proc/'stat').write_text(f'cpu 100 0 50 {idle} 0 0 0 0\n')
+            fields=['S']+['0']*19
+            fields[11]=str(ticks);fields[19]=str(start)
+            (task/'stat').write_text('101 (fixture) '+' '.join(fields)+'\n')
+            return json.loads(self.shell('process_cpu_coverage_file="$STATE/cpu-coverage";collect_process_cpu "$STATE/proc";cat "$STATE/cpu-coverage"'))
+        self.assertEqual(sample(800,100)['status'],'baseline_unavailable')
+        zero=sample(900,100)
+        self.assertEqual((zero['status'],zero['matched'],zero['active'],zero['reported']),('observed',1,0,0))
+        active=sample(1000,110)
+        self.assertEqual((active['matched'],active['active'],active['reported']),(1,1,1))
+        self.assertEqual(sample(1100,2,20)['status'],'no_comparable_tasks')
+
     def test_package_graph_cache_matches_content_and_running_owners(self):
         db=self.state/'installed'
         roots=self.state/'service-roots'
