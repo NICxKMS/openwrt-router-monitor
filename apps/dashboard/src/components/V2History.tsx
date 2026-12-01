@@ -4,9 +4,12 @@ import {useQuery} from '../lib/data';
 import {Button,Card,QueryState} from './ui/primitives';
 
 type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
-type Row={producer_key?:string;seq?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;rx_bytes?:string|null;tx_bytes?:string|null};
+type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;rx_bytes?:string|null;tx_bytes?:string|null};
 type Cursor={at:string;producer:string;seq:number};
 type Result={reset_required:boolean;revision:string;retention_epoch:string;has_more?:boolean;cursor?:Cursor|null;rows?:Row[];range_truncated?:boolean;retention_floor?:string};
+const metricLabels:Record<string,string>={cpu:'CPU',memory:'Memory',temperature:'Temperature',traffic:'WAN traffic',pressure:'Memory pressure & softnet',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health',structural:'Configuration and inventory'};
+const chartStreams=new Set(['cpu','memory','temperature','traffic']);
+const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
 const labels:Record<Tier,string>={raw:'Full resolution',hour:'Hourly',day:'Daily',week:'Weekly',month:'Monthly',year:'Yearly'};
 const durations={raw:3600000,hour:3600000,day:86400000,week:604800000};
 const spans={raw:1,hour:48,day:60,week:52,month:60,year:10};
@@ -56,10 +59,14 @@ function Value({r,stream}:{r:Row;stream:string}){
  if(r.event)return <span>{fmt(r.event.severity)} · {fmt(r.event.service)} · {fmt(r.event.message)}{r.event.count!=null?' ×'+fmt(r.event.count):''}</span>;
  if(stream==='traffic')return <span>Rx {fmt(r.bucket?r.rx_bytes:r.values?.rx_bytes_delta)} B · Tx {fmt(r.bucket?r.tx_bytes:r.values?.tx_bytes_delta)} B</span>;
  if(r.bucket)return <span>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)} · {fmt(r.count)}/{fmt(r.sample_count)} valid</span>;
- return <span>{Object.entries(r.values??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+fmt(v)).join(' · ')||'No values'}</span>;
+ return <span>{Object.entries(r.values??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+fmt(v)).join(' · ')||statuses[r.status??0]||'No numeric values'}</span>;
+}
+function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
+ const q=useQuery(async signal=>await db!.schema('monitor_v2').rpc('observation_detail',{p_device:id,p_producer:row.producer_key,p_stream:stream,p_seq:row.seq}).abortSignal(signal),[id,stream,row.producer_key,row.seq]);
+ return <QueryState {...q}><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{q.data==null?'No retained detail for this observation.':JSON.stringify(q.data,null,2)}</pre></QueryState>;
 }
 export default function V2History({id,events=false}:{id:string;events?:boolean}){
- const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string}|null>(null),[reload,setReload]=useState(0);
+ const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
  const range=historyRange(tier,anchor,offset);
  const query=useQuery<Result>(async signal=>{
   const args={p_device:id,p_stream:stream,p_from:range.from,p_to:range.to};
@@ -67,22 +74,23 @@ export default function V2History({id,events=false}:{id:string;events?:boolean})
   const r=await request.abortSignal(signal);
   return {data:r.data as Result|null,error:r.error};
  },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload]);
- function reset(){setPage(null);setReload(v=>v+1);}
+ function reset(){setPage(null);setOpened(null);setReload(v=>v+1);}
  function current(){setAnchor(new Date());setOffset(0);reset();}
  const result=query.data;
  return <Card title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
   <div className="two-col">
-   <label>{events?'Event stream':'Metric'} <select value={stream} onChange={e=>{setStream(e.target.value);reset();}}>{(events?['logs','critical']:['cpu','memory','temperature','traffic']).map(s=><option key={s}>{s}</option>)}</select></label>
-   {!events&&<label>Resolution <select value={tier} onChange={e=>{setTier(e.target.value as Tier);setOffset(0);reset();}}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
+   <label>{events?'Event stream':'Metric'} <select value={stream} onChange={e=>{setStream(e.target.value);if(!chartStreams.has(e.target.value)){setTier('raw');setOffset(0);}reset();}}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
+   {!events&&chartStreams.has(stream)&&<label>Resolution <select value={tier} onChange={e=>{setTier(e.target.value as Tier);setOffset(0);reset();}}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
   </div>
+  {!events&&!chartStreams.has(stream)&&<p className="small muted">This collector retains full observations only; older summaries are not yet available for this family.</p>}
   <p>{new Date(range.from).toLocaleString()} → {new Date(range.to).toLocaleString()} (end exclusive)</p>
   <div role="group" aria-label="History range"><Button onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
   <QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
-   {!events&&<Plot rows={result?.rows??[]} stream={stream} range={range}/>}
-   {!result?.rows?.length?<p>No retained observations in this range.</p>:<div style={{overflowX:'auto'}}><table><thead><tr><th>Observation time</th><th>{events?'Event':'Values'}</th></tr></thead><tbody>{result.rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/></td></tr>)}</tbody></table></div>}
+   {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??[]} stream={stream} range={range}/>}
+   {!result?.rows?.length?<p>No retained observations in this range.</p>:<div style={{overflowX:'auto'}}><table><thead><tr><th>Observation time</th><th>{events?'Event':'Values'}</th></tr></thead><tbody>{result.rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>}
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
-   {result?.has_more&&result.cursor&&<Button onClick={()=>setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch})}>Next records</Button>}
+   {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch});}}>Next records</Button>}
    {page&&<Button onClick={reset}>First records</Button>}
   </>}</QueryState>
  </Card>;
