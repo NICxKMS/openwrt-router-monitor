@@ -6,8 +6,8 @@ static bool fast(unsigned code) {
 }
 static uint64_t earlier(uint64_t a,uint64_t b){return a<b?a:b;}
 
-bool nv_plan_dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
-    uint64_t now,bool slow_busy,bool pressure,
+static bool dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
+    uint64_t now,uint32_t active,bool slow_busy,bool pressure,
     struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out) {
     if(!current||!next||!out||now>NV_MAX_TIME)return false;
     struct nv_schedule work[NV_PERIODIC_COUNT];
@@ -19,7 +19,9 @@ bool nv_plan_dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
         if(s->code!=i+1||!nv_validate(s->code,&s->policy)||now<s->last_now)return false;
         *t=(struct nv_tick){.collect_at=NV_NONE,.publication_at=NV_NONE};
         if(fast(s->code)){
-            if(!nv_tick(s,now,false,t))return false;
+            if(active&(UINT32_C(1)<<i)){
+                if(!nv_closed(s,now,&t->skipped)||!nv_publish(s,now,t))return false;
+            }else if(!nv_tick(s,now,false,t))return false;
             continue;
         }
         // Closed-slot accounting precedes selection. Do not consume
@@ -53,12 +55,23 @@ bool nv_plan_dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
         // While busy, sleep until the next slot/window instead of spinning
         // on the retained open slot. With no child, an eligible open
         // slot is immediate only when no job is already being launched.
-        bool blocked=!fast(s->code)&&(slow_busy||d.slow_code||
-            (pressure&&nv_stream(s->code)->priority==NV_OPTIONAL&&nv_last_slot_recent(s,now)));
+        bool blocked=(active&(UINT32_C(1)<<i))||(!fast(s->code)&&(slow_busy||d.slow_code||
+            (pressure&&nv_stream(s->code)->priority==NV_OPTIONAL&&nv_last_slot_recent(s,now))));
         uint64_t when=blocked?nv_next_future_deadline(s,now):nv_next_deadline(s);
         d.next_at=earlier(d.next_at,when);
     }
     memcpy(next,work,sizeof work);
     *out=d;
     return true;
+}
+
+bool nv_plan_dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
+    uint64_t now,bool slow_busy,bool pressure,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
+    return dispatch(current,now,0,slow_busy,pressure,next,out);
+}
+bool nv_plan_dispatch_active(const struct nv_schedule current[NV_PERIODIC_COUNT],
+    uint64_t now,uint32_t active,bool pressure,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
+    const uint32_t fast_mask=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<4);
+    if(active&~((1u<<NV_PERIODIC_COUNT)-1))return false;
+    return dispatch(current,now,active,(active&~fast_mask)!=0,pressure,next,out);
 }

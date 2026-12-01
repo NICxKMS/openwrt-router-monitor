@@ -15,4 +15,7 @@ struct nv_dispatch {
 bool nv_plan_dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
     uint64_t now,bool slow_busy,bool pressure,
     struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out);
+bool nv_plan_dispatch_active(const struct nv_schedule current[NV_PERIODIC_COUNT],
+    uint64_t now,uint32_t active,bool pressure,
+    struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out);
 #endif
