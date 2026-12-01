@@ -10,6 +10,7 @@ import gzip
 from collections import Counter
 import importlib.util
 import json
+import math
 from pathlib import Path
 import re
 import statistics
@@ -49,7 +50,7 @@ def measured(lines, role=True):
     replies = [json.loads(line) for line in output if line.startswith('{')]
     assert len(replies)==len(durations),output[:3]
     return replies,{'count':len(durations),'median_ms':round(statistics.median(durations),3),
-                    'p95_ms':round(sorted(durations)[min(len(durations)-1,int(len(durations)*.95))],3)}
+                    'p95_ms':round(sorted(durations)[min(len(durations)-1,math.ceil(len(durations)*.95)-1)],3)}
 
 
 def lsn():
@@ -68,6 +69,7 @@ def allocation():
       from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='monitor_v2' and c.relkind='r'"""))
     return {'total':sum(x['total'] for x in rows),'relations':rows,
+            'database_bytes':int(H.sql('select pg_database_size(current_database())',role=False)),
             'wal_retained_bytes':int(H.sql('select coalesce(sum(size),0) from pg_ls_waldir()',role=False))}
 
 
@@ -93,7 +95,7 @@ def reclaim(device):
     raise AssertionError('reclaim did not converge')
 
 
-def owner_query(owner, query, repeats=7):
+def owner_query(owner, query, repeats=21):
     replies,stats=measured(['set role authenticated;',f'set request.jwt.claim.sub={lit(owner)};',
                              r'\timing on']+[query+';']*repeats,role=False)
     assert len(replies)==repeats
@@ -108,6 +110,51 @@ def retained_detail():
       'unreferenced_json_bytes',coalesce(sum(octet_length(e.item::text)) filter(where e.item<>'null'::jsonb and o.block_key is null),0))
       from monitor_v2.observation_blocks b cross join lateral jsonb_array_elements(b.items) with ordinality e(item,ordinal)
       left join monitor_v2.observations o on o.receipt_key=b.id and o.detail_offset=e.ordinal-1"""))
+
+
+def raw_row_reference():
+    """Equal-information, per-observation JSONB control in a disposable DB.
+
+    The reference has the same typed columns, exact fingerprints, identities,
+    receipt and structural references. Only physical block/offset addressing
+    is replaced by inline readable detail. It is a native layout comparison,
+    not the deployed V1 layout or a second production storage path.
+    """
+    H.sql("""create table public.raw_row_reference as
+      select o.producer_key,o.stream_id,o.seq,o.source_ms,o.interval_start_ms,
+       o.policy_revision,o.interval_start_at,o.observed_at,o.effective_at,
+       o.clock_quality,o.status,o.receipt_key,o.structural_id,o.fingerprint,
+       o.cpu_pct,o.load1,o.mem_total_kb,o.mem_available_kb,o.temp_c,
+       o.rx_bytes_delta,o.tx_bytes_delta,b.items->o.detail_offset->'detail' as detail
+      from monitor_v2.observations o left join monitor_v2.observation_blocks b on b.id=o.block_key;
+      alter table public.raw_row_reference add primary key(producer_key,stream_id,seq);
+      create index on public.raw_row_reference(producer_key,stream_id,effective_at,seq);
+      create index on public.raw_row_reference(receipt_key);
+      create index on public.raw_row_reference(structural_id) where structural_id is not null;
+    """,role=False)
+    try:
+        run_sql(['vacuum (analyze) public.raw_row_reference;'],role=False)
+        mismatch=int(H.sql("""select count(*) from monitor_v2.observations o
+          full join public.raw_row_reference r using(producer_key,stream_id,seq)
+          left join monitor_v2.observation_blocks b on b.id=o.block_key
+          where o.producer_key is null or r.producer_key is null
+          or (to_jsonb(o)-'block_key'-'detail_offset') is distinct from (to_jsonb(r)-'detail')
+          or (b.items->o.detail_offset->'detail') is distinct from r.detail""",role=False))
+        assert mismatch==0,mismatch
+        reference=int(H.sql("select pg_total_relation_size('public.raw_row_reference')",role=False))
+        packed=int(H.sql("select pg_total_relation_size('monitor_v2.observations')+pg_total_relation_size('monitor_v2.observation_blocks')",role=False))
+        return {'rows':int(H.sql('select count(*) from public.raw_row_reference',role=False)),
+                'equal_information_mismatches':mismatch,'inline_reference_bytes':reference,
+                'packed_allocated_bytes':packed,'raw_reduction_percent':round(100*(reference-packed)/reference,3)}
+    finally:
+        H.sql('drop table public.raw_row_reference',role=False)
+
+
+def vacuum_stats():
+    return json.loads(H.sql("""select coalesce(jsonb_object_agg(relname,jsonb_build_object(
+      'live_rows',n_live_tup,'dead_rows',n_dead_tup,'autovacuum_count',autovacuum_count,
+      'vacuum_count',vacuum_count,'autoanalyze_count',autoanalyze_count)), '{}')
+      from pg_stat_user_tables where schemaname='monitor_v2'""",role=False))
 
 
 def populate_horizons(device, owner, scopes, expected):
@@ -279,6 +326,7 @@ def run(args,cohorts,label):
             vacuum_ms=(time.monotonic()-started)*1000
             vacuum_wal=wal(vac_start)
             post=allocation()
+            auto_stats=vacuum_stats()
             detail=retained_detail()
             if label=='candidate':assert detail['unreferenced_nonnull_slots']==0,detail
             billing={}
@@ -298,11 +346,14 @@ def run(args,cohorts,label):
                 'ingest_timing':timings,'ingest_wal_with_window_resets':ingest_wal,'counts_before_reclaim':before_counts,
                 'allocation_before_reclaim':pre,'reclaim':removed,'reclaim_ms_including_psql':reclaim_ms,
                 'reclaim_wal':reclaim_wal,'counts_after_reclaim':after_counts,'vacuum_ms':round(vacuum_ms,3),
-                'vacuum_wal':vacuum_wal,'allocation_after_vacuum':post,'retained_detail':detail,'billing_query':billing,
+                'vacuum_wal':vacuum_wal,'allocation_after_vacuum':post,'vacuum_stats':auto_stats,'retained_detail':detail,'billing_query':billing,
                 'raw_query':raw_stats,'raw_rows':len(raw['rows']),'rollup_query':rollup_stats,'exact_bytes':expected,
                 **({'expiry_reclaim':expiry_removed} if index==len(cohorts)-1 and args.ages[0]>=3 else {})}),flush=True)
         if args.full_horizons:populate_horizons(device,owner,list(expected),expected)
-        print(json.dumps({'variant':label,'initial_allocation':initial,'final_allocation':allocation()['total'],
+        final=allocation()
+        if args.raw_reference:
+            print(json.dumps({'type':'raw-row-reference','variant':label,**raw_row_reference()}),flush=True)
+        print(json.dumps({'variant':label,'initial_allocation':initial,'final_allocation':final['total'],'final_database_bytes':final['database_bytes'],
                           'total_wal_including_fixture_aging':wal(all_start),'final_counts':counts(),
                           'scope':'accelerated native mixed fixture, not wall-clock steady state or hosted','ages_days':args.ages}),flush=True)
     finally:
@@ -315,6 +366,7 @@ def main():
     parser.add_argument('--ages',default='4,2,0',help='descending distinct cohort ages in days, 0–5')
     parser.add_argument('--uplinks',type=int,choices=[1,2],default=2)
     parser.add_argument('--full-horizons',action='store_true',help='populate older synthetic billing/rollup rows in the same database after ingest')
+    parser.add_argument('--raw-reference',action='store_true',help='compare retained raw allocation against a matched inline JSONB row layout')
     parser.add_argument('--baseline',help='trusted local commit with comparison compact SQL schema')
     args=parser.parse_args()
     try:args.ages=[int(x) for x in args.ages.split(',')]
