@@ -28,6 +28,7 @@ def rpc(name, *args):
     return 'select monitor_v2.' + name + '(' + ','.join(literal(x) for x in args) + ')'
 
 class PostgreSQLRaces(unittest.TestCase):
+    schema_dir = ROOT / "v2/schema"
     @classmethod
     def setUpClass(cls):
         path = os.environ.get('NICX_PG_BIN')
@@ -57,7 +58,7 @@ class PostgreSQLRaces(unittest.TestCase):
                 "grant usage on schema auth to authenticated;"
                 "grant execute on function auth.uid() to authenticated;", role=False)
         for name in SCHEMA:
-            subprocess.run(cls.command + ['-f', str(ROOT / 'v2/schema' / f'compact-{name}.sql')],
+            subprocess.run(cls.command + ['-f', str(cls.schema_dir / f'compact-{name}.sql')],
                            env=cls.env, check=True, capture_output=True, timeout=30)
         print('Native server:', cls.sql('select version()', role=False), flush=True)
 
@@ -423,6 +424,60 @@ class PostgreSQLRaces(unittest.TestCase):
         self.sql(self.ingest(newest))
         self.sql(self.ingest(self.batch()))
         self.assertEqual(revision(),initial+1)
+
+    def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
+        # Audit the actual catalog, not SQL text or a few representative RPCs.
+        tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
+          'name',c.relname,'rls',c.relrowsecurity,
+          'anon',has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                 or has_any_column_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,REFERENCES'),
+          'owner_read',has_table_privilege('authenticated',c.oid,'SELECT') or has_any_column_privilege('authenticated',c.oid,'SELECT'),
+          'owner_write',has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                 or has_any_column_privilege('authenticated',c.oid,'INSERT,UPDATE,REFERENCES')))
+          from pg_class c join pg_namespace n on n.oid=c.relnamespace
+          where n.nspname='monitor_v2' and c.relkind in ('r','p','v','m','f')"""))
+        self.assertTrue(all(t['rls'] and not t['anon'] and not t['owner_write'] for t in tables),tables)
+        self.assertEqual({t['name'] for t in tables if t['owner_read']},{
+            'devices','producers','receipts','observations','observation_blocks','structural_versions',
+            'traffic_intervals','traffic_buckets','traffic_boundary','traffic_unallocated','billing_policies',
+            'device_live','collector_latest','structural_latest','diagnostic_requests','metric_rollups',
+            'alert_rules','alert_incidents'})
+        functions=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
+          'name',p.proname,'definer',p.prosecdef,'fixed_path',coalesce(p.proconfig @> array['search_path=pg_catalog'],false),
+          'anon',has_function_privilege('anon',p.oid,'EXECUTE'),
+          'owner',has_function_privilege('authenticated',p.oid,'EXECUTE')))
+          from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='monitor_v2'"""))
+        self.assertTrue(all(not f['definer'] and f['fixed_path'] and not f['anon'] for f in functions),functions)
+        self.assertEqual({f['name'] for f in functions if f['owner']},{
+            'stream_code','stream_name','tier_span','tier_bucket_end','tier_cutoff','billing_bounds',
+            'traffic_summary','monthly_usage_summary','current_structure','diagnostic_status',
+            'raw_history','rollup_history','observation_detail','diagnostic_result'})
+        self.assertEqual(self.sql("select has_schema_privilege('anon','monitor_v2','USAGE'),has_schema_privilege('authenticated','monitor_v2','CREATE')"),'f|f')
+        self.assertEqual(self.sql("""select has_column_privilege('authenticated','monitor_v2.receipts','fingerprint','SELECT'),
+            has_column_privilege('authenticated','monitor_v2.receipts','disposition','SELECT'),
+            has_column_privilege('authenticated','monitor_v2.observations','fingerprint','SELECT'),
+            has_column_privilege('authenticated','monitor_v2.structural_versions','fingerprint','SELECT')"""),'f|f|f|f')
+        self.assertEqual(self.sql("""select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+          where n.nspname='monitor_v2' and c.relkind='S' and
+          (has_sequence_privilege('anon',c.oid,'USAGE,SELECT,UPDATE') or has_sequence_privilege('authenticated',c.oid,'USAGE,SELECT,UPDATE'))"""),'0')
+
+    def test_mixed_block_pruning_is_atomic_with_exact_replay(self):
+        batch=self.batch()
+        base=dict(seq=1,source_ms=20000,interval_start_ms=None,policy_revision=1,observed_at=None,status='valid')
+        batch['items'] += [dict(base,stream='wifi',detail={'stations':[]}),
+                           dict(base,stream='logs',detail={'severity':5,'service':'fixture','message':'keep'})]
+        ack=json.loads(self.sql(self.ingest(batch)))
+        key=self.sql(f"select id from monitor_v2.receipts where batch_id={literal(batch['batch_id'])}")
+        original=json.loads(self.sql(f"select items from monitor_v2.observation_blocks where id={key}"))
+        self.sql(f"update monitor_v2.receipts set received_at=now()-interval '4 days' where id={key}",role=False)
+        result,replay=self.race(rpc('reclaim',self.device,5000),self.ingest(batch))
+        self.assertEqual(json.loads(result)['compacted_blocks'],1)
+        self.assertEqual(json.loads(replay),ack)
+        retained=json.loads(self.sql(f"select items from monitor_v2.observation_blocks where id={key}"))
+        self.assertEqual(retained,[i if i['stream']=='logs' else None for i in original])
+        again=json.loads(self.sql(rpc('reclaim',self.device,5000)))
+        self.assertEqual(again['compacted_blocks'],0)
+        self.assertEqual(json.loads(self.sql(self.ingest(batch))),ack)
 
     def test_maintenance_race_preserves_receipt_for_replay(self):
         batch = self.batch()

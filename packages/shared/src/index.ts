@@ -118,11 +118,15 @@ export function redact(input:string, addresses=true):string {
   if(addresses) text=text.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g,'[ip]').replace(/\b(?:[a-f0-9]{2}:){5}[a-f0-9]{2}\b/gi,'[mac]').replace(/(?<![\w])(?:[a-f0-9]{0,4}:){2,}[a-f0-9:.]{0,39}(?:%[a-z0-9]+)?/gi,'[ip6]');
   return text;
 }
+// Keep structured redaction aligned with free-text credential handling.
+export function sensitiveDetailKey(key:string):boolean {
+  return /password|passwd|secret|token|api[_-]?key|private[_-]?key|preshared[_-]?key|authorization|cookie|psk/i.test(key);
+}
 export function sanitizeJson(value:unknown,addresses=true,depth=0):unknown {
   if(depth>8) return null;
   if(typeof value==='string') return redact(value,addresses);
   if(Array.isArray(value)) return value.map(x=>sanitizeJson(x,addresses,depth+1));
-  if(value!==null && typeof value==='object') return Object.fromEntries(Object.entries(value).filter(([k])=>!['__proto__','constructor','prototype'].includes(k)).map(([k,v])=>[k,/password|passwd|secret|token|api[_-]?key|private[_-]?key|preshared[_-]?key|authorization/i.test(k)?'[redacted]':sanitizeJson(v,addresses,depth+1)]));
+  if(value!==null && typeof value==='object') return Object.fromEntries(Object.entries(value).filter(([k])=>!['__proto__','constructor','prototype'].includes(k)&&redact(k,addresses)===k).map(([k,v])=>[k,sensitiveDetailKey(k)?'[redacted]':sanitizeJson(v,addresses,depth+1)]));
   return value;
 }
 export function csv(rows:unknown[][]):string {

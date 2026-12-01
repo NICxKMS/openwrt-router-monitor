@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {redact,sanitizeJson} from '../index';
+import {redact,sanitizeJson,sensitiveDetailKey} from '../index';
 
 // Fixed collector shapes: no arbitrary names, SSIDs, addresses, DNS
 // targets, command lines or private application response bodies.
@@ -223,7 +223,7 @@ export function validateCollectorDetail(stream:string,status:string,detail:unkno
 // drop those keys rather than replacing them with a colliding key.
 function cleanKeys(value:unknown):unknown {
  if(Array.isArray(value))return value.map(cleanKeys);
- if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>redact(k)===k&&!/password|passwd|secret|token|api[_-]?key|private[_-]?key|preshared[_-]?key|authorization/i.test(k)).map(([k,v])=>[k,cleanKeys(v)]));
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>redact(k)===k&&!sensitiveDetailKey(k)).map(([k,v])=>[k,cleanKeys(v)]));
  return value;
 }
 export function sanitizeCollectorDetail(stream:string,detail:Record<string,unknown>):Record<string,unknown>{

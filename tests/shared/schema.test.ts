@@ -37,6 +37,12 @@ describe('telemetry wire validation', () => {
     expect(configSchema.safeParse({process_interval:1801}).success).toBe(false);
   });
   it('redacts API credentials from diagnostic keys',()=>expect(sanitizeJson({api_key:'secret',apiKey:'secret',API_KEY:'secret'})).toEqual({api_key:'[redacted]',apiKey:'[redacted]',API_KEY:'[redacted]'}));
+  it('protects structured cookie/PSK values and secrets or addresses used as keys',()=>{
+    const key='nxd_'+'b'.repeat(64),jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature';
+    const input={nested:{wifiPsk:'fixture password',cookie:'sid=fixture',set_cookie:['fixture'],[key]:1,[jwt]:2,'192.0.2.3':'private',safe:0}};
+    expect(sanitizeJson(input)).toEqual({nested:{wifiPsk:'[redacted]',cookie:'[redacted]',set_cookie:'[redacted]',safe:0}});
+    expect(sanitizeJson(input,false)).toEqual({nested:{wifiPsk:'[redacted]',cookie:'[redacted]',set_cookie:'[redacted]','192.0.2.3':'private',safe:0}});
+  });
   it('rejects integer-precision losing network counters', () => expect(batchSchema.safeParse({...batch,samples:[{...sample,interfaces:[{name:'wan',role:'wan',rx_bytes:123,tx_bytes:'1',rx_delta:null,tx_delta:null,elapsed_s:null,reset:true}]}]}).success).toBe(false));
 });
 describe('telemetry semantics', () => {

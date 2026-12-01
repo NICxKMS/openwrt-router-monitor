@@ -132,7 +132,7 @@ it('distinguishes disabled probes, unavailable sources and valid zero counts',()
  }
 });
 it('removes address keys recursively and preserves typed log timestamps',()=>{
- const d={nested:{'192.168.1.2':1,'aa:bb:cc:dd:ee:ff':2,ok:'safe'}};
+ const d={nested:{'192.168.1.2':1,'aa:bb:cc:dd:ee:ff':2,wifiPsk:'fixture',cookie:'fixture', ['nxe_'+'a'.repeat(64)]:1,ok:'safe'}};
  expect(sanitizeCollectorDetail('hardware',d)).toEqual({nested:{ok:'safe'}});
  const event={severity:5,service:'kernel',message:'client 192.168.1.2',first_at:'2026-12-01T08:00:20Z',last_at:'2026-12-01T08:00:25Z'};
  const cleaned=sanitizeCollectorDetail('logs',event);

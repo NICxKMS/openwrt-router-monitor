@@ -173,6 +173,8 @@ grant select,insert on monitor_v2.boot_anchors,monitor_v2.producers,monitor_v2.o
 grant select,insert,update on monitor_v2.stream_watermarks to service_role;
 grant update on monitor_v2.traffic_intervals to service_role;
 grant delete on monitor_v2.receipts,monitor_v2.observation_blocks,monitor_v2.observations to service_role;
+-- Reclamation may null pruned detail offsets but cannot change block identity.
+grant update(items,first_effective_at,last_effective_at) on monitor_v2.observation_blocks to service_role;
 grant usage,select on all sequences in schema monitor_v2 to service_role;
 revoke execute on function monitor_v2.stream_code(text),monitor_v2.stream_name(smallint) from public,anon;
 grant execute on function monitor_v2.stream_code(text),monitor_v2.stream_name(smallint) to authenticated,service_role;
@@ -180,7 +182,11 @@ create policy devices_owner on monitor_v2.devices for select to authenticated us
 create policy producer_owner on monitor_v2.producers for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=producers.device_id));
 create policy receipt_owner on monitor_v2.receipts for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=receipts.device_id));
 create policy observation_owner on monitor_v2.observations for select to authenticated using(exists(select 1 from monitor_v2.producers p where p.id=observations.producer_key));
-create policy block_owner on monitor_v2.observation_blocks for select to authenticated using(exists(select 1 from monitor_v2.receipts r where r.id=observation_blocks.id));
+-- A bounded reclaim may leave an empty orphan block for another pass.
+-- Never expose its stale payload through direct owner table reads.
+create policy block_owner on monitor_v2.observation_blocks for select to authenticated using(
+ exists(select 1 from monitor_v2.receipts r where r.id=observation_blocks.id)
+ and exists(select 1 from monitor_v2.observations o where o.block_key=observation_blocks.id));
 create policy structural_owner on monitor_v2.structural_versions for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=structural_versions.device_id));
 create policy traffic_owner on monitor_v2.traffic_intervals for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_intervals.device_id));
 -- Fingerprints are internal. Grant only the columns needed for readable

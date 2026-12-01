@@ -115,6 +115,41 @@ test('bounded compact retention preserves receipts, blocks and traffic until eli
  assert.equal((await q('select count(*)::int n from monitor_v2.receipts where id=$1',[rk]))[0].n,0);
  assert.equal((await ingest(batch)).items[0].reason,'pruned_identity');
 });
+test('reclaim removes expired mixed-block detail without shifting retained offsets or receipts',async()=>{
+ const b=uuid(),g=uuid();
+ const log=item('logs',1,30000,{detail:{severity:5,service:'fixture',message:'retained log'}});
+ const w=item('wifi',1,20000,{detail:{stations:[],fixture:'expired wifi detail'}});
+ const mixed=envelope([cpu(),w,log],{boot_id:b,producer_id:g});
+ const ack=await ingest(mixed);
+ const rk=(await q('select id from monitor_v2.receipts where batch_id=$1',[mixed.batch_id]))[0].id;
+ const pk=(await q('select id from monitor_v2.producers where boot_id=$1 and producer_id=$2',[b,g]))[0].id;
+ const original=(await q('select items from monitor_v2.observation_blocks where id=$1',[rk]))[0].items;
+ const survivor=original.find(x=>x.stream==='logs');
+ const offset=original.indexOf(survivor);
+ await db.exec('reset role');
+ await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where id=$1",[rk]);
+ await db.exec('set role service_role');
+ await q('select monitor_v2.reclaim($1,5000)',[device]);
+ const rows=(await q('select items,first_effective_at,last_effective_at from monitor_v2.observation_blocks where id=$1',[rk]))[0];
+ assert.deepEqual(rows.items,original.map((x,i)=>i===offset?survivor:null));
+ assert.equal(rows.first_effective_at.getTime(),rows.last_effective_at.getTime());
+ assert.deepEqual(await ingest(mixed),ack);
+ assert.deepEqual((await q("select monitor_v2.observation_detail($1,$2,'logs',1) result",[device,pk]))[0].result,log.detail);
+ assert.equal((await q("select monitor_v2.observation_detail($1,$2,'wifi',1) result",[device,pk]))[0].result,null);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.deepEqual((await q('select items from monitor_v2.observation_blocks where id=$1',[rk]))[0].items,rows.items);
+ await assert.rejects(q('update monitor_v2.observation_blocks set items=$1 where id=$2',[JSON.stringify(original),rk]),/permission denied/);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ assert.equal((await q('select items from monitor_v2.observation_blocks where id=$1',[rk])).length,0);
+ await db.exec('reset role');
+ // Simulate an orphan awaiting bounded cleanup; the owner cannot read it.
+ await q('delete from monitor_v2.observations where receipt_key=$1',[rk]);
+ await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await q('select items from monitor_v2.observation_blocks where id=$1',[rk])).length,0);
+ await db.exec('reset role;set role service_role');
+ await q('select monitor_v2.reclaim($1,5000)',[device]);
+ assert.equal((await q('select items from monitor_v2.observation_blocks where id=$1',[rk])).length,0);
+});
 test('compact ownership filters live details and restricts receipt internals',async()=>{
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
  assert.ok((await q('select count(seq)::int n from monitor_v2.observations'))[0].n>0);
@@ -484,6 +519,9 @@ test('bounded diagnostic count cap preserves newest records and exact receipts',
  assert.deepEqual(await rows(),Array.from({length:53},(_,i)=>i+3));
  await q('select monitor_v2.reclaim($1,5000)',[device]);
  assert.deepEqual(await rows(),Array.from({length:50},(_,i)=>i+6));
+ const retained=(await q('select b.items,o.detail_offset from monitor_v2.observations o join monitor_v2.observation_blocks b on b.id=o.block_key where o.producer_key=$1 and o.stream_id=21 and o.seq=6',[key]))[0];
+ assert.equal(retained.items[0],null);
+ assert.equal(retained.items[retained.detail_offset].detail.snapshot.fixture,6);
  assert.deepEqual(await ingest(first),ack);
  const rebatch=await ingest(envelope([first.items[0]],{boot_id:b,producer_id:g}));
  assert.equal(rebatch.items[0].reason,'pruned_identity');

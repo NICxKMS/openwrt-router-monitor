@@ -1,7 +1,7 @@
 -- Selected compact prototype reclamation. Run only against compact-runtime.sql.
 create function monitor_v2.reclaim(p_device uuid,p_limit integer default 1000) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); observations integer; blocks integer; receipts integer; guards integer; buckets integer; boundary_rows integer; unallocated_days integer; rollups integer; versions integer; requests integer; fences integer;
+declare ts timestamptz:=statement_timestamp(); observations integer; blocks integer; compacted_blocks integer; receipts integer; guards integer; buckets integer; boundary_rows integer; unallocated_days integer; rollups integer; versions integer; requests integer; fences integer;
 begin
  if p_limit is null or p_limit not between 1 and 5000 then raise exception 'invalid reclaim limit';end if;
  perform 1 from monitor_v2.credentials where device_id=p_device for update;
@@ -35,11 +35,35 @@ begin
   select producer_key,stream_id,max(seq) from victims group by 1,2
   on conflict(producer_key,stream_id) do update set pruned_seq=greatest(stream_watermarks.pruned_seq,excluded.pruned_seq)
   returning producer_key,stream_id
+ ), deleted as (
+  delete from monitor_v2.observations o using victims v,floors f
+  where (o.producer_key,o.stream_id,o.seq)=(v.producer_key,v.stream_id,v.seq)
+  and (f.producer_key,f.stream_id)=(v.producer_key,v.stream_id)
+  returning o.producer_key,o.stream_id,o.seq,o.block_key
+ ), affected as materialized (
+  select distinct block_key from deleted where block_key is not null
+ ), survivors as materialized (
+  -- All data-changing CTEs share the original snapshot. Exclude exactly
+  -- the rows returned by DELETE rather than assuming its writes are visible.
+  select a.block_key,array_agg(distinct o.detail_offset) as offsets,
+   min(o.effective_at) as first_at,max(o.effective_at) as last_at
+  from affected a join monitor_v2.observations o on o.block_key=a.block_key
+  where not exists(select 1 from deleted d where (d.producer_key,d.stream_id,d.seq)=(o.producer_key,o.stream_id,o.seq))
+  group by a.block_key
+ ), projections as (
+  select b.id,s.first_at,s.last_at,
+   (select jsonb_agg(case when (e.ordinal-1)::smallint=any(s.offsets) then e.item else 'null'::jsonb end order by e.ordinal)
+    from jsonb_array_elements(b.items) with ordinality e(item,ordinal)) as items
+  from survivors s join monitor_v2.observation_blocks b on b.id=s.block_key
+ ), compacted as (
+  -- Preserve offsets for surviving observations and immutable receipts.
+  -- Entirely unreferenced blocks are deleted below instead of rewritten.
+  update monitor_v2.observation_blocks b set items=p.items,first_effective_at=p.first_at,last_effective_at=p.last_at
+  from projections p where b.id=p.id
+  and (b.items,b.first_effective_at,b.last_effective_at) is distinct from (p.items,p.first_at,p.last_at)
+  returning b.id
  )
- delete from monitor_v2.observations o using victims v,floors f
- where (o.producer_key,o.stream_id,o.seq)=(v.producer_key,v.stream_id,v.seq)
- and (f.producer_key,f.stream_id)=(v.producer_key,v.stream_id);
- get diagnostics observations=row_count;
+ select (select count(*) from deleted),(select count(*) from compacted) into observations,compacted_blocks;
  with victims as (
   select b.id from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id)
   where r.device_id=p_device
@@ -111,7 +135,7 @@ begin
  delete from monitor_v2.metric_rollups r using victims v where r.device_id=p_device and (r.stream_id,r.resolution,r.bucket)=(v.stream_id,v.resolution,v.bucket);
  get diagnostics rollups=row_count;
  if observations+blocks+rollups+buckets+boundary_rows+unallocated_days>0 then update monitor_v2.device_live set retention_epoch=retention_epoch+1,state_revision=state_revision+1 where device_id=p_device;end if;
- return jsonb_build_object('observations',observations,'blocks',blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups,'structural_versions',versions,'diagnostic_requests',requests,'batch_fences',fences);
+ return jsonb_build_object('observations',observations,'blocks',blocks,'compacted_blocks',compacted_blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups,'structural_versions',versions,'diagnostic_requests',requests,'batch_fences',fences);
 end $$;
 revoke execute on function monitor_v2.reclaim(uuid,integer) from public,anon,authenticated;
 grant execute on function monitor_v2.reclaim(uuid,integer) to service_role;

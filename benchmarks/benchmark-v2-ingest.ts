@@ -4,19 +4,23 @@ import {performance} from 'node:perf_hooks';
 import assert from 'node:assert/strict';
 import {balanced,streams,windowSlots,type StreamId} from '../packages/shared/src/v2/streams';
 import {batchV2Schema,type BatchV2,type ObservationV2} from '../packages/shared/src/v2/wire';
+import {sanitizeCollectorDetail} from '../packages/shared/src/v2/collector-detail';
 import {jsonStorageBytes,MAX_BODY_BYTES} from '../packages/shared/src/index';
 
 const windows=Number(process.argv[2]??120);
-const compact=process.argv.includes('--compact');
+const emitOnly=process.argv.includes('--emit-only');
+const compact=process.argv.includes('--compact')||emitOnly;
 const uplinks=Number(process.argv.find(a=>a.startsWith('--uplinks='))?.split('=')[1]??0);
 if(![0,1,2].includes(uplinks)||(uplinks>0&&!compact))throw new Error('uplinks must be 0, 1 or 2; scoped ledger requires --compact');
 if(!Number.isInteger(windows)||windows<10||windows>4320||!process.argv[3])throw new Error('Usage: node --import tsx benchmarks/benchmark-v2-ingest.ts <10–4320 minute windows> <native fixture>');
 const fixture=JSON.parse(readFileSync(process.argv[3],'utf8'));
-const db=new PGlite();
+const db=emitOnly?null:new PGlite();
 const id=()=>crypto.randomUUID();
 const owner=id(),device=id(),boot=id(),producer=id(),clockEpoch=id(),token='a'.repeat(64);
-const epoch=Date.now()-windows*60000-10000;
-const q=async(sql:string,args:unknown[]=[]) => (await db.query(sql,args)).rows as Record<string,unknown>[];
+const ageDays=Number(process.argv.find(a=>a.startsWith('--age-days='))?.split('=')[1]??0);
+if(!Number.isInteger(ageDays)||ageDays<0||ageDays>5||(!emitOnly&&ageDays!==0))throw new Error('age-days must be 0–5');
+const epoch=Date.now()-ageDays*86400000-windows*60000-10000;
+const q=async(sql:string,args:unknown[]=[]) => (await db!.query(sql,args)).rows as Record<string,unknown>[];
 let total=0,requests=0,wireBytes=0;const durations:number[]=[];
 const counts:Partial<Record<StreamId,number>>={};
 function observation(stream:StreamId,slot:number):ObservationV2{
@@ -56,13 +60,16 @@ function observation(stream:StreamId,slot:number):ObservationV2{
  return raw as ObservationV2;
 }
 try{
- await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
- for(const file of compact?['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql']:['foundation.sql','ingest.sql','reclaim.sql'])await db.exec(readFileSync(new URL('../v2/schema/'+file,import.meta.url),'utf8'));
+ if(emitOnly)console.log(JSON.stringify({type:'workload',epoch,windows,uplinks,owner,device,boot,producer,token}));
+ else{
+ await db!.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
+ for(const file of compact?['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql']:['foundation.sql','ingest.sql','reclaim.sql'])await db!.exec(readFileSync(new URL('../v2/schema/'+file,import.meta.url),'utf8'));
  await q('insert into auth.users values($1)',[owner]);
  await q("insert into monitor_v2.devices values($1,$2,'benchmark')",[device,owner]);
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,token]);
  if(compact){await q('select monitor_v2.register_producer($1,$2,$3,$4,$5)',[token,device,boot,producer,windows*60000+10000]);}
  else await q('insert into monitor_v2.boot_anchors values($1,$2,$3)',[device,boot,new Date(epoch)]);
+ }
  for(let minute=1;minute<=windows;minute++){
   const sent=minute*60000;
   const due:ObservationV2[]=[];
@@ -71,14 +78,22 @@ try{
    if(sent%(p.publishS*1000))continue;
    for(const slot of windowSlots(stream,p,sent/(p.publishS*1000)-1))due.push(observation(stream,slot));
   }
+  if(emitOnly){
+   const base={seq:minute,source_ms:sent-1,policy_revision:1,interval_start_ms:null,observed_at:new Date(epoch+sent-1).toISOString(),status:'valid' as const};
+   due.push({...base,stream:'logs',detail:{severity:5,service:'fixture',message:'Operational fixture '+minute%13,count:2}});
+   if(minute%30===0)due.push({...base,stream:'critical',detail:{severity:3,service:'fixture',message:'Synthetic error '+minute%7,count:1}});
+   if(minute===1||minute%30===0)due.push({...base,stream:'structural',detail:{kind:'timezone',payload:{zone:'Asia/Kolkata'}}});
+  }
   // Each simulated minute is a new rate-limit window, without waiting in wall time.
-  await q('update monitor_v2.credentials set window_count=0 where device_id=$1',[device]);
+  if(!emitOnly)await q('update monitor_v2.credentials set window_count=0 where device_id=$1',[device]);
   const envelope=(items:ObservationV2[]):BatchV2=>({schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:id(),sent_uptime_ms:sent,items});
   let batch=envelope([]);
   const send=async()=>{
    if(!batch.items.length)return;
    const parsed=batchV2Schema.parse(batch);
-   const serialized=JSON.stringify(parsed);
+   if(emitOnly)for(const item of parsed.items)if(item.detail)item.detail=sanitizeCollectorDetail(item.stream,item.detail);
+   const serialized=JSON.stringify(emitOnly?batchV2Schema.parse(parsed):parsed);
+   if(emitOnly){console.log(serialized);return;}
    const start=performance.now();
    const reply=(await q('select monitor_v2.ingest($1,$2::jsonb) result',[token,serialized]))[0].result as {items:{status:string}[]};
    durations.push(performance.now()-start);
@@ -92,6 +107,7 @@ try{
   }
   await send();
  }
+ if(!emitOnly){
  const sizes=await q("select c.relname,pg_total_relation_size(c.oid) bytes from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='monitor_v2' and c.relkind='r' order by bytes desc");
  const rows={};for(const r of sizes)Object.assign(rows,{[String(r.relname)]:Number((await q('select count(*)::int n from monitor_v2.'+r.relname))[0].n)});
  const allocated=sizes.reduce((sum,r)=>sum+Number(r.bytes),0);
@@ -100,7 +116,7 @@ try{
   durations.sort((a,b)=>a-b);
   console.log(JSON.stringify({layout:'compact runtime',uplinks,windows,total,requests,wireBytes,counts,rows,sizes,allocated,admission,ingestMedianMs:durations[Math.floor(durations.length/2)],ingestP95Ms:durations[Math.floor(durations.length*0.95)]},null,2));
  }else{
- await db.exec(readFileSync(new URL('../v2/schema/compact-layout-experiment.sql',import.meta.url),'utf8'));
+ await db!.exec(readFileSync(new URL('../v2/schema/compact-layout-experiment.sql',import.meta.url),'utf8'));
  const compactSizes=await q("select c.relname,pg_total_relation_size(c.oid) bytes from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='compact' and c.relkind='r' order by bytes desc");
  const compactAllocated=compactSizes.reduce((sum,r)=>sum+Number(r.bytes),0);
  assert.equal(Number((await q('select count(*) n from compact.observations'))[0].n),total);
@@ -118,4 +134,5 @@ try{
  durations.sort((a,b)=>a-b);
  console.log(JSON.stringify({windows,total,requests,wireBytes,counts,rows,sizes,allocated,compactSizes,compactAllocated,roughThreeDayAllocated:Math.round(allocated*4320/windows),ingestMedianMs:durations[Math.floor(durations.length/2)],ingestP95Ms:durations[Math.floor(durations.length*0.95)]},null,2));
  }
-}finally{await db.close();}
+ }
+}finally{await db?.close();}
