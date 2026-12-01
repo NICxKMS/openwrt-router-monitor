@@ -4,6 +4,8 @@ import {useV2Query as useQuery} from '../lib/query';
 import {Button,Card,QueryState} from './ui/primitives';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+const V2FirmwareCompare=lazy(()=>import('./V2FirmwareCompare'));
+const V2LogSearch=lazy(()=>import('./V2LogSearch'));
 const V2CollectorDetail=lazy(()=>import('./V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 
 type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
@@ -125,12 +127,14 @@ export function mergeHistory(base:Result,delta:Result,raw:boolean,limit:number):
  return {...delta,rows:result,cursor:null,has_more:false};
 }
 export default function V2History({id,events=false,refreshBucket=0}:{id:string;events?:boolean;refreshBucket?:number}){
+ const [searchMode,setSearchMode]=useState(false),[compareMode,setCompareMode]=useState(false);
  const [chartMetric,setChartMetric]=useState<ChartMetric>('primary'),[exportError,setExportError]=useState('');
  const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
  const range=historyRange(tier,anchor,offset);
  const cache=useRef<{key:string;result:Result}|null>(null);
  const scope=JSON.stringify([id,stream,tier,range.from,range.to,events]);
  const query=useQuery<Result>(async signal=>{
+  if(events&&searchMode||!events&&compareMode)return {data:null,error:null};
   const args={p_device:id,p_stream:stream,p_from:range.from,p_to:range.to};
   const limit=events?100:400;
   const raw=tier==='raw';
@@ -150,11 +154,13 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   const r=await load();
   if(!r.error&&r.data&&!signal.aborted)cache.current={key:scope,result:r.data as Result};
   return {data:r.data as Result|null,error:r.error};
- },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload,page?0:refreshBucket],!page);
+ },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch,searchMode,compareMode],[reload,page||searchMode||compareMode?0:refreshBucket],!page&&!searchMode&&!compareMode);
  function reset(){cache.current=null;setPage(null);setOpened(null);setExportError('');setReload(v=>v+1);}
  function current(){setAnchor(new Date());setOffset(0);setPage(null);setOpened(null);setReload(v=>v+1);}
  const result=query.data;
  return <Card title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
+  {!events&&<Button aria-pressed={compareMode} onClick={()=>{setCompareMode(v=>!v);reset();}}>{compareMode?'Browse telemetry history':'Compare firmware boots'}</Button>}
+  {!events&&compareMode?<Suspense fallback={<p role="status">Loading firmware comparison…</p>}><V2FirmwareCompare key={id} id={id}/></Suspense>:<>
   <div className="two-col">
    <label>{events?'Event stream':'Metric'} <select aria-label={events?'Event stream':'Metric'} value={stream} onChange={e=>{setStream(e.target.value);setChartMetric('primary');if(!chartStreams.has(e.target.value)){setTier('raw');setOffset(0);}reset();}}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
    {!events&&chartStreams.has(stream)&&<label>Resolution <select value={tier} onChange={e=>{setTier(e.target.value as Tier);setChartMetric('primary');setOffset(0);reset();}}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
@@ -167,7 +173,8 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   {!events&&!chartStreams.has(stream)&&<p className="small muted">This collector retains full observations only; older summaries are not yet available for this family.</p>}
   <p>{new Date(range.from).toLocaleString()} → {new Date(range.to).toLocaleString()} (end exclusive)</p>
   <div role="group" aria-label="History range"><Button onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
-  <QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
+  {events&&<Button aria-pressed={searchMode} onClick={()=>{setSearchMode(v=>!v);reset();}}>{searchMode?'Browse event pages':'Search retained range'}</Button>}
+  {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
    {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
    {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??EMPTY_ROWS}/>}
@@ -181,6 +188,6 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
    {exportError&&<p role="alert">{exportError}</p>}
    {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch});}}>Next records</Button>}
    {page&&<Button onClick={reset}>First records</Button>}
-  </>}</QueryState>
+  </>}</QueryState>}</>}
  </Card>;
 }

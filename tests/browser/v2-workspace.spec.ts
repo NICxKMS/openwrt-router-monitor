@@ -24,12 +24,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
  const diagComplete='20000000-0000-4000-8000-000000000002';
+ const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
+ const producerA='9007199254740993',producerB='9007199254740994';
+ let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
  const maxCounter='18446744073709551615';
  const hardwareDetail={hardware:{irq_rows:Array.from({length:24},(_,i)=>({irq:100+i,action:'DP_EXT_IRQ',counts:Array(8).fill(maxCounter),delta:Array(8).fill(null)})),irq_omitted:0,irq_invalid:0,irq_cpu_count:8,irq_window_s:null,irq_cpu_ids:[0,1,2,3,4,5,6,7]},conntrack_events:null,hardware_uptime_s:10};
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let historyReads=0;let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -43,7 +46,35 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    paths.push(path);
    expect(r.headers()[r.method()==='POST'?'content-profile':'accept-profile']).toBe('monitor_v2');
    if(path.endsWith('/devices'))data=[{id:device,name:'V2 fixture router'}];
-   else if(path.endsWith('/device_live')){expect(new URL(r.url()).searchParams.get('select')).toBe('structure_revision,last_active_receipt_at,summary');data={structure_revision:structureRevision,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};}
+   else if(path.endsWith('/device_live')){
+    const params=new URL(r.url()).searchParams;
+    if(params.get('select')==='commit_revision::text,retention_epoch::text'){
+     expect(params.get('device_id')).toBe('eq.'+device);
+     snapshotReads++;
+     data={commit_revision:'9007199254740995',retention_epoch:compareEpoch};
+     if(expireComparison){compareEpoch='8';expireComparison=false;}
+    }else{
+     expect(params.get('select')).toBe('structure_revision,last_active_receipt_at,summary');
+     data={structure_revision:structureRevision,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};
+    }
+   }
+   else if(path.endsWith('/structural_versions')){
+    const p=new URL(r.url()).searchParams;
+    expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('kind')).toBe('eq.inventory');expect(p.get('limit')).toBe('31');
+    inventoryReads++;
+    data=[{boot_id:bootB,version:'fixture-v2',revision:'r2',kernel:'6.18',agent_version:'2',source_commit:null},{boot_id:bootA,version:'fixture-v1',revision:'r1',kernel:'6.18',agent_version:'2',source_commit:null}];
+   }
+   else if(path.endsWith('/producers')){
+    const p=new URL(r.url()).searchParams;
+    expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('select')).toBe('id::text');expect(p.get('limit')).toBe('65');
+    data=[{id:p.get('boot_id')==='eq.'+bootA?producerA:producerB}];
+   }
+   else if(path.endsWith('/observations')){
+    const p=new URL(r.url()).searchParams;compareReads++;
+    const left=p.get('producer_key')==='in.('+producerA+')',right=p.get('producer_key')==='in.('+producerB+')';
+    expect(left||right).toBe(true);expect(p.get('receipt_key')).toBe('lte.9007199254740995');expect(p.get('source_ms')).toBe('gte.300000');expect(p.getAll('source_ms')).toContain('lt.3600000');expect(p.get('limit')).toBe('501');expect(p.get('stream_id')).toBe('eq.1');
+    data=[{producer_key:left?producerA:producerB,seq:1,source_ms:310000,interval_start_ms:300000,status:1,cpu_pct:left?0:20},{producer_key:left?producerA:producerB,seq:2,source_ms:320000,interval_start_ms:310000,status:1,cpu_pct:left?10:40}];
+   }
    else if(path.endsWith('/collector_latest')){expect(new URL(r.url()).searchParams.get('select')).toBe('detail');data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health}:{detail:{cores:[25,26]}};}
    else if(path.endsWith('/rpc/observation_detail')){
     const args=r.postDataJSON();
@@ -57,7 +88,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    else if(path.endsWith('/rpc/raw_history')){
     historyReads++;
     const args=r.postDataJSON();
-    if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
+    if(searchFixture&&args.p_stream==='logs'){
+     const first=Number(args.p_after_seq??0)+1,last=Math.min(first+99,501);
+     if(first>1){expect(args.p_snapshot).toBe('9007199254740995');expect(args.p_epoch).toBe('7');expect(args.p_after_producer).toBe('9007199254740993');}
+     const rows=Array.from({length:last-first+1},(_,i)=>{
+      const seq=first+i;
+      return {producer_key:'9007199254740993',seq,effective_at:new Date(Date.parse(args.p_from)+seq*1000).toISOString(),clock_quality:2,status:1,event:{severity:5,service:'kernel',message:seq===501?'needle beyond first page':'unmatched',count:1000000}};
+     });
+     data={reset_required:false,revision:'9007199254740995',retention_epoch:'7',has_more:last<501,rows,cursor:{at:rows.at(-1)!.effective_at,producer:rows.at(-1)!.producer_key,seq:last}};
+    }else if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
     else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:args.p_stream==='traffic'?{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}:args.p_stream==='cpu'?{cpu_pct:25,load1:1}:null,...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
    }else if(path.endsWith('/rpc/rollup_history')){historyReads++;data={reset_required:false,revision:'2',retention_epoch:'0',rows:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};}
    else if(path.endsWith('/alert_rules'))data=[];
@@ -68,6 +107,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.route('**/api/v2/**',async route=>{
   const r=route.request(),url=new URL(r.url()),path=url.pathname;let data:unknown={ok:true};
   if(path.endsWith('/monthly-usage')){
+   usageReads++;
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
@@ -112,7 +152,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('button',{name:'View details: CPU'})).toBeFocused();
  await page.keyboard.press('Shift+Tab');
  await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
- for(const name of ['AuthenticatedWorkspace','V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History','Chart'])expect(loaded(name)).toBe(false);
+ for(const name of ['AuthenticatedWorkspace','V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History','V2FirmwareCompare','V2LogSearch','Chart'])expect(loaded(name)).toBe(false);
  expect(paths.some(p=>p.endsWith('/collector_latest'))).toBe(false);
  await page.getByRole('button',{name:/^View details:/}).first().click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
@@ -212,9 +252,65 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.keyboard.press('End');
  await expect.poll(()=>raw.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
  await audit(page,'Populated hardware history and raw detail');
+ const beforeCompare=historyReads;
+ expect(inventoryReads).toBe(0);
+ await page.getByRole('button',{name:'Compare firmware boots'}).click();
+ await expect(page.getByRole('heading',{name:'Firmware comparison',exact:true})).toBeVisible();
+ await page.getByRole('combobox',{name:'Baseline boot',exact:true}).selectOption(bootA,{timeout:5000});
+ await page.getByRole('combobox',{name:'Comparison boot',exact:true}).selectOption(bootB,{timeout:5000});
+ expect(inventoryReads).toBe(1);expect(compareReads).toBe(0);expect(historyReads).toBe(beforeCompare);
+ await page.getByRole('button',{name:'Compare boots',exact:true}).click();
+ await expect(page.getByRole('img',{name:'Matched uptime bin comparison chart'})).toBeVisible();
+ await expect(page.getByText(/1 of 55 one-minute uptime bins/)).toBeVisible();
+ await expect(page.getByRole('heading',{name:'5 %',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'30 %',exact:true})).toBeVisible();
+ expect(compareReads).toBe(2);expect(snapshotReads).toBe(2);
+ const comparisonFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export comparison JSON'}).click();
+ const comparisonExport=JSON.parse(await readFile((await (await comparisonFile).path())!,'utf8'));
+ expect(comparisonExport.scope.metadata).toMatchObject({revision:'9007199254740995',retention_epoch:'7',metric:'cpu',matched_bins:1,possible_bins:55});
+ expect(comparisonExport.records).toEqual([{start_s:300,end_s:360,a:5,b:30,a_count:2,b_count:2}]);
+ expect(compareReads).toBe(2);expect(snapshotReads).toBe(2);
+ await audit(page,'Firmware comparison');
+ expireComparison=true;
+ await page.getByRole('button',{name:'Compare boots',exact:true}).click();
+ await expect(page.getByText(/Retention changed while comparing boots/)).toBeVisible();
+ await expect(page.getByRole('img',{name:'Matched uptime bin comparison chart'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Browse telemetry history'}).click();
+ await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
  await page.getByRole('button',{name:'Logs',exact:true}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
  await audit(page,'Logs');
+ const beforeSearch=historyReads;
+ await page.getByRole('button',{name:'Search retained range'}).click();
+ await expect(page.getByRole('heading',{name:'Search retained event range'})).toBeVisible();
+ expect(historyReads).toBe(beforeSearch);
+ searchFixture=true;
+ await page.getByLabel('Message contains').fill('needle');
+ await page.getByLabel('Service contains').fill('kernel');
+ await page.getByRole('combobox',{name:'Severity',exact:true}).selectOption('5',{timeout:5000});
+ await page.getByRole('button',{name:'Search range',exact:true}).click();
+ await expect(page.getByText(/500 grouped records searched.*results are incomplete/)).toBeVisible();
+ expect(historyReads-beforeSearch).toBe(5);
+ await page.getByRole('button',{name:'Continue search'}).click();
+ await expect(page.getByText('needle beyond first page',{exact:true})).toBeVisible();
+ await expect(page.getByText(/501 grouped records searched.*Reached the end/)).toBeVisible();
+ expect(historyReads-beforeSearch).toBe(6);
+ const logFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export matches JSON'}).click();
+ const logExport=JSON.parse(await readFile((await (await logFile).path())!,'utf8'));
+ expect(logExport.scope.metadata).toMatchObject({revision:'9007199254740995',retention_epoch:'7',scanned:1,total_scanned:501,has_more:false});
+ expect(logExport.records).toHaveLength(1);
+ expect(logExport.records[0]).toMatchObject({producer_key:'9007199254740993',seq:501,event:{count:1000000}});
+ expect(historyReads-beforeSearch).toBe(6);
+ await audit(page,'Retained range log search');
+ await page.getByLabel('Event stream',{exact:true}).selectOption('critical');
+ await expect(page.getByLabel('Message contains')).toHaveValue('');
+ expect(historyReads-beforeSearch).toBe(6);
+ await page.getByLabel('Event stream',{exact:true}).selectOption('logs');
+ searchFixture=false;
+ await page.getByRole('button',{name:'Browse event pages'}).click();
+ await expect(page.getByText(/fixture log/)).toBeVisible();
  await page.getByRole('button',{name:'Usage',exact:true}).click();
  await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
  await expect(page.getByText(/2026-11-08 → 2026-12-08/)).toBeVisible();
@@ -226,6 +322,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/ISP quota:/)).toHaveCount(0);
  expect(settingsWrites).toBe(0);
  expect(loaded('V2MonthlyUsage')).toBe(true);
+ const beforeUsageExport=usageReads;
+ const usageFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export usage JSON'}).click();
+ const usageExport=JSON.parse(await readFile((await (await usageFile).path())!,'utf8'));
+ expect(usageExport.scope.metadata).toMatchObject({scope:'usbwan',mode:'billing_cycle',calendar_timezone:'Asia/Kolkata',policy_revision:'1'});
+ expect(usageExport.records).toHaveLength(2);
+ expect(usageExport.records[0]).toMatchObject({period:'selected',rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',wall_coverage:{rx_observed_wall_ms:'7200000'}});
+ expect(usageExport.records[1].period).toBe('previous');
+ expect(usageReads).toBe(beforeUsageExport);
  await audit(page,'Usage');
  await page.getByRole('button',{name:'Edit billing settings'}).click();
  await expect(page.getByLabel('Billing start day')).toBeVisible();
