@@ -23,7 +23,7 @@ grant execute on function monitor_v2.traffic_clock_valid(jsonb,bigint,bigint) to
 create function monitor_v2.ingest(p_token_hash text,p_batch jsonb) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare
- d uuid; b uuid; g uuid; bid uuid; pk bigint; rk bigint; sc smallint; sent bigint; ts timestamptz:=statement_timestamp();
+ d uuid; b uuid; g uuid; bid uuid; pk bigint; rk bigint; sc smallint; sent bigint; ts timestamptz;
  anchor timestamptz; effective timestamptz; observed timestamptz; wall_start timestamptz; quality text;
  cred monitor_v2.credentials%rowtype; prior monitor_v2.receipts%rowtype;
  fingerprint bytea; item_hash bytea; previous_hash bytea;
@@ -41,6 +41,8 @@ begin
  if d is null or b is null or g is null or bid is null or sent is null or sent not between 0 and 10000000000000 then raise exception 'invalid identity' using errcode='22023';end if;
  select * into cred from monitor_v2.credentials where device_id=d and token_hash=p_token_hash and not revoked for update;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ -- Admission and diagnostic expiry must reflect time after lock wait.
+ ts:=clock_timestamp();
  fingerprint:=sha256(convert_to(p_batch::text,'UTF8'));
  select * into prior from monitor_v2.receipts where device_id=d and batch_id=bid;
  if found then

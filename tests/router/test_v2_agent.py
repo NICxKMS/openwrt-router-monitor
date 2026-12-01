@@ -638,6 +638,68 @@ cat "$STATE/response"
 """)
         self.assertEqual(result.splitlines(),['{"fixture":"ack"}','00000000-0000-4000-8000-000000000099 system','{"fixture":"ack"}'])
 
+    def test_diagnostic_publication_witness_prevents_restart_recapture(self):
+        self.shell(r"""
+remote_v2_diagnostics=1
+printf 'diagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
+printf '{"status":"unavailable_or_oversize"}\n' > "$STATE/diagnostic-capture"
+mv(){
+ command mv "$@" || return 1
+ case "$2" in "$STATE/spool/"*.diagnostics.*)kill -KILL $$;;esac
+}
+v2_finish_diagnostic
+""",crash=True)
+        self.assertEqual(len(list((self.state/'spool').glob('*.diagnostics.*'))),1)
+        self.shell(r"""
+remote_v2_diagnostics=1
+printf '{"fixture":"ack"}\n' > "$STATE/response"
+v2_now(){ now_ms=120000; }
+v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system"}}\n' > "$STATE/response"; }
+v2_after_upload || exit 241
+test ! -e "$STATE/diagnostic-job" || exit 242
+# Missing witness after privacy/eviction does not pretend delivery.
+v2_purge_diagnostics || exit 243
+v2_now(){ now_ms=180000; }
+v2_after_upload || exit 244
+test -s "$STATE/diagnostic-job" || exit 245
+""")
+
+    def test_diagnostic_finish_rechecks_session_consent(self):
+        self.shell(r"""
+remote_v2_diagnostics=0
+printf 'diagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
+printf '{"status":"unavailable_or_oversize"}\n' > "$STATE/diagnostic-capture"
+v2_finish_diagnostic && exit 246
+v2_purge_diagnostics || exit 247
+""")
+        self.assertFalse(list((self.state/'spool').glob('*.diagnostics.*')))
+
+    def test_combined_detail_budget_fails_closed_without_modifying_base(self):
+        self.shell(r"""
+printf '{"base":1}\n' > "$STATE/base"
+printf '{"extra":2}\n' > "$STATE/extra"
+cp "$STATE/base" "$STATE/original"
+v2_extend_detail "$STATE/base" "$STATE/missing" 2 extra && exit 248
+json_budget_bytes(){ printf 'invalid\n'; }
+v2_extend_detail "$STATE/base" "$STATE/extra" 100 extra && exit 249
+cmp "$STATE/base" "$STATE/original" || exit 250
+test ! -e "$STATE/base.merge"
+""")
+
+    def test_slow_qdisc_budget_failure_never_publishes_measurement(self):
+        self.shell(r"""
+collect_qdiscs(){
+ printf '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":10}\n' > "$STATE/qdisc.json"
+ printf '{"cake_tins":null,"cake_tins_uptime_s":10}\n' > "$STATE/cake-tins.json"
+}
+json_budget_bytes(){ return 1; }
+v2_capture_slow sqm && exit 251
+v2_capture_slow cake_tins && exit 252
+test ! -e "$STATE/slow.result"
+""")
+
     def test_diagnostic_capture_is_bounded_and_revoked_consent_purges(self):
         self.shell(r"""
 remote_v2_diagnostics=1
@@ -739,6 +801,7 @@ v2_capture traffic || exit 234
 
     def test_diagnostic_final_envelope_budget_returns_failure_marker(self):
         self.shell(r"""
+remote_v2_diagnostics=1
 printf 'diagnostics 15000 2 512 o\n' >> "$STATE/limits"
 printf '00000000-0000-4000-8000-000000000099 system\n' > "$STATE/diagnostic-job"
 printf '{"oversize":"%02000d"}\n' 0 > "$STATE/diagnostic-capture"

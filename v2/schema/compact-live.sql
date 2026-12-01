@@ -53,7 +53,7 @@ create policy collector_latest_owner on monitor_v2.collector_latest for select t
 create function monitor_v2.register_producer(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint,p_precharged boolean default false) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare ts timestamptz; pk bigint; current_key bigint; active_boot uuid;
- known_boot boolean; cred monitor_v2.credentials%rowtype;
+ known_boot boolean; cred monitor_v2.credentials%rowtype; today date; allocated bigint; measured timestamptz;
 begin
  if p_device is null or p_boot is null or p_producer is null or p_uptime_ms is null or p_uptime_ms not between 0 and 10000000000000 then raise exception 'invalid registration' using errcode='22023';end if;
  select * into cred from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
@@ -64,6 +64,22 @@ begin
  if found then return jsonb_build_object('active',pk=current_key,'producer_key',pk::text);end if;
  select exists(select 1 from monitor_v2.boot_anchors where device_id=p_device and boot_id=p_boot) into known_boot;
  if known_boot and active_boot is distinct from p_boot then raise exception 'retired boot cannot register' using errcode='22023';end if;
+ -- Bound durable identities without forgetting a retired boot or producer.
+ -- Known identities returned above are exempt. The credential row lock
+ -- serializes all new registrations, including confirmed challenges.
+ today:=(ts at time zone 'UTC')::date;
+ if cred.registration_day=today and cred.registration_count>=64 then
+  raise exception 'registration daily quota' using errcode='P0001';end if;
+ -- Indexed, bounded lookup against actual identities, not a resettable
+ -- credential counter. 32768 identities/device is a conservative lifetime
+ -- ceiling; hitting it requires explicit owner recovery, never auto-pruning.
+ if exists(select 1 from monitor_v2.producers where device_id=p_device order by boot_id,producer_id offset 32767 limit 1) then
+  raise exception 'registration identity quota' using errcode='P0001';end if;
+ select allocated_bytes,measured_at into allocated,measured from monitor_v2.storage_health where singleton;
+ if allocated is null or measured<ts-interval '15 minutes' then
+  raise exception 'registration storage budget unavailable' using errcode='P0001';end if;
+ if allocated>=335544320 then raise exception 'registration storage budget hard limit' using errcode='P0001';end if;
+
  -- Preparation already reserved admission for this challenge. Charging
  -- again can strand the tenth registration at the window boundary.
  if p_precharged is not true then
@@ -71,6 +87,7 @@ begin
   update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
   window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
  end if;
+ update monitor_v2.credentials set registration_count=case when registration_day=today then registration_count+1 else 1 end,registration_day=today where device_id=p_device;
  insert into monitor_v2.boot_anchors values(p_device,p_boot,ts-p_uptime_ms*interval '1 millisecond') on conflict do nothing;
  insert into monitor_v2.producers(device_id,boot_id,producer_id) values(p_device,p_boot,p_producer) returning id into pk;
  if active_boot is distinct from p_boot then
@@ -231,12 +248,13 @@ create policy diagnostic_request_owner on monitor_v2.diagnostic_requests for sel
 
 create function monitor_v2.request_diagnostic(p_owner uuid,p_device uuid,p_id uuid,p_kind text) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); r monitor_v2.diagnostic_requests%rowtype;
+declare ts timestamptz; r monitor_v2.diagnostic_requests%rowtype;
 begin
  if p_id is null or p_kind is null or p_kind not in ('system','ppe','edma') then raise exception 'invalid diagnostic request' using errcode='22023';end if;
  perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
  where d.id=p_device and d.owner_id=p_owner and not c.revoked for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
+ ts:=clock_timestamp();
  select * into r from monitor_v2.diagnostic_requests where device_id=p_device and id=p_id;
  if found then
   if r.kind<>p_kind then raise exception 'changed diagnostic request' using errcode='22023';end if;
@@ -254,11 +272,12 @@ grant execute on function monitor_v2.request_diagnostic(uuid,uuid,uuid,text) to 
 
 create function monitor_v2.poll_diagnostic(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_uptime_ms bigint) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); pk bigint; r monitor_v2.diagnostic_requests%rowtype; c monitor_v2.credentials%rowtype;
+declare ts timestamptz; pk bigint; r monitor_v2.diagnostic_requests%rowtype; c monitor_v2.credentials%rowtype;
 begin
  if p_uptime_ms is null or p_uptime_ms not between 0 and 10000000000000 then raise exception 'invalid diagnostic poll' using errcode='22023';end if;
  select * into c from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ ts:=clock_timestamp();
  select p.id into pk from monitor_v2.device_live l join monitor_v2.producers p on p.id=l.active_producer_key
  where l.device_id=p_device and p.boot_id=p_boot and p.producer_id=p_producer;
  if pk is null then raise exception 'producer not active' using errcode='22023';end if;

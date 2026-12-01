@@ -15,6 +15,8 @@ create table monitor_v2.credentials(
  credential_revision bigint not null default 1 check(credential_revision>0),
  window_start timestamptz not null default now(),
  window_count integer not null default 0 check(window_count between 0 and 10),
+ registration_day date not null default (now() at time zone 'UTC')::date,
+ registration_count integer not null default 0 check(registration_count between 0 and 64),
  diagnostic_window_start timestamptz not null default now(),
  diagnostic_window_count integer not null default 0 check(diagnostic_window_count between 0 and 10),
  byte_day date not null default (now() at time zone 'UTC')::date,

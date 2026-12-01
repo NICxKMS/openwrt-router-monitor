@@ -126,7 +126,7 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
@@ -141,7 +141,7 @@ v2_init() {
     read -r producer_id < "$STATE/producer";valid_uuid "$producer_id" || return 1
     read -r seq < "$STATE/sequence" || return 1
     v2_uint "$seq" || return 1
-    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/traffic.clock.new" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/sequence.new" "$STATE/producer.new" || return 1
+    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/traffic.clock.new" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-job.new" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/sequence.new" "$STATE/producer.new" || return 1
     # Credentials and compressed bodies are transient; a killed uploader
     # may not have executed its EXIT trap. Only the plain pending body is
     # authoritative. It will be compressed anew if retried.
@@ -397,6 +397,14 @@ v2_emit() {
     if [ "$stream" = structural ] && [ -n "${structural_hint:-}" ];then
       if ! { printf '%s %s %s\n' "$structural_fingerprint" "$source" "$target" > "$structural_hint.new" &&
         mv "$structural_hint.new" "$structural_hint"; };then
+        rm -f "$STATE/spool/$target.new";return 1
+      fi
+    fi
+    # Publish the diagnostic witness before publishing the result. A
+    # restart between publication and job cleanup must not recapture it.
+    if [ "$stream" = diagnostics ] && [ -n "${diagnostic_hint_id:-}" ];then
+      if ! { printf '%s %s\n' "$diagnostic_hint_id" "$target" > "$STATE/diagnostic-seen.new" &&
+        mv "$STATE/diagnostic-seen.new" "$STATE/diagnostic-seen"; };then
         rm -f "$STATE/spool/$target.new";return 1
       fi
     fi
@@ -695,8 +703,10 @@ v2_capture() {
     esac
 }
 v2_extend_detail() {
-    local base="$1" addition="$2" ceiling="$3" label="$4" a b comma=,
-    [ -s "$base" ] && [ -s "$addition" ] || return 0
+    local base="$1" addition="$2" ceiling="$3" label="$4" a b comma=, cost
+    [ -s "$base" ] || return 1
+    cost=$(json_budget_bytes "$base") && v2_uint "$cost" && [ "$cost" -le "$ceiling" ] || return 1
+    [ -s "$addition" ] || return 0
     IFS= read -r a < "$base" || return 1
     IFS= read -r b < "$addition" || return 1
     case "$a:$b" in \{*\}:\{*\}) ;;*)return 1;;esac
@@ -704,16 +714,22 @@ v2_extend_detail() {
     [ -n "$b" ] || return 0
     [ "$a" != "{}" ] || comma=''
     printf '%s%s%s}\n' "${a%\}}" "$comma" "$b" > "$base.merge" || return 1
-    if [ "$(json_budget_bytes "$base.merge")" -le "$ceiling" ];then
+    if ! { cost=$(json_budget_bytes "$base.merge") && v2_uint "$cost"; };then
+      rm -f "$base.merge";return 1
+    fi
+    if [ "$cost" -le "$ceiling" ];then
       mv "$base.merge" "$base"
     else
-      rm -f "$base.merge"
-      printf '%s%s"%s_omitted":"combined_byte_budget"}\n' "${a%\}}" "$comma" "$label" > "$base.merge" && mv "$base.merge" "$base"
+      printf '%s%s"%s_omitted":"combined_byte_budget"}\n' "${a%\}}" "$comma" "$label" > "$base.merge" || return 1
+      if ! { cost=$(json_budget_bytes "$base.merge") && v2_uint "$cost" && [ "$cost" -le "$ceiling" ]; };then
+        rm -f "$base.merge";return 1
+      fi
+      mv "$base.merge" "$base"
     fi
 }
 # One slow job at a time. Only the main process queues completed results.
 v2_capture_slow() {
-    local stream="$1" path stamp fragment value cpu pid name kind total available lost skipped softnet pressure_bytes
+    local stream="$1" path stamp fragment value cpu pid name kind total available lost skipped softnet pressure_bytes cost
     rm -f "$STATE/slow.result" "$STATE/slow.new"
     case "$stream" in
       pressure)
@@ -725,7 +741,7 @@ v2_capture_slow() {
         uptime_now
         softnet=${softnet#\{};softnet=${softnet%\}}
         printf '%s,%s,"source_uptime_s":%s}\n' "${fragment%\}}" "$softnet" "$uptime" > "$STATE/v2-pressure.json"
-        pressure_bytes=$(json_budget_bytes "$STATE/v2-pressure.json") || return 1
+        pressure_bytes=$(json_budget_bytes "$STATE/v2-pressure.json") && v2_uint "$pressure_bytes" || return 1
         if [ "$pressure_bytes" -gt 7800 ];then
           printf '%s,"softnet_omitted":"combined_byte_budget","source_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/v2-pressure.json"
         fi
@@ -735,14 +751,16 @@ v2_capture_slow() {
       sqm)
         rm -f "$STATE/qdisc.json";collect_qdiscs || return 1
         path="$STATE/qdisc.json";stamp='@.qdisc_uptime_s'
-        if [ "$(json_budget_bytes "$path")" -gt 3750 ];then
+        cost=$(json_budget_bytes "$path") && v2_uint "$cost" || return 1
+        if [ "$cost" -gt 3750 ];then
             value=$(v2_scalar "$path" "$stamp")
             printf '{"qdiscs":null,"qdisc_status":"oversize","qdisc_uptime_s":%s}\n' "$value" > "$path" || return 1
         fi;;
       cake_tins)
         rm -f "$STATE/cake-tins.last" "$STATE/cake-tins.json";collect_qdiscs || return 1
         path="$STATE/cake-tins.json";stamp='@.cake_tins_uptime_s'
-        if [ "$(json_budget_bytes "$path")" -gt 7800 ];then
+        cost=$(json_budget_bytes "$path") && v2_uint "$cost" || return 1
+        if [ "$cost" -gt 7800 ];then
             value=$(v2_scalar "$path" "$stamp")
             printf '{"cake_tins":null,"cake_tins_uptime_s":%s}\n' "$value" > "$path" || return 1
         fi;;
@@ -1154,6 +1172,7 @@ v2_after_upload() {
       id=$(jsonfilter -i "$STATE/response" -e '@.request.id' 2>/dev/null)
       kind=$(jsonfilter -i "$STATE/response" -e '@.request.kind' 2>/dev/null)
       [ ! -r "$STATE/diagnostic-seen" ] || read -r seen seen_file < "$STATE/diagnostic-seen"
+      case "$seen_file" in ''|*[!0-9a-z_.-]*|*..*)seen='';;esac
       if valid_uuid "$id" && { [ "$id" != "$seen" ] || [ ! -f "$STATE/spool/$seen_file" ]; };then
         case "$kind" in system|ppe|edma)
           # One job file. Do not replace a job being collected.
@@ -1188,7 +1207,7 @@ v2_capture_system() (
     head -c 12001 "$STATE/hardware.json"
 )
 v2_capture_diagnostic() {
-    local id kind
+    local id kind cost
     [ "$remote_v2_diagnostics" = 1 ] || return 1
     read -r id kind < "$STATE/diagnostic-job" || return 1
     valid_uuid "$id" || return 1
@@ -1202,29 +1221,26 @@ v2_capture_diagnostic() {
       *)return 1;;
     esac
     if [ ! -s "$STATE/diagnostic-capture.new" ] || [ "$(wc -c < "$STATE/diagnostic-capture.new")" -gt 12000 ] ||
-       [ "$(json_budget_bytes "$STATE/diagnostic-capture.new")" -gt 15000 ] ||
+       ! { cost=$(json_budget_bytes "$STATE/diagnostic-capture.new") && v2_uint "$cost" && [ "$cost" -le 15000 ]; } ||
        ! parse_json_file "$STATE/diagnostic-capture.new";then
       printf '{"status":"unavailable_or_oversize"}\n' > "$STATE/diagnostic-capture.new" || return 1
     fi
     mv "$STATE/diagnostic-capture.new" "$STATE/diagnostic-capture"
 }
 v2_finish_diagnostic() {
-    local id kind snapshot observation_wall=null rc
+    local id kind snapshot observation_wall=null rc diagnostic_hint_id
+    [ "$remote_v2_diagnostics" = 1 ] || return 1
     read -r id kind < "$STATE/diagnostic-job" || return 1
     IFS= read -r snapshot < "$STATE/diagnostic-capture" || return 1
     valid_uuid "$id" || return 1
     case "$kind" in system|ppe|edma);;*)return 1;;esac
+    diagnostic_hint_id=$id
     v2_now
     v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":$snapshot}"
     rc=$?
     if [ "$rc" = 2 ];then
       v2_emit diagnostics "$now_ms" null valid ",\"detail\":{\"kind\":\"$kind\",\"request_id\":\"$id\",\"snapshot\":{\"status\":\"unavailable_or_oversize\"}}" || return 1
     elif [ "$rc" != 0 ];then return 1;fi
-    local file prefix
-    prefix=$(printf '%013d' "$seq")
-    set -- "$STATE/spool/$prefix".diagnostics.*
-    file="";[ ! -f "$1" ] || file=${1##*/}
-    printf '%s %s\n' "$id" "$file" > "$STATE/diagnostic-seen.new" && mv "$STATE/diagnostic-seen.new" "$STATE/diagnostic-seen" || return 1
     rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
 }
 # Local opt-out must never resend a sealed private body. Retain unrelated

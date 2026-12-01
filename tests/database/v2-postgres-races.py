@@ -425,6 +425,76 @@ class PostgreSQLRaces(unittest.TestCase):
         self.sql(self.ingest(self.batch()))
         self.assertEqual(revision(),initial+1)
 
+    def test_diagnostic_poll_and_result_expiry_after_credential_lock_wait(self):
+        d=literal(self.device)
+        job=uid()
+        request=rpc('request_diagnostic',self.owner,self.device,job,'system')
+        poll=rpc('poll_diagnostic',self.token,self.device,self.boot,self.producer,20000)
+        self.sql(request)
+        hold=f"select 1 from monitor_v2.credentials where device_id={d} for update"
+        def expire():
+            self.sql(f"update monitor_v2.diagnostic_requests set expires_at=clock_timestamp()+interval '400 milliseconds' where device_id={d} and id={literal(job)}")
+        expire()
+        _,reply=self.race(hold,poll,before_release=lambda _:time.sleep(.5))
+        self.assertEqual(json.loads(reply),{'request':None})
+        self.sql(f"update monitor_v2.diagnostic_requests set expires_at=now()+interval '10 minutes' where device_id={d} and id={literal(job)}")
+        self.assertEqual(json.loads(self.sql(poll))['request']['id'],job)
+        batch=self.batch()
+        batch['items']=[dict(stream='diagnostics',seq=1,source_ms=30000,interval_start_ms=None,policy_revision=1,
+                             observed_at=None,status='valid',detail=dict(kind='system',request_id=job,snapshot={'status':'unavailable_or_oversize'}))]
+        expire()
+        _,reply=self.race(hold,self.ingest(batch),before_release=lambda _:time.sleep(.5))
+        self.assertEqual(json.loads(reply)['items'][0]['reason'],'diagnostic_request')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.diagnostic_requests where device_id={d} and completed_at is not null"),'0')
+
+    def test_registration_daily_quota_serializes_and_preserves_known_retries(self):
+        d=literal(self.device)
+        self.sql(f"update monitor_v2.credentials set registration_count=63,window_count=0 where device_id={d}")
+        first,other=uid(),uid()
+        def reg(producer,boot=self.boot):
+            return rpc('register_producer',self.token,self.device,boot,producer,61000)
+        self.race(reg(first),reg(other),error='registration daily quota')
+        self.assertEqual(self.sql(f"select registration_count from monitor_v2.credentials where device_id={d}"),'64')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={d}"),'2')
+        self.assertTrue(json.loads(self.sql(reg(first)))['active'])
+        self.assertFalse(json.loads(self.sql(reg(self.producer)))['active'])
+        replacement=uuid.uuid4().hex+uuid.uuid4().hex
+        self.sql(rpc('change_credential',self.owner,self.device,replacement))
+        self.token=replacement
+        self.sql(reg(other),error='registration daily quota')
+        self.sql(f"update monitor_v2.credentials set registration_day=(now() at time zone 'UTC')::date-1 where device_id={d}")
+        self.assertTrue(json.loads(self.sql(reg(other)))['active'])
+        self.assertEqual(self.sql(f"select registration_count from monitor_v2.credentials where device_id={d}"),'1')
+
+    def test_registration_lifetime_and_allocation_guards_keep_replay_fences(self):
+        d,b=literal(self.device),literal(self.boot)
+        self.sql(f"insert into monitor_v2.producers(device_id,boot_id,producer_id) select {d},{b},gen_random_uuid() from generate_series(1,32766)")
+        def reg(producer,boot=self.boot):
+            return rpc('register_producer',self.token,self.device,boot,producer,61000)
+        first,other=uid(),uid()
+        self.race(reg(first),reg(other),error='registration identity quota')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={d}"),'32768')
+        self.assertTrue(json.loads(self.sql(reg(first)))['active'])
+        self.sql(reg(uid(),uid()),error='registration identity quota')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.boot_anchors where device_id={d}"),'1')
+        self.sql(rpc('reclaim',self.device,5000))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={d}"),'32768')
+
+    def test_registration_confirm_rechecks_storage_after_challenge(self):
+        target=uid()
+        ch=self.prepare(producer=target)
+        try:
+            self.sql("update monitor_v2.storage_health set allocated_bytes=335544320")
+            self.sql(self.confirm_query(ch,producer=target),error='registration storage budget hard limit')
+            self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={literal(self.device)}"),'1')
+            self.assertEqual(json.loads(self.sql(self.confirm_query(ch,producer=self.producer)))['active'],True)
+            self.sql("update monitor_v2.storage_health set allocated_bytes=0,measured_at=now()-interval '16 minutes'")
+            self.sql(self.confirm_query(ch,producer=target),error='registration storage budget unavailable')
+            self.sql("update monitor_v2.storage_health set measured_at=now()")
+            self.assertTrue(self.confirm(ch,producer=target)['active'])
+        finally:
+            self.sql("update monitor_v2.storage_health set allocated_bytes=0,measured_at=now()")
+
     def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
         # Audit the actual catalog, not SQL text or a few representative RPCs.
         tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
