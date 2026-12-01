@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
-import {useQuery} from '../lib/data';
+import {useQuery} from '../lib/query';
 import {actionError} from '../lib/async';
 import {Button,Card,QueryState} from './ui/primitives';
 

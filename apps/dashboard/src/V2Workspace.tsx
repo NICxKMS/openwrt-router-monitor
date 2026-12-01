@@ -3,7 +3,7 @@ import './v2-accessibility.css';
 import {readPreference,writePreference} from './lib/model';
 import type {Session} from '@supabase/supabase-js';
 import {db,ownerApi} from './lib/client';
-import {useQuery} from './lib/data';
+import {useQuery} from './lib/query';
 import {actionError,copyText} from './lib/async';
 import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
@@ -181,9 +181,27 @@ function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
 }
 
 export default function V2Workspace({session}:{session:Session}){
- const [refresh,setRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
- useEffect(()=>{if(paused)return;const id=setInterval(()=>{if(document.visibilityState==='visible')setRefresh(v=>v+1);},60000);return()=>clearInterval(id);},[paused]);
- const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id],[refresh]);
+ const [refresh,setRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
+ const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id],[inventoryRefresh]);
+ // Device discovery is independent of page telemetry. Keep minute retries
+ // for empty/error inventories, and revalidate on resume/manual/mutations.
+ const needsDiscovery=!devices.data?.length||!!devices.error||!!devices.refreshError;
+ const lastInventoryAt=useRef(0),lastPageAt=useRef(0);
+ const refreshAll=()=>{lastInventoryAt.current=lastPageAt.current=Date.now();setInventoryRefresh(v=>v+1);setRefresh(v=>v+1);};
+ useEffect(()=>{
+  if(paused)return;
+  function tick(){
+   if(document.visibilityState!=='visible')return;
+   const now=Date.now(),elapsed=(at:number)=>now<at?Infinity:now-at;
+   if(elapsed(lastPageAt.current)>=60000){lastPageAt.current=now;setRefresh(v=>v+1);}
+   if(elapsed(lastInventoryAt.current)>=(needsDiscovery?60000:600000)){lastInventoryAt.current=now;setInventoryRefresh(v=>v+1);}
+  }
+  if(!lastPageAt.current)lastPageAt.current=Date.now();
+  if(!lastInventoryAt.current)lastInventoryAt.current=Date.now();
+  const timer=setInterval(tick,60000);
+  document.addEventListener('visibilitychange',tick);
+  return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',tick);};
+ },[paused,needsDiscovery]);
  const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=selected?.id??'';
  const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];
  const activePage=id?page:'Settings';
@@ -195,12 +213,12 @@ export default function V2Workspace({session}:{session:Session}){
 
  return <main className="stack v2-workspace">
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
-  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button aria-pressed={paused} onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
+  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={!id&&p!=='Settings'} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
   <section id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'}>
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
-   {(!id||page==='Settings')?<Credentials key={id} id={id} onRefresh={()=>setRefresh(v=>v+1)}/>:<div key={id+page}>
+   {(!id||page==='Settings')?<Credentials key={id} id={id} onRefresh={refreshAll}/>:<div key={id+page}>
     {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
     {page==='History'&&<History id={id} refreshBucket={refresh}/>}
     {page==='Logs'&&<History id={id} events refreshBucket={refresh}/>}

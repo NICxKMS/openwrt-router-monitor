@@ -1,6 +1,6 @@
-import {lazy,Suspense,useRef,useState} from 'react';
+import {lazy,memo,Suspense,useMemo,useRef,useState} from 'react';
 import {db} from '../lib/client';
-import {useQuery} from '../lib/data';
+import {useQuery} from '../lib/query';
 import {Button,Card,QueryState} from './ui/primitives';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
@@ -74,7 +74,7 @@ export function observedSpacing(rows:readonly Row[]){
  return {pairs:gaps.length,min:gaps[0],max:gaps[gaps.length-1],median:gaps.length%2?gaps[middle]:(gaps[middle-1]+gaps[middle])/2};
 }
 function CadenceObservation({rows}:{rows:Row[]}){
- const spacing=observedSpacing(rows);
+ const spacing=useMemo(()=>observedSpacing(rows),[rows]);
  return <p className="small muted">{spacing?<>Retained valid/partial observation spacing: median {fmt(spacing.median)} s (min {fmt(spacing.min)} s, max {fmt(spacing.max)} s; {spacing.pairs} comparable gaps).</>:'Observed collection spacing not established on this page.'} Within each producer and policy revision only; missed or omitted records may lengthen gaps. This is not measured upload cadence or proof of complete coverage.</p>;
 }
 function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric}){
@@ -104,6 +104,10 @@ function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels}/></Suspense>
  {q.data!=null&&!q.refreshError&&!q.refreshing&&(['json','csv'] as const).map(format=><Button key={format} onClick={()=>{try{downloadV2Export({device:id,kind:stream+'-detail',timezone:'UTC',metadata:{producer_key:row.producer_key,seq:row.seq,effective_at:row.effective_at,clock_quality:row.clock_quality,status:row.status}},[{...row,detail:q.data}],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected detail {format.toUpperCase()}</Button>)}{exportError&&<p role="alert">{exportError}</p>}</QueryState>;
 }
+const HistoryTable=memo(function HistoryTable({rows,id,stream,events,tier,opened,setOpened}:{rows:Row[];id:string;stream:string;events:boolean;tier:Tier;opened:string|null;setOpened:React.Dispatch<React.SetStateAction<string|null>>}){
+ return !rows.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+new Date(r.effective_at??'').toLocaleString()+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>;
+});
+const EMPTY_ROWS:Row[]=[];
 // Deltas replace mutable aggregate buckets and append immutable raw
 // identities. Only a complete cached range is eligible for deltas.
 export function mergeHistory(base:Result,delta:Result,raw:boolean,limit:number):Result|null{
@@ -165,9 +169,9 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   <div role="group" aria-label="History range"><Button onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
   <QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
-   {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??[]} stream={stream} range={range} metric={chartMetric}/>}
-   {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??[]}/>}
-   {!result?.rows?.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{result.rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+new Date(r.effective_at??'').toLocaleString()+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>}
+   {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
+   {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??EMPTY_ROWS}/>}
+   <HistoryTable rows={result?.rows??EMPTY_ROWS} id={id} stream={stream} events={events} tier={tier} opened={opened} setOpened={setOpened}/>
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
    <div role="group" aria-label="Export selected history page">{(['csv','json'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.loading||query.refreshing||!!query.error||!!query.refreshError||!result?.rows?.length} onClick={()=>{try{
     if(!result?.rows?.length)return;

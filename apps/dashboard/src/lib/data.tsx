@@ -1,7 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
+import {QueryContext,sameSnapshot} from './query';
+export {useQuery} from './query';
 import { snapshotAnchor, snapshotRange, nowRange, summaryRefreshBucket, historyResolution, mergeHistoryTail, freshnessCadence, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
 
 interface Store {
@@ -38,30 +40,14 @@ interface Store {
   loading: boolean;
 }
 
-interface Registry {
-  epoch: number;
-  track: (id: string, promise: Promise<void>) => void;
-}
-
 const EMPTY_HISTORY:Sample[]=[];
 const Context = createContext<Store | null>(null);
-const QueryContext = createContext<Registry | null>(null);
 
 export const useMonitor = () => {
   const v = useContext(Context);
   if (!v) throw new Error('Monitor context required');
   return v;
 };
-
-function sameSnapshot(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  try {
-    return JSON.stringify(a) === JSON.stringify(b);
-  } catch {
-    return false;
-  }
-}
 
 // Realtime can deliver an older update after a newer HTTP snapshot.
 function currentEvent(candidate: Sample, previous: Sample | null): boolean {
@@ -532,80 +518,4 @@ export function MonitorProvider({ session, children }: { session: Session; child
       <Context.Provider value={value}>{children}</Context.Provider>
     </QueryContext.Provider>
   );
-}
-
-function sameDeps(a: unknown[], b: unknown[]): boolean {
-  return a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
-}
-
-export function useQuery<T>(
-  query: (signal:AbortSignal) => PromiseLike<{ data: T | null; error: { message: string } | null }>,
-  scopeDeps: unknown[],
-  refreshDeps: unknown[] = [],
-) {
-  const [result, setResult] = useState<{ data: T | null; scope: unknown[] } | null>(null);
-  const [errorState, setErrorState] = useState<{ message: string; scope: unknown[]; background: boolean } | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [retryVersion,setRetryVersion]=useState(0);
-  const retry=useCallback(()=>{setErrorState(null);setRetryVersion(n=>n+1);},[]);
-  const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
-  const registry = useContext(QueryContext);
-  const id = useId();
-  const isCurrent = result !== null && sameDeps(scopeDeps, result.scope);
-  const matchingError = errorState && sameDeps(scopeDeps, errorState.scope) ? errorState : null;
-  const blockingError = matchingError && !matchingError.background ? matchingError.message : '';
-  const refreshError = matchingError && matchingError.background ? matchingError.message : '';
-  const scopeAtEffectRef = useRef(isCurrent);
-  useEffect(() => { scopeAtEffectRef.current = isCurrent; });
-  const allDeps = [...scopeDeps, ...refreshDeps, registry?.epoch,retryVersion];
-
-  useEffect(() => {
-    let active = true;
-    const background = scopeAtEffectRef.current;
-    if (background) {
-      setRefreshing(true);
-    } else {
-      setRefreshing(false);
-    }
-    const scopeSnapshot = [...scopeDeps];
-    const controller=new AbortController();
-    const work = withTimeout(Promise.resolve().then(()=>query(controller.signal)))
-      .then((response) => {
-        if (response.error) throw new Error(response.error.message);
-        if (active) {
-          setResult((prev) =>
-            prev && sameDeps(prev.scope, scopeSnapshot) && sameSnapshot(prev.data, response.data)
-              ? prev
-              : { data: response.data, scope: scopeSnapshot },
-          );
-          setErrorState(null);
-          setRefreshedAt(new Date().toISOString());
-        }
-      })
-      .catch((err) => {
-        if (active) setErrorState({ message: actionError(err), scope: scopeSnapshot, background });
-        throw err;
-      })
-      .finally(() => {
-        controller.abort();
-        if (active) setRefreshing(false);
-      });
-    registry?.track(id, work);
-    void work.catch(() => {});
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, allDeps);
-
-  return {
-    data: isCurrent ? (result?.data ?? null) : null,
-    error: blockingError,
-    refreshError,
-    loading: !isCurrent && !blockingError,
-    refreshing,
-    refreshedAt: isCurrent ? refreshedAt : null,
-    retry,
-    isCurrent,
-  };
 }

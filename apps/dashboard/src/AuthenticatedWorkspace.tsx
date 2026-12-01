@@ -43,7 +43,6 @@ import { LeaveGuardContext, type LeaveCheck } from './components/LeaveGuard';
 
 import { Brand } from './components/Brand';
 import { PageBoundary } from './components/PageBoundary';
-const V2Workspace=lazy(()=>import('./V2Workspace'));
 // Load detailed route groups only when the user visits them; chart rendering
 // remains independently lazy. No new dependencies or data subscriptions.
 const CPU=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.CPU})));
@@ -89,7 +88,6 @@ function readPage() {
 }
 
 export default function AuthenticatedWorkspace({session}:{session:Session}) {
-  if(import.meta.env.VITE_EXPERIMENTAL_V2==='1')return <V2Workspace session={session}/>;
   return <MonitorProvider session={session}><Shell /></MonitorProvider>;
 }
 function Shell() {
