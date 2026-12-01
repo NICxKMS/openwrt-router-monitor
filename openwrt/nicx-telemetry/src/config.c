@@ -32,6 +32,31 @@ static int option(struct uci_context *ctx,struct uci_section *s,const char *stre
     if(o->type!=UCI_TYPE_STRING)return -1;
     return parse_u32(o->v.string,value);
 }
+static bool load_committed(struct uci_context *ctx,const char *dir,const char *name,struct uci_package **pkg){
+    int dfd=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if(dfd<0)return false;
+    int fd=openat(dfd,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    close(dfd);
+    if(fd<0)return false;
+    struct stat st;
+    char buf[16385];
+    size_t used=0;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>16384){close(fd);return false;}
+    while(used<sizeof buf){
+        ssize_t n=read(fd,buf+used,sizeof buf-used);
+        if(n<0&&errno==EINTR)continue;
+        if(n<0){close(fd);return false;}
+        if(n==0)break;
+        used+=(size_t)n;
+    }
+    close(fd);
+    if(!used||used>16384||memchr(buf,0,used))return false;
+    FILE *input=fmemopen(buf,used,"r");
+    if(!input)return false;
+    int parsed=uci_import(ctx,input,name,pkg,true);
+    fclose(input);
+    return parsed==UCI_OK&&*pkg;
+}
 int nv_load_policies(const char *dir,struct nv_policy out[NV_PERIODIC_COUNT]) {
     if(!dir||!out)return -1;
     struct uci_context *ctx=uci_alloc_context();
@@ -39,29 +64,7 @@ int nv_load_policies(const char *dir,struct nv_policy out[NV_PERIODIC_COUNT]) {
     struct uci_package *pkg=NULL;
     struct nv_policy next[NV_PERIODIC_COUNT];
     int rc=-1;
-    int dfd=open(dir,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-    if(dfd<0)goto done;
-    int fd=openat(dfd,"nicx-telemetry",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
-    close(dfd);
-    if(fd<0)goto done;
-    struct stat st;
-    char buf[16385];
-    size_t used=0;
-    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>16384){close(fd);goto done;}
-    while(used<sizeof buf){
-        ssize_t n=read(fd,buf+used,sizeof buf-used);
-        if(n<0&&errno==EINTR)continue;
-        if(n<0){close(fd);goto done;}
-        if(n==0)break;
-        used+=(size_t)n;
-    }
-    close(fd);
-    if(!used||used>16384||memchr(buf,0,used))goto done;
-    FILE *input=fmemopen(buf,used,"r");
-    if(!input)goto done;
-    int parsed=uci_import(ctx,input,"nicx-telemetry",&pkg,true);
-    fclose(input);
-    if(parsed!=UCI_OK||!pkg)goto done;
+    if(!load_committed(ctx,dir,"nicx-telemetry",&pkg))goto done;
     struct uci_section *s=uci_lookup_section(ctx,pkg,"main");
     if(!s || strcmp(s->type,"telemetry"))goto done;
     for(unsigned code=1;code<=NV_PERIODIC_COUNT;code++) {
@@ -84,4 +87,32 @@ int nv_load_policies(const char *dir,struct nv_policy out[NV_PERIODIC_COUNT]) {
 done:
     uci_free_context(ctx);
     return rc;
+}
+
+static enum nv_flag offload_flag(struct uci_context *ctx,struct uci_section *s,const char *key){
+    struct uci_option *o=uci_lookup_option(ctx,s,key);
+    // OpenWrt defaults absent flags to disabled when defaults exists.
+    if(!o)return NV_OFF;
+    if(o->type!=UCI_TYPE_STRING)return NV_UNKNOWN;
+    if(!strcmp(o->v.string,"1"))return NV_ON;
+    if(!strcmp(o->v.string,"0"))return NV_OFF;
+    return NV_UNKNOWN;
+}
+bool nv_load_offload(const char *dir,struct nv_offload *out){
+    if(!dir||!out)return false;
+    struct uci_context *ctx=uci_alloc_context();
+    if(!ctx)return false;
+    struct nv_offload result={0};
+    struct uci_package *pkg=NULL;
+    if(load_committed(ctx,dir,"firewall",&pkg)){
+        struct uci_element *e;
+        uci_foreach_element(&pkg->sections,e){
+            struct uci_section *section=uci_to_section(e);
+            if(strcmp(section->type,"defaults"))continue;
+            result.software=offload_flag(ctx,section,"flow_offloading");
+            result.hardware=offload_flag(ctx,section,"flow_offloading_hw");
+            break;
+        }
+    }
+    uci_free_context(ctx);*out=result;return true;
 }

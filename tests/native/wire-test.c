@@ -65,6 +65,17 @@ int main(void){
     assert(nv_traffic_measure(&before,&after,&traffic)&&traffic.combined_valid);
     assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);
     assert(!strstr(out,"x.1.2.3.4"));
+
+    struct nv_conntrack ct={.count_valid=true,.max_valid=true,.count=0,.max=65536,.offload={NV_ON,NV_UNKNOWN}};
+    meta.seq++;assert(nv_wire_conntrack(&meta,&ct,out,sizeof out,&len));emit(out,len);
+    ct.max_valid=false;meta.seq++;assert(nv_wire_conntrack(&meta,&ct,out,sizeof out,&len));emit(out,len);
+    ct.count_valid=false;meta.seq++;assert(nv_wire_conntrack(&meta,&ct,out,sizeof out,&len));emit(out,len);
+    struct nv_filesystems fs={0};
+    assert(nv_volume_from_blocks(100,30,20,4096,&fs.overlay));
+    assert(nv_volume_from_blocks(50,50,50,1024,&fs.tmp));
+    meta.seq++;assert(nv_wire_filesystems(&meta,&fs,out,sizeof out,&len));emit(out,len);
+    fs.overlay.valid=false;meta.seq++;assert(nv_wire_filesystems(&meta,&fs,out,sizeof out,&len));emit(out,len);
+    fs.tmp.valid=false;meta.seq++;assert(nv_wire_filesystems(&meta,&fs,out,sizeof out,&len));emit(out,len);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }

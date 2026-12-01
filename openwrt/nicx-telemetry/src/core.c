@@ -229,3 +229,21 @@ bool nv_traffic_measure(const struct nv_links *previous,const struct nv_links *c
     if(!t.combined_valid){t.rx=0;t.tx=0;}
     *out=t;return true;
 }
+
+static bool to_kb(uint64_t blocks,uint64_t bytes,uint64_t *out){
+    if(!bytes||blocks>UINT64_MAX/bytes)return false;
+    uint64_t v=blocks*bytes;
+    // df -k semantics: round up to a 1024-byte unit.
+    uint64_t kb=v/1024+(v%1024!=0);
+    if(kb>NV_JSON_INT_MAX)return false;
+    *out=kb;return true;
+}
+bool nv_volume_from_blocks(uint64_t blocks,uint64_t free_blocks,uint64_t available,
+    uint64_t fragment_size,struct nv_volume *out){
+    if(!out||free_blocks>blocks||available>free_blocks)return false;
+    struct nv_volume v={.valid=true};
+    if(!to_kb(blocks,fragment_size,&v.total_kb)||
+       !to_kb(blocks-free_blocks,fragment_size,&v.used_kb)||
+       !to_kb(available,fragment_size,&v.available_kb))return false;
+    *out=v;return true;
+}

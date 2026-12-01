@@ -277,3 +277,45 @@ bool nv_wire_traffic(const struct nv_meta *meta,const struct nv_links *links,con
     enum wire_result result=traffic_one(meta,links,t,old,true,out,capacity,len);
     return result==WIRE_OK||(result==WIRE_SIZE&&traffic_one(meta,links,t,old,false,out,capacity,len)==WIRE_OK);
 }
+
+static void flag(struct builder *b,J *o,const char *k,enum nv_flag f){
+    if(f<NV_UNKNOWN||f>NV_ON){b->ok=false;return;}
+    field(b,o,k,f==NV_UNKNOWN?NULL:json_object_new_boolean(f==NV_ON),f!=NV_UNKNOWN);
+}
+bool nv_wire_conntrack(const struct nv_meta *meta,const struct nv_conntrack *c,
+    char *out,size_t capacity,size_t *len){
+    if(!meta_ok(meta)||!c)return false;
+    const char *status=c->count_valid&&c->max_valid&&c->max>0?"valid":
+        c->count_valid||c->max_valid?"partial":"unavailable";
+    struct builder b={.ok=true};
+    J *o=base(&b,12,meta,false,0,status,true),*d=object(&b),*f=object(&b);
+    integer(&b,f,"conntrack_count",c->count_valid,c->count);
+    integer(&b,f,"conntrack_max",c->max_valid,c->max);
+    flag(&b,f,"flow_offloading",c->offload.software);
+    flag(&b,f,"flow_offloading_hw",c->offload.hardware);
+    field(&b,d,"firewall",f,true);
+    num(&b,d,"source_uptime_s",true,(double)meta->source_ms/1000.0);
+    field(&b,o,"detail",d,true);
+    return finish(&b,o,12,out,capacity,len)==WIRE_OK;
+}
+static void volume(struct builder *b,J *o,const char *k,const struct nv_volume *v){
+    if(!v->valid)return;
+    if(v->used_kb>v->total_kb||v->available_kb>v->total_kb){b->ok=false;return;}
+    J *row=object(b);
+    integer(b,row,"total_kb",true,v->total_kb);
+    integer(b,row,"used_kb",true,v->used_kb);
+    integer(b,row,"available_kb",true,v->available_kb);
+    field(b,o,k,row,true);
+}
+bool nv_wire_filesystems(const struct nv_meta *meta,const struct nv_filesystems *v,
+    char *out,size_t capacity,size_t *len){
+    if(!meta_ok(meta)||!v)return false;
+    struct builder b={.ok=true};
+    J *o=base(&b,16,meta,false,0,quality(v->overlay.valid,v->tmp.valid),true);
+    J *d=object(&b),*s=object(&b);
+    volume(&b,s,"overlay",&v->overlay);volume(&b,s,"tmp",&v->tmp);
+    field(&b,d,"storage",s,true);
+    num(&b,d,"source_uptime_s",true,(double)meta->source_ms/1000.0);
+    field(&b,o,"detail",d,true);
+    return finish(&b,o,16,out,capacity,len)==WIRE_OK;
+}

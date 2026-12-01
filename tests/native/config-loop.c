@@ -31,6 +31,10 @@ int main(int argc,char **argv) {
     assert(p[0].mode==NV_COUNT&&p[0].points==5&&p[0].publish_s==60);
     assert(!p[6].enabled&&p[1].sample_s==17&&p[1].publish_s==71);
     memcpy(prior,p,sizeof prior);
+    struct nv_offload flags;
+    assert(nv_load_offload(argv[1],&flags)&&flags.software==NV_ON&&flags.hardware==NV_OFF);
+    assert(nv_load_offload(argv[2],&flags)&&flags.software==NV_UNKNOWN&&flags.hardware==NV_UNKNOWN);
+
     for(int i=3;i<argc;i++){
         assert(nv_load_policies(argv[i],p)!=0);
         assert(!memcmp(prior,p,sizeof prior));

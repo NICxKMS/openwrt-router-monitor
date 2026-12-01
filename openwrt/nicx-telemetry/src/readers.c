@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 static bool basename_ok(const char *s) {
@@ -135,4 +136,29 @@ bool nv_capture_links(int netfd,const struct nv_link_selection *selected,size_t 
     for(size_t i=0;i<count;i++)if(usable[i]&&!ambiguous[i])result.rows[result.count++]=rows[i];
     if(!nv_boot_ms(&result.source_ms))return false;
     *out=result;return true;
+}
+
+bool nv_capture_conntrack(int netfilterfd,struct nv_offload offload,uint64_t *source_ms,struct nv_conntrack *out){
+    if(!source_ms||!out||offload.software<NV_UNKNOWN||offload.software>NV_ON||
+       offload.hardware<NV_UNKNOWN||offload.hardware>NV_ON)return false;
+    struct nv_conntrack c={.offload=offload};
+    c.count_valid=uint_at(netfilterfd,"nf_conntrack_count",&c.count)&&c.count<=NV_JSON_INT_MAX;
+    c.max_valid=uint_at(netfilterfd,"nf_conntrack_max",&c.max)&&c.max<=NV_JSON_INT_MAX;
+    uint64_t now;
+    if(!nv_boot_ms(&now))return false;
+    *source_ms=now;*out=c;return true;
+}
+static struct nv_volume capture_volume(int fd){
+    struct nv_volume out={0};
+    struct stat st;struct statvfs v;
+    if(fd<0||fstat(fd,&st)||!S_ISDIR(st.st_mode)||fstatvfs(fd,&v))return out;
+    (void)nv_volume_from_blocks((uint64_t)v.f_blocks,(uint64_t)v.f_bfree,
+        (uint64_t)v.f_bavail,(uint64_t)(v.f_frsize?v.f_frsize:v.f_bsize),&out);
+    return out;
+}
+bool nv_capture_filesystems(int overlayfd,int tmpfd,uint64_t *source_ms,struct nv_filesystems *out){
+    if(!source_ms||!out)return false;
+    struct nv_filesystems files={.overlay=capture_volume(overlayfd),.tmp=capture_volume(tmpfd)};
+    uint64_t now;if(!nv_boot_ms(&now))return false;
+    *source_ms=now;*out=files;return true;
 }

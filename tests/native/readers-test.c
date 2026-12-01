@@ -57,6 +57,30 @@ int main(void){
     memcpy(sels[1].name,"gone",5);
     assert(nv_capture_links(d,sels,2,true,&links)&&links.count==1&&!links.discovery_complete);
     cleanup_link(d,a,"eth0");cleanup_link(d,b,"usb0");
+    file(d,"nf_conntrack_count","0\n");
+    file(d,"nf_conntrack_max","65536\n");
+    struct nv_conntrack ct;
+    struct nv_offload off={NV_ON,NV_UNKNOWN};
+    assert(nv_capture_conntrack(d,off,&source,&ct)&&ct.count_valid&&ct.count==0&&ct.max_valid&&ct.max==65536);
+    assert(ct.offload.software==NV_ON&&ct.offload.hardware==NV_UNKNOWN);
+    assert(!unlinkat(d,"nf_conntrack_count",0));
+    assert(nv_capture_conntrack(d,off,&source,&ct)&&!ct.count_valid&&ct.max_valid);
+    file(d,"nf_conntrack_count","18446744073709551615\n");
+    assert(nv_capture_conntrack(d,off,&source,&ct)&&!ct.count_valid&&ct.max_valid);
+    assert(!unlinkat(d,"nf_conntrack_count",0)&&!unlinkat(d,"nf_conntrack_max",0));
+    assert(nv_capture_conntrack(d,off,&source,&ct)&&!ct.count_valid&&!ct.max_valid);
+    struct nv_filesystems fs;
+    assert(nv_capture_filesystems(-1,d,&source,&fs)&&!fs.overlay.valid&&fs.tmp.valid);
+    assert(fs.tmp.used_kb<=fs.tmp.total_kb&&fs.tmp.available_kb<=fs.tmp.total_kb);
+    assert(nv_capture_filesystems(-1,-1,&source,&fs)&&!fs.overlay.valid&&!fs.tmp.valid);
+    struct nv_volume vol;
+    assert(nv_volume_from_blocks(100,30,20,4096,&vol)&&vol.total_kb==400&&vol.used_kb==280&&vol.available_kb==80);
+    assert(nv_volume_from_blocks(3,1,1,512,&vol)&&vol.total_kb==2&&vol.used_kb==1&&vol.available_kb==1);
+    assert(!nv_volume_from_blocks(1,2,0,4096,&vol));
+    assert(!nv_volume_from_blocks(1,1,2,4096,&vol));
+    assert(!nv_volume_from_blocks(UINT64_MAX,0,0,4096,&vol));
+    assert(!nv_volume_from_blocks(1,0,0,0,&vol));
+
     const char *files[]={"loadavg","meminfo","temp","short","sym","fifo"};
     for(size_t i=0;i<sizeof files/sizeof files[0];i++)assert(!unlinkat(d,files[i],0));
     assert(!close(d)&&!rmdir(path));
@@ -67,6 +91,6 @@ int main(void){
     const struct nv_link_selection lo={NV_LAN,"lo"};
     assert(nv_capture_links(net,&lo,1,true,&links)&&links.count==1&&links.rows[0].ifindex>0);
     assert(!close(net));
-    puts("PASS bounded proc/sysfs readers, real source timestamps, exact counters and ambiguous-link refusal");
+    puts("PASS bounded proc/sysfs readers, real source timestamps, exact counters, ambiguous-link refusal, conntrack and statvfs");
     return 0;
 }

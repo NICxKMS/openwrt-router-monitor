@@ -18,4 +18,9 @@ bool nv_wire_temperature(const struct nv_meta *meta,bool valid,double temp,
 bool nv_wire_traffic(const struct nv_meta *meta,const struct nv_links *links,
     const struct nv_traffic *measurement,const struct nv_clock *start_clock,
     char *out,size_t capacity,size_t *len);
+
+bool nv_wire_conntrack(const struct nv_meta *meta,const struct nv_conntrack *c,
+    char *out,size_t capacity,size_t *len);
+bool nv_wire_filesystems(const struct nv_meta *meta,const struct nv_filesystems *v,
+    char *out,size_t capacity,size_t *len);
 #endif

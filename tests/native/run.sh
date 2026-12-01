@@ -96,6 +96,9 @@ for name,data in cases.items():
  d=p/name;d.mkdir();(d/'nicx-telemetry').write_bytes(data)
 d=p/'bad-symlink';d.mkdir();(d/'nicx-telemetry').symlink_to(p/'good/nicx-telemetry')
 d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
+(p/'good'/'firewall').write_text("config defaults\n option flow_offloading '1'\n")
+(p/'reload'/'firewall').write_text("config defaults\n option flow_offloading 'invalid'\n list flow_offloading_hw '1'\n")
+
 PY
   timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
 else

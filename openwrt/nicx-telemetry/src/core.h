@@ -79,4 +79,21 @@ struct nv_traffic {
  * the corresponding interval; subtraction and summation are exact. */
 bool nv_traffic_measure(const struct nv_links *previous,const struct nv_links *current,
     struct nv_traffic *out);
+
+/* Fixed core resource families. Unknown is distinct from a valid zero. */
+enum nv_flag { NV_UNKNOWN, NV_OFF, NV_ON };
+struct nv_offload {enum nv_flag software,hardware;};
+struct nv_conntrack {
+    bool count_valid,max_valid;
+    uint64_t count,max;
+    struct nv_offload offload;
+};
+struct nv_volume {
+    bool valid;
+    uint64_t total_kb,used_kb,available_kb;
+};
+struct nv_filesystems {struct nv_volume overlay,tmp;};
+/* POSIX statvfs fields, no paths/identifiers in wire detail. */
+bool nv_volume_from_blocks(uint64_t blocks,uint64_t free_blocks,uint64_t available,
+    uint64_t fragment_size,struct nv_volume *out);
 #endif
