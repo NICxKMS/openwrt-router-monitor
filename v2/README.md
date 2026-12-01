@@ -81,8 +81,19 @@ is loaded on service restart. The V2 dashboard lists requests and lazily
 reads retained results. No live deployment or router validation implied.
 
 
-The owner control plane supports one-use enrollment, hash-only token
-rotation/revocation, CPU/memory/temperature threshold incidents, offline
+The owner control plane supports one-device enrollment with exact
+consumed-code replay before expiry. V2 router generates a device UUID
+and credential before POST /api/v2/devices/enroll, submits device_id and
+credential_hash plus enrollment_token, and retains a private RAM attempt
+for retry. The reply contains device_id/protocol_version only. Owner
+GET /api/v2/devices/:id/credential-status returns revision/revoked;
+rotate requires expected_revision and credential_hash, revoke requires
+expected_revision. Matching retry returns the same revision; a stale
+change cannot overwrite a newer one. Dashboard keeps unconfirmed
+replacement in memory. No server plaintext device credential or
+routine flash journal. Reboot/expiry/orphan rebind and local interrupted
+commit/confirmation recovery remain V2-19. This is a matched experimental
+V2 contract, not a deployed migration. Other controls include CPU/memory/temperature threshold incidents, offline
 detection, incident acknowledgment and diagnostic cancellation. LuCI
 supports V2 enrollment, credential tests, local independent cadence
 controls and remote diagnostic consent. The separate V2 workspace
