@@ -650,3 +650,25 @@ bool nv_wire_routing(const struct nv_meta *m,const struct nv_routing *r,char *ou
     enum wire_result result=routing_detail(m,r,true,out,cap,len);
     return result==WIRE_OK||(result==WIRE_SIZE&&routing_detail(m,r,false,out,cap,len)==WIRE_OK);
 }
+
+bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!s||m->source_ms!=s->source_ms||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
+    static const char *const nft[]={"nft_unavailable","nft_table_present","nft_query_unknown","nft_table_absent"};
+    static const char *const adblock[]={"procd_status_unavailable","procd_status_success","procd_status_stopped","procd_status_failed","procd_status_transition"};
+    bool known=false;
+    for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
+        if(s->flag[i]>NV_SERVICE_RUNNING)return false;
+        if(s->flag[i]>=NV_SERVICE_STOPPED)known=true;
+    }
+    struct builder b={.ok=true};
+    J *o=base(&b,14,m,false,0,known?"partial":"unavailable",true),*d=object(&b),*v=object(&b),*checks=object(&b);
+    for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
+        if(s->flag[i]==NV_SERVICE_MISSING)continue;
+        bool have=s->flag[i]>=NV_SERVICE_STOPPED;
+        field(&b,v,nv_service_name(i),have?json_object_new_boolean(s->flag[i]==NV_SERVICE_RUNNING):NULL,have);
+    }
+    str(&b,checks,"firewall",nft[s->firewall]);str(&b,checks,"adblock-fast",adblock[s->adblock]);
+    field(&b,d,"services",v,true);field(&b,d,"service_checks",checks,true);
+    num(&b,d,"source_uptime_s",true,(double)s->source_ms/1000);field(&b,o,"detail",d,true);
+    return finish(&b,o,14,out,cap,len)==WIRE_OK;
+}

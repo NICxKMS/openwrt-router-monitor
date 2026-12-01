@@ -2,6 +2,7 @@
 #include "discovery.h"
 #include "service-roots.h"
 #include "routing.h"
+#include "services.h"
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <assert.h>
@@ -27,9 +28,11 @@ static int service_handler(struct ubus_context *ctx,struct ubus_object *obj,stru
     (void)obj;(void)method;(void)msg;
     struct blob_buf b={0};blob_buf_init(&b,0);
     void *service=blobmsg_open_table(&b,"dnsmasq"),*instances=blobmsg_open_table(&b,"instances"),*instance=blobmsg_open_table(&b,"main");
-    blobmsg_add_u32(&b,"pid",42);
+    blobmsg_add_u32(&b,"pid",42);blobmsg_add_u8(&b,"running",1);
     blobmsg_add_string(&b,"command","nxd_private_fixture_must_not_escape");
     blobmsg_close_table(&b,instance);blobmsg_close_table(&b,instances);blobmsg_close_table(&b,service);
+    void *ad=blobmsg_open_table(&b,"adblock-fast"),*data=blobmsg_open_table(&b,"data");
+    blobmsg_add_string(&b,"status","statusStarting");blobmsg_close_table(&b,data);blobmsg_close_table(&b,ad);
     ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
 }
 static const struct ubus_method service_methods[]={UBUS_METHOD_NOARG("list",service_handler)};
@@ -89,6 +92,11 @@ int main(int argc,char **argv){
     assert(r.route[0].flags&(1u<<NV_ROUTE_DEFAULT4));
     assert(r.link[0].counts[0]==9007199254740993ULL&&r.link[0].have_speed&&r.link[0].speed==1000);
     puts("PASS private netifd routing dump, default candidates and standard link errors");
+    struct nv_services svc;
+    assert(nv_capture_services(argv[2],net,&svc)&&svc.query_ok&&svc.flag[0]==NV_SERVICE_RUNNING&&svc.flag[1]==NV_SERVICE_STOPPED);
+    assert(svc.flag[2]==NV_SERVICE_MISSING&&svc.adblock==NV_ADBLOCK_TRANSITION&&svc.flag[10]==NV_SERVICE_UNKNOWN);
+    assert(nv_capture_services("/no-fixture-service-bus",net,&svc)&&!svc.query_ok&&svc.flag[0]==NV_SERVICE_UNKNOWN&&svc.flag[1]==NV_SERVICE_UNKNOWN);
+    puts("PASS native private procd service states, missing/stopped/unknown and transition");
     assert(!close(net));
     puts("PASS private procd service roots, real proc fixture and RSS-only capture");
     puts("PASS native ubus double-sweep mapping change, missing LAN, surviving exact USB counters");

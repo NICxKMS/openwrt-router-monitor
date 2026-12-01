@@ -17,7 +17,7 @@ static struct nv_spool q;
 static struct nv_driver d;
 static struct uloop_timeout check,watchdog;
 static unsigned stage;
-static const unsigned streams[]={1,2,4,5,10,11,12,13,16,17};
+static const unsigned streams[]={1,2,4,5,10,11,12,13,14,16,17};
 static bool complete(void){
     if(nv_runtime_active(&r))return false;
     for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)if(!q.state.highwater[streams[i]-1])return false;
@@ -34,7 +34,7 @@ static void poll(struct uloop_timeout *t){
     }
     if(stage==1&&q.state.pending){
         assert(!nv_runtime_active(&r));
-        assert(q.state.count==10);
+        assert(q.state.count==11);
         for(size_t i=0;i<q.state.count;i++)assert(q.state.item[i].pinned&&q.state.item[i].revision==1);
         char body[NV_BATCH_BYTES];size_t n;
         assert(nv_spool_read_pending(&q,body,sizeof body,&n));
@@ -114,6 +114,6 @@ int main(int argc,char **argv){
     assert(!close(rt)&&!close(sp)&&!close(proc));
     assert(!unlinkat(root,"runtime",AT_REMOVEDIR)&&!unlinkat(root,"spool",AT_REMOVEDIR)&&!unlinkat(root,"proc",AT_REMOVEDIR));
     assert(!close(root)&&!rmdir(path));
-    fprintf(stderr,"PASS integrated native core driver: ten collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
+    fprintf(stderr,"PASS integrated native core driver: eleven collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
     return 0;
 }

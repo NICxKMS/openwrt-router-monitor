@@ -6,6 +6,7 @@
 #include "service-roots.h"
 #include "package-graph.h"
 #include "routing.h"
+#include "services.h"
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -55,6 +56,17 @@ int main(int argc,char **argv){
         if(net>=0)close(net);
         if(sys>=0)close(sys);
         return ok&&reply(&r,sizeof r)?0:1;
+    }
+    if(argc==4&&!strcmp(argv[1],"services")){
+        struct nv_services s={0};
+#ifndef NV_CAPTURE_NO_UBUS
+        int init=directory(argv[3]);
+        bool ok=nv_capture_services(argv[2],init,&s);
+        if(init>=0)close(init);
+#else
+        bool ok=nv_boot_ms(&s.source_ms);
+#endif
+        return ok&&reply(&s,sizeof s)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"pressure")){
         int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");

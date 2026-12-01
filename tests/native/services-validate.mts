@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {observationSchema} from '../../packages/shared/src/v2/wire';
+const rows=readFileSync(0,'utf8').trim().split('\n').map(s=>observationSchema.parse(JSON.parse(s)));
+assert.equal(rows.length,3);
+assert.equal(rows[0].detail.services.dnsmasq,true);
+assert.equal(rows[0].detail.services.odhcpd,false);
+assert.equal(rows[0].detail.services.sysntpd,null);
+assert.equal(rows[0].detail.services.adguardhome,undefined);
+assert.equal(rows[0].detail.services['adblock-fast'],null);
+assert.equal(rows[1].status,'unavailable');
+assert.equal(rows[1].detail.services.firewall,null);
+assert.equal(rows[2].detail.services.firewall,false);
+assert.equal(rows[2].detail.services['adblock-fast'],false);
+console.log('PASS service status null/false distinction and policy-service checks through shared schema');

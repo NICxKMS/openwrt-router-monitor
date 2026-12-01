@@ -84,6 +84,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
             ok=nv_wire_routing(&md,r,d->wire,sizeof d->wire,&n);
             if(ok)result=publish(d,job,source,d->slow_publish,n);
         }else ok=false;
+    }else if(ok&&job->code==14&&len==sizeof(struct nv_services)){
+        const struct nv_services *s=data;source=s->source_ms;
+        if(sane_source(job,source)){
+            struct nv_meta md=meta(d,job,source,&proof);
+            ok=nv_wire_services(&md,s,d->wire,sizeof d->wire,&n);
+            if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
     }else ok=false;
     if(!ok)reset_baseline(d,job->code);
     if(result==NV_START_FATAL){d->loop.failed=true;nv_loop_stop(&d->loop);return;}
@@ -172,6 +179,12 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         char *args[]={(char *)d->src.helper,"routing",(char *)d->src.ubus_socket,path,(char *)d->src.net_class,NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_routing),child_done,d))return NV_START_ASYNC;
+        break;
+      }
+      case 14:{
+        char *args[]={(char *)d->src.helper,"services",(char *)d->src.ubus_socket,"/etc/init.d",NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_services),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 16:{
