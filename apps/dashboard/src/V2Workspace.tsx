@@ -192,13 +192,13 @@ function Credentials({id,deviceName,onRefresh,onRemoved}:{id:string;deviceName:s
 
 export default function V2Workspace({session}:{session:Session}){
  const [removedNotice,setRemovedNotice]=useState(''),[inventoryScope,setInventoryScope]=useState(0);
- const [refresh,setRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
+ const [refresh,setRefresh]=useState(0),[manualRefresh,setManualRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
  const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id,inventoryScope],[inventoryRefresh],true);
  // Device discovery is independent of page telemetry. Keep minute retries
  // for empty/error inventories, and revalidate on resume/manual/mutations.
  const needsDiscovery=!devices.data?.length||!!devices.error||!!devices.refreshError;
  const lastInventoryAt=useRef(0),lastPageAt=useRef(0);
- const refreshAll=()=>{lastInventoryAt.current=lastPageAt.current=Date.now();setInventoryRefresh(v=>v+1);setRefresh(v=>v+1);};
+ const refreshAll=()=>{lastInventoryAt.current=lastPageAt.current=Date.now();setInventoryRefresh(v=>v+1);setRefresh(v=>v+1);setManualRefresh(v=>v+1);};
  useEffect(()=>{
   if(paused)return;
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -239,9 +239,9 @@ export default function V2Workspace({session}:{session:Session}){
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
    {(!id||page==='Settings')?<Credentials key={id} id={id} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed}/>:<div key={id+page}>
     {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
-    {page==='History'&&<History id={id} ownerId={session.user.id} refreshBucket={refresh}/>}
-    {page==='Logs'&&<History id={id} ownerId={session.user.id} events refreshBucket={refresh}/>}
-    {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh}/>}
+    {page==='History'&&<History id={id} ownerId={session.user.id} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
+    {page==='Logs'&&<History id={id} ownerId={session.user.id} events manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
+    {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh} manualRefreshBucket={manualRefresh}/>}
     {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
     {page==='Alerts'&&<Alerts id={id} refresh={refresh}/>}
    </div>}

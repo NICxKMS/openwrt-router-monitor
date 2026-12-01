@@ -65,7 +65,7 @@ function Usage({value}:{value:Totals}){
 function initialMode(device:string):Mode{
  try{return localStorage.getItem('nicx-v2-usage:'+device)==='billing_cycle'?'billing_cycle':'calendar_month';}catch{return 'calendar_month';}
 }
-export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
+export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number}){
  const [mode,setMode]=useState<Mode>(()=>initialMode(deviceId));
  const [scope,setScope]=useState<TrafficScope>('combined');
  const [reference,setReference]=useState<string|null>(null);
@@ -82,7 +82,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
   const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
   if(data.scope!==scope||data.mode!==mode)throw new Error('Unexpected usage mode or traffic ledger scope');
   return {data,error:null};
- },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0],reference===null);
+ },[deviceId,mode,scope,reference,revision],[refresh,manualRefreshBucket,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope&&query.data.mode===mode?query.data:null;
  function chooseScope(next:TrafficScope){
   setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
