@@ -26,6 +26,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const diagComplete='20000000-0000-4000-8000-000000000002';
  const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
  const producerA='9007199254740993',producerB='9007199254740994';
+ let erased=false,eraseAttempts:unknown[]=[];
+ const eraseChallenge='50000000-0000-4000-8000-000000000003';
  let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
  const maxCounter='18446744073709551615';
  const hardwareDetail={hardware:{irq_rows:Array.from({length:24},(_,i)=>({irq:100+i,action:'DP_EXT_IRQ',counts:Array(8).fill(maxCounter),delta:Array(8).fill(null)})),irq_omitted:0,irq_invalid:0,irq_cpu_count:8,irq_window_s:null,irq_cpu_ids:[0,1,2,3,4,5,6,7]},conntrack_events:null,hardware_uptime_s:10};
@@ -45,7 +47,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   else if(path.includes('/rest/v1/')){
    paths.push(path);
    expect(r.headers()[r.method()==='POST'?'content-profile':'accept-profile']).toBe('monitor_v2');
-   if(path.endsWith('/devices'))data=[{id:device,name:'V2 fixture router'}];
+   if(path.endsWith('/devices')){const p=new URL(r.url()).searchParams;data=p.get('id')?(erased?null:{id:device}):erased?[]:[{id:device,name:'V2 fixture router'}];}
    else if(path.endsWith('/device_live')){
     const params=new URL(r.url()).searchParams;
     if(params.get('select')==='commit_revision::text,retention_epoch::text'){
@@ -130,6 +132,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    expect(Object.keys(body).sort()).toEqual(['credential_hash','expected_revision']);
    if(rotationBodies.length===1){credentialRevision=2;await route.abort();return;}
    expect(body).toEqual(rotationBodies[0]);data={ok:true,revision:'2'};
+  }
+  else if(path.endsWith('/prepare-erase'))data={device_id:device,challenge:eraseChallenge,revision:String(credentialRevision),expires_at:new Date(Date.now()+300000).toISOString()};
+  else if(path.endsWith('/erase')){
+   eraseAttempts.push(r.postDataJSON());
+   expect(r.postDataJSON()).toEqual({challenge:eraseChallenge,expected_revision:String(credentialRevision),confirmation:device});
+   erased=true;data={ok:true,device_id:device};
   }
   else if(path.endsWith('/enrollment'))data={token:'nxe_'+'a'.repeat(64),expires_at:now};
   await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
@@ -440,6 +448,24 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  }
  await page.evaluate(()=>{document.documentElement.style.zoom='';});
  await page.setViewportSize(original);
+ // Actual destructive operation is mocked against disposable fixture only.
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ const erase=page.getByRole('button',{name:'Review router deletion'});
+ await erase.click();
+ const erasePanel=page.getByRole('region',{name:'Confirm router deletion'});
+ await expect(erasePanel).toBeFocused();
+ await expect(page.getByRole('button',{name:'Permanently delete selected router'})).toBeDisabled();
+ await audit(page,'Deletion confirmation');
+ await page.getByRole('button',{name:'Cancel deletion'}).click();
+ await expect(erase).toBeFocused();
+ expect(eraseAttempts).toHaveLength(0);
+ await erase.click();
+ await page.getByLabel('Type the full device ID to confirm').fill(device);
+ await page.getByRole('button',{name:'Permanently delete selected router'}).click();
+ await expect(page.getByText('The selected router and its retained V2 database history were deleted.')).toBeVisible();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
+ await expect(page.getByRole('button',{name:'Overview',exact:true})).toBeDisabled();
+ expect(eraseAttempts).toHaveLength(1);
  expect(errors).toEqual([]);
 });
 
