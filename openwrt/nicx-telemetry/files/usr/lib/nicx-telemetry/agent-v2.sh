@@ -1084,7 +1084,9 @@ v2_failed_slow() {
 }
 v2_status() {
     local root="$1" lost=0 queued=0 ack=0 skipped=0 whole=0
-    local totals rejected
+    local totals rejected status_uptime rest
+    read -r status_uptime rest < /proc/uptime || return 1
+    case "$status_uptime" in ''|*[!0-9.]*)return 1;;esac
     totals=$(v2_coverage_read totals) || return 1
     read -r lost skipped rejected <<EOF
 $totals
@@ -1093,7 +1095,7 @@ EOF
     queued=$(du -sk "$STATE/spool");queued=${queued%%[!0-9]*}
     v2_uint "$lost" || lost=0;v2_uint "$ack" || ack=0;v2_uint "$queued" || queued=0
     whole=$(du -sk "$STATE");whole=${whole%%[!0-9]*};v2_uint "$whole" || whole=0
-    printf '{"running":true,"status_uptime_s":%s,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"queue_limit_bytes":%s,"state_bytes":%s,"state_limit_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"server_rejected_count":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$(awk '{print $1}' /proc/uptime)" "$boot_id" "$device_id" "$((queued*1024))" "$queue_limit" "$((whole*1024))" "$whole_state_limit" "$lost" "$skipped" "$rejected" "$ack" "${last_error:-}" > "$root/status.new" &&
+    printf '{"running":true,"status_uptime_s":%s,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"queue_limit_bytes":%s,"state_bytes":%s,"state_limit_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"server_rejected_count":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$status_uptime" "$boot_id" "$device_id" "$((queued*1024))" "$queue_limit" "$((whole*1024))" "$whole_state_limit" "$lost" "$skipped" "$rejected" "$ack" "${last_error:-}" > "$root/status.new" &&
       mv "$root/status.new" "$root/status.json"
 }
 
@@ -1311,7 +1313,7 @@ v2_after_upload() {
       kind=$(jsonfilter -i "$STATE/response" -e '@.request.kind' 2>/dev/null)
       [ ! -r "$STATE/diagnostic-seen" ] || read -r seen seen_file < "$STATE/diagnostic-seen"
       case "$seen_file" in ''|*[!0-9a-z_.-]*|*..*)seen='';;esac
-      if valid_uuid "$id" && { [ "$id" != "$seen" ] || [ ! -f "$STATE/spool/$seen_file" ]; };then
+      if v2_diagnostic_consent && valid_uuid "$id" && { [ "$id" != "$seen" ] || [ ! -f "$STATE/spool/$seen_file" ]; };then
         case "$kind" in system|ppe|edma)
           # One job file. Do not replace a job being collected.
           if [ ! -s "$STATE/diagnostic-job" ];then
@@ -1422,6 +1424,43 @@ v2_purge_diagnostics() {
     rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/diagnostic-job.new"
 }
 
+# Refresh saved opt-outs even when transport is paused or backlogged. The
+# parent alone owns queue mutation. Stop the sender before deleting any
+# selected body or diagnostic poll output; ambiguous delivery is covered
+# by the existing per-item deduplication, not an assumed failed upload.
+# A new opt-in requires a reload, so a running session cannot re-enable.
+v2_refresh_private_consent() {
+    local revoke_logs=0 revoke_diagnostics=0
+    if [ "$logs_enabled" = 1 ] && ! v2_log_consent;then revoke_logs=1;fi
+    if [ "$remote_v2_diagnostics" = 1 ] && ! v2_diagnostic_consent;then revoke_diagnostics=1;fi
+    [ "$revoke_logs$revoke_diagnostics" != 00 ] || return 0
+    if [ -n "$send_pid" ];then
+      terminate_roots "$send_pid"
+      wait "$send_pid" 2>/dev/null || :
+      send_pid=''
+    fi
+    if [ "$revoke_diagnostics" = 1 ];then
+      remote_v2_diagnostics=0
+      if [ "$slow_stream" = diagnostics ];then
+        terminate_roots "$slow_pid"
+        slow_pid='';slow_stream=''
+      fi
+      v2_purge_diagnostics && v2_system_capture_cleanup || return 1
+      rm -f "$STATE/diagnostic-poll" "$STATE/upload-response" || return 1
+      last_error=local_diagnostic_consent_changed
+    fi
+    if [ "$revoke_logs" = 1 ];then
+      logs_enabled=0
+      stop_logs || return 1
+      : > "$STATE/log-backlog-uncertain" || return 1
+      v2_purge_streams logs || return 1
+      last_error=local_log_consent_changed
+    fi
+    # If the original selection survived, preserve its recovery state.
+    [ -s "$STATE/pending" ] || recover_requested=0
+    backoff=5;next_send=0
+}
+
 v2_main() {
     # Use a separate RAM namespace, but share the agent kernel lock.
     local root="$STATE" last_error= last_http=0
@@ -1433,7 +1472,7 @@ v2_main() {
     v2_init || exit 1
     local whole_state_limit=$((buffer_kb*1024)) spool_ceiling=$queue_limit
     : > "$STATE/limits";: > "$STATE/policies"
-    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
+    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 next_consent=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
     while read -r stream sample publish min max points max_bytes class;do
       if v2_policy "$stream" "$sample" "$publish" "$min" "$max" >> "$STATE/policies";then
         read -r _ span step < "$STATE/schedule/$stream.policy"
@@ -1467,12 +1506,16 @@ v2_main() {
     if [ "$diagnostics_enabled" = 1 ] && [ "$(uget v2_remote_diagnostics)" = 1 ];then
       remote_v2_diagnostics=1
     else
-      v2_purge_diagnostics || exit 1
+      v2_purge_diagnostics && v2_system_capture_cleanup || exit 1
     fi
     v2_now;schedule_start_ms=$now_ms
     while :;do
       v2_evict_recover || exit 1
       v2_now;now=$now_ms
+      if [ "$now" -ge "$next_consent" ];then
+        v2_refresh_private_consent || exit 1
+        next_consent=$((now+5000))
+      fi
       if [ -n "$slow_pid" ] && ! kill -0 "$slow_pid" 2>/dev/null;then
         if wait "$slow_pid";then
           if [ "$slow_stream" = structural ];then v2_structural_finish;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture";v2_drop diagnostics; };else v2_finish_slow "$slow_stream" || v2_failed_slow "$slow_stream" || exit 1;fi

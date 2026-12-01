@@ -115,6 +115,51 @@ v2_seal 1 && v2_check_private_send telemetry || exit 208
         self.assertEqual(json.loads((self.state/'response').read_text())['error'],'local_log_consent_changed')
         self.assertEqual([i['stream'] for i in json.loads((self.state/'pending').read_text())['items']],['cpu'])
 
+    def test_idle_revocation_stops_private_workers_and_discards_only_private_records(self):
+        self.shell(r"""
+logs_enabled=1;remote_v2_diagnostics=1
+printf 'logs 60000 100 2048 n\ncritical 15000 16 2048 c\ndiagnostics 15000 2 16384 o\n' >> "$STATE/limits"
+v2_emit logs 1000 null valid ',"detail":{"severity":5,"service":"test","message":"private fixture"}' || exit 201
+v2_emit cpu 2000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 202
+now_ms=60000;v2_seal 1 || exit 203
+# The in-flight sender and private collector are supervised child processes.
+sleep 60 & send_pid=$!; sender=$send_pid
+sleep 60 & slow_pid=$!; collector=$slow_pid
+slow_stream=diagnostics
+sleep 60 & log_pid=$!; reader=$log_pid
+sleep 60 & logread_pid=$!
+sleep 60 & tick_pid=$!
+recover_requested=1;backoff=60;next_send=999999
+: > "$NICX_STATE/fixture-log-consent-off"
+: > "$NICX_STATE/fixture-consent-off"
+: > "$STATE/diagnostic-job"
+v2_refresh_private_consent || exit 204
+test "$logs_enabled$remote_v2_diagnostics" = 00 || exit 205
+test -z "$send_pid$slow_pid$log_pid$logread_pid$tick_pid" || exit 206
+! kill -0 "$sender" 2>/dev/null && ! kill -0 "$collector" 2>/dev/null && ! kill -0 "$reader" 2>/dev/null || exit 207
+test ! -e "$STATE/pending" && test ! -e "$STATE/diagnostic-job" || exit 208
+test "$recover_requested" = 0 && test "$next_send" = 0 || exit 209
+rm -f "$NICX_STATE/fixture-log-consent-off" "$NICX_STATE/fixture-consent-off"
+v2_refresh_private_consent || exit 210
+test "$logs_enabled$remote_v2_diagnostics" = 00 || exit 211
+v2_seal 1 || exit 212
+""")
+        self.assertEqual([i['stream'] for i in json.loads((self.state/'pending').read_text())['items']],['cpu'])
+        self.assertTrue((self.state/'log-backlog-uncertain').exists())
+
+    def test_idle_opt_out_preserves_unrelated_sealed_recovery(self):
+        self.shell(r"""
+logs_enabled=1;remote_v2_diagnostics=1
+v2_emit cpu 2000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 220
+now_ms=60000;v2_seal 1 || exit 221
+cp "$STATE/pending" "$STATE/fixture-original"
+recover_requested=1
+: > "$NICX_STATE/fixture-log-consent-off"
+v2_refresh_private_consent || exit 222
+cmp "$STATE/pending" "$STATE/fixture-original" || exit 223
+test "$recover_requested" = 1 || exit 224
+""")
+
     def test_slow_status_and_failure_marker(self):
         result=self.shell(r"""
 v2_slow_quality wifi '{"wifi":{"available":false,"radios":[]}}'

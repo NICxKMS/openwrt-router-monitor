@@ -41,6 +41,8 @@ jobs:
           NICX_AGENT_SAMPLE: ${{ runner.temp }}/nicx-agent-fixture.json
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:browser
+      - name: LuCI control center browser fixtures
+        run: node tests/router/luci-browser.cjs
       - name: V2 embedded database and targeted tests
         run: pnpm test:v2
       - name: Install native PostgreSQL test binaries
