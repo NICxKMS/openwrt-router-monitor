@@ -365,6 +365,15 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(self.sql(claim)),[])
         self.sql("set role authenticated;select monitor_v2.claim_notifications("+literal(self.owner)+",1)",role=False,error='permission denied')
 
+    def test_notification_capacity_serializes_concurrent_incidents(self):
+        d=literal(self.device)
+        self.sql(f"select monitor_v2.set_notification_enabled({literal(self.owner)},{d},true)")
+        self.sql(f"insert into monitor_v2.alert_incidents(device_id,metric,opened_at,resolved_at) select {d},'cpu',now(),now() from generate_series(1,255)")
+        self.race(f"insert into monitor_v2.alert_incidents(device_id,metric,opened_at) values({d},'cpu',now())",
+                  f"insert into monitor_v2.alert_incidents(device_id,metric,opened_at) values({d},'memory',now())")
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox where device_id={d}"),'256')
+        self.assertEqual(self.sql(f"select suppressed_count from monitor_v2.notification_enabled where device_id={d}"),'1')
+
     def test_maintenance_race_preserves_receipt_for_replay(self):
         batch = self.batch()
         ack = json.loads(self.sql(self.ingest(batch)))

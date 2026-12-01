@@ -42,6 +42,28 @@ class Collectors(unittest.TestCase):
         self.assertEqual(reports['cpu_code']['rows'][0]['code'],121)
         self.assertEqual(reports['qm']['rows'][1]['index'],8)
 
+    def test_qualcomm_v2_wire_round_trip(self):
+        import re
+        items=[]
+        for kind in ('edma','ppe'):
+            data=(ROOT/'tests/router/fixtures/qualcomm'/f'{kind}.txt').read_text()
+            parts=re.split(r'^--- (\w+) ---\s*$',data,flags=re.M)
+            sources={name:json.loads(self.run_awk(f'{kind}-snapshot.awk',body,source=name))
+                     for name,body in zip(parts[1::2],parts[2::2])}
+            items.append({'stream':'diagnostics','seq':len(items)+1,'policy_revision':1,
+                          'source_ms':20000,'interval_start_ms':None,'observed_at':None,
+                          'status':'valid','detail':{'kind':kind,
+                          'request_id':'11111111-1111-4111-8111-111111111111',
+                          'snapshot':{'started_uptime_s':10,'finished_uptime_s':20,'sources':sources}}})
+        result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "for(const i of JSON.parse(readFileSync(0,'utf8'))){observationSchema.parse(i);"
+            "observationSchema.parse({...i,detail:sanitizeCollectorDetail(i.stream,i.detail)});}"],
+            input=json.dumps(items),text=True,capture_output=True,cwd=ROOT,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_qualcomm_parsers_reject_malformed_and_prioritize_bounded_errors(self):
         def edma(text):return json.loads(self.run_awk('edma-snapshot.awk',text,source='tx_ring_stats'))
         valid='txdesc[31]:no_desc_avail = 18446744073709551615\ntxdesc[31]:tso_max_seg_exceed = 0\n'

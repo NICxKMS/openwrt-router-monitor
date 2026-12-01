@@ -302,6 +302,38 @@ queue_limit=$limit;v2_trim || exit 84
         self.assertEqual(int(self.shell('v2_total_loss').strip()),6)
 
 
+    def test_eviction_journal_recovers_before_ledger_commit(self):
+        self.shell(r"""
+v2_emit wifi 10000 null partial ',"detail":{}' || exit 220
+v2_coverage_apply(){ kill -KILL $$; }
+queue_limit=0;v2_trim
+""",crash=True)
+        self.assertTrue((self.state/'eviction-journal').exists())
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertFalse((self.state/'eviction-journal').exists())
+        self.assertFalse(list((self.state/'spool').glob('*')))
+
+    def test_eviction_journal_recovers_after_partial_delete(self):
+        self.shell(r"""
+v2_emit wifi 10000 null partial ',"detail":{}' || exit 221
+v2_emit wifi 20000 null partial ',"detail":{}' || exit 222
+rm(){
+  case "$*" in "-f $STATE/spool/"*)
+    command rm "$@" || return 1
+    kill -KILL $$;;
+  esac
+  command rm "$@"
+}
+queue_limit=0;v2_trim
+""",crash=True)
+        self.assertTrue((self.state/'eviction-journal').exists())
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertEqual(self.shell('v2_total_loss').strip(),'2')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'2')
+        self.assertFalse(list((self.state/'spool').glob('*')))
+
     def test_pressure_defers_optional_slots_but_not_core(self):
         result=self.shell(r'''
 printf 'pressure 60000 30000 0\nprocess_memory 120000 120000 0\n' > "$STATE/policies"

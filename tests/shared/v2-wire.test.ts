@@ -35,7 +35,7 @@ it('admits bounded event classes and rejects invalid severity, state kind and ev
  const log={...common,stream:'logs',detail:{severity:5,service:'kernel',message:'hello'}};
  const critical={...log,stream:'critical',detail:{...log.detail,severity:2}};
  const structural={...common,stream:'structural',detail:{kind:'timezone',payload:{zone:'Asia/Kolkata'}}};
- const diagnostic={...common,stream:'diagnostics',detail:{kind:'edma',request_id:id,snapshot:{rows:[]}}};
+ const diagnostic={...common,stream:'diagnostics',detail:{kind:'edma',request_id:id,snapshot:{status:'unavailable_or_oversize'}}};
  expect(batchV2Schema.safeParse({...batch,items:[log,critical,structural,diagnostic]}).success).toBe(true);
  for(const bad of [{...critical,detail:log.detail},{...structural,detail:{kind:'unknown',payload:{}}},{...diagnostic,interval_start_ms:0},{...log,status:'skipped'}])
   expect(observationSchema.safeParse(bad).success).toBe(false);
@@ -206,4 +206,22 @@ it('enforces bounded structural inventory, capabilities and dependency metadata'
  const sqm={sqm_config:{queue_count:1,reported_count:1,queues:[{section:'@queue[0]',interface:'wan',enabled:true,ingress_kbps:27000,egress_kbps:26000,qdisc:'cake',script:'piece_of_cake.qos'}]},sqm_config_status:'observed'};
  expect(observationSchema.safeParse(item('sqm_config',sqm)).success).toBe(true);
  expect(observationSchema.safeParse(item('sqm_config',{...sqm,sqm_config_status:'unavailable'})).success).toBe(false);
+});
+
+it('accepts only source-matched bounded Qualcomm diagnostic projections',()=>{
+ const good={...base,stream:'diagnostics',interval_start_ms:null,detail:{kind:'edma',request_id:id,snapshot:{started_uptime_s:1,finished_uptime_s:2,sources:{
+ rx_ring_stats:{status:'observed',total_rows:1,rows:[{scope:'rxfill',index:4,counters:{alloc_failed:'18446744073709551615',page_alloc_failed:'0'}}]},
+ tx_ring_stats:{status:'unavailable',rows:[]},err_stats:{status:'unavailable',rows:[]}}}}};
+ expect(observationSchema.safeParse(good).success).toBe(true);
+ const bad=structuredClone(good);bad.detail.snapshot.sources.rx_ring_stats.rows[0].counters.alloc_failed='192.168.0.1';
+ expect(observationSchema.safeParse(bad).success).toBe(false);
+ for(const change of [{scope:'txdesc'},{index:256},{counters:{alloc_failed:'0',secret:'1'}},{counters:{alloc_failed:'0'}}]){
+  const v=structuredClone(good);
+  Object.assign(v.detail.snapshot.sources.rx_ring_stats.rows[0],change);
+  expect(observationSchema.safeParse(v).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...good,detail:{...good.detail,kind:'system'}}).success).toBe(false);
+ expect(observationSchema.safeParse({...good,detail:{...good.detail,snapshot:{raw:'private config'}}}).success).toBe(false);
+ const system={...good,detail:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10}}};
+ expect(observationSchema.safeParse(system).success).toBe(true);
 });

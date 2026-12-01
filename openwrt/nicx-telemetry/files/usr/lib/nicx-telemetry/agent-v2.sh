@@ -126,12 +126,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/log-dropped" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/log-dropped" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -178,8 +178,8 @@ v2_init() {
         : > "$STATE/coverage.new" && mv "$STATE/coverage.new" "$STATE/coverage.tsv" || return 1
       fi
     fi
-    rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" || return 1
-    v2_failure_recover
+    rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" "$STATE/eviction-journal.new" || return 1
+    v2_failure_recover && v2_evict_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -272,28 +272,61 @@ v2_choose_slow() {
     done < "$STATE/policies"
     [ -n "$slow_choice" ]
 }
+# A published eviction plan is an irrevocable local discard decision.
+# Count the entire plan once, then delete it. No new seal may include
+# journaled files. Restart completes the same plan before collection.
+v2_evict_recover() {
+    local event file name
+    [ -e "$STATE/eviction-journal" ] || return 0
+    {
+      read -r event || return 1
+      valid_uuid "$event" || return 1
+      while IFS= read -r name;do
+        # Journal contains basenames only, and only spool identities.
+        case "$name" in *[!0-9a-z_.]*|.*|*..*)return 1;;esac
+        case "$name" in ?????????????.*.?????????????.[onkac]);;*)return 1;;esac
+        v2_file_stream "$name"
+        printf '%s 1\n' "$file_stream" || return 1
+      done
+    } < "$STATE/eviction-journal" > "$STATE/coverage-delta" || return 1
+    read -r event < "$STATE/eviction-journal" || return 1
+    v2_coverage_apply evicted "$event" < "$STATE/coverage-delta" || return 1
+    {
+      read -r event
+      while IFS= read -r name;do
+        rm -f "$STATE/spool/$name" || return 1
+      done
+    } < "$STATE/eviction-journal" || return 1
+    rm -f "$STATE/coverage-delta" "$STATE/eviction-journal"
+}
+v2_evict_plan() {
+    local event file
+    [ ! -e "$STATE/eviction-journal" ] || return 1
+    read -r event < /proc/sys/kernel/random/uuid || return 1
+    {
+      printf '%s\n' "$event" || return 1
+      while IFS= read -r file;do
+        [ -f "$file" ] || return 1
+        printf '%s\n' "${file##*/}" || return 1
+      done
+    } > "$STATE/eviction-journal.new" || return 1
+    mv "$STATE/eviction-journal.new" "$STATE/eviction-journal" || return 1
+    v2_evict_recover
+}
 v2_trim() {
     # Reserve space for the sealed body separately. Never evict a selected file.
     local usage file
+    v2_evict_recover || return 1
     usage=$(du -sk "$STATE/spool") || return 1;usage=${usage%%[!0-9]*};v2_uint "$usage" || return 1
     [ "$((usage*1024))" -gt "$queue_limit" ] || return 0
-    local pinned=/dev/null file_stream
+    local pinned=/dev/null
     [ ! -s "$STATE/pending" ] || pinned="$STATE/selected"
     du -ak "$STATE/spool" > "$STATE/v2-queue-sizes" || return 1
-    # Build eviction plan in AWK from the same allocation snapshot.
     LC_ALL=C awk -v root="$STATE/spool" -v limit="$queue_limit" -v pinned="$pinned" -f "$LIB/v2-queue-evict.awk" "$STATE/v2-queue-sizes" > "$STATE/v2-queue-evict" || return 1
-    : > "$STATE/coverage-delta" || return 1
-    while IFS= read -r file;do
-      if rm -f "$file";then
-        v2_file_stream "$file"
-        printf '%s 1\n' "$file_stream" >> "$STATE/coverage-delta" || return 1
-      else break;fi
-    done < "$STATE/v2-queue-evict"
-    rm -f "$STATE/v2-queue-sizes" "$STATE/v2-queue-evict"
-    if [ -s "$STATE/coverage-delta" ];then
-      v2_coverage_apply evicted < "$STATE/coverage-delta" || return 1
+    if [ -s "$STATE/v2-queue-evict" ];then
+      v2_evict_plan < "$STATE/v2-queue-evict" || return 1
     fi
-    rm -f "$STATE/coverage-delta"
+    rm -f "$STATE/v2-queue-sizes" "$STATE/v2-queue-evict"
     usage=$(du -sk "$STATE/spool") || return 1;usage=${usage%%[!0-9]*}
     v2_uint "$usage" && [ "$((usage*1024))" -le "$queue_limit" ]
 }
@@ -311,6 +344,7 @@ v2_state_budget() {
 v2_emit() {
     # stream, actual source_ms, interval start/null, status, typed/detail JSON tail.
     local stream="$1" source="$2" start="$3" quality="$4" tail="$5"
+    v2_evict_recover || return 1
     local span max_points max_bytes class due target limit_row cost
     limit_row=$(awk -v s="$stream" '$1==s{print $2,$3,$4,$5;exit}' "$STATE/limits")
     set -- $limit_row;[ "$#" -eq 4 ] || return 1
@@ -333,11 +367,14 @@ v2_emit() {
     # Never let the caller count that same loss again. If trim itself failed
     # before evicting the new record, discard only that unpinned record.
     if ! v2_trim && [ -f "$STATE/spool/$target" ];then
-      rm -f "$STATE/spool/$target" && v2_coverage_add "$stream" evicted || return 1
+      # Do not create a second plan over an unfinished first plan.
+      [ ! -e "$STATE/eviction-journal" ] || return 0
+      printf '%s\n' "$STATE/spool/$target" | v2_evict_plan || { [ -e "$STATE/eviction-journal" ] && return 0;return 1; }
     fi
     return 0
 }
 v2_seal() {
+    v2_evict_recover || return 1
     [ ! -s "$STATE/pending" ] || return 0
     local file due batch_id count=0 row item_limit=128 heartbeat="${1:-0}"
     if [ "$heartbeat" != 1 ];then
@@ -1034,6 +1071,7 @@ v2_main() {
     fi
     v2_now;schedule_start_ms=$now_ms
     while :;do
+      v2_evict_recover || exit 1
       v2_now;now=$now_ms
       if [ -n "$slow_pid" ] && ! kill -0 "$slow_pid" 2>/dev/null;then
         if wait "$slow_pid";then

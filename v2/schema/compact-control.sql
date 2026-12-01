@@ -100,7 +100,8 @@ create policy alert_incidents_owner on monitor_v2.alert_incidents for select to 
 -- Event identity is the incident plus its transition; no copied message,
 -- token or destination is persisted. Lease UUID fences stale completions.
 create table monitor_v2.notification_enabled(
- device_id uuid primary key references monitor_v2.devices(id) on delete cascade
+ device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
+ suppressed_count bigint not null default 0 check(suppressed_count>=0)
 );
 create table monitor_v2.notification_outbox(
  device_id uuid not null,incident_id uuid not null,event text not null check(event in ('opened','resolved')),
@@ -117,17 +118,17 @@ create index notification_ready on monitor_v2.notification_outbox(device_id,avai
 alter table monitor_v2.notification_enabled enable row level security;
 alter table monitor_v2.notification_outbox enable row level security;
 revoke all on monitor_v2.notification_enabled,monitor_v2.notification_outbox from public,anon,authenticated,service_role;
-grant select,insert,delete on monitor_v2.notification_enabled to service_role;
+grant select,insert,update,delete on monitor_v2.notification_enabled to service_role;
 grant select,insert,update,delete on monitor_v2.notification_outbox to service_role;
 create function monitor_v2.set_notification_enabled(p_owner uuid,p_device uuid,p_enabled boolean) returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
 begin
  if p_enabled is null then raise exception 'invalid notification setting' using errcode='22023';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
- perform 1 from monitor_v2.credentials where device_id=p_device for update;
- if not found then raise exception 'credential not found' using errcode='22023';end if;
+ perform 1 from monitor_v2.credentials where device_id=p_device and (not p_enabled or not revoked) for update;
+ if not found then raise exception 'credential not found or revoked' using errcode='22023';end if;
  if p_enabled then
-  insert into monitor_v2.notification_enabled values(p_device) on conflict do nothing;
+  insert into monitor_v2.notification_enabled(device_id) values(p_device) on conflict do nothing;
  else
   delete from monitor_v2.notification_enabled where device_id=p_device;
   delete from monitor_v2.notification_outbox where device_id=p_device;
@@ -137,10 +138,24 @@ create function monitor_v2.queue_notification() returns trigger
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare event_name text; at_time timestamptz;
 begin
- if not exists(select 1 from monitor_v2.notification_enabled e join monitor_v2.credentials c using(device_id) where e.device_id=new.device_id and not c.revoked) then return new;end if;
+ -- Serialize admission per enabled device, including concurrent incidents.
+ perform 1 from monitor_v2.notification_enabled e join monitor_v2.credentials c using(device_id)
+ where e.device_id=new.device_id and not c.revoked for update of e;
+ if not found then return new;end if;
  if tg_op='INSERT' then event_name:='opened';at_time:=new.opened_at;
  elsif old.resolved_at is null and new.resolved_at is not null then event_name:='resolved';at_time:=new.resolved_at;
  else return new;end if;
+ -- Do not send orphan resolutions for incidents opened before opt-in,
+ -- after opening expiry, or after an opening was suppressed at capacity.
+ if event_name='resolved' and not exists(select 1 from monitor_v2.notification_outbox
+  where device_id=new.device_id and incident_id=new.id and event='opened') then
+  update monitor_v2.notification_enabled set suppressed_count=least(suppressed_count,9223372036854775806)+1 where device_id=new.device_id;
+  return new;
+ end if;
+ if (select count(*) from monitor_v2.notification_outbox where device_id=new.device_id)>=256 then
+  update monitor_v2.notification_enabled set suppressed_count=least(suppressed_count,9223372036854775806)+1 where device_id=new.device_id;
+  return new;
+ end if;
  insert into monitor_v2.notification_outbox(device_id,incident_id,event,created_at,available_at)
  values(new.device_id,new.id,event_name,at_time,at_time) on conflict do nothing;
  return new;
@@ -159,6 +174,11 @@ begin
   where d.owner_id=p_owner and not c.revoked and n.created_at>=ts-interval '2 days'
     and n.delivered_at is null and n.failed_at is null and n.attempts<5 and n.available_at<=ts
     and (n.lease_until is null or n.lease_until<=ts)
+    -- Resolution waits until its opening is terminal. A failed opening
+    -- may have reached the provider; the resolution still carries context.
+    and (n.event='opened' or not exists(select 1 from monitor_v2.notification_outbox o
+      where o.device_id=n.device_id and o.incident_id=n.incident_id and o.event='opened'
+        and o.delivered_at is null and o.failed_at is null))
   order by n.created_at,n.device_id,n.incident_id,n.event
   limit p_limit for update of n skip locked
  ), leased as (

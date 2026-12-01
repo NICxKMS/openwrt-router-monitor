@@ -1154,3 +1154,26 @@ test('notification outbox is opt-in, deduplicated, owner-scoped, bounded and lea
  await q('select monitor_v2.change_credential($1,$2,null)',[owner,d]);
  assert.equal((await q('select count(*)::int n from monitor_v2.notification_enabled where device_id=$1',[d]))[0].n,0);
 });
+
+test('notification queue caps retained transitions and prevents early resolution claims',async()=>{
+ const d=uuid(),a=uuid(),b=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'bounded notifications')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ await q("insert into monitor_v2.alert_incidents(device_id,id,metric,opened_at) values($1,$2,'cpu',now())",[d,a]);
+ await q('select monitor_v2.set_notification_enabled($1,$2,true)',[owner,d]);
+ await q('update monitor_v2.alert_incidents set resolved_at=now() where device_id=$1 and id=$2',[d,a]);
+ await q("insert into monitor_v2.alert_incidents(device_id,id,metric,opened_at) values($1,$2,'cpu',now())",[d,b]);
+ await q('update monitor_v2.alert_incidents set resolved_at=now() where device_id=$1 and id=$2',[d,b]);
+ const claim=async()=>(await q('select monitor_v2.claim_notifications($1,10) result',[owner]))[0].result;
+ const [first,...rest]=await claim();
+ assert.equal(first.event,'opened');assert.equal(first.incident_id,b);assert.equal(rest.length,0);
+ assert.deepEqual(await claim(),[]);
+ await q('select monitor_v2.finish_notification($1,$2,$3,$4,true)',[d,b,'opened',first.lease_id]);
+ assert.equal((await claim())[0].event,'resolved');
+ await q("insert into monitor_v2.alert_incidents(device_id,metric,opened_at,resolved_at) select $1,'cpu',now(),now() from generate_series(1,300)",[d]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.notification_outbox where device_id=$1',[d]))[0].n,256);
+ assert.equal(String((await q('select suppressed_count from monitor_v2.notification_enabled where device_id=$1',[d]))[0].suppressed_count),'47');
+ await q('select monitor_v2.set_notification_enabled($1,$2,false)',[owner,d]);
+ assert.deepEqual(await claim(),[]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.notification_outbox where device_id=$1',[d]))[0].n,0);
+});
