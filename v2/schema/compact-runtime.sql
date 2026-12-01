@@ -89,7 +89,7 @@ create table monitor_v2.observations(
  source_ms bigint not null check(source_ms between 0 and 10000000000000),
  interval_start_ms bigint check(interval_start_ms>=0 and interval_start_ms<source_ms),
  policy_revision bigint not null check(policy_revision between 0 and 9007199254740991),
- observed_at timestamptz,effective_at timestamptz not null,
+ interval_start_at timestamptz,observed_at timestamptz,effective_at timestamptz not null,
  clock_quality smallint not null check(clock_quality in (1,2)),
  status smallint not null check(status between 1 and 5),
  receipt_key bigint not null,detail_offset smallint check(detail_offset between 0 and 127),
@@ -106,6 +106,7 @@ create table monitor_v2.observations(
  primary key(producer_key,stream_id,seq),
  foreign key(producer_key,receipt_key) references monitor_v2.receipts(producer_key,id),
  check(clock_quality<>2 or observed_at is not null),
+ check(interval_start_at is null or stream_id=3),
  check(stream_id=1 or (cpu_pct is null and load1 is null)),
  check(stream_id=2 or (mem_total_kb is null and mem_available_kb is null)),
  check(stream_id=3 or (rx_bytes_delta is null and tx_bytes_delta is null)),
@@ -170,4 +171,4 @@ create policy traffic_owner on monitor_v2.traffic_intervals for select to authen
 -- Fingerprints are internal. Grant only the columns needed for readable
 -- history; owners cannot inspect hashes through direct table access.
 revoke select on monitor_v2.observations from authenticated;
-grant select(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,block_key,structural_id,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta) on monitor_v2.observations to authenticated;
+grant select(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,interval_start_at,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,block_key,structural_id,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta) on monitor_v2.observations to authenticated;

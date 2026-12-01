@@ -43,6 +43,7 @@ import { Enrollment } from './components/Enrollment';
 
 // Load detailed route groups only when the user visits them; chart rendering
 // remains independently lazy. No new dependencies or data subscriptions.
+const V2Workspace=lazy(()=>import('./V2Workspace'));
 const CPU=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.CPU})));
 const Memory=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.Memory})));
 const NetworkPage=lazy(()=>import('./pages/Telemetry').then(m=>({default:m.Network})));
@@ -87,6 +88,7 @@ function readPage() {
 }
 
 export default function AuthenticatedWorkspace({session}:{session:Session}) {
+  if(import.meta.env.VITE_EXPERIMENTAL_V2==='1')return <V2Workspace session={session}/>;
   return <MonitorProvider session={session}><Shell /></MonitorProvider>;
 }
 

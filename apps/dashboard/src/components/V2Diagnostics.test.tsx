@@ -10,7 +10,7 @@ const job={id,kind:'system',expires_at:'2026-11-30T18:40:00Z'};
 const completed={...job,created_at:'2026-11-30T18:30:00Z',status:'completed',completed_at:'2026-11-30T18:31:00Z',producer_key:'2',result_seq:4};
 afterEach(()=>{cleanup();vi.resetAllMocks();});
 it('loads only request metadata initially and fetches result on demand',async()=>{
- vi.mocked(ownerApi).mockImplementation(async url=>url===path?[completed]:{kind:'system',request_id:id,snapshot:{fixture:42}});
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[completed]}:{result:{kind:'system',request_id:id,snapshot:{fixture:42}}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
  const view=await screen.findByRole('button',{name:'View result'});
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
@@ -26,7 +26,7 @@ it('retries the same request identity after an ambiguous failure',async()=>{
    if(sent.length===1)throw new Error('network failure');
    return {...job,...body as object};
   }
-  return [];
+  return {requests:[]};
  });
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
  const submit=await screen.findByRole('button',{name:'Request snapshot'});

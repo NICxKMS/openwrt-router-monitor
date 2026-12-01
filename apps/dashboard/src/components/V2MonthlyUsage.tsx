@@ -35,7 +35,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
  const [reference,setReference]=useState<string|null>(null);
  const [revision,setRevision]=useState<string|null>(null);
  const [refresh,setRefresh]=useState(0);
- const [edit,setEdit]=useState<{day:number;zone:string;revision:string}|null>(null);
+ const [edit,setEdit]=useState<{day:number;zone:string;revision:string;quota:string}|null>(null);
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const query=useQuery(async signal=>{
@@ -53,7 +53,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
   if(!edit||saving)return;
   setSaving(true);setError('');
   try{
-   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,start_day:edit.day,timezone:edit.zone},'PUT');
+   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:summary?.quota_gb!=null?{quota_gb:null}:{})},'PUT');
    setEdit(null);setReference(null);setRevision(null);setRefresh(v=>v+1);
   }catch(e){setError(actionError(e));setRefresh(v=>v+1);setEdit(null);}
   finally{setSaving(false);}
@@ -72,15 +72,17 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
      <Button disabled={saving||!!edit||reference===null} onClick={()=>{setReference(null);setRevision(null);}}>Current period</Button>
     </div>
     <Usage value={summary.current}/>
+    {mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
     <div className="previous-billing"><span>Previous period ({summary.previous_start_date} → {summary.start_date})</span><strong>{decimalGB(combined(summary.previous.rx_bytes_exact,summary.previous.tx_bytes_exact))}</strong></div>
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}.</p>}
     <p className="small muted">Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
-    {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision});}}>Edit billing settings</Button>}
+    {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.quota_gb?.toString()??""});}}>Edit billing settings</Button>}
    </>}
   </QueryState>
   {edit&&<form onSubmit={e=>{e.preventDefault();void save();}}>
    <label>Billing start day <input type="number" min={1} max={31} step={1} required value={edit.day} disabled={saving} onChange={e=>setEdit({...edit,day:e.currentTarget.valueAsNumber})}/></label>
    <label>Billing timezone <input required maxLength={128} value={edit.zone} disabled={saving} onChange={e=>setEdit({...edit,zone:e.currentTarget.value})}/></label>
+   <label>ISP billing quota (GB, optional) <input type="number" min={1} max={100000} step={1} value={edit.quota} disabled={saving} onChange={e=>setEdit({...edit,quota:e.currentTarget.value})}/></label>
    <Button type="submit" disabled={saving||!Number.isInteger(edit.day)||edit.day<1||edit.day>31||!edit.zone.trim()}>Save billing settings</Button>
    <Button type="button" disabled={saving} onClick={()=>setEdit(null)}>Cancel</Button>
   </form>}

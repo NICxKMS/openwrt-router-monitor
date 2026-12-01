@@ -18,7 +18,8 @@
     "build": "pnpm --filter @nicx/dashboard build && pnpm --filter @nicx/worker build",
     "estimate": "node --import tsx scripts/estimate.ts",
     "preflight": "node --import tsx scripts/preflight.mjs",
-    "test:browser": "playwright test -c tests/browser/playwright.config.ts"
+    "test:browser": "playwright test -c tests/browser/playwright.config.ts",
+    "test:browser:v2": "playwright test -c tests/browser/playwright-v2.config.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

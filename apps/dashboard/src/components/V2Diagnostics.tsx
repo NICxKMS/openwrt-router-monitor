@@ -7,7 +7,7 @@ import {Button,Card,QueryState} from './ui/primitives';
 type Kind='system'|'ppe'|'edma';
 const labels={system:'System',ppe:'Qualcomm PPE',edma:'Qualcomm EDMA'};
 function Result({deviceId,id,revision}:{deviceId:string;id:string;revision:number}){
- const q=useQuery(async signal=>({data:diagnosticResult.parse(await ownerApi('/api/v2/devices/'+deviceId+'/diagnostic-requests/'+id,undefined,'GET',signal)),error:null}),[deviceId,id],[revision]);
+ const q=useQuery(async signal=>({data:diagnosticResult.parse((await ownerApi('/api/v2/devices/'+deviceId+'/diagnostic-requests/'+id,undefined,'GET',signal)).result),error:null}),[deviceId,id],[revision]);
  return <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
   {q.data?<pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'32rem',overflow:'auto'}}>{JSON.stringify(q.data.snapshot,null,2)}</pre>:<p className="small muted">No retained result. The snapshot may have expired.</p>}
  </QueryState>;
@@ -19,8 +19,9 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
  const [pending,setPending]=useState<{id:string;kind:Kind}|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
+ const [cancelBusy,setCancelBusy]=useState<string|null>(null);
  const [opened,setOpened]=useState<string|null>(null);
- const q=useQuery(async signal=>({data:diagnosticRequests.parse(await ownerApi(path,undefined,'GET',signal)),error:null}),[deviceId],[refreshBucket,revision]);
+ const q=useQuery(async signal=>({data:diagnosticRequests.parse((await ownerApi(path,undefined,'GET',signal)).requests),error:null}),[deviceId],[refreshBucket,revision]);
  const outstanding=q.data?.some(r=>r.status==='pending'||r.status==='claimed');
  async function submit(){
   if(busy)return;
@@ -31,6 +32,13 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   try{diagnosticJob.parse(await ownerApi(path,job,'POST'));setPending(null);}
   catch(e){setError(actionError(e));}
   finally{setBusy(false);setRevision(v=>v+1);}
+ }
+ async function cancel(id:string){
+  if(cancelBusy)return;
+  setCancelBusy(id);setError('');
+  try{await ownerApi(path+'/'+id+'/cancel');}
+  catch(e){setError(actionError(e));}
+  finally{setCancelBusy(null);setRevision(v=>v+1);}
  }
  return <Card title="Diagnostic requests" description="Read-only snapshots. Requires local diagnostics and V2 remote diagnostics opt-in. Requests expire after ten minutes.">
   <form onSubmit={e=>{e.preventDefault();void submit();}}>
@@ -45,7 +53,7 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
    {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><div key={r.id} className="stack">
     <div><strong>{labels[r.kind]}</strong> · {r.status} · <time dateTime={r.created_at}>{new Date(r.created_at).toLocaleString()}</time></div>
-    {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {new Date(r.expires_at).toLocaleString()}</p>}
+    {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {new Date(r.expires_at).toLocaleString()} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
     {r.status==='completed'&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'View result'}</Button>}
     {opened===r.id&&r.status==='completed'&&<Result deviceId={deviceId} id={r.id} revision={revision}/>}
    </div>)}

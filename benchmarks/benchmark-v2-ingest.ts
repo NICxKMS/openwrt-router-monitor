@@ -26,7 +26,7 @@ function observation(stream:StreamId,slot:number):ObservationV2{
  switch(stream){
   case 'cpu':raw={...base,interval_start_ms:slot>=10000?slot-9999:null,values:{cpu_pct:slot>=10000?(seq%83):null,load1:0.1+seq%10/10},detail:{cpu:{...detail.cpu,fixture_counter:seq}}};break;
   case 'memory':raw={...base,values:{mem_total_kb:444272,mem_available_kb:140000-seq%2000},detail:{slab_kb:fixture.slab_kb??0,cached_kb:fixture.cached_kb??0}};break;
-  case 'traffic':raw={...base,interval_start_ms:slot>=10000?slot-9999:null,status:slot>=10000?'valid':'partial',values:{rx_bytes_delta:slot>=10000?String(seq*307):null,tx_bytes_delta:slot>=10000?String(seq*91):null},detail:{interfaces:fixture.interfaces.map((v:Record<string,unknown>)=>({...v,rx_bytes:String(13542333793+seq*307),tx_bytes:String(13542333793+seq*91)}))}};break;
+  case 'traffic':raw={...base,interval_start_at:slot>=10000?new Date(epoch+slot-9999).toISOString():null,interval_start_ms:slot>=10000?slot-9999:null,status:slot>=10000?'valid':'partial',values:{rx_bytes_delta:slot>=10000?String(seq*307):null,tx_bytes_delta:slot>=10000?String(seq*91):null},detail:{interfaces:fixture.interfaces.map((v:Record<string,unknown>)=>({...v,rx_bytes:String(13542333793+seq*307),tx_bytes:String(13542333793+seq*91)}))}};break;
   case 'temperature':raw={...base,values:{temp_c:48+seq%10/10}};break;
   case 'pressure':raw={...base,detail:{...subset('memory_activity','softnet'),fixture_counter:seq}};break;
   case 'wifi':raw={...base,detail:{stations:Array.from({length:6},(_,i)=>({id:'fixture-'+i,signal:-40-i-seq%8,rx_rate:1200-i*10,tx_rate:600+i*10,rx_bytes:String(seq*341+i),tx_bytes:String(seq*211+i),retries:seq%17}))}};break;
@@ -46,7 +46,7 @@ function observation(stream:StreamId,slot:number):ObservationV2{
 }
 try{
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
- for(const file of compact?['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-ingest.sql','compact-reclaim.sql']:['foundation.sql','ingest.sql','reclaim.sql'])await db.exec(readFileSync(new URL('../v2/schema/'+file,import.meta.url),'utf8'));
+ for(const file of compact?['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql']:['foundation.sql','ingest.sql','reclaim.sql'])await db.exec(readFileSync(new URL('../v2/schema/'+file,import.meta.url),'utf8'));
  await q('insert into auth.users values($1)',[owner]);
  await q("insert into monitor_v2.devices values($1,$2,'benchmark')",[device,owner]);
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,token]);

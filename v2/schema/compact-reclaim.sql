@@ -130,7 +130,8 @@ begin
  if not found then return jsonb_build_object('busy',true);end if;
  select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1;
  if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1;end if;
- if d is not null then result:=monitor_v2.reclaim(d,5000);end if;
+ delete from monitor_v2.enrollment_codes where expires_at<statement_timestamp() and owner_id in (select owner_id from monitor_v2.enrollment_codes where expires_at<statement_timestamp() order by expires_at limit 500);
+ if d is not null then result:=monitor_v2.reclaim(d,5000);perform monitor_v2.maintain_alerts(d,statement_timestamp());end if;
  select coalesce(sum(pg_total_relation_size(c.oid)),0)::bigint into allocation
  from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='monitor_v2' and c.relkind='r';
  update monitor_v2.storage_health set allocated_bytes=allocation,measured_at=statement_timestamp() where singleton;

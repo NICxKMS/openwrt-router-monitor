@@ -29,7 +29,7 @@ before(async()=>{
  db=new PGlite();
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
  await q('insert into auth.users values($1),($2)',[owner,other]);
- for(const file of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-ingest.sql','compact-reclaim.sql'])await db.exec(readFileSync(new URL('../../v2/schema/'+file,import.meta.url),'utf8'));
+ for(const file of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql'])await db.exec(readFileSync(new URL('../../v2/schema/'+file,import.meta.url),'utf8'));
  await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,token]);
 });
@@ -129,9 +129,9 @@ test('billing retains exact contained sums and separately reports boundary and c
  const end=new Date(Math.floor(date.getTime()/900000)*900000);
  const observedAt=ms=>new Date(+end+ms).toISOString();
  const items=[
-  {...traffic(1,0,10000,'100','0'),observed_at:observedAt(-2000)},
-  {...traffic(2,10000,20000,'40','50'),observed_at:observedAt(8000)},
-  {...traffic(3,20000,30000,'60',null),observed_at:observedAt(18000)},
+  {...traffic(1,0,10000,'100','0'),observed_at:observedAt(-2000),interval_start_at:observedAt(-12000)},
+  {...traffic(2,10000,20000,'40','50'),observed_at:observedAt(8000),interval_start_at:observedAt(-2000)},
+  {...traffic(3,20000,30000,'60',null),observed_at:observedAt(18000),interval_start_at:observedAt(8000)},
   traffic(4,30000,40000,'99',null),
  ];
  const batch=envelope(items,{boot_id:b,producer_id:g});
@@ -677,4 +677,132 @@ test('diagnostics reject retired claims and expired jobs; active generation may 
  assert.deepEqual(await poll(next),{request:null});
  const status=(await q('select monitor_v2.diagnostic_status($1) result',[device]))[0].result;
  assert.equal(status.find(x=>x.id===id).status,'expired');
+});
+
+test('V2 enrollment is one-use, owner-bound, expiring and rotates credentials atomically',async()=>{
+ const id=uuid(),code='d'.repeat(64),key='e'.repeat(64),replacement='f'.repeat(64);
+ await q("select monitor_v2.issue_enrollment($1,$2,'V2 enrollment fixture')",[owner,code]);
+ const result=(await q('select monitor_v2.enroll_device($1,$2,$3) result',[code,key,id]))[0].result;
+ assert.equal(result.device_id,id);
+ await assert.rejects(q('select monitor_v2.enroll_device($1,$2,$3)',[code,key,uuid()]),/invalid credential/);
+ assert.equal((await q('select owner_id from monitor_v2.devices where id=$1',[id]))[0].owner_id,owner);
+ await assert.rejects(q('select monitor_v2.change_credential($1,$2,$3)',[other,id,replacement]),/device not owned/);
+ await q('select monitor_v2.check_credential($1,$2)',[key,id]);
+ await q('select monitor_v2.change_credential($1,$2,$3)',[owner,id,replacement]);
+ await assert.rejects(q('select monitor_v2.check_credential($1,$2)',[key,id]),/invalid credential/);
+ await q('select monitor_v2.check_credential($1,$2)',[replacement,id]);
+ await q('select monitor_v2.change_credential($1,$2,null)',[owner,id]);
+ await assert.rejects(q('select monitor_v2.check_credential($1,$2)',[replacement,id]),/invalid credential/);
+ await q("select monitor_v2.issue_enrollment($1,$2,'expired')",[other,code]);
+ await q("update monitor_v2.enrollment_codes set expires_at=now()-interval '1 second' where owner_id=$1",[other]);
+ await assert.rejects(q('select monitor_v2.enroll_device($1,$2,$3)',[code,key,uuid()]),/expired enrollment/);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ await assert.rejects(q('select * from monitor_v2.enrollment_codes'),/permission denied/);
+ await assert.rejects(q('select monitor_v2.change_credential($1,$2,$3)',[owner,id,key]),/permission denied/);
+});
+test('sustained alerts use source order, gaps, hysteresis and idempotent rule saves',async()=>{
+ const b=uuid(),g=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
+ const set=async(who=owner)=>(await q("select monitor_v2.set_alert_rule($1,$2,'cpu',true,80,5,20,30) result",[who,device]))[0].result;
+ await assert.rejects(set(other),/device not owned/);await set();
+ const point=(n,src,value)=>({...cpu(n,src),values:{cpu_pct:value,load1:1}});
+ const incidents=async()=>q("select * from monitor_v2.alert_incidents where device_id=$1 and metric='cpu' order by opened_at,id",[device]);
+ await ingest(make([point(1,10000,90),point(2,20000,92)]));
+ assert.equal((await incidents()).length,0);
+ const trigger=make([point(3,30000,95)]);const ack=await ingest(trigger);
+ assert.equal((await incidents()).length,1);assert.equal((await incidents())[0].resolved_at,null);
+ await set();assert.equal((await incidents())[0].resolved_at,null);
+ await ingest(trigger);assert.equal((await incidents()).length,1);
+ await ingest(make([point(4,15000,10),point(5,40000,77)]));
+ assert.equal((await incidents())[0].resolved_at,null);
+ const id=(await incidents())[0].id;
+ await assert.rejects(q('select monitor_v2.ack_alert($1,$2,$3)',[other,device,id]),/device not owned/);
+ await q('select monitor_v2.ack_alert($1,$2,$3)',[owner,device,id]);
+ assert.ok((await incidents())[0].acknowledged_at);
+ await ingest(make([point(6,50000,70)]));assert.ok((await incidents())[0].resolved_at);
+ // A gap greater than 30s restarts the sustained-duration timer.
+ await ingest(envelope([point(7,60000,95),point(8,100000,95)],{boot_id:b,producer_id:g,sent_uptime_ms:100000}));
+ assert.equal((await incidents()).length,1);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+ assert.deepEqual(await incidents(),[]);
+ await assert.rejects(q('select monitor_v2.set_alert_rule($1,$2,\'cpu\',true,80,5,20,30)',[other,device]),/permission denied/);
+});
+test('offline alert is opened by maintenance and closed only by active-producer receipt',async()=>{
+ const b=uuid(),g=uuid(),old=uuid();
+ const retired=envelope([],{boot_id:old,producer_id:uuid()});await ingest(retired);
+ const current=envelope([],{boot_id:b,producer_id:g});await ingest(current);
+ await db.exec('reset role');
+ await q("update monitor_v2.device_live set last_active_receipt_at=now()-interval '4 minutes' where device_id=$1",[device]);
+ await db.exec('set role service_role');
+ await q('select monitor_v2.maintain_alerts($1,now())',[device]);
+ const open=async()=>(await q("select count(*)::int n from monitor_v2.alert_incidents where device_id=$1 and metric='offline' and resolved_at is null",[device]))[0].n;
+ assert.equal(await open(),1);
+ await ingest({...retired,batch_id:uuid()});assert.equal(await open(),1);
+ await ingest({...current,batch_id:uuid()});assert.equal(await open(),0);
+});
+
+test('billing clock endpoints are checked and actual boundary crossings are retained',async()=>{
+ const b=uuid(),g=uuid();
+ const boundary=Math.floor((Date.now()-600000)/900000)*900000;
+ const at=ms=>new Date(boundary+ms).toISOString();
+ const batch=envelope([
+  {...traffic(1,0,10000,'31','7'),observed_at:at(10000),interval_start_at:at(-1000)},
+  {...traffic(2,10000,20000,'41','8'),observed_at:at(20000),interval_start_at:at(-5000)},
+  {...traffic(3,20000,30000,'51','9'),observed_at:at(30000)}
+ ],{boot_id:b,producer_id:g});
+ assert.ok((await ingest(batch)).items.every(x=>x.status==='stored'));
+ const rows=await q('select o.seq,o.clock_quality,o.interval_start_at from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.boot_id=$1 order by o.seq',[b]);
+ assert.deepEqual(rows.map(x=>Number(x.clock_quality)),[2,1,1]);
+ const cross=await q('select * from monitor_v2.traffic_boundary where boot_id=$1',[b]);
+ assert.equal(cross.length,1);
+ assert.equal(cross[0].rx_bytes.toString(),'31');
+ assert.equal(new Date(cross[0].start_at).getTime(),boundary-1000);
+});
+test('first reported valid timezone seeds policy once; quota changes are revisioned',async()=>{
+ const id=uuid(),key='8'.repeat(64),b=uuid(),g=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'timezone fixture')",[id,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[id,key]);
+ const make=(seq,zone)=>envelope([item('structural',seq,10000*seq,{detail:{kind:'timezone',payload:{zone}}})],{device_id:id,boot_id:b,producer_id:g});
+ const first=make(1,'Europe/Paris');await register(first,key);await ingest(first,key);
+ const policy=async()=>(await q('select revision,timezone,quota_gb from monitor_v2.billing_policies where device_id=$1 order by revision desc limit 1',[id]))[0];
+ assert.equal((await policy()).timezone,'Europe/Paris');
+ await q('select monitor_v2.set_billing_policy($1,$2,1,8,$3,1000)',[owner,id,'Asia/Kolkata']);
+ await ingest(make(2,'UTC'),key);
+ assert.equal((await policy()).timezone,'Asia/Kolkata');
+ assert.equal((await policy()).quota_gb,1000);
+ const summary=(await q("select monitor_v2.monthly_usage_summary($1,'billing_cycle') result",[id]))[0].result;
+ assert.equal(summary.quota_gb,1000);assert.equal(summary.billing_start_day,8);
+});
+
+test('registered producer that never uploads is detected offline',async()=>{
+ const b=uuid(),g=uuid(),hello=envelope([],{boot_id:b,producer_id:g});
+ await register(hello);registered.add(b+':'+g);
+ await db.exec('reset role');
+ await q("update monitor_v2.device_live set registered_at=now()-interval '4 minutes' where device_id=$1",[device]);
+ await db.exec('set role service_role');
+ await register(hello); // exact registration retry must not postpone detection
+ await q('select monitor_v2.maintain_alerts($1,now())',[device]);
+ const open=async()=>(await q("select count(*)::int n from monitor_v2.alert_incidents where device_id=$1 and metric='offline' and resolved_at is null",[device]))[0].n;
+ assert.equal(await open(),1);
+ await ingest(hello);
+ assert.equal(await open(),0);
+});
+test('cancelled diagnostic is terminal, does not block a replacement, and rejects a late capture',async()=>{
+ const b=uuid(),g=uuid(),id=uuid(),next=uuid(),make=items=>envelope(items,{boot_id:b,producer_id:g});
+ await register(make([]));registered.add(b+':'+g);
+ await q("select monitor_v2.request_diagnostic($1,$2,$3,'system')",[owner,device,id]);
+ const poll=async()=>(await q('select monitor_v2.poll_diagnostic($1,$2,$3,$4,20000) result',[token,device,b,g]))[0].result;
+ assert.equal((await poll()).request.id,id);
+ const cancel=async(who=owner)=>(await q('select monitor_v2.cancel_diagnostic($1,$2,$3) result',[who,device,id]))[0].result;
+ await assert.rejects(cancel(other),/device not owned/);
+ assert.deepEqual(await cancel(),{ok:true});assert.deepEqual(await cancel(),{ok:true});
+ assert.deepEqual(await poll(),{request:null});
+ await q("select monitor_v2.request_diagnostic($1,$2,$3,'ppe')",[owner,device,next]);
+ const late=make([item('diagnostics',1,30000,{detail:{kind:'system',request_id:id,snapshot:{fixture:true}}})]);
+ const result=await ingest(late);
+ assert.equal(result.items[0].reason,'diagnostic_request');
+ assert.deepEqual(await ingest(late),result);
+ const status=(await q('select monitor_v2.diagnostic_status($1) result',[device]))[0].result;
+ assert.equal(status.find(r=>r.id===id).status,'cancelled');
+ assert.equal((await poll()).request.id,next);
+ await q('select monitor_v2.cancel_diagnostic($1,$2,$3)',[owner,device,next]);
 });

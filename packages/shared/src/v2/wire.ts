@@ -19,7 +19,7 @@ const typed=<T extends z.ZodRawShape>(shape:T)=>z.object(shape).strict();
 export const observationSchema=z.union([
  typed({...base,stream:z.literal('cpu'),values:typed({cpu_pct:z.number().min(0).max(100).nullable(),load1:z.number().finite().nonnegative().nullable()}),detail}),
  typed({...base,stream:z.literal('memory'),values:typed({mem_total_kb:integer.positive().nullable(),mem_available_kb:integer.nullable()}),detail}),
- typed({...base,stream:z.literal('traffic'),values:typed({rx_bytes_delta:uint64.nullable(),tx_bytes_delta:uint64.nullable()}),detail}),
+ typed({...base,stream:z.literal('traffic'),interval_start_at:z.iso.datetime({offset:true}).nullable().optional(),values:typed({rx_bytes_delta:uint64.nullable(),tx_bytes_delta:uint64.nullable()}),detail}),
  typed({...base,stream:z.literal('temperature'),values:typed({temp_c:z.number().min(-100).max(200).nullable()}),detail}),
  typed({...base,stream:z.enum(extraStreams),detail:jsonObject}),
  typed({...base,stream:z.literal('structural'),detail:typed({kind:z.enum(structuralKinds),payload:jsonObject})}),

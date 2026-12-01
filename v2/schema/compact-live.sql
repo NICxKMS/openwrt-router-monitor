@@ -9,6 +9,7 @@ create table monitor_v2.device_live(
  retention_epoch bigint not null default 0,
  last_receipt_at timestamptz,
  last_active_receipt_at timestamptz,
+ registered_at timestamptz not null default statement_timestamp(),
  summary jsonb not null default '{}' check(jsonb_typeof(summary)='object'),
  foreign key(device_id,active_producer_key) references monitor_v2.producers(device_id,id)
 );
@@ -72,7 +73,7 @@ begin
  end if;
  insert into monitor_v2.device_live(device_id,active_producer_key) values(p_device,pk)
  on conflict(device_id) do update set active_producer_key=excluded.active_producer_key,
- state_revision=device_live.state_revision+1,last_active_receipt_at=null,
+ state_revision=device_live.state_revision+1,last_active_receipt_at=null,registered_at=ts,
  summary=case when active_boot is distinct from p_boot then '{}'::jsonb else device_live.summary end;
  return jsonb_build_object('active',true,'producer_key',pk::text);
 end $$;
@@ -96,6 +97,15 @@ begin
   on conflict(device_id,kind) do update set structural_id=excluded.structural_id,producer_key=excluded.producer_key,
    seq=excluded.seq,source_ms=excluded.source_ms,effective_at=excluded.effective_at,commit_revision=excluded.commit_revision
   where (excluded.source_ms,excluded.producer_key,excluded.seq)>(structural_latest.source_ms,structural_latest.producer_key,structural_latest.seq);
+  -- Seed default billing calendar from a validated router timezone only
+  -- when no owner policy exists. Later zone changes are explicit edits.
+  insert into monitor_v2.billing_policies(device_id,revision,start_day,timezone,effective_at)
+  select p_device,1,1,v.payload->>'zone',p_received
+  from monitor_v2.structural_latest l join monitor_v2.structural_versions v on v.id=l.structural_id
+  where l.device_id=p_device and l.kind='timezone' and l.commit_revision=p_commit
+   and exists(select 1 from pg_timezone_names where name=v.payload->>'zone')
+   and not exists(select 1 from monitor_v2.billing_policies where device_id=p_device)
+  on conflict(device_id,revision) do nothing;
   insert into monitor_v2.collector_latest(device_id,stream_id,producer_key,seq,source_ms,interval_start_ms,observed_at,effective_at,clock_quality,status,policy_revision,commit_revision,values_json,detail)
   select distinct on(o.stream_id) p_device,o.stream_id,o.producer_key,o.seq,o.source_ms,o.interval_start_ms,o.observed_at,o.effective_at,o.clock_quality,o.status,o.policy_revision,p_commit,
    case o.stream_id when 1 then jsonb_build_object('cpu_pct',o.cpu_pct,'load1',o.load1)
@@ -140,14 +150,15 @@ create table monitor_v2.diagnostic_requests(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  id uuid not null,kind text not null check(kind in ('system','ppe','edma')),
  created_at timestamptz not null,expires_at timestamptz not null,
- producer_key bigint,claimed_ms bigint,completed_at timestamptz,result_seq bigint,
+ producer_key bigint,claimed_ms bigint,completed_at timestamptz,result_seq bigint,cancelled_at timestamptz,
  primary key(device_id,id),
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id),
  check(expires_at>created_at),
  check((producer_key is null)=(claimed_ms is null)),
- check((completed_at is null)=(result_seq is null))
+ check((completed_at is null)=(result_seq is null)),
+ check(cancelled_at is null or completed_at is null)
 );
-create index diagnostic_request_open on monitor_v2.diagnostic_requests(device_id,expires_at) where completed_at is null;
+create index diagnostic_request_open on monitor_v2.diagnostic_requests(device_id,expires_at) where completed_at is null and cancelled_at is null;
 alter table monitor_v2.diagnostic_requests enable row level security;
 revoke all on monitor_v2.diagnostic_requests from public,anon,authenticated,service_role;
 grant select on monitor_v2.diagnostic_requests to authenticated;
@@ -167,7 +178,7 @@ begin
  if found then
   if r.kind<>p_kind then raise exception 'changed diagnostic request' using errcode='22023';end if;
  else
-  if exists(select 1 from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and expires_at>ts)
+  if exists(select 1 from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and cancelled_at is null and expires_at>ts)
    or (select count(*) from monitor_v2.diagnostic_requests where device_id=p_device and created_at>ts-interval '1 day')>=20
    then raise exception 'diagnostic request quota' using errcode='P0001';end if;
   insert into monitor_v2.diagnostic_requests(device_id,id,kind,created_at,expires_at)
@@ -188,7 +199,7 @@ begin
  select p.id into pk from monitor_v2.device_live l join monitor_v2.producers p on p.id=l.active_producer_key
  where l.device_id=p_device and p.boot_id=p_boot and p.producer_id=p_producer;
  if pk is null then raise exception 'producer not active' using errcode='22023';end if;
- select * into r from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and expires_at>ts order by created_at limit 1;
+ select * into r from monitor_v2.diagnostic_requests where device_id=p_device and completed_at is null and cancelled_at is null and expires_at>ts order by created_at limit 1;
  if not found then return jsonb_build_object('request',null);end if;
  if r.producer_key is distinct from pk then
   update monitor_v2.diagnostic_requests set producer_key=pk,claimed_ms=p_uptime_ms where device_id=p_device and id=r.id;
@@ -201,10 +212,26 @@ grant execute on function monitor_v2.poll_diagnostic(text,uuid,uuid,uuid,bigint)
 create function monitor_v2.diagnostic_status(p_device uuid) returns jsonb
 language sql stable security invoker set search_path=pg_catalog as $$
  select coalesce(jsonb_agg(jsonb_build_object('id',id,'kind',kind,'created_at',created_at,'expires_at',expires_at,
- 'status',case when completed_at is not null then 'completed' when expires_at<=statement_timestamp() then 'expired'
+ 'status',case when completed_at is not null then 'completed' when cancelled_at is not null then 'cancelled' when expires_at<=statement_timestamp() then 'expired'
  when producer_key is not null then 'claimed' else 'pending' end,
  'completed_at',completed_at,'producer_key',producer_key::text,'result_seq',result_seq) order by created_at desc),'[]'::jsonb)
  from (select * from monitor_v2.diagnostic_requests where device_id=p_device order by created_at desc limit 50) r
 $$;
 revoke execute on function monitor_v2.diagnostic_status(uuid) from public,anon;
 grant execute on function monitor_v2.diagnostic_status(uuid) to authenticated,service_role;
+
+-- Cancellation serializes with polling and result ingestion; completed
+-- results remain immutable, and a late cancelled capture is rejected.
+create function monitor_v2.cancel_diagnostic(p_owner uuid,p_device uuid,p_id uuid) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+begin
+ perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
+ where d.id=p_device and d.owner_id=p_owner for update of c;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ update monitor_v2.diagnostic_requests set cancelled_at=coalesce(cancelled_at,statement_timestamp())
+ where device_id=p_device and id=p_id and completed_at is null and (cancelled_at is not null or expires_at>statement_timestamp());
+ if not found then raise exception 'diagnostic not cancellable' using errcode='22023';end if;
+ return jsonb_build_object('ok',true);
+end $$;
+revoke execute on function monitor_v2.cancel_diagnostic(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.cancel_diagnostic(uuid,uuid,uuid) to service_role;

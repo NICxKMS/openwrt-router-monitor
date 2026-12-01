@@ -63,7 +63,7 @@ start_after_enrollment() {
 }
 case "$1" in
     list)
-        echo '{"status":{},"test":{},"restart":{},"set_token":{"token":""},"snapshot":{"kind":""},"enroll":{"endpoint":"","enrollment_token":"","name":""}}'
+        echo '{"status":{},"test":{},"restart":{},"set_token":{"token":""},"snapshot":{"kind":""},"enroll":{"endpoint":"","enrollment_token":"","name":"","protocol_version":0}}'
         ;;
     call)
         case "$2" in
@@ -91,7 +91,12 @@ case "$1" in
                 valid_endpoint "$endpoint" || { reply_error invalid_https_origin;exit 0; }
                 private_work || { reply_error local_state_unavailable;exit 0; }
                 make_curl_config "$STATE/auth" || { reply_error credential_missing_or_unsafe_permissions;exit 0; }
-                code=$(https --request GET "$endpoint/api/v1/device/config")
+                if [ "$(uget protocol_version)" = 2 ];then
+                    printf '{"device_id":"%s"}\n' "$device_id" > "$STATE/request"
+                    code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v2/credential-check")
+                else
+                    code=$(https --request GET "$endpoint/api/v1/device/config")
+                fi
                 result=$?
                 if [ "$result" -eq 0 ] && [ "$code" = 200 ];then reply_ok;else reply_error "connection_or_authentication_failed_$code";fi
                 ;;
@@ -113,7 +118,9 @@ case "$1" in
                 ;;
             enroll)
                 read_input || { reply_error invalid_input;exit 0; }
-                json_get_vars endpoint enrollment_token name
+                json_get_vars endpoint enrollment_token name protocol_version
+                protocol_version=${protocol_version:-1}
+                case "$protocol_version" in 1|2);;*)reply_error invalid_input;exit 0;;esac
                 valid_endpoint "$endpoint" || { reply_error invalid_https_origin;exit 0; }
                 case "$enrollment_token" in ''|*[!a-zA-Z0-9_-]*)reply_error invalid_enrollment_token;exit 0;;esac
                 [ "${#enrollment_token}" -ge 32 ] && [ "${#enrollment_token}" -le 128 ] && [ "${#name}" -ge 1 ] && [ "${#name}" -le 64 ] || { reply_error invalid_input;exit 0; }
@@ -128,12 +135,14 @@ case "$1" in
                 json_dump > "$STATE/request" || { reply_error local_state_unavailable;exit 0; }
                 json_cleanup;unset enrollment_token input
                 : > "$STATE/auth" || { reply_error local_state_unavailable;exit 0; }
-                code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v1/devices/enroll")
+                code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v$protocol_version/devices/enroll")
                 result=$?;rm -f "$STATE/request"
                 [ "$result" -eq 0 ] && { [ "$code" = 200 ] || [ "$code" = 201 ]; } || { reply_error enrollment_failed;exit 0; }
                 parse_json "$(cat "$STATE/response")" || { reply_error invalid_enrollment_response;exit 0; }
-                json_get_vars token device_id
+                json_get_vars token device_id returned_protocol
+                json_get_var returned_protocol protocol_version
                 export -n token;json_cleanup
+                [ "$protocol_version" != 2 ] || [ "$returned_protocol" = 2 ] || { reply_error invalid_enrollment_response;exit 0; }
                 valid_uuid "$device_id" || { reply_error invalid_device_id;exit 0; }
                 case "$token" in ''|*[!a-zA-Z0-9_-]*)reply_error invalid_device_credential;exit 0;;esac
                 [ "${#token}" -ge 43 ] && [ "${#token}" -le 128 ] || { reply_error invalid_device_credential;exit 0; }
@@ -153,7 +162,8 @@ case "$1" in
                 # Use a private UCI delta directory so failed sets are never visible to other readers.
                 if ! mkdir "$STATE/uci" ||
                     ! uci -t "$STATE/uci" set "nicx-telemetry.main.endpoint=$endpoint" ||
-                    ! uci -t "$STATE/uci" set "nicx-telemetry.main.device_id=$device_id";then
+                    ! uci -t "$STATE/uci" set "nicx-telemetry.main.device_id=$device_id" ||
+                    ! uci -t "$STATE/uci" set "nicx-telemetry.main.protocol_version=$protocol_version";then
                     reply_error enrollment_config_write_failed;exit 0
                 fi
                 telemetry_enabled=$(uget enabled)
@@ -188,6 +198,7 @@ case "$1" in
                 json_add_boolean restarted "$restarted";json_add_boolean restart_required "$restart_required";json_dump
                 ;;
             snapshot)
+                [ "$(uget protocol_version)" != 2 ] || { reply_error v2_use_dashboard_diagnostics;exit 0; }
                 read_input || { reply_error invalid_input;exit 0; }
                 json_get_var kind kind
                 [ "$(uget diagnostics_enabled)" = 1 ] || { reply_error diagnostics_disabled;exit 0; }

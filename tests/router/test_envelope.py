@@ -1193,6 +1193,29 @@ exec sleep 60
         self.assertEqual((config/'token').read_text().splitlines(),['d'*64,payload['endpoint'],result['device_id']])
         self.assertNotIn('d'*64,str(rotated))
 
+    def test_rpc_v2_enrollment_commits_protocol_with_credential(self):
+        config,prior,payload=self.setup_enrollment()
+        self.write_tool('curl', """#!/usr/bin/env python3
+import sys,json
+from pathlib import Path
+args=sys.argv[1:]
+assert args[-1].endswith('/api/v2/devices/enroll')
+Path(args[args.index('--output')+1]).write_text(json.dumps({
+    'device_id':'11111111-1111-4111-8111-111111111111','token':'c'*64,
+    'protocol_version':2
+}))
+print('201',end='')
+""")
+        payload['protocol_version']=2
+        self.env['NICX_UCI_FAULT']='protocol_version'
+        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'enrollment_config_write_failed'})
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertEqual((config/'token').read_text().strip(),'a'*64)
+        self.env.pop('NICX_UCI_FAULT')
+        result=self.rpc('enroll',payload)
+        self.assertTrue(result['ok'],result)
+        self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
+
     def test_rpc_enroll_restores_old_enrollment_after_local_failure(self):
         config,prior,payload=self.setup_enrollment()
         for error in ('device_id','commit'):

@@ -284,5 +284,60 @@ test ! -s "$STATE/pending" || exit 102
 """)
         self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
 
+    def test_combined_details_handle_empty_objects_and_byte_budget(self):
+        self.shell(r"""
+printf '{}\n' > "$STATE/base"
+printf '{"first":1}\n' > "$STATE/extra"
+v2_extend_detail "$STATE/base" "$STATE/extra" 1000 first || exit 100
+printf '{"second":2}\n' > "$STATE/extra"
+v2_extend_detail "$STATE/base" "$STATE/extra" 1000 second || exit 101
+printf '{"oversize":"%0500d"}\n' 0 > "$STATE/extra"
+v2_extend_detail "$STATE/base" "$STATE/extra" 100 large || exit 102
+""")
+        self.assertEqual(json.loads((self.state/'base').read_text()),
+                         {'first':1,'second':2,'large_omitted':'combined_byte_budget'})
+
+    def test_state_budget_preserves_pinned_wan_and_reports_real_limits(self):
+        self.shell(r"""
+v2_emit traffic 10000 0 valid ',"values":{"rx_bytes_delta":"5","tx_bytes_delta":"0"}' || exit 103
+now_ms=60000;v2_seal || exit 104
+for i in 1 2 3 4 5 6 7 8;do
+  v2_emit wifi 30000 null partial ',"detail":{"stations":[]}' || exit 105
+done
+dd if=/dev/zero of="$STATE/cache-fixture" bs=1024 count=256 2>/dev/null
+whole_state_limit=0
+total=$(du -sk "$STATE");total=${total%%[!0-9]*}
+whole_state_limit=$((total*1024+262144-16384))
+spool_ceiling=1572864
+v2_state_budget || exit 106
+while read -r name;do test -f "$STATE/spool/$name" || exit 107;done < "$STATE/selected"
+v2_status "$STATE" || exit 108
+""")
+        status=json.loads((self.state/'status.json').read_text())
+        self.assertEqual(status['protocol_version'],2)
+        self.assertGreater(status['dropped_samples'],0)
+        self.assertLessEqual(status['queue_bytes'],status['queue_limit_bytes'])
+        self.assertGreaterEqual(status['state_bytes'],262144)
+        self.assertLessEqual(status['state_bytes'],status['state_limit_bytes'])
+
+    def test_policy_revision_survives_restart_and_does_not_rewrite_queue(self):
+        self.shell(r"""
+printf 'cpu 60000 10000 0\n' > "$STATE/policies"
+v2_load_policy_revision || exit 100
+test "$policy_revision" = 1 || exit 101
+v2_emit cpu 10000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 102
+""")
+        self.shell(r"""
+printf 'cpu 60000 10000 0\n' > "$STATE/policies"
+v2_load_policy_revision || exit 103
+test "$policy_revision" = 1 || exit 104
+printf 'cpu 60000 12000 5\n' > "$STATE/policies"
+v2_load_policy_revision || exit 105
+test "$policy_revision" = 2 || exit 106
+v2_emit cpu 20000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 107
+""")
+        items=sorted((json.loads(p.read_text()) for p in (self.state/'spool').glob('*')),key=lambda x:x['seq'])
+        self.assertEqual([i['policy_revision'] for i in items],[1,2])
+
 if __name__=='__main__':
     unittest.main()

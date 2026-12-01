@@ -6,13 +6,13 @@ reconciled before integrated release. No combined validation claimed.
 
 This checkpoint is an isolated implementation, not a deployable V2 runtime.
 The experimental Worker gateway is implemented but disabled by default.
-The experimental procd router runtime and monthly-usage dashboard card are opt-in; no existing deployment or live migration invokes V2.
+The experimental procd router runtime and separate V2 dashboard workspace are opt-in; no existing deployment or live migration invokes V2.
 See [living progress report](../docs/v2-progress.md) for current status, evidence and next steps.
 
 ## Selected compact candidate
 
 Load schema/compact-runtime.sql, compact-billing.sql, compact-live.sql,
-compact-history.sql, compact-ingest.sql and compact-reclaim.sql, in that
+compact-history.sql, compact-control.sql, compact-ingest.sql and compact-reclaim.sql, in that
 order, in a disposable database only. Numeric internal producer keys,
 unified observation directory, immutable readable detail blocks, inline
 fingerprints, independent receipt retention, serialized admission and
@@ -26,8 +26,7 @@ bytes. monthly_usage_summary accepts calendar_month or billing_cycle,
 with a shared timezone and revisioned custom day (1–31, clamped per
 month). Selection does not mutate the ledger or policy. Current/previous
 periods return retained observations, not historical as-of snapshots.
-The isolated default timezone is Asia/Kolkata; runtime router timezone
-discovery and experimental owner gateway/UI are implemented; automatic router timezone discovery remains pending. ISP quota/reset remains tied
+The isolated fallback timezone is Asia/Kolkata; the first valid router timezone seeds the policy if no owner settings exist. The owner can configure timezone, start day and optional quota. ISP quota/reset remains tied
 to billing-cycle view.
 
 Core metric history: full observations 3 days; hourly 30 days; daily
@@ -50,13 +49,12 @@ processed 56,016 observations in 1,440 requests, 32.40 MB allocated.
 Do not extrapolate that as a validated complete lifecycle budget.
 Rebenchmark the complete candidate before selecting final schema.
 
-Next: harden clock provenance, active producer registration and read
-contracts, structural versions, event admission/alerts, per-stream
-retention and storage guards, then actual router queue/scheduler, edge
-gateway and dashboard. Real PostgreSQL concurrent connections, provider
-advisors/API exposure, firmware-matched package, private migration and
-restore rehearsal and approved Beta soak remain release gates. Do not
-apply these SQL files to any hosted environment or delete live data.
+See docs/v2-progress.md for implementation status, known limitations,
+benchmark evidence and the remaining release gates. Real PostgreSQL
+concurrency, provider advisors/API exposure, firmware-matched packages,
+private migration/restore rehearsal and approved Beta soak are still
+required. Do not apply these SQL files to a hosted environment or delete
+live data.
 
 
 Current structural metadata is pinned by latest-per-kind references, and
@@ -81,3 +79,14 @@ both diagnostics_enabled=1 and v2_remote_diagnostics=1 on the router.
 Only system, PPE and EDMA read-only captures are supported; local consent
 is loaded on service restart. The V2 dashboard lists requests and lazily
 reads retained results. No live deployment or router validation implied.
+
+
+The owner control plane supports one-use enrollment, hash-only token
+rotation/revocation, CPU/memory/temperature threshold incidents, offline
+detection, incident acknowledgment and diagnostic cancellation. LuCI
+supports V2 enrollment, credential tests, local independent cadence
+controls and remote diagnostic consent. The separate V2 workspace
+exposes overview, history, event logs, usage, diagnostics, alerts and
+credential settings. Run pnpm test:browser:v2 for its isolated desktop
+and mobile fixture walkthrough; pnpm test:browser remains V1.
+Both server and frontend experimental flags remain unset in production.

@@ -2,7 +2,7 @@ create function monitor_v2.ingest(p_token_hash text,p_batch jsonb) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare
  d uuid; b uuid; g uuid; bid uuid; pk bigint; rk bigint; sc smallint; sent bigint; ts timestamptz:=statement_timestamp();
- anchor timestamptz; effective timestamptz; observed timestamptz; quality text;
+ anchor timestamptz; effective timestamptz; observed timestamptz; wall_start timestamptz; quality text;
  cred monitor_v2.credentials%rowtype; prior monitor_v2.receipts%rowtype;
  fingerprint bytea; item_hash bytea; previous_hash bytea;
  item jsonb; v jsonb; accepted jsonb:='[]'; details jsonb:='[]'; outcomes jsonb:='[]';
@@ -95,6 +95,14 @@ begin
   if stream_id not in ('cpu','memory','traffic','temperature') and jsonb_typeof(item->'detail') is distinct from 'object' then raise exception 'missing collector detail' using errcode='22023';end if;
   if item?'detail' and jsonb_typeof(item->'detail') is distinct from 'object' then raise exception 'invalid detail' using errcode='22023';end if;
   if stream_id='traffic' then
+   wall_start:=(item->>'interval_start_at')::timestamptz;
+   -- Require two actual reported endpoints and matching monotonic duration.
+   -- This tests internal consistency, not externally trusted clock truth.
+   if quality='synchronized' and (wall_start is null or not isfinite(wall_start)
+      or wall_start>=observed or start_at is null
+      or abs(extract(epoch from observed-wall_start)*1000-(src-start_at))>2000) then
+    quality:='estimated';effective:=anchor+src*interval '1 millisecond';
+   end if;
    rx:=(v->>'rx_bytes_delta')::numeric;tx:=(v->>'tx_bytes_delta')::numeric;
    if rx is not null or tx is not null then
     if status_value not in ('valid','partial') or start_at is null or src-start_at>3600000 then raise exception 'invalid traffic interval' using errcode='22023';end if;
@@ -123,7 +131,7 @@ begin
     else
      insert into monitor_v2.traffic_intervals values(d,b,start_at,src);
     end if;
-    perform monitor_v2.account_traffic(d,b,start_at,src,rx,tx,case when quality='synchronized' then observed end,ts);
+    perform monitor_v2.account_traffic(d,b,start_at,src,rx,tx,case when quality='synchronized' then wall_start end,case when quality='synchronized' then observed end,ts);
    end if;
   end if;
   idx:=null;sid:=null;
@@ -136,7 +144,7 @@ begin
    update monitor_v2.diagnostic_requests r set completed_at=ts,result_seq=n
     where r.device_id=d and r.id=(item->'detail'->>'request_id')::uuid
     and r.kind=item->'detail'->>'kind' and r.producer_key=pk and r.claimed_ms<=src
-    and r.completed_at is null and r.expires_at>ts
+    and r.completed_at is null and r.cancelled_at is null and r.expires_at>ts
     and exists(select 1 from monitor_v2.device_live l where l.device_id=d and l.active_producer_key=pk);
    if not found then
     outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','diagnostic_request'));continue;
@@ -170,14 +178,15 @@ begin
   v:=item->'item';stream_id:=v->>'stream';n:=(v->>'seq')::bigint;src:=(v->>'source_ms')::bigint;
   start_at:=(v->>'interval_start_ms')::bigint;revision:=(v->>'policy_revision')::bigint;
   status_value:=v->>'status';observed:=(v->>'observed_at')::timestamptz;item:=v;v:=item->'values';
-  insert into monitor_v2.observations(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,structural_id,fingerprint,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta)
-  values(pk,monitor_v2.stream_code(stream_id),n,src,start_at,revision,observed,effective,
+  insert into monitor_v2.observations(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,interval_start_at,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,structural_id,fingerprint,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta)
+  values(pk,monitor_v2.stream_code(stream_id),n,src,start_at,revision,case when stream_id='traffic' then (item->>'interval_start_at')::timestamptz end,observed,effective,
    case when quality='synchronized' then 2 else 1 end,array_position(array['valid','partial','unavailable','unsupported','skipped'],status_value),rk,idx,sid,sha256(convert_to(item::text,'UTF8')),
    (v->>'cpu_pct')::float8,(v->>'load1')::float8,(v->>'mem_total_kb')::bigint,(v->>'mem_available_kb')::bigint,
    (v->>'temp_c')::float8,(v->>'rx_bytes_delta')::numeric,(v->>'tx_bytes_delta')::numeric);
  end loop;
  perform monitor_v2.accumulate_rollups(d,rk);
  perform monitor_v2.publish_live(d,pk,rk,ts);
+ perform monitor_v2.evaluate_alerts(d,pk,rk,ts);
  return result;
 end $$;
 revoke execute on function monitor_v2.ingest(text,jsonb) from public,anon,authenticated;

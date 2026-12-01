@@ -1,0 +1,89 @@
+import {useState} from 'react';
+import {db} from '../lib/client';
+import {useQuery} from '../lib/data';
+import {Button,Card,QueryState} from './ui/primitives';
+
+type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
+type Row={producer_key?:string;seq?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;rx_bytes?:string|null;tx_bytes?:string|null};
+type Cursor={at:string;producer:string;seq:number};
+type Result={reset_required:boolean;revision:string;retention_epoch:string;has_more?:boolean;cursor?:Cursor|null;rows?:Row[];range_truncated?:boolean;retention_floor?:string};
+const labels:Record<Tier,string>={raw:'Full resolution',hour:'Hourly',day:'Daily',week:'Weekly',month:'Monthly',year:'Yearly'};
+const durations={raw:3600000,hour:3600000,day:86400000,week:604800000};
+const spans={raw:1,hour:48,day:60,week:52,month:60,year:10};
+function floor(t:Date,tier:Tier){
+ const d=new Date(t);
+ if(tier==='raw')return new Date(Math.floor(+d/3600000)*3600000);
+ if(tier==='hour'){d.setUTCMinutes(0,0,0);return d;}
+ d.setUTCHours(0,0,0,0);
+ if(tier==='week')d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);
+ if(tier==='month'||tier==='year')d.setUTCDate(1);
+ if(tier==='year')d.setUTCMonth(0);
+ return d;
+}
+function shift(t:Date,tier:Tier,n:number){
+ const d=new Date(t);
+ if(tier==='month'){d.setUTCMonth(d.getUTCMonth()+n);return d;}
+ if(tier==='year'){d.setUTCFullYear(d.getUTCFullYear()+n);return d;}
+ return new Date(+d+n*durations[tier]);
+}
+export function historyRange(tier:Tier,now=new Date(),offset=0){
+ const currentEnd=shift(floor(now,tier),tier,1);
+ const to=shift(currentEnd,tier,offset*spans[tier]);
+ return {from:shift(to,tier,-spans[tier]).toISOString(),to:to.toISOString()};
+}
+function scalar(r:Row,stream:string){
+ const value=r.values;
+ if(r.bucket)return stream==='traffic'?r.rx_bytes==null?null:Number(r.rx_bytes):r.mean??null;
+ if(stream==='cpu')return typeof value?.cpu_pct==='number'?value.cpu_pct:null;
+ if(stream==='memory')return typeof value?.mem_available_kb==='number'?value.mem_available_kb:null;
+ if(stream==='temperature')return typeof value?.temp_c==='number'?value.temp_c:null;
+ return typeof value?.rx_bytes_delta==='string'?Number(value.rx_bytes_delta):null;
+}
+const fmt=(v:unknown)=>v==null?'—':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):String(v);
+function Plot({rows,stream,range}:{rows:Row[];stream:string;range:{from:string;to:string}}){
+ const points=rows.map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:scalar(r,stream)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v));
+ if(!points.length)return <p>No numeric observations for this page.</p>;
+ const max=Math.max(...points.map(p=>p.v!),0),min=Math.min(...points.map(p=>p.v!),0),width=700,height=210;
+ const start=Date.parse(range.from),end=Date.parse(range.to);
+ const unit=stream==='cpu'?'%':stream==='memory'?'KiB':stream==='temperature'?'°C':'download bytes';
+ return <div><p className="small muted">{unit} · valid observations only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
+  <svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+unit+' scatter chart'}>
+   {[0,1,2,3,4].map(i=><line key={i} x1="8" x2={width-8} y1={8+i*(height-16)/4} y2={8+i*(height-16)/4} stroke="currentColor" opacity=".12"/>)}
+   {points.map((p,i)=><circle key={i} cx={8+(p.t-start)/Math.max(end-start,1)*(width-16)} cy={height-8-(p.v!-min)/Math.max(max-min,1)*(height-16)} r="2.3" fill="#0d9488"><title>{new Date(p.t).toLocaleString()}: {fmt(p.v)} {unit}</title></circle>)}
+  </svg><p className="small muted">Plot range {fmt(min)} to {fmt(max)} {unit}. Raw pages display only their retained observations.</p></div>;
+}
+function Value({r,stream}:{r:Row;stream:string}){
+ if(r.event)return <span>{fmt(r.event.severity)} · {fmt(r.event.service)} · {fmt(r.event.message)}{r.event.count!=null?' ×'+fmt(r.event.count):''}</span>;
+ if(stream==='traffic')return <span>Rx {fmt(r.bucket?r.rx_bytes:r.values?.rx_bytes_delta)} B · Tx {fmt(r.bucket?r.tx_bytes:r.values?.tx_bytes_delta)} B</span>;
+ if(r.bucket)return <span>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)} · {fmt(r.count)}/{fmt(r.sample_count)} valid</span>;
+ return <span>{Object.entries(r.values??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+fmt(v)).join(' · ')||'No values'}</span>;
+}
+export default function V2History({id,events=false}:{id:string;events?:boolean}){
+ const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string}|null>(null),[reload,setReload]=useState(0);
+ const range=historyRange(tier,anchor,offset);
+ const query=useQuery<Result>(async signal=>{
+  const args={p_device:id,p_stream:stream,p_from:range.from,p_to:range.to};
+  const request=tier==='raw'?db!.schema('monitor_v2').rpc('raw_history',{...args,p_limit:events?100:400,...(page?{p_snapshot:page.revision,p_epoch:page.epoch,p_after_at:page.cursor.at,p_after_producer:page.cursor.producer,p_after_seq:page.cursor.seq}:{})}):db!.schema('monitor_v2').rpc('rollup_history',{...args,p_resolution:tier});
+  const r=await request.abortSignal(signal);
+  return {data:r.data as Result|null,error:r.error};
+ },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload]);
+ function reset(){setPage(null);setReload(v=>v+1);}
+ function current(){setAnchor(new Date());setOffset(0);reset();}
+ const result=query.data;
+ return <Card title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
+  <div className="two-col">
+   <label>{events?'Event stream':'Metric'} <select value={stream} onChange={e=>{setStream(e.target.value);reset();}}>{(events?['logs','critical']:['cpu','memory','temperature','traffic']).map(s=><option key={s}>{s}</option>)}</select></label>
+   {!events&&<label>Resolution <select value={tier} onChange={e=>{setTier(e.target.value as Tier);setOffset(0);reset();}}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
+  </div>
+  <p>{new Date(range.from).toLocaleString()} → {new Date(range.to).toLocaleString()} (end exclusive)</p>
+  <div role="group" aria-label="History range"><Button onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
+  <QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
+   {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
+   {!events&&<Plot rows={result?.rows??[]} stream={stream} range={range}/>}
+   {!result?.rows?.length?<p>No retained observations in this range.</p>:<div style={{overflowX:'auto'}}><table><thead><tr><th>Observation time</th><th>{events?'Event':'Values'}</th></tr></thead><tbody>{result.rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/></td></tr>)}</tbody></table></div>}
+   <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
+   {result?.has_more&&result.cursor&&<Button onClick={()=>setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch})}>Next records</Button>}
+   {page&&<Button onClick={reset}>First records</Button>}
+  </>}</QueryState>
+ </Card>;
+}

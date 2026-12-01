@@ -4,7 +4,7 @@ import {MAX_BODY_BYTES,sanitizeJson} from '@nicx/shared';
 import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
 import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
 import {Database,type Env,type Fetcher} from './db';
-import {ApiError,bearer,deviceToken,readJson,sha256} from './security';
+import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
 
 const registration=z.object({
  schema_version:z.literal(2),device_id:z.uuid(),boot_id:z.uuid(),producer_id:z.uuid(),
@@ -50,6 +50,48 @@ export function v2Routes(fetcher:Fetcher){
  app.use('*',async(c,next)=>{
   if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
   await next();
+ });
+ // Codes and device credentials are generated at the edge, persisted
+ // only as hashes, and returned only to the authorized recipient.
+ app.post('/enrollment',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const {name}=parsed(z.object({name:z.string().trim().min(1).max(128)}).strict(),await readJson(c.req.raw,4096));
+  const token=issueToken('nxe_');
+  const result=backendReply(z.object({expires_at:z.iso.datetime({offset:true})}),await db.v2Rpc('issue_enrollment',{p_owner:owner.id,p_hash:await sha256(token),p_name:name}));
+  return c.json({token,...result},201);
+ });
+ app.post('/devices/enroll',async c=>{
+  const body=parsed(z.object({enrollment_token:z.string().regex(/^nxe_[a-f0-9]{64}$/),name:z.string().max(128).optional(),model:z.string().max(128).optional()}).strict(),await readJson(c.req.raw,4096));
+  const token=issueToken('nxd_'),device=crypto.randomUUID();
+  const result=backendReply(z.object({device_id:z.uuid()}),await new Database(c.env,fetcher).v2Rpc('enroll_device',{p_hash:await sha256(body.enrollment_token),p_token_hash:await sha256(token),p_device:device}));
+  if(result.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  return c.json({device_id:device,token,protocol_version:2},201);
+ });
+ app.post('/devices/:id/rotate',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id')),token=issueToken('nxd_');
+  backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('change_credential',{p_owner:owner.id,p_device:device,p_new_hash:await sha256(token)}));
+  return c.json({token});
+ });
+ app.post('/devices/:id/revoke',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('change_credential',{p_owner:owner.id,p_device:device,p_new_hash:null})));
+ });
+ app.put('/devices/:id/alert-rule',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const rule=parsed(z.object({metric:z.enum(['cpu','memory','temperature']),enabled:z.boolean(),threshold:z.number().min(0).max(200),hysteresis:z.number().min(0).max(50),duration_s:z.number().int().min(0).max(3600),max_gap_s:z.number().int().min(10).max(600)}).strict().refine(r=>r.hysteresis<=r.threshold&&(r.metric==='temperature'||r.threshold<=100)),await readJson(c.req.raw,4096));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('set_alert_rule',{p_owner:owner.id,p_device:device,p_metric:rule.metric,p_enabled:rule.enabled,p_threshold:rule.threshold,p_hysteresis:rule.hysteresis,p_duration:rule.duration_s,p_gap:rule.max_gap_s})));
+ });
+ app.post('/devices/:id/alerts/:alertId/ack',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('ack_alert',{p_owner:owner.id,p_device:parsed(z.uuid(),c.req.param('id')),p_id:parsed(z.uuid(),c.req.param('alertId'))})));
+ });
+ app.post('/credential-check',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const {device_id}=parsed(z.object({device_id:z.uuid()}).strict(),await readJson(c.req.raw,4096));
+  return c.json(backendReply(z.object({ok:z.literal(true),protocol_version:z.literal(2)}),await new Database(c.env,fetcher).v2Rpc('check_credential',{p_hash:await sha256(token),p_device:device_id})));
  });
  app.post('/register',async c=>{
   const token=deviceToken(c.req.header('Authorization'));
@@ -98,7 +140,13 @@ export function v2Routes(fetcher:Fetcher){
   if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');
   const device=parsed(z.uuid(),c.req.param('id'));
   const result=await new Database(c.env,fetcher).v2Rpc('diagnostic_status',{p_device:device},token);
-  return c.json(backendReply(diagnosticRequests,result));
+  return c.json({requests:backendReply(diagnosticRequests,result)});
+ });
+ app.post('/devices/:id/diagnostic-requests/:requestId/cancel',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('cancel_diagnostic',{
+   p_owner:owner.id,p_device:parsed(z.uuid(),c.req.param('id')),p_id:parsed(z.uuid(),c.req.param('requestId')),
+  })));
  });
  app.get('/devices/:id/diagnostic-requests/:requestId',async c=>{
   const token=bearer(c.req.header('Authorization'));
@@ -106,7 +154,7 @@ export function v2Routes(fetcher:Fetcher){
   const device=parsed(z.uuid(),c.req.param('id')),id=parsed(z.uuid(),c.req.param('requestId'));
   const result=backendReply(diagnosticResult,await new Database(c.env,fetcher).v2Rpc('diagnostic_result',{p_device:device,p_id:id},token));
   if(result&&result.request_id!==id)throw new ApiError(503,'invalid_backend_response');
-  return c.json(result);
+  return c.json({result});
  });
  // Read under the owner's actual JWT and RLS, not the service role.
  app.get('/devices/:id/monthly-usage',async c=>{
@@ -132,10 +180,10 @@ export function v2Routes(fetcher:Fetcher){
   const body=parsed(z.object({
    expected_revision:z.string().regex(/^(0|[1-9][0-9]{0,17})$/),
    start_day:z.number().int().min(1).max(31),
-   timezone:z.string().min(1).max(128),
+   timezone:z.string().min(1).max(128),quota_gb:z.number().int().min(1).max(100000).nullable().optional(),
   }).strict(),await readJson(c.req.raw,4096));
   const result=await db.v2Rpc('set_billing_policy',{
-   p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,
+   p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,...(body.quota_gb!==undefined?{p_quota_gb:body.quota_gb}:{}),
   });
   if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
   return c.json(result);

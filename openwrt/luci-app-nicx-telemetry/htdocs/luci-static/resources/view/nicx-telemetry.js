@@ -8,7 +8,7 @@
 
 var status = rpc.declare({ object: 'nicx.telemetry', method: 'status', expect: {} });
 var test = rpc.declare({ object: 'nicx.telemetry', method: 'test', expect: {} });
-var enroll = rpc.declare({ object: 'nicx.telemetry', method: 'enroll', params: ['endpoint', 'enrollment_token', 'name'], expect: {} });
+var enroll = rpc.declare({ object: 'nicx.telemetry', method: 'enroll', params: ['endpoint', 'enrollment_token', 'name', 'protocol_version'], expect: {} });
 var snapshot = rpc.declare({ object: 'nicx.telemetry', method: 'snapshot', params: ['kind'], expect: {} });
 var setToken = rpc.declare({ object: 'nicx.telemetry', method: 'set_token', params: ['token'], expect: {} });
 var restart = rpc.declare({ object: 'nicx.telemetry', method: 'restart', expect: {} });
@@ -20,6 +20,7 @@ function actionError(error) {
         snapshot_not_yet_available: _('Telemetry has not collected this snapshot yet. Ensure telemetry is enabled, then wait for its next collection and try again.'),
         snapshot_in_progress: _('A snapshot is already waiting or uploading. Wait for its result below before requesting another.'),
         invalid_https_origin: _('Enter the saved HTTPS Worker origin without a path or trailing slash.'),
+        v2_use_dashboard_diagnostics: _('For V2, request snapshots from the dashboard after enabling local consent.'),
         invalid_enrollment_token: _('Paste a valid one-use enrollment token from the dashboard.'),
         enrollment_failed: _('Enrollment was not confirmed. Check the connection and token expiry; create a fresh token if needed.'),
         enrollment_stop_failed: _('The router could not stop telemetry safely. Check the running status and use a fresh enrollment token to try again.'),
@@ -98,7 +99,19 @@ function statusFields(s) {
     s = s || {};
     function known(v, suffix) { return v == null || v === '' ? '—' : String(v) + (suffix || ''); }
     function kib(v) { return typeof v === 'number' && v >= 0 ? Math.ceil(v / 1024) + ' KiB' : '—'; }
+    if (s.protocol_version === 2) return {
+        state: s.running ? _('Running · V2') : _('Stopped · V2'),
+        queue: kib(s.queue_bytes) + ' / ' + kib(s.queue_limit_bytes),
+        stateBudget: kib(s.state_bytes) + ' / ' + kib(s.state_limit_bytes),
+        uploads: '—', drops: known(s.dropped_samples), skipped: known(s.skipped_slots),
+        cadence: _('Independent stream schedules'), memory: '—', cpu: '—',
+        serviceCpu: '—', serviceMemory: '—', serviceAge: '—', serviceCoverage: _('Not measured here'),
+        clock: '—', pressure: _('See stream schedules and queue usage'),
+        connection: s.last_error ? _('Last upload issue: ') + actionError(s.last_error) :
+            s.last_ack_uptime_ms > 0 ? _('Acknowledgment at router uptime ') + Math.floor(s.last_ack_uptime_ms / 1000) + ' s' : _('No acknowledgment yet')
+    };
     return {
+        stateBudget: '—', skipped: '—',
         state: s.running ? _('Running') : s.enrolled ? _('Stopped') : _('Not enrolled'),
         queue: kib(s.queue_bytes) + ' / ' + kib(s.queue_limit_bytes),
         uploads: known(s.successful_uploads) + ' / ' + known(s.failed_uploads),
@@ -117,7 +130,7 @@ function statusFields(s) {
 }
 function makeStatusPanel(initial) {
     var labels = {
-        state: _('Agent state'), queue: _('RAM queue / limit'), uploads: _('Successful / failed uploads'),
+        state: _('Agent state'), queue: _('RAM queue / limit'), stateBudget: _('V2 state allocation / target'), skipped: _('Skipped slots'), uploads: _('Successful / failed uploads'),
         drops: _('Dropped items / log occurrences'), cadence: _('Sample / upload cadence'),
         memory: _('Parent RSS / peak'), cpu: _('Parent CPU share'), serviceCpu: _('Service CPU share'), serviceMemory: _('Charged service RAM'), serviceCoverage: _('Service RAM coverage'), serviceAge: _('Service observation age'), clock: _('Router clock'),
         pressure: _('Adaptive sampling'), connection: _('Upload state')
@@ -166,6 +179,35 @@ return view.extend({
         };
         o = s.taboption('cadence', form.Flag, 'adaptive_sampling', _('Reduce collection under sustained pressure'), _('Slows collection when CPU, memory or buffer pressure persists; restores normal intervals after recovery.'));o.rmempty = false;
         o = s.taboption('connection', form.Value, 'device_id', _('Device ID')); o.readonly = true;
+        o = s.taboption('connection', form.Value, 'protocol_version', _('Enrolled protocol'));o.readonly=true;o.default='1';
+        s.tab('v2cadence', _('V2 stream schedules'));
+        // All 17 registry rows: empty values use the compiled balanced defaults.
+        // A positive point count selects count mode; zero selects interval mode.
+        var scheduleRows = [
+          ['cpu',10,60,5,300],['memory',10,60,5,300],['traffic',10,60,5,300],
+          ['pressure',30,60,15,900],['temperature',30,60,10,900],['connectivity',30,60,15,900],
+          ['wifi',30,120,30,900],['sqm',15,60,15,900],['cake_tins',60,120,60,900],
+          ['process_cpu',30,60,30,1800],['process_memory',120,120,60,1800],['conntrack',30,60,15,900],
+          ['routing',60,120,60,900],['services',60,120,60,1800],['hardware',300,300,120,3600],
+          ['filesystem',300,300,60,3600],['agent_health',60,120,30,900]
+        ];
+        scheduleRows.forEach(function(row){
+            var key='v2_'+row[0]+'_', label=row[0].replace(/_/g,' ');
+            var enabled=s.taboption('v2cadence',form.Flag,key+'enabled',label+' — '+_('enabled'));
+            enabled.default='1';enabled.rmempty=false;
+            var sample=s.taboption('v2cadence',form.Value,key+'sample',label+' — '+_('sample seconds'));
+            sample.datatype='range(%s,%s)'.format(row[3],row[4]);sample.placeholder=String(row[1]);
+            var publish=s.taboption('v2cadence',form.Value,key+'publish',label+' — '+_('publish seconds'));
+            publish.datatype='range(15,3600)';publish.placeholder=String(row[2]);
+            var points=s.taboption('v2cadence',form.Value,key+'points',label+' — '+_('points per window (0 = interval)'));
+            points.datatype='range(0,720)';points.placeholder='0';
+            points.validate=function(section,value){
+                if(!value||value==='0')return true;
+                var seconds=Number(publish.formvalue(section)||row[2]),n=Number(value);
+                return Number.isInteger(n)&&n>0&&n<=720&&seconds>=n*row[3]&&seconds<=n*row[4] ? true : _('Point count is outside the supported interval range.');
+            };
+            [enabled,sample,publish,points].forEach(function(opt){opt.depends('protocol_version','2');});
+        });
         [['sample_interval', _('System samples (seconds)'), 5, 300],
          ['upload_interval', _('Uploads (seconds)'), 15, 900],
          ['wifi_interval', _('Wi-Fi detail (seconds)'), 15, 900],
@@ -179,6 +221,7 @@ return view.extend({
         [['0',_('Emergency')],['1',_('Alert')],['2',_('Critical')],['3',_('Error')],['4',_('Warning')],['5',_('Notice')],['6',_('Information')],['7',_('Debug')]].forEach(function(item) {o.value(item[0],item[1]);});
         o = s.taboption('privacy', form.Flag, 'privacy_addresses', _('Include addresses in log messages'), _('Off by default. Wi-Fi client IDs remain salted hashes. DNS queries, URLs and credential-bearing messages are always suppressed.'));o.rmempty = false;
         o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('Requires permission here and in the dashboard. Cached summaries, installed packages or explicit Qualcomm read-only hardware snapshots. No arbitrary files, commands or debugfs changes.'));o.rmempty = false;
+        o = s.taboption('privacy', form.Flag, 'v2_remote_diagnostics', _('Allow V2 dashboard diagnostic requests'), _('Requires Allow requested snapshots above; only fixed read-only snapshot types.'));o.default='0';o.depends('protocol_version','2');
         o = s.taboption('probes', form.Flag, 'probes_enabled', _('Optional internet reachability checks'), _('Two bounded IPv4/IPv6 and gateway pings plus a fixed DNS lookup every 30 seconds. ICMP filtering can look like packet loss.'));o.rmempty = false;
         o = s.taboption('probes', form.Value, 'probe_ipv4', _('IPv4 probe address'));o.datatype = 'ip4addr';o.depends('probes_enabled','1');
         o = s.taboption('probes', form.Value, 'probe_ipv6', _('IPv6 probe address'));o.datatype = 'ip6addr';o.depends('probes_enabled','1');
@@ -200,12 +243,15 @@ return view.extend({
             var endpointInput = E('input', {'class':'cbi-input-text','type':'url','value':uci.get('nicx-telemetry','main','endpoint') || '', 'aria-label':_('Worker HTTPS origin')});
             var nameInput = E('input', {'class':'cbi-input-text','type':'text','value':'','maxlength':'64','placeholder':'Home router','aria-label':_('Device name')});
             var tokenInput = E('input', {'class':'cbi-input-text','type':'password','autocomplete':'off','maxlength':'128','aria-label':_('One-use enrollment token')});
+            var protocolInput = E('select', {'class':'cbi-input-select','value':'1','aria-label':_('Telemetry protocol')},[
+                E('option',{'value':'1'},_('V1 stable')),E('option',{'value':'2'},_('V2 experimental'))
+            ]);
             var modalFeedback = feedbackNode();
             var cancel = E('button', {'type':'button','class':'cbi-button','click':function() {
                 tokenInput.value='';ui.hideModal();setActionFeedback(enrollFeedback,_('Enrollment cancelled.'),'cancelled');
             }},_('Cancel'));
             var submit = E('button', {'type':'button','class':'cbi-button cbi-button-positive','click':function() {
-                var submittedOrigin = endpointInput.value, submittedName = nameInput.value;
+                var submittedOrigin = endpointInput.value, submittedName = nameInput.value, submittedProtocol=Number(protocolInput.value||1);
                 if (!submittedName.trim()) {
                     setActionFeedback(modalFeedback,_('Enter a device name before enrolling.'),'error');
                     if (nameInput.focus) nameInput.focus();
@@ -213,17 +259,18 @@ return view.extend({
                 }
                 var token = tokenInput.value;tokenInput.value='';cancel.disabled=true;enrollButton.disabled=true;
                 return runAction(submit,[modalFeedback,enrollFeedback],function() {
-                    return enroll(submittedOrigin,token,submittedName).finally(function(){token='';});
+                    return enroll(submittedOrigin,token,submittedName,submittedProtocol).finally(function(){token='';});
                 },_('Enrolling router…'),function(result) {
                     return result.restart_required ? _('Enrollment saved. Restart telemetry to use the new device ID.') : (result.restarted ? _('Router enrolled; telemetry restarted with the new device ID.') : _('Router enrolled. Enable telemetry and Save & Apply to start.'));
                 }).then(function(result) {
                     if(result.ok) {
                         uci.set('nicx-telemetry','main','endpoint',submittedOrigin);
                         uci.set('nicx-telemetry','main','device_id',result.device_id);
-                        ['endpoint','device_id'].forEach(function(key) {
+                        uci.set('nicx-telemetry','main','protocol_version',String(submittedProtocol));
+                        ['endpoint','device_id','protocol_version'].forEach(function(key) {
                             var option=m.lookupOption(key,'main')[0];
                             var widget=option && option.getUIElement('main');
-                            if(widget)widget.setValue(key==='endpoint'?submittedOrigin:result.device_id);
+                            if(widget)widget.setValue(key==='endpoint'?submittedOrigin:key==='device_id'?result.device_id:String(submittedProtocol));
                         });
                         ui.hideModal();
                     }
@@ -231,7 +278,7 @@ return view.extend({
             }},_('Enroll'));
             ui.showModal(_('Connect this router'),[
                 E('p',{},_('Create a short-lived enrollment token in the dashboard. The device credential is stored privately and never displayed.')),
-                E('label',{},[_('Worker origin'),endpointInput]),E('label',{},[_('Device name'),nameInput]),E('label',{},[_('One-use token'),tokenInput]),
+                E('label',{},[_('Telemetry protocol'),protocolInput]),E('label',{},[_('Worker origin'),endpointInput]),E('label',{},[_('Device name'),nameInput]),E('label',{},[_('One-use token'),tokenInput]),
                 modalFeedback,E('div',{'class':'right'},[cancel,submit])
             ]);
         }},_('Enroll router'));

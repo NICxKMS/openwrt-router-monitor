@@ -37,7 +37,7 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at"
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state"
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
@@ -71,6 +71,24 @@ v2_policy() {
     fi
     # The scheduling table is loaded once per process; no UCI calls in tick.
     printf '%s %s %s %s\n' "$stream" "$((publish*1000))" "$((sample*1000))" "$points"
+}
+# Monotonic policy revision within the persisted producer scope. Store the
+# digest and revision atomically; already queued records are never rewritten.
+v2_load_policy_revision() {
+    local hash previous='' revision=0
+    hash=$(sha256sum "$STATE/policies") || return 1
+    hash=${hash%% *}
+    if [ -r "$STATE/policy-state" ];then
+      read -r previous revision < "$STATE/policy-state" || return 1
+      v2_uint "$revision" || return 1
+    fi
+    if [ "$previous" != "$hash" ];then
+      [ "$revision" -lt 9999999999999 ] || return 1
+      revision=$((revision+1))
+      printf '%s %s\n' "$hash" "$revision" > "$STATE/policy-state.new" &&
+        mv "$STATE/policy-state.new" "$STATE/policy-state" || return 1
+    fi
+    policy_revision=$revision
 }
 v2_slot() {
     # Absolute phase. At most one attempt per tick, even after a suspension.
@@ -140,6 +158,17 @@ v2_trim() {
     usage=$(du -sk "$STATE/spool") || return 1;usage=${usage%%[!0-9]*}
     v2_uint "$usage" && [ "$((usage*1024))" -le "$queue_limit" ]
 }
+v2_state_budget() {
+    local total spool other allowance
+    total=$(du -sk "$STATE") || return 1;total=${total%%[!0-9]*}
+    spool=$(du -sk "$STATE/spool") || return 1;spool=${spool%%[!0-9]*}
+    v2_uint "$total" && v2_uint "$spool" || return 1
+    other=$(((total-spool)*1024));[ "$other" -ge 0 ] || other=0
+    allowance=$((whole_state_limit-other-262144));[ "$allowance" -ge 0 ] || allowance=0
+    [ "$allowance" -le "$spool_ceiling" ] || allowance=$spool_ceiling
+    queue_limit=$allowance
+    v2_trim
+}
 v2_emit() {
     # stream, actual source_ms, interval start/null, status, typed/detail JSON tail.
     local stream="$1" source="$2" start="$3" quality="$4" tail="$5"
@@ -153,7 +182,7 @@ v2_emit() {
     seq=$((seq+1))
     printf '%s\n' "$seq" > "$STATE/sequence.new" && mv "$STATE/sequence.new" "$STATE/sequence" || return 1
     target=$(printf '%013d.%s.%013d.%s' "$seq" "$stream" "$due" "$class")
-    printf '{"stream":"%s","seq":%s,"policy_revision":0,"source_ms":%s,"interval_start_ms":%s,"observed_at":%s,"status":"%s"%s}\n' "$stream" "$seq" "$source" "$start" "${observation_wall:-null}" "$quality" "$tail" > "$STATE/spool/$target.new" || return 1
+    printf '{"stream":"%s","seq":%s,"policy_revision":%s,"source_ms":%s,"interval_start_ms":%s,"observed_at":%s,"status":"%s"%s}\n' "$stream" "$seq" "${policy_revision:-0}" "$source" "$start" "${observation_wall:-null}" "$quality" "$tail" > "$STATE/spool/$target.new" || return 1
     if [ "$(json_budget_bytes "$STATE/spool/$target.new")" -gt "$max_bytes" ];then
       rm -f "$STATE/spool/$target.new";return 1
     fi
@@ -245,7 +274,7 @@ v2_register() {
     printf '1\n' > "$STATE/registered"
 }
 v2_capture() {
-    local stream="$1" source start_ms=null quality=valid value load total available duration frag rx tx previous_wall wall previous_src queued
+    local stream="$1" source start_ms=null quality=valid value load total available duration frag rx tx previous_wall wall previous_src queued previous_iso start_wall
     v2_now;source=$now_ms;clock_now;observation_wall=$observed_at
     case "$stream" in
       cpu)
@@ -281,19 +310,21 @@ v2_capture() {
         # Both endpoint clocks must agree with elapsed monotonic time. A
         # reset, unsynced clock or wall step leaves exact bytes unallocated.
         clock_now;observation_wall=null
-        wall=0;[ "$clock_synced" != true ] || wall=$(date +%s)
-        previous_wall=0;previous_src=0
-        [ ! -r "$STATE/traffic.clock" ] || read -r previous_wall previous_src < "$STATE/traffic.clock"
+        wall=0;start_wall=null;[ "$clock_synced" != true ] || wall=$(date +%s)
+        previous_wall=0;previous_src=0;previous_iso=null
+        [ ! -r "$STATE/traffic.clock" ] || read -r previous_wall previous_src previous_iso < "$STATE/traffic.clock"
         if v2_uint "$previous_wall" && v2_uint "$previous_src" && [ "$wall" -gt 0 ] && [ "$previous_wall" -gt 0 ] &&
           [ "$start_ms" != null ] && [ "$previous_src" = "$start_ms" ];then
           local drift=$(((wall-previous_wall)*1000-(source-start_ms)))
-          [ "$drift" -lt -2000 ] || [ "$drift" -gt 2000 ] || observation_wall=$observed_at
+          if [ "$drift" -ge -2000 ] && [ "$drift" -le 2000 ];then
+            case "$previous_iso" in \"????-??-??T??:??:??Z\")observation_wall=$observed_at;start_wall=$previous_iso;;esac
+          fi
         fi
-        printf '%s %s\n' "$wall" "$source" > "$STATE/traffic.clock"
+        printf '%s %s %s\n' "$wall" "$source" "$observed_at" > "$STATE/traffic.clock"
         [ "$rx" = null ] || rx="\"$rx\"";[ "$tx" = null ] || tx="\"$tx\""
         [ "$rx" != null ] && [ "$tx" != null ] || quality=partial
         read -r frag < "$STATE/network.json"
-        v2_emit traffic "$source" "$start_ms" "$quality" ",\"values\":{\"rx_bytes_delta\":$rx,\"tx_bytes_delta\":$tx},\"detail\":$frag";;
+        v2_emit traffic "$source" "$start_ms" "$quality" ",\"interval_start_at\":$start_wall,\"values\":{\"rx_bytes_delta\":$rx,\"tx_bytes_delta\":$tx},\"detail\":$frag";;
       temperature)
         value=null
         [ ! -r /sys/class/thermal/thermal_zone0/temp ] || value=$(awk '$1~/^-?[0-9]+$/&&$1>=-100000&&$1<=200000{print $1/1000;ok=1}END{if(!ok)print "null"}' /sys/class/thermal/thermal_zone0/temp)
@@ -301,6 +332,23 @@ v2_capture() {
         v2_emit temperature "$source" null "$quality" ",\"values\":{\"temp_c\":$value}";;
       *)return 1;;
     esac
+}
+v2_extend_detail() {
+    local base="$1" addition="$2" ceiling="$3" label="$4" a b comma=,
+    [ -s "$base" ] && [ -s "$addition" ] || return 0
+    IFS= read -r a < "$base" || return 1
+    IFS= read -r b < "$addition" || return 1
+    case "$a:$b" in \{*\}:\{*\}) ;;*)return 1;;esac
+    b=${b#\{};b=${b%\}}
+    [ -n "$b" ] || return 0
+    [ "$a" != "{}" ] || comma=''
+    printf '%s%s%s}\n' "${a%\}}" "$comma" "$b" > "$base.merge" || return 1
+    if [ "$(json_budget_bytes "$base.merge")" -le "$ceiling" ];then
+      mv "$base.merge" "$base"
+    else
+      rm -f "$base.merge"
+      printf '%s%s"%s_omitted":"combined_byte_budget"}\n' "${a%\}}" "$comma" "$label" > "$base.merge" && mv "$base.merge" "$base"
+    fi
 }
 # One slow job at a time. Only the main process queues completed results.
 v2_capture_slow() {
@@ -336,16 +384,35 @@ v2_capture_slow() {
         json_close_array;uptime_now;json_add_double processes_uptime_s "$uptime"
         json_dump > "$STATE/v2-process-cpu.json";path="$STATE/v2-process-cpu.json";stamp='@.processes_uptime_s';;
       process_memory)rm -f "$STATE/process.json";collect_processes memory_only || return 1;path="$STATE/process.json";stamp='@.processes_uptime_s';;
-      routing)rm -f "$STATE/routing-status.json";collect_routing_status || return 1;path="$STATE/routing-status.json";stamp='@.routing_status_uptime_s';;
+      routing)
+        rm -f "$STATE/routing-status.json" "$STATE/link-errors.json"
+        collect_routing_status || return 1;collect_link_errors || :
+        path="$STATE/routing-status.json";stamp='@.routing_status_uptime_s'
+        v2_extend_detail "$path" "$STATE/link-errors.json" 3750 link_errors || return 1;;
       services)
+        detect_policy_services
         json_init;json_add_object services
         for name in dnsmasq odhcpd sysntpd https-dns-proxy adguardhome hostapd rpcd network uhttpd;do
           [ -x "/etc/init.d/$name" ] || continue
           case "$(procd_service_status "$name")" in true)json_add_boolean "$name" 1;;false)json_add_boolean "$name" 0;;*)json_add_null "$name";;esac
         done
-        json_close_object;uptime_now;json_add_double source_uptime_s "$uptime"
-        json_dump > "$STATE/v2-services.json";path="$STATE/v2-services.json";stamp='@.source_uptime_s';;
-      hardware)rm -f "$STATE/hardware.json";collect_hardware_detail || return 1;path="$STATE/hardware.json";stamp='@.hardware_uptime_s';;
+        case "$firewall_active" in 0|1)json_add_boolean firewall "$firewall_active";;*)json_add_null firewall;;esac
+        case "$adblock_active" in 0|1)json_add_boolean adblock-fast "$adblock_active";;*)json_add_null adblock-fast;;esac
+        json_close_object;json_add_object service_checks
+        json_add_string firewall "$firewall_check";json_add_string adblock-fast "$adblock_check";json_close_object
+        uptime_now;json_add_double source_uptime_s "$uptime"
+        json_dump > "$STATE/v2-services.json";path="$STATE/v2-services.json";stamp='@.source_uptime_s'
+        rm -f "$STATE/adguard-stats.json";collect_adguard_stats || :
+        v2_extend_detail "$path" "$STATE/adguard-stats.json" 3750 adguard_stats || return 1;;
+      hardware)
+        rm -f "$STATE/hardware.json" "$STATE/steering.json"
+        collect_hardware_detail || return 1
+        path="$STATE/hardware.json";stamp='@.hardware_uptime_s'
+        json_init;json_add_object memory;collect_memory_diagnostics /proc /sys;json_close_object
+        collect_cpu_diagnostics /proc /sys;uptime_now;json_add_double diagnostic_uptime_s "$uptime"
+        json_dump > "$STATE/v2-kernel-detail.json"
+        v2_extend_detail "$path" "$STATE/steering.json" 11600 steering || return 1
+        v2_extend_detail "$path" "$STATE/v2-kernel-detail.json" 11600 kernel_detail || return 1;;
       filesystem)
         json_init;json_add_object storage
         for kind in overlay tmp;do
@@ -361,7 +428,15 @@ v2_capture_slow() {
         [ ! -r /proc/sys/net/netfilter/nf_conntrack_count ] || read -r total < /proc/sys/net/netfilter/nf_conntrack_count
         [ ! -r /proc/sys/net/netfilter/nf_conntrack_max ] || read -r available < /proc/sys/net/netfilter/nf_conntrack_max
         v2_uint "$total" || total=null;v2_uint "$available" || available=null
-        uptime_now;printf '{"count":%s,"max":%s,"source_uptime_s":%s}\n' "$total" "$available" "$uptime" > "$STATE/v2-conntrack.json"
+        json_init;json_add_object firewall
+        [ "$total" = null ] && json_add_null conntrack_count || json_add_int conntrack_count "$total"
+        [ "$available" = null ] && json_add_null conntrack_max || json_add_int conntrack_max "$available"
+        for kind in flow_offloading flow_offloading_hw;do
+          value=$(uci -q get "firewall.@defaults[0].$kind")
+          case "$value" in 0|1)json_add_boolean "$kind" "$value";;*)json_add_null "$kind";;esac
+        done
+        json_close_object;uptime_now;json_add_double source_uptime_s "$uptime"
+        json_dump > "$STATE/v2-conntrack.json"
         path="$STATE/v2-conntrack.json";stamp='@.source_uptime_s';;
       agent_health)
         lost=0;[ ! -r "$STATE/lost" ] || read -r lost < "$STATE/lost";v2_uint "$lost" || lost=0
@@ -385,14 +460,15 @@ v2_finish_slow() {
     rc=$?;rm -f "$STATE/slow.result";return "$rc"
 }
 v2_status() {
-    local root="$1" lost=0 queued=0 ack=0 skipped=0
+    local root="$1" lost=0 queued=0 ack=0 skipped=0 whole=0
     [ ! -r "$STATE/lost" ] || read -r lost < "$STATE/lost"
     [ ! -r "$STATE/last_ack" ] || read -r ack < "$STATE/last_ack"
     [ ! -r "$STATE/skipped" ] || read -r skipped < "$STATE/skipped"
     v2_uint "$skipped" || skipped=0
     queued=$(du -sk "$STATE/spool");queued=${queued%%[!0-9]*}
     v2_uint "$lost" || lost=0;v2_uint "$ack" || ack=0;v2_uint "$queued" || queued=0
-    printf '{"running":true,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$boot_id" "$device_id" "$((queued*1024))" "$lost" "$ack" "${last_error:-}" > "$root/status.new" &&
+    whole=$(du -sk "$STATE");whole=${whole%%[!0-9]*};v2_uint "$whole" || whole=0
+    printf '{"running":true,"protocol_version":2,"boot_id":"%s","device_id":"%s","queue_bytes":%s,"queue_limit_bytes":%s,"state_bytes":%s,"state_limit_bytes":%s,"dropped_samples":%s,"skipped_slots":%s,"last_ack_uptime_ms":%s,"last_error":"%s"}\n' "$boot_id" "$device_id" "$((queued*1024))" "$queue_limit" "$((whole*1024))" "$whole_state_limit" "$lost" "$skipped" "$ack" "${last_error:-}" > "$root/status.new" &&
       mv "$root/status.new" "$root/status.json"
 }
 
@@ -464,7 +540,7 @@ v2_structural_finish() {
       v2_structural_emit package_dependencies "$payload" || v2_drop
     fi
     # Generated policy rows are fixed identifiers and validated integers.
-    payload=$(awk 'BEGIN{printf "{\"streams\":{"} {printf "%s\"%s\":{\"publish_ms\":%s,\"sample_ms\":%s,\"points\":%s}",sep,$1,$2,$3,$4;sep=","}END{print "}}"}' "$STATE/policies")
+    payload=$(awk -v rev="${policy_revision:-0}" 'BEGIN{printf "{\"revision\":%s,\"streams\":{",rev} {printf "%s\"%s\":{\"publish_ms\":%s,\"sample_ms\":%s,\"points\":%s}",sep,$1,$2,$3,$4;sep=","}END{print "}}"}' "$STATE/policies")
     v2_structural_emit cadence "$payload" || v2_drop
 }
 
@@ -555,6 +631,7 @@ v2_main() {
     [ "$enabled" = 1 ] && valid_endpoint "$endpoint" && valid_uuid "$device_id" || exit 1
     read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
     v2_init || exit 1
+    local whole_state_limit=$((buffer_kb*1024)) spool_ceiling=$queue_limit
     : > "$STATE/limits";: > "$STATE/policies"
     local stream sample publish min max points max_bytes class span step count slot ordinal previous prior now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 heartbeat_due=0 heartbeat=0
     while read -r stream sample publish min max points max_bytes class;do
@@ -565,6 +642,7 @@ v2_main() {
       fi
       printf '%s %s %s %s %s\n' "$stream" "$span" "$points" "$max_bytes" "$class" >> "$STATE/limits"
     done < "$LIB/v2-streams.tsv"
+    v2_load_policy_revision || exit 1
     printf 'structural 60000 8 16384 n\nlogs 60000 100 2048 n\ncritical 15000 16 2048 c\ndiagnostics 15000 2 16384 o\n' >> "$STATE/limits"
     privacy_addresses=0
     mkdir -p "$root/lock" || exit 1
@@ -646,7 +724,7 @@ v2_main() {
       if [ -z "$send_pid" ] && [ "$now_ms" -ge "$next_send" ] && v2_seal "$heartbeat";then
         (v2_register && v2_send telemetry "$STATE/pending" && v2_after_upload) & send_pid=$!
       fi
-      if [ "$now_ms" -ge "$next_status" ];then v2_status "$root";next_status=$((now_ms+10000));fi
+      if [ "$now_ms" -ge "$next_status" ];then v2_state_budget || :;v2_status "$root";next_status=$((now_ms+10000));fi
       sleep 1
     done
 }

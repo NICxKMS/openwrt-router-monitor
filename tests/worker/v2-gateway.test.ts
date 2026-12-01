@@ -94,7 +94,7 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
  let loseAck=false;
  try{
   await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
-  for(const name of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-ingest.sql','compact-reclaim.sql'])
+  for(const name of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql'])
    await db.exec(readFileSync(new URL('../../v2/schema/'+name,import.meta.url),'utf8'));
   await q('insert into auth.users values($1)',[owner]);
   await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
@@ -187,4 +187,34 @@ it('authenticates owner requests and active-device polling with allowlisted kind
  expect((await app.fetch(request(path,{id,kind:'shell'},'fixture.owner.session.jwt'),env)).status).toBe(400);
  const poll={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000};
  expect(await (await app.fetch(request('diagnostic-poll',poll),env)).json()).toEqual({request:job});
+});
+
+it('provisions and rotates V2 credentials without sending plaintext secrets to SQL',async()=>{
+ const calls:Record<string,unknown>[]=[];
+ const owner=crypto.randomUUID();
+ const f:Fetcher=async(url,init)=>{
+  const path=String(url);
+  if(path.endsWith('/auth/v1/user'))return Response.json({id:owner});
+  const body=JSON.parse(String(init?.body));calls.push(body);
+  if(path.endsWith('/issue_enrollment'))return Response.json({expires_at:new Date(Date.now()+600000).toISOString()});
+  if(path.endsWith('/enroll_device'))return Response.json({device_id:body.p_device});
+  if(path.endsWith('/check_credential'))return Response.json({ok:true,protocol_version:2});
+  return Response.json({ok:true});
+ };
+ const app=createApp(f);
+ const issue=await app.fetch(request('enrollment',{name:'Lab'},'fixture.owner.session.jwt'),env);
+ expect(issue.status).toBe(201);
+ const code=(await issue.json()).token;
+ expect(code).toMatch(/^nxe_[a-f0-9]{64}$/);
+ expect(calls[0]).toEqual({p_owner:owner,p_name:'Lab',p_hash:await sha256(code)});
+ const enrolled=await app.fetch(request('devices/enroll',{enrollment_token:code}),env);
+ expect(enrolled.status).toBe(201);const d=await enrolled.json();
+ expect(d.protocol_version).toBe(2);
+ expect(calls[1].p_token_hash).toBe(await sha256(d.token));
+ expect(calls[1].p_hash).toBe(await sha256(code));
+ const rotated=await app.fetch(request('devices/'+d.device_id+'/rotate',{},'fixture.owner.session.jwt'),env);
+ expect(rotated.status).toBe(200);const next=(await rotated.json()).token;
+ expect(next).not.toBe(d.token);expect(calls[2].p_new_hash).toBe(await sha256(next));
+ expect((await app.fetch(request('credential-check',{device_id:d.device_id},next),env)).status).toBe(200);
+ expect(JSON.stringify(calls)).not.toContain(next);
 });
