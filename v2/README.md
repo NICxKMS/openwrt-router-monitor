@@ -1,9 +1,5 @@
 # V2 implementation — isolated database and scheduling checkpoint
 
-Branch codex/monitor-v2 starts at the design candidate 18dcb8e.
-Optimization PR #12 depends on #11; their conflicting histories must be
-reconciled before integrated release. No combined validation claimed.
-
 This checkpoint is an isolated implementation, not a deployable V2 runtime.
 The experimental Worker gateway is implemented but disabled by default.
 The experimental procd router runtime and separate V2 dashboard workspace are opt-in; no existing deployment or live migration invokes V2.
