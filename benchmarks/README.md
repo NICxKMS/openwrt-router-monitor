@@ -366,3 +366,21 @@ See progress for owner query timings and exact byte totals. WAL
 includes fixture resets/aging. Actual provider storage, long-term
 steady-state quota, real multi-day soak and full 400-day mixed
 retention are not established. Regenerated fixtures may differ.
+
+## Native V2 registration metadata ceiling
+
+    python3 benchmarks/benchmark-v2-registration-capacity.py
+
+Use native prerequisites from docs/v2-handoff.md. Disposable socket-only
+cluster, one synthetic device, 32,768 distinct boot/producer identities
+and 21 watermarks/producer (688,128). Bulk fixture insertion is not
+normal admission; VACUUM ANALYZE then measure actual relation+index
+allocation, status/limit lookup and known retry. No live credentials
+or DB URL. At 66a1034, PostgreSQL 18.6: 7,634,944 producer bytes,
+4,521,984 boot-anchor bytes, 64,872,448 watermark bytes, total
+77,029,376 bytes (73.46 MiB); initial 90,112 bytes. Build/vacuum
+2.864s. Nine runs each, median incl psql: owner status 4.226 ms
+initial/5.868 ms ceiling, cap lookup 5.579 ms, known retry 4.595 ms.
+Guard denies next identity, existing active retry succeeds. Not
+representative long-term churn, other relations, actual hosted
+quota or multi-device headroom.

@@ -262,3 +262,20 @@ credential rotation does not reset it. Do not delete retired boot or
 producer identities to bypass the ceiling. Explicit owner exhaustion
 recovery/status and measured long-term metadata cost remain V2-36/19.
 These limits are experimental, not hosted quota guarantees.
+
+### Existing-device binding and recovery
+
+Owner rotates selected V2 device token; use its UUID, Worker HTTPS origin
+and replacement token in LuCI Bind existing V2 device. RPC verifies exact
+binding before local publication. V2 enrollment/bind/recover use the
+private bound token file as the roll-forward record; if UCI commit fails,
+leave agent stopped, then explicitly Recover saved V2 binding, which
+rechecks server credentials. No extra plaintext persistent journal.
+Rotation/rebinding never resets registration limits. GET
+/api/v2/devices/:id/registration-status is owner-only and on-demand,
+returning daily/lifetime usage, next-day boundary, revoked and storage
+status. No actual power-loss or hosted/physical acceptance claim.
+
+Synthetic pg_dump/pg_restore fixture runs in the native SQL regression
+suite and verifies receipt/fence/ledger/owner integrity. It is not
+V1-to-V2 transfer evidence.
