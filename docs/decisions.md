@@ -150,3 +150,16 @@ Clip the denominator to elapsed calendar time and distinguish
 unconfirmed time from verified downtime. Accept the measured static
 allocation trade-off provisionally; worst-case fragmentation and
 steady-state write/WAL costs remain storage-budget gates.
+
+### V2 collector contracts and source quality — 2026-12-01
+
+Validate the actual bounded router projections instead of accepting
+arbitrary rich objects for Wi-Fi, connectivity, process CPU, conntrack
+and filesystem. Drop recognized sensitive dictionary keys rather than
+rename and collide them. Preserve validated timestamps and traffic
+metadata. Use conservative partial status when source completeness is
+not established; explicit unavailable markers describe failed attempts
+rather than fabricated zeros. Reuse the existing stream, loss ledger
+and storage path. Render structured views for the typed families while
+preserving access to retained raw detail. Broader privacy enforcement
+and hardware validation remain release gates.

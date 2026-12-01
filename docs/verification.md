@@ -158,3 +158,16 @@ The native lock race preserves exact byte totals while unioning time.
 Static 400-day three-scope benchmark: 115200 rows, empty coverage
 21872640 bytes, contiguous 24559616 bytes, maximum 16 fragments
 70615040 bytes. Not hosted, router, WAL or steady-state evidence.
+
+### V2 collector quality — 2026-12-01
+
+Implementation dcf22c7: 187 router, 268 application, 62 embedded SQL,
+14 native PostgreSQL 18.6 and two mocked browser tests passed (533
+distinct executions). Typecheck, both builds, Worker dry run, preflight
+and diff checks passed. Native collector tests validate five actual
+host projections before and after redaction; source availability,
+failure markers, typed privacy constraints, and structured UI tests
+exercise missing-versus-zero handling. Ten-minute synthetic dual-uplink
+smoke benchmark: 389 observations, 10 requests, 321677 serialized bytes,
+1310720 allocated relation bytes. Changed fixture payloads preclude
+like-for-like comparisons. No hosted or physical-router acceptance.

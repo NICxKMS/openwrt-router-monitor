@@ -97,3 +97,14 @@ Production schema and separate offline data migration completed after verified l
 - [x] Static native 400-day billing bucket allocation and read benchmark.
 - [ ] Sustained churn, WAL/vacuum, physical device and hosted validation;
   distinguish specific causes of unconfirmed measurement gaps.
+
+### V2 collector quality checkpoint
+
+- [x] Bounded typed Wi-Fi, connectivity, process CPU, conntrack and
+  filesystem ingress projections and native payload contract tests.
+- [x] Recognized sensitive dynamic-key removal and typed timestamp
+  preservation; explicit failed slow-attempt observations.
+- [x] Structured live/history details for the five typed collectors.
+- [ ] Remaining rich collector contracts, comprehensive privacy audit,
+  actual-device source quality, whole-runtime failure and accessibility
+  validation, sustained storage and deployment acceptance.

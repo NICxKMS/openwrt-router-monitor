@@ -121,3 +121,15 @@ Reported clock evidence is not external attestation. A static native
 400-day, three-scope fixture used 24.56 MB for contiguous coverage
 and 70.62 MB with maximum fragmentation, including billing bucket
 indexes, not entire database storage or steady-state bloat.
+
+### V2 collector quality limitations
+
+The dcf22c7 candidate validates five additional collector families and
+removes recognized sensitive dictionary keys. Generic detail, structural
+and diagnostic content still uses best-effort redaction, not a complete
+privacy proof. Failure markers can themselves be lost under pressure;
+partial sources do not establish measurement completeness. Native host
+output and synthetic browser fixtures do not replace actual wireless,
+routing, filesystem and process-accounting validation on the router.
+The stricter experimental wire requires coordinated agent/Worker
+deployment. No new storage layout or sustained performance claim.

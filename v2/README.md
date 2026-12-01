@@ -222,3 +222,19 @@ aggregate-only intervals cannot be reconstructed. The same billing
 retention policy applies to the coverage projection. No new telemetry
 stream, upload request or database table. The experimental schema and
 dashboard must be upgraded together before V2 deployment.
+
+### Typed collector details and source quality
+
+Wi-Fi, connectivity, process CPU, conntrack and filesystem use bounded
+collector-specific wire contracts. The ingress gateway rejects inconsistent
+or foreign fields and recursively removes recognized sensitive dynamic keys
+from generic rich detail; free-text redaction remains best effort.
+Validated log-event timestamps and traffic clock evidence are preserved.
+Slow collections distinguish known unavailability, disabled probes, and
+partial versus valid measurements where the source contract permits.
+A failed attempt can produce an unavailable collection_failure marker
+while incrementing the existing loss ledger; delivery is not guaranteed
+under pressure. The dashboard renders structured live and historical
+details, distinguishes missing measurements from zero, and retains raw
+detail access. Coordinate the V2 agent and Worker upgrade. Other rich
+collector families still require strict privacy and completeness contracts.
