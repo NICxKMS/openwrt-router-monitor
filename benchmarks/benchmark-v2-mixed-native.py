@@ -74,14 +74,15 @@ def run_sql(lines, role=True):
     return result.stdout.splitlines()
 
 
-def measured(lines, role=True):
+def measured(lines, role=True, samples=False):
     output = run_sql(lines, role)
     durations = [float(m.group(1)) for line in output if (m:=re.fullmatch(r'Time: ([0-9.]+) ms.*',line))]
     replies = [json.loads(line) for line in output if line.startswith('{')]
     assert len(replies)==len(durations),output[:3]
     assert all(line=='maintenance:false' for line in output if line.startswith('maintenance:')),output[:3]
     return replies,{'count':len(durations),'median_ms':round(statistics.median(durations),3),
-                    'p95_ms':round(sorted(durations)[min(len(durations)-1,math.ceil(len(durations)*.95)-1)],3)}
+                    'p95_ms':round(sorted(durations)[min(len(durations)-1,math.ceil(len(durations)*.95)-1)],3),
+                    **({'sample_ms':durations} if samples else {})}
 
 
 def lsn():
@@ -129,10 +130,11 @@ def reclaim(device):
     raise AssertionError('reclaim did not converge')
 
 
-def owner_query(owner, query, repeats=21):
+def owner_query(owner, query, repeats=21, samples=False):
     replies,stats=measured(['set role authenticated;',f'set request.jwt.claim.sub={lit(owner)};',
-                             r'\timing on']+[query+';']*repeats,role=False)
+                             r'\timing on']+[query+';']*repeats,role=False,samples=samples)
     assert len(replies)==repeats
+    if samples:assert all(r==replies[0] for r in replies), 'chart snapshot changed during repeated reads'
     encoded=json.dumps(replies[0],separators=(',',':')).encode()
     stats['json_response_bytes']=len(encoded)
     stats['gzip_response_bytes']=len(gzip.compress(encoded,compresslevel=6,mtime=0))
@@ -311,7 +313,8 @@ def populate_horizons(device, owner, scopes, expected, rolling=False):
         'billing_inserted_buckets':bucket_totals,'billing_inserted_boundary':boundary_totals,
         'rollup_counts':tier_counts,'before':before,'after':after,'allocation_added':after['total']-before['total'],
         'elapsed_s':round(time.monotonic()-start,3),'wal_bytes':wal(start_wal),'billing_queries':queries,
-        'target_150mb_met':after['total']<=150000000,'target_150mib_met':after['total']<=150*1024*1024}),flush=True)
+        'target_150mb_met':after['database_bytes']<=150000000,'target_150mib_met':after['database_bytes']<=150*1024*1024,
+        'v2_relation_target_150mb_met':after['total']<=150000000}),flush=True)
 
 
 def bounded_event_stress(device,owner,token,info,batches):
@@ -661,11 +664,29 @@ def run(args,cohorts,label):
         if args.rolling and args.full_horizons:
             # Repeated realistic chart windows after all tiers exist.
             d=lit(device)
-            charts={}
+            queries={}
             for tier,span in [('hour','30 days'),('day','180 days'),('week','2 years'),('month','5 years'),('year','10 years')]:
-                _,charts[tier]=owner_query(owner,f"select monitor_v2.rollup_history({d},'cpu',{lit(tier)},date_trunc({lit(tier)},now()-interval '{span}','UTC'),date_trunc({lit(tier)},now(),'UTC')+monitor_v2.tier_span({lit(tier)}))",51)
-            _,charts['raw']=owner_query(owner,f"select monitor_v2.raw_history({d},'cpu',now()-interval '1 hour',now(),400)",51)
-            _,charts['billing_month']=owner_query(owner,f"select monitor_v2.traffic_summary({d},date_trunc('month',now(),'UTC')-interval '1 month',date_trunc('month',now(),'UTC'),'combined')",51)
+                queries[tier]=f"select monitor_v2.rollup_history({d},'cpu',{lit(tier)},date_trunc({lit(tier)},now()-interval '{span}','UTC'),date_trunc({lit(tier)},now(),'UTC')+monitor_v2.tier_span({lit(tier)}))"
+            queries['raw']=f"select monitor_v2.raw_history({d},'cpu',now()-interval '1 hour',now(),400)"
+            queries['billing_month']=f"select monitor_v2.traffic_summary({d},date_trunc('month',now(),'UTC')-interval '1 month',date_trunc('month',now(),'UTC'),'combined')"
+            # Fixed three rounds; no selective removal of slow samples.
+            # Rotate query order so one timing burst cannot systematically
+            # affect the same tier in both variants. Report each round too.
+            charts={};snapshots={}
+            for round_number in range(3):
+                names=list(queries);names=names[round_number:]+names[:round_number]
+                for name in names:
+                    reply,stats=owner_query(owner,queries[name],51,samples=True)
+                    values=stats.pop('sample_ms')
+                    entry=charts.setdefault(name,{'sample_ms':[],'round_p95_ms':[]})
+                    if name in snapshots:assert reply==snapshots[name],name
+                    else:snapshots[name]=reply
+                    entry['sample_ms'].extend(values)
+                    entry['round_p95_ms'].append(stats['p95_ms'])
+                    entry.update({k:v for k,v in stats.items() if k.endswith('_response_bytes')})
+            for entry in charts.values():
+                values=sorted(entry.pop('sample_ms'));entry.update(count=len(values),
+                    median_ms=round(statistics.median(values),3),p95_ms=round(values[math.ceil(len(values)*.95)-1],3))
             print(json.dumps({'type':'full-horizon-charts','variant':label,'queries':charts}),flush=True)
         if args.stress:viewer_egress(device,owner)
         final=allocation()

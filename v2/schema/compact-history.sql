@@ -152,15 +152,17 @@ begin
   raise exception 'history range exceeds point limit' using errcode='22023';end if;
  select jsonb_build_object('reset_required',false,'revision',rev::text,'retention_epoch',ep::text,
   'stream',p_stream,'resolution',p_resolution,'from',p_from,'to',p_to,'retention_floor',retained_from,'range_truncated',p_from<retained_from,
-  'rows',coalesce(jsonb_agg(jsonb_build_object('bucket',bucket,'bucket_end',monitor_v2.tier_bucket_end(resolution,bucket),'revision',commit_revision::text,'sample_count',sample_count,
-    'valid_status_count',valid_status_count,'min',gauge_min,'max',gauge_max,'mean',gauge_sum/nullif(gauge_count,0),'count',gauge_count,
-    'secondary_min',secondary_min,'secondary_max',secondary_max,'secondary_mean',secondary_sum/nullif(secondary_count,0),'secondary_count',secondary_count,
-    'cpu_window_ms',cpu_duration_ms,'cpu_interval_mean',cpu_weighted_sum/nullif(cpu_duration_ms,0),
-    'rx_bytes',case when rx_count>0 then rx_sum::text end,'tx_bytes',case when tx_count>0 then tx_sum::text end,
-    'rx_count',rx_count,'tx_count',tx_count,'rx_reported_interval_ms',rx_interval_ms,'tx_reported_interval_ms',tx_interval_ms)
-   order by bucket),'[]'::jsonb)) into result
- from monitor_v2.metric_rollups where device_id=p_device and stream_id=sc and resolution=p_resolution
-  and bucket>=greatest(p_from,retained_from) and bucket<p_to and (p_since is null or commit_revision>p_since);
+  'rows',coalesce(jsonb_agg(r order by r.bucket),'[]'::jsonb)) into result
+ from (
+  select bucket,monitor_v2.tier_bucket_end(resolution,bucket) bucket_end,commit_revision::text revision,sample_count,
+   valid_status_count,gauge_min min,gauge_max max,gauge_sum/nullif(gauge_count,0) mean,gauge_count count,
+   secondary_min,secondary_max,secondary_sum/nullif(secondary_count,0) secondary_mean,secondary_count,
+   cpu_duration_ms cpu_window_ms,cpu_weighted_sum/nullif(cpu_duration_ms,0) cpu_interval_mean,
+   case when rx_count>0 then rx_sum::text end rx_bytes,case when tx_count>0 then tx_sum::text end tx_bytes,
+   rx_count,tx_count,rx_interval_ms rx_reported_interval_ms,tx_interval_ms tx_reported_interval_ms
+  from monitor_v2.metric_rollups where device_id=p_device and stream_id=sc and resolution=p_resolution
+   and bucket>=greatest(p_from,retained_from) and bucket<p_to and (p_since is null or commit_revision>p_since)
+ ) r;
  return result;
 end $$;
 revoke execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,timestamptz,bigint,bigint) from public,anon;
