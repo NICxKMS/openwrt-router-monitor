@@ -446,6 +446,15 @@ def project_stress(device,owner,token,base):
         r=json.loads(H.sql(rpc('maintenance')))
         assert not r['busy']
         return int(r['allocated_bytes'])
+    def check_soft(physical):
+        nonlocal soft_checked
+        if not soft_checked and 167772160<=physical<335544320:
+            second=mixed(200001,sent+10000)
+            previous=unallocated()
+            soft_ack=json.loads(H.sql(ingest(second,token)))
+            assert [(i['status'],i.get('reason')) for i in soft_ack['items']]==[('rejected','capacity_priority'),('stored',None)],soft_ack
+            assert unallocated()==previous+123 and json.loads(H.sql(ingest(second,token)))==soft_ack
+            soft_checked=True
     for i in range(1,5):
         other=str(uuid.uuid4());devices.append(other)
         H.sql(f"insert into monitor_v2.devices values({lit(other)},{lit(owner)},'synthetic additional router'); insert into monitor_v2.credentials(device_id,token_hash) values({lit(other)},{lit(uuid.uuid4().hex+uuid.uuid4().hex)})",role=False)
@@ -462,13 +471,7 @@ def project_stress(device,owner,token,base):
         run_sql(['vacuum (analyze);'],role=False)
         physical=refresh()
         measurements.append({'devices':i+1,'v2_allocated_bytes':physical,'whole_database_bytes':allocation()['database_bytes']})
-        if not soft_checked and 167772160<=physical<335544320:
-            second=mixed(200001,sent+10000)
-            previous=unallocated()
-            soft_ack=json.loads(H.sql(ingest(second,token)))
-            assert [(i['status'],i.get('reason')) for i in soft_ack['items']]==[('rejected','capacity_priority'),('stored',None)],soft_ack
-            assert unallocated()==previous+123 and json.loads(H.sql(ingest(second,token)))==soft_ack
-            soft_checked=True
+        check_soft(physical)
         if physical>=335544320:break
     if measurements[-1]['v2_allocated_bytes']<335544320:
         # Pathological metadata ceiling is a distinct stress scenario,
@@ -477,7 +480,9 @@ def project_stress(device,owner,token,base):
             registration_growth(other,32768,1)
             physical=refresh()
             measurements.append({'devices':len(devices)+1,'ceiling_device':other,'v2_allocated_bytes':physical,'whole_database_bytes':allocation()['database_bytes']})
+            check_soft(physical)
             if physical>=335544320:break
+    assert soft_checked,measurements
     assert measurements[-1]['v2_allocated_bytes']>=335544320,measurements
     H.sql(ingest(mixed(200002,sent+20000),token),error='storage budget hard limit')
     assert json.loads(H.sql(ingest(batch,token)))==ack
