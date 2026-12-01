@@ -9,7 +9,7 @@ import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
 import {PageBoundary} from './components/PageBoundary';
 import {decimalGB} from './lib/v2-format';
-import {streams} from '@nicx/shared/v2/streams';
+import {streams,streamCode} from '@nicx/shared/v2/streams';
 const V2MonthlyUsage=lazy(()=>import('./components/V2MonthlyUsage').then(m=>({default:m.V2MonthlyUsage})));
 const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({default:m.V2Diagnostics})));
 const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
@@ -36,7 +36,7 @@ function observationAge(stream:string,at:string){
  return label+(definition&&age>2*definition.publishS?' · older than two default publication intervals (configured cadence may differ)':'');
 }
 function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
- const q=useQuery<{detail:unknown}>(async signal=>{const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
+ const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></Suspense></QueryState>;
 }
 function LivePanel({id,refresh}:{id:string;refresh:number}){

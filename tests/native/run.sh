@@ -1,0 +1,91 @@
+#!/bin/bash
+# Local/CI host checks; optional AArch64 cross-runtime checks with an
+# explicitly supplied verified SDK, target development staging and root.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+repo="$PWD"
+src="$repo/openwrt/nicx-telemetry/src"
+tests="$repo/tests/native"
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
+san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
+cc=${CC:-gcc}
+export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+export UBSAN_OPTIONS=halt_on_error=1
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
+"$out/foundation"
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch"
+"$out/dispatch"
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision"
+"$out/revision"
+"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$tests/core-test.c" -lm -o "$out/core"
+"$out/core"
+"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers"
+"$out/readers"
+# Host json-c headers are required in CI. A locally extracted matching
+# development package may be supplied without a global installation.
+if [[ -n ${NICX_HOST_JSON_C_INCLUDE:-} || -n ${NICX_HOST_JSON_C_LIB:-} ]]; then
+  : "${NICX_HOST_JSON_C_INCLUDE:?host json-c include directory required}" "${NICX_HOST_JSON_C_LIB:?host json-c library required}"
+  json_flags=(-isystem "$NICX_HOST_JSON_C_INCLUDE")
+  json_libs=("$NICX_HOST_JSON_C_LIB")
+else
+  if ! pkg-config --exists json-c; then echo 'Install host libjson-c-dev or supply NICX_HOST_JSON_C_INCLUDE/LIB.' >&2; exit 2; fi
+  read -r -a json_flags <<< "$(pkg-config --cflags json-c)"
+  read -r -a json_libs <<< "$(pkg-config --libs json-c)"
+fi
+wire_sources=("$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
+"$out/wire" > "$out/items.jsonl"
+node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+if [[ ${1:-} == --target ]]; then
+  : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
+  hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$tests/config-loop.c" -luci -lubox -o "$out/config-target"
+  em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:/usr/lib)
+  "${em[@]}" "$out/foundation-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch-target"
+  "${em[@]}" "$out/dispatch-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision-target"
+  "${em[@]}" "$out/revision-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/core.c" "$tests/core-test.c" -lm -o "$out/core-target"
+  "${em[@]}" "$out/core-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers-target"
+  "${em[@]}" "$out/readers-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${wire_sources[@]}" -ljson-c -lm -o "$out/wire-target"
+  "${em[@]}" "$out/wire-target" > "$out/items-target.jsonl"
+  node --import tsx "$tests/wire-validate.mts" < "$out/items-target.jsonl"
+  cmp "$out/items.jsonl" "$out/items-target.jsonl"
+  node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
+  python3 - "$out" <<'PY'
+from pathlib import Path
+import os,sys
+p=Path(sys.argv[1])
+base=b"""config telemetry 'main'
+ option v2_cpu_points '5'
+ option v2_cpu_publish '60'
+ option v2_wifi_enabled '0'
+ option v2_memory_sample '17'
+ option v2_memory_publish '71'
+"""
+cases={'good':base,'reload':base.replace(b"points '5'",b"points '6'"),
+ 'bad-count':base+b" option v2_hardware_points '720'\n",
+ 'bad-oversize':base+b'#'+b'a'*16384,'bad-nul':base+b'\0',
+ 'bad-list':base+b" list v2_hardware_points '3'\n",
+ 'bad-overflow':base+b" option v2_hardware_publish '42949672960'\n",
+ 'bad-empty':b'', 'bad-negative':base+b" option v2_hardware_publish '-1'\n",
+ 'bad-leadingzero':base+b" option v2_hardware_publish '0300'\n",
+ 'bad-section':base.replace(b"telemetry 'main'",b"other 'main'")}
+for name,data in cases.items():
+ d=p/name;d.mkdir();(d/'nicx-telemetry').write_bytes(data)
+d=p/'bad-symlink';d.mkdir();(d/'nicx-telemetry').symlink_to(p/'good/nicx-telemetry')
+d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
+PY
+  timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
+else
+  if [[ $# != 0 ]]; then echo 'Usage: run.sh [--target]' >&2; exit 2; fi
+  node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule"
+fi

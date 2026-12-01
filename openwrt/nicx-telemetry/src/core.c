@@ -1,0 +1,231 @@
+#include "core.h"
+#include <limits.h>
+#include <string.h>
+
+#define PROC_STAT_LIMIT (128u*1024u)
+#define MEMINFO_LIMIT (32u*1024u)
+struct span {const char *p;size_t n;};
+static bool space(char c){return c==' '||c=='\t'||c=='\r';}
+static struct span token(struct span *s) {
+    while(s->n&&space(*s->p)){s->p++;s->n--;}
+    size_t n=0;
+    while(n<s->n&&!space(s->p[n]))n++;
+    struct span t={s->p,n};s->p+=n;s->n-=n;return t;
+}
+static bool equal(struct span s,const char *word){
+    size_t n=strlen(word);return s.n==n&&!memcmp(s.p,word,n);
+}
+static struct span line(struct span *s){
+    size_t n=0;while(n<s->n&&s->p[n]!='\n')n++;
+    struct span r={s->p,n};size_t consumed=n+(n<s->n?1u:0u);
+    s->p+=consumed;s->n-=consumed;return r;
+}
+bool nv_decimal_u64(const char *text,size_t len,uint64_t *out){
+    if(!text||!out||!len||len>20||(*text=='0'&&len>1))return false;
+    uint64_t v=0;
+    for(size_t i=0;i<len;i++){
+        char ch=text[i];if(ch<'0'||ch>'9')return false;
+        uint64_t d=(uint64_t)(ch-'0');
+        if(v>(UINT64_MAX-d)/10)return false;
+        v=v*10+d;
+    }
+    *out=v;return true;
+}
+static bool number(struct span t,uint64_t *v){return nv_decimal_u64(t.p,t.n,v);}
+static bool add(uint64_t a,uint64_t b,uint64_t *v){
+    if(a>UINT64_MAX-b)return false;
+    *v=a+b;return true;
+}
+static bool input_ok(const char *text,size_t len,size_t cap){
+    return text&&len&&len<=cap&&!memchr(text,0,len);
+}
+static const struct nv_cpu_row *cpu_find(const struct nv_cpu_snapshot *s,int32_t id){
+    for(size_t i=0;i<s->count;i++)if(s->rows[i].id==id)return &s->rows[i];
+    return NULL;
+}
+bool nv_cpu_parse(const char *text,size_t len,uint64_t source_ms,struct nv_cpu_snapshot *out){
+    if(!out||source_ms>NV_SOURCE_TIME_MAX||!input_ok(text,len,PROC_STAT_LIMIT))return false;
+    static const char *const keys[]={"ctxt","intr","softirq","procs_running","procs_blocked","processes"};
+    struct nv_cpu_snapshot snap={.source_ms=source_ms};
+    struct span input={text,len};
+    while(input.n){
+        struct span l=line(&input),key=token(&l);
+        if(key.n>=3&&!memcmp(key.p,"cpu",3)){
+            if(snap.count>=NV_CPU_MAX)return false;
+            int32_t id=-1;
+            if(key.n>3){
+                uint64_t core;
+                if(key.n>9||!nv_decimal_u64(key.p+3,key.n-3,&core)||core>999999)return false;
+                id=(int32_t)core;
+            }
+            if(cpu_find(&snap,id))return false;
+            struct nv_cpu_row row={.id=id};
+            for(size_t i=0;i<NV_CPU_MODES;i++)if(!number(token(&l),&row.ticks[i]))return false;
+            snap.rows[snap.count++]=row;
+            continue;
+        }
+        for(size_t i=0;i<NV_CPU_SCHEDULER;i++)if(equal(key,keys[i])){
+            uint64_t v;
+            if(snap.scheduler_present[i]||!number(token(&l),&v))return false;
+            snap.scheduler[i]=v;snap.scheduler_present[i]=true;break;
+        }
+    }
+    if(!cpu_find(&snap,-1))return false;
+    *out=snap;return true;
+}
+static bool cpu_snapshot_ok(const struct nv_cpu_snapshot *s){
+    if(!s||!s->count||s->count>NV_CPU_MAX||s->source_ms>NV_SOURCE_TIME_MAX)return false;
+    bool aggregate=false;
+    for(size_t i=0;i<s->count;i++){
+        int32_t id=s->rows[i].id;
+        if(id< -1||id>999999)return false;
+        if(id==-1)aggregate=true;
+        for(size_t j=0;j<i;j++)if(s->rows[j].id==id)return false;
+    }
+    return aggregate;
+}
+static struct nv_cpu_delta cpu_delta(const struct nv_cpu_row *old,const struct nv_cpu_row *now){
+    struct nv_cpu_delta d={0};
+    if(!old||!now)return d;
+    uint64_t delta[NV_CPU_MODES],total=0;
+    for(size_t i=0;i<NV_CPU_MODES;i++){
+        if(now->ticks[i]<old->ticks[i])return d;
+        delta[i]=now->ticks[i]-old->ticks[i];
+        if(i<8&&!add(total,delta[i],&total))return d;
+    }
+    if(!total||delta[0]<delta[8]||delta[1]<delta[9])return d;
+    uint64_t busy=total-delta[3]-delta[4];
+    delta[0]-=delta[8];delta[1]-=delta[9];
+    d.valid=true;d.busy=100.0*((double)busy/(double)total);
+    for(size_t i=0;i<NV_CPU_MODES;i++)d.modes[i]=100.0*((double)delta[i]/(double)total);
+    return d;
+}
+bool nv_cpu_measure(const struct nv_cpu_snapshot *previous,const struct nv_cpu_snapshot *current,
+    struct nv_cpu_measurement *out){
+    if(!out||!cpu_snapshot_ok(current)||(previous&&!cpu_snapshot_ok(previous)))return false;
+    struct nv_cpu_measurement m={.end_ms=current->source_ms,.observed_cores=current->count-1};
+    bool comparable=previous&&current->source_ms>previous->source_ms;
+    m.interval_valid=comparable;
+    if(comparable)m.start_ms=previous->source_ms;
+    bool same=comparable&&previous->count==current->count;
+    for(size_t i=0;i<current->count;i++){
+        const struct nv_cpu_row *row=&current->rows[i];
+        const struct nv_cpu_row *old=comparable?cpu_find(previous,row->id):NULL;
+        if(!old)same=false;
+        if(row->id<0)continue;
+        if(m.reported_cores<NV_CPU_REPORT_MAX){
+            size_t j=m.reported_cores++;
+            m.cores[j].id=row->id;
+            m.cores[j].value=cpu_delta(old,row);
+        }
+    }
+    // Topology change invalidates aggregate, while individual surviving
+    // cores may retain meaningful measurements, matching shell semantics.
+    if(same)m.aggregate=cpu_delta(cpu_find(previous,-1),cpu_find(current,-1));
+    *out=m;return true;
+}
+bool nv_memory_parse(const char *text,size_t len,struct nv_memory *out){
+    static const char *const keys[]={"MemTotal:","MemAvailable:","MemFree:","Cached:","Slab:","SReclaimable:","SUnreclaim:"};
+    if(!out||!input_ok(text,len,MEMINFO_LIMIT))return false;
+    struct nv_memory m={0};struct span input={text,len};
+    while(input.n){
+        struct span l=line(&input),key=token(&l);
+        for(size_t i=0;i<NV_MEM_FIELDS;i++)if(equal(key,keys[i])){
+            uint64_t v;
+            if(m.present[i]||!number(token(&l),&v)||v>NV_JSON_INT_MAX||
+               !equal(token(&l),"kB")||token(&l).n)return false;
+            m.present[i]=true;m.value[i]=v;break;
+        }
+    }
+    if(!m.present[NV_MEM_TOTAL]||!m.value[NV_MEM_TOTAL]){
+        m.present[NV_MEM_TOTAL]=false;m.present[NV_MEM_AVAILABLE]=false;
+    }else if(m.present[NV_MEM_AVAILABLE]&&m.value[NV_MEM_AVAILABLE]>m.value[NV_MEM_TOTAL])
+        m.present[NV_MEM_AVAILABLE]=false;
+    *out=m;return true;
+}
+static struct span trim(struct span s){
+    while(s.n&&(space(s.p[0])||s.p[0]=='\n')){s.p++;s.n--;}
+    while(s.n&&(space(s.p[s.n-1])||s.p[s.n-1]=='\n'))s.n--;
+    return s;
+}
+bool nv_temperature_parse(const char *text,size_t len,double *celsius){
+    if(!celsius||!input_ok(text,len,64))return false;
+    struct span s=trim((struct span){text,len});bool neg=s.n&&*s.p=='-';
+    if(neg){s.p++;s.n--;}
+    uint64_t v;if(!number(s,&v)||v>(neg?100000u:200000u))return false;
+    *celsius=(neg?-1.0:1.0)*(double)v/1000.0;return true;
+}
+bool nv_load1_parse(const char *text,size_t len,double *load){
+    if(!load||!input_ok(text,len,256))return false;
+    struct span s=line(&(struct span){text,len});struct span x=token(&s);
+    if(!x.n||x.n>32)return false;
+    size_t dot=0;while(dot<x.n&&x.p[dot]!='.')dot++;
+    uint64_t whole;if(!nv_decimal_u64(x.p,dot,&whole)||whole>NV_JSON_INT_MAX)return false;
+    double v=(double)whole;
+    if(dot<x.n){
+        if(dot+1==x.n)return false;
+        double scale=0.1;
+        for(size_t i=dot+1;i<x.n;i++){
+            char ch=x.p[i];if(ch<'0'||ch>'9')return false;
+            v+=(double)(ch-'0')*scale;scale*=0.1;
+        }
+    }
+    *load=v;return true;
+}
+static bool name_ok(const char name[16]){
+    size_t n=0;while(n<16&&name[n])n++;
+    if(!n||n==16||!strcmp(name,".")||!strcmp(name,".."))return false;
+    for(size_t i=0;i<n;i++){
+        char c=name[i];
+        if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||
+             c=='_'||c=='.'||c==':'||c=='-'))return false;
+    }
+    return true;
+}
+static bool links_ok(const struct nv_links *s){
+    if(!s||s->count>NV_LINK_MAX||s->source_ms>NV_SOURCE_TIME_MAX)return false;
+    for(size_t i=0;i<s->count;i++){
+        const struct nv_link *r=&s->rows[i];
+        if(r->role<NV_WAN||r->role>NV_LAN||!name_ok(r->name)||
+           !r->ifindex||r->ifindex>INT32_MAX)return false;
+        for(size_t j=0;j<i;j++){
+            const struct nv_link *p=&s->rows[j];
+            if(r->role==p->role||r->ifindex==p->ifindex||!strcmp(r->name,p->name))return false;
+        }
+    }
+    return true;
+}
+static bool identity(const struct nv_link *a,const struct nv_link *b){
+    return a->role==b->role&&!strcmp(a->name,b->name)&&a->ifindex==b->ifindex&&
+        a->iflink_known==b->iflink_known&&(!a->iflink_known||a->iflink==b->iflink)&&
+        a->carrier_known==b->carrier_known&&(!a->carrier_known||a->carrier_changes==b->carrier_changes);
+}
+bool nv_traffic_measure(const struct nv_links *previous,const struct nv_links *current,struct nv_traffic *out){
+    if(!out||!links_ok(current)||(previous&&!links_ok(previous)))return false;
+    struct nv_traffic t={.end_ms=current->source_ms,.count=current->count};
+    if(!previous||current->source_ms<=previous->source_ms||
+       current->source_ms-previous->source_ms>3600000){*out=t;return true;}
+    t.sample_interval_valid=true;t.start_ms=previous->source_ms;
+    bool complete=current->discovery_complete&&previous->discovery_complete;
+    unsigned before=0,after=0;
+    for(size_t i=0;i<previous->count;i++)if(previous->rows[i].role!=NV_LAN)before++;
+    for(size_t i=0;i<current->count;i++){
+        const struct nv_link *r=&current->rows[i];
+        bool uplink=r->role!=NV_LAN;
+        if(uplink)after++;
+        const struct nv_link *old=NULL;
+        for(size_t j=0;j<previous->count;j++)if(identity(r,&previous->rows[j])){old=&previous->rows[j];break;}
+        if(!old||r->rx<old->rx||r->tx<old->tx){if(uplink)complete=false;continue;}
+        struct nv_link_delta d={true,r->rx-old->rx,r->tx-old->tx};
+        t.rows[i]=d;
+        if(uplink){
+            t.interval_valid=true;
+            uint64_t rx,tx;
+            if(!add(t.rx,d.rx,&rx)||!add(t.tx,d.tx,&tx))complete=false;
+            else{t.rx=rx;t.tx=tx;}
+        }
+    }
+    t.combined_valid=complete&&before==after&&after>0&&t.interval_valid;
+    if(!t.combined_valid){t.rx=0;t.tx=0;}
+    *out=t;return true;
+}

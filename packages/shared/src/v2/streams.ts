@@ -45,6 +45,19 @@ export const eventStreams = {
 
 export const allStreams={...streams,...eventStreams};
 export type ObservationStreamId=keyof typeof allStreams;
+// Persisted database IDs, not object iteration order. Never renumber or
+// reuse a code. The native/SQL registry parity test checks both directions.
+export const streamCodes = {
+  cpu:1,memory:2,traffic:3,pressure:4,temperature:5,connectivity:6,
+  wifi:7,sqm:8,cake_tins:9,process_cpu:10,process_memory:11,conntrack:12,
+  routing:13,services:14,hardware:15,filesystem:16,agent_health:17,
+  structural:18,logs:19,critical:20,diagnostics:21,
+} as const satisfies Record<ObservationStreamId,number>;
+
+export function streamCode(id:string):number|null {
+  return Object.hasOwn(streamCodes,id)?streamCodes[id as ObservationStreamId]:null;
+}
+
 
 function integer(n:number,min:number,max:number):boolean {
   return Number.isSafeInteger(n)&&n>=min&&n<=max;
