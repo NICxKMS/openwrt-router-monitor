@@ -63,3 +63,24 @@ it('keeps native ledger streams aligned with wire and bounds the saturated snaps
  expect(agentCoverageSchema.safeParse(detail).success).toBe(true);
  expect(observationSchema.safeParse({...base,stream:'agent_health',interval_start_ms:null,status:'partial',detail}).success).toBe(true);
 });
+
+it('validates independent uplink counters and exact aggregate equality without coercing strings',()=>{
+ const wan={ifindex:1,rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'};
+ const usbwan={ifindex:2,rx_bytes_delta:'0',tx_bytes_delta:'0'};
+ const good={...traffic,detail:{uplinks:{wan,usbwan}}};
+ expect(observationSchema.safeParse(good).success).toBe(true);
+ const partial={...good,status:'partial',values:{rx_bytes_delta:null,tx_bytes_delta:null},detail:{uplinks:{wan}}};
+ expect(observationSchema.safeParse(partial).success).toBe(true);
+ for(const bad of [
+  {...good,values:{...good.values,rx_bytes_delta:'not-an-integer'}},
+  {...good,detail:{uplinks:{wan:{...wan,ifindex:0}}}},
+  {...partial,interval_start_ms:null},
+  {...partial,status:'unavailable'},
+  {...good,detail:{uplinks:{wan,usbwan:{...usbwan,ifindex:1}}}},
+  {...good,detail:{uplinks:{wan,usbwan:{...usbwan,rx_bytes_delta:'1'}}}},
+  {...good,detail:{uplinks:{wan:{...wan,rx_bytes_delta:'00'}}}},
+  {...good,detail:{uplinks:{wan:{...wan,rx_bytes_delta:'18446744073709551616'}}}},
+  {...good,detail:{uplinks:{lan:wan}}},
+  {...good,detail:{uplinks:{}}},
+ ])expect(observationSchema.safeParse(bad).success).toBe(false);
+});

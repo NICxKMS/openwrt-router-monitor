@@ -929,3 +929,65 @@ test('coverage snapshots retain original per-stream counts in live and historica
  await db.exec("set request.jwt.claim.sub='"+other+"'");
  assert.equal((await q("select monitor_v2.observation_detail($1,$2,'agent_health',1) result",[device,pk]))[0].result,null);
 });
+
+test('uplink ledgers preserve independent bytes on incomplete aggregate intervals and scope exact replay',async()=>{
+ const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'uplink fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ const make=items=>envelope(items,{device_id:d,boot_id:b,producer_id:g});
+ await register(make([]),key);
+ const send=batch=>ingest(batch,key);
+ const role=(ifindex,rx,tx)=>({ifindex,rx_bytes_delta:rx,tx_bytes_delta:tx});
+ const boundary=Math.floor((Date.now()-600000)/900000)*900000;
+ const at=ms=>new Date(boundary+ms).toISOString();
+ const obs=(seq,start,end,rx,tx,roles)=>({...traffic(seq,start,end,rx,tx),status:rx===null?'partial':'valid',detail:{uplinks:roles}});
+ const first={...obs(1,0,10000,'30','9',{wan:role(1,'10','3'),usbwan:role(2,'20','6')}),interval_start_at:at(-12000),observed_at:at(-2000)};
+ const second={...obs(2,10000,20000,null,null,{wan:role(1,'7','2')}),interval_start_at:at(-2000),observed_at:at(8000)};
+ const third={...obs(3,20000,30000,null,null,{wan:role(1,'11','0')}),interval_start_at:at(8000),observed_at:at(18000)};
+ const uncertain=obs(4,30000,40000,null,null,{usbwan:role(2,'13','1')});
+ const batch=make([first,second,third,uncertain]);const ack=await send(batch);
+ assert.ok(ack.items.every(i=>i.status==='stored'));assert.deepEqual(await send(batch),ack);
+ assert.equal((await send(make([second]))).items[0].status,'duplicate');
+ // A partially overlapping role must reject the entire mixed-scope observation.
+ const overlap=obs(5,20000,35000,'50','0',{wan:role(1,'30','0'),usbwan:role(2,'20','0')});
+ assert.equal((await send(make([overlap]))).items[0].reason,'traffic_overlap');
+ const summary=async(scope,from=at(-900000),to=at(900000))=>(await q('select monitor_v2.traffic_summary($1,$2,$3,$4) result',[d,from,to,scope]))[0].result;
+ assert.equal((await summary('combined')).rx_bytes_exact,'30');
+ assert.equal((await summary('wan')).rx_bytes_exact,'28');
+ assert.equal((await summary('usbwan')).rx_bytes_exact,'20');
+ assert.equal((await summary('wan',at(-900000),at(0))).rx_possible_additional,'7');
+ assert.equal((await summary('wan',at(0),at(900000))).rx_bytes_exact,'11');
+ assert.equal((await summary('usbwan')).unallocated_all_retained.rx_bytes,'13');
+ assert.equal((await summary('combined')).unallocated_all_retained.rx_bytes,null);
+ const rows=await q('select scope,start_ms,end_ms from monitor_v2.traffic_intervals where device_id=$1 order by scope,start_ms',[d]);
+ assert.deepEqual(rows.map(r=>[r.scope,Number(r.start_ms),Number(r.end_ms)]),[['combined',0,10000],['usbwan',0,10000],['usbwan',30000,40000],['wan',0,30000]]);
+ await assert.rejects(send(make([obs(6,40000,50000,'999','0',{wan:role(1,'1','0')})])),/aggregate differs/);
+ await assert.rejects(send(make([obs(7,40000,50000,null,null,{wan:role(1,'1','0'),usbwan:role(1,'1','0')})])),/shared uplink/);
+ await assert.rejects(send(make([obs(8,40000,50000,null,null,{wan:role(1,'00','0')})])),/invalid uplink/);
+ await assert.rejects(send(make([obs(9,40000,50000,null,null,{lan:role(1,'1','0')})])),/invalid uplink/);
+ const monthly=async(scope)=>(await q("select monitor_v2.monthly_usage_summary($1,'billing_cycle',now(),null,$2) result",[d,scope]))[0].result;
+ assert.equal((await monthly('wan')).scope,'wan');
+ await assert.rejects(monthly('invented'),/invalid traffic scope/);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await summary('wan')).rx_bytes_exact,'28');
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(summary('wan'),/device not owned/);
+});
+test('scoped ledger maintenance respects per-table limits even when keys share a timestamp',async()=>{
+ const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'scoped reclaim fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ await register(envelope([],{device_id:d,boot_id:b,producer_id:g}),key);
+ await db.exec('reset role');
+ await q("update monitor_v2.boot_anchors set estimated_boot_at=now()-interval '500 days' where device_id=$1",[d]);
+ for(const scope of ['combined','wan','usbwan']){
+  await q("insert into monitor_v2.traffic_intervals values($1,$2,0,10000,$3)",[d,b,scope]);
+  await q("insert into monitor_v2.traffic_buckets(device_id,bucket,scope) values($1,'2024-01-01 UTC'::timestamptz,$2)",[d,scope]);
+  await q("insert into monitor_v2.traffic_unallocated(device_id,received_day,scope) values($1,current_date-500,$2)",[d,scope]);
+  await q("insert into monitor_v2.traffic_boundary(device_id,boot_id,start_ms,start_at,end_at,duration_ms,rx_bytes,scope) values($1,$2,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',10000,1,$3)",[d,b,scope]);
+ }
+ await db.exec('set role service_role');
+ const result=(await q('select monitor_v2.reclaim($1,1) result',[d]))[0].result;
+ for(const k of ['traffic_guards','billing_buckets','billing_boundaries','unallocated_days'])assert.equal(result[k],1,k);
+ for(const table of ['traffic_intervals','traffic_buckets','traffic_boundary','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
+});

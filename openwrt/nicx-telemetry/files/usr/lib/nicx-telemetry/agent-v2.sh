@@ -488,10 +488,13 @@ v2_capture() {
         pressure_update "${v2_cpu_pct:-null}" "$available" "$pressure_total" "$((queued*1024))" "$queue_limit"
         v2_emit memory "$source" null "$quality" ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":$available},\"detail\":$frag";;
       traffic)
+        local network_v2=1
         collect_network || return 1
         source=$(v2_ms "$uptime")
         rx=$(v2_scalar "$STATE/network.json" '@.rx_bytes_delta');tx=$(v2_scalar "$STATE/network.json" '@.tx_bytes_delta')
-        duration=$(v2_scalar "$STATE/network.json" '@.elapsed_s');v2_interval "$source" "$duration"
+        duration=$(v2_scalar "$STATE/network.json" '@.elapsed_s')
+        [ "$duration" != null ] || duration=$(v2_scalar "$STATE/network.json" '@.uplink_elapsed_s')
+        v2_interval "$source" "$duration"
         if [ "$start_ms" = null ] || [ "$((source-start_ms))" -gt 3600000 ];then rx=null;tx=null;start_ms=null;fi
         # Both endpoint clocks must agree with elapsed monotonic time. A
         # reset, unsynced clock or wall step leaves exact bytes unallocated.

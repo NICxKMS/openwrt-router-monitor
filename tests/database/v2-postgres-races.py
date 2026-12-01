@@ -270,6 +270,20 @@ class PostgreSQLRaces(unittest.TestCase):
             self.assertEqual(self.count('receipts', second), 1)
         self.assertEqual(self.sql(f"select rx_bytes::text||':'||tx_bytes::text||':'||rx_covered_ms::text from monitor_v2.traffic_unallocated where device_id={literal(self.device)}"), '246:14:20000')
 
+
+    def test_parallel_role_admission_cannot_partially_commit_combined_scope(self):
+        first=self.batch()
+        first['items'][0].update(status='partial',values={'rx_bytes_delta':None,'tx_bytes_delta':None},
+                                 detail={'uplinks':{'wan':{'ifindex':1,'rx_bytes_delta':'123','tx_bytes_delta':'7'}}})
+        second=self.batch()
+        second['items'][0].update(seq=2,detail={'uplinks':{'wan':{'ifindex':1,'rx_bytes_delta':'123','tx_bytes_delta':'7'}}})
+        a,b=self.race(self.ingest(first),self.ingest(second))
+        self.assertEqual(json.loads(a)['items'][0]['status'],'stored')
+        self.assertEqual(json.loads(b)['items'][0]['reason'],'traffic_overlap')
+        rows=self.sql(f"select scope||':'||rx_bytes::text from monitor_v2.traffic_unallocated where device_id={literal(self.device)} order by scope")
+        self.assertEqual(rows,'wan:123')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_intervals where device_id={literal(self.device)}"),'1')
+
     def test_maintenance_race_preserves_receipt_for_replay(self):
         batch = self.batch()
         ack = json.loads(self.sql(self.ingest(batch)))

@@ -12,6 +12,9 @@ const base={
  status:z.enum(['valid','partial','unavailable','unsupported','skipped']),
 };
 const detail=jsonObject.optional();
+const uplinkCounters=z.object({ifindex:z.number().int().min(1).max(2147483647),rx_bytes_delta:uint64,tx_bytes_delta:uint64}).strict();
+const uplinksSchema=z.object({wan:uplinkCounters.optional(),usbwan:uplinkCounters.optional()}).strict();
+
 const coreStreams=['cpu','memory','traffic','temperature'] as const;
 const extraStreams=Object.keys(streams).filter(id=>!coreStreams.includes(id as typeof coreStreams[number])) as [Exclude<StreamId,typeof coreStreams[number]>,...Exclude<StreamId,typeof coreStreams[number]>[]];
 export const structuralKinds=['cadence','timezone','capabilities','package_dependencies','sqm_config','inventory'] as const;
@@ -39,6 +42,19 @@ export const observationSchema=z.union([
   if(item.stream==='traffic'&&hasValues&&item.interval_start_ms!==null&&item.source_ms-item.interval_start_ms>3600000)fail('Traffic interval exceeds admission bound');
   if((values.cpu_pct!=null||values.rx_bytes_delta!=null||values.tx_bytes_delta!=null)&&item.interval_start_ms===null)fail('Counter measurement needs interval');
   if(typeof values.mem_available_kb==='number'&&(typeof values.mem_total_kb!=='number'||values.mem_available_kb>values.mem_total_kb))fail('Invalid memory total');
+ }
+ if(item.stream==='traffic'&&item.detail&&'uplinks' in item.detail){
+  const parsed=uplinksSchema.safeParse(item.detail.uplinks);
+  if(!parsed.success)fail('Invalid uplink counters');
+  else {
+   const rows=Object.values(parsed.data);
+   if(new Set(rows.map(r=>r.ifindex)).size!==rows.length)fail('Shared uplink device');
+   if(rows.length&&(item.interval_start_ms===null||item.source_ms-item.interval_start_ms>3600000||!['valid','partial'].includes(item.status)))fail('Invalid uplink interval');
+   for(const field of ['rx_bytes_delta','tx_bytes_delta'] as const){
+    const value=item.values[field];
+    if(value!==null&&(!uint64.safeParse(value).success||!rows.length||rows.reduce((sum,row)=>sum+BigInt(row[field]),0n)!==BigInt(value)))fail('Aggregate differs from uplink counters');
+   }
+  }
  }
  if(item.stream==='agent_health'&&!agentCoverageSchema.safeParse(item.detail).success)
   fail('Invalid agent coverage snapshot');

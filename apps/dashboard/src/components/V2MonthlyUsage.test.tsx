@@ -46,3 +46,18 @@ it('preserves interval metadata without implying complete wall-clock coverage',a
  expect(reportedHours(undefined)).toBe('Not reported');
  expect(reportedHours('10000')).toBe('<0.1 h');
 });
+
+it('switches independent uplink ledgers without adding totals or applying combined quota',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const scope=new URLSearchParams(path.split('?')[1]).get('scope')??'combined';
+  return {...summary('billing_cycle'),scope,quota_gb:1000,current:scope==='usbwan'?{...usage,rx_bytes_exact:null,tx_bytes_exact:null}:usage};
+ });
+ localStorage.setItem('nicx-v2-usage:'+device,'billing_cycle');
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText(/ISP quota:/);
+ fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ await screen.findByText(/No exactly attributed observations for this uplink/);
+ expect(screen.queryByText(/ISP quota:/)).toBeNull();
+ expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan');
+ expect(screen.getByText(/never add them to the combined total/)).toBeTruthy();
+});

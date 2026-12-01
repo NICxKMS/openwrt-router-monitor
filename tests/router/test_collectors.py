@@ -394,6 +394,39 @@ class Collectors(unittest.TestCase):
             self.assertIsNone(role['interfaces'][0]['rx_delta'])
             self.assertEqual(role['interfaces'][1]['rx_delta'],30)
 
+
+    def test_v2_uplink_projection_preserves_independent_survivors(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'net')
+            def sample(data,failed=0):
+                return json.loads(self.run_awk('network.awk',data,state=state,v2=1,discovery_failed=failed))
+            self.assertEqual(sample('wan0 wan 1 10 100 200\nusb0 usbwan 2 10 300 400\n')['uplinks'],{})
+            both=sample('wan0 wan 1 20 120 230\nusb0 usbwan 2 20 330 440\n')
+            self.assertEqual(both['rx_bytes_delta'],50)
+            self.assertEqual(both['uplinks'],{'wan':{'ifindex':1,'rx_bytes_delta':'20','tx_bytes_delta':'30'},'usbwan':{'ifindex':2,'rx_bytes_delta':'30','tx_bytes_delta':'40'}})
+            missing=sample('wan0 wan 1 30 140 260\n')
+            self.assertIsNone(missing['rx_bytes_delta'])
+            self.assertEqual(missing['uplink_elapsed_s'],10)
+            self.assertEqual(missing['uplinks'],{'wan':both['uplinks']['wan']})
+            failed=sample('wan0 wan 1 40 160 290\n',failed=1)
+            self.assertIsNone(failed['rx_bytes_delta'])
+            self.assertEqual(failed['uplinks'],missing['uplinks'])
+            returned=sample('wan0 wan 1 50 180 320\nusb0 usbwan 2 50 390 500\n')
+            self.assertEqual(returned['uplinks'],missing['uplinks'])
+            self.assertIsNone(returned['rx_bytes_delta'])
+            moved=sample('wan0 usbwan 1 60 200 350\n')
+            self.assertEqual(moved['uplinks'],{})
+            self.assertIsNone(moved['uplink_elapsed_s'])
+            self.assertEqual(sample('wan0 usbwan 1 70 220 380\n')['uplinks']['usbwan']['rx_bytes_delta'],'20')
+            long_gap=sample('wan0 usbwan 1 4000 240 400\n')
+            self.assertEqual(long_gap['uplinks'],{})
+            self.assertIsNone(long_gap['rx_bytes_delta'])
+            # Two interface names with the same index are not independent.
+            sample('wan0 wan 3 4010 100 100\nusb0 usbwan 3 4010 100 100\n')
+            alias=sample('wan0 wan 3 4020 120 120\nusb0 usbwan 3 4020 120 120\n')
+            self.assertEqual(alias['uplinks'],{})
+            self.assertIsNone(alias['rx_bytes_delta'])
+
     def test_benchmark_omits_a_reset_or_changed_uplink_window(self):
         analyze = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[2] / 'benchmarks/analyze-router.py'))['analyze']
         fields = ('uptime_s', 'cpu_total_ticks', 'cpu_idle_ticks', 'mem_available_kb', 'agent_rss_kb', 'queue_disk_kb',

@@ -49,7 +49,7 @@ collect_network() {
         printf '%s %s %s %s %s %s\n' "$device" "$logical" "$index" "$uptime" "$rx" "$tx" >> "$STATE/network.input"
     done
     # RPC snapshots may read this cache while the next sample refreshes it.
-    if awk -v discovery_failed="$discovery_failed" -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
+    if awk -v v2="${network_v2:-0}" -v discovery_failed="$discovery_failed" -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
        mv "$STATE/network.previous.new" "$STATE/network.previous" &&
        mv "$STATE/network.new" "$STATE/network.json";then
         return 0

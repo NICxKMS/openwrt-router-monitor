@@ -8,6 +8,8 @@ import {jsonStorageBytes,MAX_BODY_BYTES} from '../packages/shared/src/index';
 
 const windows=Number(process.argv[2]??120);
 const compact=process.argv.includes('--compact');
+const uplinks=Number(process.argv.find(a=>a.startsWith('--uplinks='))?.split('=')[1]??0);
+if(![0,1,2].includes(uplinks)||(uplinks>0&&!compact))throw new Error('uplinks must be 0, 1 or 2; scoped ledger requires --compact');
 if(!Number.isInteger(windows)||windows<10||windows>4320||!process.argv[3])throw new Error('Usage: node --import tsx benchmarks/benchmark-v2-ingest.ts <10–4320 minute windows> <native fixture>');
 const fixture=JSON.parse(readFileSync(process.argv[3],'utf8'));
 const db=new PGlite();
@@ -41,6 +43,11 @@ function observation(stream:StreamId,slot:number):ObservationV2{
   case 'hardware':raw={...base,detail:{...subset('hardware','memory','cpu_softirq','cpu_frequency'),fixture_counter:seq}};break;
   case 'filesystem':raw={...base,detail:subset('storage')};break;
   case 'agent_health':raw={...base,detail:{queue_allocated_kb:4+seq%4,adaptive_active:0,source_uptime_s:slot/1000,reader_dropped_occurrences:null,local_loss_count:0,skipped_slots:0,server_rejected_count:0,coverage:{version:1,streams:{}}}};break;
+ }
+ if(stream==='traffic'&&uplinks){
+  const item=raw as {detail:Record<string,unknown>};
+  const rx=seq*307,tx=seq*91,secondRx=uplinks===2?Math.floor(rx/3):0,secondTx=uplinks===2?Math.floor(tx/3):0;
+  item.detail.uplinks=slot<10000?{}:{wan:{ifindex:1,rx_bytes_delta:String(rx-secondRx),tx_bytes_delta:String(tx-secondTx)},...(uplinks===2?{usbwan:{ifindex:2,rx_bytes_delta:String(secondRx),tx_bytes_delta:String(secondTx)}}:{})};
  }
  return raw as ObservationV2;
 }
@@ -87,7 +94,7 @@ try{
  if(compact){
   const admission=(await q('select admitted_bytes,ordinary_bytes,accounting_bytes,control_bytes from monitor_v2.credentials where device_id=$1',[device]))[0];
   durations.sort((a,b)=>a-b);
-  console.log(JSON.stringify({layout:'compact runtime',windows,total,requests,wireBytes,counts,rows,sizes,allocated,admission,ingestMedianMs:durations[Math.floor(durations.length/2)],ingestP95Ms:durations[Math.floor(durations.length*0.95)]},null,2));
+  console.log(JSON.stringify({layout:'compact runtime',uplinks,windows,total,requests,wireBytes,counts,rows,sizes,allocated,admission,ingestMedianMs:durations[Math.floor(durations.length/2)],ingestP95Ms:durations[Math.floor(durations.length*0.95)]},null,2));
  }else{
  await db.exec(readFileSync(new URL('../v2/schema/compact-layout-experiment.sql',import.meta.url),'utf8'));
  const compactSizes=await q("select c.relname,pg_total_relation_size(c.oid) bytes from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='compact' and c.relkind='r' order by bytes desc");

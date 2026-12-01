@@ -80,28 +80,28 @@ begin
  -- cutoff and is at most one hour. Earlier guard rows cannot overlap any
  -- newly admissible interval; exact totals already live in the ledger.
  with victims as (
-  select t.device_id,t.boot_id,t.start_ms
+  select t.device_id,t.boot_id,t.start_ms,t.scope
   from monitor_v2.traffic_intervals t join monitor_v2.boot_anchors a using(device_id,boot_id)
   where t.device_id=p_device and a.estimated_boot_at+t.end_ms*interval '1 millisecond'<ts-interval '8 days 1 hour'
-  order by t.boot_id,t.start_ms limit p_limit
+  order by t.boot_id,t.start_ms,t.scope limit p_limit
  )
  delete from monitor_v2.traffic_intervals t using victims v
- where (t.device_id,t.boot_id,t.start_ms)=(v.device_id,v.boot_id,v.start_ms);
+ where (t.device_id,t.boot_id,t.start_ms,t.scope)=(v.device_id,v.boot_id,v.start_ms,v.scope);
  get diagnostics guards=row_count;
  with victims as (
-  select bucket from monitor_v2.traffic_buckets where device_id=p_device and bucket+interval '15 minutes'<ts-interval '400 days'
-  order by bucket limit p_limit
- ) delete from monitor_v2.traffic_buckets t using victims v where t.device_id=p_device and t.bucket=v.bucket;
+  select bucket,scope from monitor_v2.traffic_buckets where device_id=p_device and bucket+interval '15 minutes'<ts-interval '400 days'
+  order by bucket,scope limit p_limit
+ ) delete from monitor_v2.traffic_buckets t using victims v where t.device_id=p_device and t.bucket=v.bucket and t.scope=v.scope;
  get diagnostics buckets=row_count;
  with victims as (
-  select boot_id,start_ms from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
-  order by end_at limit p_limit
- ) delete from monitor_v2.traffic_boundary t using victims v where t.device_id=p_device and (t.boot_id,t.start_ms)=(v.boot_id,v.start_ms);
+  select boot_id,start_ms,scope from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
+  order by end_at,scope,boot_id,start_ms limit p_limit
+ ) delete from monitor_v2.traffic_boundary t using victims v where t.device_id=p_device and (t.boot_id,t.start_ms,t.scope)=(v.boot_id,v.start_ms,v.scope);
  get diagnostics boundary_rows=row_count;
  with victims as (
-  select received_day from monitor_v2.traffic_unallocated where device_id=p_device and received_day<(ts at time zone 'UTC')::date-400
-  order by received_day limit p_limit
- ) delete from monitor_v2.traffic_unallocated t using victims v where t.device_id=p_device and t.received_day=v.received_day;
+  select received_day,scope from monitor_v2.traffic_unallocated where device_id=p_device and received_day<(ts at time zone 'UTC')::date-400
+  order by received_day,scope limit p_limit
+ ) delete from monitor_v2.traffic_unallocated t using victims v where t.device_id=p_device and t.received_day=v.received_day and t.scope=v.scope;
  get diagnostics unallocated_days=row_count;
  with victims as (
   select stream_id,resolution,bucket from monitor_v2.metric_rollups

@@ -664,5 +664,23 @@ v2_finish_recovery
         self.shell('v2_coverage_add arbitrary_name failed 2 && exit 183; v2_coverage_add cpu failed -1 && exit 184; true')
         self.assertEqual((self.state/'coverage.tsv').read_bytes(),original)
 
+
+    def test_v2_agent_keeps_independent_uplink_interval_without_combined_bytes(self):
+        self.shell(r"""
+collect_network(){
+ uptime=20
+ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null,"uplinks":{"wan":{"ifindex":1,"rx_bytes_delta":"123","tx_bytes_delta":"7"}},"uplink_elapsed_s":10}' > "$STATE/network.json"
+}
+clock_now(){ clock_synced=false;observed_at=null; }
+v2_capture traffic || exit 185
+""")
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['values'],{'rx_bytes_delta':None,'tx_bytes_delta':None})
+        self.assertEqual(item['interval_start_ms'],10000)
+        self.assertEqual(item['source_ms'],20000)
+        self.assertEqual(item['status'],'partial')
+        self.assertEqual(item['detail']['uplinks']['wan']['rx_bytes_delta'],'123')
+        self.assertIsNone(item['observed_at'])
+
 if __name__=='__main__':
     unittest.main()

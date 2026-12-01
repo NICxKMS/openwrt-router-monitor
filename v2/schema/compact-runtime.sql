@@ -146,7 +146,8 @@ create table monitor_v2.stream_watermarks(
 create table monitor_v2.traffic_intervals(
  device_id uuid not null,boot_id uuid not null,
  start_ms bigint not null check(start_ms>=0),end_ms bigint not null check(end_ms>start_ms),
- primary key(device_id,boot_id,start_ms),
+ scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
+ primary key(device_id,boot_id,scope,start_ms),
  foreign key(device_id,boot_id) references monitor_v2.boot_anchors on delete cascade
 );
 -- Explicit grants, no public API exposure; service-only writes.

@@ -36,7 +36,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   if(path.endsWith('/monthly-usage')){
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60};
-   data={mode,start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
+   data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
   else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null}]};
   else if(path.endsWith('/cancel'))cancelled=true;
@@ -76,6 +76,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
  await expect(page.getByText(/2026-11-08 → 2026-12-08/)).toBeVisible();
  await expect(page.getByText('2.0 h',{exact:true})).toBeVisible();
+ await page.getByLabel('Traffic scope').selectOption('usbwan');
+ await expect(page.getByText('2.0 h',{exact:true})).toBeVisible();
+ await expect(page.getByText(/ISP quota:/)).toHaveCount(0);
  expect(settingsWrites).toBe(0);
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
  await page.getByRole('button',{name:'Cancel request'}).click();

@@ -9,7 +9,8 @@ create table monitor_v2.traffic_buckets (
  tx_count integer not null default 0 check(tx_count>=0),
  rx_covered_ms bigint not null default 0 check(rx_covered_ms>=0),
  tx_covered_ms bigint not null default 0 check(tx_covered_ms>=0),
- primary key(device_id,bucket)
+ scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
+ primary key(device_id,scope,bucket)
 );
 -- Preserve intervals crossing a bucket boundary; do not invent a uniform
 -- within-interval rate. One such row is normally needed per boundary at most.
@@ -18,11 +19,12 @@ create table monitor_v2.traffic_boundary (
  boot_id uuid not null,start_ms bigint not null,
  start_at timestamptz not null,end_at timestamptz not null,duration_ms bigint not null check(duration_ms between 1 and 3600000),
  rx_bytes numeric,tx_bytes numeric,
- primary key(device_id,boot_id,start_ms),
+ scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
+ primary key(device_id,scope,boot_id,start_ms),
  check(start_at<end_at),check(rx_bytes is not null or tx_bytes is not null),
  check(rx_bytes>=0),check(tx_bytes>=0)
 );
-create index traffic_boundary_time on monitor_v2.traffic_boundary(device_id,end_at,start_at);
+create index traffic_boundary_time on monitor_v2.traffic_boundary(device_id,scope,end_at,start_at);
 -- No trustworthy wall time: retain exact totals but never attribute them
 -- to a billing calendar period. Received day is retention/provenance only.
 create table monitor_v2.traffic_unallocated (
@@ -34,7 +36,8 @@ create table monitor_v2.traffic_unallocated (
  tx_count integer not null default 0 check(tx_count>=0),
  rx_covered_ms bigint not null default 0 check(rx_covered_ms>=0),
  tx_covered_ms bigint not null default 0 check(tx_covered_ms>=0),
- primary key(device_id,received_day)
+ scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
+ primary key(device_id,scope,received_day)
 );
 alter table monitor_v2.traffic_buckets enable row level security;
 alter table monitor_v2.traffic_boundary enable row level security;
@@ -51,15 +54,15 @@ create policy traffic_unallocated_owner on monitor_v2.traffic_unallocated for se
 -- Called ONLY within the serialized ingest transaction after overlap admission.
 -- Non-null p_end_at means the source confirms synchronized wall time for both
 -- interval endpoints; elapsed duration itself is monotonic.
-create function monitor_v2.account_traffic(p_device uuid,p_boot uuid,p_start bigint,p_end bigint,p_rx numeric,p_tx numeric,p_start_at timestamptz,p_end_at timestamptz,p_received timestamptz) returns void
+create function monitor_v2.account_traffic(p_device uuid,p_boot uuid,p_start bigint,p_end bigint,p_rx numeric,p_tx numeric,p_start_at timestamptz,p_end_at timestamptz,p_received timestamptz,p_scope text default 'combined') returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare duration_ms bigint:=p_end-p_start; start_at timestamptz; bucket_at timestamptz;
 begin
  if p_end_at is null or p_start_at is null then
   insert into monitor_v2.traffic_unallocated values(p_device,(p_received at time zone 'UTC')::date,
    coalesce(p_rx,0),coalesce(p_tx,0),(p_rx is not null)::int,(p_tx is not null)::int,
-   case when p_rx is not null then duration_ms else 0 end,case when p_tx is not null then duration_ms else 0 end)
-  on conflict(device_id,received_day) do update set
+   case when p_rx is not null then duration_ms else 0 end,case when p_tx is not null then duration_ms else 0 end,p_scope)
+  on conflict(device_id,scope,received_day) do update set
    rx_bytes=traffic_unallocated.rx_bytes+excluded.rx_bytes,tx_bytes=traffic_unallocated.tx_bytes+excluded.tx_bytes,
    rx_count=traffic_unallocated.rx_count+excluded.rx_count,tx_count=traffic_unallocated.tx_count+excluded.tx_count,
    rx_covered_ms=traffic_unallocated.rx_covered_ms+excluded.rx_covered_ms,tx_covered_ms=traffic_unallocated.tx_covered_ms+excluded.tx_covered_ms;
@@ -70,38 +73,39 @@ begin
  if start_at>=bucket_at then
   insert into monitor_v2.traffic_buckets values(p_device,bucket_at,
    coalesce(p_rx,0),coalesce(p_tx,0),(p_rx is not null)::int,(p_tx is not null)::int,
-   case when p_rx is not null then duration_ms else 0 end,case when p_tx is not null then duration_ms else 0 end)
-  on conflict(device_id,bucket) do update set
+   case when p_rx is not null then duration_ms else 0 end,case when p_tx is not null then duration_ms else 0 end,p_scope)
+  on conflict(device_id,scope,bucket) do update set
    rx_bytes=traffic_buckets.rx_bytes+excluded.rx_bytes,tx_bytes=traffic_buckets.tx_bytes+excluded.tx_bytes,
    rx_count=traffic_buckets.rx_count+excluded.rx_count,tx_count=traffic_buckets.tx_count+excluded.tx_count,
    rx_covered_ms=traffic_buckets.rx_covered_ms+excluded.rx_covered_ms,tx_covered_ms=traffic_buckets.tx_covered_ms+excluded.tx_covered_ms;
  else
-  insert into monitor_v2.traffic_boundary values(p_device,p_boot,p_start,start_at,p_end_at,duration_ms,p_rx,p_tx);
+  insert into monitor_v2.traffic_boundary values(p_device,p_boot,p_start,start_at,p_end_at,duration_ms,p_rx,p_tx,p_scope);
  end if;
 end $$;
-revoke execute on function monitor_v2.account_traffic(uuid,uuid,bigint,bigint,numeric,numeric,timestamptz,timestamptz,timestamptz) from public,anon,authenticated;
-grant execute on function monitor_v2.account_traffic(uuid,uuid,bigint,bigint,numeric,numeric,timestamptz,timestamptz,timestamptz) to service_role;
+revoke execute on function monitor_v2.account_traffic(uuid,uuid,bigint,bigint,numeric,numeric,timestamptz,timestamptz,timestamptz,text) from public,anon,authenticated;
+grant execute on function monitor_v2.account_traffic(uuid,uuid,bigint,bigint,numeric,numeric,timestamptz,timestamptz,timestamptz,text) to service_role;
 
 -- Exact lower bound from fully contained buckets/intervals. Partial
 -- boundary contributions are separately reported as additional possible
 -- bytes, never allocated proportionally without evidence. Null counts
 -- distinguish no observations from valid zero traffic.
-create function monitor_v2.traffic_summary(p_device uuid,p_from timestamptz,p_to timestamptz) returns jsonb
+create function monitor_v2.traffic_summary(p_device uuid,p_from timestamptz,p_to timestamptz,p_scope text default 'combined') returns jsonb
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare result jsonb;
 begin
+ if p_scope is null or p_scope not in ('combined','wan','usbwan') then raise exception 'invalid traffic scope' using errcode='22023';end if;
  if p_from is null or p_to is null or p_from>=p_to or p_to-p_from>interval '401 days' then raise exception 'invalid billing range';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device) then raise exception 'device not owned' using errcode='42501';end if;
  with candidates as (
   select rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms,
    bucket>=p_from and bucket+interval '15 minutes'<=p_to as complete
-  from monitor_v2.traffic_buckets where device_id=p_device and bucket>=p_from-interval '15 minutes' and bucket<p_to and bucket+interval '15 minutes'>p_from
+  from monitor_v2.traffic_buckets where device_id=p_device and scope=p_scope and bucket>=p_from-interval '15 minutes' and bucket<p_to and bucket+interval '15 minutes'>p_from
   union all
   select coalesce(rx_bytes,0),coalesce(tx_bytes,0),(rx_bytes is not null)::int,(tx_bytes is not null)::int,
    case when rx_bytes is not null then duration_ms else 0 end,
    case when tx_bytes is not null then duration_ms else 0 end,
    start_at>=p_from and end_at<=p_to
-  from monitor_v2.traffic_boundary where device_id=p_device and end_at>p_from and start_at<p_to and end_at<=p_to+interval '1 hour 2 seconds'
+  from monitor_v2.traffic_boundary where device_id=p_device and scope=p_scope and end_at>p_from and start_at<p_to and end_at<=p_to+interval '1 hour 2 seconds'
  )
  select jsonb_build_object(
   'rx_bytes_exact',case when sum(rx_count) filter(where complete)>0 then (sum(rx_bytes) filter(where complete))::text end,
@@ -115,11 +119,11 @@ begin
    'rx_bytes',case when sum(rx_count)>0 then sum(rx_bytes)::text end,
    'tx_bytes',case when sum(tx_count)>0 then sum(tx_bytes)::text end,
    'rx_count',coalesce(sum(rx_count),0),'tx_count',coalesce(sum(tx_count),0))
-   from monitor_v2.traffic_unallocated where device_id=p_device)) into result from candidates;
+   from monitor_v2.traffic_unallocated where device_id=p_device and scope=p_scope)) into result from candidates;
  return result;
 end $$;
-revoke execute on function monitor_v2.traffic_summary(uuid,timestamptz,timestamptz) from public,anon;
-grant execute on function monitor_v2.traffic_summary(uuid,timestamptz,timestamptz) to authenticated,service_role;
+revoke execute on function monitor_v2.traffic_summary(uuid,timestamptz,timestamptz,text) from public,anon;
+grant execute on function monitor_v2.traffic_summary(uuid,timestamptz,timestamptz,text) to authenticated,service_role;
 
 -- Billing calendar settings are independent of the metric retention tiers.
 -- Store revisions, not a mutable offset applied destructively to old totals.
@@ -199,7 +203,7 @@ grant execute on function monitor_v2.billing_bounds(timestamptz,integer,text) to
 -- receipts. All totals are based on accepted data currently retained.
 -- Explicit older revision permits historical comparison without changing
 -- original accounting or applying current settings invisibly.
-create function monitor_v2.monthly_usage_summary(p_device uuid,p_mode text,p_reference timestamptz default now(),p_revision bigint default null) returns jsonb
+create function monitor_v2.monthly_usage_summary(p_device uuid,p_mode text,p_reference timestamptz default now(),p_revision bigint default null,p_scope text default 'combined') returns jsonb
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare policy monitor_v2.billing_policies%rowtype; bounds jsonb; start_at timestamptz; end_at timestamptz; previous_at timestamptz;
 begin
@@ -214,10 +218,10 @@ begin
  bounds:=monitor_v2.billing_bounds(p_reference,case when p_mode='calendar_month' then 1 else coalesce(policy.start_day,1) end,coalesce(policy.timezone,'Asia/Kolkata'));
  start_at:=(bounds->>'start_at')::timestamptz;end_at:=(bounds->>'end_at')::timestamptz;
  previous_at:=(bounds->>'previous_start_at')::timestamptz;
- return bounds||jsonb_build_object('mode',p_mode,'billing_start_day',coalesce(policy.start_day,1),'quota_gb',policy.quota_gb,'policy_revision',coalesce(policy.revision,0)::text,'policy_effective_at',policy.effective_at,
+ return bounds||jsonb_build_object('mode',p_mode,'scope',p_scope,'billing_start_day',coalesce(policy.start_day,1),'quota_gb',policy.quota_gb,'policy_revision',coalesce(policy.revision,0)::text,'policy_effective_at',policy.effective_at,
   'reference',p_reference,'computed_at',statement_timestamp(),
-  'current',monitor_v2.traffic_summary(p_device,start_at,end_at),
-  'previous',monitor_v2.traffic_summary(p_device,previous_at,start_at));
+  'current',monitor_v2.traffic_summary(p_device,start_at,end_at,p_scope),
+  'previous',monitor_v2.traffic_summary(p_device,previous_at,start_at,p_scope));
 end $$;
-revoke execute on function monitor_v2.monthly_usage_summary(uuid,text,timestamptz,bigint) from public,anon;
-grant execute on function monitor_v2.monthly_usage_summary(uuid,text,timestamptz,bigint) to authenticated,service_role;
+revoke execute on function monitor_v2.monthly_usage_summary(uuid,text,timestamptz,bigint,text) from public,anon;
+grant execute on function monitor_v2.monthly_usage_summary(uuid,text,timestamptz,bigint,text) to authenticated,service_role;

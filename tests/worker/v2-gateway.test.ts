@@ -265,3 +265,19 @@ it('rejects untyped or inconsistent agent-health detail before accessing SQL',as
  expect((await app.fetch(request('telemetry',{...batch,items:[valid]}),env)).status).toBe(200);
  expect(f).toHaveBeenCalledTimes(1);
 });
+
+it('restricts uplink billing scope to known roles and forwards it under the owner JWT',async()=>{
+ const jwt='fixture.owner.session.jwt';
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  expect(String(url)).toMatch(/monthly_usage_summary$/);
+  expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+jwt);
+  expect(JSON.parse(String(init?.body))).toEqual({p_device:device,p_mode:'calendar_month',p_scope:'usbwan'});
+  return Response.json({scope:'usbwan'});
+ });
+ const app=createApp(f);
+ const get=(scope:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/devices/'+device+'/monthly-usage?mode=calendar_month&scope='+scope,{headers:{Authorization:'Bearer '+jwt}}),env);
+ expect((await get('lan')).status).toBe(400);
+ expect(f).not.toHaveBeenCalled();
+ expect((await get('usbwan')).status).toBe(200);
+ expect(f).toHaveBeenCalledTimes(1);
+});

@@ -7,7 +7,7 @@ declare
  fingerprint bytea; item_hash bytea; previous_hash bytea;
  item jsonb; v jsonb; accepted jsonb:='[]'; details jsonb:='[]'; outcomes jsonb:='[]';
  stream_id text; n bigint; src bigint; start_at bigint; revision bigint; status_value text;
- rx numeric; tx numeric; left_start bigint; left_end bigint; right_end bigint; idx integer; batch_bytes integer; ordinary_cost integer; traffic_cost integer; overhead integer; charged_bytes integer; charged_ordinary integer; charged_accounting integer; charged_control integer; shed_ordinary boolean; allocated bigint; measured timestamptz; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
+ rx numeric; tx numeric; scopes jsonb; role_rows jsonb; role_name text; role_row jsonb; role_rx numeric; role_tx numeric; sum_rx numeric; sum_tx numeric; left_start bigint; left_end bigint; right_end bigint; idx integer; batch_bytes integer; ordinary_cost integer; traffic_cost integer; overhead integer; charged_bytes integer; charged_ordinary integer; charged_accounting integer; charged_control integer; shed_ordinary boolean; allocated bigint; measured timestamptz; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
 begin
  if p_batch is null or p_batch->'schema_version' is distinct from '2'::jsonb
  or jsonb_typeof(p_batch->'items') is distinct from 'array'
@@ -113,34 +113,60 @@ begin
     quality:='estimated';effective:=anchor+src*interval '1 millisecond';
    end if;
    rx:=(v->>'rx_bytes_delta')::numeric;tx:=(v->>'tx_bytes_delta')::numeric;
-   if rx is not null or tx is not null then
+   role_rows:=item->'detail'->'uplinks';
+   scopes:='{}';sum_rx:=0;sum_tx:=0;
+   if role_rows is not null then
+    if jsonb_typeof(role_rows) is distinct from 'object' then raise exception 'invalid uplink counters' using errcode='22023';end if;
+    for role_name,role_row in select key,value from jsonb_each(role_rows) loop
+     if role_name not in ('wan','usbwan') or jsonb_typeof(role_row) is distinct from 'object'
+      or (select count(*) from jsonb_object_keys(role_row))<>3
+      or jsonb_typeof(role_row->'ifindex') is distinct from 'number'
+      or role_row->>'ifindex' !~ '^[1-9][0-9]{0,9}$'
+      or jsonb_typeof(role_row->'rx_bytes_delta') is distinct from 'string'
+      or jsonb_typeof(role_row->'tx_bytes_delta') is distinct from 'string'
+      or role_row->>'rx_bytes_delta' !~ '^(0|[1-9][0-9]{0,19})$'
+      or role_row->>'tx_bytes_delta' !~ '^(0|[1-9][0-9]{0,19})$'
+      then raise exception 'invalid uplink counters' using errcode='22023';end if;
+     role_rx:=(role_row->>'rx_bytes_delta')::numeric;role_tx:=(role_row->>'tx_bytes_delta')::numeric;
+     if (role_row->>'ifindex')::bigint>2147483647 or role_rx>18446744073709551615 or role_tx>18446744073709551615 then raise exception 'invalid uplink counters' using errcode='22023';end if;
+     sum_rx:=sum_rx+role_rx;sum_tx:=sum_tx+role_tx;
+     scopes:=scopes||jsonb_build_object(role_name,role_row);
+    end loop;
+    if role_rows->'wan'->'ifindex'=role_rows->'usbwan'->'ifindex' then raise exception 'shared uplink device' using errcode='22023';end if;
+    if (rx is not null and (scopes='{}' or rx<>sum_rx)) or (tx is not null and (scopes='{}' or tx<>sum_tx)) then raise exception 'aggregate differs from uplink counters' using errcode='22023';end if;
+   end if;
+   if rx is not null or tx is not null then scopes:=scopes||jsonb_build_object('combined',v);end if;
+   if scopes<>'{}' then
     if status_value not in ('valid','partial') or start_at is null or src-start_at>3600000 then raise exception 'invalid traffic interval' using errcode='22023';end if;
-    -- Device credential lock serializes all writers, including same-boot
-    -- producer restarts. Since accepted intervals are disjoint, the last
-    -- interval starting before src is sufficient to test overlap.
-    select t.start_ms,t.end_ms into left_start,left_end
-     from monitor_v2.traffic_intervals t where device_id=d and boot_id=b and t.start_ms<src
-     order by t.start_ms desc limit 1;
-    if left_end>start_at then
+    -- Test every affected scope before mutating any. Reject the entire
+    -- observation on overlap, never leave one scope partially committed.
+    if exists(select 1 from jsonb_object_keys(scopes) k(scope)
+      cross join lateral (select t.end_ms from monitor_v2.traffic_intervals t
+       where device_id=d and boot_id=b and t.scope=k.scope and t.start_ms<src order by t.start_ms desc limit 1) guard
+      where guard.end_ms>start_at) then
      outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','traffic_overlap'));continue;
     end if;
-    -- Both neighbors are checked under the credential lock. Touching
-    -- endpoints merge, gaps are never filled unless a real interval arrives.
-    select t.end_ms into right_end from monitor_v2.traffic_intervals t
-     where device_id=d and boot_id=b and t.start_ms=src;
-    if left_end=start_at then
-     if right_end is not null then
-      delete from monitor_v2.traffic_intervals t where device_id=d and boot_id=b and t.start_ms=src;
+    for role_name,role_row in select key,value from jsonb_each(scopes) loop
+     -- All writers hold the same credential lock; merge touching ranges
+     -- independently per scope. Never add role totals to combined.
+     select t.start_ms,t.end_ms into left_start,left_end from monitor_v2.traffic_intervals t
+      where device_id=d and boot_id=b and t.scope=role_name and t.start_ms<src order by t.start_ms desc limit 1;
+     select t.end_ms into right_end from monitor_v2.traffic_intervals t
+      where device_id=d and boot_id=b and t.scope=role_name and t.start_ms=src;
+     if left_end=start_at then
+      if right_end is not null then
+       delete from monitor_v2.traffic_intervals t where device_id=d and boot_id=b and t.scope=role_name and t.start_ms=src;
+      end if;
+      update monitor_v2.traffic_intervals t set end_ms=coalesce(right_end,src)
+       where device_id=d and boot_id=b and t.scope=role_name and t.start_ms=left_start;
+     elsif right_end is not null then
+      update monitor_v2.traffic_intervals t set start_ms=start_at
+       where device_id=d and boot_id=b and t.scope=role_name and t.start_ms=src;
+     else
+      insert into monitor_v2.traffic_intervals values(d,b,start_at,src,role_name);
      end if;
-     update monitor_v2.traffic_intervals t set end_ms=coalesce(right_end,src)
-      where device_id=d and boot_id=b and t.start_ms=left_start;
-    elsif right_end is not null then
-     update monitor_v2.traffic_intervals t set start_ms=start_at
-      where device_id=d and boot_id=b and t.start_ms=src;
-    else
-     insert into monitor_v2.traffic_intervals values(d,b,start_at,src);
-    end if;
-    perform monitor_v2.account_traffic(d,b,start_at,src,rx,tx,case when quality='synchronized' then wall_start end,case when quality='synchronized' then observed end,ts);
+     perform monitor_v2.account_traffic(d,b,start_at,src,(role_row->>'rx_bytes_delta')::numeric,(role_row->>'tx_bytes_delta')::numeric,case when quality='synchronized' then wall_start end,case when quality='synchronized' then observed end,ts,role_name);
+    end loop;
    end if;
   end if;
   idx:=null;sid:=null;

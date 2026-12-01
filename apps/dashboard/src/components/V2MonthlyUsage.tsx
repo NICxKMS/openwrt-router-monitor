@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {monthlyUsageSchema,type UsageTotals} from '@nicx/shared/v2/billing';
+import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
 import {useQuery} from '../lib/data';
 import {actionError} from '../lib/async';
@@ -44,6 +44,7 @@ function initialMode(device:string):Mode{
 }
 export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
  const [mode,setMode]=useState<Mode>(()=>initialMode(deviceId));
+ const [scope,setScope]=useState<TrafficScope>('combined');
  const [reference,setReference]=useState<string|null>(null);
  const [revision,setRevision]=useState<string|null>(null);
  const [refresh,setRefresh]=useState(0);
@@ -51,12 +52,14 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const query=useQuery(async signal=>{
-  const params=new URLSearchParams({mode});
+  const params=new URLSearchParams({mode,scope});
   if(reference)params.set('reference',reference);
   if(revision!==null)params.set('revision',revision);
-  return {data:monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal)),error:null};
- },[deviceId,mode,reference,revision],[refresh,reference===null?refreshBucket:0]);
- const summary=query.data;
+  const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
+  if(data.scope!==scope)throw new Error('Unexpected traffic ledger scope');
+  return {data,error:null};
+ },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0]);
+ const summary=query.data?.scope===scope?query.data:null;
  function choose(next:Mode){
   setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');
   try{localStorage.setItem('nicx-v2-usage:'+deviceId,next);}catch{}
@@ -75,6 +78,8 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
    <Button aria-pressed={mode==='calendar_month'} disabled={saving} onClick={()=>choose('calendar_month')}>Calendar month</Button>
    <Button aria-pressed={mode==='billing_cycle'} disabled={saving} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
   </div>
+  <label>Traffic scope <select value={scope} disabled={saving} onChange={e=>setScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option></select></label>
+  <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. All use the router's saved billing calendar.</p>
   <QueryState loading={query.loading} error={query.error} refreshError={query.refreshError}>
    {summary&&<>
     <p>{summary.start_date} → {summary.end_date} (end exclusive) · {summary.timezone}</p>
@@ -83,8 +88,9 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
      <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
      <Button disabled={saving||!!edit||reference===null} onClick={()=>{setReference(null);setRevision(null);}}>Current period</Button>
     </div>
+    {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
     <Usage value={summary.current}/>
-    {mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
+    {scope==='combined'&&mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
     <div className="previous-billing"><span>Previous period ({summary.previous_start_date} → {summary.start_date})</span><strong>{decimalGB(combined(summary.previous.rx_bytes_exact,summary.previous.tx_bytes_exact))}</strong></div>
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}.</p>}
     <p className="small muted">Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
