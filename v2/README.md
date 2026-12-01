@@ -14,7 +14,7 @@ For continuation, read the [handoff](../docs/v2-handoff.md), [final plan](../doc
 Load schema/compact-runtime.sql, compact-billing.sql, compact-live.sql,
 compact-history.sql, compact-control.sql, compact-ingest.sql and compact-reclaim.sql, in that
 order, in a disposable database only. Numeric internal producer keys,
-unified observation directory, immutable readable detail blocks, inline
+unified observation directory, readable detail blocks with stable offsets and retention-only pruning, inline
 fingerprints, independent receipt retention, serialized admission and
 per-stream replay floors. The earlier foundation.sql, ingest.sql,
 reclaim.sql and compact-layout-experiment.sql are comparison prototypes,

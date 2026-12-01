@@ -330,3 +330,39 @@ The 22.2% compressed JS improvement measures cold static code closure,
 not browser cache, CSS, complete site size, network throughput, or CDN
 egress. Chart chunk warning remains. Browser fixture test independently
 verifies lazy module loading and structural read counts.
+
+## Native V2 mixed ingest and retention churn
+
+With the native PostgreSQL and router fixture prerequisites from
+docs/v2-handoff.md, generate a synthetic sample using
+tests/router/export_sample.py. Run:
+
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/agent.json --minutes 360 --baseline e695fa1
+
+The benchmark reuses a disposable socket-only native PostgreSQL cluster,
+generates identical validated/redacted periodic and event batches for
+both schemas, and uses three historical 4/2/0-day boot cohorts for one
+device. Each upload commits separately. It resets synthetic minute
+rate windows and ages receipt timestamps explicitly, verifies exact
+replay and pruned identity rejection, scoped byte and rollup sums,
+reclaim convergence, retained slot visibility and owner history reads.
+It reports heap/index/TOAST allocation, WAL generated/retained, vacuum
+and query timings. Optional trusted baseline is SQL-only from a local
+Git commit; no hosted database URL or real credentials are accepted.
+Use --minutes 10 for a smoke run, 360 for this measured comparison,
+and --uplinks 1 or 2. No diagnostic request workload in this benchmark.
+
+At 10b0865, using the earlier synthetic native fixture with SHA256
+5d3e949781b0e23092e450f4ea1e3dbcfb9641c65d0340e0f840c0f1da863eb1,
+PostgreSQL 18.6: each variant 43,167 observations, 1,080 uploads,
+26,241,288 serialized bytes. First-cohort unreferenced detail slots
+13,284 -> 0 (7,542,943 logical JSON bytes); block relation allocation
+1,826,816 -> 319,488 bytes after vacuum. Final all V2 relations
+18,767,872 -> 17,244,160 bytes (8.1% reduction), generated WAL
+58,101,528 -> 58,408,544 bytes (+0.53%), first reclaim elapsed
+244.274 -> 287.980 ms including psql, final-cohort ingest p95
+14.521 -> 14.480 ms. Retained WAL segments 83,886,080 bytes in both.
+See progress for owner query timings and exact byte totals. WAL
+includes fixture resets/aging. Actual provider storage, long-term
+steady-state quota, real multi-day soak and full 400-day mixed
+retention are not established. Regenerated fixtures may differ.
