@@ -320,15 +320,23 @@ def registration_growth(device,boots=400,producers_per_boot=2):
     """Directly populate realistic retained metadata, not admitted telemetry."""
     d=lit(device)
     before=allocation()
-    run_sql([f"""insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at)
-      select {d},gen_random_uuid(),now()-interval '10 days'-i*interval '1 day' from generate_series(1,{boots}) i;
-      insert into monitor_v2.producers(device_id,boot_id,producer_id)
-      select device_id,boot_id,gen_random_uuid() from monitor_v2.boot_anchors
-       cross join generate_series(1,{producers_per_boot}) i where device_id={d} and estimated_boot_at<now()-interval '10 days';
+    run_sql([f"""create temporary table fixture_new_producers(id bigint primary key);
+      with anchors as (
+        insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at)
+        select {d},gen_random_uuid(),now()-interval '10 days'-i*interval '1 day' from generate_series(1,{boots}) i
+        returning device_id,boot_id
+      ), inserted as (
+        insert into monitor_v2.producers(device_id,boot_id,producer_id)
+        select device_id,boot_id,gen_random_uuid() from anchors
+          cross join generate_series(1,{producers_per_boot}) i returning id
+      ) insert into fixture_new_producers select id from inserted;
       insert into monitor_v2.stream_watermarks(producer_key,stream_id,pruned_seq)
-      select p.id,s,500 from monitor_v2.producers p join monitor_v2.boot_anchors a using(device_id,boot_id)
-       cross join generate_series(1,21) s where p.device_id={d} and a.estimated_boot_at<now()-interval '10 days'
-      on conflict do nothing;"""],role=False)
+      select p.id,s,500 from fixture_new_producers p cross join generate_series(1,21) s;
+      do $$ begin
+        if (select count(*) from fixture_new_producers) <> {boots*producers_per_boot}
+          or (select count(*) from monitor_v2.stream_watermarks w join fixture_new_producers p on w.producer_key=p.id) <> {boots*producers_per_boot*21}
+        then raise exception 'fixture registration cardinality mismatch'; end if;
+      end $$;"""],role=False)
     run_sql(['vacuum (analyze) monitor_v2.boot_anchors;','vacuum (analyze) monitor_v2.producers;','vacuum (analyze) monitor_v2.stream_watermarks;'],role=False)
     after=allocation()
     print(json.dumps({'type':'registration-growth','synthetic_boots':boots,'producers_per_boot':producers_per_boot,
