@@ -384,3 +384,23 @@ initial/5.868 ms ceiling, cap lookup 5.579 ms, known retry 4.595 ms.
 Guard denies next identity, existing active retry succeeds. Not
 representative long-term churn, other relations, actual hosted
 quota or multi-device headroom.
+
+## Six-day mixed workload and packed boundary retest (2026-12-01)
+
+Native PostgreSQL 18.6, one synthetic device. Use the same sanitized
+host sample and matched baseline b7ae5fa and candidate a648f0c:
+
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/sample.json --minutes 1440 --ages 5,4,3,2,1,0 --full-horizons --baseline b7ae5fa
+
+The harness advances historical receipt/boot ages and resets rate/day
+windows as fixture operations. Full-horizons directly populates older
+quarter-hour billing boundaries and five rollup tiers. It is not
+historical telemetry, actual time passage, or whole-project/hosted
+capacity. Compare identical logical scope values, not physical row counts.
+See docs/v2-progress.md for exact metrics. 345,318 observations and
+8,640 batches each, final V2 allocation 169,074,688 -> 154,304,512 B;
+boundary relation 40,681,472 -> 25,837,568 B and 114,624 -> 38,208 rows.
+WAL incl fixture operations 576,250,224 -> 528,231,976 B. All exact
+mixed-workload scope totals validated; decimal 150 MB gate still fails
+(150 MiB passes, not a substitute). Full project/steady state and
+other capacity gates remain open.
