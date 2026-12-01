@@ -291,8 +291,8 @@ begin
  -- retention expiry, rounding, and cap losses; it is NOT proven downtime.
  elapsed_end:=greatest(p_from,least(p_to,statement_timestamp()));
  elapsed_ms:=floor(extract(epoch from elapsed_end-p_from)*1000)::bigint;
- select coalesce(sum((select sum(upper(r)-lower(r)) from unnest(b.rx_wall*c.clip) r)),0)::bigint,
-        coalesce(sum((select sum(upper(r)-lower(r)) from unnest(b.tx_wall*c.clip) r)),0)::bigint,
+ select coalesce(sum((select sum(upper(r)-lower(r)) from unnest(case when b.bucket>=p_from and b.bucket+interval '15 minutes'<=elapsed_end then b.rx_wall else b.rx_wall*c.clip end) r)),0)::bigint,
+        coalesce(sum((select sum(upper(r)-lower(r)) from unnest(case when b.bucket>=p_from and b.bucket+interval '15 minutes'<=elapsed_end then b.tx_wall else b.tx_wall*c.clip end) r)),0)::bigint,
         coalesce(bool_or(b.rx_wall_limited),false),coalesce(bool_or(b.tx_wall_limited),false)
  into rx_ms,tx_ms,rx_limited,tx_limited
  from monitor_v2.traffic_buckets b

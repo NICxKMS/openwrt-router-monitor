@@ -99,7 +99,9 @@ def owner_query(owner, query, repeats=21):
     replies,stats=measured(['set role authenticated;',f'set request.jwt.claim.sub={lit(owner)};',
                              r'\timing on']+[query+';']*repeats,role=False)
     assert len(replies)==repeats
-    stats['json_response_bytes']=len(json.dumps(replies[0],separators=(',',':')).encode())
+    encoded=json.dumps(replies[0],separators=(',',':')).encode()
+    stats['json_response_bytes']=len(encoded)
+    stats['gzip_response_bytes']=len(gzip.compress(encoded,compresslevel=6,mtime=0))
     return replies[0],stats
 
 
@@ -159,7 +161,7 @@ def vacuum_stats():
       from pg_stat_user_tables where schemaname='monitor_v2'""",role=False))
 
 
-def populate_horizons(device, owner, scopes, expected):
+def populate_horizons(device, owner, scopes, expected, rolling=False):
     """Size-only historical fixture on the *same* database as the ingest run.
 
     Older missing quarter-hours and rollups are populated directly. This
@@ -173,6 +175,12 @@ def populate_horizons(device, owner, scopes, expected):
     # Leave a seven-day gap boundary between this population and the
     # six-day accelerated cohorts; no double counting with ingested data.
     bounds="date_trunc('day',now(),'UTC')-interval '399 days',date_trunc('day',now(),'UTC')-interval '7 days 15 minutes',interval '15 minutes'"
+    if rolling:
+        # Fill the entire retained 400-day horizon up to the first real bucket.
+        # Keep the generated historical boundaries disjoint from actual ingest.
+        oldest=H.sql(f"select (min(bucket)-interval '15 minutes')::text from monitor_v2.traffic_buckets where device_id={d}")
+        assert oldest
+        bounds=f"date_bin(interval '15 minutes',now()-interval '400 days','2000-01-01 UTC'::timestamptz),{lit(oldest)}::timestamptz,interval '15 minutes'"
     scope_rows="unnest(array["+scopes_sql+"])"
     before=allocation()
     start_wal=lsn()
@@ -202,7 +210,7 @@ def populate_horizons(device, owner, scopes, expected):
         ) select coalesce(jsonb_object_agg(scope,jsonb_build_array(rx,tx,n)),'{{}}') from
           (select scope,sum(rx_bytes) rx,sum(tx_bytes) tx,count(*) n from inserted group by scope) s""",role=False)
         bucket_totals=json.loads(added)
-    fixture_boot=lit(str(uuid.uuid4()))
+    fixture_boot=lit(str(uuid.uuid5(uuid.UUID(device),'capacity-historical-boundaries')))
     packed=H.sql("select count(*) from information_schema.columns where table_schema='monitor_v2' and table_name='traffic_boundary' and column_name='wan_rx_bytes'",role=False)=='1'
     if packed:
         # Same logical rows, packed only because endpoints are identical.
@@ -226,6 +234,7 @@ def populate_horizons(device, owner, scopes, expected):
         ) select jsonb_object_agg(scope,jsonb_build_array(rx,tx,n)) from
           (select scope,sum(rx_bytes) rx,sum(tx_bytes) tx,count(*) n from inserted group by scope) s""",role=False)
         boundary_totals=json.loads(added)
+    if rolling:assert all(v[2]>37000 for v in boundary_totals.values()),boundary_totals
     for scope in scopes:
         expected[scope]=[expected[scope][i]+int(bucket_totals[scope][i])+int(boundary_totals[scope][i]) for i in range(2)]
     # All retention tiers, populated only where genuine ingest has not
@@ -252,8 +261,9 @@ def populate_horizons(device, owner, scopes, expected):
     run_sql(['vacuum (analyze);'],role=False)
     after=allocation()
     queries={}
+    horizon_from="date_bin(interval '15 minutes',now()-interval '400 days','2000-01-01 UTC'::timestamptz)" if rolling else "date_trunc('day',now(),'UTC')-interval '399 days'"
     for scope,totals in expected.items():
-        data,stats=owner_query(owner,f"select monitor_v2.traffic_summary({d},date_trunc('day',now(),'UTC')-interval '399 days',date_trunc('day',now(),'UTC')+interval '1 day',{lit(scope)})")
+        data,stats=owner_query(owner,f"select monitor_v2.traffic_summary({d},{horizon_from},date_trunc('day',now(),'UTC')+interval '1 day',{lit(scope)})")
         assert [int(data['rx_bytes_exact']),int(data['tx_bytes_exact'])]==totals,(scope,totals,data)
         queries[scope]=stats
     tier_counts=json.loads(H.sql("select jsonb_object_agg(resolution,n) from (select resolution,count(*) n from monitor_v2.metric_rollups group by resolution)t"))
@@ -262,6 +272,163 @@ def populate_horizons(device, owner, scopes, expected):
         'rollup_counts':tier_counts,'before':before,'after':after,'allocation_added':after['total']-before['total'],
         'elapsed_s':round(time.monotonic()-start,3),'wal_bytes':wal(start_wal),'billing_queries':queries,
         'target_150mb_met':after['total']<=150000000,'target_150mib_met':after['total']<=150*1024*1024}),flush=True)
+
+
+def bounded_event_stress(device,owner,token,info,batches):
+    """Exercise real job/claim/ingest and event caps; no physical capture."""
+    d=lit(device)
+    base=batches[-1]
+    sent=base['sent_uptime_ms']
+    snapshot=next(i['detail'] for b in reversed(batches) for i in b['items'] if i['stream']=='hardware')
+    def send(items):
+        packet={**base,'batch_id':str(uuid.uuid4()),'items':items}
+        H.sql(f'update monitor_v2.credentials set window_count=0 where device_id={d}')
+        result=json.loads(H.sql(ingest(packet,token)))
+        assert all(i['status']=='stored' for i in result['items']),result
+        assert json.loads(H.sql(ingest(packet,token)))==result
+    def event(stream,seq,detail):
+        return dict(stream=stream,seq=seq,source_ms=sent,policy_revision=1,
+                    interval_start_ms=None,observed_at=None,status='valid',detail=detail)
+    # Critical burst exceeds the 2,000 event cap; regular logs in the full
+    # rolling workload exceed 8,000. Receipt replay remains independent.
+    for start in range(0,2112,64):
+        send([event('critical',100000+start+i,dict(severity=3,service='fixture',message=f'Critical burst {start+i}',count=1)) for i in range(64)])
+    for i in range(60):
+        if i and i%20==0:
+            H.sql(f"update monitor_v2.diagnostic_requests set created_at=created_at-interval '2 days',expires_at=expires_at-interval '2 days',completed_at=completed_at-interval '2 days' where device_id={d}",role=False)
+        job=str(uuid.uuid4())
+        H.sql(rpc('request_diagnostic',owner,device,job,'system'))
+        H.sql(f'update monitor_v2.credentials set diagnostic_window_count=0 where device_id={d}')
+        claim=json.loads(H.sql(rpc('poll_diagnostic',token,device,info['boot'],info['producer'],sent)))
+        assert claim['request']['id']==job
+        send([event('diagnostics',i+1,dict(kind='system',request_id=job,snapshot=snapshot))])
+    before=allocation()
+    removed,_=reclaim(device)
+    after_counts=json.loads(H.sql(f"""select jsonb_object_agg(stream_id,n) from (
+      select o.stream_id,count(*) n from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key
+      where p.device_id={d} and o.stream_id in (19,20,21) group by o.stream_id) t"""))
+    assert after_counts['20']==2000 and after_counts['21']==50 and after_counts['19']<=8000,after_counts
+    assert retained_detail()['unreferenced_nonnull_slots']==0
+    run_sql(['vacuum (analyze);'],role=False)
+    after=allocation()
+    print(json.dumps({'type':'bounded-event-stress','critical_added':2112,'diagnostic_results':60,
+                      'retained':after_counts,'reclaimed':removed,'before_bytes':before['database_bytes'],
+                      'after_bytes':after['database_bytes']}),flush=True)
+
+
+def registration_growth(device,boots=400,producers_per_boot=2):
+    """Directly populate realistic retained metadata, not admitted telemetry."""
+    d=lit(device)
+    before=allocation()
+    run_sql([f"""insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at)
+      select {d},gen_random_uuid(),now()-interval '10 days'-i*interval '1 day' from generate_series(1,{boots}) i;
+      insert into monitor_v2.producers(device_id,boot_id,producer_id)
+      select device_id,boot_id,gen_random_uuid() from monitor_v2.boot_anchors
+       cross join generate_series(1,{producers_per_boot}) i where device_id={d} and estimated_boot_at<now()-interval '10 days';
+      insert into monitor_v2.stream_watermarks(producer_key,stream_id,pruned_seq)
+      select p.id,s,500 from monitor_v2.producers p join monitor_v2.boot_anchors a using(device_id,boot_id)
+       cross join generate_series(1,21) s where p.device_id={d} and a.estimated_boot_at<now()-interval '10 days'
+      on conflict do nothing;"""],role=False)
+    run_sql(['vacuum (analyze) monitor_v2.boot_anchors;','vacuum (analyze) monitor_v2.producers;','vacuum (analyze) monitor_v2.stream_watermarks;'],role=False)
+    after=allocation()
+    print(json.dumps({'type':'registration-growth','synthetic_boots':boots,'producers_per_boot':producers_per_boot,
+                      'additional_database_bytes':after['database_bytes']-before['database_bytes'],
+                      'total_database_bytes':after['database_bytes']}),flush=True)
+
+
+def viewer_egress(device,owner):
+    """Measure owner projections, then apply an explicit visible-view mix."""
+    d=lit(device)
+    query={
+      'devices':"select jsonb_build_object('rows',coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name)),'[]')) from monitor_v2.devices",
+      'live':f"select jsonb_build_object('structure_revision',structure_revision,'last_active_receipt_at',last_active_receipt_at,'summary',summary) from monitor_v2.device_live where device_id={d}",
+      'detail':f"select jsonb_build_object('detail',detail) from monitor_v2.collector_latest where device_id={d} and stream_id=11",
+      'structure':f"select monitor_v2.current_structure({d})",
+      'raw':f"select monitor_v2.raw_history({d},'cpu',date_trunc('hour',now(),'UTC')-interval '1 hour',date_trunc('hour',now(),'UTC'),400)",
+      'logs':f"select monitor_v2.raw_history({d},'logs',date_trunc('hour',now(),'UTC')-interval '1 hour',date_trunc('hour',now(),'UTC'),100)",
+      'hour':f"select monitor_v2.rollup_history({d},'cpu','hour',date_trunc('hour',now(),'UTC')-interval '47 hours',date_trunc('hour',now(),'UTC')+interval '1 hour')",
+      'billing':f"select monitor_v2.traffic_summary({d},date_trunc('month',now(),'UTC'),date_trunc('month',now(),'UTC')+interval '1 month','combined')"}
+    stats={k:owner_query(owner,v,7)[1] for k,v in query.items()}
+    # Actual UI polls devices once per visible minute, overview once/minute
+    # and loads details/config lazily. Conservative repeated full history
+    # instead of optimistic delta compression: 8 visible hours/day,
+    # 6 h overview, 1 h raw history, 1 h hourly history, plus interactions.
+    per_day=dict(devices=480,live=360,detail=60,structure=4,raw=60,logs=10,hour=60,billing=10)
+    totals={mode:30*sum(per_day[k]*stats[k][mode] for k in stats) for mode in ('json_response_bytes','gzip_response_bytes')}
+    print(json.dumps({'type':'viewer-egress','responses':stats,'daily_requests_by_projection':per_day,
+                      'monthly_response_body_bytes':totals,'visible_hours_per_day':8,
+                      'scope':'measured local response bodies, projected 30 days; excludes TLS/HTTP headers, auth/static assets and provider compression'}),flush=True)
+
+
+def project_stress(device,owner,token,base):
+    """Post-gate isolated project saturation, not a five-router promise."""
+    d=lit(device)
+    # Prove exact charged-pool edge behavior using actual next writes at
+    # fixture-seeded counters, rather than spending artificial wall time.
+    H.sql(f"""update monitor_v2.credentials set byte_day=(now() at time zone 'UTC')::date,
+      window_count=0,ordinary_bytes=67108864,accounting_bytes=0,control_bytes=0,
+      admitted_bytes=67108864 where device_id={d}""")
+    sent=base['sent_uptime_ms']+10000
+    def mixed(seq,source):
+        cpu=dict(stream='cpu',seq=seq,source_ms=source,interval_start_ms=source-10000,
+          observed_at=None,policy_revision=1,status='valid',values=dict(cpu_pct=10,load1=0.1))
+        traffic=dict(stream='traffic',seq=seq,source_ms=source,interval_start_ms=source-10000,
+          observed_at=None,policy_revision=1,status='valid',values=dict(rx_bytes_delta='123',tx_bytes_delta='0'))
+        return {**base,'batch_id':str(uuid.uuid4()),'sent_uptime_ms':source,'items':[cpu,traffic]}
+    def unallocated():
+        return int(H.sql(f"select coalesce(sum(rx_bytes),0)::text from monitor_v2.traffic_unallocated where device_id={d} and scope='combined'"))
+    before=unallocated()
+    batch=mixed(200000,sent)
+    ack=json.loads(H.sql(ingest(batch,token)))
+    assert [(i['status'],i.get('reason')) for i in ack['items']]==[('rejected','capacity_priority'),('stored',None)],ack
+    assert unallocated()==before+123 and json.loads(H.sql(ingest(batch,token)))==ack
+    H.sql(f"update monitor_v2.credentials set accounting_bytes=25165824,control_bytes=8388608,admitted_bytes=100663296 where device_id={d}")
+    H.sql(ingest(mixed(200001,sent+10000),token),error='daily ingress byte quota')
+    assert json.loads(H.sql(ingest(batch,token)))==ack and unallocated()==before+123
+    H.sql(f"update monitor_v2.credentials set ordinary_bytes=0,accounting_bytes=0,control_bytes=0,admitted_bytes=0,window_count=0 where device_id={d}")
+
+    # Actual physical allocation for up to five synthetic devices. Copy only
+    # retained billing/rollups, not fictitious new live telemetry or receipts.
+    # This measures headroom with independent device identities; at a hard
+    # budget failure, known exact replay must still be allowed.
+    packed=H.sql("select to_regclass('monitor_v2.traffic_bucket_sets') is not null",role=False)=='t'
+    tables=['traffic_bucket_sets' if packed else 'traffic_buckets','traffic_boundary','metric_rollups']
+    devices=[];measurements=[];soft_checked=False
+    def refresh():
+        r=json.loads(H.sql(rpc('maintenance')))
+        assert not r['busy']
+        return int(r['allocated_bytes'])
+    for i in range(1,5):
+        other=str(uuid.uuid4());devices.append(other)
+        H.sql(f"insert into monitor_v2.devices values({lit(other)},{lit(owner)},'synthetic additional router'); insert into monitor_v2.credentials(device_id,token_hash) values({lit(other)},{lit(uuid.uuid4().hex+uuid.uuid4().hex)})",role=False)
+        for table in tables:
+            cols=H.sql(f"select string_agg(column_name,',' order by ordinal_position) from information_schema.columns where table_schema='monitor_v2' and table_name={lit(table)} and column_name<>'device_id'",role=False)
+            H.sql(f"insert into monitor_v2.{table}(device_id,{cols}) select {lit(other)},{cols} from monitor_v2.{table} where device_id={d}",role=False)
+        run_sql(['vacuum (analyze);'],role=False)
+        physical=refresh()
+        measurements.append({'devices':i+1,'v2_allocated_bytes':physical,'whole_database_bytes':allocation()['database_bytes']})
+        if not soft_checked and 167772160<=physical<335544320:
+            second=mixed(200001,sent+10000)
+            previous=unallocated()
+            soft_ack=json.loads(H.sql(ingest(second,token)))
+            assert [(i['status'],i.get('reason')) for i in soft_ack['items']]==[('rejected','capacity_priority'),('stored',None)],soft_ack
+            assert unallocated()==previous+123 and json.loads(H.sql(ingest(second,token)))==soft_ack
+            soft_checked=True
+        if physical>=335544320:break
+    if measurements[-1]['v2_allocated_bytes']<335544320:
+        # Pathological metadata ceiling is a distinct stress scenario,
+        # not ordinary registration growth. All rows physically allocated.
+        for other in devices:
+            registration_growth(other,32768,1)
+            physical=refresh()
+            measurements.append({'devices':len(devices)+1,'ceiling_device':other,'v2_allocated_bytes':physical,'whole_database_bytes':allocation()['database_bytes']})
+            if physical>=335544320:break
+    assert measurements[-1]['v2_allocated_bytes']>=335544320,measurements
+    H.sql(ingest(mixed(200002,sent+20000),token),error='storage budget hard limit')
+    assert json.loads(H.sql(ingest(batch,token)))==ack
+    print(json.dumps({'type':'project-stress','seeded_pool_saturation_passed':True,
+                      'actual_soft_shedding_checked':soft_checked,'actual_hard_refusal_and_exact_replay':True,
+                      'measurements':measurements,'scope':'additional devices have copied historical billing/rollups; ceiling metadata is pathological fixture, not actual hosted quota or five full live devices'}),flush=True)
 
 
 def run(args,cohorts,label):
@@ -274,12 +441,20 @@ def run(args,cohorts,label):
         H.sql('checkpoint',role=False)
         initial=allocation()['total']
         all_start=lsn()
+        first_pruned=False
         for index,(info,batches) in enumerate(cohorts):
             age=args.ages[index]
             boot,producer=info['boot'],info['producer']
             uptime=round(time.time()*1000)-info['epoch']
             reset=f'update monitor_v2.credentials set window_count=0 where device_id={lit(device)}'
             H.sql(reset)
+            rolling_reclaim=None
+            if args.rolling and index:
+                # Age previously committed receipts by the simulated interval,
+                # then reclaim before the next day to allow normal page reuse.
+                delta=args.ages[index-1]-age
+                H.sql(f"update monitor_v2.receipts set received_at=received_at-interval '{delta} days' where device_id={lit(device)}",role=False)
+                rolling_reclaim,_=reclaim(device)
             if index:
                 # Distinct simulated day cohorts share the real wall clock.
                 # Reset byte-day only at the declared day boundary, not each
@@ -312,7 +487,12 @@ def run(args,cohorts,label):
             assert sum(len(r['items']) for r in replies)==n
             assert all(i['status']=='stored' for r in replies for i in r['items']),Counter(i.get('reason',i['status']) for r in replies for i in r['items'])
             assert json.loads(H.sql(ingest(batches[0],token)))==replies[0]
-            if age:
+            if args.rolling:
+                # Within-day receipt ages reflect actual publication windows;
+                # split uploads in the same window share a simulated time.
+                values=','.join(f"({lit(b['batch_id'])}::uuid,{(args.minutes*60000-b['sent_uptime_ms'])/1000})" for b in batches)
+                run_sql([f"update monitor_v2.receipts r set received_at=statement_timestamp()-make_interval(secs=>v.age) from (values {values}) v(id,age) where r.device_id={lit(device)} and r.batch_id=v.id;"],role=False)
+            elif age:
                 H.sql(f"update monitor_v2.receipts set received_at=now()-interval '{age} days' where producer_key in (select id from monitor_v2.producers where device_id={lit(device)} and boot_id={lit(boot)})",role=False)
             pre=allocation()
             before_counts=counts()
@@ -320,7 +500,17 @@ def run(args,cohorts,label):
             removed,reclaim_ms=reclaim(device)
             reclaim_wal=wal(reclaim_start)
             after_counts=counts()
-            if index==0 and age>=3:
+            if index==0:
+                first_boot,first_batch,first_ack=boot,batches[0],replies[0]
+            if args.rolling and index and args.ages[0]-age>=3 and not first_pruned:
+                assert rolling_reclaim['observations']>0
+                assert json.loads(H.sql(ingest(first_batch,token)))==first_ack
+                replay={**first_batch,'batch_id':str(uuid.uuid4()),'items':[x for x in first_batch['items'] if x['stream']=='cpu']}
+                assert replay['items']
+                H.sql(reset)
+                assert all(x['reason']=='pruned_identity' for x in json.loads(H.sql(ingest(replay,token)))['items'])
+                first_pruned=True
+            if not args.rolling and index==0 and age>=3:
                 assert removed['observations']>0 and after_counts['observations']<before_counts['observations']
                 assert after_counts['receipts']==len(batches)
                 assert json.loads(H.sql(ingest(batches[0],token)))==replies[0]
@@ -328,7 +518,7 @@ def run(args,cohorts,label):
                 assert replay['items']
                 assert all(x['reason']=='pruned_identity' for x in json.loads(H.sql(ingest(replay,token)))['items'])
                 first_boot,first_batch=boot,batches[0]
-            if index==len(cohorts)-1 and args.ages[0]>=3:
+            if not args.rolling and index==len(cohorts)-1 and args.ages[0]>=3:
                 H.sql(f"update monitor_v2.receipts set received_at=now()-interval '9 days' where producer_key in (select id from monitor_v2.producers where device_id={lit(device)} and boot_id={lit(first_boot)})",role=False)
                 expiry_removed,_=reclaim(device)
                 assert expiry_removed['receipts']>0 and expiry_removed['observations']>0
@@ -345,8 +535,9 @@ def run(args,cohorts,label):
             detail=retained_detail()
             if label=='candidate':assert detail['unreferenced_nonnull_slots']==0,detail
             billing={}
+            days=9 if args.rolling else 7
             for scope,totals in expected.items():
-                query=f"select monitor_v2.traffic_summary({lit(device)},date_trunc('day',now(),'UTC')-interval '7 days',date_trunc('day',now(),'UTC')+interval '1 day',{lit(scope)})"
+                query=f"select monitor_v2.traffic_summary({lit(device)},date_trunc('day',now(),'UTC')-interval '{days} days',date_trunc('day',now(),'UTC')+interval '1 day',{lit(scope)})"
                 data,stats=owner_query(owner,query)
                 assert [int(data['rx_bytes_exact']),int(data['tx_bytes_exact'])]==totals,(scope,data,totals)
                 assert data['unallocated_all_retained']['rx_bytes'] is None
@@ -354,23 +545,40 @@ def run(args,cohorts,label):
                 billing[scope]=stats
             # Fixed, aligned range keeps repeated read inputs identical.
             raw,raw_stats=owner_query(owner,f"select monitor_v2.raw_history({lit(device)},'cpu',date_trunc('hour',now(),'UTC')-interval '1 day',date_trunc('hour',now(),'UTC')+interval '1 hour',2160)")
-            rollup,rollup_stats=owner_query(owner,f"select monitor_v2.rollup_history({lit(device)},'traffic','day',date_trunc('day',now(),'UTC')-interval '7 days',date_trunc('day',now(),'UTC')+interval '1 day')")
+            rollup,rollup_stats=owner_query(owner,f"select monitor_v2.rollup_history({lit(device)},'traffic','day',date_trunc('day',now(),'UTC')-interval '{days} days',date_trunc('day',now(),'UTC')+interval '1 day')")
             assert sum(int(r['rx_bytes'] or 0) for r in rollup['rows'])==expected['combined'][0]
             print(json.dumps({'variant':label,'cohort':index+1,'age_days':age,'minutes':args.minutes,
                 'observations':n,'requests':len(batches),'wire_bytes':wire,'gzip_fixture_bytes':compressed_wire,'agent_codec_selected_bytes':chosen_wire,'elapsed_s':round(elapsed,3),
                 'ingest_timing':timings,'ingest_wal_with_window_resets':ingest_wal,'counts_before_reclaim':before_counts,
-                'allocation_before_reclaim':pre,'reclaim':removed,'reclaim_ms_including_psql':reclaim_ms,
+                'allocation_before_reclaim':pre,'reclaim':removed,'rolling_pre_reclaim':rolling_reclaim,'reclaim_ms_including_psql':reclaim_ms,
                 'reclaim_wal':reclaim_wal,'counts_after_reclaim':after_counts,'vacuum_ms':round(vacuum_ms,3),
                 'vacuum_wal':vacuum_wal,'allocation_after_vacuum':post,'vacuum_stats':auto_stats,'retained_detail':detail,'billing_query':billing,
                 'raw_query':raw_stats,'raw_rows':len(raw['rows']),'rollup_query':rollup_stats,'exact_bytes':expected,
-                **({'expiry_reclaim':expiry_removed} if index==len(cohorts)-1 and args.ages[0]>=3 else {})}),flush=True)
-        if args.full_horizons:populate_horizons(device,owner,list(expected),expected)
+                **({'expiry_reclaim':expiry_removed} if not args.rolling and index==len(cohorts)-1 and args.ages[0]>=3 else {})}),flush=True)
+        if args.rolling:
+            assert first_pruned
+            assert json.loads(H.sql(ingest(first_batch,token)))==first_ack
+        if args.stress:
+            bounded_event_stress(device,owner,token,info,batches)
+            registration_growth(device)
+        if args.full_horizons:populate_horizons(device,owner,list(expected),expected,args.rolling)
+        if args.rolling and args.full_horizons:
+            # Repeated realistic chart windows after all tiers exist.
+            d=lit(device)
+            charts={}
+            for tier,span in [('hour','30 days'),('day','180 days'),('week','2 years'),('month','5 years'),('year','10 years')]:
+                _,charts[tier]=owner_query(owner,f"select monitor_v2.rollup_history({d},'cpu',{lit(tier)},date_trunc({lit(tier)},now()-interval '{span}','UTC'),date_trunc({lit(tier)},now(),'UTC')+monitor_v2.tier_span({lit(tier)}))",51)
+            _,charts['raw']=owner_query(owner,f"select monitor_v2.raw_history({d},'cpu',now()-interval '1 hour',now(),400)",51)
+            _,charts['billing_month']=owner_query(owner,f"select monitor_v2.traffic_summary({d},date_trunc('month',now(),'UTC')-interval '1 month',date_trunc('month',now(),'UTC'),'combined')",51)
+            print(json.dumps({'type':'full-horizon-charts','variant':label,'queries':charts}),flush=True)
+        if args.stress:viewer_egress(device,owner)
         final=allocation()
         if args.raw_reference:
             print(json.dumps({'type':'raw-row-reference','variant':label,**raw_row_reference()}),flush=True)
         print(json.dumps({'variant':label,'initial_allocation':initial,'final_allocation':final['total'],'final_database_bytes':final['database_bytes'],
                           'total_wal_including_fixture_aging':wal(all_start),'final_counts':counts(),
                           'scope':'accelerated native mixed fixture, not wall-clock steady state or hosted','ages_days':args.ages}),flush=True)
+        if args.project_stress:project_stress(device,owner,token,batches[-1])
     finally:
         H.doClassCleanups()
 
@@ -378,18 +586,23 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixture',type=Path)
     parser.add_argument('--minutes',type=int,default=120,help='minutes per cohort (10–1440)')
-    parser.add_argument('--ages',default='4,2,0',help='descending distinct cohort ages in days, 0–5')
+    parser.add_argument('--ages',default='4,2,0',help='descending distinct cohort ages in days, 0–6.9')
+    parser.add_argument('--rolling',action='store_true',help='age prior receipts progressively and retain full receipt horizon during allocation gate')
+    parser.add_argument('--stress',action='store_true',help='exercise retained event caps, registration growth and viewer egress in the same database')
+    parser.add_argument('--project-stress',action='store_true',help='after reporting allocation gate, saturate pools and measure additional-device physical guards')
     parser.add_argument('--uplinks',type=int,choices=[1,2],default=2)
     parser.add_argument('--full-horizons',action='store_true',help='populate older synthetic billing/rollup rows in the same database after ingest')
     parser.add_argument('--raw-reference',action='store_true',help='compare retained raw allocation against a matched inline JSONB row layout')
     parser.add_argument('--baseline',help='trusted local commit with comparison compact SQL schema')
     args=parser.parse_args()
-    try:args.ages=[int(x) for x in args.ages.split(',')]
+    try:args.ages=[float(x) for x in args.ages.split(',')]
     except ValueError:parser.error('ages must be comma-separated integer days')
-    if not 10<=args.minutes<=1440 or not args.fixture.is_file() or not args.ages or args.ages!=sorted(set(args.ages),reverse=True) or args.ages[-1]!=0 or not all(0<=x<=5 for x in args.ages):
-        parser.error('fixture required; minutes 10–1440; distinct descending ages 0–5 ending in 0')
+    if not 10<=args.minutes<=1440 or not args.fixture.is_file() or not args.ages or args.ages!=sorted(set(args.ages),reverse=True) or args.ages[-1]!=0 or not all(0<=x<=6.9 for x in args.ages):
+        parser.error('fixture required; minutes 10–1440; distinct descending ages 0–6.9 ending in 0')
     # First cohort must exercise expiry, not leave uninitialized replay test.
     if args.ages[0]<3:parser.error('first cohort age must be at least 3 days')
+    if args.project_stress and not args.stress:parser.error('project stress requires event/retention stress')
+    if args.stress and (not args.rolling or not args.full_horizons or args.minutes<5):parser.error('stress requires rolling full horizons')
     cohorts=[workload(args.minutes,args.fixture,age,args.uplinks) for age in args.ages]
     if args.baseline:
         rev=subprocess.check_output(['git','rev-parse','--verify','--end-of-options',args.baseline+'^{commit}'],cwd=ROOT,text=True).strip()
