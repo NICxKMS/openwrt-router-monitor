@@ -12,9 +12,10 @@ it('distinguishes unavailable Wi-Fi and omitted clients from zero stations',()=>
 });
 it('separates unreachable probes, absent sources and measured zero latency',()=>{
  render(<V2CollectorDetail stream="connectivity" detail={{connectivity:{ipv4:{available:true,reachable:false,packets_sent:2,packets_received:0,loss_pct:100,observation_uptime_s:10},dns:{available:true,reachable:true,latency_ms:0,observation_uptime_s:10}},connectivity_uptime_s:10}}/>);
- expect(within(screen.getByRole('row',{name:/ipv4/})).getByText('Unreachable')).toBeTruthy();
- expect(within(screen.getByRole('row',{name:/dns/})).getByText('0')).toBeTruthy();
- expect(within(screen.getByRole('row',{name:/ipv6/})).getAllByText('Not reported')).toHaveLength(4);
+ const probes=within(screen.getByRole('table',{name:'Connectivity probes (not proof of internet availability)'}));
+ expect(within(probes.getByRole('row',{name:/ipv4/})).getByText('Unreachable')).toBeTruthy();
+ expect(within(probes.getByRole('row',{name:/dns/})).getByText('0')).toBeTruthy();
+ expect(within(probes.getByRole('row',{name:/ipv6/})).getAllByText('Not reported')).toHaveLength(4);
 });
 it('renders task and storage tables with explicit missing data',()=>{
  const {rerender}=render(<V2CollectorDetail stream="process_cpu" detail={{processes_cpu:[{name:'dnsmasq',pid:100,cpu_pct:0.5}],processes_uptime_s:10}}/>);
@@ -48,8 +49,9 @@ it('reports missing pressure baselines and per-CPU IRQ identity without inventin
  expect(screen.getByText('Memory activity source unavailable.')).toBeTruthy();
  expect(screen.getByText('Network CPU source unavailable.')).toBeTruthy();
  rerender(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['100','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
- expect(screen.getByRole('columnheader',{name:'CPU 3'})).toBeTruthy();
- expect(within(screen.getByRole('row',{name:/100 DP_EXT_IRQ/})).getAllByText('Not reported')).toHaveLength(2);
+ const irq=within(screen.getByRole('table',{name:'Network interrupt interval counts'}));
+ expect(irq.getByRole('columnheader',{name:'CPU 3'})).toBeTruthy();
+ expect(within(irq.getByRole('row',{name:/100 DP_EXT_IRQ/})).getAllByText('Not reported')).toHaveLength(2);
  rerender(<V2CollectorDetail stream="hardware" detail={{collection_failure:true,reason:'byte_budget'}}/>);
  expect(screen.getByText(/exceeded its payload budget/)).toBeTruthy();
 });
@@ -83,4 +85,18 @@ it('distinguishes comparable zero task CPU deltas from baseline absence',()=>{
  expect(screen.getByText(/No positive CPU deltas among comparable tasks/)).toBeTruthy();
  rerender(<V2CollectorDetail stream="process_cpu" detail={{...detail,process_cpu_coverage:{...detail.process_cpu_coverage,status:'baseline_unavailable',matched:0}}}/>);
  expect(screen.getByText(/Task CPU baseline unavailable/)).toBeTruthy();
+});
+
+it('shows measured zero and missing values in compact charts without fabricating them',()=>{
+ render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:0,clients:[],survey:{window_s:30,interval_busy_pct:0}},{name:'wlan1',stations_available:false,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
+ const section=screen.getByRole('region',{name:'Reported channel utilization'});
+ expect(within(section).getByText('wlan0: 0 %')).toBeTruthy();
+ expect(within(section).getByText('wlan1: Not reported')).toBeTruthy();
+ expect(within(screen.getByRole('row',{name:/wlan0/})).getByText('30')).toBeTruthy();
+});
+it('exposes cumulative IRQ counters without converting exact uint64 strings',()=>{
+ render(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['18446744073709551615','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ expect(within(screen.getByRole('table',{name:'Network interrupt interval counts'})).getAllByText('Not reported')).toHaveLength(2);
+ screen.getByText('Cumulative interrupt counters (exact)').click();
+ expect(within(screen.getByRole('table',{name:'Cumulative interrupt counts'})).getByText('18446744073709551615')).toBeTruthy();
 });

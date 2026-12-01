@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {mergeHistory} from './V2History';
+import {mergeHistory,historyScalar} from './V2History';
 const base={reset_required:false,revision:'10',retention_epoch:'2',has_more:false};
 const point=(seq:number,at:string)=>({producer_key:'1',seq,effective_at:at,values:{cpu_pct:seq}});
 describe('V2 bounded history deltas',()=>{
@@ -16,5 +16,27 @@ describe('V2 bounded history deltas',()=>{
   for(const delta of [{...base,has_more:true},{...base,retention_epoch:'3'},{...base,revision:'9'},{...base,reset_required:true}])
    expect(mergeHistory({...base,rows:[a]},delta,true,400)).toBeNull();
   expect(mergeHistory({...base,rows:[a]},{...base,rows:[b]},true,1)).toBeNull();
+ });
+});
+
+describe('V2 chart unit semantics',()=>{
+ it('matches raw used-memory percentage to the SQL secondary rollup',()=>{
+  expect(historyScalar({values:{mem_total_kb:1000,mem_available_kb:250}},'memory','secondary')).toBe(75);
+  expect(historyScalar({bucket:'2026-12-01',secondary_mean:75},'memory','secondary')).toBe(75);
+  expect(historyScalar({values:{mem_total_kb:0,mem_available_kb:0}},'memory','secondary')).toBeNull();
+  expect(historyScalar({values:{mem_total_kb:1000,mem_available_kb:1000}},'memory','secondary')).toBe(0);
+  expect(historyScalar({values:{mem_total_kb:1000,mem_available_kb:null}},'memory','secondary')).toBeNull();
+ });
+ it('keeps CPU window weighting distinct from sample mean',()=>{
+  const row={bucket:'2026-12-01',mean:20,secondary_mean:0.5,cpu_interval_mean:35};
+  expect(historyScalar(row,'cpu','primary')).toBe(20);
+  expect(historyScalar(row,'cpu','secondary')).toBe(.5);
+  expect(historyScalar(row,'cpu','weighted')).toBe(35);
+ });
+ it('plots both directions without substituting zero for absent bytes',()=>{
+  const row={bucket:'2026-12-01',rx_bytes:'18446744073709551615',tx_bytes:'0'};
+  expect(historyScalar(row,'traffic','primary')).toBe(Number(row.rx_bytes));
+  expect(historyScalar(row,'traffic','secondary')).toBe(0);
+  expect(historyScalar({bucket:'2026-12-01',tx_bytes:null},'traffic','secondary')).toBeNull();
  });
 });

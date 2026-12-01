@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -28,7 +29,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -54,10 +55,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     structureBytes+=Buffer.byteLength(JSON.stringify(data));
    }
    else if(path.endsWith('/rpc/raw_history')){
+    historyReads++;
     const args=r.postDataJSON();
     if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
-    else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:25},...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
-   }else if(path.endsWith('/rpc/rollup_history'))data={reset_required:false,revision:'2',retention_epoch:'0',rows:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2}]};
+    else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:args.p_stream==='traffic'?{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}:args.p_stream==='cpu'?{cpu_pct:25,load1:1}:null,...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
+   }else if(path.endsWith('/rpc/rollup_history')){historyReads++;data={reset_required:false,revision:'2',retention_epoch:'0',rows:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};}
    else if(path.endsWith('/alert_rules'))data=[];
    else if(path.endsWith('/alert_incidents'))data=[];
   }
@@ -169,14 +171,34 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(deltaReads).toBeGreaterThan(0);
  await page.getByLabel('Resolution').selectOption('month');
  await expect(page.getByText(/Mean 25/)).toBeVisible();
- await page.getByLabel('Metric').selectOption('wifi');
+ await expect(page.getByText(/Interval-weighted CPU: 30/)).toBeVisible();
+ const beforeMetric=historyReads;
+ await page.getByLabel('Chart metric').selectOption('weighted');
+ await expect(page.getByRole('img',{name:'Historical % scatter chart'})).toHaveAccessibleDescription(/Plot range 30 to 30/);
+ expect(historyReads).toBe(beforeMetric);
+ await page.getByLabel('Resolution').selectOption('raw');
+ await page.getByLabel('Metric',{exact:true}).selectOption('traffic');
+ await expect(page.getByText(/18446744073709551615 B/)).toBeVisible();
+ const beforeUpload=historyReads;
+ await page.getByLabel('Chart metric').selectOption('secondary');
+ await expect(page.getByRole('img',{name:'Historical upload bytes scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0/);
+ expect(historyReads).toBe(beforeUpload);
+ const downloaded=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export page JSON'}).click();
+ const exported=JSON.parse(await readFile((await (await downloaded).path())!,'utf8'));
+ expect(exported.scope.timezone).toBe('UTC');
+ expect(exported.scope.metadata.stream).toBe('traffic');
+ expect(exported.records[0].values).toEqual({rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'});
+ expect(historyReads).toBe(beforeUpload);
+ await audit(page,'History upload and exact export');
+ await page.getByLabel('Metric',{exact:true}).selectOption('wifi');
  await expect(page.getByLabel('Resolution')).toHaveCount(0);
  await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect(collectorA11y.violations).toEqual([]);
  await audit(page,'History with collector detail');
- await page.getByLabel('Metric').selectOption('hardware');
+ await page.getByLabel('Metric',{exact:true}).selectOption('hardware');
  await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
  await expect(page.getByRole('columnheader',{name:'CPU 7',exact:true})).toBeVisible();
@@ -217,13 +239,20 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
  expect(loaded('V2Diagnostics')).toBe(true);
  await page.getByRole('button',{name:'View result',exact:true}).click();
- const diagnosticScroll=page.getByRole('region',{name:'Diagnostic result scroll area'});
+ await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
+ await page.getByText('Raw retained detail',{exact:true}).click();
+ const diagnosticScroll=page.getByRole('region',{name:'Raw retained detail scroll area'});
  await expect(diagnosticScroll).toContainText(maxCounter);
  await diagnosticScroll.focus();
  await expect(diagnosticScroll).toBeFocused();
  expect(await diagnosticScroll.evaluate(e=>e.scrollHeight>e.clientHeight)).toBe(true);
  await page.keyboard.press('End');
  await expect.poll(()=>diagnosticScroll.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
+ const diagDownload=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export selected snapshot JSON'}).click();
+ const diagExport=JSON.parse(await readFile((await (await diagDownload).path())!,'utf8'));
+ expect(diagExport.records[0].request_id).toBe(diagComplete);
+ expect(diagExport.records[0].snapshot).toEqual(hardwareDetail);
  await audit(page,'Diagnostics with populated result');
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();

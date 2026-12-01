@@ -2,10 +2,12 @@ import {lazy,Suspense,useRef,useState} from 'react';
 import {db} from '../lib/client';
 import {useQuery} from '../lib/data';
 import {Button,Card,QueryState} from './ui/primitives';
+import {downloadV2Export} from '../lib/v2-export';
+import {actionError} from '../lib/async';
 const V2CollectorDetail=lazy(()=>import('./V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 
 type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
-type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;rx_bytes?:string|null;tx_bytes?:string|null};
+type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;valid_status_count?:number;secondary_mean?:number|null;secondary_min?:number|null;secondary_max?:number|null;secondary_count?:number;cpu_interval_mean?:number|null;cpu_window_ms?:number;rx_bytes?:string|null;tx_bytes?:string|null;rx_count?:number;tx_count?:number;rx_reported_interval_ms?:number;tx_reported_interval_ms?:number};
 type Cursor={at:string;producer:string;seq:number};
 type Result={reset_required:boolean;revision:string;retention_epoch:string;has_more?:boolean;cursor?:Cursor|null;rows?:Row[];range_truncated?:boolean;retention_floor?:string};
 const metricLabels:Record<string,string>={cpu:'CPU',memory:'Memory',temperature:'Temperature',traffic:'WAN traffic',pressure:'Memory pressure & softnet',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health',structural:'Configuration and inventory'};
@@ -35,36 +37,49 @@ export function historyRange(tier:Tier,now=new Date(),offset=0){
  const to=shift(currentEnd,tier,offset*spans[tier]);
  return {from:shift(to,tier,-spans[tier]).toISOString(),to:to.toISOString()};
 }
-function scalar(r:Row,stream:string){
+type ChartMetric='primary'|'secondary'|'weighted';
+export function historyScalar(r:Row,stream:string,metric:ChartMetric){
  const value=r.values;
- if(r.bucket)return stream==='traffic'?r.rx_bytes==null?null:Number(r.rx_bytes):r.mean??null;
- if(stream==='cpu')return typeof value?.cpu_pct==='number'?value.cpu_pct:null;
- if(stream==='memory')return typeof value?.mem_available_kb==='number'?value.mem_available_kb:null;
+ if(r.bucket){
+  if(stream==='traffic'){const x=metric==='secondary'?r.tx_bytes:r.rx_bytes;return x==null?null:Number(x);}
+  return metric==='weighted'?r.cpu_interval_mean??null:metric==='secondary'?r.secondary_mean??null:r.mean??null;
+ }
+ if(stream==='cpu'){const x=metric==='secondary'?value?.load1:value?.cpu_pct;return typeof x==='number'?x:null;}
+ if(stream==='memory'){
+  const available=value?.mem_available_kb,total=value?.mem_total_kb;
+  if(metric==='secondary')return typeof available==='number'&&typeof total==='number'&&total>0&&available>=0&&available<=total?100*(1-available/total):null;
+  return typeof available==='number'?available:null;
+ }
  if(stream==='temperature')return typeof value?.temp_c==='number'?value.temp_c:null;
- return typeof value?.rx_bytes_delta==='string'?Number(value.rx_bytes_delta):null;
+ const x=metric==='secondary'?value?.tx_bytes_delta:value?.rx_bytes_delta;return typeof x==='string'?Number(x):null;
 }
 const fmt=(v:unknown)=>v==null?'—':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):String(v);
-function Plot({rows,stream,range}:{rows:Row[];stream:string;range:{from:string;to:string}}){
- const points=rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:scalar(r,stream)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v));
+function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric}){
+ const points=rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v));
  if(!points.length)return <p>No numeric observations for this page.</p>;
- const max=Math.max(...points.map(p=>p.v!),0),min=Math.min(...points.map(p=>p.v!),0),width=700,height=210;
+ const actualMax=Math.max(...points.map(p=>p.v!)),actualMin=Math.min(...points.map(p=>p.v!)),max=Math.max(actualMax,0),min=Math.min(actualMin,0),width=700,height=210;
  const start=Date.parse(range.from),end=Date.parse(range.to);
- const unit=stream==='cpu'?'%':stream==='memory'?'KiB':stream==='temperature'?'°C':'download bytes';
+ const unit=stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes';
  return <div><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
   <svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+unit+' scatter chart'} aria-describedby="v2-chart-summary">
    {[0,1,2,3,4].map(i=><line key={i} x1="8" x2={width-8} y1={8+i*(height-16)/4} y2={8+i*(height-16)/4} stroke="currentColor" opacity=".12"/>)}
    {points.map((p,i)=><circle key={i} cx={8+(p.t-start)/Math.max(end-start,1)*(width-16)} cy={height-8-(p.v!-min)/Math.max(max-min,1)*(height-16)} r="2.3" fill="var(--chart-primary)"><title>{new Date(p.t).toLocaleString()}: {fmt(p.v)} {unit}</title></circle>)}
-  </svg><p id="v2-chart-summary" className="small muted">Plot range {fmt(min)} to {fmt(max)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></div>;
+  </svg><p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></div>;
 }
 function Value({r,stream}:{r:Row;stream:string}){
  if(r.event)return <span>{fmt(r.event.severity)} · {fmt(r.event.service)} · {fmt(r.event.message)}{r.event.count!=null?' ×'+fmt(r.event.count):''}</span>;
- if(stream==='traffic')return <span>Rx {fmt(r.bucket?r.rx_bytes:r.values?.rx_bytes_delta)} B · Tx {fmt(r.bucket?r.tx_bytes:r.values?.tx_bytes_delta)} B</span>;
- if(r.bucket)return <span>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)} · {fmt(r.count)}/{fmt(r.sample_count)} valid</span>;
+ if(stream==='traffic')return <div>Rx {fmt(r.bucket?r.rx_bytes:r.values?.rx_bytes_delta)} B · Tx {fmt(r.bucket?r.tx_bytes:r.values?.tx_bytes_delta)} B{r.bucket&&<p className="small muted">Rx {fmt(r.rx_count)} · Tx {fmt(r.tx_count)} reported intervals; Rx {fmt(r.rx_reported_interval_ms)} ms · Tx {fmt(r.tx_reported_interval_ms)} ms summed intervals (not wall coverage).</p>}</div>;
+ if(r.bucket)return <div>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)} · {fmt(r.count)}/{fmt(r.sample_count)} numeric values
+ {stream==='cpu'&&<p className="small muted">Interval-weighted CPU: {fmt(r.cpu_interval_mean)} % · {fmt(r.cpu_window_ms)} ms summed windows. Load 1 mean: {fmt(r.secondary_mean)} ({fmt(r.secondary_count)} numeric values).</p>}
+ {stream==='memory'&&<p className="small muted">Used-memory sample mean: {fmt(r.secondary_mean)} % ({fmt(r.secondary_count)} numeric values).</p>}
+ {r.valid_status_count!==undefined&&<p className="small muted">{r.valid_status_count}/{fmt(r.sample_count)} observations marked valid; partial observations may contain values.</p>}</div>;
  return <span>{Object.entries(r.values??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+fmt(v)).join(' · ')||statuses[r.status??0]||'No numeric values'}</span>;
 }
 function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
+ const [exportError,setExportError]=useState('');
  const q=useQuery(async signal=>await db!.schema('monitor_v2').rpc('observation_detail',{p_device:id,p_producer:row.producer_key,p_stream:stream,p_seq:row.seq}).abortSignal(signal),[id,stream,row.producer_key,row.seq]);
- return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels}/></Suspense></QueryState>;
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels}/></Suspense>
+ {q.data!=null&&!q.refreshError&&!q.refreshing&&(['json','csv'] as const).map(format=><Button key={format} onClick={()=>{try{downloadV2Export({device:id,kind:stream+'-detail',timezone:'UTC',metadata:{producer_key:row.producer_key,seq:row.seq,effective_at:row.effective_at,clock_quality:row.clock_quality,status:row.status}},[{...row,detail:q.data}],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected detail {format.toUpperCase()}</Button>)}{exportError&&<p role="alert">{exportError}</p>}</QueryState>;
 }
 // Deltas replace mutable aggregate buckets and append immutable raw
 // identities. Only a complete cached range is eligible for deltas.
@@ -83,6 +98,7 @@ export function mergeHistory(base:Result,delta:Result,raw:boolean,limit:number):
  return {...delta,rows:result,cursor:null,has_more:false};
 }
 export default function V2History({id,events=false,refreshBucket=0}:{id:string;events?:boolean;refreshBucket?:number}){
+ const [chartMetric,setChartMetric]=useState<ChartMetric>('primary'),[exportError,setExportError]=useState('');
  const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
  const range=historyRange(tier,anchor,offset);
  const cache=useRef<{key:string;result:Result}|null>(null);
@@ -108,22 +124,33 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   if(!r.error&&r.data&&!signal.aborted)cache.current={key:scope,result:r.data as Result};
   return {data:r.data as Result|null,error:r.error};
  },[id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch],[reload,page?0:refreshBucket]);
- function reset(){cache.current=null;setPage(null);setOpened(null);setReload(v=>v+1);}
+ function reset(){cache.current=null;setPage(null);setOpened(null);setExportError('');setReload(v=>v+1);}
  function current(){setAnchor(new Date());setOffset(0);setPage(null);setOpened(null);setReload(v=>v+1);}
  const result=query.data;
  return <Card title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
   <div className="two-col">
-   <label>{events?'Event stream':'Metric'} <select value={stream} onChange={e=>{setStream(e.target.value);if(!chartStreams.has(e.target.value)){setTier('raw');setOffset(0);}reset();}}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
-   {!events&&chartStreams.has(stream)&&<label>Resolution <select value={tier} onChange={e=>{setTier(e.target.value as Tier);setOffset(0);reset();}}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
+   <label>{events?'Event stream':'Metric'} <select aria-label={events?'Event stream':'Metric'} value={stream} onChange={e=>{setStream(e.target.value);setChartMetric('primary');if(!chartStreams.has(e.target.value)){setTier('raw');setOffset(0);}reset();}}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
+   {!events&&chartStreams.has(stream)&&<label>Resolution <select value={tier} onChange={e=>{setTier(e.target.value as Tier);setChartMetric('primary');setOffset(0);reset();}}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
+   {!events&&['cpu','memory','traffic'].includes(stream)&&<label>Chart metric <select value={chartMetric} onChange={e=>setChartMetric(e.target.value as ChartMetric)}>
+    <option value="primary">{stream==='cpu'?(tier==='raw'?'CPU utilization':'CPU sample mean'):stream==='memory'?'Available memory':'Download bytes'}</option>
+    <option value="secondary">{stream==='cpu'?'Load average (1 min)':stream==='memory'?'Used memory (%)':'Upload bytes'}</option>
+    {stream==='cpu'&&tier!=='raw'&&<option value="weighted">Interval-weighted CPU</option>}
+   </select></label>}
   </div>
   {!events&&!chartStreams.has(stream)&&<p className="small muted">This collector retains full observations only; older summaries are not yet available for this family.</p>}
   <p>{new Date(range.from).toLocaleString()} → {new Date(range.to).toLocaleString()} (end exclusive)</p>
   <div role="group" aria-label="History range"><Button onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
   <QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
-   {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??[]} stream={stream} range={range}/>}
+   {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??[]} stream={stream} range={range} metric={chartMetric}/>}
    {!result?.rows?.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{result.rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{new Date(r.effective_at??r.bucket??'').toLocaleString()}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {new Date(r.bucket_end).toLocaleString()}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+new Date(r.effective_at??'').toLocaleString()+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>}
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
+   <div role="group" aria-label="Export selected history page">{(['csv','json'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.loading||query.refreshing||!!query.error||!!query.refreshError||!result?.rows?.length} onClick={()=>{try{
+    if(!result?.rows?.length)return;
+    downloadV2Export({device:id,kind:stream+'-'+tier,timezone:'UTC',metadata:{stream,resolution:tier,range,revision:result.revision,retention_epoch:result.retention_epoch,retention_floor:result.retention_floor??null,range_truncated:result.range_truncated??null,has_more:result.has_more??null,scope:'displayed page only; rich details exported individually',units:{cpu_pct:'percent',load1:'load average',mem_total_kb:'KiB',mem_available_kb:'KiB',memory_secondary:'used memory percent',cpu_secondary:'1-minute load average',temp_c:'degrees C',traffic:'bytes',intervals:'milliseconds'}}},result.rows,format);setExportError('');
+   }catch(e){setExportError(actionError(e));}}}>Export page {format.toUpperCase()}</Button>)}</div>
+   <p className="small muted">Exports contain this page, UTC timestamps and reported quality, not the whole retained database. CSV cells carry JSON values to preserve exact counters and distinguish missing fields.</p>
+   {exportError&&<p role="alert">{exportError}</p>}
    {result?.has_more&&result.cursor&&<Button onClick={()=>{setOpened(null);setPage({cursor:result.cursor!,revision:result.revision,epoch:result.retention_epoch});}}>Next records</Button>}
    {page&&<Button onClick={reset}>First records</Button>}
   </>}</QueryState>
