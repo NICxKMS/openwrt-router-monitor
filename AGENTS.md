@@ -9,7 +9,7 @@ Scope: this repository. It owns the router monitoring packages and web applicati
 | `main` | Protected integration branch for both components. | Permanent. |
 | Temporary branches | Pull requests and maintenance from an immutable Stable tag. | Retire after merge or forward-port, once safe. |
 
-- Use separate worktrees and target regular monitoring PRs at `main`.
+- Regular monitoring PRs target `main`. Follow owner-approved local worktree and concurrency instructions when present.
 - Stable and Beta are GitHub release channels. An exact release tag identifies both components. Follow [release policy](docs/releases.md) before publishing or deploying.
 
 ## Pull request structure and lifecycle
@@ -19,7 +19,7 @@ Monitoring owns agent, LuCI, dashboard, API, database and monitoring release too
 ### Plan and create
 - Read the current Git state, open pull requests (PRs), their actual diffs and dependencies before changing source. Check the repository, worktree, branch and remote head; preserve other agents' uncommitted work.
 - Use one cohesive PR for an independently reviewable and testable outcome. Continue the existing PR when fixes, review feedback, tests or documentation belong to its scope. Separate unrelated work; avoid competing PRs and unnecessary fragmentation.
-- Target the repository's protected integration branch by default. Use a temporary task branch and isolated worktree. Stack PRs only for a real source or build dependency, targeting the immediate parent branch. Keep stacks shallow and document dependency, review and merge order. Cross-repository dependencies are links and compatibility contracts, not Git stacks.
+- Target the repository's protected integration branch by default. Use a temporary task branch and isolated worktree unless the owner has specified a shared local workflow. No new PR or remote operation without authorization. Stack PRs only for a real source or build dependency, targeting the immediate parent branch. Keep stacks shallow and document dependency, review and merge order. Cross-repository dependencies are links and compatibility contracts, not Git stacks.
 - Open a draft using the repository PR template. Give it a descriptive title, clear scope, base, dependencies, acceptance criteria and known limitations. Keep commits focused and preserve repository ownership boundaries.
 
 ### Update, validate and review
