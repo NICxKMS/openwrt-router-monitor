@@ -137,6 +137,44 @@ const hardware=obj({hardware:irqSummary,conntrack_events:connEvents.nullable(),h
  memory:kernelMemory.optional(),cpu_frequency:z.array(obj({policy:z.string().regex(/^policy[0-9]{1,6}$/),scaling_cur_freq:count.optional(),scaling_min_freq:count.optional(),scaling_max_freq:count.optional()})).max(16).optional(),
  cpu_softirq:z.partialRecord(z.enum(['HI','TIMER','NET_TX','NET_RX','BLOCK','IRQ_POLL','TASKLET','SCHED','HRTIMER','RCU']),uint).optional(),
  diagnostic_uptime_s:n.optional(),kernel_detail_omitted:z.literal('combined_byte_budget').optional()});
+const cpuKey=z.string().regex(/^cpu[0-9]{1,6}$/);
+const modes=z.enum(['user','nice','system','idle','iowait','irq','softirq','steal','guest','guest_nice']);
+const cpuData=obj({cpu_pct:pct.nullable(),cores:z.record(cpuKey,pct.nullable()).refine(v=>Object.keys(v).length<=16),
+ modes:z.partialRecord(modes,pct),core_modes:z.record(cpuKey,z.array(pct).length(10)).refine(v=>Object.keys(v).length<=16),
+ scheduler:z.partialRecord(z.enum(['ctxt','intr','softirq','procs_running','procs_blocked','processes']),uint),
+ window_s:n.positive().nullable(),observed_cores:count.max(64),core_limit:z.literal(16)});
+export const coreDetails={
+ cpu:obj({cpu:cpuData}),
+ memory:obj({mem_total_kb:nullableCount.optional(),mem_available_kb:nullableCount.optional(),mem_free_kb:count.optional(),cached_kb:count.optional(),slab_kb:count.optional(),sreclaimable_kb:count.optional(),sunreclaim_kb:count.optional()}),
+ traffic:obj({interfaces:z.array(obj({name:iface,role:z.enum(['wan','usbwan','lan']),rx_bytes:uint,tx_bytes:uint,rx_delta:nullableCount,tx_delta:nullableCount,elapsed_s:n.positive().nullable(),reset:z.boolean()})).max(3).optional(),
+ rx_bytes_delta:nullableCount.optional(),tx_bytes_delta:nullableCount.optional(),elapsed_s:n.positive().nullable().optional(),uplink_elapsed_s:n.positive().nullable().optional(),
+ uplinks:obj({wan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional(),usbwan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional()}).optional(),
+ clock_proof:obj({start_epoch:z.uuid(),end_epoch:z.uuid(),start_sync_ms:count.max(1e13),end_sync_ms:count.max(1e13)}).nullable().optional(),detail_omitted:z.literal('byte_budget').optional()}),
+ temperature:obj({}),
+} as const;
+export function validateCoreDetail(stream:string,detail:unknown){
+ if(!Object.hasOwn(coreDetails,stream)||detail===undefined)return true;
+ return coreDetails[stream as keyof typeof coreDetails].safeParse(detail).success;
+}
+// Fixed structural projections for scheduling and timezone. Other kinds
+// still require populated router fixtures before strict enforcement.
+const cadence=obj({revision:count,streams:z.partialRecord(z.enum(['cpu','memory','traffic','pressure','temperature','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health']),obj({publish_ms:count.min(15000).max(3600000),sample_ms:count.min(1000).max(3600000),points:count.max(720)}))});
+const timezone=obj({zone:z.string().min(1).max(128).regex(/^[A-Za-z0-9_+/-]+$/)});
+const compiled=z.enum(['y','m','n','unknown']);
+const capability=obj({compiled,state:z.enum(['active','inactive','interface_exposed','interface_unavailable','permission_unavailable','not_compiled','temporarily_unavailable','unknown'])});
+const capabilities=obj({kernel_capabilities:obj({pss:capability,psi:capability,slab:capability,allocation_profiling:capability,task_delay:capability,scheduler_stats:capability,service_memory:capability})});
+const inventory=obj({agent_version:z.string().max(80).regex(/^[A-Za-z0-9_.+~-]+$/),model:z.string().max(256),kernel:z.string().max(256),version:z.string().max(256),revision:z.string().max(256),target:z.string().max(256),description:z.string().max(256),source_commit:z.string().regex(/^[a-f0-9]{40}$/).optional(),build_id:z.string().regex(/^[a-f0-9]{32}$/).optional(),radio_profile:z.enum(['dual-band','wcss-off']).optional(),kernel_config:z.partialRecord(z.enum(['PROC_PAGE_MONITOR','PSI','MEMCG','SLUB_DEBUG','CPU_FREQ_STAT','TASKSTATS','TASK_DELAY_ACCT','SCHEDSTATS','MEM_ALLOC_PROFILING','IRQ_TIME_ACCOUNTING']),z.enum(['y','m','n']))});
+const sqmConfigData=obj({queue_count:count,reported_count:count,queues:z.array(obj({section:z.string().max(64).regex(/^([A-Za-z0-9_]+|@queue\[[0-9]+\])$/),interface:iface.nullable(),enabled:z.boolean().nullable(),ingress_kbps:count.max(1000000000).nullable(),egress_kbps:count.max(1000000000).nullable(),qdisc:z.string().max(32).regex(/^[A-Za-z0-9_.:-]+$/).nullable(),script:z.string().max(64).regex(/^[A-Za-z0-9_.:-]+$/).nullable()})).max(12)}).superRefine((v,c)=>{
+ if(v.reported_count!==v.queues.length||v.reported_count>v.queue_count)c.addIssue({code:'custom',message:'Inconsistent SQM configuration count'});
+});
+const sqm_config=obj({sqm_config:sqmConfigData.nullable(),sqm_config_status:z.enum(['observed','unavailable','query_failed'])}).superRefine((v,c)=>{
+ if((v.sqm_config!==null)!==(v.sqm_config_status==='observed'))c.addIssue({code:'custom',message:'Inconsistent SQM configuration status'});
+});
+const package_dependencies=obj({package_dependencies:z.array(obj({package:packageName,running_dependencies:z.array(packageName).max(12),resolved_package_count:count.max(128),unresolved_references:count,limited:z.boolean()})).max(24),package_dependency_omitted:nullableCount});
+export const structuralDetails={cadence,timezone,capabilities,inventory,sqm_config,package_dependencies} as const;
+export function validateStructuralDetail(kind:string,payload:unknown){
+ return Object.hasOwn(structuralDetails,kind)&&structuralDetails[kind as keyof typeof structuralDetails].safeParse(payload).success;
+}
 export const collectorDetails={wifi,connectivity,process_cpu,conntrack,filesystem,sqm,cake_tins,routing,services,process_memory,pressure,hardware} as const;
 export const collectionFailure=obj({collection_failure:z.literal(true),reason:z.literal('byte_budget').optional()});
 export function validateCollectorDetail(stream:string,status:string,detail:unknown):boolean{

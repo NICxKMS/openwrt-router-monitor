@@ -328,6 +328,43 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(self.sql(self.ingest(first))),json.loads(a))
         self.sql("set role authenticated;select monitor_v2.coverage_merge('{}','{}')",role=False,error='permission denied')
 
+
+    def test_notification_claim_skips_locked_row_and_fences_expired_lease(self):
+        incident=uid()
+        self.sql(f"select monitor_v2.set_notification_enabled({literal(self.owner)},{literal(self.device)},true)")
+        self.sql(f"insert into monitor_v2.alert_incidents(device_id,id,metric,opened_at) values({literal(self.device)},{literal(incident)},'cpu',now())")
+        claim=rpc('claim_notifications',self.owner,1)
+        holder=subprocess.Popen(self.command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=self.env)
+        try:
+            holder.stdin.write(('begin;set role service_role;'+claim+';\n\\echo READY\n').encode())
+            holder.stdin.flush()
+            out=b''
+            until=time.monotonic()+10
+            while b'READY\n' not in out:
+                left=until-time.monotonic()
+                self.assertGreater(left,0)
+                self.assertTrue(select.select([holder.stdout],[],[],left)[0])
+                chunk=os.read(holder.stdout.fileno(),65536)
+                self.assertTrue(chunk);out+=chunk
+            first=json.loads(out.splitlines()[0])[0]
+            self.assertEqual(json.loads(self.sql(claim)),[])
+            holder.stdin.write(b'commit;\n\\q\n');holder.stdin.flush()
+            holder.communicate(timeout=10)
+            self.assertEqual(holder.returncode,0)
+        finally:
+            if holder.poll() is None:holder.kill();holder.communicate()
+        self.assertEqual(json.loads(self.sql(claim)),[])
+        self.sql(f"update monitor_v2.notification_outbox set lease_until=now()-interval '1 second' where device_id={literal(self.device)}")
+        next_lease=json.loads(self.sql(claim))[0]
+        self.assertNotEqual(first['lease_id'],next_lease['lease_id'])
+        self.assertEqual(next_lease['attempts'],2)
+        def finish(lease):
+            return self.sql(f"select monitor_v2.finish_notification({literal(self.device)},{literal(incident)},'opened',{literal(lease)},true)")
+        self.assertEqual(finish(first['lease_id']),'f')
+        self.assertEqual(finish(next_lease['lease_id']),'t')
+        self.assertEqual(json.loads(self.sql(claim)),[])
+        self.sql("set role authenticated;select monitor_v2.claim_notifications("+literal(self.owner)+",1)",role=False,error='permission denied')
+
     def test_maintenance_race_preserves_receipt_for_replay(self):
         batch = self.batch()
         ack = json.loads(self.sql(self.ingest(batch)))

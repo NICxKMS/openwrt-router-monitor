@@ -89,6 +89,44 @@ v2_total_loss
         self.assertEqual(self.shell('v2_total_loss').strip(),'1')
         self.assertFalse((self.state/'slow.result').exists())
 
+    def test_slow_failure_journal_recovers_before_ledger_commit(self):
+        self.shell(r"""
+v2_coverage_apply(){ kill -KILL $$; }
+v2_record_slow_failure wifi 12345 byte_budget
+""",crash=True)
+        self.assertTrue((self.state/'failure-journal').exists())
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertFalse((self.state/'failure-journal').exists())
+        self.assertEqual(list((self.state/'spool').glob('*')),[])
+
+    def test_slow_failure_journal_recovers_after_marker_publication(self):
+        self.shell(r"""
+rm(){
+    case "$*" in "-f $STATE/failure-journal")kill -KILL $$;;esac
+    command rm "$@"
+}
+v2_record_slow_failure wifi 12345 byte_budget
+""",crash=True)
+        self.assertTrue((self.state/'failure-journal').exists())
+        items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
+        self.assertEqual(len(items),1)
+        self.assertEqual(items[0]['source_ms'],12345)
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+        self.assertEqual(len(list((self.state/'spool').glob('*'))),1)
+        self.assertFalse((self.state/'failure-journal').exists())
+
+    def test_failed_ledger_write_does_not_trigger_second_failure_marker(self):
+        self.shell(r"""
+v2_coverage_apply(){ return 1; }
+v2_record_slow_failure wifi 12345 byte_budget && exit 211
+v2_failed_slow wifi && exit 212
+test -s "$STATE/failure-journal"
+""")
+        self.assertFalse(list((self.state/'spool').glob('*')))
+        self.assertEqual(self.shell('v2_total_loss').strip(),'1')
+
     def test_pending_is_immutable_and_ack_requires_every_identity(self):
         self.shell(r'''
 v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":0,"load1":0}' || exit 12
@@ -134,6 +172,15 @@ v2_now;now_ms=$((now_ms+60000));v2_seal || exit 26
         self.assertEqual({i['stream'] for i in batch['items']},{'cpu','memory','traffic'})
         self.assertTrue(all(i['source_ms']<=batch['sent_uptime_ms'] for i in batch['items']))
         self.assertIsNone(next(i for i in batch['items'] if i['stream']=='traffic')['values']['rx_bytes_delta'])
+        root=Path(__file__).resolve().parents[2]
+        proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {batchV2Schema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "const b=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));"
+            "for(const i of b.items)if(i.detail)i.detail=sanitizeCollectorDetail(i.stream,i.detail);batchV2Schema.parse(b);"],
+            input=json.dumps(batch),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(proc.returncode,0,proc.stderr)
 
     def test_queue_pressure_cannot_evict_pending_files(self):
         self.shell(r'''

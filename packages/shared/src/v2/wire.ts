@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {agentCoverageSchema} from './coverage';
-import {validateCollectorDetail,collectionFailure} from './collector-detail';
+import {validateCollectorDetail,collectionFailure,validateCoreDetail,validateStructuralDetail} from './collector-detail';
 import {jsonObject,jsonStorageBytes,MAX_BODY_BYTES} from '../index';
 import {streams,allStreams,type ObservationStreamId,type StreamId} from './streams';
 
@@ -36,6 +36,8 @@ export const observationSchema=z.union([
  const fail=(message:string)=>ctx.addIssue({code:'custom',message});
  if(item.interval_start_ms!==null&&item.interval_start_ms>=item.source_ms)fail('Invalid observation interval');
  if(item.stream in allStreams && !(item.stream in streams) && (item.status!=='valid'||item.interval_start_ms!==null))fail('Events require a valid instantaneous observation');
+ if(!validateCoreDetail(item.stream,item.detail))fail('Invalid core detail');
+ if(item.stream==='structural'&&!validateStructuralDetail(item.detail.kind,item.detail.payload))fail('Invalid structural detail');
  if('values' in item){
   const values=item.values as Record<string,unknown>;
   const hasValues=Object.values(values).some(v=>v!==null);

@@ -26,7 +26,7 @@ function observation(stream:StreamId,slot:number):ObservationV2{
  let raw:unknown;
  const subset=(...keys:string[])=>Object.fromEntries(keys.filter(k=>detail[k]!==undefined).map(k=>[k,detail[k]]));
  switch(stream){
-  case 'cpu':raw={...base,interval_start_ms:slot>=10000?slot-9999:null,values:{cpu_pct:slot>=10000?(seq%83):null,load1:0.1+seq%10/10},detail:{cpu:{...detail.cpu,fixture_counter:seq}}};break;
+  case 'cpu':raw={...base,interval_start_ms:slot>=10000?slot-9999:null,values:{cpu_pct:slot>=10000?(seq%83):null,load1:0.1+seq%10/10},detail:{cpu:{...detail.cpu,cpu_pct:slot>=10000?(seq%83):null}}};break;
   case 'memory':raw={...base,values:{mem_total_kb:444272,mem_available_kb:140000-seq%2000},detail:{slab_kb:fixture.slab_kb??0,cached_kb:fixture.cached_kb??0}};break;
   case 'traffic':raw={...base,interval_start_at:slot>=10000?new Date(epoch+slot-9999).toISOString():null,interval_start_ms:slot>=10000?slot-9999:null,status:slot>=10000?'valid':'partial',values:{rx_bytes_delta:slot>=10000?String(seq*307):null,tx_bytes_delta:slot>=10000?String(seq*91):null},detail:{interfaces:fixture.interfaces.map((v:Record<string,unknown>)=>({...v,rx_bytes:String(13542333793+seq*307),tx_bytes:String(13542333793+seq*91)}))}};break;
   case 'temperature':raw={...base,values:{temp_c:48+seq%10/10}};break;

@@ -86,6 +86,32 @@ v2_quarantine_write() {
     printf '%s %s %s %s\n' "$quarantine_bid" "$quarantine_name" "$quarantine_streak" "$quarantine_loss" > "$STATE/quarantine-last.new" &&
       mv "$STATE/quarantine-last.new" "$STATE/quarantine-last"
 }
+# A journal is written before the loss ledger or optional failure marker.
+# Main loop is the only writer. Restart replays the ledger idempotently,
+# not the optional marker (which may have been published before a crash).
+v2_failure_recover() {
+    local event stream
+    [ -e "$STATE/failure-journal" ] || return 0
+    read -r event stream < "$STATE/failure-journal" || return 1
+    valid_uuid "$event" || return 1
+    printf '%s 1\n' "$stream" | v2_coverage_apply failed "$event" || return 1
+    rm -f "$STATE/failure-journal"
+}
+v2_record_slow_failure() {
+    local stream="$1" source="$2" reason="$3" event observation_wall=null tail
+    [ ! -e "$STATE/failure-journal" ] || return 1
+    read -r event < /proc/sys/kernel/random/uuid || return 1
+    printf '%s %s\n' "$event" "$stream" > "$STATE/failure-journal.new" &&
+      mv "$STATE/failure-journal.new" "$STATE/failure-journal" || return 1
+    printf '%s 1\n' "$stream" | v2_coverage_apply failed "$event" || return 1
+    case "$reason" in
+      byte_budget)tail=',"detail":{"collection_failure":true,"reason":"byte_budget"}';;
+      *)tail=',"detail":{"collection_failure":true}';;
+    esac
+    # The ledger is authoritative; marker delivery is best effort.
+    case "$stream" in structural|diagnostics);;*)v2_emit "$stream" "$source" null unavailable "$tail" || :;;esac
+    rm -f "$STATE/failure-journal"
+}
 v2_total_loss() {
     local totals
     totals=$(v2_coverage_read totals) || return 1
@@ -100,12 +126,12 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/log-dropped" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/log-dropped" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
       # Missing identity cannot safely reuse old spool records.
-      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
+      rm -f "$STATE/spool/"* "$STATE/pending" "$STATE/selected" "$STATE/registered" "$STATE/coverage.tsv" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/quarantine-last" "$STATE/lost" "$STATE/skipped" || return 1
       read -r producer_id < /proc/sys/kernel/random/uuid || return 1
       # Publish the sequence baseline before the identity. If interrupted,
       # a missing producer can safely restart initialization.
@@ -152,7 +178,8 @@ v2_init() {
         : > "$STATE/coverage.new" && mv "$STATE/coverage.new" "$STATE/coverage.tsv" || return 1
       fi
     fi
-    rm -f "$STATE/lost" "$STATE/skipped" || return 1
+    rm -f "$STATE/lost" "$STATE/skipped" "$STATE/failure-journal.new" || return 1
+    v2_failure_recover
 }
 # Load stream schedule from a generated registry, with bounded local overrides.
 # count mode is evenly spaced using integer milliseconds and never catches up.
@@ -766,9 +793,8 @@ v2_finish_slow() {
     # An oversized slow item is not a measurement. Preserve its original
     # source time and explicit reason using the same bounded stream.
     if [ "$rc" = 2 ];then
-        v2_emit "$1" "$source" null unavailable ',"detail":{"collection_failure":true,"reason":"byte_budget"}' || return 1
-        v2_drop "$1" || return 1
-        return 0
+        v2_record_slow_failure "$1" "$source" byte_budget
+        return $?
     fi
     return "$rc"
 }
@@ -777,10 +803,9 @@ v2_finish_slow() {
 # still reports the failed attempt. Do not invent numeric observations.
 v2_failed_slow() {
     local stream="$1" observation_wall=null
-    v2_drop "$stream" || return 1
-    case "$stream" in structural|diagnostics)return 0;;esac
+    [ ! -e "$STATE/failure-journal" ] || return 1
     v2_now
-    v2_emit "$stream" "$now_ms" null unavailable ',"detail":{"collection_failure":true}'
+    v2_record_slow_failure "$stream" "$now_ms" collection
 }
 v2_status() {
     local root="$1" lost=0 queued=0 ack=0 skipped=0 whole=0
@@ -1012,10 +1037,10 @@ v2_main() {
       v2_now;now=$now_ms
       if [ -n "$slow_pid" ] && ! kill -0 "$slow_pid" 2>/dev/null;then
         if wait "$slow_pid";then
-          if [ "$slow_stream" = structural ];then v2_structural_finish;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture";v2_drop diagnostics; };else v2_finish_slow "$slow_stream" || v2_failed_slow "$slow_stream";fi
+          if [ "$slow_stream" = structural ];then v2_structural_finish;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture";v2_drop diagnostics; };else v2_finish_slow "$slow_stream" || v2_failed_slow "$slow_stream" || exit 1;fi
         else
           [ "$slow_stream" != diagnostics ] || rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
-          v2_failed_slow "$slow_stream"
+          v2_failed_slow "$slow_stream" || exit 1
         fi
         slow_pid='';slow_stream=''
       fi

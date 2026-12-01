@@ -1111,3 +1111,46 @@ test('reported wall coverage clips submillisecond boundaries and excludes future
  const elapsed=await summary(new Date(Date.now()-10000),new Date(Date.now()+86400000));
  assert.ok(Number(elapsed.elapsed_ms)>=10000&&Number(elapsed.elapsed_ms)<20000);
 });
+
+test('notification outbox is opt-in, deduplicated, owner-scoped, bounded and lease-fenced',async()=>{
+ const d=uuid(),a=uuid(),b=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'outbox fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ const queue=()=>q('select * from monitor_v2.notification_outbox where device_id=$1 order by event',[d]);
+ const claim=async(who=owner)=>(await q('select monitor_v2.claim_notifications($1,5) result',[who]))[0].result;
+ const finish=async(row,ok)=>(await q('select monitor_v2.finish_notification($1,$2,$3,$4,$5) result',[row.device_id,row.incident_id,row.event,row.lease_id,ok]))[0].result;
+ await q("insert into monitor_v2.alert_incidents(device_id,id,metric,opened_at) values($1,$2,'cpu',now())",[d,a]);
+ assert.deepEqual(await queue(),[]);
+ await assert.rejects(q('select monitor_v2.set_notification_enabled($1,$2,true)',[other,d]),/device not owned/);
+ await q('select monitor_v2.set_notification_enabled($1,$2,true)',[owner,d]);
+ await q("insert into monitor_v2.alert_incidents(device_id,id,metric,opened_at) values($1,$2,'memory',now())",[d,b]);
+ assert.equal((await queue()).length,1);
+ assert.deepEqual(await claim(other),[]);
+ const [first]=await claim();assert.equal(first.incident_id,b);assert.equal(first.attempts,1);
+ assert.deepEqual(await claim(),[]);
+ assert.equal(await finish({...first,lease_id:uuid()},true),false);
+ assert.equal(await finish(first,false),true);
+ assert.deepEqual(await claim(),[]);
+ for(let attempt=2;attempt<=5;attempt++){
+  await q("update monitor_v2.notification_outbox set available_at=now()-interval '1 second' where device_id=$1",[d]);
+  const [next]=await claim();assert.equal(next.attempts,attempt);
+  assert.equal(await finish(first,true),false);
+  assert.equal(await finish(next,false),true);
+ }
+ assert.ok((await queue())[0].failed_at);
+ assert.deepEqual(await claim(),[]);
+ await q('update monitor_v2.alert_incidents set resolved_at=now() where device_id=$1 and id=$2',[d,b]);
+ await q('update monitor_v2.alert_incidents set resolved_at=now() where device_id=$1 and id=$2',[d,b]);
+ assert.equal((await queue()).length,2);
+ const [resolution]=await claim();assert.equal(resolution.event,'resolved');
+ assert.equal(await finish(resolution,true),true);assert.equal(await finish(resolution,true),false);
+ await q("update monitor_v2.notification_outbox set created_at=now()-interval '3 days' where device_id=$1",[d]);
+ await q('select monitor_v2.reclaim_notifications($1,now())',[d]);
+ assert.deepEqual(await queue(),[]);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ await assert.rejects(queue(),/permission denied/);
+ await assert.rejects(claim(),/permission denied/);
+ await db.exec('reset role;set role service_role');
+ await q('select monitor_v2.change_credential($1,$2,null)',[owner,d]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.notification_enabled where device_id=$1',[d]))[0].n,0);
+});

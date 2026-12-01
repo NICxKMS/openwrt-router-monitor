@@ -179,3 +179,31 @@ it('validates pressure baseline, directional CPU identity and fixed kernel proje
  expect(observationSchema.safeParse(item('hardware',{...h,steering:{irqs:[],queues:[{interface:'eth0',queue:'rx-0',rps_cpus:'f'}],queue_files_seen:1,queue_files_reported:1},steering_uptime_s:10})).success).toBe(true);
  expect(observationSchema.safeParse(item('hardware',{collection_failure:true,reason:'byte_budget'},'unavailable')).success).toBe(true);
 });
+
+it('rejects arbitrary core detail and private cadence/timezone payloads',()=>{
+ const memory={...base,stream:'memory',interval_start_ms:null,values:{mem_total_kb:1000,mem_available_kb:300},detail:{mem_total_kb:1000,mem_available_kb:300,slab_kb:50}};
+ expect(observationSchema.safeParse(memory).success).toBe(true);
+ expect(observationSchema.safeParse({...memory,detail:{...memory.detail,hostname:'private'}}).success).toBe(false);
+ expect(observationSchema.safeParse({...base,stream:'temperature',values:{temp_c:40},detail:{address:'private'}}).success).toBe(false);
+ const iface={name:'eth0',role:'wan',rx_bytes:'18446744073709551615',tx_bytes:'0',rx_delta:0,tx_delta:0,elapsed_s:10,reset:false};
+ expect(observationSchema.safeParse({...traffic,detail:{interfaces:[iface]}}).success).toBe(true);
+ expect(observationSchema.safeParse({...traffic,detail:{interfaces:[{...iface,mac:'aa:bb:cc:dd:ee:ff'}]}}).success).toBe(false);
+ const state={...base,stream:'structural',interval_start_ms:null,detail:{kind:'cadence',payload:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:0}}}}};
+ expect(observationSchema.safeParse(state).success).toBe(true);
+ expect(observationSchema.safeParse({...state,detail:{...state.detail,payload:{...state.detail.payload,secret:'private'}}}).success).toBe(false);
+ expect(observationSchema.safeParse({...state,detail:{kind:'timezone',payload:{zone:'Asia/Kolkata',hostname:'private'}}}).success).toBe(false);
+});
+
+it('enforces bounded structural inventory, capabilities and dependency metadata',()=>{
+ const item=(kind:string,payload:unknown)=>({...base,stream:'structural',interval_start_ms:null,detail:{kind,payload}});
+ const inv={agent_version:'1.2.0',model:'JIDU',kernel:'6.18.65',version:'SNAPSHOT',revision:'r1',target:'qualcommax/be1',description:'OpenWrt',kernel_config:{PSI:'y'}};
+ expect(observationSchema.safeParse(item('inventory',inv)).success).toBe(true);
+ expect(observationSchema.safeParse(item('inventory',{...inv,serial_number:'secret'})).success).toBe(false);
+ expect(observationSchema.safeParse(item('inventory',{...inv,kernel_config:{UNKNOWN:'y'}})).success).toBe(false);
+ const dep={package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:1,unresolved_references:0,limited:false}],package_dependency_omitted:0};
+ expect(observationSchema.safeParse(item('package_dependencies',dep)).success).toBe(true);
+ expect(observationSchema.safeParse(item('package_dependencies',{...dep,configuration:'private'})).success).toBe(false);
+ const sqm={sqm_config:{queue_count:1,reported_count:1,queues:[{section:'@queue[0]',interface:'wan',enabled:true,ingress_kbps:27000,egress_kbps:26000,qdisc:'cake',script:'piece_of_cake.qos'}]},sqm_config_status:'observed'};
+ expect(observationSchema.safeParse(item('sqm_config',sqm)).success).toBe(true);
+ expect(observationSchema.safeParse(item('sqm_config',{...sqm,sqm_config_status:'unavailable'})).success).toBe(false);
+});

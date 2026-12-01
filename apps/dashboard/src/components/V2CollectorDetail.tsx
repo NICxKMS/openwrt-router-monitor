@@ -1,4 +1,4 @@
-import {collectorDetails} from '@nicx/shared/v2/collector-detail';
+import {collectorDetails,coreDetails} from '@nicx/shared/v2/collector-detail';
 import {V2Coverage} from './V2Coverage';
 
 const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):typeof v==='boolean'?v?'Yes':'No':String(v);
@@ -12,6 +12,27 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
  if(detail===null||detail===undefined)return <p>No retained detail for this observation.</p>;
  if(typeof detail==='object'&&'collection_failure' in detail&&detail.collection_failure===true)return <p className="notice warn">{'reason' in detail&&detail.reason==='byte_budget'?'Collection exceeded its payload budget. No measurements were retained for this attempt.':'Collection failed. No measurements were reported for this attempt.'}</p>;
  if(stream==='agent_health')return <V2Coverage detail={detail} labels={labels}/>;
+ if(stream==='cpu'){
+  const r=coreDetails.cpu.safeParse(detail);
+  if(r.success){const c=r.data.cpu;return <div className="stack">
+   <p>{Object.keys(c.cores).length} of {c.observed_cores} cores reported. Sampling window: {fmt(c.window_s)} seconds.</p>
+   <Table caption="CPU utilization by core (%)" columns={['Core','Busy']} rows={Object.entries(c.cores)}/>
+   <Table caption="Aggregate CPU time distribution (%)" columns={['Mode','Share']} rows={Object.entries(c.modes)}/>
+   <Table caption="CPU scheduler counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.scheduler)}/>
+   <Raw detail={detail}/></div>;}
+ }
+ if(stream==='memory'){
+  const r=coreDetails.memory.safeParse(detail);
+  if(r.success){const m=r.data;return <div className="stack"><Table caption="Reported memory gauges (KiB)" columns={['Metric','Value']} rows={ [['Total',m.mem_total_kb],['Available',m.mem_available_kb],['Free',m.mem_free_kb],['Cached',m.cached_kb],['Slab',m.slab_kb],['Reclaimable slab',m.sreclaimable_kb],['Unreclaimable slab',m.sunreclaim_kb]]}/><p>These gauges overlap; do not add them to estimate total usage.</p><Raw detail={detail}/></div>;}
+ }
+ if(stream==='traffic'){
+  const r=coreDetails.traffic.safeParse(detail);
+  if(r.success){const t=r.data;return <div className="stack">
+   {t.detail_omitted&&<p>Interface detail omitted by payload budget; accounting counters retained.</p>}
+   {t.interfaces?.length?<Table caption="Interface counter observations (bytes)" columns={['Interface','Role','Rx total','Tx total','Rx Δ','Tx Δ','Elapsed (s)','Baseline reset']} rows={t.interfaces.map(x=>[x.name,x.role,x.rx_bytes,x.tx_bytes,x.rx_delta,x.tx_delta,x.elapsed_s,x.reset])}/>:<p>No interface detail reported.</p>}
+   {t.uplinks&&<Table caption="Independent uplink interval bytes" columns={['Role','Ifindex','Rx bytes','Tx bytes']} rows={Object.entries(t.uplinks).map(([k,x])=>[k,x.ifindex,x.rx_bytes_delta,x.tx_bytes_delta])}/>}
+   <p>{t.clock_proof?'Source reported clock evidence; calendar attribution is checked by the server.':'No interval clock evidence reported.'}</p><Raw detail={detail}/></div>;}
+ }
  if(stream==='wifi'){
   const r=collectorDetails.wifi.safeParse(detail);
   if(r.success){

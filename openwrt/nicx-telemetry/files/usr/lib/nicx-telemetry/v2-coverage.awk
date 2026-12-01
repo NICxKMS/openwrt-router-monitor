@@ -11,7 +11,7 @@ BEGIN{
     for(i=1;i<=6;i++)col[reasons[i]]=i
     while((rc=getline line < ledger)>0){
         n=split(line,f," ")
-        if(f[1]=="@rejected"||f[1]=="@quarantined"){
+        if(f[1]=="@rejected"||f[1]=="@quarantined"||f[1]=="@failed"){
             if(n!=2||!validid(f[2])||f[1] in markers)bad()
             markers[f[1]]=f[2];continue
         }
@@ -24,7 +24,7 @@ BEGIN{
         if(!(reason in col))bad()
         if((reason=="rejected"||reason=="quarantined")&&event=="")bad()
         if(event!=""){
-            if((reason!="rejected"&&reason!="quarantined")||!validid(event))bad()
+            if((reason!="rejected"&&reason!="quarantined"&&reason!="failed")||!validid(event))bad()
             if(markers["@" reason]==event)replay=1
         }
     }else if(mode!="snapshot"&&mode!="totals")bad()
@@ -37,7 +37,7 @@ END{
     if(failed)exit 1
     if(mode=="apply"){
         if(event!="")markers["@" reason]=event
-        for(i=5;i<=6;i++)if(("@" reasons[i]) in markers)print "@" reasons[i],markers["@" reasons[i]]
+        for(i=1;i<=6;i++)if(("@" reasons[i]) in markers)print "@" reasons[i],markers["@" reasons[i]]
         for(j=1;j<=count;j++){s=names[j];if(!(s in seen))continue;printf "%s",s;for(i=1;i<=6;i++)printf " %.0f",v[s,i];print ""}
     }else{
         for(j=1;j<=count;j++)for(i=1;i<=6;i++)tot[i]+=v[names[j],i]

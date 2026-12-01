@@ -46,6 +46,8 @@ begin
  -- A challenge belongs to the authorization epoch that issued it.
  delete from monitor_v2.registration_challenges where device_id=p_device;
  if p_new_hash is null then
+  delete from monitor_v2.notification_outbox where device_id=p_device;
+  delete from monitor_v2.notification_enabled where device_id=p_device;
   update monitor_v2.alert_incidents set resolved_at=statement_timestamp() where device_id=p_device and resolved_at is null;
   update monitor_v2.alert_rules set producer_key=null,last_ms=null,breach_ms=null where device_id=p_device;
   update monitor_v2.diagnostic_requests set cancelled_at=statement_timestamp()
@@ -93,6 +95,109 @@ grant select on monitor_v2.alert_incidents to authenticated;
 grant select,insert,update,delete on monitor_v2.alert_rules,monitor_v2.alert_incidents to service_role;
 create policy alert_rules_owner on monitor_v2.alert_rules for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=alert_rules.device_id));
 create policy alert_incidents_owner on monitor_v2.alert_incidents for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=alert_incidents.device_id));
+
+-- V2 notifications are opt-in. Provider configuration/delivery is separate.
+-- Event identity is the incident plus its transition; no copied message,
+-- token or destination is persisted. Lease UUID fences stale completions.
+create table monitor_v2.notification_enabled(
+ device_id uuid primary key references monitor_v2.devices(id) on delete cascade
+);
+create table monitor_v2.notification_outbox(
+ device_id uuid not null,incident_id uuid not null,event text not null check(event in ('opened','resolved')),
+ created_at timestamptz not null,available_at timestamptz not null,
+ attempts integer not null default 0 check(attempts between 0 and 5),
+ lease_id uuid,lease_until timestamptz,delivered_at timestamptz,failed_at timestamptz,
+ primary key(device_id,incident_id,event),
+ foreign key(device_id,incident_id) references monitor_v2.alert_incidents(device_id,id) on delete cascade,
+ check((lease_id is null)=(lease_until is null)),
+ check(delivered_at is null or failed_at is null),
+ check((delivered_at is null and failed_at is null) or lease_id is null)
+);
+create index notification_ready on monitor_v2.notification_outbox(device_id,available_at,created_at) where delivered_at is null and failed_at is null;
+alter table monitor_v2.notification_enabled enable row level security;
+alter table monitor_v2.notification_outbox enable row level security;
+revoke all on monitor_v2.notification_enabled,monitor_v2.notification_outbox from public,anon,authenticated,service_role;
+grant select,insert,delete on monitor_v2.notification_enabled to service_role;
+grant select,insert,update,delete on monitor_v2.notification_outbox to service_role;
+create function monitor_v2.set_notification_enabled(p_owner uuid,p_device uuid,p_enabled boolean) returns void
+language plpgsql security invoker set search_path=pg_catalog as $$
+begin
+ if p_enabled is null then raise exception 'invalid notification setting' using errcode='22023';end if;
+ if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
+ perform 1 from monitor_v2.credentials where device_id=p_device for update;
+ if not found then raise exception 'credential not found' using errcode='22023';end if;
+ if p_enabled then
+  insert into monitor_v2.notification_enabled values(p_device) on conflict do nothing;
+ else
+  delete from monitor_v2.notification_enabled where device_id=p_device;
+  delete from monitor_v2.notification_outbox where device_id=p_device;
+ end if;
+end $$;
+create function monitor_v2.queue_notification() returns trigger
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare event_name text; at_time timestamptz;
+begin
+ if not exists(select 1 from monitor_v2.notification_enabled e join monitor_v2.credentials c using(device_id) where e.device_id=new.device_id and not c.revoked) then return new;end if;
+ if tg_op='INSERT' then event_name:='opened';at_time:=new.opened_at;
+ elsif old.resolved_at is null and new.resolved_at is not null then event_name:='resolved';at_time:=new.resolved_at;
+ else return new;end if;
+ insert into monitor_v2.notification_outbox(device_id,incident_id,event,created_at,available_at)
+ values(new.device_id,new.id,event_name,at_time,at_time) on conflict do nothing;
+ return new;
+end $$;
+create trigger alert_notification after insert or update of resolved_at on monitor_v2.alert_incidents for each row execute function monitor_v2.queue_notification();
+create function monitor_v2.claim_notifications(p_owner uuid,p_limit integer default 5) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz:=statement_timestamp(); result jsonb;
+begin
+ if p_owner is null or p_limit is null or p_limit not between 1 and 10 then raise exception 'invalid notification claim' using errcode='22023';end if;
+ with chosen as (
+  select n.device_id,n.incident_id,n.event from monitor_v2.notification_outbox n
+  join monitor_v2.devices d on d.id=n.device_id
+  join monitor_v2.notification_enabled e on e.device_id=n.device_id
+  join monitor_v2.credentials c on c.device_id=n.device_id
+  where d.owner_id=p_owner and not c.revoked and n.created_at>=ts-interval '2 days'
+    and n.delivered_at is null and n.failed_at is null and n.attempts<5 and n.available_at<=ts
+    and (n.lease_until is null or n.lease_until<=ts)
+  order by n.created_at,n.device_id,n.incident_id,n.event
+  limit p_limit for update of n skip locked
+ ), leased as (
+  update monitor_v2.notification_outbox n set lease_id=gen_random_uuid(),lease_until=ts+interval '2 minutes',attempts=n.attempts+1
+  from chosen x where (n.device_id,n.incident_id,n.event)=(x.device_id,x.incident_id,x.event) returning n.*
+ )
+ select coalesce(jsonb_agg(jsonb_build_object('device_id',n.device_id,'incident_id',n.incident_id,'event',n.event,'lease_id',n.lease_id,'attempts',n.attempts,'metric',a.metric,'value',a.value,'created_at',n.created_at) order by n.created_at,n.device_id,n.incident_id,n.event),'[]'::jsonb) into result
+ from leased n join monitor_v2.alert_incidents a on (a.device_id,a.id)=(n.device_id,n.incident_id);
+ return result;
+end $$;
+create function monitor_v2.finish_notification(p_device uuid,p_incident uuid,p_event text,p_lease uuid,p_ok boolean) returns boolean
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz:=statement_timestamp();
+begin
+ if p_lease is null or p_ok is null then raise exception 'invalid notification outcome' using errcode='22023';end if;
+ update monitor_v2.notification_outbox set
+  delivered_at=case when p_ok then ts else null end,
+  failed_at=case when not p_ok and attempts>=5 then ts else null end,
+  available_at=case when p_ok then available_at else ts+make_interval(secs=>30*(1<<(attempts-1))) end,
+  lease_id=null,lease_until=null
+ where device_id=p_device and incident_id=p_incident and event=p_event and lease_id=p_lease
+   and delivered_at is null and failed_at is null and lease_until>ts;
+ return found;
+end $$;
+create function monitor_v2.reclaim_notifications(p_device uuid,p_now timestamptz) returns void
+language plpgsql security invoker set search_path=pg_catalog as $$
+begin
+ -- A final expired lease consumes its final attempt. Keep the terminal
+ -- outcome briefly, then delete without touching the alert incident.
+ update monitor_v2.notification_outbox set failed_at=p_now,lease_id=null,lease_until=null
+ where device_id=p_device and delivered_at is null and failed_at is null and attempts=5 and lease_until<=p_now;
+ delete from monitor_v2.notification_outbox n using (
+  select incident_id,event from monitor_v2.notification_outbox where device_id=p_device and
+  (created_at<p_now-interval '2 days' or delivered_at<p_now-interval '1 day' or failed_at<p_now-interval '1 day')
+  order by created_at limit 500
+ ) x where n.device_id=p_device and (n.incident_id,n.event)=(x.incident_id,x.event);
+end $$;
+revoke execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) from public,anon,authenticated;
+grant execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) to service_role;
 
 create function monitor_v2.set_alert_rule(p_owner uuid,p_device uuid,p_metric text,p_enabled boolean,p_threshold double precision,p_hysteresis double precision,p_duration integer,p_gap integer) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
@@ -150,6 +255,7 @@ end $$;
 create function monitor_v2.maintain_alerts(p_device uuid,p_now timestamptz) returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
 begin
+ perform monitor_v2.reclaim_notifications(p_device,p_now);
  if exists(select 1 from monitor_v2.device_live l join monitor_v2.credentials c using(device_id)
   where l.device_id=p_device and not c.revoked and coalesce(l.last_active_receipt_at,l.registered_at)<p_now-interval '3 minutes') then
   insert into monitor_v2.alert_incidents(device_id,metric,opened_at) values(p_device,'offline',p_now)
