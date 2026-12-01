@@ -107,7 +107,7 @@ def retained_detail():
       'unreferenced_nonnull_slots',count(*) filter(where e.item<>'null'::jsonb and o.block_key is null),
       'unreferenced_json_bytes',coalesce(sum(octet_length(e.item::text)) filter(where e.item<>'null'::jsonb and o.block_key is null),0))
       from monitor_v2.observation_blocks b cross join lateral jsonb_array_elements(b.items) with ordinality e(item,ordinal)
-      left join monitor_v2.observations o on o.block_key=b.id and o.detail_offset=e.ordinal-1"""))
+      left join monitor_v2.observations o on o.receipt_key=b.id and o.detail_offset=e.ordinal-1"""))
 
 
 def populate_horizons(device, owner, scopes, expected):

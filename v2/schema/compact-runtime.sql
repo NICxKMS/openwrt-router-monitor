@@ -55,10 +55,7 @@ create table monitor_v2.receipts(
  received_at timestamptz not null,
  unique(device_id,batch_id),unique(producer_key,id),
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id) on delete cascade
-) with (toast_tuple_target=512);
--- Receipt dispositions repeat stream/status keys. Lower the native TOAST
--- target to compress typical sub-2 KiB receipts without changing their
--- immutable JSONB contents, exact replay semantics or retention horizon.
+);
 create index receipt_time on monitor_v2.receipts(device_id,received_at,id);
 -- Explicit recovery fences. These are separate from accepted receipts;
 -- a fence cannot be confused with a successful observation commit.
@@ -76,7 +73,7 @@ create table monitor_v2.observation_blocks(
  first_effective_at timestamptz not null,last_effective_at timestamptz not null,
  items jsonb not null,
  check(first_effective_at<=last_effective_at),
- check(case when jsonb_typeof(items)='array' then jsonb_array_length(items) between 1 and 128 else false end),
+ check(case when jsonb_typeof(items)='array' then jsonb_array_length(items) between 0 and 128 else false end),
  check(octet_length(items::text)<=131072)
 );
 -- Stable codes are wire-independent storage identifiers. Keep registry
@@ -111,8 +108,10 @@ create table monitor_v2.observations(
  interval_start_at timestamptz,observed_at timestamptz,effective_at timestamptz not null,
  clock_quality smallint not null check(clock_quality in (1,2)),
  status smallint not null check(status between 1 and 5),
- receipt_key bigint not null,detail_offset smallint check(detail_offset between 0 and 127),
- block_key bigint generated always as (case when detail_offset is not null then receipt_key end) stored references monitor_v2.observation_blocks(id),
+ -- All accepted observations have a matching block (possibly empty).
+ -- Reuse the receipt index for both FK checks and block lookups.
+ receipt_key bigint not null references monitor_v2.observation_blocks(id),detail_offset smallint check(detail_offset between 0 and 127),
+ block_key bigint generated always as (case when detail_offset is not null then receipt_key end) stored,
  structural_id bigint references monitor_v2.structural_versions(id),
  fingerprint bytea not null check(octet_length(fingerprint)=32),
  cpu_pct double precision check(cpu_pct between 0 and 100),
@@ -138,7 +137,6 @@ create table monitor_v2.observations(
 );
 create index observation_time on monitor_v2.observations(producer_key,stream_id,effective_at,seq);
 create index observation_receipt on monitor_v2.observations(receipt_key);
-create index observation_block on monitor_v2.observations(block_key) where block_key is not null;
 create index observation_structural on monitor_v2.observations(structural_id) where structural_id is not null;
 create table monitor_v2.stream_watermarks(
  producer_key bigint not null references monitor_v2.producers(id) on delete cascade,
@@ -191,7 +189,7 @@ create policy observation_owner on monitor_v2.observations for select to authent
 -- Never expose its stale payload through direct owner table reads.
 create policy block_owner on monitor_v2.observation_blocks for select to authenticated using(
  exists(select 1 from monitor_v2.receipts r where r.id=observation_blocks.id)
- and exists(select 1 from monitor_v2.observations o where o.block_key=observation_blocks.id));
+ and exists(select 1 from monitor_v2.observations o where o.receipt_key=observation_blocks.id and o.detail_offset is not null));
 create policy structural_owner on monitor_v2.structural_versions for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=structural_versions.device_id));
 create policy traffic_owner on monitor_v2.traffic_intervals for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_intervals.device_id));
 -- Fingerprints are internal. Grant only the columns needed for readable

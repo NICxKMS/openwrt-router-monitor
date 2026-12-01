@@ -234,7 +234,14 @@ begin
  end loop;
  result:=jsonb_build_object('schema_version',2,'device_id',d,'batch_id',bid,'items',outcomes);
  insert into monitor_v2.receipts(device_id,producer_key,batch_id,fingerprint,disposition,received_at) values(d,pk,bid,fingerprint,result,ts) returning id into rk;
- if jsonb_array_length(details)>0 then
+ -- An accepted observation always references its batch's block. A
+ -- detail-free batch has an empty block, not an invented detail item.
+ -- Receipt-only heartbeats/rejections/duplicates still need no block.
+ if jsonb_array_length(accepted)>0 then
+  if jsonb_array_length(details)=0 then
+   select min((a->>'effective_at')::timestamptz),max((a->>'effective_at')::timestamptz)
+    into first_at,last_at from jsonb_array_elements(accepted) a;
+  end if;
   insert into monitor_v2.observation_blocks values(rk,first_at,last_at,details);
  end if;
  for item in select value from jsonb_array_elements(accepted) loop

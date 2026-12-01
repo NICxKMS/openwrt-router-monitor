@@ -45,9 +45,10 @@ begin
  ), survivors as materialized (
   -- All data-changing CTEs share the original snapshot. Exclude exactly
   -- the rows returned by DELETE rather than assuming its writes are visible.
-  select a.block_key,array_agg(distinct o.detail_offset) as offsets,
-   min(o.effective_at) as first_at,max(o.effective_at) as last_at
-  from affected a join monitor_v2.observations o on o.block_key=a.block_key
+  select a.block_key,array_agg(distinct o.detail_offset) filter(where o.detail_offset is not null) as offsets,
+   coalesce(min(o.effective_at) filter(where o.detail_offset is not null),min(o.effective_at)) as first_at,
+   coalesce(max(o.effective_at) filter(where o.detail_offset is not null),max(o.effective_at)) as last_at
+  from affected a join monitor_v2.observations o on o.receipt_key=a.block_key
   where not exists(select 1 from deleted d where (d.producer_key,d.stream_id,d.seq)=(o.producer_key,o.stream_id,o.seq))
   group by a.block_key
  ), projections as (
@@ -67,7 +68,7 @@ begin
  with victims as (
   select b.id from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id)
   where r.device_id=p_device
-  and not exists(select 1 from monitor_v2.observations o where o.block_key=b.id)
+  and not exists(select 1 from monitor_v2.observations o where o.receipt_key=b.id)
   order by r.received_at,r.id limit p_limit
  )
  delete from monitor_v2.observation_blocks b using victims v where b.id=v.id;

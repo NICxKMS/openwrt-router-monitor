@@ -1287,3 +1287,34 @@ test('notification queue caps retained transitions and prevents early resolution
  assert.deepEqual(await claim(),[]);
  assert.equal((await q('select count(*)::int n from monitor_v2.notification_outbox where device_id=$1',[d]))[0].n,0);
 });
+
+test('shared receipt/block index retains detail-free observations and hides expired details',async()=>{
+ const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'shared block index fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ const make=items=>envelope(items,{device_id:d,boot_id:b,producer_id:g});
+ await register(make([]),key);
+ const send=async batch=>(await q('select monitor_v2.ingest($1,$2::jsonb) result',[key,JSON.stringify(batch)]))[0].result;
+ const heartbeat=make([]);await send(heartbeat);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id) where r.batch_id=$1',[heartbeat.batch_id]))[0].n,0);
+ const plain=make([item('temperature',1,10000,{values:{temp_c:42}})]);const plainAck=await send(plain);
+ const plainId=(await q('select id from monitor_v2.receipts where batch_id=$1',[plain.batch_id]))[0].id;
+ assert.deepEqual((await q('select items from monitor_v2.observation_blocks where id=$1',[plainId]))[0].items,[]);
+ const mixed=make([cpu(),item('memory',1,10000,{values:{mem_total_kb:444272,mem_available_kb:120000}})]);
+ const ack=await send(mixed);
+ const rk=(await q('select id from monitor_v2.receipts where batch_id=$1',[mixed.batch_id]))[0].id;
+ await db.exec('reset role');
+ await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where id=$1",[rk]);
+ await db.exec('set role service_role');
+ await q('select monitor_v2.reclaim($1,1)',[d]);
+ assert.deepEqual((await q('select items from monitor_v2.observation_blocks where id=$1',[rk]))[0].items,[null]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observations where receipt_key=$1 and detail_offset is null',[rk]))[0].n,1);
+ await assert.rejects(q('delete from monitor_v2.observation_blocks where id=$1',[rk]),/foreign key constraint/);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await q('select items from monitor_v2.observation_blocks where id in ($1,$2)',[rk,plainId])).length,0);
+ await db.exec('reset role;set role service_role');
+ await q('select monitor_v2.reclaim($1,1)',[d]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observation_blocks where id=$1',[rk]))[0].n,0);
+ assert.deepEqual(await send(mixed),ack);
+ assert.deepEqual(await send(plain),plainAck);
+});
