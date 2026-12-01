@@ -190,17 +190,24 @@ export default function V2Workspace({session}:{session:Session}){
  const refreshAll=()=>{lastInventoryAt.current=lastPageAt.current=Date.now();setInventoryRefresh(v=>v+1);setRefresh(v=>v+1);};
  useEffect(()=>{
   if(paused)return;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const inventoryPeriod=needsDiscovery?60000:600000;
   function tick(){
+   if(timer!==undefined)clearTimeout(timer);
+   timer=undefined;
    if(document.visibilityState!=='visible')return;
    const now=Date.now(),elapsed=(at:number)=>now<at?Infinity:now-at;
    if(elapsed(lastPageAt.current)>=60000){lastPageAt.current=now;setRefresh(v=>v+1);}
-   if(elapsed(lastInventoryAt.current)>=(needsDiscovery?60000:600000)){lastInventoryAt.current=now;setInventoryRefresh(v=>v+1);}
+   if(elapsed(lastInventoryAt.current)>=inventoryPeriod){lastInventoryAt.current=now;setInventoryRefresh(v=>v+1);}
+   // Schedule the actual next deadline rather than rounding a manual refresh
+   // to an unrelated interval tick. Hidden tabs have no polling timer.
+   timer=setTimeout(tick,Math.max(1,Math.min(60000-elapsed(lastPageAt.current),inventoryPeriod-elapsed(lastInventoryAt.current))));
   }
   if(!lastPageAt.current)lastPageAt.current=Date.now();
   if(!lastInventoryAt.current)lastInventoryAt.current=Date.now();
-  const timer=setInterval(tick,60000);
+  tick();
   document.addEventListener('visibilitychange',tick);
-  return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',tick);};
+  return()=>{if(timer!==undefined)clearTimeout(timer);document.removeEventListener('visibilitychange',tick);};
  },[paused,needsDiscovery]);
  const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=selected?.id??'';
  const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];

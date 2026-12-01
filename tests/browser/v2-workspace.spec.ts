@@ -337,3 +337,101 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.setViewportSize(original);
  expect(errors).toEqual([]);
 });
+
+// Deterministic polling/recovery workload: no real sleeps across minute intervals,
+// no hosted requests. Separate from the accessibility/feature walkthrough.
+test('inventory and live polling recover without hidden-tab reads or stale selection',async({page})=>{
+ test.setTimeout(60000);
+ const owner='00000000-0000-4000-8000-000000000001',id='10000000-0000-4000-8000-000000000001';
+ const now=new Date('2026-11-30T12:30:00Z');
+ const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now.toISOString()};
+ const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:+now/1000+86400,iat:+now/1000})).toString('base64url'),'fixture-signature'].join('.');
+ let inventory:'empty'|'error'|'one'='empty',deviceReads=0,liveReads=0;
+ const errors:string[]=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.addInitScript(()=>{
+  let visibility:DocumentVisibilityState='visible';
+  Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>visibility});
+  Object.defineProperty(document,'fixtureVisibility',{value:(next:DocumentVisibilityState)=>{visibility=next;document.dispatchEvent(new Event('visibilitychange'));}});
+ });
+ await page.route('https://fixture.supabase.co/**',async route=>{
+  const p=new URL(route.request().url()).pathname;
+  const reply=(data:unknown,status=200)=>route.fulfill({status,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
+  if(p.endsWith('/token'))return reply({access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
+  if(p.endsWith('/user'))return reply(user);
+  if(p.endsWith('/devices')){
+   deviceReads++;
+   return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='one'?[{id,name:'Polling fixture'}]:[]);
+  }
+  if(p.endsWith('/device_live')){
+   liveReads++;
+   return reply({structure_revision:1,last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(liveReads),source_ms:liveReads*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:liveReads,load1:0}}}});
+  }
+  throw new Error('Unexpected fixture read '+p);
+ });
+ await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
+ await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
+ await page.clock.install({time:now});
+ await page.goto('/');
+ await page.getByLabel('Email address').fill('fixture@example.test');
+ await page.getByLabel('Password',{exact:true}).fill('fixture-password');
+ await page.getByRole('button',{name:/sign in/i}).click();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
+ expect(deviceReads).toBe(1);expect(liveReads).toBe(0);
+
+ inventory='error';
+ await page.clock.fastForward(61000);
+ await expect(page.getByText('Fixture inventory unavailable')).toBeVisible();
+ expect(deviceReads).toBe(2);expect(liveReads).toBe(0);
+
+ inventory='one';
+ await page.clock.fastForward(61000);
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
+ await expect(page.getByRole('heading',{name:'1%',exact:true})).toBeVisible();
+ const before=deviceReads,liveBefore=liveReads;
+ await page.clock.fastForward(61000);
+ await expect(page.getByRole('heading',{name:(liveBefore+1)+'%',exact:true})).toBeVisible();
+ expect(deviceReads).toBe(before);
+
+ const visible=(next:DocumentVisibilityState)=>page.evaluate(v=>(document as Document&{fixtureVisibility:(s:DocumentVisibilityState)=>void}).fixtureVisibility(v),next);
+ await visible('hidden');
+ const hiddenDevices=deviceReads,hiddenLive=liveReads;
+ await page.clock.fastForward(15*60000);
+ expect(deviceReads).toBe(hiddenDevices);expect(liveReads).toBe(hiddenLive);
+ await visible('visible');
+ await expect(page.getByRole('heading',{name:(hiddenLive+1)+'%',exact:true})).toBeVisible();
+ await expect.poll(()=>deviceReads).toBe(hiddenDevices+1);
+
+ inventory='error';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Fixture inventory unavailable')).toBeVisible();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
+ const failed=deviceReads;
+ inventory='empty';
+ await page.clock.fastForward(61000);
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
+ expect(deviceReads).toBe(failed+1);
+ await expect(page.getByRole('button',{name:'Overview',exact:true})).toBeDisabled();
+
+ await page.getByRole('button',{name:'Pause auto-refresh'}).click();
+ const paused=deviceReads;
+ inventory='one';
+ await page.clock.fastForward(180000);
+ expect(deviceReads).toBe(paused);
+ await page.getByRole('button',{name:'Resume auto-refresh'}).click();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
+ expect(deviceReads).toBe(paused+1);
+ // An off-grid manual refresh should not delay the next live poll by
+ // nearly two minutes. Run the simulated clock through timer deadlines.
+ await expect(page.getByRole('heading',{name:'Router live state'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:liveReads+'%',exact:true})).toBeVisible();
+ await page.clock.fastForward(30000);
+ const manual=liveReads;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByRole('heading',{name:(manual+1)+'%',exact:true})).toBeVisible();
+ const afterManual=liveReads;
+ await page.clock.runFor(61000);
+ await expect(page.getByRole('heading',{name:(afterManual+1)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(afterManual+1);
+ expect(errors).toEqual([]);
+});
