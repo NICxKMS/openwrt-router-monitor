@@ -60,6 +60,83 @@ create table monitor_v2.device_successors(
 alter table monitor_v2.device_successors enable row level security;
 revoke all on monitor_v2.device_successors from public,anon,authenticated,service_role;
 grant select,insert on monitor_v2.device_successors to service_role;
+-- When the owner erases a successor, keep the surviving predecessor
+-- irrevocably retired. A marker contains no erased successor identity.
+create table monitor_v2.retired_without_successor(
+ device_id uuid primary key references monitor_v2.devices(id) on delete cascade
+);
+alter table monitor_v2.retired_without_successor enable row level security;
+revoke all on monitor_v2.retired_without_successor from public,anon,authenticated,service_role;
+grant select on monitor_v2.retired_without_successor to service_role;
+
+-- At most one short-lived erase intent per device. This random challenge
+-- binds a destructive request to this enrollment generation, even if a
+-- client later chooses the same device UUID and credential revision.
+create table monitor_v2.device_erase_intents(
+ device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
+ challenge uuid not null,
+ credential_revision bigint not null check(credential_revision>0),
+ expires_at timestamptz not null
+);
+alter table monitor_v2.device_erase_intents enable row level security;
+revoke all on monitor_v2.device_erase_intents from public,anon,authenticated,service_role;
+grant select,insert,update on monitor_v2.device_erase_intents to service_role;
+
+create function monitor_v2.prepare_device_erase(p_owner uuid,p_device uuid) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare rev bigint; ch uuid:=gen_random_uuid(); expiry timestamptz;
+begin
+ if p_owner is null or p_device is null then raise exception 'invalid erase request' using errcode='22023';end if;
+ perform pg_advisory_xact_lock(hashtextextended(p_owner::text,24612));
+ select c.credential_revision into rev from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
+ where d.id=p_device and d.owner_id=p_owner for update of c;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ expiry:=clock_timestamp()+interval '5 minutes';
+ insert into monitor_v2.device_erase_intents(device_id,challenge,credential_revision,expires_at)
+ values(p_device,ch,rev,expiry)
+ on conflict(device_id) do update set challenge=excluded.challenge,credential_revision=excluded.credential_revision,expires_at=excluded.expires_at;
+ return jsonb_build_object('device_id',p_device,'challenge',ch,'revision',rev::text,'expires_at',expiry);
+end $$;
+revoke execute on function monitor_v2.prepare_device_erase(uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.prepare_device_erase(uuid,uuid) to service_role;
+
+-- Deliberate exception to invoker-only helpers: do not grant direct device
+-- or lineage DELETE to any API role. This fixed, service-only function is
+-- the sole erase path, checks owner/generation/revision after locking, and
+-- has no dynamic SQL or caller-controlled search path.
+create function monitor_v2.confirm_device_erase(p_owner uuid,p_device uuid,p_challenge uuid,p_expected bigint) returns jsonb
+language plpgsql security definer set search_path=pg_catalog as $$
+declare rev bigint; intent monitor_v2.device_erase_intents%rowtype;
+begin
+ if p_owner is null or p_device is null or p_challenge is null or p_expected is null or p_expected<1
+ then raise exception 'invalid erase request' using errcode='22023';end if;
+ perform pg_advisory_xact_lock(hashtextextended(p_owner::text,24612));
+ select c.credential_revision into rev from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
+ where d.id=p_device and d.owner_id=p_owner for update of c;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ select * into intent from monitor_v2.device_erase_intents where device_id=p_device;
+ if not found or intent.challenge<>p_challenge or intent.credential_revision<>p_expected or rev<>p_expected or intent.expires_at<=clock_timestamp()
+ then raise exception 'erase confirmation changed or expired' using errcode='40001';end if;
+ -- No other owner's device may be affected even if a malformed lineage
+ -- was installed outside the supported owner APIs.
+ if exists(select 1 from monitor_v2.device_successors s join monitor_v2.devices d
+   on d.id=case when s.predecessor_id=p_device then s.successor_id else s.predecessor_id end
+   where (s.predecessor_id=p_device or s.successor_id=p_device) and d.owner_id<>p_owner)
+ then raise exception 'invalid cross-owner lineage' using errcode='42501';end if;
+ insert into monitor_v2.retired_without_successor(device_id)
+ select predecessor_id from monitor_v2.device_successors where successor_id=p_device
+ on conflict do nothing;
+ delete from monitor_v2.device_successors where predecessor_id=p_device or successor_id=p_device;
+ -- The selected device's dependent rows are removed atomically by FK
+ -- cascades, including the intent. Existing credentials and linked
+ -- devices are not rotated or erased. No V2 object store is configured.
+ delete from monitor_v2.devices where id=p_device and owner_id=p_owner;
+ if not found then raise exception 'device erase not confirmed' using errcode='40001';end if;
+ return jsonb_build_object('ok',true,'device_id',p_device);
+end $$;
+revoke execute on function monitor_v2.confirm_device_erase(uuid,uuid,uuid,bigint) from public,anon,authenticated;
+grant execute on function monitor_v2.confirm_device_erase(uuid,uuid,uuid,bigint) to service_role;
+
 
 create function monitor_v2.change_credential(p_owner uuid,p_device uuid,p_new_hash text default null) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
@@ -68,7 +145,8 @@ begin
  if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
  update monitor_v2.credentials set token_hash=coalesce(p_new_hash,token_hash),revoked=(p_new_hash is null),credential_revision=credential_revision+1 where device_id=p_device;
  if not found then raise exception 'credential not found' using errcode='22023';end if;
- if p_new_hash is not null and exists(select 1 from monitor_v2.device_successors where predecessor_id=p_device) then
+ if p_new_hash is not null and (exists(select 1 from monitor_v2.device_successors where predecessor_id=p_device)
+ or exists(select 1 from monitor_v2.retired_without_successor where device_id=p_device)) then
   raise exception 'retired device cannot reactivate' using errcode='22023';end if;
  -- A challenge belongs to the authorization epoch that issued it.
  delete from monitor_v2.registration_challenges where device_id=p_device;
@@ -111,7 +189,9 @@ begin
    when h.allocated_bytes>=335544320 then 'hard_limit' else 'available' end,
   'revoked',c.revoked,
   'predecessor_id',(select predecessor_id from monitor_v2.device_successors where successor_id=p_device),
-  'successor_id',(select successor_id from monitor_v2.device_successors where predecessor_id=p_device));
+  'successor_id',(select successor_id from monitor_v2.device_successors where predecessor_id=p_device))
+  || case when exists(select 1 from monitor_v2.retired_without_successor where device_id=p_device)
+     then jsonb_build_object('permanently_retired',true) else '{}'::jsonb end;
 end $$;
 revoke execute on function monitor_v2.registration_status(uuid,uuid) from public,anon,authenticated;
 grant execute on function monitor_v2.registration_status(uuid,uuid) to service_role;
@@ -340,6 +420,8 @@ begin
   end if;
   raise exception 'device already has successor' using errcode='40001';
  end if;
+ if exists(select 1 from monitor_v2.retired_without_successor where device_id=p_device)
+ then raise exception 'retired device cannot reactivate' using errcode='22023';end if;
  if c.credential_revision<>p_expected then raise exception 'credential revision changed' using errcode='40001';end if;
  if not exists(select 1 from monitor_v2.producers where device_id=p_device order by boot_id,producer_id offset 32767 limit 1) then
   raise exception 'registration lifetime ceiling not reached' using errcode='22023';end if;

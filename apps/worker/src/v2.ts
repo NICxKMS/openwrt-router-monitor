@@ -81,7 +81,7 @@ export function v2Routes(fetcher:Fetcher){
   const device=parsed(z.uuid(),c.req.param('id'));
   return c.json(backendReply(z.object({daily_used:z.number().int().min(0).max(64),daily_limit:z.literal(64),
    lifetime_used:z.number().int().min(0).max(32768),lifetime_limit:z.literal(32768),next_day_at:z.iso.datetime({offset:true}),
-   storage_status:z.enum(['available','unavailable','hard_limit']),revoked:z.boolean(),predecessor_id:z.uuid().nullable().optional(),successor_id:z.uuid().nullable().optional()}).strict(),
+   storage_status:z.enum(['available','unavailable','hard_limit']),revoked:z.boolean(),predecessor_id:z.uuid().nullable().optional(),successor_id:z.uuid().nullable().optional(),permanently_retired:z.literal(true).optional()}).strict(),
    await db.v2Rpc('registration_status',{p_owner:owner.id,p_device:device})));
  });
  app.post('/devices/:id/successor',async c=>{
@@ -107,6 +107,25 @@ export function v2Routes(fetcher:Fetcher){
   const body=parsed(z.object({expected_revision:credentialRevision}).strict(),await readJson(c.req.raw,4096));
   const reply=backendReply(z.object({ok:z.literal(true),revision:credentialRevision}).strict(),await db.v2Rpc('change_credential_cas',{p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_new_hash:null}));
   if(BigInt(reply.revision)!==BigInt(body.expected_revision)+1n)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.post('/devices/:id/prepare-erase',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  parsed(z.object({}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({device_id:z.uuid(),challenge:z.uuid(),revision:credentialRevision,expires_at:z.iso.datetime({offset:true})}).strict(),
+   await db.v2Rpc('prepare_device_erase',{p_owner:owner.id,p_device:device}));
+  if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.post('/devices/:id/erase',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({challenge:z.uuid(),expected_revision:credentialRevision,confirmation:z.uuid()}).strict(),await readJson(c.req.raw,4096));
+  if(body.confirmation!==device)throw new ApiError(400,'validation_failed');
+  const reply=backendReply(z.object({ok:z.literal(true),device_id:z.uuid()}).strict(),
+   await db.v2Rpc('confirm_device_erase',{p_owner:owner.id,p_device:device,p_challenge:body.challenge,p_expected:body.expected_revision}));
+  if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
   return c.json(reply);
  });
  app.put('/devices/:id/alert-rule',async c=>{

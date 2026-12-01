@@ -1,0 +1,68 @@
+import {useLayoutEffect,useRef,useState} from 'react';
+import {db,ownerApi} from '../lib/client';
+import {actionError} from '../lib/async';
+import {Button,Input} from './ui/primitives';
+
+type Intent={device_id:string;challenge:string;revision:string;expires_at:string};
+const validUuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+function validIntent(v:unknown,id:string):v is Intent{
+ if(!v||typeof v!=='object')return false;
+ const i=v as Intent;
+ return i.device_id===id&&validUuid(i.challenge)&&typeof i.revision==='string'&&/^[1-9][0-9]{0,18}$/.test(i.revision)&&BigInt(i.revision)<=9223372036854775807n&&typeof i.expires_at==='string'&&Number.isFinite(Date.parse(i.expires_at));
+}
+export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:string;name:string;onRemoved:(message:string)=>void;onLock:(v:boolean)=>void;disabled:boolean}){
+ const [intent,setIntent]=useState<Intent|null>(null),[confirm,setConfirm]=useState(''),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState('');
+ const opener=useRef<HTMLButtonElement>(null),panel=useRef<HTMLElement>(null),restore=useRef(false);
+ useLayoutEffect(()=>{if(restore.current){restore.current=false;opener.current?.focus();}else if(intent&&!busy)panel.current?.focus();},[intent,busy]);
+ async function prepare(){
+  if(busy||disabled)return;
+  setBusy(true);setError('');onLock(true);
+  try{
+   const v:unknown=await ownerApi('/api/v2/devices/'+id+'/prepare-erase',{});
+   if(!validIntent(v,id))throw new Error('Erase confirmation was not received for this device.');
+   setIntent(v);setConfirm('');setUncertain(false);
+  }catch(e){setError(actionError(e));onLock(false);}
+  finally{setBusy(false);}
+ }
+ async function erase(){
+  if(!intent||confirm!==id||busy)return;
+  if(Date.parse(intent.expires_at)<=Date.now()){setError('This confirmation has expired. Check the current inventory before preparing another erase.');setUncertain(true);return;}
+  setBusy(true);setError('');
+  try{
+   const v=await ownerApi('/api/v2/devices/'+id+'/erase',{challenge:intent.challenge,expected_revision:intent.revision,confirmation:confirm});
+   if(v.ok!==true||v.device_id!==id)throw new Error('The selected device erase was not confirmed.');
+   onLock(false);onRemoved('The selected router and its retained V2 database history were deleted.');
+  }catch(e){setError(actionError(e));setUncertain(true);}
+  finally{setBusy(false);}
+ }
+ async function reconcile(){
+  if(busy)return;
+  setBusy(true);setError('');
+  try{
+   const r=await db!.schema('monitor_v2').from('devices').select('id').eq('id',id).maybeSingle();
+   if(r.error)throw new Error(r.error.message);
+   if(r.data===null){onLock(false);onRemoved('The selected router is no longer present in your current inventory. The previous erase response was not confirmed.');return;}
+   if(r.data.id!==id)throw new Error('Unexpected router inventory response.');
+   setError('This router is still in your inventory. You may retry the same confirmation if it has not expired, or cancel it and review a new confirmation.');
+   setUncertain(false);
+  }catch(e){setError(actionError(e));}
+  finally{setBusy(false);}
+ }
+ function cancel(){restore.current=true;setIntent(null);setConfirm('');setError('');setUncertain(false);onLock(false);}
+ return <section className="stack" aria-label="Delete router and retained history">
+  <h3>Delete router and retained history</h3>
+  <p className="small muted">Unlike revocation, this permanently deletes the selected V2 device, its credential and retained database history, including exact billing records. Export anything you need first. It does not delete other routers or separately preserved V1 archives.</p>
+  {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing deletion…':'Review router deletion'}</button>}
+  {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm router deletion" className="notice warn">
+   <p>Delete <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Stop the router agent first; linked devices remain separate. If its successor is deleted, an already retired predecessor remains retired.</p>
+   <p className="small">Confirmation expires {new Date(intent.expires_at).toLocaleString()}.</p>
+   <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
+    <label>Type the full device ID to confirm <Input value={confirm} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirm(e.target.value)}/></label>
+    <Button type="submit" variant="destructive" disabled={busy||uncertain||confirm!==id}>Permanently delete selected router</Button>
+   </form>
+   {uncertain&&<><p role="status">Deletion is not confirmed. Check the current owner inventory before retrying or preparing another confirmation.</p><Button disabled={busy} onClick={()=>void reconcile()}>Check current router inventory</Button></>}
+   <Button disabled={busy||uncertain} onClick={cancel}>Cancel deletion</Button>
+  </section>}
+  {error&&<p role="alert" className="notice danger">{error}</p>}
+ </section>;
+}
