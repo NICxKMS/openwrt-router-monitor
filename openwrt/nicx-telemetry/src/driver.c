@@ -34,6 +34,7 @@ static void reset_baseline(struct nv_driver *d,unsigned code){
     if(code==1){d->have_cpu=false;d->cpu_valid=false;}
     if(code==3){d->have_traffic=false;d->have_clock=false;}
     if(code==4)d->have_pressure=false;
+    if(code==7)d->have_wifi=false;
     if(code==10)d->have_tasks=false;
     if(code==15)d->have_hardware=false;
 }
@@ -66,6 +67,13 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
             struct nv_meta md=meta(d,job,source,&proof);
             ok=nv_wire_connectivity(&md,c,d->wire,sizeof d->wire,&n);
             if(ok)result=publish(d,job,source,d->slow_publish,n);
+        }else ok=false;
+    }else if(ok&&job->code==7&&len==sizeof(struct nv_wifi)){
+        const struct nv_wifi *w=data;source=w->source_ms;
+        if(sane_source(job,source)){
+            struct nv_meta md=meta(d,job,source,&proof);
+            ok=nv_wire_wifi(&md,w,d->have_wifi?&d->wifi:NULL,d->wire,sizeof d->wire,&n);
+            if(ok){d->wifi=*w;d->have_wifi=w->available;result=publish(d,job,source,d->slow_publish,n);}
         }else ok=false;
     }else if(ok&&(job->code==8||job->code==9)&&len==sizeof(struct nv_qdiscs)){
         const struct nv_qdiscs *q=data;source=q->source_ms;
@@ -181,6 +189,13 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
             d->src.probes.ipv4,d->src.probes.ipv6,path,"/etc/resolv.conf",NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_connectivity),child_done,d))return NV_START_ASYNC;
+        break;
+      }
+      case 7:{
+        if(!d->src.credentials||d->src.credentials[0]!='/')break;
+        char *args[]={(char *)d->src.helper,"wifi",(char *)d->src.credentials,NULL};
+        d->slow_publish=period;
+        if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_wifi),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 8:

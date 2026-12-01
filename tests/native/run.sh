@@ -76,6 +76,11 @@ qdisc_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/qdis
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${qdisc_sources[@]}" "${json_libs[@]}" -lm -o "$out/qdisc"
 "$out/qdisc" > "$out/qdisc.jsonl"
 node --import tsx "$tests/qdisc-validate.mts" < "$out/qdisc.jsonl"
+wifi_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$src/wifi.c" "$tests/wifi-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${wifi_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/wifi"
+"$out/wifi" > "$out/wifi.jsonl"
+node --import tsx "$tests/wifi-validate.mts" < "$out/wifi.jsonl"
+
 
 spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
@@ -90,8 +95,8 @@ timeout 10 "$out/loop"
 child_sources=("$src/child.c" "$src/schedule.c" "$tests/child-test.c")
 "$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
 timeout 10 "$out/child"
-capture_sources=("$src/capture-main.c" "$src/package-graph.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c")
-"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS "${capture_sources[@]}" -o "$out/capture" -lm
+capture_sources=("$src/capture-main.c" "$src/wifi.c" "$src/package-graph.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c")
+"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS -DNV_HOST_CRYPTO "${capture_sources[@]}" -o "$out/capture" -lcrypto -lm
 driver_sources=("$src/governor.c" "$src/driver.c" "$src/structural.c" "$src/child.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/loop.c" "$tests/driver-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_HOST_CRYPTO "${driver_sources[@]}" "${json_libs[@]}" -lcrypto "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
 timeout 15 "$out/driver" "$out/capture" > "$out/driver.json"
@@ -183,6 +188,11 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/qdisc-target" > "$out/qdisc-target.jsonl"
   node --import tsx "$tests/qdisc-validate.mts" < "$out/qdisc-target.jsonl"
   cmp "$out/qdisc.jsonl" "$out/qdisc-target.jsonl"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${wifi_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/wifi-target"
+  "${em[@]}" "$out/wifi-target" > "$out/wifi-target.jsonl"
+  node --import tsx "$tests/wifi-validate.mts" < "$out/wifi-target.jsonl"
+  cmp "$out/wifi.jsonl" "$out/wifi-target.jsonl"
+
 
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${spool_sources[@]}" -ljson-c -lm -o "$out/spool-target"
   "${em[@]}" "$out/spool-target" > "$out/spool-target.json"
@@ -198,7 +208,7 @@ if [[ ${1:-} == --target ]]; then
   timeout 10 "${em[@]}" "$out/loop-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${child_sources[@]}" -lubox -o "$out/child-target"
   timeout 10 "${em[@]}" "$out/child-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${capture_sources[@]}" "$src/discovery.c" "$src/service-roots.c" "$src/routing-ubus.c" "$src/services-ubus.c" -lubus -lubox -lm -o "$out/capture-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${capture_sources[@]}" "$src/discovery.c" "$src/service-roots.c" "$src/routing-ubus.c" "$src/services-ubus.c" -lubus -lubox -lmbedcrypto -lm -o "$out/capture-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]}" -lmbedcrypto -lubox -ljson-c -lm -o "$out/driver-target"
   printf '#!/bin/sh\nexec "%s" -cpu cortex-a53 -L "%s" -E LD_LIBRARY_PATH=/lib:/usr/lib "%s" "$@"\n' "$NICX_QEMU" "$NICX_TARGET_ROOT" "$out/capture-target" > "$out/helper-target"
   chmod 700 "$out/helper-target"

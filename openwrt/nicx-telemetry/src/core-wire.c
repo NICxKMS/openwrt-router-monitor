@@ -42,7 +42,7 @@ static void counter(struct builder *b,J *o,const char *k,bool present,uint64_t v
 // Fixed decimal, not exponent notation: JSONB spacing size is bounded
 // by the spaced serialization. Integer formatting is locale independent.
 static J *number(struct builder *b,double v){
-    if(!isfinite(v)||v< -100.0||v>(double)NV_JSON_INT_MAX){b->ok=false;return NULL;}
+    if(!isfinite(v)||v< -200.0||v>(double)NV_JSON_INT_MAX){b->ok=false;return NULL;}
     bool neg=v<0;double magnitude=neg?-v:v;
     uint64_t rounded=(uint64_t)floor(magnitude*1000.0+0.5);
     char text[40];
@@ -921,4 +921,137 @@ bool nv_wire_qdiscs(unsigned code,const struct nv_meta *m,const struct nv_qdiscs
     for(unsigned i=0;i<q->tin_count;i++)if(!qrow_ok(&q->tin[i])||!q->tin[i].tin_count)return false;
     enum wire_result r=qdisc_detail(code,m,q,false,out,cap,len);
     return r==WIRE_OK||(r==WIRE_SIZE&&qdisc_detail(code,m,q,true,out,cap,len)==WIRE_OK);
+}
+
+/* Wi-Fi snapshots are private typed replies, never raw station dumps. */
+static bool wifi_id(const char id[33]){
+    if(id[32])return false;
+    for(unsigned i=0;i<32;i++)if(!((id[i]>='a'&&id[i]<='f')||(id[i]>='0'&&id[i]<='9')))return false;
+    return true;
+}
+static bool wifi_phy(const char *s,size_t cap){
+    size_t n=strnlen(s,cap);
+    if(n==cap)return false;
+    if(!n)return true;
+    // The capture helper builds the fixed format; reject any other
+    // character here as an independent privacy fence.
+    if(strncmp(s,"HT/MCS",6)&&strncmp(s,"VHT/MCS",7)&&strncmp(s,"HE/MCS",6)&&strncmp(s,"EHT/MCS",7))return false;
+    for(size_t i=0;i<n;i++)if(!strchr("HTVE/MCSN0123456789+MHzGIshort-",s[i]))return false;
+    return true;
+}
+static bool wifi_ok(const struct nv_wifi *w){
+    if(!w||w->radios>NV_WIFI_RADIOS||w->clients>NV_WIFI_CLIENTS||(!w->available&&(w->radios||w->clients))||w->country[2])return false;
+    if(w->country[0]&&(!(w->country[0]>='A'&&w->country[0]<='Z')||!(w->country[1]>='A'&&w->country[1]<='Z')))return false;
+    unsigned total=0;
+    for(unsigned i=0;i<w->radios;i++){
+        const struct nv_wifi_radio *r=&w->radio[i];
+        if(!nv_route_name(r->name,sizeof r->name)||!r->index||r->stations>256||r->signal_samples>r->stations||
+           r->signal_sum>0||r->signal_sum< -(int)(r->signal_samples*127)||r->first!=total||r->clients>r->stations||
+           r->clients>w->clients-total||r->station_ms>w->source_ms||r->survey_ms>w->source_ms||
+           (!r->stations_available&&(r->stations||r->clients||r->signal_samples))||
+           (r->noise_present&&(r->noise< -127||r->noise>0)))return false;
+        for(unsigned j=0;j<i;j++)if(w->radio[j].index==r->index||!strcmp(w->radio[j].name,r->name))return false;
+        for(unsigned j=0;j<r->clients;j++){
+            const struct nv_wifi_station *s=&w->station[r->first+j];
+            if(!wifi_id(s->id)||(s->signal_present&&(s->signal< -127||s->signal>0))||(s->connected.present&&s->connected.value>UINT32_MAX)||s->wide>3||
+               !wifi_phy(s->phy[0],sizeof s->phy[0])||!wifi_phy(s->phy[1],sizeof s->phy[1]))return false;
+            for(unsigned k=0;k<2;k++)if(s->rate[k].present&&s->rate[k].value>1000000)return false;
+            for(unsigned k=0;k<j;k++)if(!strcmp(w->station[r->first+k].id,s->id))return false;
+        }
+        total+=r->clients;
+    }
+    return total==w->clients;
+}
+static const struct nv_wifi_radio *wifi_previous_radio(const struct nv_wifi *old,const struct nv_wifi_radio *r){
+    if(old&&old->available)for(unsigned i=0;i<old->radios;i++){
+        const struct nv_wifi_radio *p=&old->radio[i];
+        if(p->index==r->index&&!strcmp(p->name,r->name))return p;
+    }
+    return NULL;
+}
+static void wifi_delta(struct builder *b,J *o,const struct nv_wifi_station *s,const struct nv_wifi *old,
+    const struct nv_wifi_radio *r,const struct nv_wifi_radio *p){
+    if(!p||!p->stations_available||!s->connected.present||!r->station_ms||!p->station_ms||
+       r->station_ms<=p->station_ms||r->station_ms-p->station_ms>1800000)return;
+    const struct nv_wifi_station *v=NULL;
+    for(unsigned i=0;i<p->clients;i++)if(!strcmp(old->station[p->first+i].id,s->id)){v=&old->station[p->first+i];break;}
+    if(!v||!v->connected.present||v->connected.value<3||s->connected.value<v->connected.value)return;
+    uint64_t dt=r->station_ms-p->station_ms,age=(s->connected.value-v->connected.value)*1000;
+    if((dt>age?dt-age:age-dt)>2000)return;
+    static const char *const names[]={"rx_bytes_delta","tx_bytes_delta","tx_retries_delta","tx_failed_delta"};
+    uint64_t values[NV_WIFI_COUNTERS]={0};unsigned mask=0;
+    for(unsigned i=0;i<NV_WIFI_COUNTERS;i++)if(s->counter[i].present&&v->counter[i].present){
+        // A decrease in any observed counter invalidates the entire
+        // station interval. Never infer a wrap or bridge width changes.
+        if(s->counter[i].value<v->counter[i].value)return;
+        if((s->wide^v->wide)&(1u<<i))continue;
+        values[i]=s->counter[i].value-v->counter[i].value;
+        if(values[i]<=NV_JSON_INT_MAX)mask|=1u<<i;
+    }
+    if(!mask)return;
+    num(b,o,"interval_s",true,(double)dt/1000);
+    for(unsigned i=0;i<NV_WIFI_COUNTERS;i++)if(mask&(1u<<i))counter(b,o,names[i],true,values[i]);
+}
+static enum wire_result wifi_wire(const struct nv_meta *m,const struct nv_wifi *w,const struct nv_wifi *old,bool clients,char *out,size_t cap,size_t *len){
+    struct builder b={.ok=true};J *o=base(&b,7,m,false,0,w->available?"partial":"unavailable",true);
+    J *d=object(&b),*wifi=object(&b),*radios=array(&b);
+    field(&b,wifi,"available",json_object_new_boolean(w->available),true);
+    unsigned phy=0;
+    if(w->available){
+        field(&b,wifi,"interfaces_complete",json_object_new_boolean(w->interfaces_complete),true);
+        if(w->country[0])str(&b,wifi,"country",w->country);
+        for(unsigned i=0;i<w->radios;i++){
+            const struct nv_wifi_radio *r=&w->radio[i],*p=wifi_previous_radio(old,r);
+            J *row=object(&b),*a=array(&b),*survey=object(&b);
+            str(&b,row,"name",r->name);field(&b,row,"stations_available",json_object_new_boolean(r->stations_available),true);
+            if(r->frequency)integer(&b,row,"frequency",true,r->frequency);
+            if(r->width)integer(&b,row,"width_mhz",true,r->width);
+            if(r->stations_available){
+                integer(&b,row,"stations",true,r->stations);integer(&b,row,"signal_samples",true,r->signal_samples);
+                if(r->signal_samples)num(&b,row,"signal_avg_dbm",true,(double)r->signal_sum/r->signal_samples);
+            }
+            if(clients)for(unsigned j=0;j<r->clients;j++){
+                const struct nv_wifi_station *s=&w->station[r->first+j];J *c=object(&b);
+                static const char *const keys[]={"rx_bytes","tx_bytes","tx_retries","tx_failed"};
+                str(&b,c,"client_id",s->id);
+                if(s->signal_present)num(&b,c,"signal_dbm",true,s->signal);
+                for(unsigned k=0;k<NV_WIFI_COUNTERS;k++)if(s->counter[k].present)counter(&b,c,keys[k],true,s->counter[k].value);
+                if(s->connected.present)counter(&b,c,"connected_s",true,s->connected.value);
+                if(s->rate[0].present)num(&b,c,"rx_rate_mbps",true,(double)s->rate[0].value/10);
+                if(s->rate[1].present)num(&b,c,"tx_rate_mbps",true,(double)s->rate[1].value/10);
+                if(phy<NV_WIFI_PHY&&(s->phy[0][0]||s->phy[1][0])){
+                    if(s->phy[0][0])str(&b,c,"rx_phy",s->phy[0]);
+                    if(s->phy[1][0])str(&b,c,"tx_phy",s->phy[1]);
+                    phy++;
+                }
+                wifi_delta(&b,c,s,old,r,p);append(&b,a,c);
+            }
+            if(r->survey_frequency){
+                integer(&b,survey,"frequency",true,r->survey_frequency);
+                if(r->active.present)counter(&b,survey,"active_ms",true,r->active.value);
+                if(r->busy.present)counter(&b,survey,"busy_ms",true,r->busy.value);
+                if(r->noise_present)num(&b,survey,"noise_dbm",true,r->noise);
+                if(p&&p->survey_frequency==r->survey_frequency&&r->survey_ms>p->survey_ms&&p->survey_ms&&r->survey_ms-p->survey_ms<=1800000&&
+                   r->active.present&&r->busy.present&&p->active.present&&p->busy.present&&r->busy.value<=r->active.value&&p->busy.value<=p->active.value&&
+                   r->active.value>p->active.value&&r->busy.value>=p->busy.value){
+                    uint64_t active=r->active.value-p->active.value,busy=r->busy.value-p->busy.value;
+                    if(busy<=active){
+                        num(&b,survey,"window_s",true,(double)(r->survey_ms-p->survey_ms)/1000);
+                        num(&b,survey,"interval_busy_pct",true,100.0*(double)busy/(double)active);
+                    }
+                }
+            }
+            field(&b,row,"clients",a,true);field(&b,row,"survey",survey,true);append(&b,radios,row);
+        }
+        integer(&b,wifi,"phy_detail_limit",true,NV_WIFI_PHY);integer(&b,wifi,"phy_detail_reported",true,phy);
+        if(!clients)str(&b,wifi,"client_detail_omitted","byte_budget");
+    }
+    field(&b,wifi,"radios",radios,true);field(&b,d,"wifi",wifi,true);
+    num(&b,d,"wifi_uptime_s",true,(double)w->source_ms/1000);field(&b,o,"detail",d,true);
+    return finish(&b,o,7,out,cap,len);
+}
+bool nv_wire_wifi(const struct nv_meta *m,const struct nv_wifi *w,const struct nv_wifi *old,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!wifi_ok(w)||(old&&!wifi_ok(old))||w->source_ms!=m->source_ms)return false;
+    enum wire_result r=wifi_wire(m,w,old,true,out,cap,len);
+    return r==WIRE_OK||(r==WIRE_SIZE&&wifi_wire(m,w,old,false,out,cap,len)==WIRE_OK);
 }

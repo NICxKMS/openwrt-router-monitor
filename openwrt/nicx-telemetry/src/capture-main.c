@@ -10,6 +10,7 @@
 #include "connectivity.h"
 #include "hardware.h"
 #include "qdisc.h"
+#include "wifi.h"
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +21,7 @@ _Static_assert(sizeof(struct nv_memory_reply)<=NV_CHILD_BYTES,"memory reply exce
 _Static_assert(sizeof(struct nv_tasks)<=NV_CHILD_BYTES,"task reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_links)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
+_Static_assert(sizeof(struct nv_wifi)<=NV_CHILD_BYTES,"wifi reply exceeds pipe bound");
 static bool reply(const void *p,size_t len){
     const char *s=p;
     while(len){
@@ -87,6 +89,15 @@ int main(int argc,char **argv){
         if(net>=0)close(net);
         if(freq>=0)close(freq);
         return ok&&reply(&result,sizeof result)?0:1;
+    }
+    if(argc==3&&!strcmp(argv[1],"wifi")){
+        struct nv_wifi w={0};
+#ifdef NV_CAPTURE_NO_UBUS
+        bool ok=nv_boot_ms(&w.source_ms);
+#else
+        bool ok=nv_capture_wifi(argv[2],&w);
+#endif
+        return ok&&reply(&w,sizeof w)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"qdiscs")){
         struct nv_qdiscs result={0};

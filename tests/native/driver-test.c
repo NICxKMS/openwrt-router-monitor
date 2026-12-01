@@ -17,7 +17,7 @@ static struct nv_spool q;
 static struct nv_driver d;
 static struct uloop_timeout check,watchdog;
 static unsigned stage;
-static const unsigned streams[]={1,2,4,5,6,8,9,10,11,12,13,14,15,16,17};
+static const unsigned streams[]={1,2,4,5,6,7,8,9,10,11,12,13,14,15,16,17};
 static bool complete(void){
     if(nv_runtime_active(&r))return false;
     for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)if(!q.state.highwater[streams[i]-1])return false;
@@ -34,7 +34,7 @@ static void poll(struct uloop_timeout *t){
     }
     if(stage==1&&q.state.pending){
         assert(!nv_runtime_active(&r));
-        assert(q.state.count==15);
+        assert(q.state.count==16);
         for(size_t i=0;i<q.state.count;i++)assert(q.state.item[i].pinned&&q.state.item[i].revision==1);
         char body[NV_BATCH_BYTES];size_t n;
         assert(nv_spool_read_pending(&q,body,sizeof body,&n));
@@ -95,11 +95,10 @@ int main(int argc,char **argv){
     assert(!nv_health_snapshot(&rc,&qc,false,&health));
     char proc_path[128];assert(snprintf(proc_path,sizeof proc_path,"%s/proc",path)>0);
     struct nv_driver_sources src={.proc=proc,.zone=proc,.netfilter=proc,.overlay=-1,.tmp=proc,
-        .proc_path=proc_path,.helper=argv[1],.ubus_socket="/no-such-fixture-ubus",.net_class="/sys/class/net",.probes={.ipv4="127.0.0.1",.ipv6="::1"},.offload={NV_ON,NV_UNKNOWN}};
+        .proc_path=proc_path,.helper=argv[1],.credentials=path,.ubus_socket="/no-such-fixture-ubus",.net_class="/sys/class/net",.probes={.ipv4="127.0.0.1",.ipv6="::1"},.offload={NV_ON,NV_UNKNOWN}};
     assert(!uloop_init());
     assert(nv_driver_init(&d,&r,&q,&src));
-    // Unsupported rich streams cannot be enabled on this incomplete driver.
-    p[6].enabled=true;assert(!nv_driver_reload(&d,p,src.offload));p[6].enabled=false;
+    assert(nv_driver_policies_supported(p));
     check.cb=poll;watchdog.cb=expire;
     assert(!uloop_timeout_set(&check,10)&&!uloop_timeout_set(&watchdog,8000));
     assert(uloop_run()>=0);
@@ -114,6 +113,6 @@ int main(int argc,char **argv){
     assert(!close(rt)&&!close(sp)&&!close(proc));
     assert(!unlinkat(root,"runtime",AT_REMOVEDIR)&&!unlinkat(root,"spool",AT_REMOVEDIR)&&!unlinkat(root,"proc",AT_REMOVEDIR));
     assert(!close(root)&&!rmdir(path));
-    fprintf(stderr,"PASS integrated native core driver: fifteen collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
+    fprintf(stderr,"PASS integrated native core driver: sixteen collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
     return 0;
 }
