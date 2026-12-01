@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {redact,sanitizeJson,sensitiveDetailKey} from '../index';
+import {redact,sensitiveDetailKey} from '../index';
 
 // Fixed collector shapes: no arbitrary names, SSIDs, addresses, DNS
 // targets, command lines or private application response bodies.
@@ -212,45 +212,45 @@ export function validateCollectorDetail(stream:string,status:string,detail:unkno
  // Status claims may be conservative (partial), but cannot turn known
  // unavailable sources into valid measurements or vice versa.
  if(stream==='wifi'){
-  const w=wifi.parse(detail).wifi;
+  const w=(parsed.data as z.infer<typeof wifi>).wifi;
   return w.available?['valid','partial'].includes(status):status==='unavailable';
  }
  if(stream==='connectivity'){
-  const c=connectivity.parse(detail).connectivity;
+  const c=(parsed.data as z.infer<typeof connectivity>).connectivity;
   const available=[c.ipv4,c.ipv6,c.gateway,c.dns].some(p=>p?.available);
   if(c.reason)return !available&&status==='skipped';
   return available?['valid','partial'].includes(status):status==='unavailable';
  }
  if(stream==='conntrack'){
-  const f=conntrack.parse(detail).firewall;
+  const f=(parsed.data as z.infer<typeof conntrack>).firewall;
   const present=f.conntrack_count!==null||f.conntrack_max!==null;
   return status==='valid'?f.conntrack_count!==null&&f.conntrack_max!==null&&f.conntrack_max>0:status==='partial'?present:status==='unavailable'&&!present;
  }
  if(stream==='filesystem'){
-  const v=filesystem.parse(detail).storage;
+  const v=(parsed.data as z.infer<typeof filesystem>).storage;
   return status==='valid'?!!v.overlay&&!!v.tmp:status==='partial'?!!v.overlay||!!v.tmp:status==='unavailable'&&!v.overlay&&!v.tmp;
  }
- if(stream==='sqm')return sqm.parse(detail).qdiscs===null?status==='unavailable':status==='partial';
- if(stream==='cake_tins')return cake_tins.parse(detail).cake_tins===null?status==='unavailable':status==='partial';
- if(stream==='process_cpu'){const p=process_cpu.parse(detail).process_cpu_coverage;return !p?['valid','partial'].includes(status):p.status!=='observed'?status==='unavailable':status==='partial';}
- if(stream==='process_memory')return 'reason' in process_memory.parse(detail).process_accounting?status==='unavailable':status==='partial';
+ if(stream==='sqm')return (parsed.data as z.infer<typeof sqm>).qdiscs===null?status==='unavailable':status==='partial';
+ if(stream==='cake_tins')return (parsed.data as z.infer<typeof cake_tins>).cake_tins===null?status==='unavailable':status==='partial';
+ if(stream==='process_cpu'){const p=(parsed.data as z.infer<typeof process_cpu>).process_cpu_coverage;return !p?['valid','partial'].includes(status):p.status!=='observed'?status==='unavailable':status==='partial';}
+ if(stream==='process_memory')return 'reason' in (parsed.data as z.infer<typeof process_memory>).process_accounting?status==='unavailable':status==='partial';
  if(stream==='pressure'){
-  const p=pressure.parse(detail),m=p.memory_activity,t=p.softnet;
+  const p=(parsed.data as z.infer<typeof pressure>),m=p.memory_activity,t=p.softnet;
   const measured=(!('reason' in m)&&(m.vm.length>0||m.psi.length>0||m.zram.length>0||
    [m.slab.total_kb,m.slab.reclaimable_kb,m.slab.unreclaimable_kb,m.swap.total_kb,m.swap.free_kb].some(v=>v!==null)))||
    (!!t&&!('reason' in t)&&t.cores.length>0);
   return status===(measured?'partial':'unavailable');
  }
  if(stream==='routing'){
-  const r=routing.parse(detail);
+  const r=(parsed.data as z.infer<typeof routing>);
   return status===(r.routing_status.status==='observed'||r.link_errors?.status==='observed'?'partial':'unavailable');
  }
  if(stream==='services'){
-  const s=services.parse(detail);
+  const s=(parsed.data as z.infer<typeof services>);
   return status===(Object.values(s.services).some(v=>typeof v==='boolean')||s.adguard_stats?.status==='observed'?'partial':'unavailable');
  }
  if(stream==='hardware'){
-  const h=hardware.parse(detail),m=h.memory;
+  const h=(parsed.data as z.infer<typeof hardware>),m=h.memory;
   const hasKeys=(v:object|undefined)=>!!v&&Object.keys(v).length>0;
   const measured=('irq_cpu_count' in h.hardware&&h.hardware.irq_cpu_count>0)||
    (h.conntrack_events?.complete&&hasKeys(h.conntrack_events.counters))||
@@ -267,16 +267,47 @@ export function validateCollectorDetail(stream:string,status:string,detail:unkno
 // Avoid changing typed event timestamps or numeric strings. Generic
 // collector/diagnostic dictionaries may contain sensitive dynamic keys;
 // drop those keys rather than replacing them with a colliding key.
-function cleanKeys(value:unknown):unknown {
- if(Array.isArray(value))return value.map(cleanKeys);
- if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>redact(k)===k&&!sensitiveDetailKey(k)).map(([k,v])=>[k,cleanKeys(v)]));
+// Fuse the two old generic redaction traversals. Repeated schema keys
+// are checked once per detail; no persistent cache of input or secrets.
+// Preserve key removal (not replacement), prototype filtering, the
+// depth limit, string redaction, and all scalar JSON types.
+function cleanDetail(value:unknown,keys:Map<string,boolean>,depth=0):unknown{
+ if(depth>8)return null;
+ if(typeof value==='string')return redact(value);
+ if(Array.isArray(value))return value.map(v=>cleanDetail(v,keys,depth+1));
+ if(value!==null&&typeof value==='object'){
+  const entries:[string,unknown][]=[];
+  for(const [k,v] of Object.entries(value)){
+   let safe=keys.get(k);
+   if(safe===undefined){
+    safe=!['__proto__','constructor','prototype'].includes(k)&&!sensitiveDetailKey(k)&&redact(k)===k;
+    keys.set(k,safe);
+   }
+   if(safe)entries.push([k,cleanDetail(v,keys,depth+1)]);
+  }
+  return Object.fromEntries(entries);
+ }
  return value;
+}
+// Equivalent existence test for /[a-z][a-z0-9+.-]*:\/\//i without
+// scanning every suffix of a long scheme-like word. Only inspect runs
+// adjacent to actual separators; disjoint runs imply linear work.
+function hasUriScheme(value:string):boolean{
+ for(let pos=value.indexOf('://');pos!==-1;pos=value.indexOf('://',pos+3)){
+  for(let i=pos-1;i>=0;i--){
+   const c=value.charCodeAt(i);
+   if(c>=65&&c<=90||c>=97&&c<=122)return true;
+   if(!(c>=48&&c<=57||c===43||c===45||c===46))break;
+  }
+ }
+ return false;
 }
 export function sanitizeCollectorDetail(stream:string,detail:Record<string,unknown>):Record<string,unknown>{
  if(stream==='logs'||stream==='critical'){
   // The wire schema has already validated the exact event shape.
-  const sensitive=/(?:sb_secret_|sb_publishable_|refresh[ _-]*token|access[ _-]*key|client[ _-]*secret|passphrase|ssid[=: ]|wpa[ _-]*key|private[ _-]*key|begin [a-z ]*private key|gh[pousr]_[a-z0-9]|github_pat_|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|sk_(?:live|test)_[A-Za-z0-9]+|npm_[A-Za-z0-9]+|(?:password|passwd|secret|token|psk|api[_ -]?key|authorization)\s+(?:is\s+)?[^\s,;]+|ssh-(?:rsa|ed25519)\s+|[a-z][a-z0-9+.-]*:\/\/|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i;
-  const clean=(v:string)=>sensitive.test(v)?'[credential-bearing log redacted]':redact(v);
+  const sensitive=/(?:sb_secret_|sb_publishable_|refresh[ _-]*token|access[ _-]*key|client[ _-]*secret|passphrase|ssid[=: ]|wpa[ _-]*key|private[ _-]*key|begin [a-z ]*private key|gh[pousr]_[a-z0-9]|github_pat_|xox[baprs]-|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|sk_(?:live|test)_[A-Za-z0-9]+|npm_[A-Za-z0-9]+|(?:password|passwd|secret|token|psk|api[_ -]?key|authorization)\s+(?:is\s+)?[^\s,;]+|ssh-(?:rsa|ed25519)\s+)/i;
+  const clean=(v:string)=>sensitive.test(v)||hasUriScheme(v)||/[A-Z0-9._%+-]@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(v)
+   ?'[credential-bearing log redacted]':redact(v);
   const service=clean(String(detail.service));
   const dns=/(?:^|\/)(?:dnsmasq|adguardhome|unbound|smartdns|dnscrypt-proxy|stubby|https-dns-proxy|named)(?:[.-]|$)/i;
   const dnsmasq=/(?:^|\/)dnsmasq(?:[.-]|$)/i;
@@ -297,7 +328,7 @@ export function sanitizeCollectorDetail(stream:string,detail:Record<string,unkno
   return {...detail,payload:{...p,agent_version:redact(p.agent_version)===p.agent_version?p.agent_version:'redacted',model:safe(p.model),kernel:safe(p.kernel),version:safe(p.version),revision:safe(p.revision),target:safe(p.target),description:safe(p.description)}};
  }
  // Clock proofs and strict numeric/UUID metadata must survive redaction.
- const cleaned=sanitizeJson(cleanKeys(detail)) as Record<string,unknown>;
+ const cleaned=cleanDetail(detail,new Map()) as Record<string,unknown>;
  if(stream==='traffic'&&Object.hasOwn(detail,'clock_proof'))cleaned.clock_proof=detail.clock_proof;
  return cleaned;
 }

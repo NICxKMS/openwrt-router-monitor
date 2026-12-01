@@ -1,10 +1,9 @@
-import {sanitizeCollectorDetail} from '@nicx/shared/v2/collector-detail';
 import {Hono} from 'hono';
 import {z} from 'zod';
-import {MAX_BODY_BYTES,jsonStorageBytes} from '@nicx/shared';
-import {eventStreams} from '@nicx/shared/v2/streams';
+import {MAX_BODY_BYTES} from '@nicx/shared';
 import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
-import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
+import type {BatchV2} from '@nicx/shared/v2/wire';
+import {canonicalizeV2Batch} from './v2-canonical';
 import {trafficScopeSchema,dailyUsageQuerySchema,dailyUsageHistorySchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import type { NotificationTransport } from './v2-notifications';
@@ -221,31 +220,7 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  });
  app.post('/telemetry',async c=>{
   const token=deviceToken(c.req.header('Authorization'));
-  const body=parsed(batchV2Schema,await readJson(c.req.raw,MAX_BODY_BYTES,true));
-  // Preserve typed counter strings; only rich collector details are redacted.
-  for(const item of body.items)if(item.detail!==undefined){
-   item.detail=sanitizeCollectorDetail(item.stream,item.detail);
-   if((item.stream==='logs'||item.stream==='critical')&&jsonStorageBytes(item)>eventStreams[item.stream].maxItemBytes)
-    item.detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget'};
-  }
-  // Redaction can expand JSON. Enforce all limits on the actual RPC object.
-  let expandedBytes=jsonStorageBytes(body);
-  if(expandedBytes>MAX_BODY_BYTES){
-   // Prefer the greatest byte savings; stable order for equal savings.
-   // Exact per-item JSONB spacing estimates are additive here because
-   // the item count and array/object boundaries do not change.
-   const candidates=body.items.flatMap(item=>{
-    if(item.stream!=='logs'&&item.stream!=='critical')return [];
-    const detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget' as const};
-    const saved=jsonStorageBytes(item)-jsonStorageBytes({...item,detail});
-    return saved>0?[{item,detail,saved}]:[];
-   }).sort((a,b)=>b.saved-a.saved);
-   for(const {item,detail,saved} of candidates){
-    item.detail=detail;expandedBytes-=saved;
-    if(expandedBytes<=MAX_BODY_BYTES)break;
-   }
-  }
-  const canonical=parsed(batchV2Schema,body);
+  const canonical=canonicalizeV2Batch(await readJson(c.req.raw,MAX_BODY_BYTES,true));
   const result=await new Database(c.env,fetcher).v2Rpc('ingest',{
    p_token_hash:await sha256(token),p_batch:canonical,
   });
