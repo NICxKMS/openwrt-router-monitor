@@ -46,6 +46,10 @@ pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wi
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
 "$out/pressure" > "$out/pressure.jsonl"
 node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
+spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
+"$out/spool" > "$out/spool.json"
+node --import tsx "$tests/spool-validate.mts" < "$out/spool.json"
 # Pinned libubox built by scripts/build-test-jshn.sh (same CI prerequisite).
 : "${NICX_HOST_UBOX_PREFIX:=${NICX_TEST_STAGING:-}}"
 : "${NICX_HOST_UBOX_PREFIX:?set host libubox prefix}"
@@ -78,6 +82,10 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/pressure-target" > "$out/pressure-target.jsonl"
   node --import tsx "$tests/pressure-validate.mts" < "$out/pressure-target.jsonl"
   cmp "$out/pressure.jsonl" "$out/pressure-target.jsonl"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${spool_sources[@]}" -ljson-c -lm -o "$out/spool-target"
+  "${em[@]}" "$out/spool-target" > "$out/spool-target.json"
+  node --import tsx "$tests/spool-validate.mts" < "$out/spool-target.json"
+  cmp "$out/spool.json" "$out/spool-target.json"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${loop_sources[@]}" -ljson-c -lubox -lm -o "$out/loop-target"
   timeout 10 "${em[@]}" "$out/loop-target"
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
