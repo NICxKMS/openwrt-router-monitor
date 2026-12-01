@@ -142,7 +142,6 @@ unavailable observation rather than silently reject an oversized item.
 Actual populated device fixtures, remaining collector budgets, hardware
 and pressure details, structural/diagnostic privacy and complete workspace
 accessibility remain unverified. Targeted axe results are not a full audit.
-Track these in docs/v2-remaining-objectives.md.
 
 ### V2 pressure/hardware and resource evidence
 

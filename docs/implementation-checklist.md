@@ -109,23 +109,22 @@ Production schema and separate offline data migration completed after verified l
   actual-device source quality, whole-runtime failure and accessibility
   validation, sustained storage and deployment acceptance.
 
-### V2 remaining-work register and richer collectors
+### V2 richer collectors
 
-- [x] Canonical [remaining objectives](v2-remaining-objectives.md) with persistent IDs and AGENTS.md update rule.
 - [x] Typed SQM, CAKE, routing, services and process-memory projections and structured views, local tests.
 - [x] Targeted keyboard-scroll and axe checks; explicit oversized SQM/CAKE fallback.
-- [ ] Remaining rich/core/structural/diagnostic contracts, populated physical-device validation, full accessibility and byte-budget audit. See objective IDs V2-08 through V2-12 and V2-27.
+- [ ] Remaining rich/core/structural/diagnostic contracts, populated physical-device validation, full accessibility and byte-budget audit.
 
 ### V2 pressure/hardware and billing WAL checkpoint
 
 - [x] All twelve rich periodic collector families have dedicated typed contracts and structured live/history detail views.
 - [x] Slow periodic envelope-budget fallback with original source time and explicit reason; local test.
 - [x] Native billing-only WAL/vacuum benchmark and exact byte/interval assertions.
-- [ ] Core/event/diagnostic privacy, failure-marker atomicity, full budget audit, mixed-ingest churn, hardware and hosted validation. See V2 remaining objectives.
+- [ ] Core/event/diagnostic privacy, failure-marker atomicity, full budget audit, mixed-ingest churn, hardware and hosted validation.
 
 ### V2 typed core/structural, failure journal and notification outbox
 
 - [x] Typed detail for all periodic streams and six structural kinds; local contracts and core round-trip tests.
 - [x] Journal-first slow failure loss accounting, replay and duplicate-marker regression tests.
 - [x] Opt-in local incident notification outbox, ownership and lease/retry/cleanup tests.
-- [ ] Diagnostic snapshot privacy, full runtime loss accounting, provider integration and delivery ambiguity, full mixed native storage/WAL, device and hosted acceptance. See V2 objective tracker.
+- [ ] Diagnostic snapshot privacy, full runtime loss accounting, provider integration and delivery ambiguity, full mixed native storage/WAL, device and hosted acceptance.

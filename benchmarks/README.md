@@ -264,7 +264,7 @@ algorithm performance on hosted data.
 ## V2 hot observations and detail-block layout
 
 Run node benchmarks/benchmark-v2-layout.mjs 25920 <native-agent-fixture.json>
---batch-only (one argument per word, see docs/v2-architecture-review.md).
+--batch-only (one argument per word).
 The benchmark compares fresh allocations of current compact rows, split
 numeric rows and bounded JSONB or gzip detail blocks. It verifies every
 stored block observation and gzip round trip. With 25,920 synthetic
@@ -333,8 +333,7 @@ verifies lazy module loading and structural read counts.
 
 ## Native V2 mixed ingest and retention churn
 
-With the native PostgreSQL and router fixture prerequisites from
-docs/v2-handoff.md, generate a synthetic sample using
+With the native PostgreSQL prerequisites described in v2/README.md and the router fixture prerequisites, generate a synthetic sample using
 tests/router/export_sample.py. Run:
 
     python3 benchmarks/benchmark-v2-mixed-native.py /path/to/agent.json --minutes 360 --baseline e695fa1
@@ -362,7 +361,7 @@ PostgreSQL 18.6: each variant 43,167 observations, 1,080 uploads,
 58,101,528 -> 58,408,544 bytes (+0.53%), first reclaim elapsed
 244.274 -> 287.980 ms including psql, final-cohort ingest p95
 14.521 -> 14.480 ms. Retained WAL segments 83,886,080 bytes in both.
-See progress for owner query timings and exact byte totals. WAL
+WAL
 includes fixture resets/aging. Actual provider storage, long-term
 steady-state quota, real multi-day soak and full 400-day mixed
 retention are not established. Regenerated fixtures may differ.
@@ -371,7 +370,7 @@ retention are not established. Regenerated fixtures may differ.
 
     python3 benchmarks/benchmark-v2-registration-capacity.py
 
-Use native prerequisites from docs/v2-handoff.md. Disposable socket-only
+Use native prerequisites from v2/README.md. Disposable socket-only
 cluster, one synthetic device, 32,768 distinct boot/producer identities
 and 21 watermarks/producer (688,128). Bulk fixture insertion is not
 normal admission; VACUUM ANALYZE then measure actual relation+index
@@ -397,7 +396,7 @@ windows as fixture operations. Full-horizons directly populates older
 quarter-hour billing boundaries and five rollup tiers. It is not
 historical telemetry, actual time passage, or whole-project/hosted
 capacity. Compare identical logical scope values, not physical row counts.
-See docs/v2-progress.md for exact metrics. 345,318 observations and
+345,318 observations and
 8,640 batches each, final V2 allocation 169,074,688 -> 154,304,512 B;
 boundary relation 40,681,472 -> 25,837,568 B and 114,624 -> 38,208 rows.
 WAL incl fixture operations 576,250,224 -> 528,231,976 B. All exact
@@ -406,7 +405,7 @@ mixed-workload scope totals validated; decimal 150 MB gate still fails
 other capacity gates remain open.
 
 
-## Agent 03 packed receipt, raw detail and quarter-hour scope retest
+## Packed receipt, raw detail and quarter-hour scope retest
 
 Reproduce with the same synthetic fixture:
     python3 benchmarks/benchmark-v2-mixed-native.py /path/to/sample.json --minutes 1440 --ages 5,4,3,2,1,0 --full-horizons --raw-reference --baseline a648f0c
@@ -420,8 +419,7 @@ day rollup 0.545 -> 0.675 ms, full-horizon combined billing
 671,394,272 -> 672,380,968 B includes fixture aging and reference build.
 One day 35,132,526 JSON B and 4,341,494 selected compressed B.
 This is not yet a full eight-day receipt horizon, rolling sustained
-churn or actual provider quota proof. See progress for fixture checksum
-and exact verification. No retention reduction.
+churn or actual provider quota proof. Use a fixed synthetic fixture for matched comparisons. No retention reduction.
 
 
 ## Clocked mixed workload (V2-17)
@@ -439,12 +437,12 @@ whole DB, with 16.222% raw reduction (fails gates). Ten x ten-minute
 clocked smoke passes exact expiry, replay, scopes, event caps and
 project guard checks; this sparse workload is not the allocation gate.
 
-At exact clean f28607e the full ten-day clocked command above completed: whole DB 209,131,199 -> 181,720,767 B, candidate raw 112,918,528 vs 129,425,408 B equal-info inline (12.754%, 178,293 rows, zero mismatches); both storage gates fail. All matched chart p95 and project/expiry/event checks pass. WAL 1,033,998,144 -> 911,321,432 B. Native autovac only once for observations in each variant; accelerated SQL time does not accelerate native autovacuum scheduling. See progress for exact query metrics and limitations.
+At exact clean f28607e the full ten-day clocked command above completed: whole DB 209,131,199 -> 181,720,767 B, candidate raw 112,918,528 vs 129,425,408 B equal-info inline (12.754%, 178,293 rows, zero mismatches); both storage gates fail. All matched chart p95 and project/expiry/event checks pass. WAL 1,033,998,144 -> 911,321,432 B. Native autovac only once for observations in each variant; accelerated SQL time does not accelerate native autovacuum scheduling. These are local synthetic measurements.
 
 Native vacuum tuning 1cc3dcd: add --fast-autovac to the clocked full command above for an identical 1s launcher on both private variants. Ten-day matched whole DB 191,821,503 -> 151,238,335 B; raw reduction 35.747%, all chart p95/stress guards pass; total whole-DB target still fails. No hosted configuration changes.
 
 V2-17 checkpoint 1708b02: full matched 10-day narrow boot-key database 139,679,423 B, raw 35.839%, chart day p95 +26.26% fails; exact/stress/physical guards pass. 41c17db typed rollup JSON and fixed 3x51 reads per chart, pooled p95 with all samples, require full gate. Preserve 150 MB/35%/20% and independent hosted verification.
 
-**V2-17 local accepted ee06d4a**: full clocked --fast-autovac --full-horizons --stress --project-stress --raw-reference command above (same fixture and a648f0c), whole DB 183,629,503 -> 139,327,167 B, raw 35.908% (178,293 retained, zero mismatches), 153 pooled reads/chart max +14.61%, WAL 1,033,851,784 -> 905,374,888 B. 2 MiB provisional V2-15 reserve; extend full-horizon rich fixture, measure final whole DB and ingress/WAL and preserve all gates. See progress for exact logs/limitations.
+**V2-17 local accepted ee06d4a**: full clocked --fast-autovac --full-horizons --stress --project-stress --raw-reference command above (same fixture and a648f0c), whole DB 183,629,503 -> 139,327,167 B, raw 35.908% (178,293 retained, zero mismatches), 153 pooled reads/chart max +14.61%, WAL 1,033,851,784 -> 905,374,888 B. 2 MiB provisional V2-15 reserve; extend full-horizon rich fixture, measure final whole DB and ingress/WAL and preserve all gates. Hosted acceptance remains separate.
 
 **V2-15 full rich history candidate (37651bd):** repeat original matched 10x1440m clocked command above with same fixture and a648f0c; automatic rich schema detection adds all five rich families to synthetic historical horizons, checks independent wire count/sum/extrema across actual ingested tiers before fixture population, and queries all 25 new chart combinations (153 samples each). Whole DB 191,698,623 -> 140,179,135 B, raw 36.256%, zero mismatches, worst comparable chart +2.82%, final ingest p95 15.172/15.863 ms, WAL 1,040,900,032/986,007,512 B. 5,410 rich buckets, historical population increment 1,122,304 B including vacuum effects. Same V2-17 short comparison and full results in progress; not hosted capacity or wall-clock soak. Final clean browser/build gate remains.

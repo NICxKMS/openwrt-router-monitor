@@ -98,8 +98,7 @@ SIGKILL during selected/pending publication, initialization, receipt cleanup,
 privacy purge and quarantine. Both transaction orders of a resealed subset
 preserved exact WAN totals without duplicate byte accounting. Typecheck,
 default and V2 builds, Worker dry-run, preflight and diff checks passed.
-See docs/v2-progress.md for results and the reproducible command in
-v2/README.md. No V2 live deployment, hosted Data API test or physical
+See v2/README.md for reproducible commands. No V2 live deployment, hosted Data API test or physical
 router validation occurred in this pass.
 
 ### Experimental V2 data coverage — 2026-12-01
