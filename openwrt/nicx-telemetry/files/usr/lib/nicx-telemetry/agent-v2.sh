@@ -605,7 +605,8 @@ v2_capture_slow() {
         rm -f "$STATE/cake-tins.last" "$STATE/cake-tins.json";collect_qdiscs || return 1
         path="$STATE/cake-tins.json";stamp='@.cake_tins_uptime_s';;
       process_cpu)
-        collect_process_cpu
+        collect_process_cpu || return 1
+        [ -s "$STATE/process-cpu.previous" ] || return 1
         json_init;json_add_array processes_cpu
         while read -r cpu pid name;do
           json_add_object '';json_add_string name "$name";json_add_int pid "$pid";json_add_double cpu_pct "$cpu";json_close_object
@@ -687,11 +688,58 @@ v2_capture_slow() {
     printf '%s\n%s\n' "$value" "$fragment" > "$STATE/slow.new" &&
       mv "$STATE/slow.new" "$STATE/slow.result"
 }
+# Conservative status: known source absence is not a zero measurement.
+# Rich collectors with incomplete internal coverage stay partial.
+v2_slow_quality() (
+    local stream="$1" available count max family observed=0 disabled keys
+    parse_json "$2" || return 1
+    case "$stream" in
+      agent_health)echo valid;;
+      wifi)
+        json_select wifi || return 1
+        json_get_var available available
+        case "$available" in 0)echo unavailable;;1)echo partial;;*)return 1;;esac;;
+      connectivity)
+        json_select connectivity || return 1
+        json_get_var disabled reason
+        if [ "$disabled" = 'optional probes disabled' ];then echo skipped;return;fi
+        for family in ipv4 ipv6 gateway dns;do
+          if json_select "$family" 2>/dev/null;then
+            json_get_var available available
+            [ "$available" != 1 ] || observed=1
+            json_select ..
+          fi
+        done
+        if [ "$observed" = 1 ];then echo partial;else echo unavailable;fi;;
+      conntrack)
+        json_select firewall || return 1
+        json_get_var count conntrack_count;json_get_var max conntrack_max
+        if v2_uint "$count" && v2_uint "$max" && [ "$max" -gt 0 ];then echo valid
+        elif v2_uint "$count" || v2_uint "$max";then echo partial
+        else echo unavailable;fi;;
+      filesystem)
+        json_select storage || return 1
+        json_get_keys keys
+        case "$keys" in '')echo unavailable;;'overlay tmp'|'tmp overlay')echo valid;;*)echo partial;;esac;;
+      *)echo partial;;
+    esac
+)
 v2_finish_slow() {
-    local source fragment observation_wall=null rc
+    local source fragment observation_wall=null rc quality
     { read -r source && IFS= read -r fragment; } < "$STATE/slow.result" || return 1
-    v2_emit "$1" "$source" null partial ",\"detail\":$fragment"
+    quality=$(v2_slow_quality "$1" "$fragment") || return 1
+    v2_emit "$1" "$source" null "$quality" ",\"detail\":$fragment"
     rc=$?;rm -f "$STATE/slow.result";return "$rc"
+}
+# One failed collection is counted once and gets a small explicit marker.
+# If the queue cannot retain even that marker, the existing loss ledger
+# still reports the failed attempt. Do not invent numeric observations.
+v2_failed_slow() {
+    local stream="$1" observation_wall=null
+    v2_drop "$stream" || return 1
+    case "$stream" in structural|diagnostics)return 0;;esac
+    v2_now
+    v2_emit "$stream" "$now_ms" null unavailable ',"detail":{"collection_failure":true}'
 }
 v2_status() {
     local root="$1" lost=0 queued=0 ack=0 skipped=0 whole=0
@@ -923,10 +971,10 @@ v2_main() {
       v2_now;now=$now_ms
       if [ -n "$slow_pid" ] && ! kill -0 "$slow_pid" 2>/dev/null;then
         if wait "$slow_pid";then
-          if [ "$slow_stream" = structural ];then v2_structural_finish;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture";v2_drop diagnostics; };else v2_finish_slow "$slow_stream" || v2_drop "$slow_stream";fi
+          if [ "$slow_stream" = structural ];then v2_structural_finish;elif [ "$slow_stream" = diagnostics ];then v2_finish_diagnostic || { rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture";v2_drop diagnostics; };else v2_finish_slow "$slow_stream" || v2_failed_slow "$slow_stream";fi
         else
           [ "$slow_stream" != diagnostics ] || rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture"
-          v2_drop "$slow_stream"
+          v2_failed_slow "$slow_stream"
         fi
         slow_pid='';slow_stream=''
       fi

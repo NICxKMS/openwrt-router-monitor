@@ -19,7 +19,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    if(path.endsWith('/devices'))data=[{id:device,name:'V2 fixture router'}];
    else if(path.endsWith('/device_live'))data={active_producer_key:1,commit_revision:2,state_revision:2,retention_epoch:0,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};
    else if(path.endsWith('/collector_latest'))data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health,values_json:null,effective_at:now}:{detail:{cores:[25,26]},values_json:{cpu_pct:25},effective_at:now};
-   else if(path.endsWith('/rpc/observation_detail'))data={stations:[{signal:-45}]};
+   else if(path.endsWith('/rpc/observation_detail'))data={wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
    else if(path.endsWith('/rpc/current_structure'))data={timezone:{payload:{zone:'Asia/Kolkata'}}};
    else if(path.endsWith('/rpc/raw_history')){
     const args=r.postDataJSON();
@@ -69,7 +69,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('Metric').selectOption('wifi');
  await expect(page.getByLabel('Resolution')).toHaveCount(0);
  await page.getByRole('button',{name:'View observation detail'}).click();
- await expect(page.getByText(/"signal": -45/)).toBeVisible();
+ await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
  await page.getByRole('button',{name:'Logs',exact:true}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
  await page.getByRole('button',{name:'Usage',exact:true}).click();

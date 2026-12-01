@@ -35,6 +35,44 @@ for t in 0 60000 68000 120000;do v2_slot 60000 17000 0 "$t";echo "$slot";done
 ''')
         self.assertEqual(result.splitlines(),['0','0','8571','17142','51428','60000','68571','0','51000','68000','119000'])
 
+    def test_slow_status_and_failure_marker(self):
+        result=self.shell(r"""
+v2_slow_quality wifi '{"wifi":{"available":false,"radios":[]}}'
+v2_slow_quality wifi '{"wifi":{"available":true,"radios":[]}}'
+v2_slow_quality connectivity '{"connectivity":{"reason":"optional probes disabled"}}'
+v2_slow_quality connectivity '{"connectivity":{"ipv4":{"available":false},"dns":{"available":true,"reachable":false}}}'
+v2_slow_quality conntrack '{"firewall":{"conntrack_count":0,"conntrack_max":100}}'
+v2_slow_quality conntrack '{"firewall":{"conntrack_count":null,"conntrack_max":100}}'
+v2_slow_quality filesystem '{"storage":{}}'
+v2_slow_quality filesystem '{"storage":{"tmp":{},"overlay":{}}}'
+v2_failed_slow wifi || exit 203
+v2_total_loss
+""")
+        self.assertEqual(result.splitlines(),['unavailable','partial','skipped','partial','valid','partial','unavailable','valid','1'])
+        item=json.loads(next((self.state/'spool').glob('*')).read_text())
+        self.assertEqual(item['status'],'unavailable')
+        self.assertEqual(item['detail'],{'collection_failure':True})
+
+    def test_native_typed_slow_collectors_match_shared_wire_contract(self):
+        self.shell(r"""
+printf 'connectivity 60000 12 4096 k\nprocess_cpu 60000 8 4096 n\nconntrack 60000 12 2048 n\nfilesystem 300000 4 2048 o\n' >> "$STATE/limits"
+for stream in wifi connectivity process_cpu conntrack filesystem;do
+  v2_capture_slow "$stream" && v2_finish_slow "$stream" || exit 204
+done
+""")
+        items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
+        self.assertEqual({i['stream'] for i in items},{'wifi','connectivity','process_cpu','conntrack','filesystem'})
+        root=Path(__file__).resolve().parents[2]
+        proc=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "for(const item of JSON.parse(readFileSync(0,'utf8'))){"
+            "observationSchema.parse(item);"
+            "observationSchema.parse({...item,detail:sanitizeCollectorDetail(item.stream,item.detail)});}"],
+            input=json.dumps(items),text=True,capture_output=True,cwd=root,timeout=20)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
     def test_pending_is_immutable_and_ack_requires_every_identity(self):
         self.shell(r'''
 v2_emit cpu 10000 0 valid ',"values":{"cpu_pct":0,"load1":0}' || exit 12
@@ -101,7 +139,7 @@ v2_finish_slow wifi || exit 41
         items=[json.loads(p.read_text()) for p in (self.state/'spool').glob('*')]
         self.assertEqual(len(items),1)
         self.assertEqual(items[0]['source_ms'],round(items[0]['detail']['wifi_uptime_s']*1000))
-        self.assertEqual(items[0]['status'],'partial')
+        self.assertEqual(items[0]['status'],'partial' if items[0]['detail']['wifi']['available'] else 'unavailable')
 
 
     def test_empty_heartbeat_and_rejected_ack(self):

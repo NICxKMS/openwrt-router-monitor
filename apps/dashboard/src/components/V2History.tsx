@@ -2,7 +2,7 @@ import {useRef,useState} from 'react';
 import {db} from '../lib/client';
 import {useQuery} from '../lib/data';
 import {Button,Card,QueryState} from './ui/primitives';
-import {V2Coverage} from './V2Coverage';
+import {V2CollectorDetail} from './V2CollectorDetail';
 
 type Tier='raw'|'hour'|'day'|'week'|'month'|'year';
 type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:number;effective_at?:string;bucket?:string;bucket_end?:string;clock_quality?:number;status?:number;values?:Record<string,number|string|null>|null;event?:Record<string,unknown>|null;mean?:number|null;min?:number|null;max?:number|null;count?:number;sample_count?:number;rx_bytes?:string|null;tx_bytes?:string|null};
@@ -45,12 +45,12 @@ function scalar(r:Row,stream:string){
 }
 const fmt=(v:unknown)=>v==null?'—':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):String(v);
 function Plot({rows,stream,range}:{rows:Row[];stream:string;range:{from:string;to:string}}){
- const points=rows.map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:scalar(r,stream)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v));
+ const points=rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:scalar(r,stream)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v));
  if(!points.length)return <p>No numeric observations for this page.</p>;
  const max=Math.max(...points.map(p=>p.v!),0),min=Math.min(...points.map(p=>p.v!),0),width=700,height=210;
  const start=Date.parse(range.from),end=Date.parse(range.to);
  const unit=stream==='cpu'?'%':stream==='memory'?'KiB':stream==='temperature'?'°C':'download bytes';
- return <div><p className="small muted">{unit} · valid observations only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
+ return <div><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
   <svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+unit+' scatter chart'}>
    {[0,1,2,3,4].map(i=><line key={i} x1="8" x2={width-8} y1={8+i*(height-16)/4} y2={8+i*(height-16)/4} stroke="currentColor" opacity=".12"/>)}
    {points.map((p,i)=><circle key={i} cx={8+(p.t-start)/Math.max(end-start,1)*(width-16)} cy={height-8-(p.v!-min)/Math.max(max-min,1)*(height-16)} r="2.3" fill="#0d9488"><title>{new Date(p.t).toLocaleString()}: {fmt(p.v)} {unit}</title></circle>)}
@@ -64,7 +64,7 @@ function Value({r,stream}:{r:Row;stream:string}){
 }
 function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
  const q=useQuery(async signal=>await db!.schema('monitor_v2').rpc('observation_detail',{p_device:id,p_producer:row.producer_key,p_stream:stream,p_seq:row.seq}).abortSignal(signal),[id,stream,row.producer_key,row.seq]);
- return <QueryState {...q}>{stream==='agent_health'?<V2Coverage detail={q.data} labels={metricLabels}/>:<pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{q.data==null?'No retained detail for this observation.':JSON.stringify(q.data,null,2)}</pre>}</QueryState>;
+ return <QueryState {...q}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels}/></QueryState>;
 }
 // Deltas replace mutable aggregate buckets and append immutable raw
 // identities. Only a complete cached range is eligible for deltas.

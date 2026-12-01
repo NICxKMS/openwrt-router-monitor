@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {agentCoverageSchema} from './coverage';
+import {validateCollectorDetail,collectionFailure} from './collector-detail';
 import {jsonObject,jsonStorageBytes,MAX_BODY_BYTES} from '../index';
 import {streams,allStreams,type ObservationStreamId,type StreamId} from './streams';
 
@@ -58,7 +59,8 @@ export const observationSchema=z.union([
    }
   }
  }
- if(item.stream==='agent_health'&&!agentCoverageSchema.safeParse(item.detail).success)
+ if(item.stream in streams&&!validateCollectorDetail(item.stream,item.status,item.detail))fail('Invalid collector detail');
+ if(item.stream==='agent_health'&&!collectionFailure.safeParse(item.detail).success&&!agentCoverageSchema.safeParse(item.detail).success)
   fail('Invalid agent coverage snapshot');
  if(jsonStorageBytes(item)>allStreams[item.stream].maxItemBytes)fail('Stream item exceeds byte budget');
 });

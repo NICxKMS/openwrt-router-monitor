@@ -1,6 +1,7 @@
+import {sanitizeCollectorDetail} from '@nicx/shared/v2/collector-detail';
 import {Hono} from 'hono';
 import {z} from 'zod';
-import {MAX_BODY_BYTES,sanitizeJson} from '@nicx/shared';
+import {MAX_BODY_BYTES} from '@nicx/shared';
 import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
 import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
 import {trafficScopeSchema} from '@nicx/shared/v2/billing';
@@ -126,7 +127,7 @@ export function v2Routes(fetcher:Fetcher){
   const body=parsed(batchV2Schema,await readJson(c.req.raw,MAX_BODY_BYTES,true));
   // Preserve typed counter strings; only rich collector details are redacted.
   for(const item of body.items)if(item.detail!==undefined)
-   item.detail=sanitizeJson(item.detail) as Record<string,unknown>;
+   item.detail=sanitizeCollectorDetail(item.stream,item.detail);
   // Redaction can expand JSON. Enforce all limits on the actual RPC object.
   const canonical=parsed(batchV2Schema,body);
   const result=await new Database(c.env,fetcher).v2Rpc('ingest',{

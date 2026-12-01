@@ -101,3 +101,41 @@ it('validates wall coverage as exact nonnegative integer durations with reconcil
  for(const bad of [{...v,rx_observed_wall_ms:'100001'},{...v,tx_unconfirmed_ms:'1'},{...v,elapsed_ms:'invalid'},{...v,rx_observed_wall_ms:'-1'},{...v,tx_unconfirmed_ms:0},{...v,extra:true}])
   expect(wallCoverageSchema.safeParse(bad).success).toBe(false);
 });
+
+import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
+it('requires pseudonymous Wi-Fi clients and fixed collector shapes',()=>{
+ const radio={name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45,rx_bytes:'18446744073709551615'}],survey:{}};
+ const item={...base,stream:'wifi',interval_start_ms:null,status:'partial',detail:{wifi:{available:true,radios:[radio]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const extra of [{ssid:'private'}, {client_id:'aa:bb:cc:dd:ee:ff'}, {rx_bytes:123}]){
+  expect(observationSchema.safeParse({...item,detail:{...item.detail,wifi:{available:true,radios:[{...radio,clients:[{...radio.clients[0],...extra}]}]}}}).success).toBe(false);
+ }
+ const unavailable={...item,detail:{wifi:{available:false,radios:[]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(unavailable).success).toBe(false);
+ expect(observationSchema.safeParse({...unavailable,status:'unavailable'}).success).toBe(true);
+});
+it('distinguishes disabled probes, unavailable sources and valid zero counts',()=>{
+ const item=(stream:string,status:string,detail:unknown)=>({...base,stream,interval_start_ms:null,status,detail});
+ const disabled={connectivity:{reason:'optional probes disabled'},connectivity_uptime_s:10};
+ expect(observationSchema.safeParse(item('connectivity','skipped',disabled)).success).toBe(true);
+ expect(observationSchema.safeParse(item('connectivity','valid',disabled)).success).toBe(false);
+ const f={firewall:{conntrack_count:0,conntrack_max:null,flow_offloading:null,flow_offloading_hw:null},source_uptime_s:10};
+ expect(observationSchema.safeParse(item('conntrack','partial',f)).success).toBe(true);
+ expect(observationSchema.safeParse(item('conntrack','valid',f)).success).toBe(false);
+ const fs={storage:{tmp:{total_kb:100,used_kb:10,available_kb:90}},source_uptime_s:10};
+ expect(observationSchema.safeParse(item('filesystem','partial',fs)).success).toBe(true);
+ expect(observationSchema.safeParse(item('filesystem','valid',fs)).success).toBe(false);
+ expect(observationSchema.safeParse(item('process_cpu','partial',{processes_cpu:[{name:'task',pid:1,cpu_pct:50,cmdline:'private'}],processes_uptime_s:10})).success).toBe(false);
+ for(const stream of ['wifi','filesystem','agent_health','process_cpu','hardware']){
+  expect(observationSchema.safeParse(item(stream,'unavailable',{collection_failure:true})).success).toBe(true);
+  expect(observationSchema.safeParse(item(stream,'valid',{collection_failure:true})).success).toBe(false);
+ }
+});
+it('removes address keys recursively and preserves typed log timestamps',()=>{
+ const d={nested:{'192.168.1.2':1,'aa:bb:cc:dd:ee:ff':2,ok:'safe'}};
+ expect(sanitizeCollectorDetail('hardware',d)).toEqual({nested:{ok:'safe'}});
+ const event={severity:5,service:'kernel',message:'client 192.168.1.2',first_at:'2026-12-01T08:00:20Z',last_at:'2026-12-01T08:00:25Z'};
+ const cleaned=sanitizeCollectorDetail('logs',event);
+ expect(cleaned).toEqual({...event,message:'client [ip]'});
+ expect(observationSchema.safeParse({...base,stream:'logs',interval_start_ms:null,detail:cleaned}).success).toBe(true);
+});

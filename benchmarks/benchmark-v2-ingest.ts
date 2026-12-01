@@ -31,17 +31,17 @@ function observation(stream:StreamId,slot:number):ObservationV2{
   case 'traffic':raw={...base,interval_start_at:slot>=10000?new Date(epoch+slot-9999).toISOString():null,interval_start_ms:slot>=10000?slot-9999:null,status:slot>=10000?'valid':'partial',values:{rx_bytes_delta:slot>=10000?String(seq*307):null,tx_bytes_delta:slot>=10000?String(seq*91):null},detail:{interfaces:fixture.interfaces.map((v:Record<string,unknown>)=>({...v,rx_bytes:String(13542333793+seq*307),tx_bytes:String(13542333793+seq*91)}))}};break;
   case 'temperature':raw={...base,values:{temp_c:48+seq%10/10}};break;
   case 'pressure':raw={...base,detail:{...subset('memory_activity','softnet'),fixture_counter:seq}};break;
-  case 'wifi':raw={...base,detail:{stations:Array.from({length:6},(_,i)=>({id:'fixture-'+i,signal:-40-i-seq%8,rx_rate:1200-i*10,tx_rate:600+i*10,rx_bytes:String(seq*341+i),tx_bytes:String(seq*211+i),retries:seq%17}))}};break;
   case 'process_memory':raw={...base,detail:{...subset('service_resources'),groups:Array.from({length:12},(_,i)=>({package:'fixture-service-'+i,pss_kb:1000+i*400+seq%64,rss_kb:2000+i*400+seq%64,members:Array.from({length:4},(_,j)=>({pid:i*10+j+100,pss_kb:250+i*100+seq%16,rss_kb:500+i*100+seq%16}))}))}};break;
-  case 'connectivity':raw={...base,detail:{...subset('connectivity'),rtt_ms:10+seq%7}};break;
+  case 'connectivity':raw={...base,detail:{connectivity:{ipv4:{observation_uptime_s:slot/1000,available:true,reachable:true,packets_sent:2,packets_received:2,loss_pct:0,latency_ms:10+seq%7}},connectivity_uptime_s:slot/1000}};break;
+  case 'wifi':raw={...base,detail:{wifi:{available:true,interfaces_complete:true,radios:[{name:'wlan0',stations_available:true,stations:6,signal_samples:6,clients:Array.from({length:6},(_,i)=>({client_id:i.toString(16).padStart(32,'0'),signal_dbm:-40-i-seq%8,rx_rate_mbps:1200-i*10,tx_rate_mbps:600+i*10,rx_bytes:String(seq*341+i),tx_bytes:String(seq*211+i),tx_retries:String(seq%17)})),survey:{}}]},wifi_uptime_s:slot/1000}};break;
   case 'sqm':raw={...base,detail:{fixture_rate:27000+seq%10*100,backlog:seq%1024,drops:seq}};break;
   case 'cake_tins':raw={...base,detail:{tins:Array.from({length:4},(_,i)=>({id:i,bytes:String(seq*1900+i),drops:seq%19}))}};break;
-  case 'process_cpu':raw={...base,detail:{leaders:Array.from({length:8},(_,i)=>({pid:i+100,cpu_pct:(seq+i)%11}))}};break;
-  case 'conntrack':raw={...base,detail:{...subset('conntrack_events'),count:30+seq%37}};break;
+  case 'process_cpu':raw={...base,detail:{processes_cpu:Array.from({length:8},(_,i)=>({name:'fixture-process-'+i,pid:i+100,cpu_pct:(seq+i)%11})),processes_uptime_s:slot/1000}};break;
+  case 'conntrack':raw={...base,detail:{firewall:{conntrack_count:30+seq%37,conntrack_max:16384,flow_offloading:true,flow_offloading_hw:null},source_uptime_s:slot/1000}};break;
   case 'routing':raw={...base,detail:{...subset('routing_status','link_errors'),fixture_counter:seq}};break;
   case 'services':raw={...base,detail:{...subset('services','service_checks','adguard_stats'),fixture_counter:seq}};break;
   case 'hardware':raw={...base,detail:{...subset('hardware','memory','cpu_softirq','cpu_frequency'),fixture_counter:seq}};break;
-  case 'filesystem':raw={...base,detail:subset('storage')};break;
+  case 'filesystem':raw={...base,status:'partial',detail:{storage:{tmp:{total_kb:220000,used_kb:1000+seq,available_kb:219000-seq}},source_uptime_s:slot/1000}};break;
   case 'agent_health':raw={...base,detail:{queue_allocated_kb:4+seq%4,adaptive_active:0,source_uptime_s:slot/1000,reader_dropped_occurrences:null,local_loss_count:0,skipped_slots:0,server_rejected_count:0,coverage:{version:1,streams:{}}}};break;
  }
  if(stream==='traffic'&&compact&&slot>=10000){

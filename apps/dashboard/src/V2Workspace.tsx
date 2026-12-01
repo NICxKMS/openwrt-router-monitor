@@ -7,7 +7,7 @@ import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
 import {V2MonthlyUsage,decimalGB} from './components/V2MonthlyUsage';
 import {V2Diagnostics} from './components/V2Diagnostics';
-import {V2Coverage} from './components/V2Coverage';
+import {V2CollectorDetail} from './components/V2CollectorDetail';
 const History=lazy(()=>import('./components/V2History'));
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
@@ -21,20 +21,21 @@ const when=(v:string|null)=>v?new Date(v).toLocaleString():'—';
 function Payload({value}:{value:unknown}){return <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'30rem',overflow:'auto'}}>{value==null?'No retained detail':JSON.stringify(value,null,2)}</pre>;}
 function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
  const q=useQuery<{detail:unknown;values_json:unknown;effective_at:string}>(async signal=>{const r=await db2().from('collector_latest').select('detail,values_json,effective_at').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown;values_json:unknown;effective_at:string}|null,error:r.error};},[id,stream,revision]);
- return <QueryState {...q}>{stream==='agent_health'?<V2Coverage detail={q.data?.detail} labels={labels}/>:<Payload value={q.data}/>}</QueryState>;
+ return <QueryState {...q}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></QueryState>;
 }
 function LivePanel({id,refresh}:{id:string;refresh:number}){
  const q=useQuery<Live>(async signal=>{const r=await db2().from('device_live').select('active_producer_key,commit_revision,state_revision,retention_epoch,last_active_receipt_at,summary').eq('device_id',id).abortSignal(signal).maybeSingle();return {data:r.data as Live|null,error:r.error};},[id],[refresh]);
  const [opened,setOpened]=useState('');
  const [structure,setStructure]=useState(false);
  const l=q.data;
- const cpu=l?.summary.cpu?.values?.cpu_pct, memory=l?.summary.memory?.values, temp=l?.summary.temperature?.values?.temp_c;
+ const current=(stream:string)=>{const c=l?.summary[stream];return c&&(c.status===1||c.status===2)?c.values:null;};
+ const cpu=current('cpu')?.cpu_pct, memory=current('memory'), temp=current('temperature')?.temp_c;
  const used=typeof memory?.mem_total_kb==='number'&&typeof memory.mem_available_kb==='number'&&memory.mem_total_kb>0?100*(1-memory.mem_available_kb/memory.mem_total_kb):null;
  return <Card title="Router live state" description="Last accepted observations, independently timed. Details load only when expanded.">
   <QueryState {...q}>{!l?<p>Waiting for the router's first registration.</p>:<>
    <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {l.last_active_receipt_at&&Date.now()-Date.parse(l.last_active_receipt_at)<180000?'Recently connected':'No recent upload'}</p>
-   <div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof l.summary.traffic?.values?.rx_bytes_delta==='string'?l.summary.traffic.values.rx_bytes_delta:null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
-   {Object.entries(labels).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]:'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'}</span>} {c&&<Button aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
+   <div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof current('traffic')?.rx_bytes_delta==='string'?String(current('traffic')?.rx_bytes_delta):null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
+   {Object.entries(labels).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'}</span>} {c&&<Button aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
    <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
    {structure&&<Structure id={id} revision={String(l.state_revision)}/>}
   </>}</QueryState>
