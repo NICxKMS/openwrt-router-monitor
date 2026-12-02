@@ -280,6 +280,25 @@ v2_emit cpu 20000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 22
         self.assertEqual((self.state/'producer').read_text(),producer)
         self.assertEqual(sorted(json.loads(p.read_text())['seq'] for p in (self.state/'spool').glob('*')),[1,2])
 
+    def test_core_collectors_reject_timed_out_and_oversized_reads(self):
+        self.shell(r"""
+timeout(){
+    case "$*" in *'cpu.awk'*|*'memory.awk'*) return 124;; esac
+    command timeout "$@"
+}
+printf 'old baseline\n' > "$STATE/cpu.previous"
+if v2_capture cpu;then exit 51;fi
+if v2_capture memory;then exit 52;fi
+test ! -e "$STATE/cpu.previous" && test ! -e "$STATE/cpu.json" && test ! -e "$STATE/memory.json" || exit 53
+timeout(){
+    case "$*" in *'cpu.awk'*|*'memory.awk'*) dd if=/dev/zero bs=1024 count=128 2>/dev/null;return $?;; esac
+    command timeout "$@"
+}
+if v2_capture cpu;then exit 54;fi
+if v2_capture memory;then exit 55;fi
+test -z "$(ls -A "$STATE/spool")" || exit 56
+""")
+
     def test_native_core_collectors_produce_v2_envelope(self):
         self.shell(r'''
 v2_capture cpu || exit 23

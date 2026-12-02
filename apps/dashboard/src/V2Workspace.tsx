@@ -5,6 +5,8 @@ import {db,ownerApi} from './lib/client';
 import {useQuery} from './lib/data';
 import {actionError,copyText} from './lib/async';
 import {Button,Card,Input,QueryState} from './components/ui/primitives';
+import {ActionForm,ActionSubmit} from './components/Actions';
+import {streamCodes,type StreamId} from '@nicx/shared/v2/streams';
 import {Brand} from './components/Brand';
 import {PageBoundary} from './components/PageBoundary';
 import {decimalGB} from './lib/v2-format';
@@ -13,7 +15,7 @@ const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({defa
 const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 const V2StructuralDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2StructuralDetail})));
 const History=lazy(()=>import('./components/V2History'));
-const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
+const labels:Record<StreamId,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
 const db2=()=>db!.schema('monitor_v2');
 type Device={id:string;name:string};
@@ -22,8 +24,8 @@ type Live={structure_revision:number;last_active_receipt_at:string|null;summary:
 type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
 type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
 const when=(v:string|null)=>v?formatV2Time(v):'—';
-function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
- const q=useQuery<{detail:unknown}>(async signal=>{const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
+function Detail({id,stream,revision}:{id:string;stream:StreamId;revision:string}){
+ const q=useQuery<{detail:unknown}>(async signal=>{const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',streamCodes[stream]).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></Suspense></QueryState>;
 }
 function LivePanel({id,refresh}:{id:string;refresh:number}){
@@ -38,7 +40,7 @@ function LivePanel({id,refresh}:{id:string;refresh:number}){
   <QueryState {...q}>{!l?<p>Waiting for the router's first registration.</p>:<>
    <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {l.last_active_receipt_at&&Date.now()-Date.parse(l.last_active_receipt_at)<180000?'Recently connected':'No recent upload'}</p>
    <div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof current('traffic')?.rx_bytes_delta==='string'?String(current('traffic')?.rx_bytes_delta):null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
-   {Object.entries(labels).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'}</span>} {c&&<Button aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
+   {(Object.entries(labels) as [StreamId,string][]).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'}</span>} {c&&<Button aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
    <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
    {structure&&<Structure id={id} revision={String(l.structure_revision)}/>}
   </>}</QueryState>
@@ -53,22 +55,22 @@ function Structure({id,revision}:{id:string;revision:string}){
  const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
  return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
 }
-function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'];existing?:Rule;onSaved:()=>void}){
+export function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'];existing?:Rule;onSaved:()=>void}){
  const [draft,setDraft]=useState<Rule>(existing??{metric,enabled:false,threshold:metric==='temperature'?85:90,hysteresis:5,duration_s:60,max_gap_s:120});
- const [busy,setBusy]=useState(false),[error,setError]=useState('');
- async function save(){setBusy(true);setError('');try{await ownerApi('/api/v2/devices/'+id+'/alert-rule',draft,'PUT');onSaved();}catch(e){setError(actionError(e));}finally{setBusy(false);}}
- return <form className="stack" onSubmit={e=>{e.preventDefault();void save();}}>
+ return <ActionForm className="stack" actionKey={'v2:alert-rule:'+id+':'+metric}
+  pending="Saving alert rule…" success="Alert rule saved."
+  onSubmit={async(_form,action)=>{if(draft.hysteresis>draft.threshold)throw new Error('Recovery margin exceeds threshold.');await ownerApi('/api/v2/devices/'+id+'/alert-rule',draft,'PUT',action.signal);action.signal.throwIfAborted();onSaved();}}>
   <h3>{labels[metric]}</h3><label><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/> Enabled</label>
   <div className="two-col">{([['threshold','Threshold',0,metric==='temperature'?200:100],['hysteresis','Recovery margin',0,50],['duration_s','Sustained seconds',0,3600],['max_gap_s','Maximum observation gap (s)',10,600]] as const).map(([key,label,min,max])=><label key={key}>{label}<Input type="number" required min={min} max={max} step={1} value={draft[key]} onChange={e=>setDraft({...draft,[key]:e.currentTarget.valueAsNumber})}/></label>)}</div>
-  <Button type="submit" disabled={busy||draft.hysteresis>draft.threshold}>Save {labels[metric]} rule</Button>{error&&<p role="alert" className="notice danger">{error}</p>}
- </form>;
+  <ActionSubmit disabled={draft.hysteresis>draft.threshold} pendingLabel="Saving alert rule…">Save {labels[metric]} rule</ActionSubmit>
+ </ActionForm>;
 }
 function Alerts({id,refresh}:{id:string;refresh:number}){
  const [rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
  const rules=useQuery<Rule[]>(async signal=>{const r=await db2().from('alert_rules').select('metric,enabled,threshold,hysteresis,duration_s,max_gap_s').eq('device_id',id).abortSignal(signal);return {data:r.data as Rule[]|null,error:r.error};},[id],[rev]);
  const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select('id,metric,opened_at,resolved_at,acknowledged_at,value').eq('device_id',id).order('resolved_at',{ascending:true,nullsFirst:true}).order('opened_at',{ascending:false}).limit(100).abortSignal(signal);return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev]);
  async function ack(incident:string){setBusy(incident);setError('');try{await ownerApi('/api/v2/devices/'+id+'/alerts/'+incident+'/ack');setRev(v=>v+1);}catch(e){setError(actionError(e));}finally{setBusy('');}}
- return <div className="stack"><Card title="Incidents" description="Offline detection is automatic; threshold alerts use valid observations and configured duration."><QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><div key={a.id}><strong>{labels[a.metric]??a.metric}</strong> · {a.resolved_at?'Resolved':'Open'} · {when(a.opened_at)} {a.value!==null&&'· '+a.value.toFixed(1)} {a.acknowledged_at?' · Acknowledged':<Button disabled={!!busy} onClick={()=>void ack(a.id)}>Acknowledge</Button>}</div>)}</QueryState>{error&&<p role="alert">{error}</p>}</Card><Card title="Threshold rules" description="Memory means used percentage; temperature is °C. Unknown measurements do not resolve an incident."><QueryState {...rules}>{(['cpu','memory','temperature'] as const).map(metric=>{const r=rules.data?.find(x=>x.metric===metric);return <RuleEditor key={metric+JSON.stringify(r)} id={id} metric={metric} existing={r} onSaved={()=>setRev(v=>v+1)}/>;})}</QueryState></Card></div>;
+ return <div className="stack"><Card title="Incidents" description="Offline detection is automatic; threshold alerts use valid observations and configured duration."><QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><div key={a.id}><strong>{labels[a.metric as StreamId]??a.metric}</strong> · {a.resolved_at?'Resolved':'Open'} · {when(a.opened_at)} {a.value!==null&&'· '+a.value.toFixed(1)} {a.acknowledged_at?' · Acknowledged':<Button disabled={!!busy} onClick={()=>void ack(a.id)}>Acknowledge</Button>}</div>)}</QueryState>{error&&<p role="alert">{error}</p>}</Card><Card title="Threshold rules" description="Memory means used percentage; temperature is °C. Unknown measurements do not resolve an incident."><QueryState {...rules}>{(['cpu','memory','temperature'] as const).map(metric=>{const r=rules.data?.find(x=>x.metric===metric);return <RuleEditor key={metric+JSON.stringify(r)} id={id} metric={metric} existing={r} onSaved={()=>setRev(v=>v+1)}/>;})}</QueryState></Card></div>;
 }
 type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean};
 function RegistrationCapacity({id}:{id:string}){

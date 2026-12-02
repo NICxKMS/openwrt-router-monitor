@@ -715,13 +715,13 @@ v2_emit_core() {
 v2_pressure_check() {
     [ "$adaptive_sampling" = 1 ] || return 0
     local value=null total=0 available=null queued
-    if timeout 3 awk -v state="$STATE/pressure-cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/pressure-cpu.json";then
+    if (ulimit -f 32 && timeout -k 1 3 awk -v state="$STATE/pressure-cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat) > "$STATE/pressure-cpu.json" 2>/dev/null;then
         value=$(v2_scalar "$STATE/pressure-cpu.json" '@.cpu_pct')
-    fi
-    if timeout 3 awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/pressure-memory.json";then
+    else rm -f "$STATE/pressure-cpu.json" "$STATE/pressure-cpu.previous";fi
+    if (ulimit -f 32 && timeout -k 1 3 awk -f "$LIB/memory.awk" /proc/meminfo) > "$STATE/pressure-memory.json" 2>/dev/null;then
         total=$(v2_scalar "$STATE/pressure-memory.json" '@.mem_total_kb')
         available=$(v2_scalar "$STATE/pressure-memory.json" '@.mem_available_kb')
-    fi
+    else rm -f "$STATE/pressure-memory.json";fi
     if [ "$total" = null ] || [ "$available" = null ];then total=0;fi
     queued=$(timeout 3 du -sk "$STATE/spool") || return 0
     queued=${queued%%[!0-9]*};v2_uint "$queued" || return 0
@@ -733,7 +733,7 @@ v2_capture() {
     [ "$stream" = traffic ] || { v2_clock_at "$source";observation_wall=$observed_at; }
     case "$stream" in
       cpu)
-        awk -v state="$STATE/cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json" || return 1
+        (ulimit -f 32 && timeout -k 1 3 awk -v state="$STATE/cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat) > "$STATE/cpu.json" 2>/dev/null || { rm -f "$STATE/cpu.json" "$STATE/cpu.previous";return 1; }
         value=$(v2_scalar "$STATE/cpu.json" '@.cpu_pct')
         duration=$(v2_scalar "$STATE/cpu.json" '@.window_s');v2_interval "$source" "$duration"
         [ "$start_ms" != null ] || value=null
@@ -742,7 +742,7 @@ v2_capture() {
         read -r frag < "$STATE/cpu.json"
         v2_emit_core cpu "$source" "$start_ms" "$quality" ",\"values\":{\"cpu_pct\":$value,\"load1\":$load}" "\"detail\":{\"cpu\":$frag}" '"detail":{"detail_omitted":"byte_budget"}';;
       memory)
-        awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json" || return 1
+        (ulimit -f 32 && timeout -k 1 3 awk -f "$LIB/memory.awk" /proc/meminfo) > "$STATE/memory.json" 2>/dev/null || { rm -f "$STATE/memory.json";return 1; }
         total=$(v2_scalar "$STATE/memory.json" '@.mem_total_kb');available=$(v2_scalar "$STATE/memory.json" '@.mem_available_kb')
         if [ "$total" = null ] || [ "$total" = 0 ];then total=null;available=null;fi
         [ "$available" != null ] || quality=partial
