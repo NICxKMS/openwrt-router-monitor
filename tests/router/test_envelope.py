@@ -1645,6 +1645,117 @@ print('200',end='')
         self.assertTrue(self.rpc('recover_v2',{})['ok'])
         self.assertEqual(pending.read_bytes(),b'fixture immutable pending')
 
+    def test_confirmed_v2_successor_recovery_preserves_scope_until_commit(self):
+        # Use real tmpfs for the retirement boundary; fixture executables
+        # remain in the original executable temp directory.
+        ram=tempfile.TemporaryDirectory(dir='/dev/shm')
+        self.addCleanup(ram.cleanup)
+        self.state=Path(ram.name)
+        self.env.update(NICX_STATE=str(self.state),NICX_CONFIG_DIR=str(self.state/'config'))
+        config,prior,payload=self.setup_enrollment()
+        old=prior['device_id'];new='11111111-1111-4111-8111-111111111111'
+        endpoint=prior['endpoint'];token='nxd_'+'d'*64
+        prior.update(protocol_version='2',enabled='0')
+        (self.state/'uci.json').write_text(json.dumps(prior))
+        config.chmod(0o700)
+        (config/'token').write_text('nxd_'+'a'*64+'\n'+endpoint+'\n'+old+'\n')
+        active=self.state/'native-v2/active'
+        active.parent.mkdir(mode=0o700);active.mkdir(mode=0o700)
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        manifest=active/'scope'
+        manifest.write_text(f'nicx-native-v2\n{endpoint}\n{old}\n{boot}\n33333333-3333-3333-3333-333333333333\n')
+        manifest.chmod(0o600)
+        spool=active/'spool';spool.mkdir(mode=0o700)
+        pending=spool/'pending-body';pending.write_bytes(b'old immutable batch')
+        self.write_tool('curl', """#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+a=sys.argv[1:]
+root=Path(os.environ['NICX_STATE'])
+(root/'check-called').touch()
+assert a[-1].endswith('/api/v2/credential-check')
+assert json.loads(Path(a[a.index('--data-binary')+1][1:]).read_text())=={'device_id':'11111111-1111-4111-8111-111111111111'}
+Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':os.getenv('NICX_DENY_BIND')!='1','protocol_version':2}))
+print('200',end='')
+""")
+        bind={'endpoint':endpoint,'device_id':new,'token':token}
+        confirmed={**bind,'replace_device_id':old}
+        conflict={'ok':False,'error':'v2_active_scope_conflict'}
+        self.assertEqual(self.rpc('bind_v2',bind),conflict)
+        self.assertEqual(self.rpc('bind_v2',{**bind,'replace_device_id':'33333333-3333-3333-3333-333333333333'}),conflict)
+        (self.state/'uci.json').write_text(json.dumps({**prior,'enabled':'1'}))
+        self.assertEqual(self.rpc('bind_v2',confirmed),conflict)
+        (self.state/'uci.json').write_text(json.dumps(prior))
+        self.assertFalse((self.state/'check-called').exists())
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('bind_v2',confirmed),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.env.pop('NICX_DENY_BIND')
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.env['NICX_UCI_FAULT']='commit'
+        self.assertEqual(self.rpc('bind_v2',confirmed),{'ok':False,'error':'v2_binding_recovery_required'})
+        self.env.pop('NICX_UCI_FAULT')
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertEqual((config/'token').read_text().splitlines(),[token,endpoint,new])
+        self.assertEqual(self.rpc('recover_v2',{}),conflict)
+        # A killed recovery after committing config, before retiring scope,
+        # must preserve predecessor bytes and remain explicitly recoverable.
+        self.env['NICX_UCI_FAULT']='kill_after_commit'
+        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
+        proc=subprocess.run(shell+[str(rpc),'call','recover_v2'],input=json.dumps({'replace_device_id':old})+'\n',
+                            env=self.env,text=True,capture_output=True,timeout=15)
+        self.assertNotEqual(proc.returncode,0)
+        self.env.pop('NICX_UCI_FAULT')
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text())['device_id'],new)
+        self.assertEqual(self.rpc('recover_v2',{}),conflict)
+        # Legacy pending is outside this explicitly confirmed native reset.
+        legacy=self.state/'pending';legacy.write_bytes(b'legacy evidence')
+        result=self.rpc('recover_v2',{'replace_device_id':old})
+        self.assertTrue(result['ok'],result);self.assertTrue(result['scope_replaced'])
+        self.assertFalse(active.exists())
+        self.assertEqual(legacy.read_bytes(),b'legacy evidence')
+        self.assertFalse((self.state/'credential-work').exists())
+        self.assertFalse((self.state/'service-calls').exists())
+        result=self.rpc('recover_v2',{})
+        self.assertTrue(result['ok'],result);self.assertFalse(result['scope_replaced'])
+        self.assertEqual((config/'token').read_text().splitlines(),[token,endpoint,new])
+
+    def test_v2_connection_check_requires_native_binding_and_positive_reply(self):
+        config,prior,payload=self.setup_enrollment()
+        config.chmod(0o700)
+        prior.update(protocol_version='2')
+        (self.state/'uci.json').write_text(json.dumps(prior))
+        token=config/'token';secret='nxd_'+'b'*64
+        bound=secret+'\n'+prior['endpoint']+'\n'+prior['device_id']+'\n'
+        token.write_text(bound)
+        self.write_tool('curl', """#!/usr/bin/env python3
+import os,sys,json
+from pathlib import Path
+a=sys.argv[1:]
+assert not any('nxd_' in x for x in a)
+assert not any('nxd_' in x for x in os.environ.values())
+reply={'ok':os.getenv('NICX_DENY_BIND')!='1','protocol_version':2}
+if os.getenv('NICX_WRONG_TYPE')=='1':reply={'ok':'1','protocol_version':'2'}
+Path(a[a.index('--output')+1]).write_text(json.dumps(reply))
+print('200',end='')
+""")
+        self.assertTrue(self.rpc('test',{})['ok'])
+        self.env['NICX_WRONG_TYPE']='1'
+        self.assertEqual(self.rpc('test',{}),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.env.pop('NICX_WRONG_TYPE')
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('test',{}),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.env.pop('NICX_DENY_BIND')
+        for damaged in (bound+'extra\n',bound.replace(prior['device_id'],'11111111-1111-4111-8111-111111111111')):
+            token.write_text(damaged)
+            self.assertEqual(self.rpc('test',{}),{'ok':False,'error':'credential_missing_or_unsafe_permissions'})
+        token.write_text(bound)
+        for origin in ('https://a.-bad.example','https://a.bad-.example','https://a.'+'b'*64+'.example'):
+            self.assertEqual(self.rpc('bind_v2',{'endpoint':origin,'device_id':prior['device_id'],'token':secret}),
+                             {'ok':False,'error':'invalid_input'})
+
     def test_v2_binding_rechecks_native_scope_under_agent_lock(self):
         config,prior,payload=self.setup_enrollment()
         device='11111111-1111-4111-8111-111111111111'

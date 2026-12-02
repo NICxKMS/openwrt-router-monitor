@@ -1,6 +1,6 @@
 """Real native daemon + verified loopback HTTPS; lost ACK and SIGKILL replay.
 
-Usage: daemon-online-fixture.py [--saturation [--withdraw]] <daemon command...>
+Usage: daemon-online-fixture.py [--rotate | --saturation [--withdraw]] <daemon command...>
        --http <helper command...>
 The helper must be compiled with NV_HTTP_FIXTURE. No real tokens or network.
 Saturation is an opt-in local test requiring at least 700 seconds boot
@@ -27,6 +27,10 @@ import time
 
 saturation = "--saturation" in sys.argv
 withdrawal = "--withdraw" in sys.argv
+rotation = "--rotate" in sys.argv
+if rotation:
+    sys.argv.remove("--rotate")
+    assert not saturation and not withdrawal
 if saturation:
     sys.argv.remove("--saturation")
 if withdrawal:
@@ -42,6 +46,7 @@ STREAMS = ("cpu", "memory", "traffic", "pressure", "temperature", "connectivity"
            "wifi", "sqm", "cake_tins", "process_cpu", "process_memory", "conntrack",
            "routing", "services", "hardware", "filesystem", "agent_health")
 TOKEN = "nxd_" + "a" * 64
+REPLACEMENT = "nxd_" + "b" * 64
 
 with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folder:
     root = Path(folder)
@@ -81,6 +86,8 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
     recovered = []
     consent_off = threading.Event()
     public_after_withdrawal = threading.Event()
+    revoked = threading.Event()
+    rejected = threading.Event()
     lock = threading.Lock()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -89,9 +96,9 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
         def log_message(self, *_args):
             pass
 
-        def reply(self, data):
+        def reply(self, data, status=200):
             raw = json.dumps(data, separators=(",", ":")).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -99,7 +106,8 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
 
         def do_POST(self):
             try:
-                assert self.headers["Authorization"] == "Bearer " + TOKEN
+                auth = self.headers["Authorization"]
+                assert auth in ("Bearer " + TOKEN, "Bearer " + REPLACEMENT)
                 length = int(self.headers["Content-Length"])
                 assert 0 < length <= 80000
                 raw = self.rfile.read(length)
@@ -111,13 +119,18 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                 assert data["schema_version"] == 2
                 producer = data["producer_id"]
                 route = self.path
+                if revoked.is_set() and auth == "Bearer " + TOKEN:
+                    self.reply({"error": "invalid_device_credential"}, 403)
+                    rejected.set()
+                    return
+                assert auth == "Bearer " + (REPLACEMENT if revoked.is_set() else TOKEN)
                 if route == "/api/v2/registration-challenge":
                     return self.reply({"challenge": CHALLENGE})
                 if route == "/api/v2/register":
                     assert data["challenge"] == CHALLENGE
-                    registrations.add(producer)
+                    registrations.add((producer, auth))
                     return self.reply({"schema_version": 2, "active": True, "producer_key": "123"})
-                assert producer in registrations
+                assert (producer, auth) in registrations
                 bid = data["batch_id"]
                 if route == "/api/v2/recover-batch":
                     assert withdrawal and consent_off.is_set()
@@ -287,7 +300,19 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                 conf = root / "config/nicx-telemetry"
                 conf.write_text(conf.read_text().replace(" option logs_enabled '1'", " option logs_enabled '0'"))
                 consent_off.set()
+            if rotation:
+                revoked.set()
             p = launch()
+            if rotation:
+                until(rejected.is_set)
+                until(lambda: status.exists() and json.loads(status.read_text()).get("last_error") == "credentials_rejected")
+                assert pending.read_bytes() == body and not retries and not replayed.is_set()
+                # Test-only credential publication in private fixture tmpfs.
+                next_token = token.with_name("token.next")
+                next_token.touch(mode=0o600)
+                next_token.write_text(REPLACEMENT + "\nhttps://fixture.invalid\n" + DEVICE + "\n")
+                next_token.replace(token)
+                p.send_signal(signal.SIGHUP)
             until(replayed.is_set)
             # Receipt must settle the original pending envelope, not just
             # reach the server. The daemon may have sealed a different one.
@@ -317,7 +342,8 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     "pending_bytes": len(body), "pending_items": count,
                     "overlap": overlap, "withdrawal": withdrawal, "host_process_peak": peak,
                     "emulated": any("qemu" in x for x in daemon_command)}, sort_keys=True))
-            settlement = "exact receipt recovery without private retransmission" if withdrawal else "exact replay"
+            settlement = ("exact receipt recovery without private retransmission" if withdrawal else
+                          "revocation pause, rotated credential registration and exact replay" if rotation else "exact replay")
             print(f"PASS native online daemon: committed lost ACK, SIGKILL, {settlement} ({count} items), same producer, uncertainty and graceful shutdown")
         finally:
             release.set()
