@@ -8,6 +8,7 @@
 #include "connectivity.h"
 #include "hardware.h"
 #include "wifi.h"
+#include "process-memory.h"
 
 #define NV_CORE_MASK ((1u<<NV_PERIODIC_COUNT)-1u)
 /* Borrowed fixed read-only descriptors and trusted local configuration.
@@ -16,7 +17,8 @@ struct nv_driver_sources {
     int proc,zone,netfilter,overlay,tmp;
     const char *clock_proof,*helper,*ubus_socket,*net_class,*proc_path,*credentials;
     struct nv_offload offload;
-    bool adaptive_sampling;
+    bool adaptive_sampling,adguard_enabled;
+    unsigned adguard_port;
     struct nv_probe_config probes;
 };
 struct nv_driver {
@@ -32,6 +34,8 @@ struct nv_driver {
     struct nv_tasks tasks;
     struct nv_hardware hardware;
     struct nv_wifi wifi;
+    struct nv_cgroups cgroups;
+    bool have_cgroups;
     bool external_slow_busy;
     bool have_wifi;
     bool have_hardware;

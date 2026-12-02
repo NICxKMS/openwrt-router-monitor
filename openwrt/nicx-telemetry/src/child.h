@@ -4,7 +4,7 @@
 #include <libubox/uloop.h>
 
 /* Exec-only, fixed-size private collector reply. No untrusted shell or
- * inherited daemon descriptors/environment. The child must not fork. */
+ * inherited daemon descriptors/environment. The helper may only launch a fixed-argv, bounded local reader with its own parent-death fence and reap deadline (WireGuard). No arbitrary descendants. */
 #define NV_CHILD_BYTES 81920u
 struct nv_child;
 typedef void (*nv_child_done)(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len);

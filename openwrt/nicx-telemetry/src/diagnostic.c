@@ -40,8 +40,9 @@ static struct json_object *parse(const char *p,size_t n){
 static struct json_object *system_snapshot(const struct nv_job *token,const void *data,size_t n,uint64_t now){
     if(n!=sizeof(struct nv_hardware))return NULL;
     const struct nv_hardware *h=data;
-    if(h->source_ms<token->slot||h->source_ms>now)return NULL;
-    struct nv_meta m={token->seq,token->revision,h->source_ms,NULL};
+    uint64_t source=h->completed_ms?h->completed_ms:h->source_ms;
+    if(h->source_ms<token->slot||source>now)return NULL;
+    struct nv_meta m={token->seq,token->revision,source,NULL};
     char text[12289];size_t len;
     if(!nv_wire_hardware(&m,h,NULL,text,sizeof text,&len))return NULL;
     struct json_object *v=parse(text,len),*detail=NULL,*status=NULL;

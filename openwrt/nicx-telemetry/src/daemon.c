@@ -226,6 +226,12 @@ static void reload(struct uloop_signal *sig){
         strcmp(d->driver.src.probes.ipv4,next.local.probes.ipv4)||strcmp(d->driver.src.probes.ipv6,next.local.probes.ipv6))){
         if(!nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job)){stop(d,true);return;}
     }
+    if(d->driver.slow_child.active&&d->driver.slow_child.job.code==14&&
+       (d->cfg.local.adguard_enabled!=next.local.adguard_enabled||d->cfg.local.adguard_port!=next.local.adguard_port)){
+        if(!nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job)){stop(d,true);return;}
+    }
+    d->driver.src.adguard_enabled=next.local.adguard_enabled;
+    d->driver.src.adguard_port=next.local.adguard_port;
     d->driver.src.probes=next.local.probes;
     d->driver.src.adaptive_sampling=next.local.adaptive_sampling;
     if(!next.local.adaptive_sampling)d->driver.governor=(struct nv_governor){0};
@@ -274,7 +280,8 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     struct nv_driver_sources src={.proc=dir(p->proc),.zone=dir(p->zone),.netfilter=dir(p->netfilter),
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
         .proc_path=p->proc,.helper=p->capture_helper,.credentials=p->credentials,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
-        .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes};
+        .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes,
+        .adguard_enabled=d.cfg.local.adguard_enabled,.adguard_port=d.cfg.local.adguard_port};
     (void)nv_load_offload(p->config,&src.offload);
     bool loop_ready=!uloop_init(),driver_ready=false,upload_ready=false,signal_ready=false;
     if(!loop_ready)goto done;

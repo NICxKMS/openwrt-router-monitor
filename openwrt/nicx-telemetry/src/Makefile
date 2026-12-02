@@ -8,8 +8,8 @@ HARDEN := -fPIE -fstack-protector-strong
 LINK_HARDEN := -pie -Wl,-z,relro,-z,now
 HEADERS := $(wildcard *.h)
 CORE := core.c readers.c clock.c pressure.c process-cpu.c process-memory.c \
-	service-packages.c routing.c services.c connectivity.c hardware.c qdisc.c
-CAPTURE := capture-main.c qualcomm.c wifi.c package-graph.c $(CORE) \
+	service-packages.c routing.c services.c connectivity.c hardware.c kernel-memory.c qdisc.c
+CAPTURE := adguard.c wireguard.c capture-main.c qualcomm.c wifi.c package-graph.c $(CORE) \
 	discovery.c service-roots.c routing-ubus.c services-ubus.c log-feed.c event.c
 TRANSPORT := http-protocol.c credential.c clock.c
 DAEMON := daemon-main.c daemon.c qualcomm.c diagnostic.c event.c log-reader.c \
@@ -27,7 +27,7 @@ $(OUT)/nicx-daemon: $(DAEMON) $(HEADERS) Makefile | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(HARDEN) $(DAEMON) $(LDFLAGS) $(LINK_HARDEN) -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$@"
 
 $(OUT)/nicx-capture: $(CAPTURE) $(HEADERS) Makefile | $(OUT)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(HARDEN) -DNV_LOG_PARSE_ONLY $(CAPTURE) $(LDFLAGS) $(LINK_HARDEN) -lubus -lubox -lmbedcrypto -lm -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(HARDEN) -DNV_LOG_PARSE_ONLY $(CAPTURE) $(LDFLAGS) $(LINK_HARDEN) -lubus -lubox -lmbedcrypto -ljson-c -lcurl -lm -o "$@"
 
 $(OUT)/nicx-http: http-main.c $(TRANSPORT) $(HEADERS) Makefile | $(OUT)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(HARDEN) http-main.c $(TRANSPORT) $(LDFLAGS) $(LINK_HARDEN) -lcurl -lz -o "$@"

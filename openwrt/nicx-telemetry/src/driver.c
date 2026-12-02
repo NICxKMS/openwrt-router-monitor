@@ -36,6 +36,7 @@ static void reset_baseline(struct nv_driver *d,unsigned code){
     if(code==4)d->have_pressure=false;
     if(code==7)d->have_wifi=false;
     if(code==10)d->have_tasks=false;
+    if(code==11)d->have_cgroups=false;
     if(code==15)d->have_hardware=false;
 }
 static void child_done(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len){
@@ -93,29 +94,30 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
         const struct nv_memory_reply *m=data;source=m->memory.source_ms;
         if(sane_source(job,source)){
             struct nv_meta md=meta(d,job,source,&proof);
-            ok=nv_wire_task_memory(&md,m,d->wire,sizeof d->wire,&n);
+            ok=nv_wire_task_memory_cgroups(&md,m,d->have_cgroups?&d->cgroups:NULL,d->wire,sizeof d->wire,&n);
             if(ok){
                 result=publish(d,job,source,d->slow_publish,n);
+                if(result==NV_START_PUBLISHED){d->cgroups=m->cgroups;d->have_cgroups=m->cgroups.attempted;}
                 if(result==NV_START_PUBLISHED&&job->revision==d->r->state.revision&&
                    !nv_structural_packages(d->q,m,job->revision))result=NV_START_FATAL;
             }
         }else ok=false;
     }else if(ok&&job->code==13&&len==sizeof(struct nv_routing)){
-        const struct nv_routing *r=data;source=r->link_ms;
+        const struct nv_routing *r=data;source=r->completed_ms?r->completed_ms:r->link_ms;
         if(sane_source(job,source)){
             struct nv_meta md=meta(d,job,source,&proof);
             ok=nv_wire_routing(&md,r,d->wire,sizeof d->wire,&n);
             if(ok)result=publish(d,job,source,d->slow_publish,n);
         }else ok=false;
     }else if(ok&&job->code==14&&len==sizeof(struct nv_services)){
-        const struct nv_services *s=data;source=s->source_ms;
+        const struct nv_services *s=data;source=s->completed_ms?s->completed_ms:s->source_ms;
         if(sane_source(job,source)){
             struct nv_meta md=meta(d,job,source,&proof);
             ok=nv_wire_services(&md,s,d->wire,sizeof d->wire,&n);
             if(ok)result=publish(d,job,source,d->slow_publish,n);
         }else ok=false;
     }else if(ok&&job->code==15&&len==sizeof(struct nv_hardware)){
-        const struct nv_hardware *h=data;source=h->source_ms;
+        const struct nv_hardware *h=data;source=h->completed_ms?h->completed_ms:h->source_ms;
         if(sane_source(job,source)){
             struct nv_meta md=meta(d,job,source,&proof);
             ok=nv_wire_hardware(&md,h,d->have_hardware?&d->hardware:NULL,d->wire,sizeof d->wire,&n);
@@ -230,20 +232,23 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         if(!d->src.proc_path||d->src.proc_path[0]!='/')break;
         char path[256];int n=snprintf(path,sizeof path,"%s/net",d->src.proc_path);
         if(n<0||(size_t)n>=sizeof path)break;
-        char *args[]={(char *)d->src.helper,"routing",(char *)d->src.ubus_socket,path,(char *)d->src.net_class,NULL};
+        char *args[]={(char *)d->src.helper,"routing",(char *)d->src.ubus_socket,path,(char *)d->src.net_class,(char *)(d->src.clock_proof?d->src.clock_proof:""),d->r->boot,NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_routing),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 14:{
-        char *args[]={(char *)d->src.helper,"services",(char *)d->src.ubus_socket,"/etc/init.d",NULL};
+        char port[16];int n=snprintf(port,sizeof port,"%u",d->src.adguard_port);
+        if(n<0||(size_t)n>=sizeof port)break;
+        char *args[]={(char *)d->src.helper,"services",(char *)d->src.ubus_socket,"/etc/init.d",
+            d->src.adguard_enabled?"1":"0",port,(char *)(d->src.credentials?d->src.credentials:""),NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_services),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 15:{
         if(!d->src.proc_path||d->src.proc_path[0]!='/')break;
-        char *args[]={(char *)d->src.helper,"hardware",(char *)d->src.proc_path,(char *)d->src.net_class,"/sys/devices/system/cpu/cpufreq",NULL};
+        char *args[]={(char *)d->src.helper,"hardware",(char *)d->src.proc_path,(char *)d->src.net_class,"/sys/devices/system/cpu/cpufreq",(char *)(d->src.credentials?d->src.credentials:""),NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_hardware),child_done,d))return NV_START_ASYNC;
         break;

@@ -15,6 +15,7 @@
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -22,6 +23,7 @@ _Static_assert(sizeof(struct nv_memory_reply)<=NV_CHILD_BYTES,"memory reply exce
 _Static_assert(sizeof(struct nv_tasks)<=NV_CHILD_BYTES,"task reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_links)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
+_Static_assert(sizeof(struct nv_hardware)<=NV_CHILD_BYTES,"hardware reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_wifi)<=NV_CHILD_BYTES,"wifi reply exceeds pipe bound");
 static bool reply(const void *p,size_t len){
     const char *s=p;
@@ -33,11 +35,14 @@ static bool reply(const void *p,size_t len){
     }
     return true;
 }
+static bool reservation_id(void *arg,const char *node,char id[29]){return nv_wifi_reservation_id(arg,node,id);}
 static int directory(const char *p){return open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);}
 #ifndef NV_CAPTURE_NO_UBUS
 bool nv_log_feed(const char *socket_path);
 #endif
 int main(int argc,char **argv){
+    if(argc==3&&!strcmp(argv[1],"provision-salt"))
+        return nv_wifi_provision_salt(argv[2])?0:1;
 #ifndef NV_CAPTURE_NO_UBUS
     if(argc==3&&!strcmp(argv[1],"log-feed"))return nv_log_feed(argv[2])?0:1;
 #endif
@@ -62,14 +67,27 @@ int main(int argc,char **argv){
         if(nv_service_roots(argv[4],proc,&result.roots)&&nv_service_packages(argv[5],&result.roots))
             (void)nv_capture_package_graph(argv[5],&result.roots,&result.graph);
 #endif
-        bool ok=nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result.memory);
+        int cg=directory("/sys/fs/cgroup");
+        bool groups=nv_capture_cgroups(proc,cg,&result.roots,(uint32_t)getppid(),&result.cgroups);
+        if(cg>=0)close(cg);
+        bool ok=groups&&nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result.memory);
         if(proc>=0)close(proc);
         return ok&&reply(&result,sizeof result)?0:1;
     }
-    if(argc==5&&!strcmp(argv[1],"routing")){
+    if((argc==5||argc==7)&&!strcmp(argv[1],"routing")){
         int net=directory(argv[3]),sys=directory(argv[4]);struct nv_routing r={0};
 #ifndef NV_CAPTURE_NO_UBUS
         bool ok=nv_capture_routing(argv[2],net,sys,&r);
+        unsigned budget=4;
+        if(ok&&argc==7)for(unsigned i=0;i<r.reported;i++){
+            struct nv_route_row *row=&r.route[i];
+            if(budget&&row->protocol==nv_route_protocol_code("wireguard")&&(row->flags&(1u<<NV_ROUTE_UP))&&row->device[0]){
+                budget--;nv_wg_capture(row->device,argv[5],argv[6],&row->wg);
+            }
+        }
+        // The routing and link source timestamps remain the original reads;
+        // only the envelope is stamped when the combined capture finishes.
+        if(ok)ok=nv_boot_ms(&r.completed_ms);
 #else
         bool ok=nv_boot_ms(&r.source_ms)&&nv_capture_link_errors(net,sys,&r);
 #endif
@@ -77,12 +95,17 @@ int main(int argc,char **argv){
         if(sys>=0)close(sys);
         return ok&&reply(&r,sizeof r)?0:1;
     }
-    if(argc==4&&!strcmp(argv[1],"services")){
+    if((argc==4||argc==7)&&!strcmp(argv[1],"services")){
         struct nv_services s={0};
 #ifndef NV_CAPTURE_NO_UBUS
         int init=directory(argv[3]);
         bool ok=nv_capture_services(argv[2],init,&s);
         if(init>=0)close(init);
+        if(ok&&argc==7){
+            char *end=NULL;errno=0;unsigned long port=strtoul(argv[5],&end,10);
+            if((strcmp(argv[4],"0")&&strcmp(argv[4],"1"))||errno||!end||*end||port>UINT32_MAX)return 2;
+            ok=nv_adguard_capture(!strcmp(argv[4],"1"),(unsigned)port,argv[6],&s.dns)&&nv_boot_ms(&s.completed_ms);
+        }
 #else
         bool ok=nv_boot_ms(&s.source_ms);
 #endif
@@ -97,9 +120,20 @@ int main(int argc,char **argv){
         if(net>=0)close(net);
         return ok&&reply(&result,sizeof result)?0:1;
     }
-    if(argc==5&&!strcmp(argv[1],"hardware")){
+    if((argc==5||argc==6)&&!strcmp(argv[1],"hardware")){
         int proc=directory(argv[2]),net=directory(argv[3]),freq=directory(argv[4]);struct nv_hardware result;
         bool ok=nv_capture_hardware(proc,net,freq,&result);
+        if(ok){
+            static char scratch[NV_PROC_SCRATCH_MAX];
+            int block=directory("/sys/block"),dt=directory("/sys/firmware/devicetree/base");
+            char salt[65]={0};
+            bool have=nv_wifi_load_salt(argc==6?argv[5]:"/etc/nicx-telemetry",salt);
+            nv_kmem_capture(proc,block,dt,scratch,sizeof scratch,have?reservation_id:NULL,salt,&result.memory);
+            volatile char *wipe=salt;for(size_t i=0;i<sizeof salt;i++)wipe[i]=0;
+            if(block>=0)close(block);
+            if(dt>=0)close(dt);
+            ok=nv_boot_ms(&result.memory_ms);result.completed_ms=result.memory_ms;
+        }
         if(proc>=0)close(proc);
         if(net>=0)close(net);
         if(freq>=0)close(freq);

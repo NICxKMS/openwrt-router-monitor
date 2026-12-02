@@ -1,6 +1,7 @@
 #ifndef NICX_HARDWARE_H
 #define NICX_HARDWARE_H
 #include "pressure.h"
+#include "kernel-memory.h"
 #define NV_IRQ_MAX 24u
 #define NV_IRQ_CPUS 8u
 #define NV_CT_EVENTS 9u
@@ -13,8 +14,9 @@ struct nv_ct_events {bool available,complete;unsigned rows;struct nv_value count
 struct nv_steer_row {char name[16],queue[16],mask[129];bool tx;};
 struct nv_freq_row {uint32_t id;struct nv_value value[3];};
 struct nv_hardware {
-    uint64_t source_ms;
+    uint64_t source_ms,completed_ms,memory_ms;
     struct nv_irq_capture irq;
+    struct nv_kernel_memory memory;
     struct nv_ct_events ct;
     bool steering_ok;
     unsigned steering_seen,steering_count,freq_count;
