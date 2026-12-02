@@ -11,7 +11,7 @@ permissions:
 jobs:
   verify:
     name: Required repository checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -19,15 +19,17 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.22.1
+          node-version: 24.23.0
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+      - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
       - run: python3 -B -m unittest discover -s scripts/tests -v
       - run: pnpm preflight && pnpm test && pnpm typecheck
-      - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev
+      - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev libcurl4-openssl-dev zlib1g-dev openssl
       - run: sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
       - run: echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
+      - run: pnpm test:native
       - run: pnpm test:router
         env:
           NICX_BUSYBOX: /usr/bin/busybox
@@ -43,16 +45,30 @@ jobs:
         run: node tests/router/luci-browser.cjs
       - name: V2 embedded database and targeted tests
         run: pnpm test:v2
-      - name: Install native PostgreSQL test binaries
-        run: sudo apt-get install -y postgresql-16
+      - name: Install native PostgreSQL 17 test binaries
+        run: |
+          set -euo pipefail
+          # Ubuntu 26.04 ships PostgreSQL 18; use the official signed PGDG
+          # repository to match the deployed Supabase major version.
+          candidate=$(apt-cache policy postgresql-17 | awk '/Candidate:/ {print $2}')
+          if [[ -z "$candidate" || "$candidate" == "(none)" ]]; then
+            key="$RUNNER_TEMP/pgdg.asc"
+            curl --fail --silent --show-error --location --retry 3 --max-time 60 https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$key"
+            fingerprint=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" {print $10; exit}')
+            test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+            sudo install -D -m 0644 "$key" /etc/apt/keyrings/nicx-pgdg.asc
+            printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/nicx-pgdg.asc] https://apt.postgresql.org/pub/repos/apt resolute-pgdg main' | sudo tee /etc/apt/sources.list.d/nicx-pgdg.list >/dev/null
+            sudo apt-get update
+          fi
+          sudo apt-get install -y postgresql-17 postgresql-client-17
       - name: V2 native transaction races (private socket-only fixture)
         run: |
           set -eu
-          "$NICX_PG_BIN/postgres" --version
+          "$NICX_PG_BIN/postgres" --version | grep -E '^postgres \(PostgreSQL\) 17\.'
           pnpm test:v2:postgres
         env:
-          NICX_PG_BIN: /usr/lib/postgresql/16/bin
-          NICX_PG_SHARE: /usr/share/postgresql/16
+          NICX_PG_BIN: /usr/lib/postgresql/17/bin
+          NICX_PG_SHARE: /usr/share/postgresql/17
       - name: V2 browser and accessibility fixture
         run: pnpm test:browser:v2
       - run: pnpm build

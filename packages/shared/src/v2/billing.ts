@@ -26,6 +26,6 @@ export const monthlyUsageSchema=z.object({
  mode:z.enum(['calendar_month','billing_cycle']),scope:trafficScopeSchema.default('combined'),start_date:z.string(),end_date:z.string(),
  start_at:z.iso.datetime({offset:true}),end_at:z.iso.datetime({offset:true}),
  previous_start_date:z.string(),timezone:z.string(),billing_start_day:z.number().int().min(1).max(31),
- quota_gb:z.number().int().positive().max(100000).nullable().optional(),policy_revision:z.string(),current:usageTotalsSchema,previous:usageTotalsSchema,
-});
+ quota_gb:z.number().int().positive().max(100000).nullable().optional(),policy_revision:z.string(),policy_scope:trafficScopeSchema.default('combined'),current:usageTotalsSchema,previous:usageTotalsSchema,
+}).refine(v=>v.policy_scope==='combined'||v.policy_scope===v.scope,{message:'Mismatched billing policy scope'});
 export type UsageTotals=z.infer<typeof usageTotalsSchema>;

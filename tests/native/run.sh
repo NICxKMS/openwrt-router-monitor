@@ -1,0 +1,182 @@
+#!/bin/bash
+# Local/CI host checks; optional AArch64 cross-runtime checks with an
+# explicitly supplied verified SDK, target development staging and root.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+repo="$PWD"
+src="$repo/openwrt/nicx-telemetry/src"
+tests="$repo/tests/native"
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
+san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
+cc=${CC:-gcc}
+export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+export UBSAN_OPTIONS=halt_on_error=1
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
+"$out/foundation"
+"$cc" "${flags[@]}" "${san[@]}" "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
+"$out/governor"
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch"
+"$out/dispatch"
+runtime_sources=("$src/schedule.c" "$src/dispatch.c" "$src/clock.c" "$src/runtime.c" "$tests/runtime-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${runtime_sources[@]}" -o "$out/runtime"
+"$out/runtime"
+"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision"
+"$out/revision"
+"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$tests/core-test.c" -lm -o "$out/core"
+"$out/core"
+"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers"
+"$out/readers"
+# Host json-c headers are required in CI. A locally extracted matching
+# development package may be supplied without a global installation.
+if [[ -n ${NICX_HOST_JSON_C_INCLUDE:-} || -n ${NICX_HOST_JSON_C_LIB:-} ]]; then
+  : "${NICX_HOST_JSON_C_INCLUDE:?host json-c include directory required}" "${NICX_HOST_JSON_C_LIB:?host json-c library required}"
+  json_flags=(-isystem "$NICX_HOST_JSON_C_INCLUDE")
+  json_libs=("$NICX_HOST_JSON_C_LIB")
+else
+  if ! pkg-config --exists json-c; then echo 'Install host libjson-c-dev or supply NICX_HOST_JSON_C_INCLUDE/LIB.' >&2; exit 2; fi
+  read -r -a json_flags <<< "$(pkg-config --cflags json-c)"
+  read -r -a json_libs <<< "$(pkg-config --libs json-c)"
+fi
+wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
+"$out/wire" > "$out/items.jsonl"
+node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/pressure-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
+"$out/pressure" > "$out/pressure.jsonl"
+node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
+spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
+"$out/spool" > "$out/spool.json"
+node --import tsx "$tests/spool-validate.mts" < "$out/spool.json"
+# Pinned libubox built by scripts/build-test-jshn.sh (same CI prerequisite).
+: "${NICX_HOST_UBOX_PREFIX:=${NICX_TEST_STAGING:-}}"
+: "${NICX_HOST_UBOX_PREFIX:?set host libubox prefix}"
+loop_sources=("$src/pressure.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/core-wire.c" "$src/readers.c" "$src/loop.c" "$tests/loop-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
+timeout 10 "$out/loop"
+child_sources=("$src/child.c" "$src/schedule.c" "$tests/child-test.c")
+"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
+timeout 10 "$out/child"
+capture_sources=("$src/capture-main.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c")
+"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS "${capture_sources[@]}" -o "$out/capture"
+driver_sources=("$src/governor.c" "$src/driver.c" "$src/child.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/loop.c" "$tests/driver-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${driver_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
+timeout 15 "$out/driver" "$out/capture" > "$out/driver.json"
+node --import tsx "$tests/driver-validate.mts" < "$out/driver.json"
+# libcurl/zlib transport is isolated from the collector event loop.
+if [[ -n ${NICX_HOST_CURL_INCLUDE:-} || -n ${NICX_HOST_CURL_LIB:-} ]]; then
+  : "${NICX_HOST_CURL_INCLUDE:?host libcurl headers required}" "${NICX_HOST_CURL_LIB:?host libcurl library required}"
+  curl_flags=(-isystem "$NICX_HOST_CURL_INCLUDE")
+  curl_libs=("$NICX_HOST_CURL_LIB")
+else
+  if ! pkg-config --exists libcurl; then echo 'Install host libcurl development headers or supply NICX_HOST_CURL_INCLUDE/LIB.' >&2; exit 2; fi
+  read -r -a curl_flags <<< "$(pkg-config --cflags libcurl)"
+  read -r -a curl_libs <<< "$(pkg-config --libs libcurl)"
+fi
+http_common=("$src/http-protocol.c" "$src/credential.c" "$src/clock.c")
+http_sources=("$src/http-main.c" "${http_common[@]}")
+sender_sources=("$src/sender.c" "${http_common[@]}" "$tests/http-test.c")
+recovery_sources=("$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$src/control-wire.c" "$src/retry.c" "$tests/recovery-test.c")
+upload_sources=("$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/core.c" "$src/core-wire.c" "$src/pressure.c" "$src/readers.c" "$src/schedule.c" "$tests/upload-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -DNV_HTTP_FIXTURE "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-helper"
+# Compile the actual production helper without fixture-only options too.
+"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-production"
+"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${sender_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/http-test"
+bash "$tests/http-fixture.sh" host "$out/http-test" "$out/http-helper"
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
+"$out/recovery"
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
+bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
+if [[ ${1:-} == --target ]]; then
+  : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
+  hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$tests/config-loop.c" -luci -lubox -o "$out/config-target"
+  em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:/usr/lib)
+  "${em[@]}" "$out/foundation-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor-target"
+  "${em[@]}" "$out/governor-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch-target"
+  "${em[@]}" "$out/dispatch-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "${runtime_sources[@]}" -o "$out/runtime-target"
+  "${em[@]}" "$out/runtime-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision-target"
+  "${em[@]}" "$out/revision-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/core.c" "$tests/core-test.c" -lm -o "$out/core-target"
+  "${em[@]}" "$out/core-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers-target"
+  "${em[@]}" "$out/readers-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${wire_sources[@]}" -ljson-c -lm -o "$out/wire-target"
+  "${em[@]}" "$out/wire-target" > "$out/items-target.jsonl"
+  node --import tsx "$tests/wire-validate.mts" < "$out/items-target.jsonl"
+  cmp "$out/items.jsonl" "$out/items-target.jsonl"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${pressure_sources[@]}" -ljson-c -lm -o "$out/pressure-target"
+  "${em[@]}" "$out/pressure-target" > "$out/pressure-target.jsonl"
+  node --import tsx "$tests/pressure-validate.mts" < "$out/pressure-target.jsonl"
+  cmp "$out/pressure.jsonl" "$out/pressure-target.jsonl"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${spool_sources[@]}" -ljson-c -lm -o "$out/spool-target"
+  "${em[@]}" "$out/spool-target" > "$out/spool-target.json"
+  node --import tsx "$tests/spool-validate.mts" < "$out/spool-target.json"
+  cmp "$out/spool.json" "$out/spool-target.json"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/discovery.c" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/discovery-test.c" -lubus -lubox -o "$out/discovery-target"
+  if [[ -n ${NICX_TARGET_UBUSD:-} || -n ${NICX_TARGET_UBUSD_LIBDIR:-} ]]; then
+    bash "$tests/discovery-fixture.sh" "$out/discovery-target"
+  else
+    echo 'SKIP private ubusd integration (set NICX_TARGET_UBUSD and NICX_TARGET_UBUSD_LIBDIR)'
+  fi
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${loop_sources[@]}" -ljson-c -lubox -lm -o "$out/loop-target"
+  timeout 10 "${em[@]}" "$out/loop-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${child_sources[@]}" -lubox -o "$out/child-target"
+  timeout 10 "${em[@]}" "$out/child-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${capture_sources[@]}" "$src/discovery.c" -lubus -lubox -o "$out/capture-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]}" -lubox -ljson-c -lm -o "$out/driver-target"
+  printf '#!/bin/sh\nexec "%s" -cpu cortex-a53 -L "%s" -E LD_LIBRARY_PATH=/lib:/usr/lib "%s" "$@"\n' "$NICX_QEMU" "$NICX_TARGET_ROOT" "$out/capture-target" > "$out/helper-target"
+  chmod 700 "$out/helper-target"
+  timeout 15 "${em[@]}" "$out/driver-target" "$out/helper-target" > "$out/driver-target.json"
+  node --import tsx "$tests/driver-validate.mts" < "$out/driver-target.json"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_HTTP_FIXTURE "${http_sources[@]}" -lcurl -lz -o "$out/http-helper-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${http_sources[@]}" -lcurl -lz -o "$out/http-production-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${sender_sources[@]}" -lubox -o "$out/http-test-target"
+  bash "$tests/http-fixture.sh" target "$out/http-test-target" "$out/http-helper-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${recovery_sources[@]}" -ljson-c -lm -o "$out/recovery-target"
+  "${em[@]}" "$out/recovery-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${upload_sources[@]}" -lubox -ljson-c -lm -o "$out/upload-target"
+  bash "$tests/http-fixture.sh" target "$out/upload-target" "$out/http-helper-target" upload
+  node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
+  python3 - "$out" <<'PY'
+from pathlib import Path
+import os,sys
+p=Path(sys.argv[1])
+base=b"""config telemetry 'main'
+ option v2_cpu_points '5'
+ option v2_cpu_publish '60'
+ option v2_wifi_enabled '0'
+ option v2_memory_sample '17'
+ option v2_memory_publish '71'
+"""
+cases={'good':base,'reload':base.replace(b"points '5'",b"points '6'"),
+ 'bad-count':base+b" option v2_hardware_points '720'\n",
+ 'bad-oversize':base+b'#'+b'a'*16384,'bad-nul':base+b'\0',
+ 'bad-list':base+b" list v2_hardware_points '3'\n",
+ 'bad-overflow':base+b" option v2_hardware_publish '42949672960'\n",
+ 'bad-empty':b'', 'bad-negative':base+b" option v2_hardware_publish '-1'\n",
+ 'bad-leadingzero':base+b" option v2_hardware_publish '0300'\n",
+ 'bad-section':base.replace(b"telemetry 'main'",b"other 'main'")}
+for name,data in cases.items():
+ d=p/name;d.mkdir();(d/'nicx-telemetry').write_bytes(data)
+d=p/'bad-symlink';d.mkdir();(d/'nicx-telemetry').symlink_to(p/'good/nicx-telemetry')
+d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
+(p/'good'/'firewall').write_text("config defaults\n option flow_offloading '1'\n")
+(p/'reload'/'firewall').write_text("config defaults\n option flow_offloading 'invalid'\n list flow_offloading_hw '1'\n")
+
+PY
+  timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
+else
+  if [[ $# != 0 ]]; then echo 'Usage: run.sh [--target]' >&2; exit 2; fi
+  node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule"
+fi

@@ -7,6 +7,8 @@ import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '
 import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
 import {trafficScopeSchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
+import type { NotificationTransport } from './v2-notifications';
+import {createV2TelegramTransport} from './v2-telegram';
 import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
 
 const credentialRevision=z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v=>BigInt(v)<=9223372036854775807n);
@@ -50,7 +52,7 @@ function verifyReceipt(body:BatchV2,value:unknown){
 /** Experimental routes, disabled unless explicitly enabled on an isolated
  * deployment. They inherit the parent app's transport/origin/rate middleware.
  * No V1 route falls back to V2 or vice versa. */
-export function v2Routes(fetcher:Fetcher){
+export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTransport){
  const app=new Hono<{Bindings:Env}>();
  app.use('*',async(c,next)=>{
   if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
@@ -127,6 +129,53 @@ export function v2Routes(fetcher:Fetcher){
    await db.v2Rpc('confirm_device_erase',{p_owner:owner.id,p_device:device,p_challenge:body.challenge,p_expected:body.expected_revision}));
   if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
   return c.json(reply);
+ });
+ app.post('/devices/:id/prepare-history-erase',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  parsed(z.object({}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({device_id:z.uuid(),scope:z.literal('history'),challenge:z.uuid(),revision:credentialRevision,expires_at:z.iso.datetime({offset:true})}).strict(),
+   await db.v2Rpc('prepare_history_erase',{p_owner:owner.id,p_device:device}));
+  if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.post('/devices/:id/erase-history',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({scope:z.literal('history'),challenge:z.uuid(),expected_revision:credentialRevision,confirmation:z.uuid()}).strict(),await readJson(c.req.raw,4096));
+  if(body.confirmation!==device)throw new ApiError(400,'validation_failed');
+  const reply=backendReply(z.object({ok:z.literal(true),device_id:z.uuid(),scope:z.literal('history'),retention_epoch:credentialRevision}).strict(),
+   await db.v2Rpc('confirm_history_erase',{p_owner:owner.id,p_device:device,p_challenge:body.challenge,p_expected:body.expected_revision}));
+  if(reply.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ const retainedCount=z.number().int().min(0).max(256);
+ const notificationStatus=z.object({
+  device_id:z.uuid(),enabled:z.boolean(),revoked:z.boolean(),
+  suppressed_count:z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v=>BigInt(v)<=9223372036854775807n),
+  observed_at:z.iso.datetime({offset:true}),retained_limit:z.literal(256),
+  retained:retainedCount,pending:retainedCount,leased:retainedCount,
+  provider_accepted:retainedCount,failed_or_unconfirmed:retainedCount,
+ }).strict().refine(v=>v.retained===v.pending+v.leased+v.provider_accepted+v.failed_or_unconfirmed);
+ async function readNotificationStatus(db:Database,owner:string,device:string){
+  const status=backendReply(notificationStatus,await db.v2Rpc('notification_status',{p_owner:owner,p_device:device}));
+  if(status.device_id!==device)throw new ApiError(503,'invalid_backend_response');
+  // Explicit V2 transport only; legacy configuration never routes V2 data.
+  const transport=notificationTransport??createV2TelegramTransport(db.env,fetcher);
+  return {...status,delivery_available:!status.revoked&&transport?.ownerId===owner};
+ }
+ app.get('/devices/:id/notifications',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  return c.json(await readNotificationStatus(db,owner.id,parsed(z.uuid(),c.req.param('id'))));
+ });
+ app.put('/devices/:id/notifications',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const {enabled}=parsed(z.object({enabled:z.boolean()}).strict(),await readJson(c.req.raw,1024));
+  await db.v2Rpc('set_notification_enabled',{p_owner:owner.id,p_device:device,p_enabled:enabled});
+  // Read the actual result, including a concurrent owner update. Do not
+  // return an invented preference when the commit or reply is uncertain.
+  return c.json(await readNotificationStatus(db,owner.id,device));
  });
  app.put('/devices/:id/alert-rule',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
@@ -265,12 +314,12 @@ export function v2Routes(fetcher:Fetcher){
   const owner=await db.user(bearer(c.req.header('Authorization')));
   const device=parsed(z.uuid(),c.req.param('id'));
   const body=parsed(z.object({
-   expected_revision:z.string().regex(/^(0|[1-9][0-9]{0,17})$/),
+   expected_revision:z.string().regex(/^(0|[1-9][0-9]{0,17})$/),scope:trafficScopeSchema.optional(),
    start_day:z.number().int().min(1).max(31),
    timezone:z.string().min(1).max(128),quota_gb:z.number().int().min(1).max(100000).nullable().optional(),
   }).strict(),await readJson(c.req.raw,4096));
   const result=await db.v2Rpc('set_billing_policy',{
-   p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,...(body.quota_gb!==undefined?{p_quota_gb:body.quota_gb}:{}),
+   p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,...(body.quota_gb!==undefined?{p_quota_gb:body.quota_gb}:{}),...(body.scope?{p_scope:body.scope}:{}),
   });
   if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
   return c.json(result);

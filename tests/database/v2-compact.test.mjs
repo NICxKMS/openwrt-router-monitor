@@ -1330,3 +1330,112 @@ test('shared receipt/block index retains detail-free observations and hides expi
  assert.deepEqual(await send(mixed),ack);
  assert.deepEqual(await send(plain),plainAck);
 });
+
+// Fixed synthetic rich-history fixtures.
+const wifi=(radios,available=true)=>({wifi:{available,interfaces_complete:true,radios},wifi_uptime_s:120});
+const radio=(name,signal,busy)=>({
+ name,stations_available:signal!==undefined,clients:[],
+ ...(signal!==undefined?{stations:1,signal_samples:1,signal_avg_dbm:signal}:{}),
+ survey:busy!==undefined?{frequency:5180,window_s:30,interval_busy_pct:busy}:{}
+});
+const probe=(available,reachable,latency)=>({
+ connectivity:{ipv4:{
+  observation_uptime_s:120,available,
+  ...(available?{reachable,packets_sent:2,packets_received:reachable?2:0,loss_pct:reachable?0:100,...(latency===undefined?{}:{latency_ms:latency})}:{reason:'probe_failed_or_incomplete'})
+ }},connectivity_uptime_s:120
+});
+const psi=(scope,avg10)=>({resource:'memory',scope,avg10,avg60:null,avg300:null,total_usec:10000,delta_usec:1000,interval_pct:0.1});
+const pressure=(some,full)=>({memory_activity:{uptime_s:120,window_s:30,vm:[],slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:null,free_kb:null},psi:[psi('some',some),psi('full',full)],zram:[]},softnet:{uptime_s:120,window_s:30,cores:[],softirq:[],invalid_rows:0,omitted_rows:0},source_uptime_s:120});
+const queue=(interfaceName,handle,peak,avg,kind='cake')=>({kind,interface:interfaceName,handle,attachment:'root',bytes:'1000',packets:'10',drops:'0',overlimits:'0',requeues:'0',backlog_bytes:'0',backlog_packets:'0',ecn_marks:null,bandwidth_bps:27000000,rate_mode:'limited',capacity_estimate_bps:null,max_tin_avg_delay_ms:avg,max_tin_peak_delay_ms:peak});
+const sqm=(qdiscs)=>({qdisc_status:qdiscs===null?'unavailable':'observed',qdiscs,qdisc_uptime_s:120});
+const conntrack=(count,max)=>({firewall:{conntrack_count:count,conntrack_max:max,flow_offloading:null,flow_offloading_hw:null},source_uptime_s:120});
+const fixtureCases=[
+ {stream:'pressure',code:4,status:'partial',detail:pressure(0,2.5),expected:[0,2.5]},
+ {stream:'pressure',code:4,status:'partial',detail:pressure(null,0),expected:[null,0]},
+ {stream:'pressure',code:4,status:'unavailable',detail:{collection_failure:true},expected:[null,null]},
+ {stream:'connectivity',code:6,status:'valid',detail:probe(true,true,0),expected:[0,100]},
+ {stream:'connectivity',code:6,status:'partial',detail:probe(true,false,undefined),expected:[null,0]},
+ {stream:'connectivity',code:6,status:'unavailable',detail:probe(false,undefined,undefined),expected:[null,null]},
+ {stream:'connectivity',code:6,status:'skipped',detail:{connectivity:{reason:'optional probes disabled'},connectivity_uptime_s:120},expected:[null,null]},
+ {stream:'wifi',code:7,status:'valid',detail:wifi([radio('wlan0',-45,0),radio('wlan1',-70,85)]),expected:[-70,85]},
+ {stream:'wifi',code:7,status:'partial',detail:wifi([radio('wlan0',undefined,85)]),expected:[null,85]},
+ {stream:'wifi',code:7,status:'partial',detail:wifi([radio('wlan0',-70,undefined)]),expected:[-70,null]},
+ {stream:'wifi',code:7,status:'valid',detail:wifi([]),expected:[null,null]},
+ {stream:'wifi',code:7,status:'unavailable',detail:wifi([],false),expected:[null,null]},
+ {stream:'sqm',code:8,status:'partial',detail:sqm([queue('wan','1:',3,1),queue('ifb','2:',8,2),queue('lan','3:',50,45,'fq_codel')]),expected:[8,2]},
+ {stream:'sqm',code:8,status:'partial',detail:sqm([]),expected:[null,null]},
+ {stream:'sqm',code:8,status:'unavailable',detail:sqm(null),expected:[null,null]},
+ {stream:'conntrack',code:12,status:'valid',detail:conntrack(0,100),expected:[0,0]},
+ {stream:'conntrack',code:12,status:'valid',detail:conntrack(120,100),expected:[120,120]},
+ {stream:'conntrack',code:12,status:'partial',detail:conntrack(7,0),expected:[7,null]},
+ {stream:'conntrack',code:12,status:'partial',detail:conntrack(null,100),expected:[null,null]},
+ {stream:'conntrack',code:12,status:'unavailable',detail:conntrack(null,null),expected:[null,null]}
+];
+
+test('rich projections preserve independent fields, zero, missing and bounded identities',async()=>{
+ const codes={valid:1,partial:2,unavailable:3,unsupported:4,skipped:5};
+ for(const c of fixtureCases){
+  const [r]=await q('select * from monitor_v2.rich_history_gauges($1,$2,$3::jsonb)',[c.code,codes[c.status],JSON.stringify(c.detail)]);
+  assert.deepEqual([r.gauge,r.secondary],c.expected,c.stream+':'+c.status);
+ }
+ for(const detail of [null,{}, {wifi:{available:true,radios:'bad'}},{wifi:{available:true,radios:Array(5).fill(radio('wlan0',-70,10))}}]){
+  const [r]=await q('select * from monitor_v2.rich_history_gauges(7,1,$1::jsonb)',[JSON.stringify(detail)]);
+  assert.deepEqual([r.gauge,r.secondary],[null,null]);
+ }
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ await assert.rejects(q("select * from monitor_v2.rich_history_gauges(7,1,'{}')"),/permission denied/);
+});
+test('rich accepted observations accumulate once across all UTC tiers, including missing detail',async()=>{
+ const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'rich history fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ const make=items=>envelope(items,{device_id:d,boot_id:b,producer_id:g});
+ await register(make([]),key);
+ const send=async batch=>(await q('select monitor_v2.ingest($1,$2::jsonb) result',[key,JSON.stringify(batch)]))[0].result;
+ const batch=make([item('wifi',1,10000,{detail:wifi([radio('wlan0',-70,0)])}),item('wifi',2,20000,{status:'partial',detail:wifi([radio('wlan0',undefined,80)])}),item('wifi',3,30000,{status:'unavailable',detail:{}}),item('pressure',1,10000,{detail:pressure(0,2.5)}),item('connectivity',1,10000,{detail:probe(true,true,10)}),item('sqm',1,10000,{detail:sqm([queue('wan','1:',8,2)])}),item('conntrack',1,10000,{detail:conntrack(120,100)})]);
+ const ack=await send(batch);assert.ok(ack.items.every(x=>x.status==='stored'),JSON.stringify(ack));
+ assert.deepEqual(await send(batch),ack);
+ const rows=await q('select resolution,stream_id,sum(sample_count)::int n,sum(valid_status_count)::int valid,sum(gauge_count)::int gc,sum(secondary_count)::int sc,sum(gauge_sum)::float8 gs,sum(secondary_sum)::float8 ss from monitor_v2.metric_rollups where device_id=$1 group by resolution,stream_id order by resolution,stream_id',[d]);
+ assert.equal(rows.length,25);
+ for(const row of rows.filter(x=>x.stream_id===7))assert.deepEqual([row.n,row.valid,row.gc,row.sc,row.gs,row.ss],[3,1,1,2,-70,80]);
+ const before=JSON.stringify(rows);
+ assert.deepEqual(await send(batch),ack);
+ assert.equal(JSON.stringify(await q('select resolution,stream_id,sum(sample_count)::int n,sum(valid_status_count)::int valid,sum(gauge_count)::int gc,sum(secondary_count)::int sc,sum(gauge_sum)::float8 gs,sum(secondary_sum)::float8 ss from monitor_v2.metric_rollups where device_id=$1 group by resolution,stream_id order by resolution,stream_id',[d])),before);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ const r=(await q("select monitor_v2.rollup_history($1,'wifi','hour',date_trunc('hour',now(),'UTC')-interval '1 hour',date_trunc('hour',now(),'UTC')+interval '1 hour') result",[d]))[0].result;
+ assert.equal(r.rows.reduce((sum,x)=>sum+x.sample_count,0),3);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(q("select monitor_v2.rollup_history($1,'wifi','hour',date_trunc('hour',now(),'UTC')-interval '1 hour',date_trunc('hour',now(),'UTC')+interval '1 hour')",[d]),/device not owned/);
+});
+
+test('independent uplink policies inherit defaults, isolate revisions and preserve ledgers',async()=>{
+ const d=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'scoped policy fixture')",[d,owner]);
+ await q("insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)",[d,key]);
+ const edit=async(scope,revision,day,zone,quota,who=owner)=>(await q("select monitor_v2.set_billing_policy($1,$2,$3,$4,$5,$6,$7) result",[who,d,revision,day,zone,quota,scope]))[0].result;
+ const read=async(scope,revision=null,reference=null)=>(await q("select monitor_v2.monthly_usage_summary($1,'billing_cycle',coalesce($2::timestamptz,clock_timestamp()),$3,$4) result",[d,reference,revision,scope]))[0].result;
+ assert.equal((await edit('combined',0,8,'Asia/Kolkata',250)).revision,'1');
+ let usb=await read('usbwan');
+ assert.equal(usb.billing_start_day,8);assert.equal(usb.policy_scope,'combined');assert.equal(usb.quota_gb,null);
+ assert.equal((await edit('usbwan',1,25,'America/New_York',75)).revision,'2');
+ assert.equal((await edit('wan',1,15,'UTC',100)).revision,'3');
+ assert.equal((await edit('combined',1,9,'Asia/Kolkata',300)).revision,'4');
+ assert.equal((await edit('wan',3,15,'UTC',100)).revision,'3');
+ assert.deepEqual([(await read('wan')).billing_start_day,(await read('wan')).quota_gb],[15,100]);
+ assert.deepEqual([(await read('usbwan')).billing_start_day,(await read('usbwan')).timezone,(await read('usbwan')).quota_gb],[25,'America/New_York',75]);
+ assert.equal((await read('combined')).billing_start_day,9);
+ assert.equal((await read('usbwan',1)).billing_start_day,8);
+ assert.equal((await read('usbwan',1)).quota_gb,null);
+ assert.equal((await read('wan',0)).policy_revision,'0');
+ await assert.rejects(read('wan',2),/unknown billing revision/);
+ await assert.rejects(edit('wan',1,10,'UTC',null),/revision conflict/);
+ await assert.rejects(edit('lan',4,10,'UTC',null),/invalid billing policy/);
+ await assert.rejects(edit('usbwan',2,10,'UTC',null,other),/device not owned/);
+ assert.equal((await q("select count(*)::int n from monitor_v2.billing_policies where device_id=$1",[d]))[0].n,4);
+ assert.equal((await q("select count(*)::int n from monitor_v2.traffic_bucket_sets where device_id=$1",[d]))[0].n,0);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await read('usbwan')).policy_scope,'usbwan');
+ await assert.rejects(edit('usbwan',2,10,'UTC',null),/permission denied/);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(read('usbwan'),/device not owned/);
+});

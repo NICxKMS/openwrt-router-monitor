@@ -1,15 +1,22 @@
 import { Database, type Env, type Fetcher } from './db';
 import { redact } from '@nicx/shared';
+import {drainV2Notifications,v2NotificationQueue,type NotificationTransport} from './v2-notifications';
+import {createV2TelegramTransport} from './v2-telegram';
 
 interface Notification {id:string;attempts:number;device_id:string;owner_id:string;message:string;severity:string;event:string}
-export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
+export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTransport?:NotificationTransport):Promise<void>{
   const db=new Database(env,fetcher);
   // Hosted production runs this independently via pg_cron. Other environments
   // retain the existing fallback unless their own scheduler is verified.
   if(env.DATABASE_CRON_OWNS_MAINTENANCE!=='1')await db.rpc('maintenance');
   let v2Error:unknown;
   if(env.EXPERIMENTAL_V2==='1'){
-    try{await db.v2Rpc('maintenance',{});}catch(error){v2Error=error;}
+    try{
+      await db.v2Rpc('maintenance',{});
+      // At most seven additional subrequests: claim, two authorizations,
+      // sends and completions. Never inherit the legacy V1 destination.
+      await drainV2Notifications(v2NotificationQueue(db),notificationTransport??createV2TelegramTransport(env,fetcher));
+    }catch(error){v2Error=error;}
   }
   let notificationError:unknown;
   // Do not lease messages when no delivery destination is configured.

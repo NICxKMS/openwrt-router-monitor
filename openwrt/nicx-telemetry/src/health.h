@@ -1,0 +1,18 @@
+#ifndef NICX_HEALTH_H
+#define NICX_HEALTH_H
+#include "core-wire.h"
+#include "runtime.h"
+#include "spool.h"
+
+struct nv_health {
+    uint32_t coverage[NV_STREAM_COUNT][NV_LOSS_REASONS];
+    uint32_t local_loss,skipped,rejected,uncertain;
+    uint64_t queue_kb;
+    bool session_gap,adaptive;
+};
+/* Combine disjoint scheduler and spool ledgers exactly once. */
+bool nv_health_snapshot(const struct nv_runtime *r,const struct nv_spool *q,bool adaptive,
+    struct nv_health *out);
+bool nv_wire_health(const struct nv_meta *meta,const struct nv_health *h,const char *session,
+    char *out,size_t cap,size_t *len);
+#endif

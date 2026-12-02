@@ -719,6 +719,23 @@ class PostgreSQLRaces(unittest.TestCase):
         self.sql(rpc('reclaim',self.device,5000))
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={d}"),'32768')
 
+    def test_scoped_billing_compare_and_swap_and_revision_order(self):
+        owner,device=self.owner,self.device
+        edit=lambda revision,day,zone,quota,scope:rpc('set_billing_policy',owner,device,revision,day,zone,quota,scope)
+        self.assertEqual(json.loads(self.sql(edit(0,8,'Asia/Kolkata',250,'combined')))['revision'],'1')
+        # Unrelated scopes may both override the same inherited revision.
+        first,second=self.race(edit(1,15,'UTC',100,'wan'),edit(1,25,'America/New_York',75,'usbwan'))
+        self.assertEqual([json.loads(first)['revision'],json.loads(second)['revision']],['2','3'])
+        # Two conflicting edits of one scope cannot both commit.
+        self.race(edit(2,16,'UTC',101,'wan'),edit(2,17,'UTC',102,'wan'),error='billing policy revision conflict')
+        self.assertEqual(json.loads(self.sql(edit(1,9,'Asia/Kolkata',300,'combined')))['revision'],'5')
+        for scope,day,quota,revision in [('combined',9,300,'5'),('wan',16,101,'4'),('usbwan',25,75,'3')]:
+            data=json.loads(self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(owner)};select monitor_v2.monthly_usage_summary({literal(device)},'billing_cycle',now(),null,{literal(scope)})",role=False))
+            self.assertEqual((data['billing_start_day'],data['quota_gb'],data['policy_revision'],data['policy_scope']),(day,quota,revision,scope))
+        pinned=json.loads(self.sql(f"select monitor_v2.monthly_usage_summary({literal(device)},'billing_cycle',now(),1,'usbwan')"))
+        self.assertEqual((pinned['billing_start_day'],pinned['quota_gb'],pinned['policy_scope']),(8,None,'combined'))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.billing_policies where device_id={literal(device)}"),'5')
+
     def test_exhausted_device_successor_is_atomic_idempotent_and_never_resurrects(self):
         d,b=literal(self.device),literal(self.boot)
         successor=uid();replacement=uuid.uuid4().hex+uuid.uuid4().hex
@@ -727,6 +744,8 @@ class PostgreSQLRaces(unittest.TestCase):
         batch=self.batch();ack=json.loads(self.sql(self.ingest(batch)))
         self.sql(f"insert into monitor_v2.producers(device_id,boot_id,producer_id) select {d},{b},gen_random_uuid() from generate_series(1,32767)")
         self.sql(rpc('set_billing_policy',self.owner,self.device,0,8,'Asia/Kolkata',250))
+        self.sql(rpc('set_billing_policy',self.owner,self.device,1,25,'UTC',75,'usbwan'))
+        self.sql(rpc('set_billing_policy',self.owner,self.device,1,15,'Asia/Kolkata',100,'wan'))
         self.sql(rpc('set_alert_rule',self.owner,self.device,'cpu',True,85,5,60,120))
         self.sql(rpc('set_notification_enabled',self.owner,self.device,True))
         self.sql(rpc('create_successor',uid(),self.device,1,successor,replacement),error='device not owned')
@@ -744,7 +763,7 @@ class PostgreSQLRaces(unittest.TestCase):
         self.sql(rpc('change_credential',self.owner,self.device,'c'*64),error='retired device cannot reactivate')
         self.sql(rpc('create_successor',self.owner,self.device,1,uid(),'e'*64),error='device already has successor')
         s=literal(successor)
-        self.assertEqual(self.sql(f"select start_day||':'||timezone||':'||quota_gb from monitor_v2.billing_policies where device_id={s}"),'8:Asia/Kolkata:250')
+        self.assertEqual(self.sql(f"select string_agg(scope||':'||start_day||':'||timezone||':'||quota_gb,',' order by scope) from monitor_v2.billing_policies where device_id={s}"),'combined:8:Asia/Kolkata:250,usbwan:25:UTC:75,wan:15:Asia/Kolkata:100')
         self.assertEqual(self.sql(f"select enabled from monitor_v2.alert_rules where device_id={s} and metric='cpu'"),'t')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_enabled where device_id in ({d},{s})"),'0')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_unallocated where device_id={s}"),'0')
@@ -894,7 +913,10 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual({f['name'] for f in functions if f['owner']},{
             'stream_code','stream_name','tier_span','tier_bucket_end','tier_cutoff','billing_bounds',
             'traffic_summary','monthly_usage_summary','current_structure','diagnostic_status',
-            'raw_history','rollup_history','observation_detail','diagnostic_result'})
+            'raw_history','rollup_history','observation_detail','diagnostic_result','device_export_page'})
+        exports=[f for f in functions if f['name']=='device_export_page']
+        self.assertEqual([(f['signature'],f['definer'],f['owner'],f['service']) for f in exports],
+                         [('uuid, text, jsonb, jsonb, integer',False,True,False)])
         self.assertEqual(self.sql("select has_schema_privilege('anon','monitor_v2','USAGE'),has_schema_privilege('authenticated','monitor_v2','CREATE')"),'f|f')
         self.assertEqual(self.sql("""select has_column_privilege('authenticated','monitor_v2.receipts','fingerprint','SELECT'),
             has_column_privilege('authenticated','monitor_v2.receipts','disposition','SELECT'),
@@ -932,4 +954,3 @@ class PostgreSQLRaces(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
-

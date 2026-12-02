@@ -177,11 +177,11 @@ begin
   -- Seed default billing calendar from a validated router timezone only
   -- when no owner policy exists. Later zone changes are explicit edits.
   insert into monitor_v2.billing_policies(device_id,revision,start_day,timezone,effective_at)
-  select p_device,1,1,v.payload->>'zone',p_received
+  select p_device,(select coalesce(max(revision),0)+1 from monitor_v2.billing_policies where device_id=p_device),1,v.payload->>'zone',p_received
   from monitor_v2.structural_latest l join monitor_v2.structural_versions v on v.id=l.structural_id
   where l.device_id=p_device and l.kind='timezone' and l.commit_revision=p_commit
    and exists(select 1 from pg_timezone_names where name=v.payload->>'zone')
-   and not exists(select 1 from monitor_v2.billing_policies where device_id=p_device)
+   and not exists(select 1 from monitor_v2.billing_policies where device_id=p_device and scope='combined')
   on conflict(device_id,revision) do nothing;
   insert into monitor_v2.collector_latest(device_id,stream_id,producer_key,seq,source_ms,interval_start_ms,observed_at,effective_at,clock_quality,status,policy_revision,commit_revision,values_json,detail)
   select distinct on(o.stream_id) p_device,o.stream_id,o.producer_key,o.seq,o.source_ms,o.interval_start_ms,o.observed_at,o.effective_at,o.clock_quality,o.status,o.policy_revision,p_commit,

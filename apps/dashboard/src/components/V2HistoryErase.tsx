@@ -1,0 +1,54 @@
+import {useLayoutEffect,useRef,useState} from 'react';
+import {ownerApi} from '../lib/client';
+import {actionError} from '../lib/async';
+import {Button,Input} from './ui/primitives';
+
+type Intent={device_id:string;scope:'history';challenge:string;revision:string;expires_at:string};
+const positive=(v:unknown):v is string=>typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v)&&BigInt(v)<=9223372036854775807n;
+function validIntent(v:unknown,id:string):v is Intent{
+ if(!v||typeof v!=='object')return false;
+ const i=v as Intent;
+ return i.device_id===id&&i.scope==='history'&&typeof i.challenge==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(i.challenge)&&positive(i.revision)&&typeof i.expires_at==='string'&&Number.isFinite(Date.parse(i.expires_at));
+}
+export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:string;name:string;disabled:boolean;onLock:(v:boolean)=>void;onRefresh:()=>void}){
+ const [intent,setIntent]=useState<Intent|null>(null),[confirmation,setConfirmation]=useState(''),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const opener=useRef<HTMLButtonElement>(null),panel=useRef<HTMLElement>(null),restore=useRef(false);
+ useLayoutEffect(()=>{if(restore.current){restore.current=false;opener.current?.focus();}else if(intent&&!busy)panel.current?.focus();},[intent,busy]);
+ async function prepare(){
+  if(busy||disabled)return;
+  setBusy(true);setError('');setNotice('');onLock(true);
+  try{
+   const v:unknown=await ownerApi('/api/v2/devices/'+id+'/prepare-history-erase',{});
+   if(!validIntent(v,id))throw new Error('History deletion confirmation was not received for this device.');
+   setIntent(v);setConfirmation('');setUncertain(false);
+  }catch(e){setError(actionError(e));onLock(false);}finally{setBusy(false);}
+ }
+ function close(){restore.current=true;setIntent(null);setConfirmation('');setUncertain(false);onLock(false);}
+ async function erase(){
+  if(!intent||confirmation!==id||busy)return;
+  if(!uncertain&&Date.parse(intent.expires_at)<=Date.now()){setError('This confirmation has expired. Cancel it and review a new confirmation.');return;}
+  setBusy(true);setError('');
+  try{
+   const v=await ownerApi('/api/v2/devices/'+id+'/erase-history',{scope:'history',challenge:intent.challenge,expected_revision:intent.revision,confirmation});
+   if(v.ok!==true||v.device_id!==id||v.scope!=='history'||!positive(v.retention_epoch))throw new Error('History deletion was not confirmed.');
+   close();setNotice('Telemetry history was deleted at the confirmed boundary. Exact billing, device access and alert records were retained. New uploads may now appear.');onRefresh();
+  }catch(e){setError(actionError(e));setUncertain(true);}finally{setBusy(false);}
+ }
+ return <section className="stack" aria-label="Delete telemetry history only">
+  <h3>Delete telemetry history only</h3>
+  <p className="small muted">Permanently clears retained measurements, logs, diagnostics, structural snapshots, live collector details and chart rollups. Keeps this router, credentials, billing totals, alert records, notification settings and replay protection. Export first and stop the router agent to avoid new uploads during deletion. Previously unaccepted queued data may still arrive later. This is not secure physical disk wiping.</p>
+  {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing history deletion…':'Review history deletion'}</button>}
+  {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm history deletion" className="notice warn">
+   <p>Delete telemetry history for <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Billing and device access will remain.</p>
+   <p className="small">Confirmation expires {new Date(intent.expires_at).toLocaleString()}.</p>
+   <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
+    <label>Type the full device ID to confirm history deletion <Input value={confirmation} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirmation(e.target.value)}/></label>
+    <Button type="submit" variant="destructive" disabled={busy||uncertain||confirmation!==id}>Permanently delete telemetry history</Button>
+   </form>
+   {uncertain&&<><p role="status">Deletion is not confirmed. Retry the exact same confirmation to recover a committed result without deleting newer uploads again.</p><Button disabled={busy} onClick={()=>void erase()}>Retry history deletion confirmation</Button></>}
+   <Button disabled={busy} onClick={()=>{close();setError('');if(uncertain){setNotice('Previous history deletion may have committed. Review current history before another deletion.');onRefresh();}}}>{uncertain?'Discard unconfirmed history deletion':'Cancel history deletion'}</Button>
+  </section>}
+  {notice&&<p role="status">{notice}</p>}
+  {error&&<p role="alert" className="notice danger">{error}</p>}
+ </section>;
+}

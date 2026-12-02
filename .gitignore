@@ -20,3 +20,8 @@ supabase/.temp/
 artifacts/*.png
 *.pem
 *.key
+
+# Private local engineering coordination and working records
+/AGENTS.local.md
+/docs/v2-*.md
+/docs/v2-agents/

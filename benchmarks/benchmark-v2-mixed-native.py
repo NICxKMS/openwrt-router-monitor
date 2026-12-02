@@ -197,7 +197,7 @@ def vacuum_stats():
       from pg_stat_user_tables where schemaname='monitor_v2'""",role=False))
 
 
-def populate_horizons(device, owner, scopes, expected, rolling=False):
+def populate_horizons(device, owner, scopes, expected, rolling=False, rich=False):
     """Size-only historical fixture on the *same* database as the ingest run.
 
     Older missing quarter-hours and rollups are populated directly. This
@@ -300,8 +300,25 @@ def populate_horizons(device, owner, scopes, expected, rolling=False):
       cross join lateral generate_series(date_trunc(res,now(),'UTC')-age::interval,date_trunc(res,now(),'UTC'),step::interval) at
       cross join unnest(array[1,2,3,5]) sid
       on conflict do nothing""",role=False)
+    core_allocation=allocation()
+    if rich:
+        H.sql(f"""insert into monitor_v2.metric_rollups(
+            device_id,stream_id,resolution,bucket,commit_revision,sample_count,valid_status_count,
+            gauge_min,gauge_max,gauge_sum,gauge_count,secondary_min,secondary_max,secondary_sum,secondary_count,
+            cpu_duration_ms,cpu_weighted_sum,rx_sum,tx_sum,rx_count,tx_count,rx_interval_ms,tx_interval_ms)
+          select {d},sid,res,at,(select coalesce(max(id),0) from monitor_v2.receipts),60,40,
+            g,g,g*45,45,h,h,h*30,30,0,0,0,0,0,0,0,0
+          from (values ('hour','30 days','1 hour'),('day','180 days','1 day'),
+             ('week','2 years','1 week'),('month','5 years','1 month'),('year','10 years','1 year')) t(res,age,step)
+          cross join lateral generate_series(date_trunc(res,now(),'UTC')-age::interval,date_trunc(res,now(),'UTC'),step::interval) at
+          cross join (values (4,0.5,0.1),(6,12,100),(7,-70,20),(8,3,1),(12,45,0.25)) g(sid,g,h)
+          on conflict do nothing""",role=False)
     run_sql(['vacuum (analyze);'],role=False)
     after=allocation()
+    if rich:
+        print(json.dumps({'type':'rich-horizon-allocation','before':core_allocation,'after':after,
+          'rich_rows':json.loads(H.sql("select jsonb_object_agg(stream_id,n) from (select stream_id,count(*) n from monitor_v2.metric_rollups where stream_id in (4,6,7,8,12) group by stream_id)t")),
+          'note':'synthetic missing older buckets; whole database allocation includes vacuum effects'}),flush=True)
     queries={}
     horizon_from="date_bin(interval '15 minutes',now()-interval '400 days','2000-01-01 UTC'::timestamptz)" if rolling else "date_trunc('day',now(),'UTC')-interval '399 days'"
     for scope,totals in expected.items():
@@ -494,9 +511,39 @@ def project_stress(device,owner,token,base):
                       'measurements':measurements,'scope':'additional devices have copied historical billing/rollups; ceiling metadata is pathological fixture, not actual hosted quota or five full live devices'}),flush=True)
 
 
+def rich_fixture_values(item):
+    """Independent reference for the known, validated fixture wire shapes."""
+    if item['status'] not in ('valid','partial'):return None,None
+    d=item.get('detail',{})
+    name=item['stream']
+    if name=='pressure':
+        psi=d.get('memory_activity',{}).get('psi',[])
+        def gauge(scope):
+            rows=[x for x in psi if x['resource']=='memory' and x['scope']==scope]
+            return rows[0]['avg10'] if len(rows)==1 else None
+        return gauge('some'),gauge('full')
+    if name=='connectivity':
+        probe=d.get('connectivity',{}).get('ipv4',{})
+        if not probe.get('available'):return None,None
+        return probe.get('latency_ms') if probe.get('reachable') else None, 100 if probe.get('reachable') else 0 if probe.get('reachable') is False else None
+    if name=='wifi':
+        w=d.get('wifi',{})
+        if not w.get('available'):return None,None
+        signals=[x['signal_avg_dbm'] for x in w.get('radios',[]) if x.get('stations_available') and x.get('signal_samples',1)>0 and 'signal_avg_dbm' in x]
+        busy=[x['survey']['interval_busy_pct'] for x in w.get('radios',[]) if x.get('survey',{}).get('window_s',0)>0 and 'interval_busy_pct' in x['survey']]
+        return min(signals,default=None),max(busy,default=None)
+    if name=='sqm':
+        if d.get('qdisc_status')!='observed':return None,None
+        qs=[x for x in d.get('qdiscs',[]) if x['kind']=='cake']
+        return tuple(max((q[k] for q in qs if q.get(k) is not None),default=None) for k in ('max_tin_peak_delay_ms','max_tin_avg_delay_ms'))
+    f=d.get('firewall',{});count=f.get('conntrack_count');limit=f.get('conntrack_max')
+    return count,100*count/limit if count is not None and limit else None
+
+
 def run(args,cohorts,label):
     device,owner,token=(cohorts[0][0][x] for x in ('device','owner','token'))
     expected={s:[0,0] for s in ('combined','wan','usbwan')[:args.uplinks+1]}
+    rich_expected=Counter();rich_values={name:[[],[]] for name in ('pressure','connectivity','wifi','sqm','conntrack')}
     H.setUpClass()
     try:
         if args.fast_autovac:
@@ -514,6 +561,7 @@ def run(args,cohorts,label):
            'relations':json.loads(H.sql("""select jsonb_object_agg(relname,reloptions)
             from pg_class c join pg_namespace n on n.oid=c.relnamespace
             where n.nspname='monitor_v2' and relname in ('observations','receipts','observation_blocks')""",role=False))}),flush=True)
+        rich=H.sql("select to_regprocedure('monitor_v2.rich_history_gauges(integer,integer,jsonb)') is not null",role=False)=='t'
         set_clock(cohorts[0][0]['epoch'])
         H.sql(f"insert into auth.users values({lit(owner)});insert into monitor_v2.devices values({lit(device)},{lit(owner)},'mixed benchmark');"
               f"insert into monitor_v2.credentials(device_id,token_hash) values({lit(device)},{lit(token)})",role=False)
@@ -564,6 +612,11 @@ def run(args,cohorts,label):
                 else:lines.append(reset+';')
                 lines += [r'\timing on',ingest(batch,token)+';',r'\timing off']
                 for item in batch['items']:
+                    if item['stream'] in rich_values:
+                        rich_expected[item['stream']]+=1
+                        if rich:
+                            for field,value in enumerate(rich_fixture_values(item)):
+                                if value is not None:rich_values[item['stream']][field].append(value)
                     if item['stream']!='traffic' or item['values']['rx_bytes_delta'] is None:
                         continue
                     for scope,values in [('combined',item['values']),*item['detail']['uplinks'].items()]:
@@ -657,16 +710,34 @@ def run(args,cohorts,label):
             assert first_pruned
             if not args.clocked or args.ages[0]<8:assert json.loads(H.sql(ingest(first_batch,token)))==first_ack
             else:assert json.loads(H.sql(ingest(batches[0],token)))==replies[0]
+        if rich and args.ages[0]<29:
+            for name,code in [('pressure',4),('connectivity',6),('wifi',7),('sqm',8),('conntrack',12)]:
+                rows=json.loads(H.sql(f"""select jsonb_agg(t) from (select resolution,sum(sample_count) n,
+                    sum(gauge_count) gc,sum(secondary_count) sc,sum(gauge_sum) gs,sum(secondary_sum) ss,
+                    min(gauge_min) gmin,max(gauge_max) gmax,min(secondary_min) smin,max(secondary_max) smax
+                    from monitor_v2.metric_rollups where device_id={lit(device)} and stream_id={code} group by resolution)t"""))
+                assert {r['resolution'] for r in rows}=={'hour','day','week','month','year'},(name,rows)
+                for r in rows:
+                    assert r['n']==rich_expected[name],(name,r,rich_expected)
+                    for prefix,values in zip(('g','s'),rich_values[name]):
+                        assert r[prefix+'c']==len(values),(name,r,prefix,len(values))
+                        assert math.isclose(r[prefix+'s'],math.fsum(values),rel_tol=1e-10,abs_tol=1e-8),(name,r,prefix)
+                        assert r[prefix+'min']==min(values,default=None) and r[prefix+'max']==max(values,default=None),(name,r,prefix)
+            print(json.dumps({'type':'rich-ingest-counts','variant':label,'expected':rich_expected,'all_five_tiers_match':True,'independent_numeric_count_sum_extrema_match':True}),flush=True)
         if args.stress:
             bounded_event_stress(device,owner,token,info,batches)
             registration_growth(device)
-        if args.full_horizons:populate_horizons(device,owner,list(expected),expected,args.rolling)
+        if args.full_horizons:populate_horizons(device,owner,list(expected),expected,args.rolling,rich)
         if args.rolling and args.full_horizons:
             # Repeated realistic chart windows after all tiers exist.
             d=lit(device)
             queries={}
             for tier,span in [('hour','30 days'),('day','180 days'),('week','2 years'),('month','5 years'),('year','10 years')]:
                 queries[tier]=f"select monitor_v2.rollup_history({d},'cpu',{lit(tier)},date_trunc({lit(tier)},now()-interval '{span}','UTC'),date_trunc({lit(tier)},now(),'UTC')+monitor_v2.tier_span({lit(tier)}))"
+            if rich:
+                for stream in ('pressure','connectivity','wifi','sqm','conntrack'):
+                    for tier,span in [('hour','30 days'),('day','180 days'),('week','2 years'),('month','5 years'),('year','10 years')]:
+                        queries[f'{stream}_{tier}']=f"select monitor_v2.rollup_history({d},{lit(stream)},{lit(tier)},date_trunc({lit(tier)},now()-interval '{span}','UTC'),date_trunc({lit(tier)},now(),'UTC')+monitor_v2.tier_span({lit(tier)}))"
             queries['raw']=f"select monitor_v2.raw_history({d},'cpu',now()-interval '1 hour',now(),400)"
             queries['billing_month']=f"select monitor_v2.traffic_summary({d},date_trunc('month',now(),'UTC')-interval '1 month',date_trunc('month',now(),'UTC'),'combined')"
             # Fixed three rounds; no selective removal of slow samples.
