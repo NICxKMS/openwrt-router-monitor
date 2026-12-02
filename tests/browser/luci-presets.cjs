@@ -40,13 +40,14 @@ async function main(){
    }
    const rpc={declare:({method})=>(...args)=>{
     window.fixture.calls.push(method);
+    if(window.fixture.conflict&&['enroll','set_token','bind_v2','recover_v2'].includes(method))return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
     if(method==='status'&&window.fixture.holdStatus)return new Promise(resolve=>window.fixture.releaseStatus=resolve);
     if(method==='status')return window.fixture.status?Promise.resolve(window.fixture.status):Promise.reject(Error('offline'));
     if(method==='snapshot'&&window.fixture.snapshotFailure)return Promise.resolve({ok:false,error:'snapshot_too_large'});
     if(method==='snapshot')return Promise.resolve({ok:true,kind:args[0],request_id:'fixture-request',state:'queued',boot_id:'fixture',requested_uptime_s:1000});
     return Promise.resolve({ok:true});
    }};
-   const uci={get:(_c,_s,k)=>saved[k],set:(_c,_s,k,v)=>{window.fixture.writes.push([k,v]);saved[k]=v;},load:()=>Promise.resolve(),changes:()=>Promise.resolve(window.fixture.changes||{})};
+   const uci={unload:()=>{},get:(_c,_s,k)=>saved[k],set:(_c,_s,k,v)=>{window.fixture.writes.push([k,v]);saved[k]=v;},load:()=>Promise.resolve(),changes:()=>Promise.resolve(window.fixture.changes||{})};
    let modal;
    const ui={showModal:(title,children)=>{modal=E('dialog',{},[E('h3',{},title),...children]);document.body.append(modal);modal.showModal();},hideModal:()=>{modal?.remove();}};
    const poll={add:fn=>window.fixture.poll=fn};
@@ -103,6 +104,40 @@ async function main(){
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.saved)),initialSaved);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  // Start fresh so the guard is tested independently of draft gating.
+  await page.evaluate(async()=>{window.fixture.conflict=true;await window.fixture.render();});
+  await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Connection',exact:true}).click();
+  await page.getByText('Enrollment and credential recovery',{exact:true}).click();
+  const conflict=/The retained native producer journal does not match this connection/;
+  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
+  await page.getByText(conflict).waitFor();
+  await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
+  let dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Existing device ID').fill('10000000-0000-4000-8000-000000000001');
+  await dialog.getByLabel('Replacement V2 token').fill('nxd_'+'a'.repeat(64));
+  await dialog.getByRole('button',{name:'Verify and bind'}).click();
+  await dialog.getByText(conflict).waitFor();
+  assert.equal(await dialog.getByLabel('Replacement V2 token').inputValue(),'');
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  await page.getByRole('button',{name:'Replace rotated credential'}).click();
+  dialog=page.getByRole('dialog');
+  await dialog.getByLabel('New device credential').fill('nxd_'+'b'.repeat(64));
+  await dialog.getByRole('button',{name:'Replace credential',exact:true}).click();
+  await dialog.getByText(conflict).waitFor();
+  assert.equal(await dialog.getByLabel('New device credential').inputValue(),'');
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  await page.getByRole('button',{name:'Re-enroll router (new identity)'}).click();
+  dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Telemetry protocol').selectOption('2');
+  await dialog.getByLabel('One-use enrollment token').fill('nxe_'+'c'.repeat(64));
+  await dialog.getByLabel('Device name').fill('Fixture router');
+  page.once('dialog',d=>d.accept());
+  await dialog.getByRole('button',{name:'Enroll',exact:true}).click();
+  await dialog.getByText(conflict).waitFor();
+  assert.equal(await dialog.getByLabel('One-use enrollment token').inputValue(),'');
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.saved)),initialSaved);
   await page.evaluate(async()=>{window.fixture.readOnly=true;await window.fixture.render();});
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
@@ -111,7 +146,7 @@ async function main(){
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
   assert.deepEqual(errors,[]);
-  console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, read-only/V1 and reflow PASS');
+  console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, read-only/V1 and reflow PASS');
   await page.close();
  }
  } finally {await browser.close();}

@@ -36,6 +36,7 @@ function actionError(error) {
         transport_failed: _('Upload transport failed; retrying without changing the pending body.'),
         v2_use_dashboard_diagnostics: _('For V2, request snapshots from the dashboard after enabling local consent.'),
         v2_binding_recovery_required: _('The verified credential was saved but configuration was not committed. Use Recover saved V2 binding; do not create another device.'),
+        v2_active_scope_conflict: _('The retained native producer journal does not match this connection, or its identity cannot be verified. Keep the journal. Recover or rotate the existing device binding if it matches; a different identity requires an explicit reviewed migration. Do not delete local state or keep retrying enrollment.'),
         v2_binding_unavailable: _('No usable saved V2 binding. Rotate the selected device token in the dashboard and use Bind existing V2 device.'),
         v2_binding_verification_failed: _('V2 credential verification failed. Check the origin, device ID and replacement token. Nothing was changed.'),
         local_log_consent_changed: _('Private log upload was stopped after saved logging consent changed.'),
@@ -229,7 +230,7 @@ function makeNativeHealthPanel(){
 function makeStatusPanel(initial,config) {
     var title=E('h3',{},''), detail=E('p',{},''), freshness=E('p',{'class':'nicx-muted'},''), serviceState=E('p',{'class':'nicx-muted nicx-service-state'},'');
     var banner=E('div',{'class':'nicx-health'},[serviceState,E('div',{'role':'status','aria-live':'polite'},[title,detail]),freshness]);
-    var labels={stateBudget:_('V2 state allocation / target'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations'),last:_('Last acknowledged upload'),queue:_('RAM queue'),sample:_('Effective sample interval'),upload:_('Effective upload interval'),drops:_('Dropped items / log occurrences'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
+    var labels={stateBudget:_('Local state allocation / configured limit (subset)'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations'),last:_('Last acknowledged upload'),queue:_('RAM queue'),sample:_('Effective sample interval'),upload:_('Effective upload interval'),drops:_('Dropped items / log occurrences'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
     var cells={};
     function grid(keys){return E('dl',{'class':'nicx-status-grid'},keys.map(function(key){
         cells[key]=E('dd',{},'—');return E('div',{'class':'nicx-status-cell'},[E('dt',{},labels[key]),cells[key]]);
@@ -237,7 +238,7 @@ function makeStatusPanel(initial,config) {
     var primary=grid(['last','queue','sample','upload']);
     var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('RAM queue occupancy')});
     var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
-    var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown.'))]);
+    var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
     function update(s){
         var h=healthState(s,config), now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
         s=s||{};
@@ -446,7 +447,7 @@ return view.extend({
         o = s.taboption('privacy', form.Flag, 'logs_enabled', _('Export redacted system logs'));o.rmempty = false;
         o = s.taboption('privacy', form.ListValue, 'log_severity', _('Log threshold'));o.depends('logs_enabled','1');o.retain=true;
         [['0',_('Emergency')],['1',_('Alert')],['2',_('Critical')],['3',_('Error')],['4',_('Warning')],['5',_('Notice')],['6',_('Information')],['7',_('Debug')]].forEach(function(item) {o.value(item[0],item[1]);});
-        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('Requires permission here and in the dashboard. Cached summaries, installed packages or explicit Qualcomm read-only hardware snapshots. No arbitrary files, commands or debugfs changes.'));o.rmempty = false;
+        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('V2 also requires the separate local dashboard-request opt-in below. Requires permission here and in the dashboard. Cached summaries, installed packages or explicit Qualcomm read-only hardware snapshots. No arbitrary files, commands or debugfs changes.'));o.rmempty = false;
         o = s.taboption('privacy', form.Flag, 'v2_remote_diagnostics', _('Allow V2 dashboard diagnostic requests'), _('Requires Allow requested snapshots above; only fixed read-only snapshot types.'));o.default='0';o.depends('protocol_version','2');
         o = s.taboption('probes', form.Flag, 'probes_enabled', _('Optional internet reachability checks'), _('Two bounded IPv4/IPv6 and gateway pings plus a fixed DNS lookup every 30 seconds. ICMP filtering can look like packet loss.'));o.rmempty = false;
         o = s.taboption('probes', form.Value, 'probe_ipv4', _('IPv4 probe address'));o.datatype = 'ip4addr';o.depends('probes_enabled','1');o.retain=true;
@@ -479,12 +480,12 @@ return view.extend({
                 E('p',{},_('Daily item charge: %s at protocol caps; %s using local fixture sizes. Charged JSON bytes include conservative punctuation overhead, not HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.').format(mb(preview.charge),mb(preview.fixtureCharge))),
                 E('p',{},_('Batch lower bounds assuming immediate sends at each aligned deadline: %s at caps; %s at fixture sizes. %s cap-sized deadlines require multiple batches. Not a request forecast: real sizes, packing, heartbeat coalescing, retries, splits and backoff change results.').format(preview.capBatches,preview.fixtureBatches,preview.splitDeadlines)),
                 E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with fixture sizes (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
-                E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state: %s / %s; not a forecast or current free memory.').format(kib(allocation),kib(limit))),
+                E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state allocation: %s / %s configured limit; this tmpfs/status subset is not total RAM or a forecast.').format(kib(allocation),kib(limit))),
                 E('p',{},saved.invalid.length?_('Stored configuration has invalid schedules; no comparison available.'):_('Stored configuration: %s planned points/day. Draft difference: %s points/day. Stored settings may include unapplied changes; neither estimate proves the running schedule.').format(saved.attempts,(delta>0?'+':'')+delta)),
                 E('p',{},_('Reference sizes are three shell V2 WSL fixture runs, not native C timings or measurements from your router. Unavailable, partial and skipped sources can seriously understate real payloads. Database allocation, CPU cost, compression, event streams and physical RAM are not estimated.')),
                 preview.splitDeadlines>0?E('p',{'class':'nicx-muted'},_('Budget warning: %s aligned deadlines require multiple batches at item caps. The estimate is not a free-tier or whole-state safety guarantee.').format(preview.splitDeadlines)):null,
                 preview.deadlines>1440?E('p',{'class':'nicx-muted'},_('Budget warning: more than 1,440 aligned deadline opportunities per day. Faster reporting may consume more requests, CPU and storage.')):null,
-                limit!==null&&preview.peakAllocation>=limit?E('p',{'class':'nicx-muted'},_('Budget warning: even the estimated closed-window allocation at caps reaches the reported whole-state limit. Do not apply without reducing workload.')):null,
+                limit!==null&&preview.peakAllocation>=limit?E('p',{'class':'nicx-muted'},_('Budget warning: even estimated closed-window allocation at caps reaches the reported local allocation limit. Reduce workload before applying; this is not a total RAM measurement.')):null,
 
                 E('details',{},[E('summary',{},_('Per-stream resource estimate')),E('ul',{},rows)]),
                 E('p',{},_('Preview uses draft settings, not the running schedule. Save & Apply to change settings. The dashboard configuration view reports the applied policy revision; actual intervals may differ due to missed slots, failures and adaptive deferral.'))
@@ -592,7 +593,7 @@ return view.extend({
                 if(!validOrigin(submittedOrigin)||!/^[a-zA-Z0-9_-]{32,128}$/.test(tokenInput.value)){
                     setActionFeedback(modalFeedback,_('Enter a valid HTTPS origin and complete enrollment token.'),'error');return Promise.resolve();
                 }
-                if(!window.confirm(_('Connect to %s? Enrollment can create a new device and replace the local credential.').format(submittedOrigin)))return Promise.resolve();
+                if(!window.confirm(_('Connect to %s? Enrollment can create a new device. Native V2 refuses incompatible retained producer state; use credential recovery for an existing identity.').format(submittedOrigin)))return Promise.resolve();
                 var token = tokenInput.value;tokenInput.value='';cancel.disabled=true;enrollButton.disabled=true;endpointInput.disabled=true;nameInput.disabled=true;tokenInput.disabled=true;
                 return runManaged(submit,[modalFeedback,enrollFeedback],function() {
                     return afterAppliedSettings(function(){return enroll(submittedOrigin,token,submittedName,submittedProtocol);}).finally(function(){token='';});
@@ -626,7 +627,7 @@ return view.extend({
                 }).finally(function(){cancel.disabled=false;enrollButton.disabled=false;endpointInput.disabled=false;nameInput.disabled=false;tokenInput.disabled=false;});
             }},_('Enroll'));
             ui.showModal(_('Connect this router'),[
-                E('p',{},_('Create a short-lived enrollment token in the dashboard. Re-enrollment creates a new cloud identity and discards old queued observations. Do not use it for credential rotation.')),
+                E('p',{},_('Create a short-lived enrollment token in the dashboard. Re-enrollment can create a new cloud identity. Native V2 refuses incompatible retained producer state; do not discard queued observations or use enrollment for credential rotation. A reviewed migration is required to change identity safely.')),
                 E('div',{'class':'nicx-modal-fields'},[E('label',{},[_('Telemetry protocol'),protocolInput]),E('label',{},[_('HTTPS destination'),endpointInput]),E('label',{},[_('Device name'),nameInput]),E('label',{},[_('One-use token'),tokenInput])]),
                 modalFeedback,E('div',{'class':'right'},[cancel,submit])
             ]);
@@ -817,7 +818,7 @@ return view.extend({
             var settings=E('div',{},[E('p',{'class':'nicx-muted'},_('Edits stay pending across sections. Use Save & Apply or Reset at the bottom of the page.')),node,schedulePreview]);
             originText=E('dd',{},'');identityText=E('dd',{},'');connectionHint=E('p',{'class':'nicx-muted'},'');
             setup=E('p',{'class':'nicx-setup'},_('1. Open the dashboard and create an enrollment token. 2. Enroll below. 3. Enable telemetry in Settings and Save & Apply. 4. Check Overview for the first acknowledged upload.'));
-            recovery=E('details',{'class':'nicx-details'},[E('summary',{},_('Enrollment and credential recovery')),E('p',{},_('Enrollment creates a new cloud identity. Replace a rotated credential to keep the existing device.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback]),E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback])])]);
+            recovery=E('details',{'class':'nicx-details'},[E('summary',{},_('Enrollment and credential recovery')),E('p',{},_('Enrollment creates a new cloud identity. Replace a rotated credential or recover the matching saved V2 binding to keep existing history. Native V2 refuses incompatible retained producer state.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback]),E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback])])]);
             var connection=E('div',{},[E('section',{'class':'nicx-section'},[
                 E('h3',{},_('Saved cloud connection')),connectionHint,
                 E('dl',{'class':'nicx-status-grid'},[E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Cloud origin')),originText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Device identity')),identityText])]),setup,
