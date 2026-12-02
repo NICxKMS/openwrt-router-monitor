@@ -76,22 +76,38 @@ function CadenceObservation({rows}:{rows:Row[]}){
  const spacing=useMemo(()=>observedSpacing(rows),[rows]);
  return <p className="small muted">{spacing?<>Retained valid/partial observation spacing: median {fmt(spacing.median)} s (min {fmt(spacing.min)} s, max {fmt(spacing.max)} s; {spacing.pairs} comparable gaps).</>:'Observed collection spacing not established on this page.'} Within each producer and policy revision only; missed or omitted records may lengthen gaps. This is not measured upload cadence or proof of complete coverage.</p>;
 }
+type Viewport={start:number;end:number};
+const fullViewport:Viewport={start:0,end:1};
+export function stepViewport(view:Viewport,action:'in'|'out'|'left'|'right'|'reset'):Viewport{
+ if(action==='reset')return fullViewport;
+ const span=view.end-view.start;
+ const width=action==='in'?Math.max(1/16,span/2):action==='out'?Math.min(1,span*2):span;
+ const center=(view.start+view.end)/2+(action==='left'?-span/2:action==='right'?span/2:0);
+ const start=Math.max(0,Math.min(1-width,center-width/2));
+ return {start,end:start+width};
+}
 function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric}){
  const when=useDisplayTime();
- const points=rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v));
- if(!points.length)return <p>No numeric observations for this page.</p>;
- const actualMax=Math.max(...points.map(p=>p.v!)),actualMin=Math.min(...points.map(p=>p.v!)),width=700,height=210;
+ const [viewport,setViewport]=useState(fullViewport);
+ const all=useMemo(()=>rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v)),[rows,stream,metric]);
+ const start=Date.parse(range.from),end=Date.parse(range.to),duration=end-start;
+ const from=start+duration*viewport.start,to=start+duration*viewport.end;
+ const points=all.filter(p=>p.t>=from&&p.t<to);
  const rich=richMetrics[stream];
- const min=rich?actualMin:Math.min(actualMin,0),max=rich?actualMax:Math.max(actualMax,0);
- const low=rich&&min===max?min-1:min,span=rich&&min===max?2:Math.max(max-min,1);
- const start=Date.parse(range.from),end=Date.parse(range.to);
  const definition=rich?.[metric==='secondary'?'secondary':'primary'];
  const unit=definition?.unit??(stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes');
- return <div><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
-  <svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+(definition?.label??unit)+' scatter chart'} aria-describedby="v2-chart-summary">
+ if(!all.length)return <p>No numeric observations for this page.</p>;
+ const actualMax=points.length?Math.max(...points.map(p=>p.v!)):0,actualMin=points.length?Math.min(...points.map(p=>p.v!)):0,width=700,height=210;
+ const min=rich?actualMin:Math.min(actualMin,0),max=rich?actualMax:Math.max(actualMax,0);
+ const low=rich&&min===max?min-1:min,span=rich&&min===max?2:Math.max(max-min,1);
+ const controls=[['in','Zoom in',viewport.end-viewport.start<=1/16],['out','Zoom out',viewport.start===0&&viewport.end===1],['left','Pan earlier',viewport.start===0],['right','Pan later',viewport.end===1],['reset','Reset chart zoom',viewport.start===0&&viewport.end===1]] as const;
+ return <div className="stack"><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
+  <div role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>setViewport(v=>stepViewport(v,action))}>{label}</Button>)}</div>
+  <p className="small muted" role="status">Chart viewport: {when(from)} → {when(to)} (end exclusive). Zoom and pan change only this plot, not the loaded page, table or export.</p>
+  {points.length?<><svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+(definition?.label??unit)+' scatter chart'} aria-describedby="v2-chart-summary">
    {[0,1,2,3,4].map(i=><line key={i} x1="8" x2={width-8} y1={8+i*(height-16)/4} y2={8+i*(height-16)/4} stroke="currentColor" opacity=".12"/>)}
-   {points.map((p,i)=><circle key={i} cx={8+(p.t-start)/Math.max(end-start,1)*(width-16)} cy={height-8-(p.v!-low)/span*(height-16)} r="2.3" fill="var(--chart-primary)"><title>{when(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
-  </svg><p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></div>;
+   {points.map((p,i)=><circle key={i} cx={8+(p.t-from)/Math.max(to-from,1)*(width-16)} cy={height-8-(p.v!-low)/span*(height-16)} r="2.3" fill="var(--chart-primary)"><title>{when(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
+  </svg><p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></>:<p>No numeric observations in this chart viewport. Pan or reset to inspect other loaded points.</p>}</div>;
 }
 function Value({r,stream}:{r:Row;stream:string}){
  if(r.event)return <span>{fmt(r.event.severity)} · {fmt(r.event.service)} · {fmt(r.event.message)}{r.event.count!=null?' ×'+fmt(r.event.count):''}</span>;
@@ -229,7 +245,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   {events&&<Button aria-pressed={searchMode} onClick={()=>{setSearchMode(v=>!v);reset();}}>{searchMode?'Browse event pages':'Search retained range'}</Button>}
   {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query} loading={query.loading||invalid&&!query.refreshError&&!query.error} error={query.error||query.refreshError} refreshError={undefined}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={()=>{cache.clear();reset();}}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
-   {!events&&chartStreams.has(stream)&&(!richMetrics[stream]||tier!=='raw')&&<Plot rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
+   {!events&&chartStreams.has(stream)&&(!richMetrics[stream]||tier!=='raw')&&<Plot key={scope+":"+(page?.cursor.at??"first")+":"+(page?.cursor.producer??"")+":"+(page?.cursor.seq??"")} rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
    {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??EMPTY_ROWS}/>}
    <HistoryTable rows={result?.rows??EMPTY_ROWS} id={id} stream={stream} events={events} tier={tier} opened={opened} setOpened={setOpened}/>
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
