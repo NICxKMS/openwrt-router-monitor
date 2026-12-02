@@ -741,6 +741,50 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(reply)['items'][0]['reason'],'diagnostic_request')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.diagnostic_requests where device_id={d} and completed_at is not null"),'0')
 
+    def test_package_inventory_diagnostic_owner_claim_receipt_and_withdrawal(self):
+        d=literal(self.device)
+        job=uid();other=uid()
+        request=rpc('request_diagnostic',self.owner,self.device,job,'packages')
+        poll=rpc('poll_diagnostic',self.token,self.device,self.boot,self.producer,20000)
+        snapshot=dict(status='observed_partial',started_uptime_s=20,finished_uptime_s=21,
+                      total_rows=2,rows=[dict(name='busybox',version='1:1.37-r1')])
+        self.sql(rpc('request_diagnostic',other,self.device,job,'packages'),error='device not owned')
+        created=json.loads(self.sql(request))
+        self.assertEqual(created['kind'],'packages')
+        self.assertEqual(json.loads(self.sql(request)),created)
+        self.sql(rpc('request_diagnostic',self.owner,self.device,job,'system'),error='changed diagnostic request')
+        self.sql(rpc('request_diagnostic',self.owner,self.device,uid(),'shell'),error='invalid diagnostic request')
+        def batch(id,seq,kind='packages',value=snapshot):
+            b=self.batch()
+            b['items']=[dict(stream='diagnostics',seq=seq,source_ms=30000,interval_start_ms=None,policy_revision=1,
+                             observed_at=None,status='valid',detail=dict(kind=kind,request_id=id,snapshot=value))]
+            return b
+        unclaimed=batch(job,1)
+        self.assertEqual(json.loads(self.sql(self.ingest(unclaimed)))['items'][0]['reason'],'diagnostic_request')
+        self.assertEqual(json.loads(self.sql(poll)),{'request':created})
+        wrong=batch(job,2,'system',{'status':'unavailable_or_oversize'})
+        self.assertEqual(json.loads(self.sql(self.ingest(wrong)))['items'][0]['reason'],'diagnostic_request')
+        result=batch(job,3)
+        ack=json.loads(self.sql(self.ingest(result)))
+        self.assertEqual(ack['items'][0]['status'],'stored')
+        self.assertEqual(json.loads(self.sql(self.ingest(result))),ack)
+        self.assertEqual(json.loads(self.sql(self.ingest(batch(job,3))))['items'][0]['status'],'duplicate')
+        read=rpc('diagnostic_result',self.device,job)
+        owner_read=f"set role authenticated;set request.jwt.claim.sub={literal(self.owner)};{read}"
+        self.assertEqual(json.loads(self.sql(owner_read,role=False)),result['items'][0]['detail'])
+        foreign_read=f"set role authenticated;set request.jwt.claim.sub={literal(other)};{read}"
+        self.assertEqual(self.sql(foreign_read,role=False),'')
+        self.sql('set role anon;'+read,role=False,error='permission denied')
+        self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(self.owner)};{request}",role=False,error='permission denied')
+        self.assertEqual(json.loads(self.sql(poll)),{'request':None})
+        # Owner withdrawal/cancel before acceptance prevents storing a late capture.
+        cancelled=uid();self.sql(rpc('request_diagnostic',self.owner,self.device,cancelled,'packages'))
+        self.assertEqual(json.loads(self.sql(poll))['request']['id'],cancelled)
+        self.sql(rpc('cancel_diagnostic',self.owner,self.device,cancelled))
+        late=batch(cancelled,4)
+        self.assertEqual(json.loads(self.sql(self.ingest(late)))['items'][0]['reason'],'diagnostic_request')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.device_id={d} and o.stream_id=21"),'1')
+
     def test_diagnostic_cancel_expiry_after_credential_lock_wait(self):
         d=literal(self.device)
         job=uid()

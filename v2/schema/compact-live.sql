@@ -234,7 +234,7 @@ grant execute on function monitor_v2.current_structure(uuid) to authenticated,se
 -- path crosses this interface. A request is claimed by the active producer.
 create table monitor_v2.diagnostic_requests(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
- id uuid not null,kind text not null check(kind in ('system','ppe','edma')),
+ id uuid not null,kind text not null check(kind in ('system','ppe','edma','packages')),
  created_at timestamptz not null,expires_at timestamptz not null,
  producer_key bigint,claimed_ms bigint,completed_at timestamptz,result_seq bigint,cancelled_at timestamptz,failed_at timestamptz,failure_reason text check(failure_reason in ('capture_unavailable','capacity_priority')),
  primary key(device_id,id),
@@ -258,7 +258,7 @@ create function monitor_v2.request_diagnostic(p_owner uuid,p_device uuid,p_id uu
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare ts timestamptz; r monitor_v2.diagnostic_requests%rowtype;
 begin
- if p_id is null or p_kind is null or p_kind not in ('system','ppe','edma') then raise exception 'invalid diagnostic request' using errcode='22023';end if;
+ if p_id is null or p_kind is null or p_kind not in ('system','ppe','edma','packages') then raise exception 'invalid diagnostic request' using errcode='22023';end if;
  perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
  where d.id=p_device and d.owner_id=p_owner and not c.revoked for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;

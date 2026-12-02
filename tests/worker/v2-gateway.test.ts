@@ -396,6 +396,51 @@ it('authenticates owner requests and active-device polling with allowlisted kind
  expect(await (await app.fetch(request('diagnostic-poll',poll),env)).json()).toEqual({request:job});
 });
 
+it('accepts package jobs and canonical results without private labels or extra backend calls',async()=>{
+ const owner=crypto.randomUUID(),id=crypto.randomUUID();
+ const job={id,kind:'packages',expires_at:'2026-12-02T12:00:00Z'};
+ const snapshot={status:'observed',started_uptime_s:20,finished_uptime_s:21,total_rows:3,rows:[
+  {name:'a',version:'1.2.3.4'},{name:'busybox',version:'1:1.37-r1'},{name:'c',version:'nxd_'+'a'.repeat(64)}]};
+ const clean={...snapshot,status:'observed_partial',rows:[snapshot.rows[1]]};
+ const item={stream:'diagnostics',seq:1,source_ms:30000,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',detail:{kind:'packages',request_id:id,snapshot}};
+ const body={...batch,items:[item]};
+ const ack={schema_version:2,device_id:device,batch_id:batchId,items:[{stream:'diagnostics',seq:1,status:'stored'}]};
+ let result:unknown={kind:'packages',request_id:id,snapshot:clean};
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  const path=String(url);
+  if(path.endsWith('/auth/v1/user'))return Response.json({id:owner});
+  const args=JSON.parse(String(init?.body));
+  if(path.endsWith('/request_diagnostic')){expect(args.p_kind).toBe('packages');return Response.json(job);}
+  if(path.endsWith('/poll_diagnostic'))return Response.json({request:job});
+  if(path.endsWith('/diagnostic_result'))return Response.json(result);
+  expect(path.endsWith('/ingest')).toBe(true);
+  expect(args.p_batch.items[0].detail.snapshot).toEqual(clean);
+  return Response.json(ack);
+ });
+ const app=createApp(f),path='devices/'+device+'/diagnostic-requests';
+ const auth='fixture.owner.session.jwt';
+ expect((await app.fetch(request(path,{id,kind:'packages'},auth),env)).status).toBe(200);
+ expect(await (await app.fetch(request('diagnostic-poll',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000}),env)).json()).toEqual({request:job});
+ f.mockClear();
+ for(const gzip of [false,true]){
+  const r=await app.fetch(request('telemetry',body,token,gzip),env);
+  expect(r.status).toBe(200);expect(await r.json()).toEqual(ack);
+ }
+ expect(f).toHaveBeenCalledTimes(2);
+ f.mockClear();
+ for(const bad of [{...snapshot,total_rows:4},{...snapshot,rows:[...snapshot.rows].reverse()},{...snapshot,private:'fixture'},
+  {...snapshot,rows:Array.from({length:256},(_,i)=>({name:'p'+String(i).padStart(3,'0'),version:'v'.repeat(128)})),total_rows:256}]){
+  const r=await app.fetch(request('telemetry',{...body,items:[{...item,detail:{...item.detail,snapshot:bad}}]}),env);
+  expect(r.status).toBe(400);
+ }
+ expect(f).not.toHaveBeenCalled();
+ const read=(authorization?:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/'+path+'/'+id,{headers:authorization?{Authorization:'Bearer '+authorization}:{}}),env);
+ expect((await read()).status).toBe(401);expect((await read(token)).status).toBe(401);expect(f).not.toHaveBeenCalled();
+ expect(await (await read(auth)).json()).toEqual({result});
+ result={kind:'packages',request_id:id,snapshot:{...clean,total_rows:1}};
+ expect((await read(auth)).status).toBe(503);
+});
+
 it('provisions and rotates V2 credentials with client-held identity and only hashes in SQL',async()=>{
  const calls:Record<string,unknown>[]=[];
  const owner=crypto.randomUUID();
