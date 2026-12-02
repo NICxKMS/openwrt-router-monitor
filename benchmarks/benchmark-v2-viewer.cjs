@@ -144,14 +144,15 @@ async function run(browser,root){
    }
    console.log(JSON.stringify({candidate:summary(runs),runs,scope:'current production localhost, three independent synthetic 360-row runs; no matched baseline or real hosted/router measurement'}));
   }else{
-   assert.ok(process.argv[2]&&process.argv[3],'usage: <historical baseline dist> <candidate dist>');
+   const current=process.argv[2]==='--native-pair',offset=current?3:2;
+   assert.ok(process.argv[offset]&&process.argv[offset+1],'usage: [--native-pair] <baseline dist> <candidate dist>');
    const pairs={baseline:[],candidate:[]};
    for(let i=0;i<3;i++)for(const variant of i%2?['candidate','baseline']:['baseline','candidate']){
-    pairs[variant].push(await run(browser,process.argv[variant==='baseline'?2:3]));
+    pairs[variant].push(await run(browser,process.argv[offset+(variant==='baseline'?0:1)]));
    }
-   for(const x of pairs.baseline)assert.equal(x.ten_visible_minutes.devices,10);
-   for(const x of pairs.candidate)assert.ok(x.ten_visible_minutes.devices<=1);
-   console.log(JSON.stringify({baseline:summary(pairs.baseline),candidate:summary(pairs.candidate),pairs,scope:'production localhost, three matched alternating runs of synthetic 360-row history; body bytes only; no hosted or real-router evidence'}));
+   if(current){for(const x of [...pairs.baseline,...pairs.candidate]){assert.equal(x.overview_api.legacy,0);assert.ok(x.overview_api.current>=12);assert.ok(x.ten_visible_minutes.devices<=1);}}
+   else {for(const x of pairs.baseline)assert.equal(x.ten_visible_minutes.devices,10);for(const x of pairs.candidate)assert.ok(x.ten_visible_minutes.devices<=1);}
+   console.log(JSON.stringify({baseline:summary(pairs.baseline),candidate:summary(pairs.candidate),pairs,scope:(current?'Current native owner overview on both sides; ':'Historical V2 comparison; ')+'production localhost, three matched alternating runs of synthetic 360-row history; body bytes only; no hosted or real-router evidence'}));
   }
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
