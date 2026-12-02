@@ -37,6 +37,7 @@ struct nv_driver {
     bool have_tasks;
     bool have_cpu,have_traffic,have_clock,have_pressure,cpu_valid;
     struct nv_governor governor;
+    struct nv_reader_health reader;
     double cpu_busy;
     uint64_t cpu_ms;
     char session[37];

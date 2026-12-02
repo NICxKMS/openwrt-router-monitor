@@ -153,6 +153,13 @@ static bool settings(struct uci_context *ctx,struct uci_section *s,struct nv_loc
     v.protocol_v2=!strcmp(protocol,"2");
     if(v.enabled&&(!v.protocol_v2||!nv_origin_valid(v.origin)||!nv_uuid(v.device)))return false;
     if((v.origin[0]&&!nv_origin_valid(v.origin))||(v.device[0]&&!nv_uuid(v.device)))return false;
+    char severity[8];
+    if(!local_text(ctx,s,"log_severity",severity,sizeof severity))return false;
+    v.log_severity=5;
+    if(severity[0]){
+        if(severity[1]||severity[0]<'0'||severity[0]>'7')return false;
+        v.log_severity=(unsigned)(severity[0]-'0');
+    }
     if(v.enabled&&logs)v.private_allowed|=(1u<<18)|(1u<<19);
     if(v.enabled&&diagnostics&&remote)v.private_allowed|=1u<<20;
     *out=v;return true;

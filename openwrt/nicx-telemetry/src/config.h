@@ -13,6 +13,7 @@ bool nv_load_offload(const char *dir,struct nv_offload *out);
 struct nv_local_settings {
     bool enabled,protocol_v2,adaptive_sampling;
     uint32_t private_allowed;
+    unsigned log_severity;
     struct nv_probe_config probes;
     char origin[NV_ORIGIN_BYTES],device[37];
 };

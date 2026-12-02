@@ -5,6 +5,7 @@
 #include "driver.h"
 #include "upload.h"
 #include "structural.h"
+#include "log-reader.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -21,7 +22,8 @@ struct daemon_state {
     struct nv_upload upload;
     struct nv_configuration cfg;
     const struct nv_daemon_paths *paths;
-    struct uloop_timeout status_timer;
+    struct uloop_timeout status_timer,log_timer;
+    struct nv_log_reader logs;
     struct uloop_signal reload_signal;
     int root,credentials,pid_dir;
     bool failed,config_error;
@@ -34,7 +36,7 @@ static bool same_scope(struct daemon_state *d,const struct nv_local_settings *s)
 }
 static bool authorize(void *arg,uint32_t *allowed){
     struct daemon_state *d=arg;struct nv_local_settings current;
-    if(!nv_load_settings(d->paths->config,&current)||!same_scope(d,&current))return false;
+    if(d->config_error||!nv_load_settings(d->paths->config,&current)||!same_scope(d,&current))return false;
     *allowed=current.private_allowed;return true;
 }
 static void settled(void *arg){
@@ -128,7 +130,7 @@ static bool status_write(struct daemon_state *d,bool running){
     return n>0&&(size_t)n<sizeof text&&atomic_text(d->root,"status.json","status.new",text,(size_t)n);
 }
 static void stop(struct daemon_state *d,bool failed){
-    d->failed|=failed;nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
+    d->failed|=failed;nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
 }
 static bool cadence(struct daemon_state *d){
     uint64_t now;
@@ -140,6 +142,24 @@ static bool cadence(struct daemon_state *d){
     if(!d->inventory_loaded){nv_inventory_read(root,&d->inventory);d->inventory_loaded=true;}
     struct nv_capabilities c;nv_capabilities_read(root,&d->inventory,&c);close(root);
     return nv_structural_inventory(&d->scope.spool,&d->inventory,&c,d->scope.runtime.state.revision,now);
+}
+static bool logs_tick(struct daemon_state *d){
+    uint64_t now;uint32_t current=0;
+    bool allowed=authorize(d,&current);
+    if(!allowed)current=0;
+    // Withdrawal is sticky until explicit local reload, and must purge
+    // queued private observations before the reader can publish again.
+    d->upload.allowed&=current;
+    if(!nv_boot_ms(&now)||!nv_spool_withdraw(&d->scope.spool,NV_PRIVATE_MASK&~d->upload.allowed))return false;
+    if(!nv_log_reader_tick(&d->logs,&d->scope.spool,d->scope.runtime.state.revision,now,
+        (d->upload.allowed&NV_LOG_MASK)==NV_LOG_MASK,d->cfg.local.log_severity,d->paths->capture_helper,d->paths->ubus_socket))return false;
+    d->driver.reader=(struct nv_reader_health){.known=nv_uuid(d->logs.epoch),.uncertain=d->logs.buffer.uncertain,.dropped=d->logs.buffer.dropped};
+    memcpy(d->driver.reader.epoch,d->logs.epoch,37);
+    return true;
+}
+static void log_tick(struct uloop_timeout *t){
+    struct daemon_state *d=(struct daemon_state *)((char *)t - offsetof(struct daemon_state,log_timer));
+    if(!logs_tick(d)||uloop_timeout_set(t,5000))stop(d,true);
 }
 static void status_tick(struct uloop_timeout *t){
     struct daemon_state *d=(struct daemon_state *)((char *)t - offsetof(struct daemon_state,status_timer));
@@ -156,13 +176,13 @@ static void reload(struct uloop_signal *sig){
     if(!nv_load_configuration(d->paths->config,&next)){
         // Keep last valid scheduling policy, but live authorization
         // fails closed on the next transport check.
-        d->config_error=true;(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
+        d->config_error=true;nv_log_reader_stop(&d->logs);(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
     }
     if(!next.local.enabled){stop(d,false);return;}
     if(!same_scope(d,&next.local)){stop(d,true);return;}
     struct nv_offload offload={0};(void)nv_load_offload(d->paths->config,&offload);
     if(!nv_driver_reload(&d->driver,next.policies,offload)){
-        d->config_error=true;(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
+        d->config_error=true;nv_log_reader_stop(&d->logs);(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
     }
     if(d->driver.slow_child.active&&d->driver.slow_child.job.code==6&&
        (d->driver.src.probes.enabled!=next.local.probes.enabled||
@@ -173,7 +193,7 @@ static void reload(struct uloop_signal *sig){
     d->driver.src.adaptive_sampling=next.local.adaptive_sampling;
     if(!next.local.adaptive_sampling)d->driver.governor=(struct nv_governor){0};
     d->cfg=next;d->config_error=false;
-    if(!cadence(d)||!nv_upload_reload(&d->upload,next.local.private_allowed)||!status_write(d,true))stop(d,true);
+    if(!cadence(d)||!nv_upload_reload(&d->upload,next.local.private_allowed)||!logs_tick(d)||!status_write(d,true))stop(d,true);
 }
 static bool read_boot(const char *path,char boot[37]){
     int fd=dir(path);if(fd<0)return false;
@@ -183,13 +203,13 @@ static bool read_boot(const char *path,char boot[37]){
     memcpy(boot,text,36);boot[36]=0;return nv_uuid(boot);
 }
 static bool reap(struct daemon_state *d){
-    nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
+    nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
     if(nv_child_busy(&d->driver.traffic_child))
         (void)nv_child_cancel(&d->driver.traffic_child,&d->driver.traffic_child.job);
     if(nv_child_busy(&d->driver.slow_child))
         (void)nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job);
     uint64_t start,now;if(!nv_boot_ms(&start))return false;
-    while(!nv_upload_reaped(&d->upload)||nv_child_busy(&d->driver.traffic_child)||nv_child_busy(&d->driver.slow_child)){
+    while(d->logs.active||!nv_upload_reaped(&d->upload)||nv_child_busy(&d->driver.traffic_child)||nv_child_busy(&d->driver.slow_child)){
         if(uloop_run_timeout(50)<0||!nv_boot_ms(&now)||now-start>=2000)return false;
     }
     return nv_driver_destroy(&d->driver);
@@ -197,7 +217,7 @@ static bool reap(struct daemon_state *d){
 int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!p||!p->config||!p->state||!p->credentials||!p->capture_helper||!p->http_helper)return 1;
     static struct daemon_state d;
-    memset(&d,0,sizeof d);d.root=d.credentials=d.pid_dir=-1;d.paths=p;
+    memset(&d,0,sizeof d);nv_log_reader_init(&d.logs);d.root=d.credentials=d.pid_dir=-1;d.paths=p;
     if(!nv_load_configuration(p->config,&d.cfg))return 1;
     if(!d.cfg.local.enabled)return 0;
     if(!nv_driver_policies_supported(d.cfg.policies))return 1;
@@ -224,10 +244,11 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!upload_ready)goto done;
     d.reload_signal=(struct uloop_signal){.signo=SIGHUP,.cb=reload};
     signal_ready=!uloop_signal_add(&d.reload_signal);
-    d.status_timer.cb=status_tick;
-    if(!signal_ready||!pidfile(&d)||!status_write(&d,true)||uloop_timeout_set(&d.status_timer,10000)){d.failed=true;goto done;}
+    d.status_timer.cb=status_tick;d.log_timer.cb=log_tick;
+    if(!signal_ready||!pidfile(&d)||!logs_tick(&d)||!status_write(&d,true)||uloop_timeout_set(&d.status_timer,10000)||uloop_timeout_set(&d.log_timer,5000)){d.failed=true;goto done;}
     if(uloop_run()<0||d.driver.loop.failed)d.failed=true;
 done:
+    if(d.log_timer.pending)(void)uloop_timeout_cancel(&d.log_timer);
     if(d.status_timer.pending)(void)uloop_timeout_cancel(&d.status_timer);
     if(signal_ready)(void)uloop_signal_delete(&d.reload_signal);
     if(driver_ready&&upload_ready){

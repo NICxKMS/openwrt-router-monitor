@@ -258,6 +258,7 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         struct nv_health health;
         if(!nv_boot_ms(&source)||!nv_health_snapshot(d->r,d->q,d->governor.active,&health))break;
         struct nv_meta md=meta(d,job,source,&proof);
+        health.reader=d->reader;
         ok=nv_wire_health(&md,&health,d->session,d->wire,sizeof d->wire,&len);break;
       }
       default:return NV_START_FATAL;

@@ -33,7 +33,13 @@ static bool reply(const void *p,size_t len){
     return true;
 }
 static int directory(const char *p){return open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);}
+#ifndef NV_CAPTURE_NO_UBUS
+bool nv_log_feed(const char *socket_path);
+#endif
 int main(int argc,char **argv){
+#ifndef NV_CAPTURE_NO_UBUS
+    if(argc==3&&!strcmp(argv[1],"log-feed"))return nv_log_feed(argv[2])?0:1;
+#endif
     if(argc==3&&!strcmp(argv[1],"process-cpu")){
         int proc=directory(argv[2]);static struct nv_tasks tasks;
         bool ok=nv_capture_tasks(proc,&tasks);
