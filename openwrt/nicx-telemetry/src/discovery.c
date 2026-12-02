@@ -107,11 +107,13 @@ bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_
     struct nv_links result;
     bool ok=nv_capture_scoped_links(netfd,selection,selected,complete,config,&result);
     if(ok){
+        bool lan_unknown=false;
         for(size_t i=0;i<count;i++){
             after[i]=configured_query(ctx,paths[i],config->enabled&&roles[i]!=NV_LAN);
             bool same=before[i].status!=ROLE_FAILED&&before[i].status==after[i].status&&
                 (before[i].status!=ROLE_PRESENT||!strcmp(before[i].name,after[i].name));
             if(same)continue;
+            if(config->enabled&&roles[i]==NV_LAN)lan_unknown=true;
             if(roles[i]!=NV_LAN)result.discovery_complete=false;
             for(size_t j=0;j<result.count;){
                 const struct nv_link *row=&result.rows[j];
@@ -122,6 +124,10 @@ bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_
                 }else j++;
             }
         }
+        // A failed or changed LAN status is not evidence of absence.
+        // Keep the configured membership, but no observed accounting
+        // rows when exclusion of an unknown LAN alias cannot be proven.
+        if(lan_unknown){result.count=0;result.discovery_complete=false;}
         *out=result;
     }
     ubus_free(ctx);

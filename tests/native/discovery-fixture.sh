@@ -59,4 +59,13 @@ if [[ $mode == stable-server ]]; then
   timeout 30 "${em[@]}" "$1" "$2" "$t/bus" "$t/net"
 else
   timeout 10 "${em[@]}" "$bin" client "$t/bus" "$t/net"
+  kill "$server"
+  wait "$server" || :
+  server=
+  rm -f "$t/ready"
+  "${em[@]}" "$bin" lan-server "$t/bus" "$t/ready" > "$t/lan-server.log" 2>&1 &
+  server=$!
+  for i in $(seq 1 100);do [[ -f $t/ready ]] && break; sleep .02;done
+  [[ -f $t/ready ]] || { cat "$t/lan-server.log";exit 1; }
+  timeout 10 "${em[@]}" "$bin" lan-client "$t/bus" "$t/net"
 fi

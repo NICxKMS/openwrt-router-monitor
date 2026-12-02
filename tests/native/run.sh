@@ -6,8 +6,16 @@ cd "$(dirname "$0")/../.."
 repo="$PWD"
 src="$repo/openwrt/nicx-telemetry/src"
 tests="$repo/tests/native"
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
+# Optional explicit private evidence directory for the local final gate.
+# Default/CI still removes all temporary compiler artifacts on exit.
+if [[ -n ${NICX_NATIVE_EVIDENCE_DIR:-} ]]; then
+  [[ -d $NICX_NATIVE_EVIDENCE_DIR && ! -L $NICX_NATIVE_EVIDENCE_DIR && -O $NICX_NATIVE_EVIDENCE_DIR ]] || exit 2
+  out=$(mktemp -d "$NICX_NATIVE_EVIDENCE_DIR/run.XXXXXXXX")
+  echo "NATIVE_EVIDENCE=$out"
+else
+  out=$(mktemp -d)
+  trap 'rm -rf -- "$out"' EXIT
+fi
 flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
 san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
@@ -314,7 +322,7 @@ if [[ ${1:-} == --target ]]; then
   python3 "$tests/core-oracle.py" "$repo" "${em[@]}" "$out/core-oracle-target" > "$out/core-oracle-target.jsonl"
   node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle-target.jsonl"
   if [[ -n ${NICX_TARGET_UBUSD:-} ]]; then
-    bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"
+    { time bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"; } 2> "$out/driver-all-target-timing.log"
     node --import tsx "$tests/driver-validate.mts" --traffic < "$out/driver-all-target.json"
     "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/traffic-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/traffic-driver-target"
     bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/traffic-driver-target" "$out/helper-target" > "$out/traffic-driver-target.jsonl"

@@ -122,6 +122,7 @@ bool nv_capture_scoped_links(int netfd,const struct nv_link_selection *selected,
     if(!out||count>NV_LINK_MAX||(count&&!selected)||!nv_uplink_config_valid(config))return false;
     struct nv_links result={.discovery_complete=discovery_complete,.uplinks=*config};
     struct nv_link rows[NV_LINK_MAX];bool usable[NV_LINK_MAX]={0},ambiguous[NV_LINK_MAX]={0};
+    bool lan_unknown=false;
     // Reject ambiguous role/name mappings even if one of the reads fails.
     // Otherwise a transient failure during an aliased sweep could make a
     // shared physical interface appear authoritative for one role.
@@ -137,12 +138,16 @@ bool nv_capture_scoped_links(int netfd,const struct nv_link_selection *selected,
     for(size_t i=0;i<count;i++){
         usable[i]=read_link(netfd,&selected[i],&rows[i]);
         if(!usable[i]&&selected[i].role!=NV_LAN)result.discovery_complete=false;
+        if(config->enabled&&!usable[i]&&selected[i].role==NV_LAN)lan_unknown=true;
     }
     for(size_t i=0;i<count;i++)if(usable[i])for(size_t j=0;j<i;j++)if(usable[j]&&rows[i].ifindex==rows[j].ifindex){
         ambiguous[i]=ambiguous[j]=true;
         if(rows[i].role!=NV_LAN||rows[j].role!=NV_LAN)result.discovery_complete=false;
     }
-    for(size_t i=0;i<count;i++)if(usable[i]&&!ambiguous[i])result.rows[result.count++]=rows[i];
+    // Dynamic billing excludes LAN. A known LAN alias is pruned above;
+    // an unreadable selected LAN identity cannot exclude any alias.
+    if(lan_unknown)result.discovery_complete=false;
+    else for(size_t i=0;i<count;i++)if(usable[i]&&!ambiguous[i])result.rows[result.count++]=rows[i];
     if(!nv_boot_ms(&result.source_ms))return false;
     *out=result;return true;
 }

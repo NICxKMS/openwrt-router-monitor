@@ -13,9 +13,23 @@
 
 static unsigned calls;
 static bool stable;
+static unsigned lan_calls;
 static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_request_data *req,const char *method,struct blob_attr *msg){
     (void)method;(void)msg;
     struct blob_buf b={0};blob_buf_init(&b,0);
+    if(!strcmp(obj->name,"network.interface.lan")){
+        unsigned n=lan_calls++;
+        // Six sweeps: malformed, positively absent, known alias,
+        // changed-to-alias, unreadable device, independent valid LAN.
+        if(n<2)blobmsg_add_string(&b,"up","invalid");
+        else if(n<4)blobmsg_add_u8(&b,"up",0);
+        else{
+            blobmsg_add_u8(&b,"up",1);
+            const char *dev=n<6||n==7?"eth2":n<8?"eth3":n<10?"no-lan":"eth0";
+            blobmsg_add_string(&b,"l3_device",dev);
+        }
+        ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
+    }
     bool usb=!strcmp(obj->name,"network.interface.usbwan");
     bool extra1=!strcmp(obj->name,"network.interface.backup_1");
     bool extra2=!strcmp(obj->name,"network.interface.backup_2");
@@ -72,18 +86,52 @@ static struct ubus_object usb={.name="network.interface.usbwan",.type=&type,.met
 static struct ubus_object extra1={.name="network.interface.backup_1",.type=&type,.methods=methods,.n_methods=1};
 static struct ubus_object extra2={.name="network.interface.backup_2",.type=&type,.methods=methods,.n_methods=1};
 static struct ubus_object alias={.name="network.interface.backup_alias",.type=&type,.methods=methods,.n_methods=1};
+static struct ubus_object lan={.name="network.interface.lan",.type=&type,.methods=methods,.n_methods=1};
+static void lan_client(const char *bus,int net){
+    struct nv_uplink_config scopes={.enabled=true,.count=2};
+    strcpy(scopes.scopes[0].interface,"backup_1");
+    strcpy(scopes.scopes[1].interface,"backup_2");
+    for(unsigned i=0;i<2;i++)assert(snprintf(scopes.scopes[i].id,sizeof scopes.scopes[i].id,"uplink:%032u",i+1)==39);
+    const size_t expected[]={0,2,1,0,0,3};
+    const bool complete[]={false,true,false,false,false,true};
+    struct nv_links previous={0},current;
+    for(unsigned i=0;i<6;i++){
+        assert(nv_discover_scoped_links(bus,net,&scopes,&current));
+        assert(nv_uplink_config_equal(&scopes,&current.uplinks));
+        assert(current.count==expected[i]&&current.discovery_complete==complete[i]);
+        if(i==2)assert(current.rows[0].role==NV_UPLINK1);
+        if(i){
+            // Use exact bounded timestamps and identities; no interval
+            // may bridge unknown LAN or a removed ambiguous alias.
+            struct nv_traffic t;
+            current.source_ms=10000u+(uint64_t)i*10000u;
+            assert(nv_traffic_measure(&previous,&current,&t));
+            assert(!t.combined_valid&&!t.rx_valid&&!t.tx_valid);
+        }
+        current.source_ms=10000u+(uint64_t)i*10000u;
+        previous=current;
+    }
+    // Positive independent LAN is stable from here on.
+    assert(nv_discover_scoped_links(bus,net,&scopes,&current)&&current.count==3&&current.discovery_complete);
+    current.source_ms=previous.source_ms+10000;
+    struct nv_traffic t;
+    assert(nv_traffic_measure(&previous,&current,&t)&&t.combined_valid&&t.rx_valid&&t.tx_valid);
+    puts("PASS dynamic LAN malformed/positive absent/known alias/remap/unreadable/independent and no interval across uncertainty");
+}
 int main(int argc,char **argv){
     assert(argc==4);
-    if(!strcmp(argv[1],"server")||!strcmp(argv[1],"stable-server")){
-        stable=!strcmp(argv[1],"stable-server");
+    if(!strcmp(argv[1],"server")||!strcmp(argv[1],"stable-server")||!strcmp(argv[1],"lan-server")){
+        bool lan_test=!strcmp(argv[1],"lan-server");
+        stable=lan_test||!strcmp(argv[1],"stable-server");
         assert(!uloop_init());
         struct ubus_context *ctx=ubus_connect(argv[2]);assert(ctx);
-        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&extra1)&&!ubus_add_object(ctx,&extra2)&&!ubus_add_object(ctx,&alias)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));ubus_add_uloop(ctx);
+        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&extra1)&&!ubus_add_object(ctx,&extra2)&&!ubus_add_object(ctx,&alias)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));if(lan_test)assert(!ubus_add_object(ctx,&lan));ubus_add_uloop(ctx);
         int f=open(argv[3],O_WRONLY|O_CREAT|O_EXCL,0600);assert(f>=0&&!close(f));
         uloop_run();ubus_free(ctx);uloop_done();return 0;
     }
-    assert(!strcmp(argv[1],"client"));
+    assert(!strcmp(argv[1],"client")||!strcmp(argv[1],"lan-client"));
     int net=open(argv[3],O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(net>=0);
+    if(!strcmp(argv[1],"lan-client")){lan_client(argv[2],net);assert(!close(net));return 0;}
     struct nv_links links;
     assert(nv_discover_links(argv[2],net,&links)&&!links.discovery_complete&&links.count==1);
     assert(links.rows[0].role==NV_USBWAN&&!strcmp(links.rows[0].name,"usb0")&&links.rows[0].rx==9007199254740993ULL);
