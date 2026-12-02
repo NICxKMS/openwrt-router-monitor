@@ -22,6 +22,18 @@ if(result.serviceMemory!=='4 KiB')throw Error('verified charge missing');
 """
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
+    def test_scope_discard_and_maintenance_are_visible(self):
+        script=r"""
+const source=require('fs').readFileSync(process.argv[1],'utf8');
+const prefix=source.slice(0,source.indexOf('return view.extend('));
+const fields=new Function('rpc','ui','E','_',prefix+';return statusFields;')({declare:()=>()=>{}},{},()=>{},s=>s);
+const running=fields({running:true,queue_maintenance_failed:true,scope_discard:{queue_records:3,pending_batch:1,log_spool_files:2,diagnostic_state:0}});
+if(running.scopeDiscard!=='3 / 1 / 2 / 0'||!running.queueMaintenance.includes('paused'))throw Error('local discard/maintenance not visible');
+const stopped=fields({running:false,legacy_snapshot_lock:true,enrolled:true});
+if(!stopped.connection.includes('approved reboot'))throw Error('legacy lock recovery missing');
+"""
+        subprocess.check_call(['node','-e',script,str(VIEW)])
+
     def test_actions_show_pending_block_duplicates_and_keep_result(self):
         script=r'''
 const source=require('fs').readFileSync(process.argv[1],'utf8');

@@ -75,6 +75,7 @@ case "$1" in
                 read -r router_boot < /proc/sys/kernel/random/boot_id
                 json_add_string boot_id "$router_boot"
                 json_add_boolean enrolled "$([ -s "$credential" ] && echo 1 || echo 0)"
+                json_add_boolean legacy_snapshot_lock "$([ -d "$STATE/snapshot.lock" ] && echo 1 || echo 0)"
                 if [ -d "$STATE" ] && [ -s "$STATE/snapshot-status.json" ];then
                     status_tmp=$(mktemp "$STATE/rpc-status.XXXXXX") || exit 1
                     json_dump > "$status_tmp";attach_snapshot_status "$status_tmp";rm -f "$status_tmp"

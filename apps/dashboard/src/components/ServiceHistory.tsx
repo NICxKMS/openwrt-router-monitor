@@ -7,7 +7,13 @@ import { Card, Empty, QueryState } from './ui/primitives';
 const Chart=lazy(()=>import('./Chart'));
 const LIMIT=480, WINDOW=2*3600000;
 
-export function serviceSeries(observations:SparseObservation[],name:string):Sample[]{
+// Adaptive process collection can double the configured cadence, up to
+// 1800 seconds. Allow scheduling jitter, but do not bridge a long outage.
+export function serviceContinuityMs(configured:unknown):number{
+  const seconds=typeof configured==='number'&&Number.isInteger(configured)&&configured>=30&&configured<=1800?configured:60;
+  return (Math.min(1800,seconds*2)+30)*1000;
+}
+export function serviceSeries(observations:SparseObservation[],name:string,maxGapMs=serviceContinuityMs(undefined)):Sample[]{
   const result:Sample[]=[];
   const point=(time:number,cpu:number|null,mem:number|null):Sample=>({
     bucket:new Date(time).toISOString(),cpu_pct:null,mem_available_kb:null,temp_c:null,
@@ -15,7 +21,7 @@ export function serviceSeries(observations:SparseObservation[],name:string):Samp
   });
   let previous:SparseObservation|undefined;
   for(const o of observations){
-    if(previous&&previous.boot!==o.boot)result.push(point((previous.time+o.time)/2,null,null));
+    if(previous&&(previous.boot!==o.boot||o.time-previous.time>maxGapMs))result.push(point((previous.time+o.time)/2,null,null));
     const group=rows(object(o.row.service_resources).rows).find(r=>r.name===name);
     const cpu=num(group?.cpu_pct),memory=num(group?.memory_bytes);
     result.push(point(o.time,cpu!==null&&cpu>=0&&cpu<=100?cpu:null,group?.memory_state==='active'&&memory!==null&&memory>=0?memory/1048576:null));
@@ -59,7 +65,8 @@ function History({focus}:{focus:'cpu'|'memory'}){
   const observations=useMemo(()=>result.data?sparseObservations(result.data.raw,'service_resources_uptime_s',result.data.start,result.data.end):[],[result.data]);
   const names=useMemo(()=>Array.from(new Set(observations.flatMap(o=>rows(object(o.row.service_resources).rows).flatMap(r=>typeof r.name==='string'?[r.name]:[])))).sort(),[observations]);
   const name=names.includes(selection)?selection:names.includes('nicx-telemetry')?'nicx-telemetry':names[0]??'';
-  const data=useMemo(()=>serviceSeries(observations,name),[observations,name]);
+  const maxGapMs=serviceContinuityMs(device?.config?.process_interval);
+  const data=useMemo(()=>serviceSeries(observations,name,maxGapMs),[observations,name,maxGapMs]);
   const metric=focus==='cpu'?'service_cpu_pct':'service_memory_mib';
   const unit=focus==='cpu'?'%':' MiB';
   const values=data.map(d=>d[metric]).filter((v):v is number=>typeof v==='number');
@@ -69,7 +76,7 @@ function History({focus}:{focus:'cpu'|'memory'}){
       {values.length?<><p className="small muted">Observed minimum {fmt(Math.min(...values),unit,2)} · maximum {fmt(Math.max(...values),unit,2)} · {values.length} measurements.</p>
       <Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={data} metric={metric} label={focus==='cpu'?'Whole-router service CPU':'Verified charged service RAM'} unit={unit} height={220} group="service-resource" rangeOverride={chartRange}/></Suspense></>:<Empty title="No verified values for this service">Missing, partial and unavailable accounting is not zero.</Empty>}
     </>:<Empty title="No services in these observations"/>}
-    <p className="small muted">Last two hours within the selected window. Observed service names can span restarts; CPU intervals and memory gauges are separate measurements. Missing reports and reboot gaps are not interpolated. Live refresh is approximately two minutes.</p>
+    <p className="small muted">Last two hours within the selected window. Observed service names can span restarts; CPU intervals and memory gauges are separate measurements. Missing reports, reboot gaps and intervals exceeding the current configured adaptive cadence plus jitter are not interpolated. Live refresh is approximately two minutes.</p>
     {result.data?.capped&&<p className="notice warn">History read reached its bounded report limit; some observations may be omitted.</p>}
   </QueryState>;
 }

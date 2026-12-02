@@ -1,11 +1,12 @@
 # V2 implementation — isolated foundation
 
-Branch `codex/monitor-v2` starts at the approved-design candidate `18dcb8e`.
-The completed optimization series is preserved separately in draft PR #12
-(head `cc55ff7`, dependent on #11). The parent histories diverge and the
-merge preview has conflicts. No combined validation or merge readiness is
-claimed. Reconcile all parent fixes before integration/release, including
-newer PR lifecycle guidance, privacy and frozen Beta behavior.
+This is the isolated foundation retained in draft PR #12, the bottom
+layer of the native V2 Beta integration stack targeting beta-integration/v2.
+The remaining layers follow in order #17, #11, #16, #18, #19, #20 and #21.
+Earlier optimization-only results are historical evidence, not validation
+of the current stack. Use GitHub's current base/head revisions and checks
+for each layer; only the coherent integration tip is a release candidate.
+Do not deploy intermediate layers or apply their experimental schema.
 
 This is the first implemented slice of `docs/v2-final-plan.md`, not the V2
 runtime. No current router, Worker, dashboard or migration chain invokes it.

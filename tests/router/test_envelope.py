@@ -329,6 +329,7 @@ bind_state_scope || exit 41
 echo 42 > "$STATE/sequence"
 echo '{}' > "$STATE/queue/0000000042.s"
 echo '{}' > "$STATE/pending"
+echo '{}' > "$STATE/logs/fixture.ready"
 echo '{}' > "$STATE/qdisc.json";: > "$STATE/qdisc.dirty"
 echo '{}' > "$STATE/snapshot-status.json"
 bind_state_scope || exit 42
@@ -337,9 +338,9 @@ endpoint=https://beta.example.com
 bind_state_scope || exit 44
 test ! -e "$STATE/pending" && test ! -e "$STATE/qdisc.json" && test ! -e "$STATE/qdisc.dirty" && test ! -e "$STATE/snapshot-status.json" || exit 45
 test ! -e "$STATE/queue/0000000042.s" || exit 46
-cat "$STATE/sequence";cat "$STATE/scope"
+cat "$STATE/sequence";cat "$STATE/scope";cat "$STATE/scope-discard";cat "$STATE/dropped"
 """)
-        self.assertEqual(output.splitlines(),['42','https://beta.example.com','11111111-1111-4111-8111-111111111111'])
+        self.assertEqual(output.splitlines(),['42','https://beta.example.com','11111111-1111-4111-8111-111111111111','1 1 1 1','0'])
 
     def test_snapshot_guard_is_exclusive_and_releases_on_exit(self):
         self.shell(r"""

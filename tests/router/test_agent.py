@@ -128,6 +128,89 @@ cat "$STATE/dropped"
             self.assertEqual(r.returncode,0,r.stderr)
             self.assertEqual(r.stdout.strip(),'0')
 
+    def test_queue_retention_is_distinct_from_maintenance(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+init_state; echo '{}' > "$STATE/item"
+du(){ return 1; }
+enqueue s "$STATE/item" || exit 41
+test "$queue_maintenance_failed" = 1 || exit 42
+test -s "$STATE/queue/0000000001.s" || exit 43
+if enqueue s "$STATE/item";then exit 44;fi
+test ! -e "$STATE/queue/0000000002.s" || exit 45
+unset -f du
+enqueue s "$STATE/item" || exit 46
+test "$queue_maintenance_failed" = 0 || exit 47
+test -s "$STATE/queue/0000000002.s" || exit 48
+cat "$STATE/dropped"
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(r.stdout.strip(),'1')
+
+    def test_queue_evicted_record_is_not_retained(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+init_state; echo '{}' > "$STATE/item"
+trim_queue(){ rm -f "$target";add_drop 1;return 0; }
+if enqueue s "$STATE/item";then exit 41;fi
+test "$queue_maintenance_failed" = 0 || exit 42
+cat "$STATE/dropped"
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(r.stdout.strip(),'1')
+
+    def test_legacy_snapshot_guard_reports_ambiguous_lock_without_reaping(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+init_state; mkdir "$STATE/snapshot.lock"
+(snapshot_guard);test "$?" = 2 || exit 41
+echo $$ > "$STATE/snapshot.lock/pid"
+(snapshot_guard);test "$?" = 2 || exit 42
+echo 999999999 > "$STATE/snapshot.lock/pid"
+(snapshot_guard);test "$?" = 2 || exit 43
+test -f "$STATE/snapshot.lock/pid" || exit 44
+# Simulate quiescent volatile-state reset, not a live recovery action.
+rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock"
+(snapshot_guard) || exit 45
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+
+    def test_scope_startup_waits_for_publisher_with_bounded_retry(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+: > "$STATE/jshn.sh";export NICX_JSHN="$STATE/jshn.sh" NICX_AGENT_LIBRARY_ONLY=1
+. "$NICX_LIB/agent.sh";init_state
+tries=0
+bind_state_scope(){ tries=$((tries+1));if [ "$tries" -lt 3 ];then return 2;fi;return 0; }
+sleep(){ :; }
+wait_for_state_scope || exit 41
+test "$tries" = 3 || exit 42
+tries=0
+bind_state_scope(){ tries=$((tries+1));return 2; }
+wait_for_state_scope;test "$?" = 2 || exit 43
+test "$tries" = 15 || exit 44
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+
+    def test_unbound_startup_cleanup_leaves_prior_scope_state_intact(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+: > "$STATE/jshn.sh";export NICX_JSHN="$STATE/jshn.sh" NICX_AGENT_LIBRARY_ONLY=1
+. "$NICX_LIB/agent.sh";init_state
+mkdir "$STATE/lock";echo $$ > "$STATE/lock/pid"
+echo '{}' > "$STATE/snapshot-status.json"
+echo private > "$STATE/auth"
+terminate_children(){ :; }
+snapshot_mark(){ echo corrupted > "$STATE/snapshot-status.json"; }
+pending_snapshot_id(){ echo old; }
+scope_bound=0;cleanup
+test ! -d "$STATE/lock" || exit 41
+test -f "$STATE/auth" || exit 42
+cat "$STATE/snapshot-status.json"
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(r.stdout.strip(),'{}')
+
     def test_credentials_never_curl_command_line(self):
         with tempfile.TemporaryDirectory() as d:
             cred=pathlib.Path(d,'credential');cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)

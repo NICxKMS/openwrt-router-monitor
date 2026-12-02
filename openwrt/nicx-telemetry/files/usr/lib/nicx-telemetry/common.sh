@@ -29,12 +29,14 @@ init_state() {
 }
 number() { case "$1" in ''|*[!0-9]*|0?*) return 1;; esac; [ "${#1}" -le 9 ]; }
 # Keep a stable lock inode for snapshot publication and scope binding.
-# Never reap a lock based on process metadata. Old directory-based locks
-# are treated as busy until their owner releases them or runtime state resets.
+# Legacy publishers do not hold this flock. A dead recorded PID cannot
+# establish that their descendants have stopped writing. Fail closed, with
+# a distinct reason so startup can wait for a live publisher or report the
+# need for an owner-approved reboot to clear abandoned volatile state.
 snapshot_guard() {
     exec 7>> "$STATE/snapshot.guard" || return 1
-    flock -n 7 || return 1
-    if [ -d "$STATE/snapshot.lock" ];then flock -u 7;return 1;fi
+    flock -n 7 || return 3
+    if [ -d "$STATE/snapshot.lock" ];then flock -u 7;return 2;fi
 }
 agent_owner_alive() {
     local owner
@@ -144,16 +146,27 @@ trim_queue() {
         [ "$bytes" -le "$queue_limit" ] || [ "$bytes" -lt "$before" ] || return 1
     done
 }
+queue_admission_ready() {
+    [ "${queue_maintenance_failed:-0}" = 0 ] || finish_queue_maintenance
+}
+finish_queue_maintenance() {
+    if trim_queue;then queue_maintenance_failed=0;return 0;fi
+    queue_maintenance_failed=1
+    return 1
+}
 enqueue() {
     priority=$1; source_file=$2
     case "$priority" in s|l|c);;*)return 1;;esac
+    if ! queue_admission_ready;then add_drop 1;return 1;fi
     next_seq
     target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
     # Publish only a complete queue record. Failed copies must not become poison batches.
     if ! cp "$source_file" "$target.new" || [ ! -s "$target.new" ] || ! mv "$target.new" "$target";then
         rm -f "$target.new";add_drop 1;return 1
     fi
-    trim_queue
+    finish_queue_maintenance || :
+    # Only a retained record consumes its sparse observations.
+    [ -s "$target" ]
 }
 make_curl_config() {
     [ -f "$credential" ] && [ ! -L "$credential" ] || return 1

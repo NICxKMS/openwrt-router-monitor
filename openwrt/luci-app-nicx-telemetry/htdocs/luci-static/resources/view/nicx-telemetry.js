@@ -98,11 +98,14 @@ function statusFields(s) {
     s = s || {};
     function known(v, suffix) { return v == null || v === '' ? '—' : String(v) + (suffix || ''); }
     function kib(v) { return typeof v === 'number' && v >= 0 ? Math.ceil(v / 1024) + ' KiB' : '—'; }
+    var discard = s.scope_discard;
     return {
         state: s.running ? _('Running') : s.enrolled ? _('Stopped') : _('Not enrolled'),
         queue: kib(s.queue_bytes) + ' / ' + kib(s.queue_limit_bytes),
         uploads: known(s.successful_uploads) + ' / ' + known(s.failed_uploads),
         drops: known(s.dropped_items) + ' / ' + known(s.dropped_logs),
+        queueMaintenance: s.queue_maintenance_failed == null ? '—' : s.queue_maintenance_failed ? _('Admission paused; retrying queue maintenance') : _('Normal'),
+        scopeDiscard: discard ? [discard.queue_records,discard.pending_batch,discard.log_spool_files,discard.diagnostic_state].map(function(v){return known(v);}).join(' / ') : '—',
         cadence: known(s.effective_sample_interval, ' s') + ' / ' + known(s.effective_upload_interval, ' s'),
         memory: known(s.parent_rss_kb, ' KiB') + ' / ' + known(s.parent_peak_rss_kb, ' KiB'),
         serviceCpu: typeof s.service_cpu_pct === 'number' ? s.service_cpu_pct.toFixed(2) + '%' : '—',
@@ -112,13 +115,14 @@ function statusFields(s) {
         cpu: typeof s.parent_cpu_pct === 'number' ? s.parent_cpu_pct.toFixed(2) + '%' : '—',
         clock: !s.running ? '—' : s.clock_synced ? _('Synchronized') : _('Unverified'),
         pressure: !s.running ? '—' : s.adaptive_sampling ? _('Reduced collection: %s').format(s.pressure_reason || _('system pressure')) : _('Normal collection'),
-        connection: !s.running ? _('Start telemetry to upload observations.') : s.last_error ? _('Last upload issue: ') + actionError(s.last_error) : s.pending ? _('Waiting for server acknowledgment') : _('No current upload error reported')
+        connection: !s.running && s.legacy_snapshot_lock ? _('Legacy snapshot lock is still present. Wait for an active snapshot to finish; if abandoned, arrange an approved reboot to clear volatile state.') : !s.running ? _('Start telemetry to upload observations.') : s.last_error ? _('Last upload issue: ') + actionError(s.last_error) : s.pending ? _('Waiting for server acknowledgment') : _('No current upload error reported')
     };
 }
 function makeStatusPanel(initial) {
     var labels = {
         state: _('Agent state'), queue: _('RAM queue / limit'), uploads: _('Successful / failed uploads'),
-        drops: _('Dropped items / log occurrences'), cadence: _('Sample / upload cadence'),
+        drops: _('Dropped items / log occurrences'), queueMaintenance: _('Queue maintenance'),
+        scopeDiscard: _('Last scope discard: queue records / pending batch / log files / diagnostic state'), cadence: _('Sample / upload cadence'),
         memory: _('Parent RSS / peak'), cpu: _('Parent CPU share'), serviceCpu: _('Service CPU share'), serviceMemory: _('Charged service RAM'), serviceCoverage: _('Service RAM coverage'), serviceAge: _('Service observation age'), clock: _('Router clock'),
         pressure: _('Adaptive sampling'), connection: _('Upload state')
     };

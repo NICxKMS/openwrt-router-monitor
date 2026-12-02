@@ -18,13 +18,14 @@ import_logs() {
             # This process is the sole sequence allocator and queue writer.
             # Use the payload sequence for its filename too, without copying
             # a separate logitem file or incrementing the sequence twice.
+            if ! queue_admission_ready;then add_drop 1;continue;fi
             next_seq || { add_drop 1;continue; }
             target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
             json_add_int seq "$seq"
             if ! json_dump > "$target.new" || ! mv "$target.new" "$target";then
                 rm -f "$target.new";add_drop 1;continue
             fi
-            trim_queue
+            finish_queue_maintenance || :
         done < "$chunk"
         rm -f "$chunk"
     done
@@ -322,6 +323,17 @@ write_status() {
     local measured_queue_bytes
     if measured_queue_bytes=$(queue_bytes);then json_add_int queue_bytes "$measured_queue_bytes";else json_add_null queue_bytes;fi
     json_add_int queue_limit_bytes "$queue_limit"
+    json_add_boolean queue_maintenance_failed "${queue_maintenance_failed:-0}"
+    local scope_queue scope_pending scope_logs scope_diag
+    if [ -r "$STATE/scope-discard" ] && read -r scope_queue scope_pending scope_logs scope_diag < "$STATE/scope-discard" &&
+       number "$scope_queue" && number "$scope_pending" && number "$scope_logs" && number "$scope_diag";then
+        json_add_object scope_discard
+        json_add_int queue_records "$scope_queue"
+        json_add_int pending_batch "$scope_pending"
+        json_add_int log_spool_files "$scope_logs"
+        json_add_int diagnostic_state "$scope_diag"
+        json_close_object
+    fi
     read -r drops < "$STATE/dropped";json_add_int dropped_items "$drops"
     if [ -r "$STATE/log-dropped" ];then read -r log_dropped < "$STATE/log-dropped";json_add_int dropped_logs "$log_dropped";fi
     json_add_boolean pending "$([ -s "$STATE/pending" ] && echo 1 || echo 0)"
@@ -364,8 +376,13 @@ terminate_roots() {
 }
 cleanup() {
     terminate_children
-    snapshot_mark retrying telemetry_stopped "$(pending_snapshot_id)"
-    rm -f "$STATE/logpipe" "$STATE/auth" "$STATE/pending.gz" "$STATE/lock/pid"
+    # An unsuccessful scope binding never owns the preceding scope's
+    # diagnostics or transport state. Do not touch an active legacy publisher.
+    if [ "${scope_bound:-0}" = 1 ];then
+        snapshot_mark retrying telemetry_stopped "$(pending_snapshot_id)"
+        rm -f "$STATE/logpipe" "$STATE/auth" "$STATE/pending.gz"
+    fi
+    rm -f "$STATE/lock/pid"
     rmdir "$STATE/lock" 2>/dev/null
 }
 terminate_children() {
@@ -428,14 +445,23 @@ collect_worker_health() (
 # The queue, cached diagnostics and pending body belong to an endpoint/device
 # pair. A legacy or incomplete marker cannot establish that ownership.
 bind_state_scope() (
-    local prior_endpoint='' prior_device=''
+    local prior_endpoint='' prior_device='' discarded_queue=0 discarded_pending=0 discarded_logs=0 discarded_diag=0 file
     if [ -r "$STATE/scope" ];then
         { IFS= read -r prior_endpoint && IFS= read -r prior_device; } < "$STATE/scope" || prior_device=''
     fi
     if [ "$prior_endpoint" = "$endpoint" ] && [ "$prior_device" = "$device_id" ];then return 0;fi
     # Serialize against an in-progress local diagnostic request.
-    snapshot_guard || return 1
+    snapshot_guard || return $?
     trap 'flock -u 7' EXIT
+    # Local categories may overlap; never charge another identity's drops.
+    for file in "$STATE/queue/"*.s "$STATE/queue/"*.c "$STATE/queue/"*.l;do
+        [ ! -f "$file" ] || discarded_queue=$((discarded_queue+1))
+    done
+    [ ! -s "$STATE/pending" ] || discarded_pending=1
+    for file in "$STATE/logs/"*;do
+        [ ! -f "$file" ] || discarded_logs=$((discarded_logs+1))
+    done
+    if [ -s "$STATE/snapshot" ] || [ -s "$STATE/snapshot.pending" ] || [ -s "$STATE/snapshot-status.json" ];then discarded_diag=1;fi
     rm -f "$STATE/queue/"* "$STATE/logs/"* "$STATE/"*.json "$STATE/"*.dirty "$STATE/"*.consuming \
         "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/pending.gz" "$STATE/selected" \
         "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
@@ -444,9 +470,21 @@ bind_state_scope() (
     # Preserve monotonic sequence across a same-boot endpoint change or switch
     # back to a previous identity; resetting it can collide with accepted rows.
     printf '0\n' > "$STATE/dropped" || return 1
+    printf '%s %s %s %s\n' "$discarded_queue" "$discarded_pending" "$discarded_logs" "$discarded_diag" > "$STATE/scope-discard.new" &&
+        mv "$STATE/scope-discard.new" "$STATE/scope-discard" || return 1
     printf '%s\n%s\n' "$endpoint" "$device_id" > "$STATE/scope.new" &&
         mv "$STATE/scope.new" "$STATE/scope"
 )
+wait_for_state_scope() {
+    local attempt=0 rc
+    while :;do
+        if bind_state_scope;then return 0;else rc=$?;fi
+        case "$rc" in 2|3);;*)return "$rc";;esac
+        attempt=$((attempt+1))
+        [ "$attempt" -lt 15 ] || return "$rc"
+        sleep 1
+    done
+}
 main() {
     init_state_dirs || exit 1
     # The kernel owns the lock even before the PID is published, and releases
@@ -462,13 +500,23 @@ main() {
     # Only the locked main process publishes queue records; discard interrupted copies.
     rm -f "$STATE/queue/"*.new "$STATE/queue-sizes" "$STATE/queue-evict" "$STATE/pending.gz" "$STATE/packages.last"
     mkdir -p "$STATE/lock" || exit 1
+    scope_bound=0
     trap cleanup EXIT;trap 'exit 0' INT TERM
     echo $$ > "$STATE/lock/pid" || exit 1
     load_config
     [ "$enabled" = 1 ] && valid_endpoint "$endpoint" && valid_uuid "$device_id" || exit 1
     read -r boot_id < /proc/sys/kernel/random/boot_id
     rm -f "$STATE/cpu.previous" "$STATE/process-cpu.previous" "$STATE/process-cpu.previous.new" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/cake-tins.last" "$STATE/irq.previous" "$STATE/irq.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/stations.previous" "$STATE/stations.previous.new" "$STATE/network.previous" "$STATE/network.previous.new" "$STATE/parent-usage.previous" "$STATE/agent-usage" "$STATE/agent-usage.new"
-    bind_state_scope || exit 1
+    if wait_for_state_scope;then :;else
+        scope_result=$?
+        case "$scope_result" in
+            2)logger -t nicx-telemetry 'Legacy snapshot lock still present; wait for the publisher to finish or arrange an owner-approved reboot to clear abandoned volatile state.';;
+            3)logger -t nicx-telemetry 'Snapshot publisher still busy; retry telemetry startup after it completes.';;
+            *)logger -t nicx-telemetry 'Unable to bind runtime scope; check volatile state and available memory.';;
+        esac
+        exit 1
+    fi
+    scope_bound=1
     # Recovery must use the same lock as a local snapshot publisher.
     (
         if snapshot_guard;then
@@ -496,6 +544,7 @@ main() {
     printf '%s\n' "$privacy_addresses" > "$STATE/privacy_addresses"
     # Worker summaries describe this agent session only.
     rm -f "$STATE"/worker-* "$STATE/monitor-health.json" "$STATE/monitor-health.dirty"
+    finish_queue_maintenance || :
     attempted_body_bytes=0;acknowledged_body_bytes=0;acknowledged_body_bytes_saved=0;telemetry_gzip=0
     collect_inventory
     observe_worker detail collect_detail & detail_pid=$!
