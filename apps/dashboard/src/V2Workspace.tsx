@@ -32,15 +32,28 @@ function Detail({id,stream,revision,producer}:{id:string;stream:string;revision:
  const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).eq('commit_revision',revision).eq('producer_key',producer).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision,producer]);
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
 }
-function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;paused:boolean;onRouterZone:(id:string,revision:string,zone:string|null|undefined)=>void}){
+type RouterZoneSink=(id:string,revision:string,zone:string|null)=>void;
+async function readOwnerOverview(id:string,signal:AbortSignal){
+ const r=await db2().rpc('owner_overview',{p_device:id}).abortSignal(signal);
+ if(r.error)return {data:null,error:r.error};
+ const data=overviewSchema.parse(r.data);
+ if(data.device_id!==id)throw new Error('Unexpected overview device');
+ return {data,error:null};
+}
+function overviewZone(o:Overview){
+ return {revision:o.live?o.live.active_producer_key+':'+o.live.structure_revision:'',zone:validDisplayZone(o.router_timezone?.zone)?o.router_timezone.zone:null};
+}
+// On non-overview views a newly selected router has no current zone witness.
+// Seed once from the same authenticated bounded RPC; no periodic overview
+// polling, no structural detail read, and no stale previous-device response.
+function RouterZoneSeed({id,refresh,onRouterZone}:{id:string;refresh:number;onRouterZone:RouterZoneSink}){
+ const q=useQuery<Overview>(signal=>readOwnerOverview(id,signal),[id],[refresh]);
+ useLayoutEffect(()=>{if(q.data){const {revision,zone}=overviewZone(q.data);onRouterZone(id,revision,zone);}},[q.data,id,onRouterZone]);
+ return q.error?<p className="small muted" role="status">Router timezone could not be read. Using the fallback timezone. <Button onClick={q.retry}>Retry router timezone</Button></p>:q.loading?<p className="small muted" role="status">Reading the selected router's reported timezone…</p>:null;
+}
+function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;paused:boolean;onRouterZone:RouterZoneSink}){
  const when=useDisplayTime();
- const q=useQuery<Overview>(async signal=>{
-  const r=await db2().rpc('owner_overview',{p_device:id}).abortSignal(signal);
-  if(r.error)return {data:null,error:r.error};
-  const data=overviewSchema.parse(r.data);
-  if(data.device_id!==id)throw new Error('Unexpected overview device');
-  return {data,error:null};
- },[id],[refresh],true);
+ const q=useQuery<Overview>(signal=>readOwnerOverview(id,signal),[id],[refresh],true);
  const [opened,setOpened]=useState('');
  const [structure,setStructure]=useState(false);
  const overview=q.data,l=overview?.live;
@@ -50,8 +63,7 @@ function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;pa
  const interval=measuredInterval(l?.summary.traffic);
  const pressure=overview?currentSelective(overview,'pressure'):null,connectivity=overview?currentSelective(overview,'connectivity'):null,sqm=overview?currentSelective(overview,'sqm'):null;
  const health=overview?currentSelective(overview,'agent_health'):null,queue=overview?reportedQueue(overview):null;
- const reportedZone=overview?.router_timezone?.zone;
- const zone=validDisplayZone(reportedZone)?reportedZone:null;
+ const zone=overview?overviewZone(overview).zone:null;
  const rate=(bytes:string|null)=>{const r=intervalMbps(bytes,interval);return r===null?'Rate unknown':r+' Mbps (measured interval)';};
  const gauge=(value:number|null|undefined,unit:string)=>value==null?'Unknown':value+' '+unit;
  const cards=[{stream:'cpu',name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu+'%':'—'},{stream:'memory',name:'Memory used (total minus available)',value:used===null?'—':used.toFixed(1)+'%'},{stream:'temperature',name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?temp+' °C':'—'},{stream:'traffic',name:'Last interval download',value:decimalGB(rx),exact:rx,rate:rate(rx)},{stream:'traffic',name:'Last interval upload',value:decimalGB(tx),exact:tx,rate:rate(tx)}];
@@ -267,8 +279,8 @@ export default function V2Workspace({session}:{session:Session}){
  const [zoneOverride,setZoneOverride]=useState(()=>{const v=readPreference<unknown>(zoneKey,'');return validDisplayZone(v)?v:'';});
  const [zoneDraft,setZoneDraft]=useState(zoneOverride),[zoneError,setZoneError]=useState('');
  const [routerZone,setRouterZone]=useState<{id:string;revision:string;zone:string|null}|null>(null);
- const onRouterZone=useCallback((device:string,revision:string,zone:string|null|undefined)=>setRouterZone(prev=>{
-  if(prev?.id===device&&prev.revision===revision&&(zone===undefined||prev.zone===zone))return prev;
+ const onRouterZone=useCallback((device:string,revision:string,zone:string|null)=>setRouterZone(prev=>{
+  if(prev?.id===device&&prev.revision===revision&&prev.zone===zone)return prev;
   return {id:device,revision,zone:zone??null};
  }),[]);
  const reportedZone=routerZone?.id===id?routerZone.zone:null;
@@ -282,7 +294,8 @@ export default function V2Workspace({session}:{session:Session}){
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
-  <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'fallback; router timezone unavailable'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone comes from the last accepted overview for this router; if unavailable, the displayed fallback is not a router setting.</p></form></details>
+  <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'fallback; router timezone unavailable'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone comes from the last accepted overview for this router. A newly selected router is read once if needed, without background overview polling on other pages. If unavailable, the displayed fallback is not a router setting.</p></form></details>
+  {!!id&&activePage!=='Overview'&&!zoneOverride&&routerZone?.id!==id&&<RouterZoneSeed key={id} id={id} refresh={manualRefresh} onRouterZone={onRouterZone}/>}
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={!id&&p!=='Settings'} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
   <section id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'}>
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>

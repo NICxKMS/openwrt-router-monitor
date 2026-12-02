@@ -705,7 +705,8 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  const now=new Date('2026-11-30T12:30:00Z');
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now.toISOString()};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:+now/1000+86400,iat:+now/1000})).toString('base64url'),'fixture-signature'].join('.');
- let inventory:'empty'|'error'|'one'='empty',deviceReads=0,liveReads=0;
+ const secondId='10000000-0000-4000-8000-000000000002';
+ let inventory:'empty'|'error'|'one'|'two'='empty',deviceReads=0,liveReads=0;
  let liveMode:'normal'|'error'|'disconnected'|'unregistered'|'awaiting'|'wrong-device'='normal';
  let holdLive:Promise<void>|null=null,releaseLive:()=>void=()=>{};
  function holdNext(){holdLive=new Promise<void>(resolve=>{releaseLive=resolve;});}
@@ -735,15 +736,17 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   if(p.endsWith('/user'))return reply(user);
   if(p.endsWith('/devices')){
    deviceReads++;
-   return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='one'?[{id,name:'Polling fixture'}]:[]);
+   return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='two'?[{id,name:'Polling fixture'},{id:secondId,name:'Second fixture'}]:inventory==='one'?[{id,name:'Polling fixture'}]:[]);
   }
+  if(p.endsWith('/alert_rules')||p.endsWith('/alert_incidents'))return reply([]);
   if(p.endsWith('/rpc/owner_overview')){
+   const requested=route.request().postDataJSON().p_device;expect([id,secondId]).toContain(requested);
    const n=++liveReads;
    const pending=holdLive;
    if(pending)await pending;
    try{
     if(liveMode==='error')return await reply({message:'Fixture cloud overview unavailable'},503);
-    return await reply({device_id:liveMode==='wrong-device'?'10000000-0000-4000-8000-000000000002':id,observed_at:now.toISOString(),heartbeat_ms:60000,live:liveMode==='unregistered'?null:{structure_revision:'1',active_producer_key:'1',registered_at:now.toISOString(),last_active_receipt_at:liveMode==='awaiting'?null:liveMode==='disconnected'?new Date(+now-181000).toISOString():now.toISOString(),summary:{cpu:{revision:String(n),producer_key:'1',source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}},cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}});
+    return await reply({device_id:liveMode==='wrong-device'?'10000000-0000-4000-8000-000000000003':requested,observed_at:now.toISOString(),heartbeat_ms:60000,router_timezone:liveMode==='unregistered'?null:{zone:requested===secondId?'America/New_York':'UTC',producer_key:'1',source_ms:1000,effective_at:now.toISOString()},live:liveMode==='unregistered'?null:{structure_revision:'1',active_producer_key:'1',registered_at:now.toISOString(),last_active_receipt_at:liveMode==='awaiting'?null:liveMode==='disconnected'?new Date(+now-181000).toISOString():now.toISOString(),summary:{cpu:{revision:String(n),producer_key:'1',source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}},cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}});
    }catch(error){if(!pending)throw error;/* deliberate client cancellation */}
   }
   throw new Error('Unexpected fixture read '+p);
@@ -866,5 +869,49 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/Recently connected/)).toBeVisible();
  await expect(page.getByText('Unexpected overview device')).toHaveCount(0);
+ const zoneSummary=page.locator('summary').filter({hasText:'Display timezone:'});
+ await expect(zoneSummary).toContainText('UTC (reported router timezone)');
+ inventory='two';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Second fixture');
+ await expect(page.getByText(/Recently connected/)).toBeVisible();
+ await page.getByRole('button',{name:'Alerts',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Incidents'})).toBeVisible();
+ const seedBefore=liveReads;
+ // A held read on the other page must not expose the previous router zone,
+ // and changing back aborts that exact in-flight request.
+ holdNext();
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(secondId);
+ await expect.poll(()=>liveReads).toBe(seedBefore+1);
+ await expect(zoneSummary).toContainText('fallback; router timezone unavailable');
+ const beforeSeedAbort=await aborts();
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(id);
+ await expect.poll(aborts).toBe(beforeSeedAbort+1);
+ release();
+ await expect(zoneSummary).toContainText('UTC (reported router timezone)');
+ liveMode='wrong-device';
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(secondId);
+ await expect(page.getByText('Router timezone could not be read. Using the fallback timezone.')).toBeVisible();
+ await expect(zoneSummary).toContainText('fallback; router timezone unavailable');
+ liveMode='normal';
+ await page.getByRole('button',{name:'Retry router timezone'}).click();
+ await expect(zoneSummary).toContainText('America/New_York (reported router timezone)');
+ const seeded=liveReads;
+ await page.clock.fastForward(10*60000);
+ expect(liveReads).toBe(seeded);
+ await page.getByRole('button',{name:'Resume auto-refresh'}).click();
+ await page.clock.fastForward(10*60000);
+ expect(liveReads).toBe(seeded);
+ // A browser preference applies regardless of selected router, and reset
+ // seeds only the newly selected router if necessary.
+ await zoneSummary.click();
+ await page.getByLabel('Display timezone (IANA)').fill('Asia/Tokyo');
+ await page.getByRole('button',{name:'Apply display timezone'}).click();
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(id);
+ await expect(zoneSummary).toContainText('Asia/Tokyo (browser preference)');
+ expect(liveReads).toBe(seeded);
+ await page.getByRole('button',{name:'Use reported router timezone'}).click();
+ await expect(zoneSummary).toContainText('UTC (reported router timezone)');
+ expect(liveReads).toBe(seeded+1);
  expect(errors).toEqual([]);
 });
