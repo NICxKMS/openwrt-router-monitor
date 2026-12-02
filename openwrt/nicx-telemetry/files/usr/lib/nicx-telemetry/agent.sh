@@ -83,7 +83,7 @@ seal_batch() {
         rm -f "$STATE/pending.new";return 1
     fi
     local selection
-    if ! selection=$(LC_ALL=C awk -v used="$body_size" -v limit="$limit" \
+    if ! selection=$(LC_ALL=C timeout 3 awk -v used="$body_size" -v limit="$limit" \
         -v sample_file="$STATE/pending.new" -v log_file="$STATE/logs.part" \
         -v selected_file="$STATE/selected" -f "$LIB/batch-select.awk" "$@");then
         rm -f "$STATE/pending.new";return 1

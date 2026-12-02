@@ -386,7 +386,7 @@ cat "$STATE/sequence"
         self.assertEqual(output.strip(),'10')
 
     def test_failed_seal_keeps_queue_and_snapshot_for_retry(self):
-        for fault in ('part_write', 'body_write', 'rename'):
+        for fault in ('part_write', 'selector_timeout', 'body_write', 'rename'):
             with self.subTest(fault=fault):
                 self.env['NICX_SEAL_FAULT']=fault
                 output=self.shell('''device_id=11111111-1111-4111-8111-111111111111;boot_id=22222222-2222-4222-8222-222222222222
@@ -404,11 +404,12 @@ cat() {
     esac
     command cat "$@"
 }
-awk() {
+timeout() {
     case "$NICX_SEAL_FAULT:$*" in
         part_write:*batch-select.awk*)printf '{' >> "$STATE/pending.new";return 1;;
+        selector_timeout:*batch-select.awk*)printf '{' >> "$STATE/pending.new";return 124;;
     esac
-    command awk "$@"
+    command timeout "$@"
 }
 if seal_batch;then exit 41;fi
 test -s "$STATE/queue/0000000001.s" && test -s "$STATE/snapshot" && test ! -e "$STATE/pending" || exit 42
