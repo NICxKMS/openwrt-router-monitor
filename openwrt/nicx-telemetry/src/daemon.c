@@ -6,6 +6,7 @@
 #include "upload.h"
 #include "structural.h"
 #include "log-reader.h"
+#include "diagnostic.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -24,6 +25,7 @@ struct daemon_state {
     const struct nv_daemon_paths *paths;
     struct uloop_timeout status_timer,log_timer;
     struct nv_log_reader logs;
+    struct nv_diagnostic diagnostic;
     struct uloop_signal reload_signal;
     int root,credentials,pid_dir;
     bool failed,config_error;
@@ -122,15 +124,39 @@ static bool status_write(struct daemon_state *d,bool running){
         ",\"state_limit_bytes\":%u,\"dropped_samples\":%" PRIu32 ",\"skipped_slots\":%" PRIu32
         ",\"server_rejected_count\":%" PRIu32 ",\"last_ack_uptime_ms\":%" PRIu64
         ",\"last_http\":%" PRIu32 ",\"policy_revision\":%" PRIu64 ",\"adaptive_sampling\":%s"
-        ",\"session_gap_uncertain\":%s,\"cloud_diagnostics_enabled\":false,\"last_error\":\"%s\"}\n",
+        ",\"session_gap_uncertain\":%s,\"cloud_diagnostics_enabled\":%s,\"last_error\":\"%s\"}\n",
         running?"true":"false",now/1000,now%1000,d->scope.spool.boot,d->scope.spool.device,d->scope.spool.producer,
         nv_spool_allocated(&d->scope.spool),NV_SPOOL_BYTES,bytes,STATE_LIMIT,h.local_loss,h.skipped,h.rejected,
         d->upload.have_receipt?d->upload.last_receipt_ms:0,d->upload.last_http,d->scope.runtime.state.revision,
-        h.adaptive?"true":"false",h.session_gap?"true":"false",status_name(d));
+        h.adaptive?"true":"false",h.session_gap?"true":"false",(d->upload.allowed&NV_DIAG_MASK)?"true":"false",status_name(d));
     return n>0&&(size_t)n<sizeof text&&atomic_text(d->root,"status.json","status.new",text,(size_t)n);
 }
 static void stop(struct daemon_state *d,bool failed){
-    d->failed|=failed;nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
+    d->failed|=failed;(void)nv_diagnostic_cancel(&d->diagnostic,false);nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
+}
+static bool diagnostic_authorized(void *arg){
+    struct daemon_state *d=arg;uint32_t current=0;
+    return d->upload.running&&(d->upload.allowed&NV_DIAG_MASK)&&authorize(d,&current)&&(current&NV_DIAG_MASK);
+}
+static bool diagnostic_ready(void *arg){
+    struct daemon_state *d=arg;
+    return d->driver.loop.running&&!d->driver.governor.active&&!d->driver.slow_child.active&&
+        !d->driver.external_slow_busy&&d->paths->debug_root;
+}
+static void diagnostic_busy(void *arg,bool busy){
+    struct daemon_state *d=arg;d->driver.external_slow_busy=busy;
+}
+static void diagnostic_settled(void *arg,bool ok){
+    struct daemon_state *d=arg;
+    if(!ok){stop(d,true);return;}
+    if(d->driver.loop.running&&!nv_loop_kick(&d->driver.loop)){stop(d,true);return;}
+    if(d->upload.running&&!nv_upload_kick(&d->upload))stop(d,true);
+}
+static bool diagnostic_poll_ready(void *arg){
+    struct daemon_state *d=arg;return nv_diagnostic_ready(&d->diagnostic);
+}
+static bool diagnostic_start(void *arg,const struct nv_diagnostic_job *job){
+    struct daemon_state *d=arg;return nv_diagnostic_start(&d->diagnostic,job,d->scope.runtime.state.revision);
 }
 static bool cadence(struct daemon_state *d){
     uint64_t now;
@@ -150,6 +176,8 @@ static bool logs_tick(struct daemon_state *d){
     // Withdrawal is sticky until explicit local reload, and must purge
     // queued private observations before the reader can publish again.
     d->upload.allowed&=current;
+    if(d->diagnostic.busy&&(!(d->upload.allowed&NV_DIAG_MASK)||d->driver.governor.active)&&
+       !nv_diagnostic_cancel(&d->diagnostic,!(d->upload.allowed&NV_DIAG_MASK)))return false;
     if(!nv_boot_ms(&now)||!nv_spool_withdraw(&d->scope.spool,NV_PRIVATE_MASK&~d->upload.allowed))return false;
     if(!nv_log_reader_tick(&d->logs,&d->scope.spool,d->scope.runtime.state.revision,now,
         (d->upload.allowed&NV_LOG_MASK)==NV_LOG_MASK,d->cfg.local.log_severity,d->paths->capture_helper,d->paths->ubus_socket))return false;
@@ -176,13 +204,13 @@ static void reload(struct uloop_signal *sig){
     if(!nv_load_configuration(d->paths->config,&next)){
         // Keep last valid scheduling policy, but live authorization
         // fails closed on the next transport check.
-        d->config_error=true;nv_log_reader_stop(&d->logs);(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
+        d->config_error=true;(void)nv_diagnostic_cancel(&d->diagnostic,true);nv_log_reader_stop(&d->logs);(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
     }
     if(!next.local.enabled){stop(d,false);return;}
     if(!same_scope(d,&next.local)){stop(d,true);return;}
     struct nv_offload offload={0};(void)nv_load_offload(d->paths->config,&offload);
     if(!nv_driver_reload(&d->driver,next.policies,offload)){
-        d->config_error=true;nv_log_reader_stop(&d->logs);(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
+        d->config_error=true;(void)nv_diagnostic_cancel(&d->diagnostic,true);nv_log_reader_stop(&d->logs);(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
     }
     if(d->driver.slow_child.active&&d->driver.slow_child.job.code==6&&
        (d->driver.src.probes.enabled!=next.local.probes.enabled||
@@ -203,13 +231,13 @@ static bool read_boot(const char *path,char boot[37]){
     memcpy(boot,text,36);boot[36]=0;return nv_uuid(boot);
 }
 static bool reap(struct daemon_state *d){
-    nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
+    (void)nv_diagnostic_cancel(&d->diagnostic,false);nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
     if(nv_child_busy(&d->driver.traffic_child))
         (void)nv_child_cancel(&d->driver.traffic_child,&d->driver.traffic_child.job);
     if(nv_child_busy(&d->driver.slow_child))
         (void)nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job);
     uint64_t start,now;if(!nv_boot_ms(&start))return false;
-    while(d->logs.active||!nv_upload_reaped(&d->upload)||nv_child_busy(&d->driver.traffic_child)||nv_child_busy(&d->driver.slow_child)){
+    while(d->diagnostic.busy||d->logs.active||!nv_upload_reaped(&d->upload)||nv_child_busy(&d->driver.traffic_child)||nv_child_busy(&d->driver.slow_child)){
         if(uloop_run_timeout(50)<0||!nv_boot_ms(&now)||now-start>=2000)return false;
     }
     return nv_driver_destroy(&d->driver);
@@ -239,7 +267,9 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     driver_ready=nv_driver_init(&d.driver,&d.scope.runtime,&d.scope.spool,&src);
     if(!driver_ready)goto done;
     if(!cadence(&d)){d.failed=true;goto done;}
-    struct nv_upload_ops ops={.consent=authorize,.settled=settled};
+    struct nv_diagnostic_ops diag_ops={.authorized=diagnostic_authorized,.ready=diagnostic_ready,.busy=diagnostic_busy,.settled=diagnostic_settled};
+    nv_diagnostic_init(&d.diagnostic,&d.scope.spool,p->capture_helper,p->proc,p->net_class,p->debug_root,&diag_ops,&d);
+    struct nv_upload_ops ops={.consent=authorize,.settled=settled,.diagnostic_ready=diagnostic_poll_ready,.diagnostic=diagnostic_start};
     upload_ready=nv_upload_init(&d.upload,&d.scope.spool,p->http_helper,d.credentials,"token",d.scope.origin,d.cfg.local.private_allowed,&ops,&d);
     if(!upload_ready)goto done;
     d.reload_signal=(struct uloop_signal){.signo=SIGHUP,.cb=reload};

@@ -71,7 +71,11 @@ bool nv_plan_dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
 }
 bool nv_plan_dispatch_active(const struct nv_schedule current[NV_PERIODIC_COUNT],
     uint64_t now,uint32_t active,bool pressure,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
+    return nv_plan_dispatch_external(current,now,active,false,pressure,next,out);
+}
+bool nv_plan_dispatch_external(const struct nv_schedule current[NV_PERIODIC_COUNT],
+    uint64_t now,uint32_t active,bool slow_busy,bool pressure,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
     const uint32_t fast_mask=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<4);
     if(active&~((1u<<NV_PERIODIC_COUNT)-1))return false;
-    return dispatch(current,now,active,(active&~fast_mask)!=0,pressure,next,out);
+    return dispatch(current,now,active,slow_busy||(active&~fast_mask)!=0,pressure,next,out);
 }

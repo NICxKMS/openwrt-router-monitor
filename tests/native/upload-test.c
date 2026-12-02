@@ -18,12 +18,18 @@ static const char origin[]="https://fixture.invalid";
 static struct nv_spool q;
 static struct nv_upload u;
 static struct uloop_timeout poller,watchdog;
-static unsigned stage,receipts;
+static unsigned stage,receipts,claims;
+static bool diagnostic_ready_flag;
 static uint32_t allowed=NV_PRIVATE_MASK;
 static int credentials_dir;
 static char old_batch[37];
 static bool consent(void *arg,uint32_t *out){(void)arg;*out=allowed;return true;}
 static void settled(void *arg){(void)arg;if(u.have_receipt)receipts++;}
+static bool diagnostic_ready(void *arg){(void)arg;return diagnostic_ready_flag;}
+static bool diagnostic(void *arg,const struct nv_diagnostic_job *job){
+    (void)arg;assert(stage==11&&job->kind==NV_DIAG_PPE&&!strcmp(job->id,boot)&&u.have_receipt);
+    claims++;return true;
+}
 static void credential(char digit){
     char token[NV_TOKEN_BYTES];memcpy(token,"nxd_",4);memset(token+4,digit,64);token[68]=0;
     int fd=openat(credentials_dir,"next",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);assert(fd>=0);
@@ -84,8 +90,22 @@ static void poll(struct uloop_timeout *t){
         credential('b');stage=9;assert(nv_upload_kick(&u));
     }else if(stage==9&&!q.state.pending&&!q.state.count){
         assert(!strcmp(old_batch,q.state.last_batch)&&u.registered&&u.have_receipt&&q.state.loss[18][NV_PRIVACY]==1);
-        stage=10;nv_upload_stop(&u);
-    }else if(stage==10&&nv_upload_reaped(&u)){
+        allowed=1u<<20;assert(nv_upload_reload(&u,allowed));memory(14);stage=10;expedite();
+    }else if(stage==10&&u.registered&&!q.state.pending&&!q.state.count&&!u.sender.busy){
+        assert(!claims&&u.route==NV_ROUTE_TELEMETRY);
+        stage=11;diagnostic_ready_flag=true;expedite();
+    }else if(stage==11&&claims==1&&!u.sender.busy){
+        assert(u.diagnostic_due>u.last_receipt_ms&&!u.diagnostic_after_receipt);
+        diagnostic_ready_flag=false;memory(15);stage=12;expedite();
+    }else if(stage==12&&!q.state.pending&&!q.state.count&&!u.sender.busy){
+        diagnostic_ready_flag=true;u.diagnostic_due=0;stage=13;expedite();
+    }else if(stage==13&&u.route==NV_ROUTE_DIAGNOSTIC_POLL&&!u.sender.busy&&!u.diagnostic_after_receipt){
+        assert(claims==1&&u.status==NV_UPLOAD_IDLE&&!u.retry.paused);
+        allowed=0;memory(16);stage=14;expedite();
+    }else if(stage==14&&!q.state.pending&&!q.state.count&&!u.sender.busy){
+        assert(!u.allowed&&claims==1);
+        stage=15;nv_upload_stop(&u);
+    }else if(stage==15&&nv_upload_reaped(&u)){
         uloop_end();return;
     }
     assert(!uloop_timeout_set(&poller,10));
@@ -101,17 +121,17 @@ int main(int argc,char **argv){
     credential('a');assert(nv_spool_open(&q,sp,device,boot,producer,true));
     memory(1);log_item();
     assert(!uloop_init());
-    struct nv_upload_ops ops={.consent=consent,.settled=settled};
+    struct nv_upload_ops ops={.consent=consent,.settled=settled,.diagnostic_ready=diagnostic_ready,.diagnostic=diagnostic};
     assert(nv_upload_init(&u,&q,argv[1],credentials_dir,"auth",origin,allowed,&ops,NULL));
     poller.cb=poll;watchdog.cb=timeout;
     assert(!uloop_timeout_set(&watchdog,15000)&&!uloop_timeout_set(&poller,10));
-    assert(uloop_run()>=0&&stage==10&&nv_upload_reaped(&u));
+    assert(uloop_run()>=0&&stage==15&&nv_upload_reaped(&u));
     assert(!uloop_timeout_cancel(&watchdog));
-    assert(q.state.count==0&&q.state.loss[1][NV_QUARANTINED]==1&&receipts>=4);
+    assert(q.state.count==0&&q.state.loss[1][NV_QUARANTINED]==1&&receipts>=7&&claims==1);
     nv_spool_close(&q);uloop_done();
     assert(!unlinkat(sp,"spool-state",0)&&!unlinkat(sp,"spool.lock",0)&&!close(sp));
     assert(!unlinkat(credentials_dir,"auth",0)&&!close(credentials_dir));
     assert(!unlinkat(root,"spool",AT_REMOVEDIR)&&!unlinkat(root,"auth",AT_REMOVEDIR)&&!close(root)&&!rmdir(dir));
-    puts("PASS integrated HTTPS registration, invalid ACK, withdrawal fence, poison split/quarantine, gzip fallback, auth pause and credential rotation");
+    puts("PASS integrated HTTPS registration, invalid ACK, withdrawal fence, poison split/quarantine, gzip fallback, auth pause, credential rotation and receipt-gated diagnostic polling");
     return 0;
 }

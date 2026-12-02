@@ -17,7 +17,7 @@ int main(void) {
     memcpy(s,next,sizeof s);
     // Busy slow collector: never attempt another, and don't consume its
     // open slot. Fast accounting and publication remain independent.
-    assert(nv_plan_dispatch(s,61000,true,false,next,&d));
+    assert(nv_plan_dispatch_external(s,61000,0,true,false,next,&d));
     assert(d.slow_code==0&&d.stream[2].collect_at==60000&&d.stream[2].skipped==5);
     assert(d.stream[5].collect_at==NV_NONE&&d.stream[5].skipped==2);
     assert(d.stream[5].publication_at==60000&&d.stream[5].elapsed_publication_windows==1);

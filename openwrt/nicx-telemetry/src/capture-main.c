@@ -11,6 +11,7 @@
 #include "hardware.h"
 #include "qdisc.h"
 #include "wifi.h"
+#include "qualcomm.h"
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -40,6 +41,14 @@ int main(int argc,char **argv){
 #ifndef NV_CAPTURE_NO_UBUS
     if(argc==3&&!strcmp(argv[1],"log-feed"))return nv_log_feed(argv[2])?0:1;
 #endif
+    if(argc==4&&!strcmp(argv[1],"qualcomm")){
+        enum nv_diag_kind kind=nv_diag_kind(argv[2]);
+        if(kind!=NV_DIAG_PPE&&kind!=NV_DIAG_EDMA)return 2;
+        int root=directory(argv[3]);struct nv_diag_reply r;
+        bool ok=nv_diag_capture(kind,root,&r);
+        if(root>=0)close(root);
+        return ok&&reply(&r,sizeof r)?0:1;
+    }
     if(argc==3&&!strcmp(argv[1],"process-cpu")){
         int proc=directory(argv[2]);static struct nv_tasks tasks;
         bool ok=nv_capture_tasks(proc,&tasks);

@@ -8,6 +8,8 @@ struct nv_upload_ops {
     bool (*consent)(void *arg,uint32_t *allowed);
     /* Optional integration: wake collector loop after a settled batch. */
     void (*settled)(void *arg);
+    bool (*diagnostic_ready)(void *arg);
+    bool (*diagnostic)(void *arg,const struct nv_diagnostic_job *job);
 };
 enum nv_upload_status { NV_UPLOAD_IDLE,NV_UPLOAD_REGISTERING,NV_UPLOAD_SENDING,NV_UPLOAD_RECOVERING,
     NV_UPLOAD_BACKOFF,NV_UPLOAD_CREDENTIAL,NV_UPLOAD_AUTH,NV_UPLOAD_REVIEW,NV_UPLOAD_ERROR };
@@ -25,9 +27,9 @@ struct nv_upload {
     enum nv_server_error server_error;
     enum nv_route route;
     uint32_t allowed,last_http;
-    uint64_t heartbeat_due,last_receipt_ms;
+    uint64_t heartbeat_due,last_receipt_ms,diagnostic_due;
     char challenge[37],request_batch[37];
-    bool running,permitted,registered,plain_only,have_credential,have_receipt,discard_reply;
+    bool running,permitted,registered,plain_only,have_credential,have_receipt,discard_reply,diagnostic_after_receipt;
 };
 /* Borrow stable paths, fd and spool until stop+reap. No network request
  * until the first timer dispatch; origin changes require a new scope. */

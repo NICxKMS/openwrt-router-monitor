@@ -293,6 +293,7 @@ bool nv_driver_seal(struct nv_driver *d,bool heartbeat,unsigned limit){
     return true;
 }
 static bool publish_due(void *arg,uint32_t pending){(void)pending;return nv_driver_seal(arg,false,128);}
+static bool external_slow_busy(void *arg){return ((struct nv_driver *)arg)->external_slow_busy;}
 static bool pressure_active(void *arg){return ((struct nv_driver *)arg)->governor.active;}
 bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,const struct nv_driver_sources *src){
     if(!d||!r||!q||!src||!src->helper||src->helper[0]!='/'||!src->ubus_socket||!src->net_class)return false;
@@ -303,7 +304,7 @@ bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     memset(d,0,sizeof *d);d->r=r;d->q=q;d->src=*src;
     nv_child_init(&d->traffic_child);nv_child_init(&d->slow_child);
     if(!nv_random_uuid(d->session))return false;
-    struct nv_loop_ops ops={.start=start,.cancel=cancel,.publish=publish_due,.pressure=pressure_active};
+    struct nv_loop_ops ops={.start=start,.cancel=cancel,.publish=publish_due,.pressure=pressure_active,.slow_busy=external_slow_busy};
     return nv_loop_init(&d->loop,r,&ops,d,5000,1000);
 }
 bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_COUNT],struct nv_offload offload){
@@ -313,6 +314,6 @@ bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_C
     d->src.offload=offload;return true;
 }
 bool nv_driver_destroy(struct nv_driver *d){
-    if(!d||nv_child_busy(&d->traffic_child)||nv_child_busy(&d->slow_child))return false;
+    if(!d||d->external_slow_busy||nv_child_busy(&d->traffic_child)||nv_child_busy(&d->slow_child))return false;
     nv_loop_destroy(&d->loop);return true;
 }

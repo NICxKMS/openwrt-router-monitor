@@ -15,6 +15,7 @@ batches = {}
 fences = set()
 registered = set()
 gzip_refused = False
+diagnostic_polls = 0
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -28,7 +29,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
     def do_POST(self):
-        global gzip_refused
+        global gzip_refused, diagnostic_polls
         auth = self.headers["Authorization"]
         assert auth in ("Bearer nxd_" + "a" * 64, "Bearer nxd_" + "b" * 64)
         scope = auth[-1]
@@ -50,6 +51,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             registered.add(scope)
             return self.send_json({"schema_version": 2, "active": True, "producer_key": "123"})
         assert scope in registered
+        if route == "diagnostic-poll":
+            assert set(d) == {"schema_version", "device_id", "boot_id", "producer_id", "uptime_ms"}
+            assert scope == "b" and any(any(i["stream"] == "memory" and i["seq"] == 14
+                for i in json.loads(raw)["items"]) for raw in batches.values())
+            diagnostic_polls += 1
+            assert diagnostic_polls <= 2
+            return self.send_json({"request": {"id": BOOT, "kind": "ppe" if diagnostic_polls == 1 else "invalid",
+                                                "expires_at": "2028-01-01T00:00:00Z"}})
         bid = d["batch_id"]
         if route == "recover-batch":
             assert set(d) == {"schema_version", "device_id", "boot_id", "producer_id", "batch_id"} and bid in batches

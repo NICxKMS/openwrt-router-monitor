@@ -76,7 +76,7 @@ static void tick(struct uloop_fd *fd,unsigned events){
     l->in_tick=true;l->kicked=false;
     struct nv_work work;
     if(!check_timeouts(l,now)||
-       !nv_runtime_dispatch(l->runtime,now,l->ops.pressure&&l->ops.pressure(l->arg),&work))goto bad;
+       !nv_runtime_dispatch_external(l->runtime,now,l->ops.slow_busy&&l->ops.slow_busy(l->arg),l->ops.pressure&&l->ops.pressure(l->arg),&work))goto bad;
     l->next_at=work.dispatch.next_at;
     // Seal old windows before publishing new observations at the
     // boundary. Requests are generation-scoped and remain on failure.

@@ -32,6 +32,7 @@ struct nv_driver {
     struct nv_tasks tasks;
     struct nv_hardware hardware;
     struct nv_wifi wifi;
+    bool external_slow_busy;
     bool have_wifi;
     bool have_hardware;
     bool have_tasks;

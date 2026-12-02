@@ -16,6 +16,7 @@ struct nv_loop_ops {
      * backpressure; do not spin. Called before new captures at a boundary. */
     bool (*publish)(void *arg,uint32_t pending);
     bool (*pressure)(void *arg);
+    bool (*slow_busy)(void *arg);
 };
 struct nv_inflight {struct nv_job job;uint64_t deadline;bool cancelling;};
 struct nv_loop {
