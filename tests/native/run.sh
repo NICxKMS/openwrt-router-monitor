@@ -11,23 +11,24 @@ trap 'rm -rf -- "$out"' EXIT
 flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
 san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
+source "$tests/host-compile.sh"
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
 "$out/foundation"
-"$cc" "${flags[@]}" "${san[@]}" "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
 "$out/governor"
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch"
 "$out/dispatch"
 runtime_sources=("$src/schedule.c" "$src/dispatch.c" "$src/clock.c" "$src/runtime.c" "$tests/runtime-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${runtime_sources[@]}" -o "$out/runtime"
+host_cc "${flags[@]}" "${san[@]}" -- "${runtime_sources[@]}" -o "$out/runtime"
 "$out/runtime"
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision"
 "$out/revision"
-"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$tests/core-test.c" -lm -o "$out/core"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$tests/core-test.c" -lm -o "$out/core"
 "$out/core"
-"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers"
 "$out/readers"
 # Host json-c headers are required in CI. A locally extracted matching
 # development package may be supplied without a global installation.
@@ -41,30 +42,30 @@ else
   read -r -a json_libs <<< "$(pkg-config --libs json-c)"
 fi
 wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
 pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/pressure-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
 "$out/pressure" > "$out/pressure.jsonl"
 node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
 spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
 "$out/spool" > "$out/spool.json"
 node --import tsx "$tests/spool-validate.mts" < "$out/spool.json"
 # Pinned libubox built by scripts/build-test-jshn.sh (same CI prerequisite).
 : "${NICX_HOST_UBOX_PREFIX:=${NICX_TEST_STAGING:-}}"
 : "${NICX_HOST_UBOX_PREFIX:?set host libubox prefix}"
 loop_sources=("$src/pressure.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/core-wire.c" "$src/readers.c" "$src/loop.c" "$tests/loop-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
 timeout 10 "$out/loop"
 child_sources=("$src/child.c" "$src/schedule.c" "$tests/child-test.c")
-"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
+host_cc "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
 timeout 10 "$out/child"
 capture_sources=("$src/capture-main.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c")
-"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS "${capture_sources[@]}" -o "$out/capture"
+host_cc "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS -- "${capture_sources[@]}" -o "$out/capture"
 driver_sources=("$src/governor.c" "$src/driver.c" "$src/child.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/loop.c" "$tests/driver-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${driver_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${driver_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
 timeout 15 "$out/driver" "$out/capture" > "$out/driver.json"
 node --import tsx "$tests/driver-validate.mts" < "$out/driver.json"
 # libcurl/zlib transport is isolated from the collector event loop.
@@ -82,14 +83,14 @@ http_sources=("$src/http-main.c" "${http_common[@]}")
 sender_sources=("$src/sender.c" "${http_common[@]}" "$tests/http-test.c")
 recovery_sources=("$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$src/control-wire.c" "$src/retry.c" "$tests/recovery-test.c")
 upload_sources=("$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/core.c" "$src/core-wire.c" "$src/pressure.c" "$src/readers.c" "$src/schedule.c" "$tests/upload-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -DNV_HTTP_FIXTURE "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-helper"
+host_cc "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -DNV_HTTP_FIXTURE -- "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-helper"
 # Compile the actual production helper without fixture-only options too.
-"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-production"
-"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${sender_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/http-test"
+host_cc "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -- "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-production"
+host_cc "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${sender_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/http-test"
 bash "$tests/http-fixture.sh" host "$out/http-test" "$out/http-helper"
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
 "$out/recovery"
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
 bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
