@@ -49,7 +49,7 @@ struct nv_driver {
     struct nv_reader_health reader;
     char session[37];
     uint32_t traffic_publish,slow_publish;
-    char scratch[NV_PROC_SCRATCH_MAX],wire[16385];
+    char wire[16385];
 };
 /* Refuse unsupported enabled streams instead of silently dropping them.
  * This core driver is not yet the complete production daemon. */

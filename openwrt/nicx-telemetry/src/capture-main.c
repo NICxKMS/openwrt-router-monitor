@@ -25,6 +25,8 @@ _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceed
 _Static_assert(sizeof(struct nv_links)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_hardware)<=NV_CHILD_BYTES,"hardware reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_wifi)<=NV_CHILD_BYTES,"wifi reply exceeds pipe bound");
+/* Allocate only the selected capture workspace. In particular, the
+ * persistent log-feed and lightweight traffic helper never reserve it. */
 static bool reply(const void *p,size_t len){
     const char *s=p;
     while(len){
@@ -55,24 +57,26 @@ int main(int argc,char **argv){
         return ok&&reply(&r,sizeof r)?0:1;
     }
     if(argc==3&&!strcmp(argv[1],"process-cpu")){
-        int proc=directory(argv[2]);static struct nv_tasks tasks;
-        bool ok=nv_capture_tasks(proc,&tasks);
+        struct nv_tasks *tasks=calloc(1,sizeof *tasks);if(!tasks)return 1;
+        int proc=directory(argv[2]);
+        bool ok=nv_capture_tasks(proc,tasks);
         if(proc>=0)close(proc);
-        return ok&&reply(&tasks,sizeof tasks)?0:1;
+        ok=ok&&reply(tasks,sizeof *tasks);free(tasks);return ok?0:1;
     }
     if(argc==6&&!strcmp(argv[1],"process-memory")){
         if(strcmp(argv[3],"rss")&&strcmp(argv[3],"pss"))return 2;
-        int proc=directory(argv[2]);static struct nv_memory_reply result;
+        struct nv_memory_reply *result=calloc(1,sizeof *result);if(!result)return 1;
+        int proc=directory(argv[2]);
 #ifndef NV_CAPTURE_NO_UBUS
-        if(nv_service_roots(argv[4],proc,&result.roots)&&nv_service_packages(argv[5],&result.roots))
-            (void)nv_capture_package_graph(argv[5],&result.roots,&result.graph);
+        if(nv_service_roots(argv[4],proc,&result->roots)&&nv_service_packages(argv[5],&result->roots))
+            (void)nv_capture_package_graph(argv[5],&result->roots,&result->graph);
 #endif
         int cg=directory("/sys/fs/cgroup");
-        bool groups=nv_capture_cgroups(proc,cg,&result.roots,(uint32_t)getppid(),&result.cgroups);
+        bool groups=nv_capture_cgroups(proc,cg,&result->roots,(uint32_t)getppid(),&result->cgroups);
         if(cg>=0)close(cg);
-        bool ok=groups&&nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result.memory);
+        bool ok=groups&&nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result->memory);
         if(proc>=0)close(proc);
-        return ok&&reply(&result,sizeof result)?0:1;
+        ok=ok&&reply(result,sizeof *result);free(result);return ok?0:1;
     }
     if((argc==5||argc==7)&&!strcmp(argv[1],"routing")){
         int net=directory(argv[3]),sys=directory(argv[4]);struct nv_routing r={0};
@@ -121,14 +125,14 @@ int main(int argc,char **argv){
         return ok&&reply(&result,sizeof result)?0:1;
     }
     if((argc==5||argc==6)&&!strcmp(argv[1],"hardware")){
+        char *scratch=malloc(NV_PROC_SCRATCH_MAX);if(!scratch)return 1;
         int proc=directory(argv[2]),net=directory(argv[3]),freq=directory(argv[4]);struct nv_hardware result;
-        bool ok=nv_capture_hardware(proc,net,freq,&result);
+        bool ok=nv_capture_hardware(proc,net,freq,&result,scratch,NV_PROC_SCRATCH_MAX);
         if(ok){
-            static char scratch[NV_PROC_SCRATCH_MAX];
             int block=directory("/sys/block"),dt=directory("/sys/firmware/devicetree/base");
             char salt[65]={0};
             bool have=nv_wifi_load_salt(argc==6?argv[5]:"/etc/nicx-telemetry",salt);
-            nv_kmem_capture(proc,block,dt,scratch,sizeof scratch,have?reservation_id:NULL,salt,&result.memory);
+            nv_kmem_capture(proc,block,dt,scratch,NV_PROC_SCRATCH_MAX,have?reservation_id:NULL,salt,&result.memory);
             volatile char *wipe=salt;for(size_t i=0;i<sizeof salt;i++)wipe[i]=0;
             if(block>=0)close(block);
             if(dt>=0)close(dt);
@@ -137,7 +141,7 @@ int main(int argc,char **argv){
         if(proc>=0)close(proc);
         if(net>=0)close(net);
         if(freq>=0)close(freq);
-        return ok&&reply(&result,sizeof result)?0:1;
+        free(scratch);return ok&&reply(&result,sizeof result)?0:1;
     }
     if(argc==3&&!strcmp(argv[1],"wifi")){
         struct nv_wifi w={0};
@@ -159,15 +163,15 @@ int main(int argc,char **argv){
         return ok&&reply(&result,sizeof result)?0:1;
     }
     if(argc==2&&!strcmp(argv[1],"pressure")){
+        char *scratch=malloc(NV_PROC_SCRATCH_MAX);if(!scratch)return 1;
         int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");
-        static char scratch[NV_PROC_SCRATCH_MAX];
         struct nv_pressure result={0};
-        bool ok=nv_capture_pressure(proc,psi,net,block,scratch,sizeof scratch,&result);
+        bool ok=nv_capture_pressure(proc,psi,net,block,scratch,NV_PROC_SCRATCH_MAX,&result);
         if(proc>=0)close(proc);
         if(psi>=0)close(psi);
         if(net>=0)close(net);
         if(block>=0)close(block);
-        return ok&&reply(&result,sizeof result)?0:1;
+        free(scratch);return ok&&reply(&result,sizeof result)?0:1;
     }
 #ifndef NV_CAPTURE_NO_UBUS
     if(argc==4&&!strcmp(argv[1],"traffic")){

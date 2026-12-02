@@ -2,6 +2,7 @@
 #include "driver.h"
 #include "structural.h"
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -132,6 +133,21 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
         d->loop.failed=true;nv_loop_stop(&d->loop);
     }
 }
+/* Source-read scratch is not retained across JSON construction, spool
+ * sealing or upload. The caller already owns the typed result. */
+static bool capture_cpu(struct nv_driver *d,struct nv_cpu_capture *out){
+    char *scratch=malloc(NV_PROC_SCRATCH_MAX);
+    if(!scratch)return false;
+    bool ok=nv_capture_cpu(d->src.proc,scratch,NV_PROC_SCRATCH_MAX,out);
+    free(scratch);return ok;
+}
+static bool capture_memory(struct nv_driver *d,uint64_t *source,struct nv_memory *out,bool *valid){
+    const size_t cap=32768;
+    char *scratch=malloc(cap);
+    if(!scratch)return false;
+    bool ok=nv_capture_memory(d->src.proc,scratch,cap,source,out,valid);
+    free(scratch);return ok;
+}
 static enum nv_start_result start(void *arg,const struct nv_job *job){
     struct nv_driver *d=arg;struct nv_clock proof;
     uint32_t period=d->r->state.row[job->code-1].policy.publish_s;
@@ -139,7 +155,7 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
     switch(job->code){
       case 1:{
         struct nv_cpu_capture c;struct nv_cpu_measurement m;
-        if(!nv_capture_cpu(d->src.proc,d->scratch,sizeof d->scratch,&c))break;
+        if(!capture_cpu(d,&c))break;
         source=c.source_ms;struct nv_meta md=meta(d,job,source,&proof);
         bool measured=c.stat_valid&&nv_cpu_measure(d->have_cpu?&d->cpu:NULL,&c.stat,&m);
         ok=nv_wire_cpu(&md,measured?&c.stat:NULL,measured?&m:NULL,c.load_valid,c.load1,d->wire,sizeof d->wire,&len);
@@ -148,7 +164,7 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
       }
       case 2:{
         struct nv_memory m;
-        if(!nv_capture_memory(d->src.proc,d->scratch,sizeof d->scratch,&source,&m,&valid))break;
+        if(!capture_memory(d,&source,&m,&valid))break;
         struct nv_meta md=meta(d,job,source,&proof);
         ok=nv_wire_memory(&md,valid?&m:NULL,d->wire,sizeof d->wire,&len);
         break;
@@ -299,11 +315,11 @@ bool nv_driver_guard(struct nv_driver *d,uint64_t now){
     struct nv_memory m;bool mem=false;uint64_t source;
     struct nv_cpu_capture c;struct nv_cpu_measurement delta;
     struct nv_pressure_input in={.source_ms=now,.queue_known=!d->q->poisoned,.queued=nv_spool_allocated(d->q),.limit=NV_SPOOL_BYTES};
-    if(nv_capture_memory(d->src.proc,d->scratch,sizeof d->scratch,&source,&m,&mem)&&mem){
+    if(capture_memory(d,&source,&m,&mem)&&mem){
         in.memory_known=m.present[NV_MEM_TOTAL]&&m.present[NV_MEM_AVAILABLE];
         in.total=m.value[NV_MEM_TOTAL];in.available=m.value[NV_MEM_AVAILABLE];
     }
-    if(nv_capture_cpu(d->src.proc,d->scratch,sizeof d->scratch,&c)&&c.stat_valid){
+    if(capture_cpu(d,&c)&&c.stat_valid){
         if(d->guard_cpu_valid&&c.source_ms>=d->guard_cpu.source_ms&&c.source_ms-d->guard_cpu.source_ms<=30000&&
            nv_cpu_measure(&d->guard_cpu,&c.stat,&delta)&&delta.aggregate.valid){
             in.cpu_known=true;in.cpu=delta.aggregate.busy;

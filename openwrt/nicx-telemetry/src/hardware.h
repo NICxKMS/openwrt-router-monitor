@@ -31,5 +31,5 @@ bool nv_irq_parse(const char *s,size_t n,struct nv_irq_capture *out);
 bool nv_ct_events_parse(const char *s,size_t n,struct nv_ct_events *out);
 bool nv_softirq_parse(const char *s,size_t n,struct nv_value out[NV_SOFTIRQ_TYPES]);
 bool nv_steer_mask(const char *s,size_t cap,bool affinity);
-bool nv_capture_hardware(int proc,int net,int freq,struct nv_hardware *out);
+bool nv_capture_hardware(int proc,int net,int freq,struct nv_hardware *out,char *text,size_t cap);
 #endif

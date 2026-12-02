@@ -4,8 +4,8 @@ CC ?= cc
 OUT ?= build
 CFLAGS ?= -Os
 WARNINGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2
-HARDEN := -fPIE -fstack-protector-strong
-LINK_HARDEN := -pie -Wl,-z,relro,-z,now
+HARDEN := -fPIE -fstack-protector-strong -ffunction-sections -fdata-sections
+LINK_HARDEN := -pie -Wl,-z,relro,-z,now,--gc-sections
 HEADERS := $(wildcard *.h)
 CORE := core.c readers.c clock.c pressure.c process-cpu.c process-memory.c \
 	service-packages.c routing.c services.c connectivity.c hardware.c kernel-memory.c qdisc.c

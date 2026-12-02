@@ -7,6 +7,7 @@
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -176,29 +177,41 @@ static bool row_json(const struct row *r,char out[512],size_t *len){
     }
     append(&w,"}}");*len=w.n;return w.ok;
 }
-bool nv_diag_parse(enum nv_diag_kind kind,const char *source,const char *text,size_t len,char *out,size_t cap,size_t *used){
-    if((kind!=NV_DIAG_PPE&&kind!=NV_DIAG_EDMA)||!source||!text||len>NV_DIAG_SOURCE_BYTES||memchr(text,0,len)||!out||!cap||!used)return false;
-    // Static scratch is exclusively owned by this single-threaded
-    // disposable capture child; no daemon memory or flash scratch.
-    static struct parse p;
-    static char input[NV_DIAG_SOURCE_BYTES+1];
-    memset(&p,0,sizeof p);memcpy(input,text,len);input[len]=0;
-    if(kind==NV_DIAG_PPE)parse_ppe(&p,source,input);else parse_edma(&p,source,input);
+static bool parse_mutable(enum nv_diag_kind kind,const char *source,char *input,size_t len,struct parse *p,char *out,size_t cap,size_t *used){
+    if((kind!=NV_DIAG_PPE&&kind!=NV_DIAG_EDMA)||!source||!input||len>NV_DIAG_SOURCE_BYTES||memchr(input,0,len)||!out||!cap||!used)return false;
+    memset(p,0,sizeof *p);input[len]=0;
+    if(kind==NV_DIAG_PPE)parse_ppe(p,source,input);else parse_edma(p,source,input);
     memset(input,0,len+1);
     bool partial=false;
-    for(unsigned i=0;i<p.count;i++)partial|=p.row[i].mask!=((1u<<p.row[i].shape->fields)-1);
-    const char *status=p.invalid?"invalid_response":kind==NV_DIAG_PPE?"observed_sparse":!p.count?"unrecognized":partial?"observed_partial":"observed";
+    for(unsigned i=0;i<p->count;i++)partial|=p->row[i].mask!=((1u<<p->row[i].shape->fields)-1);
+    const char *status=p->invalid?"invalid_response":kind==NV_DIAG_PPE?"observed_sparse":!p->count?"unrecognized":partial?"observed_partial":"observed";
     struct writer w={out,cap,0,true};
-    append(&w,"{\"status\":\"%s\",\"total_rows\":%u,\"rows\":[",status,p.count);
+    append(&w,"{\"status\":\"%s\",\"total_rows\":%u,\"rows\":[",status,p->count);
     size_t budget=kind==NV_DIAG_PPE?4096:!strcmp(source,"tx_ring_stats")?6200:!strcmp(source,"rx_ring_stats")?2500:900;
     unsigned limit=kind==NV_DIAG_PPE?8:64,count=0;size_t bytes=0;
-    if(!p.invalid)for(unsigned pass=0;pass<2;pass++)for(unsigned i=0;i<p.count&&count<limit;i++){
-        if(p.row[i].hot!=(pass==0))continue;
-        char row[512];size_t n;if(!row_json(&p.row[i],row,&n))return false;
+    if(!p->invalid)for(unsigned pass=0;pass<2;pass++)for(unsigned i=0;i<p->count&&count<limit;i++){
+        if(p->row[i].hot!=(pass==0))continue;
+        char row[512];size_t n;if(!row_json(&p->row[i],row,&n))return false;
         if(n+1>budget-bytes)continue;
         append(&w,"%s%s",count?",":"",row);count++;bytes+=n+1;
     }
     append(&w,"]}");*used=w.n;return w.ok;
+}
+/* One bounded workspace, allocated only for an actual diagnostic.
+ * The public parser preserves its const input; the capture path reads
+ * directly into this same mutable input, with no second raw copy. */
+struct diag_work {
+    struct parse parser;
+    char input[NV_DIAG_SOURCE_BYTES+1];
+    char result[8000];
+};
+_Static_assert(sizeof(struct diag_work)<=128u*1024u,"diagnostic workspace exceeds cap");
+bool nv_diag_parse(enum nv_diag_kind kind,const char *source,const char *text,size_t len,char *out,size_t cap,size_t *used){
+    if(!text||len>NV_DIAG_SOURCE_BYTES)return false;
+    struct diag_work *w=malloc(sizeof *w);if(!w)return false;
+    memcpy(w->input,text,len);
+    bool ok=parse_mutable(kind,source,w->input,len,&w->parser,out,cap,used);
+    free(w);return ok;
 }
 static bool unavailable(char *out,size_t cap,const char *reason,size_t *len){
     int n=snprintf(out,cap,"{\"status\":\"%s\",\"rows\":[]}",reason);
@@ -208,6 +221,7 @@ static bool unavailable(char *out,size_t cap,const char *reason,size_t *len){
 bool nv_diag_capture(enum nv_diag_kind kind,int root,struct nv_diag_reply *out){
     if(!out||(kind!=NV_DIAG_PPE&&kind!=NV_DIAG_EDMA))return false;
     uint64_t start,now;if(!nv_boot_ms(&start))return false;
+    struct diag_work *work=malloc(sizeof *work);if(!work)return false;
     memset(out,0,sizeof *out);
     const char *const *names=kind==NV_DIAG_PPE?ppe_sources:edma_sources;
     unsigned count=kind==NV_DIAG_PPE?(unsigned)(sizeof ppe_sources/sizeof *ppe_sources):(unsigned)(sizeof edma_sources/sizeof *edma_sources);
@@ -219,22 +233,22 @@ bool nv_diag_capture(enum nv_diag_kind kind,int root,struct nv_diag_reply *out){
     }
     struct writer w={out->snapshot,sizeof out->snapshot,0,true};
     append(&w,"{\"started_uptime_s\":%" PRIu64 ".%03" PRIu64 ",\"sources\":{",start/1000,start%1000);
-    static char raw[NV_DIAG_SOURCE_BYTES];
-    static char result[8000];
     for(unsigned i=0;i<count;i++){
         size_t len=0,n=0;const char *reason="unavailable";struct stat st;
         if(!nv_boot_ms(&now)){w.ok=false;break;}
         if(now-start>=8000)reason="deadline_exceeded";
         else if(dir>=0&&!fstatat(dir,names[i],&st,AT_SYMLINK_NOFOLLOW)&&S_ISREG(st.st_mode)){
             reason="read_failed_or_oversize";
-            if(nv_read_at(dir,names[i],raw,sizeof raw,&n)&&nv_diag_parse(kind,names[i],raw,n,result,sizeof result,&len))reason=NULL;
-            memset(raw,0,n);
+            if(nv_read_at(dir,names[i],work->input,NV_DIAG_SOURCE_BYTES,&n)&&
+               parse_mutable(kind,names[i],work->input,n,&work->parser,work->result,sizeof work->result,&len))reason=NULL;
+            memset(work->input,0,sizeof work->input);
         }
-        if(reason&&!unavailable(result,sizeof result,reason,&len)){w.ok=false;break;}
-        if(w.n+len>11000&&!unavailable(result,sizeof result,"report_budget_exceeded",&len)){w.ok=false;break;}
-        append(&w,"%s\"%s\":%s",i?",":"",names[i],result);
+        if(reason&&!unavailable(work->result,sizeof work->result,reason,&len)){w.ok=false;break;}
+        if(w.n+len>11000&&!unavailable(work->result,sizeof work->result,"report_budget_exceeded",&len)){w.ok=false;break;}
+        append(&w,"%s\"%s\":%s",i?",":"",names[i],work->result);
     }
     if(edmafd>=0)close(edmafd);
+    free(work);
     if(!nv_boot_ms(&now))return false;
     append(&w,"},\"finished_uptime_s\":%" PRIu64 ".%03" PRIu64 "}",now/1000,now%1000);
     out->source_ms=now;out->length=(uint32_t)w.n;return w.ok;

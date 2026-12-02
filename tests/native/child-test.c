@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "child.h"
 #include <assert.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -24,6 +25,7 @@ static void run(char *cmd,bool expected,bool kill_child){
     char *argv[]={"/bin/sh","-c",cmd,NULL};
     unsigned before=completed;
     assert(nv_child_start(&child,"/bin/sh",argv,&job,expect_len,done,NULL));
+    assert(!child.data&&child.used==0&&fcntl(child.io.fd,F_GETPIPE_SZ)==4096);
     struct nv_job stale=job;stale.seq++;
     assert(!nv_child_cancel(&child,&stale));
     assert(!nv_child_start(&child,"/bin/sh",argv,&job,expect_len,done,NULL));

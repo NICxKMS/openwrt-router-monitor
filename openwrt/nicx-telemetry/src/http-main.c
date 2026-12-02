@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -60,15 +62,32 @@ static size_t headers(char *p,size_t size,size_t n,void *arg){
     }
     return len;
 }
+/* zlib's own work area belongs to the same RAM-state budget. A fixed
+ * monotonic arena caps it even if a future zlib version asks for more.
+ * Compression failure always falls back to the unchanged plain body. */
+#define GZIP_WORK_BYTES (160u*1024u)
+struct gzip_work {unsigned char *data;size_t used;};
+static voidpf gzip_alloc(voidpf opaque,uInt count,uInt size){
+    struct gzip_work *w=opaque;
+    if(size&&count>SIZE_MAX/size)return Z_NULL;
+    size_t n=(size_t)count*size,align=_Alignof(max_align_t);
+    size_t start=(w->used+align-1)/align*align;
+    if(start>GZIP_WORK_BYTES||n>GZIP_WORK_BYTES-start)return Z_NULL;
+    if(!w->data){w->data=malloc(GZIP_WORK_BYTES);if(!w->data)return Z_NULL;}
+    void *p=w->data+start;memset(p,0,n);w->used=start+n;return p;
+}
+static void gzip_free(voidpf opaque,voidpf address){(void)opaque;(void)address;}
 static size_t compress_body(size_t len){
     if(len<1024)return 0;
-    z_stream z={0};
+    struct gzip_work w={0};
+    z_stream z={.zalloc=gzip_alloc,.zfree=gzip_free,.opaque=&w};
+    // 4 KiB window: signed zlib-ng uses 156288 bytes with memLevel 3.
     // Low-memory gzip, no on-disk copies or timestamp dependence.
-    if(deflateInit2(&z,Z_BEST_SPEED,Z_DEFLATED,15+16,3,Z_DEFAULT_STRATEGY)!=Z_OK)return 0;
+    if(deflateInit2(&z,Z_BEST_SPEED,Z_DEFLATED,12+16,3,Z_DEFAULT_STRATEGY)!=Z_OK){free(w.data);return 0;}
     z.next_in=(Bytef *)body;z.avail_in=(uInt)len;
     z.next_out=(Bytef *)compressed;z.avail_out=(uInt)len;
     int rc=deflate(&z,Z_FINISH);size_t n=(size_t)z.total_out;
-    deflateEnd(&z);
+    deflateEnd(&z);free(w.data);
     return rc==Z_STREAM_END&&n<len?n:0;
 }
 static void free_headers(struct curl_slist *h){
