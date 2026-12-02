@@ -69,7 +69,7 @@ it('paces successive messages to the configured chat',async()=>{
  await runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1',TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'owner-a'},async(input,options)=>{
   const url=String(input);
   if(url.endsWith('claim_notification_attempts')){
-   expect(JSON.parse(String(options?.body)).p_limit).toBe(5);
+   expect(JSON.parse(String(options?.body))).toMatchObject({p_limit:5,p_owner:'owner-a'});
    return Response.json([1,2].map(i=>({id:String(i),attempts:1,owner_id:'owner-a',message:'fixture',severity:'warning',event:'opened'})));
   }
   if(url.startsWith('https://api.telegram.org')){starts.push(Date.now());return Response.json({ok:true});}

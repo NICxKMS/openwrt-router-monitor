@@ -65,9 +65,8 @@ load_config() {
     # Reserve 512 KiB for immutable pending batch, log staging and temporary bodies.
     queue_limit=$((buffer_kb * 1024 - 524288))
     logs_enabled=$(uget logs_enabled); log_severity=$(clamp "$(uget log_severity)" 0 7 5)
-    privacy_addresses=$(uget privacy_addresses); diagnostics_enabled=$(uget diagnostics_enabled)
+    privacy_addresses=0; diagnostics_enabled=$(uget diagnostics_enabled)
     [ "$logs_enabled" = 0 ] || logs_enabled=1
-    [ "$privacy_addresses" = 1 ] || privacy_addresses=0
     local_sample_interval=$sample_interval;local_upload_interval=$upload_interval
     local_wifi_interval=$wifi_interval;local_process_interval=$process_interval;local_detail_interval=$detail_interval
     local_logs_enabled=$logs_enabled
@@ -168,9 +167,10 @@ finish_queue_maintenance() {
     return 1
 }
 enqueue() {
-    priority=$1; source_file=$2
+    local priority="$1" source_file="$2" target
     case "$priority" in s|l|c);;*)return 1;;esac
     if ! queue_admission_ready;then add_drop 1;return 1;fi
+    [ -s "$source_file" ] || { add_drop 1;return 1; }
     next_seq
     target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
     # Publish only a complete queue record. Failed copies must not become poison batches.

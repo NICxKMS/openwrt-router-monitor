@@ -1,19 +1,38 @@
+import {readFile} from 'node:fs/promises';
 import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-async function audit(page:Page,name:string){
+async function auditTheme(page:Page,name:string){
  const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),name+' accessibility').toEqual([]);
  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' horizontal overflow').toBe(true);
+ const tiny=await page.locator('.v2-workspace button:not(:disabled),.v2-workspace select:not(:disabled),.v2-workspace input:not(:disabled),.v2-workspace textarea:not(:disabled),.v2-workspace summary').evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ expect.soft(tiny,name+' undersized targets').toEqual([]);
+}
+async function audit(page:Page,name:string){
+ await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+ await auditTheme(page,name+' (dark)');
+ await page.getByRole('button',{name:'Switch to light theme'}).click();
+ await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+ await auditTheme(page,name+' (light)');
+ await page.getByRole('button',{name:'Switch to dark theme'}).click();
+ await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
 }
 
 test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
+ test.setTimeout(120000);
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
+ const diagComplete='20000000-0000-4000-8000-000000000002';
+ const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
+ const producerA='9007199254740993',producerB='9007199254740994';
+ let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
+ const maxCounter='18446744073709551615';
+ const hardwareDetail={hardware:{irq_rows:Array.from({length:24},(_,i)=>({irq:100+i,action:'DP_EXT_IRQ',counts:Array(8).fill(maxCounter),delta:Array(8).fill(null)})),irq_omitted:0,irq_invalid:0,irq_cpu_count:8,irq_window_s:null,irq_cpu_ids:[0,1,2,3,4,5,6,7]},conntrack_events:null,hardware_uptime_s:10};
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -27,19 +46,59 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    paths.push(path);
    expect(r.headers()[r.method()==='POST'?'content-profile':'accept-profile']).toBe('monitor_v2');
    if(path.endsWith('/devices'))data=[{id:device,name:'V2 fixture router'}];
-   else if(path.endsWith('/device_live')){expect(new URL(r.url()).searchParams.get('select')).toBe('structure_revision,last_active_receipt_at,summary');data={structure_revision:structureRevision,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};}
+   else if(path.endsWith('/device_live')){
+    const params=new URL(r.url()).searchParams;
+    if(params.get('select')==='commit_revision::text,retention_epoch::text'){
+     expect(params.get('device_id')).toBe('eq.'+device);
+     snapshotReads++;
+     data={commit_revision:'9007199254740995',retention_epoch:compareEpoch};
+     if(expireComparison){compareEpoch='8';expireComparison=false;}
+    }else{
+     expect(params.get('select')).toBe('structure_revision,last_active_receipt_at,summary');
+     data={structure_revision:structureRevision,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};
+    }
+   }
+   else if(path.endsWith('/structural_versions')){
+    const p=new URL(r.url()).searchParams;
+    expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('kind')).toBe('eq.inventory');expect(p.get('limit')).toBe('31');
+    inventoryReads++;
+    data=[{boot_id:bootB,version:'fixture-v2',revision:'r2',kernel:'6.18',agent_version:'2',source_commit:null},{boot_id:bootA,version:'fixture-v1',revision:'r1',kernel:'6.18',agent_version:'2',source_commit:null}];
+   }
+   else if(path.endsWith('/producers')){
+    const p=new URL(r.url()).searchParams;
+    expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('select')).toBe('id::text');expect(p.get('limit')).toBe('65');
+    data=[{id:p.get('boot_id')==='eq.'+bootA?producerA:producerB}];
+   }
+   else if(path.endsWith('/observations')){
+    const p=new URL(r.url()).searchParams;compareReads++;
+    const left=p.get('producer_key')==='in.('+producerA+')',right=p.get('producer_key')==='in.('+producerB+')';
+    expect(left||right).toBe(true);expect(p.get('receipt_key')).toBe('lte.9007199254740995');expect(p.get('source_ms')).toBe('gte.300000');expect(p.getAll('source_ms')).toContain('lt.3600000');expect(p.get('limit')).toBe('501');expect(p.get('stream_id')).toBe('eq.1');
+    data=[{producer_key:left?producerA:producerB,seq:1,source_ms:310000,interval_start_ms:300000,status:1,cpu_pct:left?0:20},{producer_key:left?producerA:producerB,seq:2,source_ms:320000,interval_start_ms:310000,status:1,cpu_pct:left?10:40}];
+   }
    else if(path.endsWith('/collector_latest')){expect(new URL(r.url()).searchParams.get('select')).toBe('detail');data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health}:{detail:{cores:[25,26]}};}
-   else if(path.endsWith('/rpc/observation_detail'))data={wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
+   else if(path.endsWith('/rpc/observation_detail')){
+    const args=r.postDataJSON();
+    data=args.p_stream==='hardware'?hardwareDetail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
+   }
    else if(path.endsWith('/rpc/current_structure')){
     if(failStructure){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Fixture structure unavailable'})});return;}
     data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
     structureBytes+=Buffer.byteLength(JSON.stringify(data));
    }
    else if(path.endsWith('/rpc/raw_history')){
+    historyReads++;
     const args=r.postDataJSON();
-    if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
-    else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:25},...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
-   }else if(path.endsWith('/rpc/rollup_history'))data={reset_required:false,revision:'2',retention_epoch:'0',rows:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2}]};
+    if(searchFixture&&args.p_stream==='logs'){
+     const first=Number(args.p_after_seq??0)+1,last=Math.min(first+99,501);
+     if(first>1){expect(args.p_snapshot).toBe('9007199254740995');expect(args.p_epoch).toBe('7');expect(args.p_after_producer).toBe('9007199254740993');}
+     const rows=Array.from({length:last-first+1},(_,i)=>{
+      const seq=first+i;
+      return {producer_key:'9007199254740993',seq,effective_at:new Date(Date.parse(args.p_from)+seq*1000).toISOString(),clock_quality:2,status:1,event:{severity:5,service:'kernel',message:seq===501?'needle beyond first page':'unmatched',count:1000000}};
+     });
+     data={reset_required:false,revision:'9007199254740995',retention_epoch:'7',has_more:last<501,rows,cursor:{at:rows.at(-1)!.effective_at,producer:rows.at(-1)!.producer_key,seq:last}};
+    }else if(args.p_since){deltaReads++;data={reset_required:false,revision:'3',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:2,effective_at:now,clock_quality:2,status:1,values:{cpu_pct:40}}]};}
+    else data={reset_required:false,revision:'2',retention_epoch:'0',has_more:false,rows:[{producer_key:'1',seq:1,effective_at:now,clock_quality:2,status:1,values:args.p_stream==='traffic'?{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}:args.p_stream==='cpu'?{cpu_pct:25,load1:1}:null,...(args.p_stream==='logs'?{event:{severity:5,service:'kernel',message:'fixture log',count:3}}:{})}]};
+   }else if(path.endsWith('/rpc/rollup_history')){historyReads++;data={reset_required:false,revision:'2',retention_epoch:'0',rows:[{bucket:now,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};}
    else if(path.endsWith('/alert_rules'))data=[];
    else if(path.endsWith('/alert_incidents'))data=[];
   }
@@ -48,14 +107,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.route('**/api/v2/**',async route=>{
   const r=route.request(),url=new URL(r.url()),path=url.pathname;let data:unknown={ok:true};
   if(path.endsWith('/monthly-usage')){
+   usageReads++;
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
-  else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null}]};
+  else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null},{id:diagComplete,kind:'system',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:2}]};
+  else if(path.endsWith('/diagnostic-requests/'+diagComplete))data={result:{kind:'system',request_id:diagComplete,snapshot:hardwareDetail}};
   else if(path.endsWith('/cancel'))cancelled=true;
-  else if(path.endsWith('/registration-status'))data={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:now,storage_status:'hard_limit',revoked:false};
+  else if(path.endsWith('/registration-status'))data={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:now,storage_status:capacityAvailable?'available':'hard_limit',revoked:false};
   else if(path.endsWith('/credential-status'))data={revision:String(credentialRevision),revoked:false};
+  else if(path.endsWith('/successor')){
+   const body=r.postDataJSON();successorBodies.push(body);
+   expect(body.expected_revision).toBe('2');expect(body.credential_hash).toMatch(/^[0-9a-f]{64}$/);
+   if(successorBodies.length===1){await route.abort();return;}
+   expect(body).toEqual(successorBodies[0]);data={ok:true,predecessor_id:device,successor_id:body.successor_id};
+  }
   else if(path.endsWith('/rotate')){
    const body=r.postDataJSON();rotationBodies.push(body);
    expect(body.expected_revision).toBe('1');
@@ -75,12 +142,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:/sign in/i}).click();
  await expect(page.getByRole('heading',{name:'Router Monitor V2'})).toBeVisible();
  await expect(page.getByText('25%',{exact:true})).toBeVisible();
- for(const name of ['V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History'])expect(loaded(name)).toBe(false);
+ const skip=page.getByRole('link',{name:'Skip to section content'});
+ await page.evaluate(()=>{if(document.activeElement instanceof HTMLElement)document.activeElement.blur();window.scrollTo(0,0);});
+ await page.keyboard.press('Tab');
+ await expect(skip).toBeFocused();
+ await page.keyboard.press('Enter');
+ await expect(page.getByRole('region',{name:'Overview section'})).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(page.getByRole('button',{name:'View details: CPU'})).toBeFocused();
+ await page.keyboard.press('Shift+Tab');
+ await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
+ for(const name of ['AuthenticatedWorkspace','V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History','V2FirmwareCompare','V2LogSearch','Chart'])expect(loaded(name)).toBe(false);
  expect(paths.some(p=>p.endsWith('/collector_latest'))).toBe(false);
- await page.getByRole('button',{name:'View details'}).first().click();
+ await page.getByRole('button',{name:/^View details:/}).first().click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
  expect(loaded('V2CollectorDetail')).toBe(true);
- await page.getByRole('button',{name:'View details'}).last().click();
+ await page.getByRole('button',{name:/^View details:/}).last().click();
  await expect(page.getByRole('heading',{name:'Reported data loss'})).toBeVisible();
  await expect(page.getByText(/Collection interrupted during a prior agent session/)).toBeVisible();
  await expect(page.getByRole('row',{name:/WAN traffic/})).toBeVisible();
@@ -120,7 +197,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  console.log('Structure fixture: '+initialStructureBytes+' bytes per full initial snapshot; three unrelated refreshes used zero structural bytes.');
  await page.getByRole('button',{name:'History',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'History section'})).toBeFocused();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
+ const chart=page.getByRole('img',{name:'Historical % scatter chart'});
+ await expect(chart).toHaveAccessibleDescription(/1 numeric observations.*table below/);
+ await expect(page.getByRole('table',{name:'Retained observations in this page'})).toBeVisible();
  expect(loaded('V2History')).toBe(true);
  const scroll=page.getByRole('region',{name:'History records table scroll area'});
  await scroll.focus();await expect(scroll).toBeFocused();
@@ -130,16 +211,106 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(deltaReads).toBeGreaterThan(0);
  await page.getByLabel('Resolution').selectOption('month');
  await expect(page.getByText(/Mean 25/)).toBeVisible();
- await page.getByLabel('Metric').selectOption('wifi');
+ await expect(page.getByText(/Interval-weighted CPU: 30/)).toBeVisible();
+ const beforeMetric=historyReads;
+ await page.getByLabel('Chart metric').selectOption('weighted');
+ await expect(page.getByRole('img',{name:'Historical % scatter chart'})).toHaveAccessibleDescription(/Plot range 30 to 30/);
+ expect(historyReads).toBe(beforeMetric);
+ await page.getByLabel('Resolution').selectOption('raw');
+ await page.getByLabel('Metric',{exact:true}).selectOption('traffic');
+ await expect(page.getByText(/18446744073709551615 B/)).toBeVisible();
+ const beforeUpload=historyReads;
+ await page.getByLabel('Chart metric').selectOption('secondary');
+ await expect(page.getByRole('img',{name:'Historical upload bytes scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0/);
+ expect(historyReads).toBe(beforeUpload);
+ const downloaded=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export page JSON'}).click();
+ const exported=JSON.parse(await readFile((await (await downloaded).path())!,'utf8'));
+ expect(exported.scope.timezone).toBe('UTC');
+ expect(exported.scope.metadata.stream).toBe('traffic');
+ expect(exported.records[0].values).toEqual({rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'});
+ expect(historyReads).toBe(beforeUpload);
+ await audit(page,'History upload and exact export');
+ await page.getByLabel('Metric',{exact:true}).selectOption('wifi');
  await expect(page.getByLabel('Resolution')).toHaveCount(0);
- await page.getByRole('button',{name:'View observation detail'}).click();
+ await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect(collectorA11y.violations).toEqual([]);
  await audit(page,'History with collector detail');
+ await page.getByLabel('Metric',{exact:true}).selectOption('hardware');
+ await page.getByRole('button',{name:/^View observation detail:/}).click();
+ await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
+ await expect(page.getByRole('columnheader',{name:'CPU 7',exact:true})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Network interrupt interval counts'}).getByRole('row')).toHaveCount(25);
+ await page.getByText('Raw retained detail',{exact:true}).click();
+ const raw=page.getByRole('region',{name:'Raw retained detail scroll area'});
+ await expect(raw).toContainText(maxCounter);
+ await raw.focus();
+ await expect(raw).toBeFocused();
+ expect(await raw.evaluate(e=>e.scrollHeight>e.clientHeight)).toBe(true);
+ await page.keyboard.press('End');
+ await expect.poll(()=>raw.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
+ await audit(page,'Populated hardware history and raw detail');
+ const beforeCompare=historyReads;
+ expect(inventoryReads).toBe(0);
+ await page.getByRole('button',{name:'Compare firmware boots'}).click();
+ await expect(page.getByRole('heading',{name:'Firmware comparison',exact:true})).toBeVisible();
+ await page.getByRole('combobox',{name:'Baseline boot',exact:true}).selectOption(bootA,{timeout:5000});
+ await page.getByRole('combobox',{name:'Comparison boot',exact:true}).selectOption(bootB,{timeout:5000});
+ expect(inventoryReads).toBe(1);expect(compareReads).toBe(0);expect(historyReads).toBe(beforeCompare);
+ await page.getByRole('button',{name:'Compare boots',exact:true}).click();
+ await expect(page.getByRole('img',{name:'Matched uptime bin comparison chart'})).toBeVisible();
+ await expect(page.getByText(/1 of 55 one-minute uptime bins/)).toBeVisible();
+ await expect(page.getByRole('heading',{name:'5 %',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'30 %',exact:true})).toBeVisible();
+ expect(compareReads).toBe(2);expect(snapshotReads).toBe(2);
+ const comparisonFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export comparison JSON'}).click();
+ const comparisonExport=JSON.parse(await readFile((await (await comparisonFile).path())!,'utf8'));
+ expect(comparisonExport.scope.metadata).toMatchObject({revision:'9007199254740995',retention_epoch:'7',metric:'cpu',matched_bins:1,possible_bins:55});
+ expect(comparisonExport.records).toEqual([{start_s:300,end_s:360,a:5,b:30,a_count:2,b_count:2}]);
+ expect(compareReads).toBe(2);expect(snapshotReads).toBe(2);
+ await audit(page,'Firmware comparison');
+ expireComparison=true;
+ await page.getByRole('button',{name:'Compare boots',exact:true}).click();
+ await expect(page.getByText(/Retention changed while comparing boots/)).toBeVisible();
+ await expect(page.getByRole('img',{name:'Matched uptime bin comparison chart'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Browse telemetry history'}).click();
+ await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
  await page.getByRole('button',{name:'Logs',exact:true}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
  await audit(page,'Logs');
+ const beforeSearch=historyReads;
+ await page.getByRole('button',{name:'Search retained range'}).click();
+ await expect(page.getByRole('heading',{name:'Search retained event range'})).toBeVisible();
+ expect(historyReads).toBe(beforeSearch);
+ searchFixture=true;
+ await page.getByLabel('Message contains').fill('needle');
+ await page.getByLabel('Service contains').fill('kernel');
+ await page.getByRole('combobox',{name:'Severity',exact:true}).selectOption('5',{timeout:5000});
+ await page.getByRole('button',{name:'Search range',exact:true}).click();
+ await expect(page.getByText(/500 grouped records searched.*results are incomplete/)).toBeVisible();
+ expect(historyReads-beforeSearch).toBe(5);
+ await page.getByRole('button',{name:'Continue search'}).click();
+ await expect(page.getByText('needle beyond first page',{exact:true})).toBeVisible();
+ await expect(page.getByText(/501 grouped records searched.*Reached the end/)).toBeVisible();
+ expect(historyReads-beforeSearch).toBe(6);
+ const logFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export matches JSON'}).click();
+ const logExport=JSON.parse(await readFile((await (await logFile).path())!,'utf8'));
+ expect(logExport.scope.metadata).toMatchObject({revision:'9007199254740995',retention_epoch:'7',scanned:1,total_scanned:501,has_more:false});
+ expect(logExport.records).toHaveLength(1);
+ expect(logExport.records[0]).toMatchObject({producer_key:'9007199254740993',seq:501,event:{count:1000000}});
+ expect(historyReads-beforeSearch).toBe(6);
+ await audit(page,'Retained range log search');
+ await page.getByLabel('Event stream',{exact:true}).selectOption('critical');
+ await expect(page.getByLabel('Message contains')).toHaveValue('');
+ expect(historyReads-beforeSearch).toBe(6);
+ await page.getByLabel('Event stream',{exact:true}).selectOption('logs');
+ searchFixture=false;
+ await page.getByRole('button',{name:'Browse event pages'}).click();
+ await expect(page.getByText(/fixture log/)).toBeVisible();
  await page.getByRole('button',{name:'Usage',exact:true}).click();
  await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
  await expect(page.getByText(/2026-11-08 → 2026-12-08/)).toBeVisible();
@@ -151,12 +322,43 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/ISP quota:/)).toHaveCount(0);
  expect(settingsWrites).toBe(0);
  expect(loaded('V2MonthlyUsage')).toBe(true);
+ const beforeUsageExport=usageReads;
+ const usageFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export usage JSON'}).click();
+ const usageExport=JSON.parse(await readFile((await (await usageFile).path())!,'utf8'));
+ expect(usageExport.scope.metadata).toMatchObject({scope:'usbwan',mode:'billing_cycle',calendar_timezone:'Asia/Kolkata',policy_revision:'1'});
+ expect(usageExport.records).toHaveLength(2);
+ expect(usageExport.records[0]).toMatchObject({period:'selected',rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',wall_coverage:{rx_observed_wall_ms:'7200000'}});
+ expect(usageExport.records[1].period).toBe('previous');
+ expect(usageReads).toBe(beforeUsageExport);
  await audit(page,'Usage');
+ await page.getByRole('button',{name:'Edit billing settings'}).click();
+ await expect(page.getByLabel('Billing start day')).toBeVisible();
+ await expect(page.getByLabel('Billing timezone')).toBeVisible();
+ await expect(page.getByLabel('ISP billing quota (GB, optional)')).toBeVisible();
+ await audit(page,'Usage billing editor');
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ expect(settingsWrites).toBe(0);
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
  expect(loaded('V2Diagnostics')).toBe(true);
- await audit(page,'Diagnostics');
+ await page.getByRole('button',{name:'View result',exact:true}).click();
+ await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
+ await page.getByText('Raw retained detail',{exact:true}).click();
+ const diagnosticScroll=page.getByRole('region',{name:'Raw retained detail scroll area'});
+ await expect(diagnosticScroll).toContainText(maxCounter);
+ await diagnosticScroll.focus();
+ await expect(diagnosticScroll).toBeFocused();
+ expect(await diagnosticScroll.evaluate(e=>e.scrollHeight>e.clientHeight)).toBe(true);
+ await page.keyboard.press('End');
+ await expect.poll(()=>diagnosticScroll.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
+ const diagDownload=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export selected snapshot JSON'}).click();
+ const diagExport=JSON.parse(await readFile((await (await diagDownload).path())!,'utf8'));
+ expect(diagExport.records[0].request_id).toBe(diagComplete);
+ expect(diagExport.records[0].snapshot).toEqual(hardwareDetail);
+ await audit(page,'Diagnostics with populated result');
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
  await audit(page,'Alerts');
@@ -170,17 +372,217 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Settings');
  await page.getByRole('button',{name:'Hide credential'}).click();
  await expect(page.getByLabel('Enrollment code')).toHaveCount(0);
- await page.getByRole('button',{name:'Rotate device token',exact:true}).click();
- await page.getByRole('button',{name:'Confirm rotate',exact:true}).click();
+ const rotate=page.getByRole('button',{name:'Rotate device token',exact:true});
+ await rotate.focus();
+ await page.keyboard.press('Enter');
+ const rotateConfirm=page.getByRole('region',{name:'Confirm rotate device credential'});
+ await expect(rotateConfirm).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(page.getByRole('button',{name:'Confirm rotate',exact:true})).toBeFocused();
+ await page.keyboard.press('Tab');
+ await expect(rotateConfirm.getByRole('button',{name:'Cancel',exact:true})).toBeFocused();
+ await page.keyboard.press('Enter');
+ await expect(rotate).toBeFocused();
+ expect(rotationBodies).toHaveLength(0);
+ await page.keyboard.press('Enter');
+ await page.keyboard.press('Tab');
+ await page.keyboard.press('Enter');
  await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
+ await expect(page.getByRole('region',{name:'Credential change status'})).toBeFocused();
  await expect(page.getByLabel('Replacement device token')).toHaveCount(0);
  await audit(page,'Unconfirmed credential change');
  await page.getByRole('button',{name:'Retry credential change'}).click();
  await expect(page.getByLabel('Replacement device token')).toHaveValue(/^nxd_[a-f0-9]{64}$/);
+ await expect(page.getByLabel('Replacement device token')).toBeFocused();
  const replacement=await page.getByLabel('Replacement device token').inputValue();
  const hash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),replacement);
  expect(rotationBodies).toEqual([{expected_revision:'1',credential_hash:hash},{expected_revision:'1',credential_hash:hash}]);
  await page.getByRole('button',{name:'Hide credential'}).click();
+ capacityAvailable=true;
+ await page.getByRole('button',{name:'Check registration capacity'}).click();
+ await page.getByRole('button',{name:'Retire exhausted device and create successor'}).click();
+ await expect(page.getByRole('region',{name:'Confirm permanent retirement'})).toBeFocused();
+ await page.getByRole('button',{name:'Confirm permanent retirement'}).click();
+ await expect(page.getByRole('button',{name:'Retry successor creation'})).toBeEnabled();
+ await expect(page.getByRole('button',{name:'Check registration capacity'})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
+ await page.getByRole('button',{name:'Retry successor creation'}).click();
+ await expect(page.getByLabel('Successor replacement token')).toHaveValue(/^nxd_[a-f0-9]{64}$/);
+ await expect(page.getByLabel('Successor replacement token')).toBeFocused();
+ const successorToken=await page.getByLabel('Successor replacement token').inputValue();
+ const successorHash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),successorToken);
+ expect(successorBodies).toHaveLength(2);expect(successorBodies[0].credential_hash).toBe(successorHash);
+ await expect(page.getByText(successorBodies[0].successor_id,{exact:true})).toBeVisible();
+ await audit(page,'Successor recovery');
+ await page.getByRole('button',{name:'Hide successor credential'}).click();
+ await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ // Reflow: 320 CSS px approximates a 1280px desktop at 400% zoom.
+ // CSS zoom is a reproducible enlarged-content stress test, not manual browser zoom.
+ const original=page.viewportSize()!;
+ const headings:Record<string,string>={Overview:'Router live state',History:'Historical telemetry',Logs:'System events',Usage:'Monthly internet usage',Diagnostics:'Diagnostic requests',Alerts:'Threshold rules',Settings:'Router credentials'};
+ await page.setViewportSize({width:320,height:900});
+ for(const section of ['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings']){
+  await page.getByRole('button',{name:section,exact:true}).click();
+  await expect(page.getByRole('region',{name:section+' section'})).toBeFocused();
+  await expect(page.getByRole('heading',{name:headings[section],exact:true})).toBeVisible();
+  await expect(page.getByText('Loading observations…',{exact:true})).toHaveCount(0);
+  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),section+' 320px reflow').toBe(true);
+ }
+ await page.setViewportSize({width:640,height:1000});
+ await page.evaluate(()=>{document.documentElement.style.zoom='2';});
+ for(const section of ['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings']){
+  await page.getByRole('button',{name:section,exact:true}).click();
+  await expect(page.getByRole('region',{name:section+' section'})).toBeFocused();
+  await expect(page.getByRole('heading',{name:headings[section],exact:true})).toBeVisible();
+  await expect(page.getByText('Loading observations…',{exact:true})).toHaveCount(0);
+  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),section+' enlarged content reflow').toBe(true);
+ }
+ await page.evaluate(()=>{document.documentElement.style.zoom='';});
+ await page.setViewportSize(original);
+ expect(errors).toEqual([]);
+});
+
+// Deterministic polling/recovery workload: no real sleeps across minute intervals,
+// no hosted requests. Separate from the accessibility/feature walkthrough.
+test('inventory and live polling recover without hidden-tab reads or stale selection',async({page})=>{
+ test.setTimeout(60000);
+ const owner='00000000-0000-4000-8000-000000000001',id='10000000-0000-4000-8000-000000000001';
+ const now=new Date('2026-11-30T12:30:00Z');
+ const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now.toISOString()};
+ const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:+now/1000+86400,iat:+now/1000})).toString('base64url'),'fixture-signature'].join('.');
+ let inventory:'empty'|'error'|'one'='empty',deviceReads=0,liveReads=0;
+ let holdLive:Promise<void>|null=null,releaseLive:()=>void=()=>{};
+ function holdNext(){holdLive=new Promise<void>(resolve=>{releaseLive=resolve;});}
+ function release(){const done=releaseLive;holdLive=null;done();}
+ const errors:string[]=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.addInitScript(()=>{
+  let visibility:DocumentVisibilityState='visible';
+  Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>visibility});
+  Object.defineProperty(document,'fixtureVisibility',{value:(next:DocumentVisibilityState)=>{visibility=next;document.dispatchEvent(new Event('visibilitychange'));}});
+  const nativeFetch=window.fetch.bind(window);
+  const counters={liveAborts:0};
+  Object.defineProperty(window,'fixtureReadCounters',{value:counters});
+  window.fetch=(input,init)=>{
+   const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+   const signal=init?.signal;
+   if(!url.includes('/device_live')||!signal)return nativeFetch(input,init);
+   const aborted=()=>{counters.liveAborts++;};
+   signal.addEventListener('abort',aborted,{once:true});
+   return nativeFetch(input,init).finally(()=>signal.removeEventListener('abort',aborted));
+  };
+ });
+ await page.route('https://fixture.supabase.co/**',async route=>{
+  const p=new URL(route.request().url()).pathname;
+  const reply=(data:unknown,status=200)=>route.fulfill({status,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
+  if(p.endsWith('/token'))return reply({access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
+  if(p.endsWith('/user'))return reply(user);
+  if(p.endsWith('/devices')){
+   deviceReads++;
+   return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='one'?[{id,name:'Polling fixture'}]:[]);
+  }
+  if(p.endsWith('/device_live')){
+   const n=++liveReads;
+   const pending=holdLive;
+   if(pending)await pending;
+   try{
+    return await reply({structure_revision:1,last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(n),source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}});
+   }catch(error){if(!pending)throw error;/* deliberate client cancellation */}
+  }
+  throw new Error('Unexpected fixture read '+p);
+ });
+ await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
+ await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
+ await page.clock.install({time:now});
+ await page.goto('/');
+ await page.getByLabel('Email address').fill('fixture@example.test');
+ await page.getByLabel('Password',{exact:true}).fill('fixture-password');
+ await page.getByRole('button',{name:/sign in/i}).click();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
+ expect(deviceReads).toBe(1);expect(liveReads).toBe(0);
+
+ inventory='error';
+ await page.clock.fastForward(61000);
+ await expect(page.getByText('Fixture inventory unavailable')).toBeVisible();
+ expect(deviceReads).toBe(2);expect(liveReads).toBe(0);
+
+ inventory='one';
+ await page.clock.fastForward(61000);
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
+ await expect(page.getByRole('heading',{name:'1%',exact:true})).toBeVisible();
+ const before=deviceReads,liveBefore=liveReads;
+ await page.clock.fastForward(61000);
+ await expect(page.getByRole('heading',{name:(liveBefore+1)+'%',exact:true})).toBeVisible();
+ expect(deviceReads).toBe(before);
+
+ const visible=(next:DocumentVisibilityState)=>page.evaluate(v=>(document as Document&{fixtureVisibility:(s:DocumentVisibilityState)=>void}).fixtureVisibility(v),next);
+ await visible('hidden');
+ const hiddenDevices=deviceReads,hiddenLive=liveReads;
+ await page.clock.fastForward(15*60000);
+ expect(deviceReads).toBe(hiddenDevices);expect(liveReads).toBe(hiddenLive);
+ await visible('visible');
+ await expect(page.getByRole('heading',{name:(hiddenLive+1)+'%',exact:true})).toBeVisible();
+ await expect.poll(()=>deviceReads).toBe(hiddenDevices+1);
+
+ inventory='error';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Fixture inventory unavailable')).toBeVisible();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
+ const failed=deviceReads;
+ inventory='empty';
+ await page.clock.fastForward(61000);
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
+ expect(deviceReads).toBe(failed+1);
+ await expect(page.getByRole('button',{name:'Overview',exact:true})).toBeDisabled();
+
+ await page.getByRole('button',{name:'Pause auto-refresh'}).click();
+ const paused=deviceReads;
+ inventory='one';
+ await page.clock.fastForward(180000);
+ expect(deviceReads).toBe(paused);
+ await page.getByRole('button',{name:'Resume auto-refresh'}).click();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
+ expect(deviceReads).toBe(paused+1);
+ // An off-grid manual refresh should not delay the next live poll by
+ // nearly two minutes. Run the simulated clock through timer deadlines.
+ await expect(page.getByRole('heading',{name:'Router live state'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:liveReads+'%',exact:true})).toBeVisible();
+ await page.clock.fastForward(30000);
+ const manual=liveReads;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByRole('heading',{name:(manual+1)+'%',exact:true})).toBeVisible();
+ const afterManual=liveReads;
+ await page.clock.runFor(61000);
+ await expect(page.getByRole('heading',{name:(afterManual+1)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(afterManual+1);
+ // Observe the real browser Fetch AbortSignal while the response is held,
+ // not just the absence of new requests after hiding or pausing.
+ const aborts=()=>page.evaluate(()=>(window as Window&{fixtureReadCounters:{liveAborts:number}}).fixtureReadCounters.liveAborts);
+ const firstAbort=await aborts();
+ holdNext();
+ await page.clock.fastForward(61000);
+ await expect.poll(()=>liveReads).toBe(afterManual+2);
+ await visible('hidden');
+ await expect.poll(aborts).toBe(firstAbort+1);
+ release();
+ await visible('visible');
+ await expect(page.getByRole('heading',{name:(afterManual+3)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(afterManual+3);
+ await expect(page.getByText('Could not refresh observations',{exact:true})).toHaveCount(0);
+
+ holdNext();
+ await page.clock.fastForward(61000);
+ await expect.poll(()=>liveReads).toBe(afterManual+4);
+ await page.getByRole('button',{name:'Pause auto-refresh'}).click();
+ await expect.poll(aborts).toBe(firstAbort+2);
+ release();
+ await visible('hidden');
+ await page.clock.fastForward(180000);
+ await visible('visible');
+ expect(liveReads).toBe(afterManual+4);
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(afterManual+5);
  expect(errors).toEqual([]);
 });

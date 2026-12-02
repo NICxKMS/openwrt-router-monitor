@@ -1,6 +1,7 @@
 """Host-only setup security tests; never contacts Telegram, Cloudflare or a router."""
 import importlib.util
 import json
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -24,8 +25,14 @@ class HostSetup(unittest.TestCase):
             return SimpleNamespace(returncode=0)
         secret = '123456:fixture-not-a-real-telegram-token'
         owner = '00000000-0000-4000-8000-000000000001'
-        with patch.dict('os.environ', {'WRANGLER_WRITE_LOGS': 'true', 'WRANGLER_LOG_SANITIZE': 'false'}):
-            setup.store_secrets(secret, '123', owner, runner)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cli = root / 'apps/worker/node_modules/wrangler/bin/wrangler.js'
+            cli.parent.mkdir(parents=True)
+            cli.touch()
+            with patch.object(setup, 'ROOT', root), patch.object(setup.shutil, 'which', return_value='/fixture/node'), \
+                 patch.dict('os.environ', {'WRANGLER_WRITE_LOGS': 'true', 'WRANGLER_LOG_SANITIZE': 'false'}):
+                setup.store_secrets(secret, '123', owner, runner)
         self.assertEqual(len(calls), 1)
         command, options = calls[0]
         self.assertEqual(command[-2:], ['secret', 'bulk'])

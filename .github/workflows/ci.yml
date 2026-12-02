@@ -73,6 +73,8 @@ jobs:
           NICX_PG_SHARE: /usr/share/postgresql/16
       - run: pnpm exec playwright install --with-deps --only-shell chromium
       - run: pnpm test:browser
+      - name: LuCI control center browser fixtures
+        run: node tests/router/luci-browser.cjs
       - name: V2 browser and accessibility fixture
         run: pnpm test:browser:v2
       - name: Build V2 and default release artifacts

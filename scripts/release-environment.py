@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check_agents(release, devices):
+    if release.channel == "beta":
+        # Imported snapshots deliberately have no credentials and cannot send.
+        devices = [device for device in devices if device.get("has_credential") is not False]
     if release.channel == "stable" and not devices:
         raise ValueError("Production requires accepted telemetry from an installed router")
     for device in devices:
@@ -74,7 +77,12 @@ def database_state(env):
       'migrations',(select coalesce(jsonb_agg(jsonb_build_object('version',version,'name',name)),'[]') from supabase_migrations.schema_migrations),
       'devices',(select coalesce(jsonb_agg(jsonb_build_object(
         'version',b.inventory->>'agent_version',
-        'fresh',coalesce(d.last_seen_at>=now()-interval '10 minutes',false)
+        'has_credential',exists(select 1 from private.device_credentials c where c.device_id=d.id),
+        'fresh',exists(select 1 from public.device_latest l join public.metric_samples s
+          on s.device_id=l.device_id and s.boot_id=l.boot_id and s.seq=l.seq
+          where l.device_id=d.id and l.boot_id=d.last_boot_id
+            and s.received_at>=now()-interval '10 minutes'
+            and s.effective_at between now()-interval '10 minutes' and now()+interval '5 minutes')
       )),'[]') from public.devices d left join public.boot_sessions b
       on b.device_id=d.id and b.boot_id=d.last_boot_id where d.revoked_at is null));
     """

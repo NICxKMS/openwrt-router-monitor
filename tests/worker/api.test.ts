@@ -170,3 +170,27 @@ describe('private API',()=>{
   it('rejects unsupported schema without database calls',async()=>{const fetcher=vi.fn();expect((await createApp(fetcher).fetch(request('/api/v1/telemetry',{...batch,schema_version:2}),env)).status).toBe(400);expect(fetcher).not.toHaveBeenCalled();});
   it('never leaks token from upstream exceptions',async()=>{const r=await createApp(async()=>{throw new Error(token);}).fetch(request('/api/v1/telemetry',batch),env);expect(r.status).toBe(503);expect(await r.text()).not.toContain(token);});
 });
+
+it('changes cloud-only notification preference through the owner-scoped RPC, never agent config',async()=>{
+ const owner='00000000-0000-4000-8000-000000000005';
+ const fetcher=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+   const url=new URL(String(input));
+   if(url.pathname==='/auth/v1/user')return Response.json({id:owner});
+   if(url.pathname==='/rest/v1/devices'){
+     expect(url.searchParams.get('owner_id')).toBe('eq.'+owner);
+     return Response.json([{id:batch.device_id,config:{sample_interval:10}}]);
+   }
+   expect(url.pathname).toBe('/rest/v1/rpc/set_notification_preference');
+   expect(JSON.parse(String(init?.body))).toEqual({p_device_id:batch.device_id,p_owner:owner,p_enabled:true});
+   return Response.json({enabled:true});
+ });
+ const path='/api/v1/devices/'+batch.device_id+'/notifications';
+ const app=createApp(fetcher);
+ const result=await app.fetch(request(path,{enabled:true},'user.jwt.fixture-signature'),env);
+ expect(result.status).toBe(200);
+ expect(await result.json()).toEqual({enabled:true});
+ expect(fetcher).toHaveBeenCalledTimes(3);
+ const beta=await app.fetch(request(path,{enabled:true},'user.jwt.fixture-signature'),{...env,PREVIEW_FALLBACK_ORIGIN:'https://beta.example.workers.dev'});
+ expect(beta.status).toBe(403);
+ expect(fetcher).toHaveBeenCalledTimes(3);
+});

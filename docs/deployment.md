@@ -10,7 +10,7 @@ The monitor uses Supabase and Cloudflare Workers, with `router.nicx.me` as the d
 4. Copy the project URL and browser publishable key. Keep the modern secret key (sb_secret_...) separate. In `apps/dashboard/.env.local` set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. `VITE_API_URL` may be omitted for same-origin production.
 5. Note your owner UUID for `ADMIN_USER_ID` and `TELEGRAM_OWNER_ID`. It is an identity, not a password.
 6. Check Storage: `router-diagnostics` must be private with gzip MIME support. Check Realtime publication: only `public.device_latest`, not raw metrics/logs. Check Cron jobs: successful maintenance each minute and bounded execution-log cleanup.
-7. Run `tests/database/hosted-smoke.sql` in the project SQL Editor. Then verify reads as two separate authenticated test users; the local PostgreSQL RLS test is evidence of policy logic, not a replacement for testing the actual project.
+7. Run `tests/database/hosted-smoke.sql` in the project SQL Editor, selecting the actual channel on its SET LOCAL line. Frozen Beta must not have active telemetry maintenance or live router credentials. Then verify reads as two separate authenticated test users; the local PostgreSQL RLS test is evidence of policy logic, not a replacement for testing the actual project.
 
 Use `python3 -B scripts/dev-stack.py --check` from the monitoring directory to run the full local stack with Docker. Use the embedded PostgreSQL suite for a fast schema and behavior check.
 
@@ -74,3 +74,7 @@ Test using a temporary CPU rule below the current measured usage with a short su
 ## 6. GitHub Actions
 
 The standalone monitor CI validates pull requests and pushes to `main`. See the [monitor release policy](releases.md) for the two channels, environment configuration and first Stable verification. The existing production deployment remains in place during cutover.
+
+### Telegram opt-in and delivery migration
+
+After configuring the private Telegram destination, explicitly enable **Enable Telegram alerts** in each desired router's Collection & billing settings. The cloud preference is separate from the agent config to preserve strict PATCH compatibility. The default is off; dashboard alerts continue independently. Only incidents opened strictly after the latest opt-in are queued. Timestamp ties are conservatively ineligible. The delivery claim is restricted to the configured owner and excludes disabled/revoked routers, pre-opt-in entries, exhausted attempts and entries older than 24 hours. Previously leased deliveries can still finish during their short lease. Pending but ineligible historical rows are removed by the existing retention maintenance; project usage distinguishes total pending rows from policy-eligible rows (the latter does not prove a destination is configured). No additional scheduler is required. Apply the new migration before deploying the matching Worker; the legacy unscoped claim returns an empty result during the transition, preventing accidental sends. Existing installations must explicitly opt in after the migration.

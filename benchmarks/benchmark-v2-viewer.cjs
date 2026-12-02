@@ -1,0 +1,133 @@
+/* Matched production browser workload. All external endpoints are fixtures.
+ * Measures local interaction time, response body bytes and request counts,
+ * not real cloud egress. Run under exclusive tree/browser/build locks. */
+const {chromium}=require('@playwright/test');
+const fs=require('node:fs');
+const path=require('node:path');
+const http=require('node:http');
+const assert=require('node:assert/strict');
+const {gzipSync}=require('node:zlib');
+const {performance}=require('node:perf_hooks');
+
+const id='10000000-0000-4000-8000-000000000001',owner='00000000-0000-4000-8000-000000000001';
+const stamp=new Date('2026-11-30T12:30:00Z');
+const streamNames=['cpu','memory','traffic','pressure','temperature','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health'];
+const mime={'.js':'application/javascript','.css':'text/css','.html':'text/html','.svg':'image/svg+xml','.woff2':'font/woff2'};
+const stats=values=>{const x=[...values].sort((a,b)=>a-b);return {n:x.length,median_ms:+x[Math.floor(x.length/2)].toFixed(2),p95_ms:+x[Math.ceil(x.length*.95)-1].toFixed(2)};};
+async function serve(root){
+ const files=new Map();
+ const server=http.createServer((req,res)=>{
+  const u=new URL(req.url,'http://localhost'),file=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':u.pathname));
+  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404).end();return;}
+  const body=fs.readFileSync(file);files.set(u.pathname,body.length);
+  res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'public,max-age=3600'});res.end(body);
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ return {server,files,url:'http://127.0.0.1:'+server.address().port};
+}
+async function run(browser,root){
+ const {server,files,url}=await serve(path.resolve(root));
+ const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
+ const page=await context.newPage(),errors=[],counts={};
+ const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:stamp.toISOString()};
+ const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',iat:+stamp/1000,exp:+stamp/1000+86400})).toString('base64url'),'fixture-signature'].join('.');
+ let revision=1;
+ function record(name,data){
+  const body=JSON.stringify(data),entry=counts[name]??={requests:0,json_bytes:0,gzip_bytes:0};
+  entry.requests++;entry.json_bytes+=Buffer.byteLength(body);entry.gzip_bytes+=gzipSync(body,{level:6}).length;
+  return body;
+ }
+ const readCount=name=>counts[name]?.requests??0;
+ const response=async(name,route,data)=>route.fulfill({status:200,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:record(name,data)});
+ try{
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',async route=>{
+   const u=new URL(route.request().url());
+   if(u.origin===url)return route.continue();
+   if(u.origin!=='https://fixture.supabase.co')return route.abort();
+   const p=u.pathname;
+   if(p.endsWith('/token'))return response('auth',route,{access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
+   if(p.endsWith('/user'))return response('auth',route,user);
+   if(p.endsWith('/devices'))return response('devices',route,[{id,name:'V2 fixture router'}]);
+   if(p.endsWith('/device_live')){
+    const values={cpu:{cpu_pct:25+revision%20,load1:1.2},memory:{mem_total_kb:444272,mem_available_kb:150000},traffic:{rx_bytes_delta:'123456789',tx_bytes_delta:'123456'},temperature:{temp_c:45}};
+    const summary=Object.fromEntries(streamNames.map(stream=>[stream,{revision:String(revision),source_ms:revision*60000,effective_at:stamp.toISOString(),status:1,clock_quality:2,values:values[stream]??null}]));
+    return response('live',route,{structure_revision:1,last_active_receipt_at:stamp.toISOString(),summary});
+   }
+   if(p.endsWith('/rpc/raw_history')){
+    const a=route.request().postDataJSON(),start=Date.parse(a.p_from);
+    // 360 ten-second CPU observations, with exact provenance fields.
+    const all=Array.from({length:360},(_,i)=>({producer_key:'1',seq:i+1,source_ms:10000*(i+1),interval_start_ms:10000*i,effective_at:new Date(start+i*10000).toISOString(),observed_at:new Date(start+i*10000).toISOString(),clock_quality:2,status:1,policy_revision:1,revision:'1',event:null,values:{cpu_pct:i%100,load1:(i%20)/10}}));
+    return response('raw',route,{reset_required:false,revision:String(revision),retention_epoch:'0',stream:'cpu',from:a.p_from,to:a.p_to,has_more:false,rows:a.p_since?[]:all,cursor:null});
+   }
+   if(p.endsWith('/rpc/rollup_history')){
+    const a=route.request().postDataJSON(),start=Date.parse(a.p_from);
+    const rows=Array.from({length:48},(_,i)=>({bucket:new Date(start+i*3600000).toISOString(),bucket_end:new Date(start+(i+1)*3600000).toISOString(),mean:i%100,min:0,max:100,count:360,sample_count:360,valid_status_count:350,secondary_mean:1,secondary_count:360,cpu_interval_mean:i%100,cpu_window_ms:3600000}));
+    return response('hour',route,{reset_required:false,revision:String(revision),retention_epoch:'0',rows:a.p_since?[]:rows});
+   }
+   throw new Error('Unexpected fixture read '+p);
+  });
+  await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
+  await page.clock.install({time:stamp});
+  await page.goto(url);
+  await page.getByLabel('Email address').fill('fixture@example.test');
+  await page.getByLabel('Password',{exact:true}).fill('fixture-password');
+  const login=performance.now();
+  await page.getByRole('button',{name:/sign in/i}).click();
+  await page.getByText('26%',{exact:true}).waitFor();
+  const overview_ms=performance.now()-login,initialFiles=[...files.keys()];
+  const chartStart=performance.now();
+  await page.getByRole('button',{name:'History',exact:true}).click();
+  await page.getByRole('img',{name:'Historical % scatter chart'}).waitFor();
+  await page.getByText('360 records on this page',{exact:false}).waitFor();
+  const chart_ms=performance.now()-chartStart,chartFiles=[...files.keys()];
+  assert.equal(await page.locator('svg[aria-label="Historical % scatter chart"] circle').count(),360);
+  const before=readCount('raw'),durations=[];
+  for(let i=0;i<30;i++){
+   const t=performance.now(),secondary=i%2===0;
+   await page.getByLabel('Chart metric').selectOption(secondary?'secondary':'primary');
+   await page.getByRole('img',{name:secondary?'Historical load average scatter chart':'Historical % scatter chart'}).waitFor();
+   durations.push(performance.now()-t);
+  }
+  assert.equal(readCount('raw'),before,'chart metric changes must not fetch');
+  await page.getByLabel('Resolution').selectOption('hour');
+  await page.getByText('48 records on this page',{exact:false}).waitFor();
+  await page.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.getByText('26%',{exact:true}).waitFor();
+  const beforePoll={devices:readCount('devices'),live:readCount('live')};
+  for(let i=0;i<10;i++){
+   revision++;
+   await page.clock.fastForward(60000);
+   await page.getByText((25+revision%20)+'%',{exact:true}).waitFor();
+  }
+  const poll={devices:readCount('devices')-beforePoll.devices,live:readCount('live')-beforePoll.live};
+  assert.equal(poll.live,10);
+  await page.getByRole('button',{name:'Pause auto-refresh'}).click();
+  const paused=readCount('live'),pausedInventory=readCount('devices');
+  await page.clock.fastForward(180000);
+  assert.equal(readCount('live'),paused);
+  assert.equal(readCount('devices'),pausedInventory);
+  const manualLive=page.waitForResponse(r=>r.url().includes('/device_live'));
+  const manualInventory=page.waitForResponse(r=>r.url().includes('/devices'));
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await Promise.all([manualLive,manualInventory]);
+  assert.equal(readCount('live'),paused+1);
+  assert.equal(readCount('devices'),pausedInventory+1);
+  assert.deepEqual(errors,[]);
+  const assets=list=>list.reduce((n,f)=>n+(files.get(f)||0),0);
+  return {overview_ms:+overview_ms.toFixed(2),chart_ms:+chart_ms.toFixed(2),metric_switch:stats(durations),metric_switch_samples:durations,overview_assets_raw_bytes:assets(initialFiles),overview_and_chart_assets_raw_bytes:assets(chartFiles),initial_files:initialFiles,chart_files:chartFiles,ten_visible_minutes:poll,responses:counts};
+ }finally{await context.close();await new Promise(resolve=>server.close(resolve));}
+}
+(async()=>{
+ const browser=await chromium.launch({headless:true,executablePath:process.env.NICX_CHROMIUM_PATH||undefined});
+ try{
+  const pairs={baseline:[],candidate:[]};
+  for(let i=0;i<3;i++)for(const variant of i%2?['candidate','baseline']:['baseline','candidate']){
+   pairs[variant].push(await run(browser,process.argv[variant==='baseline'?2:3]));
+  }
+  for(const x of pairs.baseline)assert.equal(x.ten_visible_minutes.devices,10);
+  for(const x of pairs.candidate)assert.ok(x.ten_visible_minutes.devices<=1);
+  const summary=rows=>({...rows[0],overview_ms:stats(rows.map(x=>x.overview_ms)).median_ms,chart_ms:stats(rows.map(x=>x.chart_ms)).median_ms,metric_switch:stats(rows.flatMap(x=>x.metric_switch_samples))});
+  console.log(JSON.stringify({baseline:summary(pairs.baseline),candidate:summary(pairs.candidate),pairs,scope:'production localhost, three matched alternating runs of synthetic 360-row history; body bytes only; no hosted or real-router evidence'}));
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -49,7 +49,7 @@ collect_routing_status() (
     trap 'rm -rf "$work"' EXIT
     trap 'exit 1' INT TERM
     # Avoid unrestricted netifd dumps; no private raw data leaves this directory.
-    if (ulimit -f 64; timeout 3 ubus call network.interface dump) > "$work/netifd" 2>/dev/null &&
+    if (ulimit -f 64; timeout -k 1 3 ubus call network.interface dump) > "$work/netifd" 2>/dev/null &&
        [ "$(wc -c < "$work/netifd")" -le 32768 ] &&
        routing_rows "$work/netifd" > "$work/rows";then
         status=observed
@@ -60,8 +60,6 @@ collect_routing_status() (
     total=$(wc -l < "$work/rows")
     LC_ALL=C sort -k1,1 -k2,2 "$work/rows" | head -n 12 > "$work/selected"
     wg_path=$(which wg 2>/dev/null)
-    clock_now
-    [ "$clock_synced" != true ] || now=$(date +%s)
     json_init;json_add_object routing_status;json_add_string status "$status";json_add_int total_interfaces "$total"
     json_add_array rows
     while read -r priority name proto up pending available age dev default4 default6;do
@@ -78,8 +76,10 @@ collect_routing_status() (
             if [ "$up" = 1 ] && [ "$dev" != - ] && [ "$dev" != all ] && [ "$dev" != interfaces ] && [ -n "$wg_path" ] && [ -x "$wg_path" ] && [ "$wg_budget" -gt 0 ];then
                 wg_budget=$((wg_budget-1));wg_state=query_failed
                 # Never use wg show dump (contains private keys), endpoints or allowed-ips.
-                if (ulimit -f 32; LC_ALL=C timeout 2 "$wg_path" show "$dev" latest-handshakes) > "$work/wg" 2>/dev/null &&
+                if (ulimit -f 32; LC_ALL=C timeout -k 1 2 "$wg_path" show "$dev" latest-handshakes) > "$work/wg" 2>/dev/null &&
                    [ "$(wc -c < "$work/wg")" -le 16384 ];then
+                    clock_now;now=0
+                    [ "$clock_synced" != true ] || now=$(date +%s)
                     if summary=$(awk -v now="$now" -f "$LIB/wg-handshakes.awk" "$work/wg");then
                         set -- $summary
                         if [ "$#" -eq 5 ];then

@@ -148,6 +148,198 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(result['items'][0]['status'],'stored')
         self.assertEqual(self.sql(f"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where device_id={d}"),'123')
 
+    def test_actual_v1_schema_offline_transfer_archive_and_rollback(self):
+        """Real V1 migrations and V2 schema, synthetic data only.
+
+        This is a rehearsal, not a private migration utility. The isolated
+        V1 archive keeps original history and incompatible settings intact.
+        No legacy credential or telemetry identity is activated in V2.
+        """
+        source,target,rollback,delta_restore='migration_source','migration_target','migration_rollback','migration_delta_restore'
+        archive=self.sock/'synthetic-v1-transfer.dump'
+        target_archive=self.sock/'synthetic-v2-delta.dump'
+        conn=['-h',str(self.sock),'-p','55439','-U','nicx_fixture']
+        owner,other,device,boot=uid(),uid(),uid(),uid()
+        old_token,new_token='a'*64,'b'*64
+        d,o,b=map(literal,(device,owner,boot))
+
+        def query(database,sql,role=False,error=None):
+            r=subprocess.run(self.command[:-1]+[database,'-c',('set role service_role;' if role else '')+sql],
+                             env=self.env,capture_output=True,text=True,timeout=60)
+            if error is not None:
+                self.assertTrue(r.returncode and error in r.stderr,r.stderr)
+            else:
+                self.assertEqual(r.returncode,0,r.stderr)
+            return r.stdout.strip()
+
+        def load(database,path):
+            subprocess.run(self.command[:-1]+[database,'-f',str(path)],env=self.env,
+                           check=True,capture_output=True,timeout=60)
+
+        def backup(database,path):
+            subprocess.run([str(self.bin/'pg_dump'),*conn,'-d',database,'-Fc','-f',str(path)],
+                           env=self.env,check=True,capture_output=True,timeout=60)
+
+        def restore(database,path):
+            subprocess.run([str(self.bin/'pg_restore'),*conn,'-d',database,'--exit-on-error',str(path)],
+                           env=self.env,check=True,capture_output=True,timeout=60)
+
+        def digests(database,schemas):
+            names=query(database,"select quote_ident(schemaname)||'.'||quote_ident(tablename) from pg_tables "
+                        "where schemaname in ("+','.join(map(literal,schemas))+") order by 1").splitlines()
+            return {name:query(database,f"select count(*),sha256(convert_to(coalesce(string_agg("
+                  f"encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex'),',' order by to_jsonb(t)::text),''),'UTF8')) from {name} t")
+                    for name in names}
+
+        def owner_count(database,schema,user):
+            return query(database,f"set role authenticated;set request.jwt.claim.sub={literal(user)};"
+                         f"select count(*) from {schema}.devices where id={d}")
+
+        try:
+            for name in (source,target,rollback,delta_restore):
+                self.sql('create database '+name,role=False)
+            for database in (source,target):
+                query(database,"create schema auth;create table auth.users(id uuid primary key);"
+                      "create function auth.uid() returns uuid language sql stable as "
+                      "$$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;"
+                      "grant usage on schema auth to authenticated,service_role;"
+                      "grant execute on function auth.uid() to authenticated,service_role;"
+                      f"insert into auth.users values({o}),({literal(other)})")
+            query(source,"create schema storage;"
+                  "create table storage.buckets(id text primary key,name text,public bool,file_size_limit bigint,allowed_mime_types text[]);"
+                  "create table storage.objects(id uuid default gen_random_uuid(),bucket_id text,name text,metadata jsonb);"
+                  "alter table storage.objects enable row level security;"
+                  "grant usage on schema storage to authenticated;grant select on storage.objects to authenticated")
+            for path in sorted((ROOT/'supabase/migrations').glob('*.sql')):
+                if not path.name.endswith('_cron.sql'):load(source,path)
+            for name in SCHEMA:load(target,self.schema_dir/f'compact-{name}.sql')
+
+            query(source,f"""insert into public.devices(id,owner_id,name,config) values
+             ({d},{o},'synthetic archive','{{"billing_day":8,"billing_timezone":"Asia/Kolkata","monthly_quota_gb":250,
+             "sample_interval":10,"upload_interval":60,"logs_enabled":true,"diagnostics_enabled":true}}');
+             insert into private.device_credentials(device_id,token_hash) values({d},{literal(old_token)});
+             insert into public.alert_rules(device_id,metric,operator,threshold,sustain_s,hysteresis,cooldown_s) values
+              ({d},'cpu_pct','gt',85,60,5,300),({d},'latency_ms','gt',100,60,5,300);
+             insert into public.client_names values({d},'fixture-client','fixture label');
+             insert into public.alerts(device_id,rule_key,severity,message) values({d},'fixture','warning','fixture incident');
+             insert into public.diagnostics(device_id,boot_id,payload) values({d},{b},'{{"fixture":true}}');""")
+            # Ingest through the actual V1 function, not direct writes to its
+            # raw/rollup/receipt tables. The source observation predates cutover.
+            observed=query(source,"select (now()-interval '1 minute')::text")
+            v1={'schema_version':1,'device_id':device,'boot_id':boot,'batch_id':uid(),
+                'sent_at':None,'clock_synced':True,'samples':[{'seq':1,'uptime_s':60,
+                    'observed_at':observed,'cpu_pct':50,'load1':0,'mem_total_kb':100000,
+                    'mem_available_kb':80000,'temp_c':42,'rx_bytes_delta':123,
+                    'tx_bytes_delta':7,'elapsed_s':10,'interfaces':[{'name':'eth0','role':'wan',
+                    'rx_bytes':'123','tx_bytes':'7','rx_delta':123,'tx_delta':7,'elapsed_s':10,'reset':False}]}],
+                'logs':[{'seq':1,'uptime_s':60,'observed_at':observed,'severity':5,'service':'fixture',
+                         'message':'synthetic log','count':1,'first_at':None,'last_at':None}]}
+            v1_ingest=f"select public.ingest_batch({literal(old_token)},{literal(json.dumps(v1))}::jsonb)"
+            self.assertTrue(json.loads(query(source,v1_ingest,True))['accepted'])
+            query(source,f"""insert into public.bandwidth_history_days(device_id,day,interface_name,role,rx_bytes,tx_bytes,coverage_s,cutover_at,recovered_rx_bytes,recovered_tx_bytes)
+              values({d},current_date-1,'eth0','wan',100,8,600,now()-interval '1 hour',123,7);
+              insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes,tx_bytes,coverage_s,uncertain_intervals)
+              values({d},date_trunc('day',now())-interval '1 day','usbwan','usb0',null,0,null,1);""")
+            self.assertEqual(query(source,f"select rx_bytes-recovered_rx_bytes from public.bandwidth_history_days where device_id={d}"),'-23')
+            # Freeze ingestion before transfer, then preserve the exact
+            # frozen archive, including original metadata and replay receipts.
+            cut=query(source,f"update public.devices set revoked_at=clock_timestamp() where id={d} returning revoked_at")
+            query(source,v1_ingest,True,error='invalid device credential')
+            frozen=digests(source,('public','private','storage','auth'))
+            self.assertEqual(owner_count(source,'public',owner),'1')
+            self.assertEqual(owner_count(source,'public',other),'0')
+            # Export only the explicit compatible mapping. Legacy credentials,
+            # notification state and historical alert evaluations are excluded.
+            mapping=json.loads(query(source,f"""select jsonb_build_object('id',id,'owner',owner_id,'name',name,
+                'day',(config->>'billing_day')::int,'zone',public.effective_billing_timezone(id),
+                'quota',(config->>'monthly_quota_gb')::int) from public.devices where id={d}"""))
+            self.assertEqual(mapping,{'id':device,'owner':owner,'name':'synthetic archive','day':8,'zone':'Asia/Kolkata','quota':250})
+            # Optional local invocation of the owner's private utility.
+            # CI runs the synthetic mapping independently and never requires
+            # a private script, credential file or production archive.
+            private_tool=os.environ.get('NICX_PRIVATE_V2_TRANSFER')
+            if private_tool:
+                import hashlib
+                out=self.sock/'synthetic-transfer-output'
+                command=['python3',private_tool,'--pg-bin',str(self.bin),'--socket-dir',str(self.sock),
+                    '--port','55439','--user','nicx_fixture','--source',source,'--target',target,
+                    '--verify-db',rollback,'--output',str(out)]
+                refusal=subprocess.run(command,env=self.env,capture_output=True,text=True,timeout=30)
+                self.assertNotEqual(refusal.returncode,0)
+                self.assertFalse(out.exists())
+                self.sql(f"alter database {source} set default_transaction_read_only=on",role=False)
+                result=subprocess.run(command,env=self.env,capture_output=True,text=True,timeout=120)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertEqual(out.stat().st_mode&0o777,0o700)
+                manifest=json.loads((out/'manifest.json').read_text())
+                self.assertEqual(manifest['phase'],'verified')
+                self.assertEqual(manifest['mapping']['id'],device)
+                self.assertEqual(manifest['legacy_alert_rules_archived'],2)
+                self.assertEqual(manifest['legacy_history'],'frozen_v1_archive_only')
+                self.assertEqual(hashlib.sha256((out/'v1-frozen.dump').read_bytes()).hexdigest(),manifest['archive_sha256'])
+                self.assertEqual((out/'replacement-token').stat().st_mode&0o777,0o600)
+                new_token=hashlib.sha256((out/'replacement-token').read_text().strip().encode()).hexdigest()
+                self.assertNotIn(new_token,result.stdout+result.stderr)
+            else:
+                backup(source,archive)
+                self.assertGreater(archive.stat().st_size,0)
+                restore(rollback,archive)
+                query(target,f"begin;insert into monitor_v2.devices values({d},{o},{literal(mapping['name'])});"
+                             f"insert into monitor_v2.credentials(device_id,token_hash) values({d},{literal(new_token)});"
+                             f"select monitor_v2.set_billing_policy({o},{d},0,{mapping['day']},{literal(mapping['zone'])},{mapping['quota']});commit")
+                # Legacy alert cooldown/operator semantics are not equivalent:
+                # preserve original rules in archive and stage a disabled draft.
+                rule=json.loads(query(source,f"select to_jsonb(r) from public.alert_rules r where device_id={d} and metric='cpu_pct'"))
+                query(target,f"select monitor_v2.set_alert_rule({o},{d},'cpu',false,{rule['threshold']},{rule['hysteresis']},{rule['sustain_s']},120)",True)
+            self.assertEqual(digests(rollback,('public','private','storage','auth')),frozen)
+            self.assertEqual(query(target,f"select enabled from monitor_v2.alert_rules where device_id={d}"),'f')
+            self.assertEqual(query(target,f"select count(*) from monitor_v2.notification_enabled where device_id={d}"),'0')
+            self.assertEqual(query(target,f"select start_day||':'||timezone||':'||quota_gb from monitor_v2.billing_policies where device_id={d}"),'8:Asia/Kolkata:250')
+            self.assertEqual(owner_count(target,'monitor_v2',owner),'1')
+            self.assertEqual(owner_count(target,'monitor_v2',other),'0')
+            for table in ('observations','receipts','metric_rollups','traffic_buckets','traffic_boundary','traffic_unallocated'):
+                self.assertEqual(query(target,'select count(*) from monitor_v2.'+table),'0')
+            # No synthetic legacy traffic, no credential reuse, and a new
+            # boot/producer after the explicit cutover.
+            vb,vp=uid(),uid()
+            query(target,rpc('register_producer',old_token,device,vb,vp,10000),True,error='invalid credential')
+            query(target,rpc('register_producer',new_token,device,vb,vp,10000),True)
+            batch={'schema_version':2,'device_id':device,'boot_id':vb,'producer_id':vp,'batch_id':uid(),
+                   'sent_uptime_ms':10000,'items':[{'stream':'traffic','seq':1,'source_ms':10000,
+                     'interval_start_ms':0,'policy_revision':1,'observed_at':None,'status':'valid',
+                     'values':{'rx_bytes_delta':'321','tx_bytes_delta':'11'}}]}
+            ingest=rpc('ingest',new_token,json.dumps(batch))
+            ack=json.loads(query(target,ingest,True))
+            self.assertEqual(ack['items'][0]['status'],'stored')
+            self.assertEqual(json.loads(query(target,ingest,True)),ack)
+            self.assertEqual(query(target,"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where scope='combined'"),'321')
+            self.assertEqual(digests(source,('public','private','storage','auth')),frozen)
+            # Rollback after new V2 writes must save those writes separately,
+            # not replay uncertain data into V1 or silently erase them.
+            delta=digests(target,('monitor_v2','auth'))
+            backup(target,target_archive)
+            restore(delta_restore,target_archive)
+            self.assertEqual(digests(delta_restore,('monitor_v2','auth')),delta)
+            self.assertEqual(json.loads(query(delta_restore,ingest,True)),ack)
+            self.assertEqual(query(delta_restore,"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where scope='combined'"),'321')
+            query(rollback,f"update public.devices set revoked_at=null where id={d}")
+            # Resume the old protocol with an explicitly fresh credential.
+            rollback_token='c'*64
+            query(rollback,f"update private.device_credentials set token_hash={literal(rollback_token)},window_count=0 where device_id={d}")
+            self.assertTrue(json.loads(query(rollback,v1_ingest.replace(literal(old_token),literal(rollback_token),1),True))['duplicate'])
+            self.assertEqual(digests(target,('monitor_v2','auth')),delta)
+            resumed=digests(rollback,('public','private','storage','auth'))
+            # Only explicitly resumed access, rate admission and refreshed
+            # physical allocation accounting may differ.
+            for table in frozen.keys()-{'public.devices','private.device_credentials','private.storage_budget'}:
+                self.assertEqual(resumed[table],frozen[table],table)
+            self.assertTrue(cut)
+        finally:
+            for name in (delta_restore,rollback,target,source):
+                self.sql('drop database if exists '+name,role=False)
+            archive.unlink(missing_ok=True)
+            target_archive.unlink(missing_ok=True)
+
     def batch(self):
         return {'schema_version': 2, 'device_id': self.device, 'boot_id': self.boot,
                 'producer_id': self.producer, 'batch_id': uid(), 'sent_uptime_ms': 61000,
@@ -533,6 +725,54 @@ class PostgreSQLRaces(unittest.TestCase):
         self.sql(rpc('reclaim',self.device,5000))
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={d}"),'32768')
 
+    def test_exhausted_device_successor_is_atomic_idempotent_and_never_resurrects(self):
+        d,b=literal(self.device),literal(self.boot)
+        successor=uid();replacement=uuid.uuid4().hex+uuid.uuid4().hex
+        create=rpc('create_successor',self.owner,self.device,1,successor,replacement)
+        self.sql(create,error='registration lifetime ceiling not reached')
+        batch=self.batch();ack=json.loads(self.sql(self.ingest(batch)))
+        self.sql(f"insert into monitor_v2.producers(device_id,boot_id,producer_id) select {d},{b},gen_random_uuid() from generate_series(1,32767)")
+        self.sql(rpc('set_billing_policy',self.owner,self.device,0,8,'Asia/Kolkata',250))
+        self.sql(rpc('set_alert_rule',self.owner,self.device,'cpu',True,85,5,60,120))
+        self.sql(rpc('set_notification_enabled',self.owner,self.device,True))
+        self.sql(rpc('create_successor',uid(),self.device,1,successor,replacement),error='device not owned')
+        self.sql("update monitor_v2.storage_health set allocated_bytes=335544320")
+        self.sql(create,error='registration storage budget hard limit')
+        self.sql("update monitor_v2.storage_health set allocated_bytes=0,measured_at=now()")
+        first,second=self.race(create,create)
+        self.assertEqual(json.loads(first),json.loads(second))
+        self.assertEqual(json.loads(first),{'ok':True,'predecessor_id':self.device,'successor_id':successor})
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.devices where owner_id={literal(self.owner)}"),'2')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.producers where device_id={d}"),'32768')
+        self.assertEqual(json.loads(self.sql(f"select disposition from monitor_v2.receipts where device_id={d}")),ack)
+        self.assertEqual(self.sql(f"select sum(rx_bytes) from monitor_v2.traffic_unallocated where device_id={d}"),'123')
+        self.sql(self.ingest(batch),error='invalid credential')
+        self.sql(rpc('change_credential',self.owner,self.device,'c'*64),error='retired device cannot reactivate')
+        self.sql(rpc('create_successor',self.owner,self.device,1,uid(),'e'*64),error='device already has successor')
+        s=literal(successor)
+        self.assertEqual(self.sql(f"select start_day||':'||timezone||':'||quota_gb from monitor_v2.billing_policies where device_id={s}"),'8:Asia/Kolkata:250')
+        self.assertEqual(self.sql(f"select enabled from monitor_v2.alert_rules where device_id={s} and metric='cpu'"),'t')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_enabled where device_id in ({d},{s})"),'0')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_unallocated where device_id={s}"),'0')
+        old_status=json.loads(self.sql(rpc('registration_status',self.owner,self.device)))
+        new_status=json.loads(self.sql(rpc('registration_status',self.owner,successor)))
+        self.assertEqual(old_status['successor_id'],successor)
+        self.assertTrue(old_status['revoked'])
+        self.assertEqual(new_status['predecessor_id'],self.device)
+        self.assertEqual(new_status['lifetime_used'],0)
+        self.sql(rpc('check_credential',self.token,successor),error='invalid credential')
+        new_boot,new_producer=uid(),uid()
+        self.sql(rpc('register_producer',replacement,successor,new_boot,new_producer,61000))
+        fresh=self.batch();fresh.update(device_id=successor,boot_id=new_boot,producer_id=new_producer)
+        fresh['items'][0]['values']['rx_bytes_delta']='321'
+        response=json.loads(self.sql(rpc('ingest',replacement,json.dumps(fresh))))
+        self.assertEqual(response['items'][0]['status'],'stored')
+        self.assertEqual(self.sql(f"select sum(rx_bytes) from monitor_v2.traffic_unallocated where device_id={s}"),'321')
+        self.assertEqual(self.sql(f"select sum(rx_bytes) from monitor_v2.traffic_unallocated where device_id={d}"),'123')
+        self.sql(rpc('change_credential',self.owner,successor,'f'*64))
+        self.sql(create,error='device already has successor')
+        self.sql("set role authenticated;select * from monitor_v2.device_successors",role=False,error='permission denied')
+
     def test_registration_confirm_rechecks_storage_after_challenge(self):
         target=uid()
         ch=self.prepare(producer=target)
@@ -594,10 +834,42 @@ class PostgreSQLRaces(unittest.TestCase):
             self.sql('drop database restore_fixture',role=False)
             archive.unlink(missing_ok=True)
 
+    def test_packed_boundary_concurrent_scope_merge_preserves_exact_identity(self):
+        d=literal(self.device);b=literal(self.boot)
+        def store(scope,rx,tx,start=0,seconds=10):
+            return f"select monitor_v2.store_boundary({d},{b},{start},'2026-01-01 00:14:55+00','2026-01-01 00:14:55+00'::timestamptz+interval '{seconds} seconds',{seconds*1000},{rx},{tx},{literal(scope)})"
+        # Competing scope writes share one interval, but no scope is
+        # overwritten or summed. The second writer must actually wait.
+        self.race(store('combined','18446744073709551615','0'),store('wan','0','null'))
+        self.sql(store('usbwan','null','7'))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_boundary where device_id={d}"),'1')
+        self.assertEqual(self.sql(f"select rx_bytes::text,tx_bytes::text,wan_rx_bytes::text,wan_tx_bytes is null,usbwan_rx_bytes is null,usbwan_tx_bytes::text from monitor_v2.traffic_boundary where device_id={d}"),'18446744073709551615|0|0|t|t|7')
+        self.race(store('wan','11','2',20000),store('wan','11','2',20000),error='duplicate boundary scope identity')
+        self.sql(store('wan','99','2',20000,20),error='duplicate key')
+        self.sql(store('usbwan','8','3',20000,20))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_boundary where device_id={d}"),'3')
+        self.assertEqual(self.sql(f"select sum(wan_rx_bytes)::text from monitor_v2.traffic_boundary where device_id={d}"),'11')
+        # No owner-visible mutation path was introduced by packing.
+        self.sql("set role authenticated;"+store('wan','1','1',90000),role=False,error='permission denied')
+
+    def test_packed_bucket_concurrent_scopes_preserve_presence_and_exact_bytes(self):
+        d=literal(self.device);b=literal(self.boot)
+        start="date_trunc('hour',now())-interval '1 day'"
+        def account(scope,rx,tx):
+            return f"select monitor_v2.account_traffic({d},{b},0,10000,{rx},{tx},{start},{start}+interval '10 seconds',now(),{literal(scope)})"
+        self.race(account('wan','0','null'),account('usbwan','null','18446744073709551615'))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}"),'1')
+        self.assertEqual(self.sql(f"select scope,rx_bytes::text,tx_bytes::text,rx_count,tx_count from monitor_v2.traffic_buckets where device_id={d} order by scope"),'usbwan|0|18446744073709551615|0|1\nwan|0|0|1|0')
+        self.assertEqual(self.sql(f"select (combined is null)::text from monitor_v2.traffic_bucket_sets where device_id={d}"),'true')
+        for user,n in [(self.owner,2),(uid(),0)]:
+            self.assertEqual(self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(user)};select count(*) from monitor_v2.traffic_buckets where device_id={d}",role=False),str(n))
+            self.assertEqual(self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(user)};select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}",role=False),str(n//2))
+        self.sql("set role authenticated;"+account('combined','1','1'),role=False,error='permission denied')
+
     def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
         # Audit the actual catalog, not SQL text or a few representative RPCs.
         tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
-          'name',c.relname,'rls',c.relrowsecurity,
+          'name',c.relname,'rls',c.relrowsecurity or (c.relname='traffic_buckets' and c.relkind='v' and coalesce(c.reloptions @> array['security_invoker=true'],false)),
           'anon',has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                  or has_any_column_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,REFERENCES'),
           'owner_read',has_table_privilege('authenticated',c.oid,'SELECT') or has_any_column_privilege('authenticated',c.oid,'SELECT'),
@@ -608,15 +880,23 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertTrue(all(t['rls'] and not t['anon'] and not t['owner_write'] for t in tables),tables)
         self.assertEqual({t['name'] for t in tables if t['owner_read']},{
             'devices','producers','receipts','observations','observation_blocks','structural_versions',
-            'traffic_intervals','traffic_buckets','traffic_boundary','traffic_unallocated','billing_policies',
+            'traffic_intervals','traffic_buckets','traffic_bucket_sets','traffic_boundary','traffic_unallocated','billing_policies',
             'device_live','collector_latest','structural_latest','diagnostic_requests','metric_rollups',
             'alert_rules','alert_incidents'})
         functions=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
-          'name',p.proname,'definer',p.prosecdef,'fixed_path',coalesce(p.proconfig @> array['search_path=pg_catalog'],false),
+          'name',p.proname,'signature',oidvectortypes(p.proargtypes),'definer',p.prosecdef,
+          'fixed_path',coalesce(p.proconfig @> array['search_path=pg_catalog'],false),
+          'public',exists(select 1 from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.grantee=0 and a.privilege_type='EXECUTE'),
           'anon',has_function_privilege('anon',p.oid,'EXECUTE'),
+          'service',has_function_privilege('service_role',p.oid,'EXECUTE'),
           'owner',has_function_privilege('authenticated',p.oid,'EXECUTE')))
           from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='monitor_v2'"""))
-        self.assertTrue(all(not f['definer'] and f['fixed_path'] and not f['anon'] for f in functions),functions)
+        self.assertTrue(all(f['fixed_path'] and not f['anon'] and not f['public'] for f in functions),functions)
+        # The sole reviewed elevation is the owner- and generation-fenced
+        # full-device erase RPC. No arbitrary definer or overload is allowed.
+        definers=[f for f in functions if f['definer']]
+        self.assertEqual([(f['name'],f['signature'],f['owner'],f['service']) for f in definers],
+                         [('confirm_device_erase','uuid, uuid, uuid, bigint',False,True)])
         self.assertEqual({f['name'] for f in functions if f['owner']},{
             'stream_code','stream_name','tier_span','tier_bucket_end','tier_cutoff','billing_bounds',
             'traffic_summary','monthly_usage_summary','current_structure','diagnostic_status',
@@ -643,7 +923,7 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(result)['compacted_blocks'],1)
         self.assertEqual(json.loads(replay),ack)
         retained=json.loads(self.sql(f"select items from monitor_v2.observation_blocks where id={key}"))
-        self.assertEqual(retained,[i if i['stream']=='logs' else None for i in original])
+        self.assertEqual(retained,[i if i.get('message')=='keep' else None for i in original])
         again=json.loads(self.sql(rpc('reclaim',self.device,5000)))
         self.assertEqual(again['compacted_blocks'],0)
         self.assertEqual(json.loads(self.sql(self.ingest(batch))),ack)

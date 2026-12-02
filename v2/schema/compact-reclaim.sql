@@ -39,15 +39,16 @@ begin
   delete from monitor_v2.observations o using victims v,floors f
   where (o.producer_key,o.stream_id,o.seq)=(v.producer_key,v.stream_id,v.seq)
   and (f.producer_key,f.stream_id)=(v.producer_key,v.stream_id)
-  returning o.producer_key,o.stream_id,o.seq,o.block_key
+  returning o.producer_key,o.stream_id,o.seq,o.receipt_key,o.detail_offset
  ), affected as materialized (
-  select distinct block_key from deleted where block_key is not null
+  select distinct receipt_key as block_key from deleted where detail_offset is not null
  ), survivors as materialized (
   -- All data-changing CTEs share the original snapshot. Exclude exactly
   -- the rows returned by DELETE rather than assuming its writes are visible.
-  select a.block_key,array_agg(distinct o.detail_offset) as offsets,
-   min(o.effective_at) as first_at,max(o.effective_at) as last_at
-  from affected a join monitor_v2.observations o on o.block_key=a.block_key
+  select a.block_key,array_agg(distinct o.detail_offset) filter(where o.detail_offset is not null) as offsets,
+   coalesce(min(o.effective_at) filter(where o.detail_offset is not null),min(o.effective_at)) as first_at,
+   coalesce(max(o.effective_at) filter(where o.detail_offset is not null),max(o.effective_at)) as last_at
+  from affected a join monitor_v2.observations o on o.receipt_key=a.block_key
   where not exists(select 1 from deleted d where (d.producer_key,d.stream_id,d.seq)=(o.producer_key,o.stream_id,o.seq))
   group by a.block_key
  ), projections as (
@@ -67,7 +68,7 @@ begin
  with victims as (
   select b.id from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id)
   where r.device_id=p_device
-  and not exists(select 1 from monitor_v2.observations o where o.block_key=b.id)
+  and not exists(select 1 from monitor_v2.observations o where o.receipt_key=b.id)
   order by r.received_at,r.id limit p_limit
  )
  delete from monitor_v2.observation_blocks b using victims v where b.id=v.id;
@@ -113,14 +114,15 @@ begin
  where (t.device_id,t.boot_id,t.start_ms,t.scope)=(v.device_id,v.boot_id,v.start_ms,v.scope);
  get diagnostics guards=row_count;
  with victims as (
-  select bucket,scope from monitor_v2.traffic_buckets where device_id=p_device and bucket+interval '15 minutes'<ts-interval '400 days'
-  order by bucket,scope limit p_limit
- ) delete from monitor_v2.traffic_buckets t using victims v where t.device_id=p_device and t.bucket=v.bucket and t.scope=v.scope;
+  select bucket from monitor_v2.traffic_bucket_sets where device_id=p_device and bucket+interval '15 minutes'<ts-interval '400 days'
+  order by bucket limit p_limit
+ ) delete from monitor_v2.traffic_bucket_sets t using victims v where t.device_id=p_device and t.bucket=v.bucket;
  get diagnostics buckets=row_count;
  with victims as (
-  select boot_id,start_ms,scope from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
-  order by end_at,scope,boot_id,start_ms limit p_limit
- ) delete from monitor_v2.traffic_boundary t using victims v where t.device_id=p_device and (t.boot_id,t.start_ms,t.scope)=(v.boot_id,v.start_ms,v.scope);
+  select boot_key,start_ms,duration_ms,start_at,end_at from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
+  order by end_at,boot_key,start_ms,duration_ms,start_at limit p_limit
+ ) delete from monitor_v2.traffic_boundary t using victims v where t.device_id=p_device and
+  (t.boot_key,t.start_ms,t.duration_ms,t.start_at,t.end_at)=(v.boot_key,v.start_ms,v.duration_ms,v.start_at,v.end_at);
  get diagnostics boundary_rows=row_count;
  with victims as (
   select received_day,scope from monitor_v2.traffic_unallocated where device_id=p_device and received_day<(ts at time zone 'UTC')::date-400

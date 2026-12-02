@@ -263,8 +263,11 @@ device. A nonmissing cached V2 allocation measurement no older than
 15 minutes and below 320 MiB is required for new identities. Existing
 identity retries do not consume the new-identity allowance, and
 credential rotation does not reset it. Do not delete retired boot or
-producer identities to bypass the ceiling. Explicit owner exhaustion
-recovery/status and measured long-term metadata cost remain V2-36/19.
+producer identities to bypass the ceiling. Owner-confirmed linked successor is supported at actual exhaustion:
+revision-fenced permanent retirement, new UUID/credential and separate
+ledger, old replay fences preserved. Both devices consume existing
+five-device limit. No automatic merged total or cap reset. Measured
+long-term project capacity remains V2-17/22.
 These limits are experimental, not hosted quota guarantees.
 
 ### Existing-device binding and recovery
@@ -277,9 +280,13 @@ leave agent stopped, then explicitly Recover saved V2 binding, which
 rechecks server credentials. No extra plaintext persistent journal.
 Rotation/rebinding never resets registration limits. GET
 /api/v2/devices/:id/registration-status is owner-only and on-demand,
-returning daily/lifetime usage, next-day boundary, revoked and storage
-status. No actual power-loss or hosted/physical acceptance claim.
+returning daily/lifetime usage, next-day boundary, revoked, storage
+status and linked predecessor/successor. Local SIGKILL recovery tests
+pass; no actual power-loss or hosted/physical acceptance claim.
 
-Synthetic pg_dump/pg_restore fixture runs in the native SQL regression
-suite and verifies receipt/fence/ledger/owner integrity. It is not
-V1-to-V2 transfer evidence.
+Native SQL regression includes actual integrated V1/V2 synthetic
+archive/transfer/restore and rollback. The private offline utility stays
+outside Git and has been tested with the fixture. Preserve legacy data
+in separate verified V1 archive; fresh exact V2 ledger, compatible
+billing settings and disabled rule drafts. Actual source/external objects,
+archive access and live migration/cutover are not authorized.

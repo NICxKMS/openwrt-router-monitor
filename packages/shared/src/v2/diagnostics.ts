@@ -42,7 +42,7 @@ const edmaSources={
 };
 const expectedFields:Record<string,number>={errors:8,rxdesc:3,rxfill:2,txcmpl:4,txdesc:2};
 const source=<T extends z.ZodType>(row:T,edma:boolean)=>z.union([
- obj({status:z.enum(['unavailable','read_failed_or_oversize']),rows:z.array(z.never()).length(0)}),
+ obj({status:z.enum(['unavailable','read_failed_or_oversize','deadline_exceeded','report_budget_exceeded']),rows:z.array(z.never()).length(0)}),
  obj({status:z.enum(edma?['invalid_response','unrecognized']:['invalid_response']),total_rows:count,rows:z.array(z.never()).length(0)}),
  obj({status:z.enum(edma?['observed','observed_partial']:['observed_sparse']),total_rows:count,rows:z.array(row).max(edma?64:8)}).superRefine((v,c)=>{
   const rows=v.rows as {scope:string,index:number|null,code?:number,counters:Record<string,string>}[];

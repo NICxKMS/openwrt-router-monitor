@@ -64,7 +64,7 @@ it('keeps opened diagnostic accordions expanded when live polling refreshes rows
 for(const [name,Page] of [['logs',Logs],['diagnostics',Diagnostics]] as const){
  it(`blocks stale ${name} exports from the first commit of a window change`,async()=>{
   const commits:boolean[][]=[];
-  const exportButtons=()=>['CSV','JSON'].map(format=>screen.getByRole<HTMLButtonElement>('button',{name:format}));
+  const exportButtons=()=>['CSV','JSON'].map(format=>screen.getByRole<HTMLButtonElement>('button',{name:new RegExp("^Export "+format+":")}));
   const page=()=> <React.Profiler id={name} onRender={()=>commits.push(exportButtons().map(button=>button.disabled))}><Page/></React.Profiler>;
   const view=render(page());
   await waitFor(()=>expect(exportButtons()[0]).not.toBeDisabled());
@@ -112,7 +112,7 @@ it('limits automatic diagnostic reads to two-minute buckets and freezes actual l
  expect(fixture.queries).toHaveBeenCalledWith('diagnostics','select','id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id');
  expect(document.querySelectorAll('.record .pkg-list')).toHaveLength(0);
  expect(screen.queryByText(/Installed packages/)).toBeNull();
- expect(screen.getByRole('button',{name:'JSON'})).not.toBeDisabled();
+ expect(screen.getByRole('button',{name:'Export JSON: diagnostics'})).not.toBeDisabled();
  for(const seconds of [30,60,90]){
   const offset=seconds*1000;
   fixture.monitor={...fixture.monitor,refreshAt:Date.parse(initialRange.to)+offset,range:{...initialRange,from:new Date(Date.parse(initialRange.from)+offset).toISOString(),to:new Date(Date.parse(initialRange.to)+offset).toISOString()}};
@@ -142,15 +142,40 @@ it('checks diagnostics once at the next two-minute boundary rather than every te
 
 it('fetches complete diagnostic payloads only on expansion or export, and rejects expired exports',async()=>{
  render(<Diagnostics/>);
- await waitFor(()=>expect(screen.getByRole('button',{name:'JSON'})).not.toBeDisabled());
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Export JSON: diagnostics'})).not.toBeDisabled());
  const selected=()=>fixture.queries.mock.calls.filter(([table,method])=>table==='diagnostics'&&method==='select').map(call=>call[2]);
  expect(selected()).toEqual(['id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id']);
  fireEvent.click(document.querySelector('details.record summary')!);
  await screen.findByText(/Installed packages/);
  expect(selected()).toEqual(['id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id','id,payload']);
  fixture.response=Promise.resolve({data:[{id:'row-0',device_id:'device-a',payload:{fixture:true}}],error:null});
- fireEvent.click(screen.getByRole('button',{name:'JSON'}));
+ fireEvent.click(screen.getByRole('button',{name:'Export JSON: diagnostics'}));
  await screen.findByText('A diagnostic snapshot expired. Refresh the page before exporting.');
  expect(fixture.queries).toHaveBeenCalledWith('diagnostics','in','id',Array.from({length:20},(_,i)=>'row-'+i));
  expect(selected().at(-1)).toBe('id,device_id,boot_id,created_at,object_path,payload');
+});
+
+it('quick log filters do not submit unrelated uncommitted search text',async()=>{
+ render(<Logs/>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Next 50'})).not.toBeDisabled());
+ fireEvent.change(screen.getByLabelText('Message contains'),{target:{value:'unsubmitted draft'}});
+ expect(screen.getByText(/Filter edits are not applied yet/)).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Error+'}));
+ await waitFor(()=>expect(fixture.queries).toHaveBeenCalledWith('system_logs','lte','severity',3));
+ expect(fixture.queries).not.toHaveBeenCalledWith('system_logs','ilike','message','%unsubmitted draft%');
+ expect(screen.getByLabelText('Message contains')).toHaveValue('unsubmitted draft');
+});
+
+
+it('does not mount diagnostic payloads before expansion and filters package contents locally',async()=>{
+ render(<Diagnostics/>);
+ await waitFor(()=>expect(document.querySelectorAll('details.record')).toHaveLength(20));
+ expect(screen.queryByText(/Installed packages/)).toBeNull();
+ fireEvent.click(document.querySelector('details.record summary')!);
+ fireEvent.click(await screen.findByText(/Installed packages/));
+ const search=await screen.findByLabelText('Filter installed packages');
+ fireEvent.change(search,{target:{value:'nonexistent'}});
+ expect(screen.getByText('No matching packages')).toBeTruthy();
+ fireEvent.change(search,{target:{value:'base-files'}});
+ expect(screen.getByText('base-files - 1')).toBeTruthy();
 });

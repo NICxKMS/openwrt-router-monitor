@@ -108,7 +108,7 @@ def pack(destination, worker, dashboard, source_commit, release_tag=None, databa
             raise
 
 
-def build_environment(scratch, supabase_url, publishable_key):
+def build_environment(scratch, supabase_url, publishable_key, channel="stable"):
     env = {name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if name in os.environ}
     env.update(
         HOME=str(scratch),
@@ -120,6 +120,7 @@ def build_environment(scratch, supabase_url, publishable_key):
         VITE_SUPABASE_URL=supabase_url,
         VITE_SUPABASE_ANON_KEY=publishable_key,
         VITE_API_URL="",
+        VITE_MONITOR_CHANNEL=channel,
         WRANGLER_SEND_METRICS="false",
         WRANGLER_LOG_PATH=str(scratch / "logs"),
     )
@@ -146,7 +147,7 @@ def build(destination, source_commit, channel, release_tag=None):
         raise ValueError("Release tag and bundle channel differ")
     with tempfile.TemporaryDirectory(prefix="nicx-monitor-bundle-") as work:
         scratch = Path(work)
-        env = build_environment(scratch, database, key)
+        env = build_environment(scratch, database, key, channel)
         actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, env=env, text=True).strip()
         status = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, env=env, text=True)
         if actual != source_commit or status:
@@ -173,7 +174,7 @@ def main():
         if name == "unpack":
             command.add_argument("destination", type=Path)
         else:
-            command.add_argument("--channel", choices=("stable", "beta"), default="stable")
+            command.add_argument("--channel", choices=("stable", "beta"), required=True)
     args = parser.parse_args()
     try:
         if not re.fullmatch("[a-f0-9]{40}", args.source_commit):
