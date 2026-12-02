@@ -3,6 +3,7 @@ const {chromium}=require('@playwright/test');
 const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
+const {default:AxeBuilder}=require('@axe-core/playwright');
 const root=path.resolve(__dirname,'../..');
 const resources=path.join(root,'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources');
 const source=fs.readFileSync(path.join(resources,'view/nicx-telemetry.js'),'utf8');
@@ -12,15 +13,16 @@ async function main(){
  const browser=await chromium.launch({executablePath:process.env.NICX_CHROMIUM_PATH||undefined,headless:true});
  try {
  for(const [name,width,height,dark] of [['desktop',1200,900,false],['mobile',390,844,true],['narrow',320,720,false]]){
-  const page=await browser.newPage({viewport:{width,height},colorScheme:dark?'dark':'light'});
+  const context=await browser.newContext({viewport:{width,height},colorScheme:dark?'dark':'light'});
+  const page=await context.newPage();
   await page.route('**/*',r=>r.abort());
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.setContent('<main id="maincontent"></main>');
   await page.addStyleTag({content:'*{box-sizing:border-box}body{font:15px system-ui,sans-serif;color:'+(dark?'#e5e7eb':'#273240')+';background:'+(dark?'#181b21':'#f4f5f7')+';margin:0;padding:16px}main{max-width:1000px;margin:auto}button,a.cbi-button,input{font:inherit;color:inherit;background:transparent;border:1px solid #89919e;border-radius:5px;padding:8px}button:disabled{opacity:.5}a.cbi-button{text-decoration:none}label{display:block;margin:10px 0}input{max-width:100%;display:block;width:100%}h2,h3,p{margin-bottom:8px}dialog{color:inherit;background:'+(dark?'#252933':'white')+';max-width:min(95vw,500px);border:1px solid #89919e;padding:20px}.right{display:flex;gap:8px;justify-content:flex-end}'+css});
   await page.evaluate(async ({source,initial})=>{
    String.prototype.format=function(...args){return this.replace(/%s/g,()=>String(args.shift()));};
-   const saved={protocol_version:'2',v2_traffic_enabled:'0',v2_cpu_sample:'20',v2_cpu_publish:'80',v2_cpu_points:'4',logs_enabled:'0',adaptive_sampling:'1',enabled:'1',endpoint:'https://router.nicx.me',device_id:'fixture-id',diagnostics_enabled:'1',sample_interval:'10',upload_interval:'30'};
-   window.fixture={status:initial,calls:[],writes:[],readOnly:false,saved,missingWidget:null};
+   const saved={protocol_version:'2',v2_traffic_enabled:'0',v2_cpu_sample:'20',v2_cpu_publish:'80',v2_cpu_points:'4',logs_enabled:'0',adaptive_sampling:'1',enabled:'1',endpoint:'https://router.nicx.me',device_id:'10000000-0000-4000-8000-000000000001',diagnostics_enabled:'1',sample_interval:'10',upload_interval:'30'};
+   window.fixture={status:initial,calls:[],writes:[],bindings:[],readOnly:false,saved,missingWidget:null};
    function E(tag,attrs={},children=[]){
     const el=document.createElement(tag);Object.entries(attrs).forEach(([k,v])=>{
      if(k==='click')el.addEventListener('click',v);else el.setAttribute(k,String(v));
@@ -40,6 +42,22 @@ async function main(){
    }
    const rpc={declare:({method})=>(...args)=>{
     window.fixture.calls.push(method);
+    if(method==='bind_v2'||method==='recover_v2'){
+     // Record only predecessor and destination, never token text.
+     window.fixture.bindings.push({method,predecessor:method==='bind_v2'?args[3]:args[0],destination:method==='bind_v2'?args[1]:null,origin:method==='bind_v2'?args[0]:null});
+     if(window.fixture.replacement&&((method==='bind_v2'&&args[3])||(method==='recover_v2'&&args[0]))){
+      if(window.fixture.replacement==='commit-ambiguous'){
+       saved.device_id=args[1];window.fixture.replacement='await-recovery';
+       return Promise.resolve({ok:false,error:'v2_binding_recovery_required'});
+      }
+      if(window.fixture.replacement==='await-recovery'&&method==='recover_v2'){
+       window.fixture.replacement='already-recovered';
+       return Promise.resolve({ok:true,scope_replaced:true,device_id:saved.device_id,endpoint:saved.endpoint});
+      }
+      if(window.fixture.replacement==='already-recovered'&&method==='recover_v2')return Promise.resolve({ok:true,scope_replaced:false,device_id:saved.device_id,endpoint:saved.endpoint});
+      return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
+     }
+    }
     if(window.fixture.conflict&&['enroll','set_token','bind_v2','recover_v2'].includes(method))return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
     if(method==='status'&&window.fixture.holdStatus)return new Promise(resolve=>window.fixture.releaseStatus=resolve);
     if(method==='status')return window.fixture.status?Promise.resolve(window.fixture.status):Promise.reject(Error('offline'));
@@ -49,7 +67,7 @@ async function main(){
    }};
    const uci={unload:()=>{},get:(_c,_s,k)=>saved[k],set:(_c,_s,k,v)=>{window.fixture.writes.push([k,v]);saved[k]=v;},load:()=>Promise.resolve(),changes:()=>Promise.resolve(window.fixture.changes||{})};
    let modal;
-   const ui={showModal:(title,children)=>{modal=E('dialog',{},[E('h3',{},title),...children]);document.body.append(modal);modal.showModal();},hideModal:()=>{modal?.remove();}};
+   const ui={showModal:(title,children)=>{modal=E('dialog',{'aria-label':title},[E('h3',{},title),...children]);document.body.append(modal);modal.showModal();},hideModal:()=>{modal?.remove();}};
    const poll={add:fn=>window.fixture.poll=fn};
    const view=new Function('view','form','rpc','ui','poll','uci','E','_','L',source)({extend:x=>x},{Map},rpc,ui,poll,uci,E,s=>s,{resource:()=>'',hasViewPermission:()=>!window.fixture.readOnly});
    window.fixture.render=async()=>{document.getElementById('maincontent').replaceChildren(await view.render(await view.load()));};
@@ -138,7 +156,79 @@ async function main(){
   await dialog.getByRole('button',{name:'Cancel'}).click();
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.saved)),initialSaved);
+  const oldId='10000000-0000-4000-8000-000000000001',newId='20000000-0000-4000-8000-000000000002';
+  assert.deepEqual(await page.evaluate(()=>window.fixture.bindings.map(x=>x.predecessor)),['','']);
+  const openConnection=async()=>{
+   await nav.getByRole('button',{name:'Connection',exact:true}).click();
+   await page.getByText('Enrollment and credential recovery',{exact:true}).click();
+   await page.getByText('Advanced: replace or recover a predecessor scope',{exact:true}).click();
+  };
+  await page.getByText('Advanced: replace or recover a predecessor scope',{exact:true}).click();
+  const replace=page.getByRole('button',{name:'Replace local V2 scope',exact:true});
+  const recover=page.getByRole('button',{name:'Recover interrupted V2 replacement',exact:true});
+  assert.equal(await replace.isDisabled(),true);assert.equal(await recover.isDisabled(),true);
+  // Unsaved disable is insufficient.
+  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  await input('Enable telemetry').fill('0');
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  assert.equal(await replace.isDisabled(),true);
+  await page.evaluate(async()=>{window.fixture.saved.enabled='0';window.fixture.replacement='commit-ambiguous';await window.fixture.render();});
+  await openConnection();
+  assert.equal(await replace.isEnabled(),true);
+  const bindCount=()=>page.evaluate(()=>window.fixture.bindings.length);
+  const before=await bindCount();
+  await replace.click();dialog=page.getByRole('dialog');
+  const predecessor=dialog.getByLabel('Confirm predecessor device ID'),successor=dialog.getByLabel('Successor device ID'),secret=dialog.getByLabel('Successor V2 credential');
+  const confirm=dialog.getByRole('checkbox',{name:/I understand/}),verify=dialog.getByRole('button',{name:'Verify and replace local scope'});
+  assert.equal(await predecessor.inputValue(),'');assert.equal(await confirm.isChecked(),false);
+  await predecessor.fill(oldId);await successor.fill(newId);await secret.fill('nxd_'+'d'.repeat(64));
+  await verify.click();await dialog.getByText(/confirm abandonment/).waitFor();assert.equal(await bindCount(),before);
+  await confirm.check();await predecessor.fill('30000000-0000-4000-8000-000000000003');
+  await verify.click();assert.equal(await bindCount(),before);
+  await predecessor.fill(oldId);
+  await page.evaluate(()=>window.fixture.changes={'nicx-telemetry':[['set','main','enabled','0']]});
+  await verify.click();await dialog.getByText(/saved but not applied/).waitFor();assert.equal(await bindCount(),before);
+  assert.equal(await secret.inputValue(),'');
+  await page.evaluate(()=>window.fixture.changes={});
+  await secret.fill('nxd_'+'d'.repeat(64));
+  await verify.focus();await page.keyboard.press('Enter');
+  await dialog.getByText(/same predecessor ID/).waitFor();
+  assert.equal(await predecessor.inputValue(),oldId);assert.equal(await secret.inputValue(),'');
+  assert.equal(await bindCount(),before+1);
+  assert.deepEqual(await page.evaluate(()=>window.fixture.bindings.at(-1)),{method:'bind_v2',predecessor:oldId,destination:newId,origin:'https://router.nicx.me'});
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  await recover.click();dialog=page.getByRole('dialog');
+  assert.equal(await dialog.getByLabel('Confirm predecessor device ID').inputValue(),'');
+  assert.equal(await dialog.getByLabel('Successor V2 credential').count(),0);
+  await dialog.getByLabel('Confirm predecessor device ID').fill(oldId);await dialog.getByRole('checkbox',{name:/I understand/}).check();
+  // The exact previously confirmed predecessor is submitted even when the
+  // saved configuration already shows the successor after ambiguous commit.
+  await dialog.getByRole('button',{name:'Verify and recover replacement'}).click();
+  await dialog.waitFor({state:'detached'});
+  await page.getByText(/Predecessor RAM scope retired/).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.saved.enabled),'0');
+  assert.equal(await page.evaluate(()=>window.fixture.saved.device_id),newId);
+  assert.deepEqual(await page.evaluate(()=>window.fixture.bindings.at(-1)),{method:'recover_v2',predecessor:oldId,destination:null,origin:null});
+  await recover.click();dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Confirm predecessor device ID').fill(oldId);await dialog.getByRole('checkbox',{name:/I understand/}).check();
+  await dialog.getByRole('button',{name:'Verify and recover replacement'}).click();
+  await dialog.waitFor({state:'detached'});
+  await page.getByText(/no predecessor scope retirement reported/).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
+  // Saved V2 never enables V1 snapshot controls even with old V1 status.
+  await page.evaluate(async()=>{window.fixture.status={...window.fixture.status,protocol_version:1};await window.fixture.render();});
+  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await page.getByText(/V2 snapshots are requested from the dashboard/).waitFor();
+  await page.evaluate(async()=>{window.fixture.status=null;await window.fixture.render();});
+  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await page.getByText(/V2 snapshots are requested from the dashboard/).waitFor();
+  await openConnection();
+  await recover.click();dialog=page.getByRole('dialog');
+  const a11y=await new AxeBuilder({page}).include('dialog').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  assert.deepEqual(a11y.violations.map(v=>v.id),[]);
+  await dialog.getByRole('button',{name:'Cancel'}).click();
   await page.evaluate(async()=>{window.fixture.readOnly=true;await window.fixture.render();});
+  await openConnection();assert.equal(await replace.isDisabled(),true);assert.equal(await recover.isDisabled(),true);
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
   assert.equal(await choice.isDisabled(),true);
@@ -146,8 +236,8 @@ async function main(){
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
   assert.deepEqual(errors,[]);
-  console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, read-only/V1 and reflow PASS');
-  await page.close();
+  console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, explicit successor/recovery, offline consent, axe, read-only/V1 and reflow PASS');
+  await context.close();
  }
  } finally {await browser.close();}
 }
