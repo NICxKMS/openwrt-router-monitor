@@ -1,4 +1,4 @@
-import {lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {lazy,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import './v2-accessibility.css';
 import {readPreference,writePreference} from './lib/model';
 import type {Session} from '@supabase/supabase-js';
@@ -9,9 +9,11 @@ import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
 import {PageBoundary} from './components/PageBoundary';
 import {decimalGB} from './lib/v2-format';
+import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes} from './lib/v2-live';
+import {DisplayZoneContext,defaultDisplayZone,validDisplayZone,useDisplayTime} from './lib/v2-timezone';
 import V2ClientNames,{V2RouterName} from './components/V2ClientNames';
 import {streamCode} from '@nicx/shared/v2/streams';
-import {overviewSchema,receiptFreshness,collectorFreshness,type Overview} from '@nicx/shared/v2/overview';
+import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
 const V2MonthlyUsage=lazy(()=>import('./components/V2MonthlyUsage').then(m=>({default:m.V2MonthlyUsage})));
 const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({default:m.V2Diagnostics})));
 const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
@@ -22,17 +24,16 @@ const V2HistoryErase=lazy(()=>import('./components/V2HistoryErase'));
 const V2DeviceErase=lazy(()=>import('./components/V2DeviceErase'));
 const History=lazy(()=>import('./components/V2History'));
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
-const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
 const db2=()=>db!.schema('monitor_v2');
 type Device={id:string;name:string};
 type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
 type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
-const when=(v:string|null)=>v?new Date(v).toLocaleString():'—';
-function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
- const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
- return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels} device={id}/></Suspense></QueryState>;
+function Detail({id,stream,revision,producer}:{id:string;stream:string;revision:string;producer:string}){
+ const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).eq('commit_revision',revision).eq('producer_key',producer).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision,producer]);
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
 }
-function LivePanel({id,refresh}:{id:string;refresh:number}){
+function LivePanel({id,refresh,onRouterZone}:{id:string;refresh:number;onRouterZone:(id:string,revision:string,zone:string|null|undefined)=>void}){
+ const when=useDisplayTime();
  const q=useQuery<Overview>(async signal=>{
   const r=await db2().rpc('owner_overview',{p_device:id}).abortSignal(signal);
   if(r.error)return {data:null,error:r.error};
@@ -43,28 +44,39 @@ function LivePanel({id,refresh}:{id:string;refresh:number}){
  const [opened,setOpened]=useState('');
  const [structure,setStructure]=useState(false);
  const overview=q.data,l=overview?.live;
- const current=(stream:string)=>{const c=l?.summary[stream];return c&&(c.status===1||c.status===2)?c.values:null;};
- const cpu=current('cpu')?.cpu_pct, memory=current('memory'), temp=current('temperature')?.temp_c;
- const used=typeof memory?.mem_total_kb==='number'&&typeof memory.mem_available_kb==='number'&&memory.mem_total_kb>0?100*(1-memory.mem_available_kb/memory.mem_total_kb):null;
- return <Card title="Router live state" description="Last accepted observations, independently timed. Details load only when expanded.">
+ const cpu=overview?coreValues(overview,'cpu')?.cpu_pct:null, memory=overview?coreValues(overview,'memory'):null, temp=overview?coreValues(overview,'temperature')?.temp_c:null;
+ const traffic=overview?coreValues(overview,'traffic'):null,rx=exactBytes(traffic?.rx_bytes_delta),tx=exactBytes(traffic?.tx_bytes_delta);
+ const used=memoryUsed(memory);
+ const cards=[{stream:'cpu',name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu+'%':'—'},{stream:'memory',name:'Memory used (total minus available)',value:used===null?'—':used.toFixed(1)+'%'},{stream:'temperature',name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?temp+' °C':'—'},{stream:'traffic',name:'Last interval download',value:decimalGB(rx),exact:rx},{stream:'traffic',name:'Last interval upload',value:decimalGB(tx),exact:tx}];
+ // Do not carry a structural seed across a changed structural revision.
+ useEffect(()=>{if(overview)onRouterZone(id,l?.structure_revision??'',undefined);},[id,!!overview,l?.structure_revision,onRouterZone]);
+ return <Card title="Router live state" description="Last accepted observations, independently timed. Stale, prior-producer and disabled values are retained snapshots, not live measurements. Details load only when expanded.">
   <QueryState {...q}>{overview&&<>
    <p className={overview.maintenance.status==='delayed'?'notice warn':'small muted'}>Cloud maintenance: {overview.maintenance.status==='current'?'Recently completed':overview.maintenance.status==='delayed'?'Delayed (more than five minutes)':overview.maintenance.status==='never_run'?'Not yet observed':'Clock uncertain'} · last completion {when(overview.maintenance.last_run_at)}. This is cloud scheduler health, not a router connectivity test.</p>
    {overview.maintenance.gap_detected_at&&<p className="small muted">Last detected maintenance gap: {when(overview.maintenance.gap_started_at)} to {when(overview.maintenance.gap_detected_at)}.</p>}
   {!l?<p>Waiting for the router's first registration.</p>:<>
-   <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {receiptFreshness(overview)}. Expected transport heartbeat: {overview.heartbeat_ms/1000}s, independent of collector cadence. Missing receipts do not prove a WAN outage.</p>
-   <p className="small muted">Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p><div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof current('traffic')?.rx_bytes_delta==='string'?String(current('traffic')?.rx_bytes_delta):null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
-   {Object.entries(labels).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} <span className="muted small">· {c&&<>{when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'} · </>}{collectorFreshness(overview,stream,c?.effective_at)}</span> {c&&<Button aria-label={(opened===stream?'Hide details: ':'View details: ')+label} aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
+   <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {receiptFreshness(overview)}. Expected transport heartbeat: {overview.heartbeat_ms/1000}s, independent of collector cadence. Missing receipts indicate an unobserved transport connection, not proof of a WAN outage.</p>
+   <p className="small muted">Server snapshot as of {when(overview.observed_at)}. Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed. Cloud read degraded.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p>
+   <div className="two-col">{cards.map(({stream,name,value,exact})=>{const st=observationState(overview,stream);return <div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2>{exact!=null&&<span className="small">{exact} bytes (exact)</span>}<p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy'+(st.observation?'; retained observation':''):st.freshness}</p></div>;})}</div>
+   <p className="small muted">Throughput requires a measured counter interval; never inferred from configured cadence. Queue occupancy and oldest queued age are not available in this overview. A delayed observation is not proof that it is queued.</p>
+   <section className="stack" aria-label="Collector freshness and applied cadence">
+   <h2>Collectors and applied cadence</h2>
+   {Object.entries(labels).map(([stream,label])=>{const st=observationState(overview,stream),c=st.observation;return <section key={stream} className="stack" aria-label={label+' collector'}><div><strong>{label}</strong> · {st.quality} <span className="muted small">· {st.policy==='disabled'?'Disabled by reported policy'+(c?' · prior observation retained':''):st.policy==='unknown'?'Applied cadence unknown':cadenceLabel(st.applied)} · {st.freshness}{c&&<> · {when(c.effective_at)} · {c.clock_quality===2?'reported clock':c.clock_quality===1?'estimated time':'clock uncertain'}{st.ageMs!==null&&c.clock_quality!==0?' · '+ageLabel(st.ageMs):''}</>}</span> {c&&<Button aria-label={(opened===stream?'Hide details: ':'View details: ')+label} aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision} producer={c.producer_key}/>}</section>;})}
+   </section>
    <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
-   {structure&&<Structure id={id} revision={String(l.structure_revision)}/>}
+   {structure&&<Structure id={id} revision={String(l.structure_revision)} onRouterZone={onRouterZone}/>}
   </>}</>}</QueryState>
  </Card>;
 }
-function Structure({id,revision}:{id:string;revision:string}){
+function Structure({id,revision,onRouterZone}:{id:string;revision:string;onRouterZone:(id:string,revision:string,zone:string|null|undefined)=>void}){
+ const when=useDisplayTime();
  const [retry,setRetry]=useState(0);
  // Revision belongs to the scope: never show the previous boot's
  // structural state while the new revision is being fetched.
  const q=useQuery(async signal=>await db2().rpc('current_structure',{p_device:id}).abortSignal(signal),[id,revision],[retry]);
  const data=q.data as Record<string,{payload:unknown;effective_at?:string}>|null;
+ const zone=(data?.timezone?.payload as {zone?:unknown}|undefined)?.zone;
+ useEffect(()=>{if(q.isCurrent&&!q.error&&!q.refreshError)onRouterZone(id,revision,validDisplayZone(zone)?zone:null);},[id,revision,zone,q.isCurrent,q.error,q.refreshError,onRouterZone]);
  const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
  return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
 }
@@ -79,6 +91,7 @@ function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'
  </form>;
 }
 function Alerts({id,refresh}:{id:string;refresh:number}){
+ const when=useDisplayTime();
  const [notificationsOpen,setNotificationsOpen]=useState(false);
  const [rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
  const rules=useQuery<Rule[]>(async signal=>{const r=await db2().from('alert_rules').select('metric,enabled,threshold,hysteresis,duration_s,max_gap_s').eq('device_id',id).abortSignal(signal);return {data:r.data as Rule[]|null,error:r.error};},[id],[rev]);
@@ -121,6 +134,7 @@ function SuccessorRecovery({id,onRefresh,onLock,onRetired}:{id:string;onRefresh:
  </div>;
 }
 function RegistrationCapacity({id,onRefresh,onLock,onRetired,locked,disabled}:{id:string;onRefresh:()=>void;onLock:(v:boolean)=>void;onRetired:()=>void;locked:boolean;disabled:boolean}){
+ const when=useDisplayTime();
  const [result,setResult]=useState<RegistrationStatus|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  async function read(){
   setBusy(true);setError('');setResult(null);
@@ -142,6 +156,7 @@ function RegistrationCapacity({id,onRefresh,onLock,onRetired,locked,disabled}:{i
 }
 type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
 function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed}:{id:string;deviceName:string;onRefresh:()=>void;onRemoved:(message:string)=>void;onRenamed:()=>void}){
+ const when=useDisplayTime();
  const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
  const [pending,setPending]=useState<CredentialChange|null>(null);
  const [successorLocked,setSuccessorLocked]=useState(false),[retired,setRetired]=useState(false),[eraseLocked,setEraseLocked]=useState(false),[historyLocked,setHistoryLocked]=useState(false),[exportLocked,setExportLocked]=useState(false),[exportOpen,setExportOpen]=useState(false);
@@ -229,19 +244,31 @@ export default function V2Workspace({session}:{session:Session}){
  const activePage=id?page:'Settings';
  const [theme,setTheme]=useState<'light'|'dark'>(()=>readPreference<string>('theme','dark')==='light'?'light':'dark');
  useEffect(()=>{document.documentElement.dataset.theme=theme;writePreference('theme',theme);},[theme]);
+ const zoneKey='v2-display-zone:'+session.user.id;
+ const [zoneOverride,setZoneOverride]=useState(()=>{const v=readPreference<unknown>(zoneKey,'');return validDisplayZone(v)?v:'';});
+ const [zoneDraft,setZoneDraft]=useState(zoneOverride),[zoneError,setZoneError]=useState('');
+ const [routerZone,setRouterZone]=useState<{id:string;revision:string;zone:string|null}|null>(null);
+ const onRouterZone=useCallback((device:string,revision:string,zone:string|null|undefined)=>setRouterZone(prev=>{
+  if(prev?.id===device&&prev.revision===revision&&(zone===undefined||prev.zone===zone))return prev;
+  return {id:device,revision,zone:zone??null};
+ }),[]);
+ const reportedZone=routerZone?.id===id?routerZone.zone:null;
+ const displayZone=zoneOverride||reportedZone||defaultDisplayZone;
+ function saveZone(value:string){if(value&&!validDisplayZone(value)){setZoneError('Enter a valid IANA timezone, for example Asia/Kolkata or UTC.');return;}setZoneError('');setZoneOverride(value);setZoneDraft(value);writePreference(zoneKey,value);}
  const content=useRef<HTMLElement>(null),focusSection=useRef(false);
  useEffect(()=>{if(focusSection.current){focusSection.current=false;content.current?.focus();}},[activePage]);
  function navigate(next:string){if(next===activePage){content.current?.focus();return;}focusSection.current=true;setPage(next);}
 
- return <main className="stack v2-workspace">
+ return <DisplayZoneContext.Provider value={displayZone}><main className="stack v2-workspace">
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
+  <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'default; router timezone not loaded'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone is loaded with router configuration.</p></form></details>
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={!id&&p!=='Settings'} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
   <section id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'}>
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
    {(!id||page==='Settings')?<Credentials key={id} id={id} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={()=>{setSelection(id);refreshAll();}}/>:<div key={id+page}>
-    {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
+    {page==='Overview'&&<LivePanel id={id} refresh={refresh} onRouterZone={onRouterZone}/>}
     {page==='History'&&<History id={id} ownerId={session.user.id} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Logs'&&<History id={id} ownerId={session.user.id} events manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh} manualRefreshBucket={manualRefresh}/>}
@@ -250,5 +277,5 @@ export default function V2Workspace({session}:{session:Session}){
    </div>}
   </Suspense></PageBoundary>
   </section>
- </main>;
+ </main></DisplayZoneContext.Provider>;
 }

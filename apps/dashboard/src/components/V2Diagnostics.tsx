@@ -1,3 +1,4 @@
+import {useDisplayTime} from '../lib/v2-timezone';
 import {useState} from 'react';
 import {diagnosticRequests,diagnosticResult,diagnosticJob} from '@nicx/shared/v2/diagnostics';
 import {ownerApi} from '../lib/client';
@@ -34,6 +35,7 @@ function DiagnosticSources({snapshot}:{snapshot:Record<string,unknown>}){
  </section>)}</div>;
 }
 export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
+ const when=useDisplayTime();
  const path='/api/v2/devices/'+deviceId+'/diagnostic-requests';
  const [kind,setKind]=useState<Kind>('system');
  const [revision,setRevision]=useState(0);
@@ -73,8 +75,8 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   {error&&<p role="alert" className="notice warn">{error}</p>}
   <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
    {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><div key={r.id} className="stack">
-    <div><strong>{labels[r.kind]}</strong> · {r.status} · <time dateTime={r.created_at}>{new Date(r.created_at).toLocaleString()}</time></div>
-    {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {new Date(r.expires_at).toLocaleString()} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
+    <div><strong>{labels[r.kind]}</strong> · {r.status} · <time dateTime={r.created_at}>{when(r.created_at)}</time></div>
+    {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {when(r.expires_at)} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
     {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}
     {(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'View result'}</Button>}
     {opened===r.id&&(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Result deviceId={deviceId} id={r.id} kind={r.kind} completedAt={r.completed_at} revision={revision}/>}

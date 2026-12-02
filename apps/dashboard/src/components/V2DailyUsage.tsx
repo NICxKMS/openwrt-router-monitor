@@ -1,3 +1,4 @@
+import {useDisplayTime} from '../lib/v2-timezone';
 import {useState} from 'react';
 import {dailyUsageQuerySchema,dailyUsageHistorySchema,type TrafficScope} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
@@ -24,6 +25,7 @@ export function dailyCoverage(covered:string,elapsed:string){
  return String(basis/100n)+'.'+String(basis%100n).padStart(2,'0')+'%';
 }
 export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{device:string;scope:TrafficScope;zone:string;manualRefreshBucket?:number}){
+ const when=useDisplayTime();
  const [range,setRange]=useState(()=>initialRange(zone));
  const [draft,setDraft]=useState(range),[error,setError]=useState(''),[exportError,setExportError]=useState('');
  const [reload,setReload]=useState(0);
@@ -52,7 +54,7 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{
   {error&&<p role="alert">{error}</p>}
   <QueryState {...query} error={query.error||query.refreshError} refreshError={undefined}>
    {result&&<>
-    <p className="small muted">Loaded {result.from} to {result.to} · calculated {result.computed_at} (UTC). Coverage is a lower bound, not verified uptime.</p>
+    <p className="small muted">Loaded {result.from} to {result.to} · calculated {when(result.computed_at)}. Coverage is a lower bound, not verified uptime.</p>
     <div role="region" aria-label="Daily usage table scroll area" tabIndex={0} style={{overflowX:'auto'}}>
      <table><caption>Retained daily usage by local calendar date</caption><thead><tr><th scope="col">Date</th><th scope="col">Download</th><th scope="col">Upload</th><th scope="col">Possible additional Rx / Tx</th><th scope="col">Reported elapsed coverage (Rx / Tx)</th></tr></thead>
       <tbody>{result.rows.map(r=><tr key={r.day}><th scope="row">{r.day}</th>{r.totals?<><td>{bytes(r.totals.rx_bytes_exact)}</td><td>{bytes(r.totals.tx_bytes_exact)}</td><td>{bytes(r.totals.rx_possible_additional)} / {bytes(r.totals.tx_possible_additional)}</td><td>{dailyCoverage(r.totals.wall_coverage.rx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)} / {dailyCoverage(r.totals.wall_coverage.tx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)}{r.totals.wall_coverage.retention_limited?' · retention limited':''}{r.totals.wall_coverage.rx_fragment_limit||r.totals.wall_coverage.tx_fragment_limit?' · fragmented coverage':''}</td></>:<td colSpan={4}>No elapsed local calendar day (timezone transition)</td>}</tr>)}</tbody></table>
