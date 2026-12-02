@@ -51,7 +51,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   ['diagnostics',0,[{id:diag,boot_id:bootA,created_at:'2026-11-30 00:00:00+00',object:{state:'verified_private_copy',bytes:128,sha256:'a'.repeat(64)}}]]
  ].map(([section,index,rows])=>({section,index,...encode({archive_id:archiveId,section,page:index,rows})}));
  const desc=(section:string)=>{const list=pages.filter(x=>x.section===section);return {state:'present',rows:list.length,pages:list.map(x=>({page:x.index,rows:1,bytes:x.bytes,sha256:x.sha256}))};};
- const archiveManifest=encode({version:1,archive_id:archiveId,owner_id:owner,device_id:sourceId,frozen_at:'2026-12-02T08:23:28.797313+00:00',source_lineage:'effective_zone_history_imports_day31',billing_timezone:'Asia/Kolkata',billing_day:8,billing_source_policy:{lineage:'effective_zone_history_imports_day31',raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:desc('daily'),buckets:desc('buckets'),historical_imports:desc('historical_imports'),diagnostics:desc('diagnostics')}});
+ const archiveManifest=encode({version:1,archive_id:archiveId,owner_id:owner,device_id:sourceId,frozen_at:'2026-12-02T08:23:28.797313+00:00',source_lineage:'effective_zone_history_asof_day31',billing_timezone:'Asia/Kolkata',billing_day:8,billing_source_policy:{lineage:'effective_zone_history_asof_day31',raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:desc('daily'),buckets:desc('buckets'),historical_imports:desc('historical_imports'),diagnostics:desc('diagnostics')}});
  const archiveBinding={archive_id:archiveId,v2_device_id:device,manifest_sha256:archiveManifest.sha256,manifest_bytes:archiveManifest.bytes};
  let archiveReads=0,archiveMode:'ok'|'corrupt'|'forbidden'|'changed'='ok';
 
@@ -584,6 +584,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const legacy=page.getByRole('region',{name:'Retained V1 archive view'});
  await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
  await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
+ await expect(legacy.getByText(/Effective timezone with as-of historical import accounting/)).toBeVisible();
  expect(archiveReads).toBe(1); // root only, no prefetch
  await expect(legacy.getByText(/2026-12-02T08:23:28.797313/)).toBeVisible();
  await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('buckets');

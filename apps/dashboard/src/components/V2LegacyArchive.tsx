@@ -4,7 +4,7 @@ import {archiveGet,archivePath,archivePagePath,verifiedManifest,verifiedPage,sam
 import {Button,Card} from './ui/primitives';
 
 const titles:Record<ArchiveSection,string>={daily:'Original daily usage (UTC dates)',buckets:'Original quarter-hour buckets (UTC)',historical_imports:'Historical import adjustments',diagnostics:'Diagnostic archive metadata'};
-const lineages={utc_day28:'Original UTC billing calendar',configured_zone_day31:'Configured billing timezone',effective_zone_day31:'Effective billing timezone',effective_zone_history_imports_day31:'Effective timezone with historical imports'};
+const lineages={utc_day28:'Original UTC billing calendar',configured_zone_day31:'Configured billing timezone',effective_zone_day31:'Effective billing timezone',effective_zone_history_imports_day31:'Effective timezone with historical imports',effective_zone_history_asof_day31:'Effective timezone with as-of historical import accounting'};
 const fieldLabels:Record<string,string>={day:'Original UTC day',bucket:'Bucket timestamp (UTC)',interface_name:'Original interface',role:'Original role',rx_bytes:'Download bytes (original)',tx_bytes:'Upload bytes (original)',coverage_s:'Reported coverage (s)',uncertain_intervals:'Uncertain intervals',cutover_at:'Historical import boundary (UTC)',recovered_rx_bytes:'Recovered download bytes',recovered_tx_bytes:'Recovered upload bytes',rx_adjustment:'Download adjustment (signed)',tx_adjustment:'Upload adjustment (signed)',id:'Original diagnostic ID',boot_id:'Original boot ID',created_at:'Original timestamp (UTC)'};
 function download(name:string,parts:string[],type:string){
  const url=URL.createObjectURL(new Blob(parts,{type})),a=document.createElement('a');a.href=url;a.download=name;
