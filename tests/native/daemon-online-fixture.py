@@ -1,12 +1,15 @@
 """Real native daemon + verified loopback HTTPS; lost ACK and SIGKILL replay.
 
 Usage: daemon-online-fixture.py [--rotate | --faults | --saturation [--withdraw]] <daemon command...>
-       --http <helper command...>
+       --http <helper command...> [--source-capture <capture command...>]
 The helper must be compiled with NV_HTTP_FIXTURE. No real tokens or network.
 Saturation is an opt-in local test requiring at least 700 seconds boot
 uptime for a historically valid seeded queue. It aligns to a real slow
 collector deadline (up to 60 seconds) and uses synthetic typed rich/log
-replies, not a live router or source-parity test. Set NICX_FIXTURE_CA to a
+replies by default. Optional --source-capture uses the real process-memory
+helper against 256 synthetic proc task directories while retaining the
+synthetic log feed. The fixture is not a live router or full cgroup/package
+graph workload. Set NICX_FIXTURE_CA to a
 verified CA bundle to append the local test CA without replacing trust.
 Host process PSS/RSS are sampled, and QEMU samples include the emulator.
 
@@ -40,6 +43,12 @@ if saturation:
 if withdrawal:
     sys.argv.remove("--withdraw")
     assert saturation
+source_capture = []
+if "--source-capture" in sys.argv:
+    split = sys.argv.index("--source-capture")
+    source_capture = sys.argv[split + 1:]
+    assert saturation and source_capture and not withdrawal
+    del sys.argv[split:]
 split = sys.argv.index("--http")
 daemon_command, http_command = sys.argv[1:split], sys.argv[split + 1:]
 assert daemon_command and http_command
@@ -62,6 +71,22 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
     (proc / "loadavg").write_text("0.25 0.20 0.10 1/20 100\n")
     (proc / "meminfo").write_text("MemTotal: 444272 kB\nMemAvailable: 144192 kB\n")
     (proc / "temp").write_text("42000\n")
+    if source_capture:
+        # Real production parser input, with maximum retained task count,
+        # safe long names, independently measured RSS/PSS/USS and start IDs.
+        for i in range(256):
+            pid = i + 10000
+            task = proc / str(pid)
+            task.mkdir()
+            name = f"fixture-{i:03d}-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            fields = ["S"] + ["0"] * 19
+            fields[1] = "1"
+            fields[11] = "10"
+            fields[12] = "5"
+            fields[19] = str(i + 100)
+            (task/"stat").write_text(f"{pid} ({name}) " + " ".join(fields) + "\n")
+            (task/"status").write_text(f"Name:\t{name}\nPid:\t{pid}\nPPid:\t1\nVmRSS:\t{1000+i} kB\n")
+            (task/"smaps_rollup").write_text("Pss: 500 kB\nPss_Anon: 400 kB\nPss_File: 90 kB\nPss_Shmem: 10 kB\nPrivate_Clean: 20 kB\nPrivate_Dirty: 300 kB\nSwapPss: 0 kB\nPrivate_Hugetlb: 0 kB\nSwap: 0 kB\n")
     lines = ["config telemetry 'main'", " option protocol_version '2'", " option enabled '1'",
              " option endpoint 'https://fixture.invalid'", f" option device_id '{DEVICE}'",
              " option logs_enabled '0'", " option diagnostics_enabled '0'",
@@ -238,18 +263,42 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
         status = state / "status.json"
         p = None
         capture = Path(helper_dir) / "capture"
-        capture.write_text("#!/bin/sh\nexec " + shlex.join(daemon_command) + ' "$@"\n')
+        source_done = root / "source-capture.done"
+        if source_capture:
+            # No additional body buffering: real child stdout is the
+            # daemon's existing bounded pipe. Record successful exit only.
+            capture.write_text("#!/bin/sh\nif [ \"$1\" = process-memory ]; then\n"
+                + shlex.join(source_capture) + ' "$@" || exit $?\n'
+                + "touch " + shlex.quote(str(source_done)) + "\nexit $?\nfi\n"
+                + "exec " + shlex.join(daemon_command) + ' "$@"\n')
+        else:
+            capture.write_text("#!/bin/sh\nexec " + shlex.join(daemon_command) + ' "$@"\n')
         capture.chmod(0o700)
+        if source_capture:
+            # Exact same private proc fixtures and production executable.
+            # Verify the whole native reply and serializer outside the timed
+            # run; never introduce a tee/body buffer into the daemon path.
+            typed = subprocess.check_output([*source_capture,"process-memory",str(proc),"pss",
+                                             "/no-fixture-bus","/no-fixture-apk"])
+            wire = json.loads(subprocess.check_output([*daemon_command,"--inspect-memory-reply"],input=typed))
+            accounting = wire["detail"]["process_accounting"]
+            assert accounting["scanned"] == accounting["observed"] == accounting["pss_measured"] == 256
+            assert accounting["rss_kb"] == sum(1000+i for i in range(256))
+            assert accounting["measured_pss_kb"] == 128000
+            print("SOURCE_PREFLIGHT",json.dumps({"typed_bytes":len(typed),"accounting":accounting},sort_keys=True),flush=True)
+            del typed, wire
         if saturation:
             subprocess.run([*daemon_command, "--seed", str(root)], check=True)
             seeded = pending.read_bytes()
             assert len(json.loads(seeded)["items"]) >= 16
         peak = {"rss_kib": 0, "pss_kib": 0, "tmpfs_bytes": 0, "processes": 0}
         overlap = False
+        source_overlap = False
+        overlap_sample = None
         def sample():
             # PSS/RSS are host kernel process values. For qemu these include
             # emulator overhead and must never be presented as router PSS.
-            global overlap
+            global overlap, source_overlap, overlap_sample
             todo = [p.pid]
             rss = pss = 0
             roles = set()
@@ -265,6 +314,8 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     cmd = (proc / "cmdline").read_bytes().split(b"\0")
                     if b"process-memory" in cmd:
                         roles.add("rich")
+                        if source_capture and os.fsencode(source_capture[-1]) in cmd:
+                            roles.add("source")
                     if b"log-feed" in cmd:
                         roles.add("log")
                     if any(b"http-helper" in x for x in cmd):
@@ -285,8 +336,13 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
             for key, value in (("rss_kib", rss), ("pss_kib", pss),
                                ("tmpfs_bytes", allocated), ("processes", len(seen))):
                 peak[key] = max(peak[key], value)
-            if committed.is_set() and not release.is_set() and roles == {"rich", "log", "https"}:
+            if committed.is_set() and not release.is_set() and {"rich", "log", "https"} <= roles:
                 overlap = True
+                if "source" in roles:
+                    source_overlap = True
+                    candidate = {"rss_kib":rss,"pss_kib":pss,"tmpfs_bytes":allocated,"processes":len(seen),"roles":sorted(roles)}
+                    if overlap_sample is None or candidate["pss_kib"] > overlap_sample["pss_kib"]:
+                        overlap_sample = candidate
 
         def launch():
             extra = [str(capture)] if saturation else []
@@ -302,7 +358,7 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     sample()
                 if predicate():
                     return
-                time.sleep(.025)
+                time.sleep(.005 if source_capture else .025)
             raise AssertionError(("fixture deadline", first, len(retries), errors))
 
         try:
@@ -336,6 +392,18 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                 assert body == seeded
                 until(lambda: overlap, 12)
                 assert peak["tmpfs_bytes"] >= 512 * 1024
+                if source_capture:
+                    until(lambda: source_overlap and source_done.exists(), 5)
+                    # Full ordinary queue contains only higher-priority core
+                    # items. The completed optional sample is shed, never
+                    # evicts a pinned record or core/accounting data.
+                    until(lambda: status.exists() and
+                          json.loads(status.read_text())["collector_attempts"]["process_memory"] is not None, 12)
+                    attempt = json.loads(status.read_text())["collector_attempts"]["process_memory"]
+                    assert not attempt["published"] and attempt["duration_ms"] >= 0
+                    assert pending.read_bytes() == body
+                    print("SOURCE_CAPTURE", json.dumps({"tasks":256,"completed":True,"attempt":attempt,
+                          "overlap_sample":overlap_sample},sort_keys=True),flush=True)
             p.kill()
             assert p.wait(timeout=5) == -signal.SIGKILL
             release.set()
@@ -386,7 +454,7 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
             if saturation:
                 print("SATURATION", json.dumps({"initial_queue_bytes": 512 * 1024,
                     "pending_bytes": len(body), "pending_items": count,
-                    "overlap": overlap, "withdrawal": withdrawal, "host_process_peak": peak,
+                    "overlap": overlap, "source_capture":bool(source_capture), "source_overlap":source_overlap, "withdrawal": withdrawal, "host_process_peak": peak,
                     "emulated": any("qemu" in x for x in daemon_command)}, sort_keys=True))
             settlement = ("exact receipt recovery without private retransmission" if withdrawal else
                           "revocation pause, rotated credential registration and exact replay" if rotation else

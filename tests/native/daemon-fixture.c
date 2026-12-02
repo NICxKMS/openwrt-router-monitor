@@ -107,7 +107,25 @@ static int seed(const char *root){
     printf("SEED queue=%zu items=%zu pending=%u\n",nv_spool_allocated(q),q->state.count,q->state.batch_length);
     nv_scope_close(&scope);assert(!close(fd));return 0;
 }
+static int inspect_memory_reply(void){
+    struct nv_memory_reply *r=calloc(1,sizeof *r);assert(r);
+    assert(fread(r,1,sizeof *r,stdin)==sizeof *r&&fgetc(stdin)==EOF&&!ferror(stdin));
+    assert(r->memory.available&&r->memory.count==NV_MEM_TASKS&&r->memory.observed==NV_MEM_TASKS);
+    for(unsigned i=0;i<NV_MEM_TASKS;i++){
+        const struct nv_task_mem *m=&r->memory.row[i];
+        assert(m->pid==10000+i&&m->ppid==1&&m->start==100+i);
+        assert((m->present&7)==7&&m->v[NV_TASK_RSS]==1000+i&&m->v[NV_TASK_PSS]==500&&m->v[NV_TASK_USS]==320);
+        char name[65];int n=snprintf(name,sizeof name,"fixture-%03u-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",i);
+        assert(n>0&&(size_t)n<sizeof name&&!strcmp(m->name,name));
+    }
+    struct nv_meta meta={.seq=1,.revision=1,.source_ms=r->memory.source_ms};
+    char wire[16385];size_t len;
+    assert(nv_wire_task_memory(&meta,r,wire,sizeof wire,&len));
+    assert(fwrite(wire,1,len,stdout)==len&&putchar('\n')!=EOF&&!fflush(stdout));
+    free(r);return 0;
+}
 int main(int argc,char **argv){
+    if(argc==2&&!strcmp(argv[1],"--inspect-memory-reply"))return inspect_memory_reply();
     if(argc==3&&!strcmp(argv[1],"--seed")){umask(077);return seed(argv[2]);}
     if(argc>1&&argv[1][0]!='/')return fixture_capture(argc,argv);
     assert(argc==2||argc==3||argc==4);
