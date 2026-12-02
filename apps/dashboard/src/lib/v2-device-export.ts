@@ -1,7 +1,7 @@
 // Explicit, bounded retained-data export. No persisted server archive, no
 // unbounded browser accumulation, no claim of a transactional DB backup.
 export const exportSections=[
- ['device','Router identity'],['producers','Boot and producer identities'],['receipts','Retained receipt metadata'],
+ ['device','Router identity'],['client_names','Wi-Fi client labels'],['producers','Boot and producer identities'],['receipts','Retained receipt metadata'],
  ['observations','Retained raw telemetry and events'],['detail_blocks','Retained redacted detail blocks'],
  ['structures','Retained structural versions'],['live','Current live summary'],['latest_collectors','Latest collector detail'],
  ['latest_structures','Current structural pointers'],['rollups','All retained numeric history tiers'],

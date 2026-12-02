@@ -1,11 +1,11 @@
-import {sanitizeCollectorDetail} from '@nicx/shared/v2/collector-detail';
 import {Hono} from 'hono';
 import {z} from 'zod';
-import {MAX_BODY_BYTES,jsonStorageBytes} from '@nicx/shared';
-import {eventStreams} from '@nicx/shared/v2/streams';
+import {MAX_BODY_BYTES} from '@nicx/shared';
 import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
-import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
-import {trafficScopeSchema} from '@nicx/shared/v2/billing';
+import type {BatchV2} from '@nicx/shared/v2/wire';
+import {canonicalizeV2Batch} from './v2-canonical';
+import {clientIdSchema as clientId,displayNameSchema as label} from '@nicx/shared/v2/labels';
+import {trafficScopeSchema,dailyUsageQuerySchema,dailyUsageHistorySchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import type { NotificationTransport } from './v2-notifications';
 import {createV2TelegramTransport} from './v2-telegram';
@@ -72,6 +72,24 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   const result=backendReply(z.object({device_id:z.uuid()}).strict(),await new Database(c.env,fetcher).v2Rpc('enroll_device',{p_hash:await sha256(body.enrollment_token),p_token_hash:body.credential_hash,p_device:body.device_id}));
   if(result.device_id!==body.device_id)throw new ApiError(503,'invalid_backend_response');
   return c.json({device_id:body.device_id,protocol_version:2},201);
+ });
+ // Explicit owner metadata changes; telemetry IDs, credentials and
+ // historical client identifiers never change with a display name.
+ app.patch('/devices/:id/name',async c=>{
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({expected:z.string().min(1).max(128),name:label(128)}).strict(),await readJson(c.req.raw,4096));
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const reply=backendReply(z.object({device_id:z.uuid(),name:label(128)}).strict(),await db.v2Rpc('rename_device',{p_owner:owner.id,p_device:device,p_expected:body.expected,p_name:body.name}));
+  if(reply.device_id!==device||reply.name!==body.name)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.put('/devices/:id/client-names/:client',async c=>{
+  const device=parsed(z.uuid(),c.req.param('id')),client=parsed(clientId,c.req.param('client'));
+  const body=parsed(z.object({expected:label(80).nullable(),name:label(80).nullable()}).strict(),await readJson(c.req.raw,4096));
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const reply=backendReply(z.object({device_id:z.uuid(),client_id:clientId,name:label(80).nullable()}).strict(),await db.v2Rpc('set_client_name',{p_owner:owner.id,p_device:device,p_client:client,p_expected:body.expected,p_name:body.name}));
+  if(reply.device_id!==device||reply.client_id!==client||reply.name!==body.name)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
  });
  app.get('/devices/:id/credential-status',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
@@ -221,31 +239,7 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  });
  app.post('/telemetry',async c=>{
   const token=deviceToken(c.req.header('Authorization'));
-  const body=parsed(batchV2Schema,await readJson(c.req.raw,MAX_BODY_BYTES,true));
-  // Preserve typed counter strings; only rich collector details are redacted.
-  for(const item of body.items)if(item.detail!==undefined){
-   item.detail=sanitizeCollectorDetail(item.stream,item.detail);
-   if((item.stream==='logs'||item.stream==='critical')&&jsonStorageBytes(item)>eventStreams[item.stream].maxItemBytes)
-    item.detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget'};
-  }
-  // Redaction can expand JSON. Enforce all limits on the actual RPC object.
-  let expandedBytes=jsonStorageBytes(body);
-  if(expandedBytes>MAX_BODY_BYTES){
-   // Prefer the greatest byte savings; stable order for equal savings.
-   // Exact per-item JSONB spacing estimates are additive here because
-   // the item count and array/object boundaries do not change.
-   const candidates=body.items.flatMap(item=>{
-    if(item.stream!=='logs'&&item.stream!=='critical')return [];
-    const detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget' as const};
-    const saved=jsonStorageBytes(item)-jsonStorageBytes({...item,detail});
-    return saved>0?[{item,detail,saved}]:[];
-   }).sort((a,b)=>b.saved-a.saved);
-   for(const {item,detail,saved} of candidates){
-    item.detail=detail;expandedBytes-=saved;
-    if(expandedBytes<=MAX_BODY_BYTES)break;
-   }
-  }
-  const canonical=parsed(batchV2Schema,body);
+  const canonical=canonicalizeV2Batch(await readJson(c.req.raw,MAX_BODY_BYTES,true));
   const result=await new Database(c.env,fetcher).v2Rpc('ingest',{
    p_token_hash:await sha256(token),p_batch:canonical,
   });
@@ -307,6 +301,17 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
    ...(query.revision!==undefined?{p_revision:query.revision}:{}),
   },token);
   if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
+  return c.json(result);
+ });
+ app.get('/devices/:id/daily-usage',async c=>{
+  const token=bearer(c.req.header('Authorization'));
+  if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');
+  const device=parsed(z.uuid(),c.req.param('id')),query=parsed(dailyUsageQuerySchema,c.req.query());
+  const result=backendReply(dailyUsageHistorySchema,await new Database(c.env,fetcher).v2Rpc('daily_usage_history',{
+   p_device:device,p_from:query.from,p_to:query.to,p_zone:query.timezone,p_scope:query.scope,
+  },token));
+  if(result.device_id!==device||result.scope!==query.scope||result.timezone!==query.timezone||result.from!==query.from||result.to!==query.to)
+   throw new ApiError(503,'invalid_backend_response');
   return c.json(result);
  });
  app.put('/devices/:id/billing-policy',async c=>{

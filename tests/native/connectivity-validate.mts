@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {observationSchema} from '../../packages/shared/src/v2/wire';
+const rows=readFileSync(0,'utf8').trim().split('\n').map(s=>observationSchema.parse(JSON.parse(s)));
+assert.equal(rows.length,3);
+assert.equal(rows[0].detail.connectivity.reason,'optional probes disabled');
+const p=rows[1].detail.connectivity;
+assert.equal(p.ipv4.loss_pct,0);
+assert.equal(p.ipv4.jitter_ms,2);
+assert.equal(p.ipv6.reachable,false);
+assert.equal(p.ipv6.loss_pct,100);
+assert.equal(p.gateway.available,false);
+assert.equal(p.gateway.reachable,undefined);
+assert.equal(p.dns.latency_ms,3);
+assert.equal(rows[2].status,'unavailable');
+console.log('PASS native connectivity schema and explicit unsupported probe semantics');

@@ -5,14 +5,15 @@
 
 /* Exec-only, fixed-size private collector reply. No untrusted shell or
  * inherited daemon descriptors/environment. The child must not fork. */
-#define NV_CHILD_BYTES 4096u
+#define NV_CHILD_BYTES 81920u
 struct nv_child;
 typedef void (*nv_child_done)(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len);
 struct nv_child {
     struct uloop_process process;
-    int readfd;
-    bool active,cancelled;
-    size_t expected;
+    struct uloop_fd io;
+    bool active,cancelled,eof,bad;
+    unsigned char *data;
+    size_t expected,used;
     struct nv_job job;
     nv_child_done done;
     void *arg;

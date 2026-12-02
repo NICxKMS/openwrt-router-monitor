@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {batchV2Schema} from '../../packages/shared/src/v2/wire';
+const rows=readFileSync(0,'utf8').trim().split('\n').flatMap(s=>batchV2Schema.parse(JSON.parse(s)).items);
+assert.equal(rows.length,8);
+assert.equal(rows[0].detail.payload.streams.memory.sample_ms,12000);
+assert.equal(rows[0].detail.payload.streams.memory.points,5);
+assert.equal(rows[3].detail.payload.revision,2);
+assert.equal(rows[3].detail.payload.streams.cpu,undefined);
+assert.deepEqual(rows[4].detail.payload.package_dependencies[0],{package:'app-1-r1',running_dependencies:['worker-3-r1'],resolved_package_count:2,unresolved_references:1,limited:false});
+assert.deepEqual(rows[5].detail.payload,{zone:'Asia/Kolkata'});
+assert.deepEqual(rows[6].detail.payload,{sqm_config_status:'query_failed',sqm_config:null});
+assert.deepEqual(rows[7].detail.payload,{sqm_config_status:'observed',sqm_config:{queue_count:13,reported_count:1,queues:[{section:'@queue[0]',interface:'eth0',enabled:true,ingress_kbps:30000,egress_kbps:null,qdisc:'cake',script:null}]}});
+console.log('PASS cadence, dependency, timezone and SQM structural batches through shared schema');

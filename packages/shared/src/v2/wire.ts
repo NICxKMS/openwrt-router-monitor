@@ -23,7 +23,7 @@ const extraStreams=Object.keys(streams).filter(id=>!coreStreams.includes(id as t
 export const structuralKinds=['cadence','timezone','capabilities','package_dependencies','sqm_config','inventory'] as const;
 const logFields={severity:z.number().int().min(0).max(7),service:z.string().max(80),message:z.string().min(1).max(1024),message_omitted:z.literal('byte_budget').optional(),count:z.number().int().min(1).max(1000000).optional(),first_at:z.iso.datetime({offset:true}).optional(),last_at:z.iso.datetime({offset:true}).optional()};
 const typed=<T extends z.ZodRawShape>(shape:T)=>z.object(shape).strict();
-export const observationSchema=z.union([
+export const observationSchema=z.discriminatedUnion('stream',[
  typed({...base,stream:z.literal('cpu'),values:typed({cpu_pct:z.number().min(0).max(100).nullable(),load1:z.number().finite().nonnegative().nullable()}),detail}),
  typed({...base,stream:z.literal('memory'),values:typed({mem_total_kb:integer.positive().nullable(),mem_available_kb:integer.nullable()}),detail}),
  typed({...base,stream:z.literal('traffic'),interval_start_at:z.iso.datetime({offset:true}).nullable().optional(),values:typed({rx_bytes_delta:uint64.nullable(),tx_bytes_delta:uint64.nullable()}),detail}),

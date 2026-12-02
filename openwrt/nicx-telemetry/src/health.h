@@ -4,11 +4,13 @@
 #include "runtime.h"
 #include "spool.h"
 
+struct nv_reader_health {bool known,uncertain;uint32_t dropped;char epoch[37];};
 struct nv_health {
     uint32_t coverage[NV_STREAM_COUNT][NV_LOSS_REASONS];
     uint32_t local_loss,skipped,rejected,uncertain;
     uint64_t queue_kb;
     bool session_gap,adaptive;
+    struct nv_reader_health reader;
 };
 /* Combine disjoint scheduler and spool ledgers exactly once. */
 bool nv_health_snapshot(const struct nv_runtime *r,const struct nv_spool *q,bool adaptive,

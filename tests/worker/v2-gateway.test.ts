@@ -400,3 +400,53 @@ it('authenticates and routes independent uplink policy edits without accepting a
  expect((await put('lan')).status).toBe(400);
  expect((await put('usbwan')).status).toBe(200);
 });
+
+it('bounds daily history before RPC, forwards only the owner JWT and rejects scope substitution',async()=>{
+ const jwt='fixture.owner.session.jwt',query='from=2026-11-01&to=2026-11-02&timezone=UTC&scope=usbwan';
+ const reply={device_id:device,scope:'usbwan',timezone:'UTC',from:'2026-11-01',to:'2026-11-02',computed_at:'2026-12-02T00:00:00Z',rows:[{
+  day:'2026-11-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-11-02T00:00:00Z',totals:{rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0',rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'10000',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86390000',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}
+ }]};
+ let response=reply;
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  expect(String(url)).toMatch(/daily_usage_history$/);
+  expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+jwt);
+  expect(JSON.parse(String(init?.body))).toEqual({p_device:device,p_from:'2026-11-01',p_to:'2026-11-02',p_zone:'UTC',p_scope:'usbwan'});
+  return Response.json(response);
+ });
+ const app=createApp(f),url='https://router.nicx.me/api/v2/devices/'+device+'/daily-usage?';
+ const get=(q=query,auth=jwt)=>app.fetch(new Request(url+q,{headers:{Authorization:'Bearer '+auth}}),env);
+ expect((await get(query,token)).status).toBe(401);
+ expect((await get(query.replace('2026-11-02','2026-12-03'))).status).toBe(400);
+ expect((await get(query.replace('2026-11-01','2026-02-30'))).status).toBe(400);
+ expect(f).not.toHaveBeenCalled();
+ const r=await get();expect(r.status).toBe(200);expect(await r.json()).toEqual(reply);
+ response={...reply,scope:'combined'};
+ expect((await get()).status).toBe(503);
+});
+
+it('owner-only label changes use exact scoped CAS and reject raw MACs, device tokens and mismatched replies',async()=>{
+ const owner=crypto.randomUUID(),client='a'.repeat(32),jwt='fixture.owner.session.jwt';
+ let invalid=false;
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
+  const args=JSON.parse(String(init?.body));
+  expect(args.p_owner).toBe(owner);expect(args.p_device).toBe(device);
+  expect(new Headers(init?.headers).get('Authorization')).toBeNull();
+  if(String(url).endsWith('/rename_device')){
+   expect(args).toEqual({p_owner:owner,p_device:device,p_expected:'Old',p_name:'New'});
+   return Response.json({device_id:invalid?owner:device,name:'New'});
+  }
+  expect(String(url)).toMatch(/set_client_name$/);
+  expect(args).toEqual({p_owner:owner,p_device:device,p_client:client,p_expected:'Laptop',p_name:null});
+  return Response.json({device_id:device,client_id:client,name:null});
+ });
+ const app=createApp(f),base='https://router.nicx.me/api/v2/devices/'+device;
+ const send=(path:string,method:string,body:unknown,auth=jwt)=>app.fetch(new Request(base+path,{method,headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
+ expect((await send('/client-names/aa:bb:cc:dd:ee:ff','PUT',{expected:null,name:'x'})).status).toBe(400);
+ expect((await send('/name','PATCH',{expected:'Old',name:'New'},token)).status).toBe(401);
+ expect((await send('/name','PATCH',{expected:'Old',name:'\x01'})).status).toBe(400);
+ expect(f).not.toHaveBeenCalled();
+ expect(await (await send('/name','PATCH',{expected:'Old',name:' New '})).json()).toEqual({device_id:device,name:'New'});
+ expect(await (await send('/client-names/'+client,'PUT',{expected:'Laptop',name:null})).json()).toEqual({device_id:device,client_id:client,name:null});
+ invalid=true;expect((await send('/name','PATCH',{expected:'Old',name:'New'})).status).toBe(503);
+});

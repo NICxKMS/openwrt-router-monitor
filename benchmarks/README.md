@@ -468,3 +468,17 @@ V2-17 checkpoint ebaca4e: full matched 10-day narrow boot-key database 139,679,4
 **V2-17 local accepted d585d40**: full clocked --fast-autovac --full-horizons --stress --project-stress --raw-reference command above (same fixture and 4229ac1), whole DB 183,629,503 -> 139,327,167 B, raw 35.908% (178,293 retained, zero mismatches), 153 pooled reads/chart max +14.61%, WAL 1,033,851,784 -> 905,374,888 B. 2 MiB provisional V2-15 reserve; extend full-horizon rich fixture, measure final whole DB and ingress/WAL and preserve all gates. Hosted acceptance remains separate.
 
 **V2-15 full rich history candidate (b44e0c2):** repeat original matched 10x1440m clocked command above with same fixture and 4229ac1; automatic rich schema detection adds all five rich families to synthetic historical horizons, checks independent wire count/sum/extrema across actual ingested tiers before fixture population, and queries all 25 new chart combinations (153 samples each). Whole DB 191,698,623 -> 140,179,135 B, raw 36.256%, zero mismatches, worst comparable chart +2.82%, final ingest p95 15.172/15.863 ms, WAL 1,040,900,032/986,007,512 B. 5,410 rich buckets, historical population increment 1,122,304 B including vacuum effects. This matched synthetic comparison is not hosted capacity or wall-clock soak. Final clean browser/build gate remains.
+
+### Matched native rollup write amplification
+
+`NICX_PG_BIN=... NICX_PG_SHARE=... python3 benchmarks/benchmark-v2-rollup-native.py`
+runs a disposable local PostgreSQL cluster with identical accepted observations
+for all six five-tier variants (1,440 transactions; 34,560 observations each).
+It records per-transaction latency, WAL, HOT/dead tuples, relation/index
+allocation, vacuum duration, autovacuum activity, and an observed lock wait.
+The digest covers every rollup field; counts, exact traffic bytes and interval
+durations are independently checked. This measures rollup-only costs, not the
+complete ingestion path or hosted database usage. The fixed 100 versus 80
+fillfactor comparison is deliberately not a runtime setting. Keep the default
+unless matched measurements establish a benefit, and use the mixed native
+benchmark for the full database capacity gate.

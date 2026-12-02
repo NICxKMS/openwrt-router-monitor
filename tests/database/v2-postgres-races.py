@@ -895,7 +895,7 @@ class PostgreSQLRaces(unittest.TestCase):
             'devices','producers','receipts','observations','observation_blocks','structural_versions',
             'traffic_intervals','traffic_buckets','traffic_bucket_sets','traffic_boundary','traffic_unallocated','billing_policies',
             'device_live','collector_latest','structural_latest','diagnostic_requests','metric_rollups',
-            'alert_rules','alert_incidents'})
+            'alert_rules','alert_incidents','client_names'})
         functions=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
           'name',p.proname,'signature',oidvectortypes(p.proargtypes),'definer',p.prosecdef,
           'fixed_path',coalesce(p.proconfig @> array['search_path=pg_catalog'],false),

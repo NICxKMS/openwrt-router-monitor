@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "schedule.h"
 #include "config.h"
+#include "metadata.h"
 #include "clock.h"
 #include <assert.h>
 #include <inttypes.h>
@@ -28,6 +29,12 @@ int main(int argc,char **argv) {
     struct nv_schedule all[NV_PERIODIC_COUNT],next[NV_PERIODIC_COUNT];
     struct nv_retired retired[NV_PERIODIC_COUNT];
     assert(!nv_load_policies(argv[1],p));
+    struct nv_configuration config;struct nv_local_settings settings;
+    assert(nv_load_configuration(argv[1],&config)&&config.local.enabled&&config.local.protocol_v2&&config.local.adaptive_sampling);
+    assert(config.local.private_allowed==((1u<<18)|(1u<<19)|(1u<<20))&&!strcmp(config.local.origin,"https://fixture.invalid"));
+    assert(nv_load_settings(argv[2],&settings)&&settings.private_allowed==((1u<<18)|(1u<<19)));
+    assert(config.policies[0].points==5);
+
     assert(p[0].mode==NV_COUNT&&p[0].points==5&&p[0].publish_s==60);
     assert(!p[6].enabled&&p[1].sample_s==17&&p[1].publish_s==71);
     memcpy(prior,p,sizeof prior);
@@ -35,6 +42,14 @@ int main(int argc,char **argv) {
     assert(nv_load_offload(argv[1],&flags)&&flags.software==NV_ON&&flags.hardware==NV_OFF);
     assert(nv_load_offload(argv[2],&flags)&&flags.software==NV_UNKNOWN&&flags.hardware==NV_UNKNOWN);
 
+    struct nv_metadata metadata;
+    assert(nv_load_metadata(argv[1],&metadata)&&!strcmp(metadata.zone,"Asia/Kolkata"));
+    assert(metadata.sqm_status==NV_SQM_OBSERVED&&metadata.total==14&&metadata.count==12);
+    assert(!strcmp(metadata.queues[0].section,"wan")&&!strcmp(metadata.queues[0].interface,"eth0"));
+    assert(metadata.queues[0].enabled==1&&metadata.queues[0].ingress_kbps==30000&&metadata.queues[0].egress_kbps==0);
+    assert(!strcmp(metadata.queues[1].section,"@queue[1]")&&!metadata.queues[1].interface[0]);
+    assert(metadata.queues[1].enabled==-1&&metadata.queues[1].ingress_kbps==-1&&metadata.queues[1].egress_kbps==-1);
+    assert(nv_load_metadata(argv[2],&metadata)&&!metadata.zone[0]&&metadata.sqm_status==NV_SQM_QUERY_FAILED);
     for(int i=3;i<argc;i++){
         assert(nv_load_policies(argv[i],p)!=0);
         assert(!memcmp(prior,p,sizeof prior));
