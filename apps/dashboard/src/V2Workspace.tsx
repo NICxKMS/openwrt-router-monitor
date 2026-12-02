@@ -19,15 +19,13 @@ const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({defa
 const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 const V2StructuralDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2StructuralDetail})));
 const V2DeviceExport=lazy(()=>import('./components/V2DeviceExport'));
-const V2NotificationSettings=lazy(()=>import('./components/V2NotificationSettings'));
+const Alerts=lazy(()=>import('./components/V2Alerts'));
 const V2HistoryErase=lazy(()=>import('./components/V2HistoryErase'));
 const V2DeviceErase=lazy(()=>import('./components/V2DeviceErase'));
 const History=lazy(()=>import('./components/V2History'));
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const db2=()=>db!.schema('monitor_v2');
 type Device={id:string;name:string};
-type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
-type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
 function Detail({id,stream,revision,producer}:{id:string;stream:string;revision:string;producer:string}){
  const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).eq('commit_revision',revision).eq('producer_key',producer).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision,producer]);
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
@@ -75,7 +73,7 @@ function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;pa
   {q.error&&<p className="notice warn">Cloud read unavailable. Current router receipt and observation state cannot be established.</p>}
   <QueryState {...q}>{overview&&<>
    <p className="small muted">Server snapshot as of {when(overview.observed_at)}. Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed. Cloud read degraded.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p>
-   <p className={overview.maintenance.status==='delayed'?'notice warn':'small muted'}>Cloud maintenance: {overview.maintenance.status==='current'?'Recently completed':overview.maintenance.status==='delayed'?'Delayed (more than five minutes)':overview.maintenance.status==='never_run'?'Not yet observed':'Clock uncertain'} · last completion {when(overview.maintenance.last_run_at)}. This is cloud scheduler health, not a router connectivity test.</p>
+   <p className={overview.maintenance.status==='delayed'?'notice warn':'small muted'}>Cloud maintenance: {overview.maintenance.status==='current'?'Recently completed':overview.maintenance.status==='delayed'?'Delayed (more than seven minutes)':overview.maintenance.status==='never_run'?'Not yet observed':'Clock uncertain'} · last completion {when(overview.maintenance.last_run_at)}. This is cloud scheduler health, not a router connectivity test.</p>
    {overview.maintenance.gap_detected_at&&<p className="small muted">Last detected maintenance gap: {when(overview.maintenance.gap_started_at)} to {when(overview.maintenance.gap_detected_at)}.</p>}
   {!l?<p>Waiting for the router's first registration.</p>:<>
    <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {receiptFreshness(overview)}. Expected transport heartbeat: {overview.heartbeat_ms/1000}s, independent of collector cadence. Missing receipts indicate an unobserved transport connection, not proof of a WAN outage.</p>
@@ -110,25 +108,6 @@ function Structure({id,revision,producer}:{id:string;revision:string;producer:st
  const data=q.data as Record<string,{payload:unknown;effective_at?:string;producer_key?:string}>|null;
  const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
  return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}{data[kind].producer_key!==producer?' · not confirmed by active producer':' · active producer'}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
-}
-function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'];existing?:Rule;onSaved:()=>void}){
- const [draft,setDraft]=useState<Rule>(existing??{metric,enabled:false,threshold:metric==='temperature'?85:90,hysteresis:5,duration_s:60,max_gap_s:120});
- const [busy,setBusy]=useState(false),[error,setError]=useState('');
- async function save(){setBusy(true);setError('');try{await ownerApi('/api/v2/devices/'+id+'/alert-rule',draft,'PUT');onSaved();}catch(e){setError(actionError(e));}finally{setBusy(false);}}
- return <form className="stack" onSubmit={e=>{e.preventDefault();void save();}}>
-  <h3>{labels[metric]}</h3><label><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/> Enabled</label>
-  <div className="two-col">{([['threshold','Threshold',0,metric==='temperature'?200:100],['hysteresis','Recovery margin',0,50],['duration_s','Sustained seconds',0,3600],['max_gap_s','Maximum observation gap (s)',10,600]] as const).map(([key,label,min,max])=><label key={key}>{label}<Input type="number" required min={min} max={max} step={1} value={draft[key]} onChange={e=>setDraft({...draft,[key]:e.currentTarget.valueAsNumber})}/></label>)}</div>
-  <Button type="submit" disabled={busy||draft.hysteresis>draft.threshold}>Save {labels[metric]} rule</Button>{error&&<p role="alert" className="notice danger">{error}</p>}
- </form>;
-}
-function Alerts({id,refresh}:{id:string;refresh:number}){
- const when=useDisplayTime();
- const [notificationsOpen,setNotificationsOpen]=useState(false);
- const [rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
- const rules=useQuery<Rule[]>(async signal=>{const r=await db2().from('alert_rules').select('metric,enabled,threshold,hysteresis,duration_s,max_gap_s').eq('device_id',id).abortSignal(signal);return {data:r.data as Rule[]|null,error:r.error};},[id],[rev]);
- const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select('id,metric,opened_at,resolved_at,acknowledged_at,value').eq('device_id',id).order('resolved_at',{ascending:true,nullsFirst:true}).order('opened_at',{ascending:false}).limit(100).abortSignal(signal);return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev],true);
- async function ack(incident:string){setBusy(incident);setError('');try{await ownerApi('/api/v2/devices/'+id+'/alerts/'+incident+'/ack');setRev(v=>v+1);}catch(e){setError(actionError(e));}finally{setBusy('');}}
- return <div className="stack"><Card title="Incidents" description="Missing active receipts and delayed cloud maintenance are separate automatic warnings; neither proves a WAN outage. Threshold alerts use valid observations and configured duration."><QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><div key={a.id}><strong>{a.metric==='cloud_gap'?'Cloud maintenance delay':a.metric==='offline'?'Missing active router receipt':labels[a.metric]??a.metric}</strong> · {a.resolved_at?'Resolved':'Open'} · {when(a.opened_at)} {a.value!==null&&'· '+a.value.toFixed(1)} {a.acknowledged_at?' · Acknowledged':<Button disabled={!!busy} onClick={()=>void ack(a.id)}>Acknowledge</Button>}</div>)}</QueryState>{error&&<p role="alert">{error}</p>}</Card><Card title="Threshold rules" description="Memory means used percentage; temperature is °C. Unknown measurements do not resolve an incident."><QueryState {...rules}>{(['cpu','memory','temperature'] as const).map(metric=>{const r=rules.data?.find(x=>x.metric===metric);return <RuleEditor key={metric+JSON.stringify(r)} id={id} metric={metric} existing={r} onSaved={()=>setRev(v=>v+1)}/>;})}</QueryState></Card><Card title="Notifications" description="Optional cloud notification queue; independent of local alert detection."><Button aria-expanded={notificationsOpen} onClick={()=>setNotificationsOpen(v=>!v)}>{notificationsOpen?"Hide notification settings":"Notification settings"}</Button>{notificationsOpen&&<Suspense fallback={<p role="status">Loading notification settings…</p>}><V2NotificationSettings key={id} id={id}/></Suspense>}</Card></div>;
 }
 type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean;predecessor_id?:string|null;successor_id?:string|null;permanently_retired?:true};
 type SuccessorAttempt={revision:string;id:string;token:string;hash:string};
@@ -305,7 +284,7 @@ export default function V2Workspace({session}:{session:Session}){
     {page==='Logs'&&<History id={id} ownerId={session.user.id} events manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh} manualRefreshBucket={manualRefresh}/>}
     {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
-    {page==='Alerts'&&<Alerts id={id} refresh={refresh}/>}
+    {page==='Alerts'&&<Alerts key={id} id={id} refresh={refresh}/>}
    </div>}
   </Suspense></PageBoundary>
   </section>

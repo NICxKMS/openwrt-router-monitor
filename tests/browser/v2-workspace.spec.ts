@@ -35,6 +35,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
+ const ruleOne='60000000-0000-4000-8000-000000000001',ruleTwo='60000000-0000-4000-8000-000000000002',quotaIncident='70000000-0000-4000-8000-000000000001';
+ const alertBase={metric:'mem_available_kb',enabled:true,operator:'lt',threshold:32000,hysteresis:1000,duration_s:86400,max_gap_s:10800,cooldown_s:604800};
+ let alertRules=[{...alertBase,rule_id:ruleOne,default_rule:true},{...alertBase,threshold:16000,rule_id:ruleTwo,default_rule:false}];
+ const incidentBase={rule_id:null,billing_scope:null,event_boot_id:null,event_time_quality:null,quota_cycle_start:null,quota_cycle_end:null,quota_policy_revision:null,quota_lower_bound_bytes:null,quota_limit_bytes:null,opened_at:now,resolved_at:null,acknowledged_at:null,value:null};
+ let alertIncidents=[{...incidentBase,id:quotaIncident,metric:'billing_quota',billing_scope:'uplink:'+'a'.repeat(32),quota_cycle_start:'2026-11-08T00:00:00Z',quota_cycle_end:'2026-12-08T00:00:00Z',quota_policy_revision:'9007199254740993',quota_lower_bound_bytes:'18446744073709551616',quota_limit_bytes:'18446744073709551615'},{...incidentBase,id:'70000000-0000-4000-8000-000000000002',metric:'oom',event_boot_id:bootB,event_time_quality:'receipt_inferred',resolved_at:now}];
+ const ruleWrites:any[]=[];let ambiguousRule=true;
  const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
@@ -128,14 +134,26 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
      {bucket:new Date(Date.parse(b)+3600000).toISOString(),mean:null,min:null,max:null,count:0,sample_count:1,valid_status_count:0,secondary_mean:null,secondary_min:null,secondary_max:null,secondary_count:0}
     ]:[{bucket:b,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};
    }
-   else if(path.endsWith('/alert_rules'))data=[];
-   else if(path.endsWith('/alert_incidents'))data=[];
+   else if(path.endsWith('/alert_rules')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('65');expect(p.get('select')).toContain('rule_id,default_rule');data=alertRules;}
+   else if(path.endsWith('/alert_incidents')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('100');expect(p.get('select')).toContain('quota_lower_bound_bytes');data=alertIncidents;}
   }
   await route.fulfill({status:200,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
  });
  await page.route('**/api/v2/**',async route=>{
   const r=route.request(),url=new URL(r.url()),path=url.pathname;let data:unknown={ok:true};
-  if(path.endsWith('/billing-scopes')){
+  if(path.endsWith('/alert-rule')&&r.method()==='PUT'){
+   expect(path).toBe('/api/v2/devices/'+device+'/alert-rule');
+   const body=r.postDataJSON();expect(body.rule_id).toMatch(/^[0-9a-f-]{36}$/);ruleWrites.push(body);
+   const old=alertRules.find(x=>x.rule_id===body.rule_id);
+   if(old)expect(body.metric).toBe(old.metric);
+   alertRules=alertRules.filter(x=>x.rule_id!==body.rule_id).concat({...body,default_rule:old?.default_rule??false});
+   if(ambiguousRule){ambiguousRule=false;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'backend_unavailable'})});return;}
+   data={ok:true,rule_id:body.rule_id};
+  }else if(path.includes('/alert-rule/')&&r.method()==='DELETE'){
+   const rid=path.split('/').at(-1);expect(rid).toBe(ruleTwo);alertRules=alertRules.filter(x=>x.rule_id!==rid);data={ok:true};
+  }else if(path.endsWith('/alerts/'+quotaIncident+'/ack')){
+   alertIncidents=alertIncidents.map(x=>x.id===quotaIncident?{...x,acknowledged_at:now}:x);data={ok:true};
+  }else if(path.endsWith('/billing-scopes')){
    catalogReads++;expect(url.searchParams.get('limit')).toBe('100');expect(url.searchParams.get('after')).toBeNull();
    const row=(scope:string,configured:boolean)=>({scope,first_received_at:now,configured,policy_revision:'3',policy_scope:scope,start_day:25,timezone:'UTC',quota_gb:75,policy_effective_at:now});
    data={device_id:device,observed_at:now,reported_membership:{producer_key:producerB,source_ms:10000,effective_at:now,scope_ids:[opaqueScope]},scopes:[row(opaqueScope,true),row(retainedScope,false)],next:null,has_more:false};
@@ -557,7 +575,49 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Diagnostics with populated result');
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
+ await expect(page.getByText('2 of 64 rules')).toBeVisible();
+ expect(loaded('V2Alerts')).toBe(true);
+ await expect(page.getByText(/Proven lower bound: 18446744073709551616 bytes/)).toBeVisible();
+ await expect(page.getByRole('region',{name:'Incident 70000000-0000-4000-8000-000000000002'})).toContainText('Recorded');
+ await expect(page.getByText(/Kernel OOM report/)).toBeVisible();
+ await expect(page.getByText(/Receipt-inferred time/)).toBeVisible();
+ await page.getByRole('button',{name:'Acknowledge',exact:true}).first().click();
+ await expect(page.getByText('Acknowledged',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Add threshold rule'}).click();
+ page.setDefaultTimeout(10000);
+ let editor=page.getByRole('form',{name:'Create threshold rule'});
+ await editor.getByRole('combobox',{name:'Metric',exact:true}).selectOption('loss_pct');
+ await editor.getByRole('combobox',{name:'Trigger when',exact:true}).selectOption('lt');
+ await editor.getByLabel('Threshold (%)',{exact:true}).fill('0.5');
+ await editor.getByLabel('Recovery margin (%)').fill('1.5');
+ await editor.getByLabel('Sustained seconds').fill('86400');
+ await editor.getByLabel('Maximum observation gap (s)').fill('10800');
+ await editor.getByLabel('Cooldown seconds').fill('604800');
+ await editor.getByLabel('Enabled',{exact:true}).check();
+ await editor.getByRole('button',{name:'Save rule',exact:true}).click();
+ await expect(editor.getByText(/Save not confirmed/)).toBeVisible();
+ await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toBeDisabled();
+ await editor.getByRole('button',{name:'Retry same rule'}).click();
+ await expect(editor).toHaveCount(0);
+ expect(ruleWrites).toHaveLength(2);expect(ruleWrites[0]).toEqual(ruleWrites[1]);
+ await expect(page.getByText('3 of 64 rules')).toBeVisible();
+ const secondRule=page.getByRole('region',{name:'Rule '+ruleTwo,exact:true});
+ await secondRule.getByRole('button',{name:'Edit rule',exact:true}).click();
+ editor=page.getByRole('form',{name:'Edit threshold rule'});
+ await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toBeDisabled();
+ await editor.getByLabel('Threshold (KiB)',{exact:true}).fill('15000');
+ await editor.getByRole('button',{name:'Save rule',exact:true}).click();
+ await expect(editor).toHaveCount(0);
+ expect(ruleWrites[2].rule_id).toBe(ruleTwo);
+ await expect(secondRule.getByText(/Less than 15000 KiB/)).toBeVisible();
+ await secondRule.getByRole('button',{name:'Delete rule'}).click();
+ await secondRule.getByRole('button',{name:'Cancel deletion'}).click();
+ await expect(page.getByText('3 of 64 rules')).toBeVisible();
+ await secondRule.getByRole('button',{name:'Delete rule'}).click();
+ await secondRule.getByRole('button',{name:'Confirm delete rule'}).click();
+ await expect(page.getByText('2 of 64 rules')).toBeVisible();
  await audit(page,'Alerts');
+ page.setDefaultTimeout(0);
  await page.getByRole('button',{name:'Settings',exact:true}).click();
  await page.getByRole('button',{name:'Rename router',exact:true}).click();
  await page.getByLabel('Router name',{exact:true}).fill('Renamed fixture router');
