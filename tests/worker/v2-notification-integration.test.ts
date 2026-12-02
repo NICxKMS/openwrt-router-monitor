@@ -4,10 +4,10 @@ import {PGlite} from '@electric-sql/pglite';
 import {createApp} from '../../apps/worker/src/app';
 import {runScheduled} from '../../apps/worker/src/scheduled';
 import {type Env,type Fetcher} from '../../apps/worker/src/db';
-import {type NotificationTransport,type NotificationClaim} from '../../apps/worker/src/v2-notifications';
+import {type NotificationTransport} from '../../apps/worker/src/v2-notifications';
 
 const env:Env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',
-  APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1',DATABASE_CRON_OWNS_MAINTENANCE:'1'};
+  APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1',V2_ONLY_MAINTENANCE:'1'};
 
 describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
   let db:PGlite;
@@ -38,11 +38,8 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
         return Response.json({message:'unauthorized'},{status:401});
       }
       const name=url.pathname.split('/').at(-1)!;
-      if(headers.get('Content-Profile')!=='monitor_v2'){
-        if(name==='claim_storage_deletions'||name==='claim_notification_attempts')return Response.json([]);
-        if(name==='maintenance')return Response.json({});
-        throw new Error('unexpected legacy call '+name);
-      }
+      // This selected integration suite must fail on any legacy fallback.
+      expect(headers.get('Content-Profile')).toBe('monitor_v2');
       expect(headers.get('Accept-Profile')).toBe('monitor_v2');
       expect(headers.get('apikey')).toBe(env.SUPABASE_SECRET_KEY);
       expect(headers.get('Authorization')).toBeNull();
@@ -126,8 +123,8 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
     expect(f.send).not.toHaveBeenCalled();
     expect(await f.status()).toMatchObject({pending:1,leased:0});
     f.calls.length=0;
-    await runScheduled({...env,EXPERIMENTAL_V2:undefined},f.fetcher,f.transport);
-    expect(f.calls.every(x=>!x.endsWith(':monitor_v2'))).toBe(true);
+    await expect(runScheduled({...env,EXPERIMENTAL_V2:undefined},f.fetcher,f.transport)).rejects.toThrow('v2_maintenance_requires_v2');
+    expect(f.calls).toHaveLength(0);
   });
   it('uses separately configured V2 Telegram via scheduled runtime without injected transport',async()=>{
     const f=await setup();await f.set(true);await f.incident();
@@ -181,53 +178,4 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
     await q('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
     expect(await f.status()).toMatchObject({retained:4,leased:1,pending:1,failed_or_unconfirmed:1,provider_accepted:1});
   });
-});
-
-it('preserves legacy cleanup when injected V2 delivery cannot claim',async()=>{
-  const calls:string[]=[];
-  const owner=crypto.randomUUID(),send=vi.fn<NotificationTransport['send']>();
-  const fetcher:Fetcher=async(input,init)=>{
-    const name=new URL(String(input)).pathname.split('/').at(-1)!;
-    calls.push(name);
-    if(name==='claim_notifications')return Response.json({code:'PGRST202'},{status:404});
-    return Response.json(name==='claim_storage_deletions'?[]:{});
-  };
-  await expect(runScheduled(env,fetcher,{ownerId:owner,send})).rejects.toThrow();
-  expect(calls).toEqual(['maintenance','claim_notifications','claim_storage_deletions']);
-  expect(send).not.toHaveBeenCalled();
-});
-
-it('bounds the fully populated combined legacy and injected V2 scheduled invocation to 48 subrequests',async()=>{
-  vi.useFakeTimers();
-  try{
-    const owner=crypto.randomUUID();
-    const rows:NotificationClaim[]=Array.from({length:2},()=>({
-      device_id:crypto.randomUUID(),incident_id:crypto.randomUUID(),event:'opened',
-      lease_id:crypto.randomUUID(),attempts:1,metric:'cpu',value:88,created_at:'2026-12-01T00:00:00Z',
-    }));
-    let requests=0,v1Claims=0,v1Sends=0,v1Finishes=0,v2Claims=0,v2Authorizations=0,v2Sends=0,v2Finishes=0,storageFinishes=0;
-    const fetcher:Fetcher=async(input,init)=>{
-      requests++;
-      const url=new URL(String(input)),name=url.pathname.split('/').at(-1)!;
-      const profile=new Headers(init?.headers).get('Content-Profile');
-      if(profile==='monitor_v2'){
-        if(name==='claim_notifications'){v2Claims++;expect(JSON.parse(String(init?.body)).p_limit).toBe(2);return Response.json(rows);}
-        if(name==='authorize_notification'){v2Authorizations++;return Response.json(true);}
-        if(name==='finish_notification'){v2Finishes++;return Response.json(true);}
-        return Response.json({});
-      }
-      if(name==='claim_notification_attempts'){v1Claims++;return Response.json(Array.from({length:5},(_,i)=>({id:String(v1Claims*5+i),attempts:1,owner_id:owner,message:'fixture'})));}
-      if(name==='sendMessage'){v1Sends++;return Response.json({ok:true});}
-      if(name==='finish_notification')v1Finishes++;
-      if(name==='claim_storage_deletions')return Response.json(Array.from({length:15},(_,i)=>({id:String(i),object_path:'00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-'+String(i).padStart(12,'0')+'.json.gz'})));
-      if(name==='finish_storage_deletion')storageFinishes++;
-      return Response.json({});
-    };
-    const transport:NotificationTransport={ownerId:owner,send:async()=>{requests++;v2Sends++;return 'accepted';}};
-    const work=runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:undefined,TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'fixture',TELEGRAM_OWNER_ID:owner},fetcher,transport);
-    await vi.runAllTimersAsync();await work;
-    expect({requests,v1Claims,v1Sends,v1Finishes,v2Claims,v2Authorizations,v2Sends,v2Finishes,storageFinishes}).toEqual({
-      requests:48,v1Claims:2,v1Sends:10,v1Finishes:10,v2Claims:1,v2Authorizations:2,v2Sends:2,v2Finishes:2,storageFinishes:15,
-    });
-  }finally{vi.useRealTimers();}
 });
