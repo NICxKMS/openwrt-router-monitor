@@ -519,7 +519,45 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(b)['items'][0]['reason'],'traffic_overlap')
         rows=self.sql(f"select scope||':'||rx_bytes::text from monitor_v2.traffic_unallocated where device_id={literal(self.device)} order by scope")
         self.assertEqual(rows,'wan:123')
-        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_intervals where device_id={literal(self.device)}"),'1')
+        self.assertEqual(self.sql(f"select string_agg(scope,',' order by scope) from monitor_v2.traffic_intervals where device_id={literal(self.device)}"),'ifindex:1,wan')
+
+    def test_fixed_dynamic_mode_switch_cannot_double_count_partial_physical_intervals(self):
+        d=literal(self.device)
+        scope='uplink:'+'a'*32
+        def batch(seq,start,end,identity,ifindex=1,rx='7'):
+            b=self.batch()
+            detail={'uplinks':{identity:{'ifindex':ifindex,'rx_bytes_delta':rx,'tx_bytes_delta':'0'}}}
+            if identity.startswith('uplink:'):
+                detail['uplink_scope_ids']=[identity,'uplink:'+'b'*32]
+            b['items'][0].update(seq=seq,source_ms=end,interval_start_ms=start,status='partial',
+                                 values={'rx_bytes_delta':None,'tx_bytes_delta':None},detail=detail)
+            return b
+        def send(b):return json.loads(self.sql(self.ingest(b)))
+        def ledger():
+            return json.loads(self.sql(f"select coalesce(jsonb_object_agg(scope,rx_bytes::text),'{{}}') from monitor_v2.traffic_unallocated where device_id={d}"))
+        # First fixed partial interval, then overlapping dynamic alias.
+        first=batch(1,0,10000,'wan')
+        alias=batch(2,1000,9000,scope,rx='99')
+        a,b=self.race(self.ingest(first),self.ingest(alias))
+        self.assertEqual(json.loads(a)['items'][0]['status'],'stored')
+        self.assertEqual(json.loads(b)['items'][0]['reason'],'traffic_overlap')
+        self.assertEqual(ledger(),{'wan':'7'})
+        self.assertEqual(send(first),json.loads(a))
+        # Adjacent new scope is independent and remains valid.
+        second=batch(3,10000,20000,scope,rx='11')
+        ack=send(second);self.assertEqual(ack['items'][0]['status'],'stored')
+        # Dynamic -> legacy and legacy-role alias, both partial/no aggregate.
+        back=batch(4,11000,19000,'usbwan',rx='101')
+        self.assertEqual(send(back)['items'][0]['reason'],'traffic_overlap')
+        self.assertEqual(send(batch(5,1000,9000,'usbwan',rx='101'))['items'][0]['reason'],'traffic_overlap')
+        # A distinct physical interface is not prohibited just because the
+        # clocks overlap. This leaves both independent scopes exact.
+        distinct=batch(6,1000,9000,'usbwan',ifindex=2,rx='13')
+        self.assertEqual(send(distinct)['items'][0]['status'],'stored')
+        self.assertEqual(send(second),ack)
+        self.assertEqual(ledger(),{'wan':'7',scope:'11','usbwan':'13'})
+        self.assertEqual(self.sql(f"select string_agg(scope||':'||start_ms||'-'||end_ms,',' order by scope,start_ms) from monitor_v2.traffic_intervals where device_id={d}"),
+                         'ifindex:1:0-20000,ifindex:2:1000-9000,'+scope+':10000-20000,usbwan:1000-9000,wan:0-10000')
 
 
     def test_clock_evidence_downgrade_retains_exact_bytes_in_native_postgres(self):

@@ -1039,7 +1039,7 @@ test('uplink ledgers preserve independent bytes on incomplete aggregate interval
  assert.equal((await summary('usbwan')).unallocated_all_retained.rx_bytes,'13');
  assert.equal((await summary('combined')).unallocated_all_retained.rx_bytes,null);
  const rows=await q('select scope,start_ms,end_ms from monitor_v2.traffic_intervals where device_id=$1 order by scope,start_ms',[d]);
- assert.deepEqual(rows.map(r=>[r.scope,Number(r.start_ms),Number(r.end_ms)]),[['combined',0,10000],['usbwan',0,10000],['usbwan',30000,40000],['wan',0,30000]]);
+ assert.deepEqual(rows.map(r=>[r.scope,Number(r.start_ms),Number(r.end_ms)]),[['combined',0,10000],['ifindex:1',0,30000],['ifindex:2',0,10000],['ifindex:2',30000,40000],['usbwan',0,10000],['usbwan',30000,40000],['wan',0,30000]]);
  await assert.rejects(send(make([obs(6,40000,50000,'999','0',{wan:role(1,'1','0')})])),/aggregate differs/);
  await assert.rejects(send(make([obs(7,40000,50000,null,null,{wan:role(1,'1','0'),usbwan:role(1,'1','0')})])),/shared uplink/);
  await assert.rejects(send(make([obs(8,40000,50000,null,null,{wan:role(1,'00','0')})])),/invalid uplink/);

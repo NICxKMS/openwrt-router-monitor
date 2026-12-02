@@ -187,9 +187,12 @@ begin
    end if;
    if rx is not null or tx is not null then scopes:=scopes||jsonb_build_object('combined',v);end if;
    guard_scopes:=scopes;
-   if expected_scopes is not null then
-    -- Reject reuse of the same kernel interface across overlapping
-    -- accounting identities in a boot, even for partial observations.
+   -- Fence every explicitly observed physical interface, including fixed
+   -- role rows. Switching between legacy and dynamic scope identities (or
+   -- between legacy roles) cannot account the same partial interval twice
+   -- merely because no combined total was available. Unscoped aggregates
+   -- without physical evidence keep their existing combined-only guard.
+   if cardinality(seen_indices)>0 then
     guard_scopes:=guard_scopes||coalesce((select jsonb_object_agg('ifindex:'||i::text,'{}'::jsonb) from unnest(seen_indices) i),'{}'::jsonb);
    end if;
    if scopes<>'{}' then
