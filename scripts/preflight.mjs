@@ -1,7 +1,16 @@
 import {existsSync,readFileSync} from 'node:fs';
 import {loadDashboardEnv} from '../apps/dashboard/build-env.ts';
+import {actualV1,standaloneAcl,pinnedSql,selectedV2,selectedSql} from '../tests/database/fixture-lineage.mjs';
 const required=['apps/worker/wrangler.jsonc','supabase/migrations/202611250001_core.sql','supabase/migrations/202611250002_storage.sql','supabase/migrations/202611250003_cron.sql','openwrt/nicx-telemetry/Makefile','openwrt/luci-app-nicx-telemetry/Makefile'];
 let failed=false;
+// Keep immutable installed-lineage fixtures and the selected native schema
+// available independently. This validates source files, not hosted readiness.
+try{
+ const order=['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql'];
+ if(actualV1.length!==21||JSON.stringify(selectedV2)!==JSON.stringify(order))throw new Error('Unexpected historical lineage or selected schema order');
+ for(const entry of [...actualV1,standaloneAcl])pinnedSql(entry);
+ for(const name of selectedV2)if(!selectedSql(name).trim())throw new Error('Empty selected schema: '+name);
+}catch(error){console.error(error.message);failed=true;}
 for(const path of required){if(!existsSync(path)){console.error('Missing project file:',path);failed=true;}}
 for(const mode of ['development','production']){
  try{loadDashboardEnv(mode);}catch(error){console.error(error.message);failed=true;}
