@@ -26,6 +26,8 @@ struct daemon_state {
     int root,credentials,pid_dir;
     bool failed,config_error;
     unsigned status_ticks;
+    bool inventory_loaded;
+    struct nv_inventory inventory;
 };
 static bool same_scope(struct daemon_state *d,const struct nv_local_settings *s){
     return s->enabled&&s->protocol_v2&&!strcmp(s->origin,d->scope.origin)&&!strcmp(s->device,d->scope.spool.device);
@@ -131,8 +133,13 @@ static void stop(struct daemon_state *d,bool failed){
 static bool cadence(struct daemon_state *d){
     uint64_t now;
     struct nv_metadata meta;
-    return nv_boot_ms(&now)&&nv_structural_cadence(&d->scope.spool,&d->scope.runtime,now)&&
-        nv_load_metadata(d->paths->config,&meta)&&nv_structural_metadata(&d->scope.spool,&meta,d->scope.runtime.state.revision,now);
+    if(!nv_boot_ms(&now)||!nv_structural_cadence(&d->scope.spool,&d->scope.runtime,now)||
+       !nv_load_metadata(d->paths->config,&meta)||!nv_structural_metadata(&d->scope.spool,&meta,d->scope.runtime.state.revision,now))return false;
+    if(!d->paths->inventory_root)return true;
+    int root=dir(d->paths->inventory_root);if(root<0)return true;
+    if(!d->inventory_loaded){nv_inventory_read(root,&d->inventory);d->inventory_loaded=true;}
+    struct nv_capabilities c;nv_capabilities_read(root,&d->inventory,&c);close(root);
+    return nv_structural_inventory(&d->scope.spool,&d->inventory,&c,d->scope.runtime.state.revision,now);
 }
 static void status_tick(struct uloop_timeout *t){
     struct daemon_state *d=(struct daemon_state *)((char *)t - offsetof(struct daemon_state,status_timer));

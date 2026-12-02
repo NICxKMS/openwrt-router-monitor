@@ -12,6 +12,10 @@ root = Path(tempfile.mkdtemp(prefix="nicx-daemon.", dir="/dev/shm"))
 for name in ("config", "credentials", "proc"):
     (root / name).mkdir(mode=0o700)
 proc = root / "proc"
+import gzip
+(proc / "config.gz").write_bytes(gzip.compress(b"CONFIG_PSI=y\n"))
+(root / "usr/lib/nicx-telemetry").mkdir(parents=True)
+(root / "usr/lib/nicx-telemetry/version").write_text("2.0.0-fixture\n")
 (proc / "boot_id").write_text("11111111-1111-4111-8111-111111111111\n")
 (proc / "stat").write_text("cpu 100 0 50 200 0 0 0 0 0 0\ncpu0 100 0 50 200 0 0 0 0 0 0\n")
 (proc / "loadavg").write_text("0.25 0.20 0.10 1/20 100\n")
@@ -52,6 +56,11 @@ try:
     p = launch()
     s = wait_for(p, lambda x: x["running"] and x["policy_revision"] == 1)
     producer = s["producer_id"]
+    structural=[json.loads(p.read_text()) for p in (root/"state/native-v2/active/spool").glob("i18-*")]
+    inventory=next(x["detail"]["payload"] for x in structural if x["detail"]["kind"]=="inventory")
+    caps=next(x["detail"]["payload"]["kernel_capabilities"] for x in structural if x["detail"]["kind"]=="capabilities")
+    assert inventory["agent_version"]=="2.0.0-fixture" and inventory["kernel_config"]=={"PSI":"y"}
+    assert caps["psi"]=={"compiled":"y","state":"interface_unavailable"}
     assert s["native"] and s["state_bytes"] < 2 * 1024 * 1024 and s["last_ack_uptime_ms"] == 0
     assert (root / "state" / "lock" / "pid").exists()
     # Duplicate daemon must refuse shared agent lock.

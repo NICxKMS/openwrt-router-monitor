@@ -127,6 +127,10 @@ struct_sources=("$src/structural.c" "$src/package-graph.c" "$src/process-memory.
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${struct_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/structural"
 "$out/structural" > "$out/structural.jsonl"
 node --import tsx "$tests/structural-validate.mts" < "$out/structural.jsonl"
+inventory_sources=("${struct_sources[@]:0:${#struct_sources[@]}-1}" "$src/inventory.c" "$src/pressure.c" "$tests/inventory-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${inventory_sources[@]}" "${json_libs[@]}" -lcrypto -lz -lm -o "$out/inventory"
+python3 "$tests/inventory-fixture.py" "$out/inventory" > "$out/inventory.jsonl"
+node --import tsx "$tests/inventory-validate.mts" < "$out/inventory.jsonl"
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
 bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
 scope_sources=("$src/scope.c" "$src/credential.c" "$src/clock.c" "$src/core.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$tests/scope-test.c")
@@ -223,13 +227,17 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${struct_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/structural-target"
   "${em[@]}" "$out/structural-target" > "$out/structural-target.jsonl"
   node --import tsx "$tests/structural-validate.mts" < "$out/structural-target.jsonl"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${inventory_sources[@]}" -lmbedcrypto -ljson-c -lz -lm -o "$out/inventory-target"
+  python3 "$tests/inventory-fixture.py" "${em[@]}" "$out/inventory-target" > "$out/inventory-target.jsonl"
+  node --import tsx "$tests/inventory-validate.mts" < "$out/inventory-target.jsonl"
+  cmp "$out/inventory.jsonl" "$out/inventory-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${upload_sources[@]}" -lubox -ljson-c -lm -o "$out/upload-target"
   bash "$tests/http-fixture.sh" target "$out/upload-target" "$out/http-helper-target" upload
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${scope_sources[@]}" -ljson-c -lm -o "$out/scope-target"
   "${em[@]}" "$out/scope-target"
-  daemon_sources=("$src/daemon.c" "$src/scope.c" "$src/config.c" "$src/driver.c" "$src/structural.c" "$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/child.c" "$src/health.c" "$src/governor.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/loop.c")
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$src/daemon-main.c" -luci -lubox -ljson-c -lmbedcrypto -lm -o "$out/daemon-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lm -o "$out/daemon-fixture-target"
+  daemon_sources=("$src/inventory.c" "$src/daemon.c" "$src/scope.c" "$src/config.c" "$src/driver.c" "$src/structural.c" "$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/child.c" "$src/health.c" "$src/governor.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/loop.c")
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$src/daemon-main.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'

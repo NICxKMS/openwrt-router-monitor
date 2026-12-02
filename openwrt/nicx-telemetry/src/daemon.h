@@ -4,7 +4,7 @@
  * roots. No path, executable or endpoint override via remote requests. */
 struct nv_daemon_paths {
     const char *config,*state,*credentials,*proc,*boot_dir,*zone,*netfilter,*overlay,*tmp;
-    const char *clock_proof,*capture_helper,*http_helper,*ubus_socket,*net_class;
+    const char *clock_proof,*capture_helper,*http_helper,*ubus_socket,*net_class,*inventory_root;
 };
 int nv_daemon_run(const struct nv_daemon_paths *paths);
 #endif

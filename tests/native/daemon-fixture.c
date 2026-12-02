@@ -14,6 +14,6 @@ int main(int argc,char **argv){
     assert(snprintf(proc,sizeof proc,"%s/proc",argv[1])>0);
     const struct nv_daemon_paths p={.config=config,.state=state,.credentials=credentials,.proc=proc,.boot_dir=proc,
         .zone=proc,.netfilter=proc,.overlay=proc,.tmp=proc,.capture_helper="/no-fixture-capture",
-        .http_helper="/no-fixture-http",.ubus_socket="/no-fixture-bus",.net_class="/no-fixture-net"};
+        .http_helper="/no-fixture-http",.ubus_socket="/no-fixture-bus",.net_class="/no-fixture-net",.inventory_root=argv[1]};
     return nv_daemon_run(&p);
 }

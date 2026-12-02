@@ -16,7 +16,7 @@ int main(int argc,char **argv){
         .netfilter="/proc/sys/net/netfilter",.overlay="/overlay",.tmp="/tmp",
         .clock_proof="/tmp/nicx-telemetry-clock-synced.v2",
         .capture_helper="/usr/lib/nicx-telemetry/nicx-capture",.http_helper="/usr/lib/nicx-telemetry/nicx-http",
-        .ubus_socket="/var/run/ubus/ubus.sock",.net_class="/sys/class/net"
+        .ubus_socket="/var/run/ubus/ubus.sock",.net_class="/sys/class/net",.inventory_root="/"
     };
     return nv_daemon_run(&paths);
 }

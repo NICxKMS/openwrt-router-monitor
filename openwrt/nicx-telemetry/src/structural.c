@@ -162,3 +162,44 @@ bool nv_structural_metadata(struct nv_spool *q,const struct nv_metadata *m,uint6
     if(p)json_object_put(p);
     return ok;
 }
+
+bool nv_structural_inventory(struct nv_spool *q,const struct nv_inventory *i,const struct nv_capabilities *c,uint64_t rev,uint64_t now){
+    if(!q||!i||!c)return false;
+    static const char *const names[]={"PROC_PAGE_MONITOR","PSI","MEMCG","SLUB_DEBUG","CPU_FREQ_STAT","TASKSTATS","TASK_DELAY_ACCT","SCHEDSTATS","MEM_ALLOC_PROFILING","IRQ_TIME_ACCOUNTING"};
+    static const char *const states[]={"unknown","active","inactive","interface_exposed","interface_unavailable","permission_unavailable","not_compiled","temporarily_unavailable"};
+    static const char *const caps[]={"pss","psi","slab","allocation_profiling","task_delay","scheduler_stats","service_memory"};
+    static const unsigned index[]={0,1,3,8,6,7,2};
+    const char *const keys[]={"agent_version","model","kernel","version","revision","target","description","source_commit","build_id","radio_profile"};
+    const char *const values[]={i->agent_version,i->model,i->kernel,i->version,i->revision,i->target,i->description,i->source_commit,i->build_id,i->radio_profile};
+    const size_t sizes[]={sizeof i->agent_version,sizeof i->model,sizeof i->kernel,sizeof i->version,sizeof i->revision,sizeof i->target,sizeof i->description,sizeof i->source_commit,sizeof i->build_id,sizeof i->radio_profile};
+    J *p=json_object_new_object(),*f=json_object_new_object();bool ok=p&&f;
+    for(size_t k=0;ok&&k<10;k++){
+        size_t n=strnlen(values[k],sizes[k]);if(n==sizes[k]){ok=false;break;}
+        if(k>=7&&!n)continue;
+        ok=field(p,keys[k],json_object_new_string(values[k]));
+    }
+    for(unsigned k=0;ok&&k<NV_KERNEL_FLAGS;k++){
+        char value=i->flags[k];if(!value)continue;
+        if(!strchr("ymn",value)){ok=false;break;}
+        char text[]={value,0};ok=field(f,names[k],json_object_new_string(text));
+    }
+    if(ok){ok=field(p,"kernel_config",f);f=NULL;}
+    if(ok)ok=publish(q,NV_STRUCT_INVENTORY,p,rev,now);
+    if(f)json_object_put(f);
+    if(p)json_object_put(p);
+    if(!ok)return false;
+    p=json_object_new_object();f=json_object_new_object();ok=p&&f;
+    for(unsigned k=0;ok&&k<NV_CAPABILITIES;k++){
+        unsigned state=(unsigned)c->state[k];if(state>=sizeof states/sizeof *states){ok=false;break;}
+        char compiled[]={i->flags[index[k]],0};
+        J *row=json_object_new_object();
+        ok=row&&field(row,"compiled",json_object_new_string(compiled[0]?compiled:"unknown"))&&field(row,"state",json_object_new_string(states[state]));
+        if(ok){ok=field(f,caps[k],row);row=NULL;}
+        if(row)json_object_put(row);
+    }
+    if(ok){ok=field(p,"kernel_capabilities",f);f=NULL;}
+    if(ok)ok=publish(q,NV_STRUCT_CAPABILITIES,p,rev,now);
+    if(f)json_object_put(f);
+    if(p)json_object_put(p);
+    return ok;
+}
