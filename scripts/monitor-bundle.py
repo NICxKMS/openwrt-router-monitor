@@ -3,6 +3,7 @@
 
 import argparse
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 from release_version import ReleaseVersion
+from schema_identity import schema_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 MONITOR = ROOT
@@ -31,34 +33,95 @@ def bundle_path(name):
     raise ValueError(f"Unexpected bundle file: {name!r}")
 
 
+def bundle_members(archive):
+    """Read bounded regular archive members and strict provenance; no extraction."""
+    files = {}
+    size = 0
+    for member in archive:
+        path = bundle_path(member.name)
+        size += member.size
+        if (not member.isfile() or member.size < 0 or path in files
+                or size > MAX_BYTES or len(files) >= MAX_MEMBERS):
+            raise ValueError("Unsafe or oversized monitoring bundle")
+        files[path] = member
+    if not REQUIRED <= {str(file) for file in files}:
+        raise ValueError("The monitoring bundle is incomplete")
+    entry = files[PurePosixPath("bundle.json")]
+    if entry.size > 4096:
+        raise ValueError("Invalid bundle provenance")
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate bundle provenance field")
+            result[key] = value
+        return result
+
+    with archive.extractfile(entry) as file:
+        metadata = json.load(file, object_pairs_hook=unique_object)
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid bundle provenance")
+    return files, metadata
+
+
+def local_beta_metadata(source_commit, release_tag):
+    """Expected metadata for an offline-only first V2 Beta bundle.
+
+    This is not a release authorization, a runtime parity proof, or a hosted
+    schema witness. The existing official release gate stays independent.
+    """
+    version = ReleaseVersion.parse(release_tag)
+    if version.series != "2.0" or version.channel != "beta":
+        raise ValueError("Expected a local V2.0 Beta candidate")
+    schema = schema_identity(source_commit, ROOT)
+    # Read configuration at the same immutable source as the selected schema.
+    raw = subprocess.check_output(
+        ["git", "show", source_commit + ":apps/worker/wrangler.jsonc"],
+        cwd=ROOT, stderr=subprocess.DEVNULL, timeout=15)
+    database = database_for_build(json.loads(raw), "beta")
+    return {"candidate_only": True, "protocol": 2,
+            "source_commit": source_commit, "release_tag": release_tag,
+            "channel": "beta", "supabase_url": database,
+            "schema_sha256": schema["schema_sha256"]}
+
+
+def inspect_local_beta(archive_path, source_commit, release_tag):
+    """Verify local-only bundle provenance and limits without unpack/deploy."""
+    if (archive_path.is_symlink() or not archive_path.is_file()
+            or archive_path.stat().st_size > MAX_BYTES):
+        raise ValueError("Invalid local Beta bundle")
+    expected = local_beta_metadata(source_commit, release_tag)
+    with archive_path.open("rb") as source:
+        with tarfile.open(fileobj=source, mode="r:gz") as archive:
+            _, metadata = bundle_members(archive)
+            # JSON equality via serialization distinguishes booleans from ints.
+            if json.dumps(metadata, sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise ValueError("Local Beta bundle provenance mismatch")
+        source.seek(0)
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    return {"metadata": expected, "bundle_sha256": digest,
+            "scope": "offline bundle identity only; no release or deployment readiness"}
+
+
 def unpack(archive_path, destination, expected_commit, expected_tag=None):
     if destination.exists():
         raise ValueError("Bundle extraction needs a new destination")
     with tarfile.open(archive_path, "r:gz") as archive:
-        files = {}
-        size = 0
-        for member in archive:
-            path = bundle_path(member.name)
-            size += member.size
-            if not member.isfile() or path in files or size > MAX_BYTES or len(files) >= MAX_MEMBERS:
-                raise ValueError("Unsafe or oversized monitoring bundle")
-            files[path] = member
-        if not REQUIRED <= {str(file) for file in files}:
-            raise ValueError("The monitoring bundle is incomplete")
-        entry = files[PurePosixPath("bundle.json")]
-        if entry.size > 4096:
-            raise ValueError("Invalid bundle provenance")
-        with archive.extractfile(entry) as file:
-            metadata = json.load(file)
-            if metadata.get("source_commit") != expected_commit:
-                raise ValueError("Bundle source commit differs from the approved source")
-            if expected_tag is not None:
-                version = ReleaseVersion.parse(expected_tag)
-                version.require_legacy_web_release()
-                config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
-                if (metadata.get("release_tag") != expected_tag or metadata.get("channel") != version.channel
-                    or metadata.get("supabase_url") != database_for_build(config, version.channel)):
-                    raise ValueError("Bundle version or deployment target mismatch")
+        files, metadata = bundle_members(archive)
+        # A local rehearsal bundle must never enter the ordinary deployment
+        # extraction path, even through an untagged compatibility call.
+        if "candidate_only" in metadata:
+            raise ValueError("Local candidate cannot be unpacked as a release bundle")
+        if metadata.get("source_commit") != expected_commit:
+            raise ValueError("Bundle source commit differs from the approved source")
+        if expected_tag is not None:
+            version = ReleaseVersion.parse(expected_tag)
+            version.require_legacy_web_release()
+            config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
+            if (metadata.get("release_tag") != expected_tag or metadata.get("channel") != version.channel
+                or metadata.get("supabase_url") != database_for_build(config, version.channel)):
+                raise ValueError("Bundle version or deployment target mismatch")
         destination.mkdir(mode=0o700)
         try:
             for path, member in files.items():
@@ -179,11 +242,17 @@ def main():
             command.add_argument("destination", type=Path)
         else:
             command.add_argument("--channel", choices=("stable", "beta"), required=True)
+    inspect = commands.add_parser("inspect-local-beta", help="Offline candidate identity only; does not extract or deploy")
+    inspect.add_argument("archive", type=Path)
+    inspect.add_argument("--source-commit", required=True)
+    inspect.add_argument("--release-tag", required=True)
     args = parser.parse_args()
     try:
         if not re.fullmatch("[a-f0-9]{40}", args.source_commit):
             raise ValueError("Expected an exact source commit")
-        if args.command == "unpack":
+        if args.command == "inspect-local-beta":
+            print(json.dumps(inspect_local_beta(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "unpack":
             unpack(args.archive, args.destination, args.source_commit, args.release_tag)
         else:
             build(args.archive, args.source_commit, args.channel, args.release_tag)
