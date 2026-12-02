@@ -879,6 +879,32 @@ class PostgreSQLRaces(unittest.TestCase):
             self.assertEqual(self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(user)};select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}",role=False),str(n//2))
         self.sql("set role authenticated;"+account('combined','1','1'),role=False,error='permission denied')
 
+    def test_dynamic_flat_bucket_codec_preserves_asymmetric_and_equal_metadata(self):
+        # Equal/different directional metadata and > uint64 aggregate bytes
+        # round-trip through the packed type without precision loss.
+        self.assertEqual(self.sql("""with cases as (
+          select row(184467440737095516160000::numeric,0::numeric,2,tcount,
+             20000::bigint,tduration::bigint,'{[0,20000)}'::int4multirange,wall,
+             false,limited)::monitor_v2.bucket_value b
+          from unnest(array[0,2]) tcount
+          cross join unnest(array[0,20000]) tduration
+          cross join unnest(array['{}'::int4multirange,'{[0,20000)}'::int4multirange]) wall
+          cross join unnest(array[false,true]) limited
+        ) select count(*) from cases where monitor_v2.unpack_scoped_bucket(monitor_v2.pack_scoped_bucket(1,b)) is distinct from b"""),'0')
+        d,b=map(literal,(self.device,self.boot))
+        scopes=['uplink:'+x*32 for x in 'ab']
+        for scope in scopes:
+            self.sql(f"insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at) values({d},{literal(scope)},now())")
+        start="date_trunc('hour',now())-interval '1 day'"
+        def account(scope,rx,tx,offset):
+            return f"select monitor_v2.account_traffic({d},{b},{offset},{offset+10000},{rx},{tx},{start}+interval '{offset} milliseconds',{start}+interval '{offset+10000} milliseconds',now(),{literal(scope)})"
+        self.race(account(scopes[0],'0','null',0),account(scopes[1],'null','18446744073709551615',0))
+        self.sql(account(scopes[0],'null','7',10000))
+        self.sql(account(scopes[1],'9','0',10000))
+        rows=self.sql(f"select scope,rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms,rx_wall,tx_wall from monitor_v2.traffic_buckets where device_id={d} order by scope")
+        self.assertEqual(rows,scopes[0]+'|0|7|1|1|10000|10000|{[0,10000)}|{[10000,20000)}\n'+scopes[1]+'|9|18446744073709551615|1|2|10000|20000|{[10000,20000)}|{[0,20000)}')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}"),'1')
+
     def test_dynamic_uplink_accounting_replay_coverage_and_calendar_revisions(self):
         d,b=map(literal,(self.device,self.boot))
         ids=['uplink:'+x*32 for x in 'abcd']

@@ -51,14 +51,37 @@ create policy traffic_scope_owner on monitor_v2.traffic_scope_catalog for select
 
 -- Store only present identities, not a dense array indexed by lifetime
 -- registration number. Historical identities cannot make empty slots grow.
-create type monitor_v2.scoped_bucket_value as (scope_key bigint, val monitor_v2.bucket_value);
+-- Flat encoding removes the nested tuple header. Null TX metadata means
+-- exactly equal to RX metadata (not unknown); the decoded bucket is complete.
+-- Bytes remain independent numerics, including arbitrarily large totals.
+create type monitor_v2.scoped_bucket_value as (
+ scope_key bigint,rx_covered_ms bigint,tx_covered_ms bigint,rx_count integer,tx_count integer,
+ rx_bytes numeric,tx_bytes numeric,rx_wall int4multirange,tx_wall int4multirange,
+ rx_wall_limited boolean,tx_wall_limited boolean
+);
 create type monitor_v2.scoped_boundary_value as (scope_key bigint, rx_bytes numeric, tx_bytes numeric);
 revoke usage on type monitor_v2.scoped_bucket_value,monitor_v2.scoped_boundary_value from public,anon;
 grant usage on type monitor_v2.scoped_bucket_value,monitor_v2.scoped_boundary_value to authenticated,service_role;
+create function monitor_v2.pack_scoped_bucket(p_key bigint,p monitor_v2.bucket_value)
+returns monitor_v2.scoped_bucket_value language sql immutable strict security invoker set search_path=pg_catalog as $$
+ select row(p_key,(p).rx_covered_ms,nullif((p).tx_covered_ms,(p).rx_covered_ms),
+  (p).rx_count,nullif((p).tx_count,(p).rx_count),(p).rx_bytes,(p).tx_bytes,
+  (p).rx_wall,nullif((p).tx_wall,(p).rx_wall),(p).rx_wall_limited,
+  nullif((p).tx_wall_limited,(p).rx_wall_limited))::monitor_v2.scoped_bucket_value
+$$;
+create function monitor_v2.unpack_scoped_bucket(p monitor_v2.scoped_bucket_value)
+returns monitor_v2.bucket_value language sql immutable strict security invoker set search_path=pg_catalog as $$
+ select row((p).rx_bytes,(p).tx_bytes,(p).rx_count,coalesce((p).tx_count,(p).rx_count),
+  (p).rx_covered_ms,coalesce((p).tx_covered_ms,(p).rx_covered_ms),
+  (p).rx_wall,coalesce((p).tx_wall,(p).rx_wall),(p).rx_wall_limited,
+  coalesce((p).tx_wall_limited,(p).rx_wall_limited))::monitor_v2.bucket_value
+$$;
+revoke execute on function monitor_v2.pack_scoped_bucket(bigint,monitor_v2.bucket_value),monitor_v2.unpack_scoped_bucket(monitor_v2.scoped_bucket_value) from public,anon,authenticated;
+grant execute on function monitor_v2.pack_scoped_bucket(bigint,monitor_v2.bucket_value),monitor_v2.unpack_scoped_bucket(monitor_v2.scoped_bucket_value) to service_role;
 create function monitor_v2.scoped_bucket_valid(p monitor_v2.scoped_bucket_value[]) returns boolean
 language sql immutable security invoker set search_path=pg_catalog as $$
  select p is null or (cardinality(p)>0 and
-  (select count(*)=count(distinct scope_key) and bool_and(scope_key>0 and val is not null and monitor_v2.bucket_value_valid(val))
+  (select count(*)=count(distinct scope_key) and bool_and(coalesce(scope_key>0 and monitor_v2.unpack_scoped_bucket(v) is not null and monitor_v2.bucket_value_valid(monitor_v2.unpack_scoped_bucket(v)),false))
    from unnest(p) v))
 $$;
 create function monitor_v2.scoped_boundary_valid(p monitor_v2.scoped_boundary_value[]) returns boolean
@@ -111,9 +134,9 @@ union all
  (usbwan).rx_wall_limited as rx_wall_limited,(usbwan).tx_wall_limited as tx_wall_limited
  from monitor_v2.traffic_bucket_sets where usbwan is not null
 union all
- select b.device_id,b.bucket,(v.val).rx_bytes,(v.val).tx_bytes,
- (v.val).rx_count,(v.val).tx_count,(v.val).rx_covered_ms,(v.val).tx_covered_ms,
- c.scope,(v.val).rx_wall,(v.val).tx_wall,(v.val).rx_wall_limited,(v.val).tx_wall_limited
+ select b.device_id,b.bucket,v.rx_bytes,v.tx_bytes,
+ v.rx_count,coalesce(v.tx_count,v.rx_count),v.rx_covered_ms,coalesce(v.tx_covered_ms,v.rx_covered_ms),
+ c.scope,v.rx_wall,coalesce(v.tx_wall,v.rx_wall),v.rx_wall_limited,coalesce(v.tx_wall_limited,v.rx_wall_limited)
  from monitor_v2.traffic_bucket_sets b
  cross join lateral unnest(b.dynamic_scopes) v
  join monitor_v2.traffic_scope_catalog c on c.device_id=b.device_id and c.scope_key=v.scope_key
@@ -138,7 +161,8 @@ grant execute on function monitor_v2.merge_bucket_value(monitor_v2.bucket_value,
 create function monitor_v2.merge_scoped_buckets(p_old monitor_v2.scoped_bucket_value[],p_new monitor_v2.scoped_bucket_value[])
 returns monitor_v2.scoped_bucket_value[] language sql immutable security invoker set search_path=pg_catalog as $$
  select case when p_old is null then p_new when p_new is null then p_old else
-  (select array_agg(row(coalesce(a.scope_key,b.scope_key),monitor_v2.merge_bucket_value(a.val,b.val))::monitor_v2.scoped_bucket_value
+  (select array_agg(monitor_v2.pack_scoped_bucket(coalesce(a.scope_key,b.scope_key),
+     monitor_v2.merge_bucket_value(monitor_v2.unpack_scoped_bucket(a),monitor_v2.unpack_scoped_bucket(b)))
     order by coalesce(a.scope_key,b.scope_key))
    from unnest(p_old) a full join unnest(p_new) b using(scope_key)) end
 $$;
@@ -318,7 +342,7 @@ begin
     case when rx is not null then span else '{}'::int4multirange end,
     case when tx is not null then span else '{}'::int4multirange end,false,false)::monitor_v2.bucket_value;
    case scope_name when 'combined' then combined_delta:=delta; when 'wan' then wan_delta:=delta; when 'usbwan' then usbwan_delta:=delta;
-    else dynamic_delta:=array_append(dynamic_delta,row((scope_key_map->>scope_name)::bigint,delta)::monitor_v2.scoped_bucket_value);
+    else dynamic_delta:=array_append(dynamic_delta,monitor_v2.pack_scoped_bucket((scope_key_map->>scope_name)::bigint,delta));
    end case;
   end loop;
   insert into monitor_v2.traffic_bucket_sets as t(device_id,bucket,combined,wan,usbwan,dynamic_scopes)
