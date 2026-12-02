@@ -95,6 +95,7 @@ def database_state(env):
 
 def main():
     release = ReleaseVersion.parse(os.environ["RELEASE_TAG"])
+    release.require_legacy_web_release()
     if release.channel != os.environ["CHANNEL"]:
         raise ValueError("Release and deployment channel mismatch")
     config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())

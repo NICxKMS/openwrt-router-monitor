@@ -14,7 +14,7 @@ public=$5
 cd "$(dirname "$0")/.."
 commit=$(git rev-parse HEAD)
 [[ -z "$(git status --porcelain)" ]]
-python3 -B scripts/release_version.py "$tag"
+python3 -B scripts/release_version.py --legacy-web-release "$tag"
 case "$tag" in *-beta.*) channel=beta;; *) channel=stable;; esac
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 [[ "$repo" == NICxKMS/openwrt-router-monitor ]]
