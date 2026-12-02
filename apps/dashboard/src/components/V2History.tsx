@@ -5,6 +5,7 @@ import {useV2Query as useQuery} from '../lib/query';
 import {Button,Card,Input,QueryState} from './ui/primitives';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+import {V2LogMessage} from './V2LogMessage';
 import {parseViewHash,viewHash,type ViewIntent} from '../lib/v2-view-intent';
 import {HistoryCache,historyDeltaArgs,historyFence,mergeHistory,type HistoryResult as Result,type HistoryRow as Row,type HistoryCursor as Cursor} from '../lib/v2-history-cache';
 export {mergeHistory} from '../lib/v2-history-cache';
@@ -111,7 +112,7 @@ function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:s
   </svg><p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></>:<p>No numeric observations in this chart viewport. Pan or reset to inspect other loaded points.</p>}</div>;
 }
 function Value({r,stream}:{r:Row;stream:string}){
- if(r.event)return <span>{fmt(r.event.severity)} · {fmt(r.event.service)} · {fmt(r.event.message)}{r.event.count!=null?' ×'+fmt(r.event.count):''}</span>;
+ if(r.event)return <div><span>{fmt(r.event.severity)} · {fmt(r.event.service)}{r.event.count!=null?' ×'+fmt(r.event.count):''}</span><V2LogMessage key={String(r.event.message)} message={r.event.message}/></div>;
  if(stream==='traffic')return <div>Rx {fmt(r.bucket?r.rx_bytes:r.values?.rx_bytes_delta)} B · Tx {fmt(r.bucket?r.tx_bytes:r.values?.tx_bytes_delta)} B{r.bucket&&<p className="small muted">Rx {fmt(r.rx_count)} · Tx {fmt(r.tx_count)} reported intervals; Rx {fmt(r.rx_reported_interval_ms)} ms · Tx {fmt(r.tx_reported_interval_ms)} ms summed intervals (not wall coverage).</p>}</div>;
  const rich=richMetrics[stream];
  if(rich&&r.bucket)return <div className="stack">{(['primary','secondary'] as const).map(k=>{

@@ -452,6 +452,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByLabel('Chart metric')).toHaveCount(0);
  await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
+ const beforeRadio=historyReads;
+ await page.getByLabel('Search wireless interfaces').fill('no-match');
+ await expect(page.getByText('No matching reported wireless interfaces.')).toBeVisible();
+ await page.getByLabel('Search wireless interfaces').fill('wlan0');
+ await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
+ expect(historyReads).toBe(beforeRadio);
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect(collectorA11y.violations).toEqual([]);
  await audit(page,'History with collector detail');
@@ -497,6 +503,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
  await page.getByRole('button',{name:'Logs',exact:true}).click();
  await expect(page.getByText(/fixture log/)).toBeVisible();
+ await expect(page.getByRole('table',{name:'Retained events in this page'}).getByRole('button',{name:'Copy message'})).toBeVisible();
  await audit(page,'Logs');
  const beforeSearch=historyReads;
  await page.getByRole('button',{name:'Search retained range'}).click();
@@ -514,6 +521,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(historyReads-beforeSearch).toBe(5);
  await page.getByRole('button',{name:'Continue search'}).click();
  await expect(page.getByText('needle beyond first page',{exact:true})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Matching retained event groups'}).getByRole('button',{name:'Copy message'})).toBeVisible();
  await expect(page.getByText(/501 grouped records searched.*Reached the end/)).toBeVisible();
  expect(historyReads-beforeSearch).toBe(6);
  const logFile=page.waitForEvent('download');

@@ -201,3 +201,22 @@ it('offers PSS ranking when group coverage is comparable and mounts member table
  fireEvent.change(screen.getByLabelText('Sort process groups'),{target:{value:'rss'}});
  expect(rows()[0].textContent).toContain('dnsmasq');
 });
+
+it('filters wireless radios by reported band and ranks only known station counts',()=>{
+ render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',frequency:2412,stations_available:true,stations:0,clients:[],survey:{}},{name:'wlan1',frequency:5180,stations_available:true,stations:3,clients:[],survey:{}},{name:'unknown',stations_available:false,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
+ const rows=()=>within(screen.getByRole('table',{name:'Wireless interfaces'})).getAllByRole('row').slice(1);
+ fireEvent.change(screen.getByLabelText('Sort wireless interfaces'),{target:{value:'stations'}});
+ expect(rows().map(x=>x.textContent?.split('Not reported')[0])).toEqual(expect.arrayContaining([expect.stringContaining('wlan1'),expect.stringContaining('wlan0'),expect.stringContaining('unknown')]));
+ expect(rows()[0].textContent).toContain('wlan1');
+ expect(rows()[2].textContent).toContain('unknown');
+ fireEvent.change(screen.getByLabelText('Radio band'),{target:{value:'2.4 GHz'}});
+ expect(rows()).toHaveLength(1);expect(rows()[0].textContent).toContain('wlan0');
+});
+it('filters and ranks the bounded CPU task subset without changing coverage',()=>{
+ render(<V2CollectorDetail stream="process_cpu" detail={{processes_cpu:[{name:'dnsmasq',pid:100,cpu_pct:0.5},{name:'hostapd',pid:200,cpu_pct:12}],processes_uptime_s:10,process_cpu_coverage:{status:'observed',scanned:4,matched:3,active:2,reported:2,limited:false}}}/>);
+ const rows=()=>within(screen.getByRole('table',{name:'Top reported tasks · share of total CPU capacity'})).getAllByRole('row').slice(1);
+ expect(rows()[0].textContent).toContain('hostapd');
+ fireEvent.change(screen.getByLabelText('Search CPU tasks'),{target:{value:'100'}});
+ expect(rows()).toHaveLength(1);expect(rows()[0].textContent).toContain('dnsmasq');
+ expect(screen.getByText(/3 of 4 scanned tasks comparable/)).toBeTruthy();
+});

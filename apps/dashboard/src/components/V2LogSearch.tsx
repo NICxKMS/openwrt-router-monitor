@@ -5,6 +5,7 @@ import {useV2Query} from '../lib/query';
 import {scanRetainedLogs,type LogFilter,type LogPage,type LogContinuation} from '../lib/v2-log-search';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+import {V2LogMessage} from './V2LogMessage';
 import {Button,Input,QueryState} from './ui/primitives';
 const empty:LogFilter={text:'',service:'',severity:''};
 export default function V2LogSearch({id,stream,range}:{id:string;stream:string;range:{from:string;to:string}}){
@@ -38,7 +39,7 @@ export default function V2LogSearch({id,stream,range}:{id:string;stream:string;r
   {search&&<QueryState {...q}>
    {result?.reset?<p role="alert">Retention changed. Restart the search to use a new retained snapshot.</p>:result&&<>
     <p role="status">{result.rows.length} matches in this scan · {result.totalScanned} grouped records searched in this snapshot. {result.next?'More retained records remain; results are incomplete.':'Reached the end of the selected retained range.'}</p>
-    {result.rows.length>0?<div role="region" aria-label="Matching events scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Matching retained event groups</caption><thead><tr>{['Observation time','Severity','Service','Message','Occurrences'].map(v=><th scope="col" key={v}>{v}</th>)}</tr></thead><tbody>{result.rows.map(row=><tr key={row.producer_key+':'+row.seq}><td>{when(row.effective_at)}{row.clock_quality===1?' (estimated)':''}</td><td>{String(row.event?.severity??'Not reported')}</td><td>{String(row.event?.service??'Not reported')}</td><td>{String(row.event?.message??'Not reported')}</td><td>{String(row.event?.count??'Not reported')}</td></tr>)}</tbody></table></div>:<p>No matches in this scan.</p>}
+    {result.rows.length>0?<div role="region" aria-label="Matching events scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Matching retained event groups</caption><thead><tr>{['Observation time','Severity','Service','Message','Occurrences'].map(v=><th scope="col" key={v}>{v}</th>)}</tr></thead><tbody>{result.rows.map(row=><tr key={row.producer_key+':'+row.seq}><td>{when(row.effective_at)}{row.clock_quality===1?' (estimated)':''}</td><td>{String(row.event?.severity??'Not reported')}</td><td>{String(row.event?.service??'Not reported')}</td><td><V2LogMessage key={String(row.event?.message)} message={row.event?.message}/></td><td>{String(row.event?.count??'Not reported')}</td></tr>)}</tbody></table></div>:<p>No matches in this scan.</p>}
     <div role="group" aria-label="Export matching events">{(['json','csv'] as const).map(format=><Button key={format} disabled={q.refreshing||!!q.refreshError||!result.rows.length} onClick={()=>{try{
      downloadV2Export({device:id,kind:stream+'-search',timezone:'UTC',metadata:{display_timezone:displayZone,range,stream,filter:search.filter,revision:result.revision,retention_epoch:result.epoch,scanned:result.scanned,total_scanned:result.totalScanned,has_more:!!result.next,scope:'matches from this bounded scan only; grouped occurrences'}},result.rows,format);setError('');
     }catch(e){setError(actionError(e));}}}>Export matches {format.toUpperCase()}</Button>)}</div>
