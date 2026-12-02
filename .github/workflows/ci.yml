@@ -45,6 +45,10 @@ jobs:
       - run: pnpm test:browser
       - name: LuCI control center browser fixtures
         run: node tests/router/luci-browser.cjs
+      - name: Native LuCI offline health and accessibility fixtures
+        run: node tests/browser/luci-native-health.cjs
+      - name: Native LuCI cadence, binding and recovery fixtures
+        run: node tests/browser/luci-presets.cjs
       - name: V2 embedded database and targeted tests
         run: pnpm test:v2
       - name: Install native PostgreSQL 17 test binaries
