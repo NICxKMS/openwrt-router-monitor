@@ -19,13 +19,13 @@ function rows(v:VerifiedPage){
  }
  return <div className="table-wrap" role="region" aria-label="Original V1 records scroll area" tabIndex={0}><table aria-label="Original V1 records"><thead><tr>{fields.map(key=><th scope="col" key={key}>{key==='object'?'Private diagnostic object metadata':fieldLabels[key]??key}</th>)}</tr></thead><tbody>{v.page.rows.map((row,i)=><tr key={i}>{fields.map(key=><td key={key}>{value(row,key)}</td>)}</tr>)}</tbody></table></div>;
 }
-export default function V2LegacyArchive({owner,device}:{owner:string;device:string}){
+export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;device:string;onFrozenAt?:(value:string|null)=>void}){
  const [root,setRoot]=useState<VerifiedManifest|null>(null),[page,setPage]=useState<VerifiedPage|null>(null),[section,setSection]=useState<ArchiveSection>('daily'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[offset,setOffset]=useState(0),[exportDone,setExportDone]=useState(false);
  const running=useRef<AbortController|null>(null);
  useEffect(()=>()=>{running.current?.abort();running.current=null;},[]);
  useEffect(()=>{const hide=()=>{if(document.visibilityState!=='visible')running.current?.abort();};document.addEventListener('visibilitychange',hide);return()=>document.removeEventListener('visibilitychange',hide);},[]);
  const base=archivePath(device);
- function clear(){setRoot(null);setPage(null);setOffset(0);setExportDone(false);setNotice('');}
+ function clear(){onFrozenAt?.(null);setRoot(null);setPage(null);setOffset(0);setExportDone(false);setNotice('');}
  async function run(work:(signal:AbortSignal)=>Promise<void>){
   if(running.current)return;
   const c=new AbortController();running.current=c;setBusy(true);setError('');setNotice('');
@@ -38,7 +38,7 @@ export default function V2LegacyArchive({owner,device}:{owner:string;device:stri
  async function read(x:VerifiedManifest,s:ArchiveSection,index:number,signal:AbortSignal){
   const v=await verifiedPage(await archiveGet(owner,archivePagePath(x,s,index),signal),x,s,index);signal.throwIfAborted();return v;
  }
- function open(){clear();void run(async signal=>{const x=await load(signal);setSection('daily');setRoot(x);});}
+ function open(){clear();void run(async signal=>{const x=await load(signal);setSection('daily');setRoot(x);onFrozenAt?.(x.manifest.frozen_at);});}
  function navigate(s:ArchiveSection,index:number){if(!root)return;setPage(null);setSection(s);void run(async signal=>setPage(await read(root,s,index,signal)));}
  function exportPart(){if(!root)return;void run(async signal=>{
   // Recheck current authenticated association before every explicit export.

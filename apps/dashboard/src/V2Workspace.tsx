@@ -24,6 +24,10 @@ const Alerts=lazy(()=>import('./components/V2Alerts'));
 const V2HistoryErase=lazy(()=>import('./components/V2HistoryErase'));
 const V2DeviceErase=lazy(()=>import('./components/V2DeviceErase'));
 const History=lazy(()=>import('./components/V2History'));
+function UsagePage({owner,device,refresh,manualRefresh}:{owner:string;device:string;refresh:number;manualRefresh:number}){
+ const [frozenAt,setFrozenAt]=useState<string|null>(null);
+ return <div className="stack"><V2MonthlyUsage deviceId={device} refreshBucket={refresh} manualRefreshBucket={manualRefresh} archiveFrozenAt={frozenAt}/><Suspense fallback={<p role="status">Loading archive controls…</p>}><V2LegacyArchive owner={owner} device={device} onFrozenAt={setFrozenAt}/></Suspense></div>;
+}
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const db2=()=>db!.schema('monitor_v2');
 type Device={id:string;name:string};
@@ -283,7 +287,7 @@ export default function V2Workspace({session}:{session:Session}){
     {page==='Overview'&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone}/>}
     {page==='History'&&<History id={id} ownerId={session.user.id} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Logs'&&<History id={id} ownerId={session.user.id} events manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
-    {page==='Usage'&&<div className="stack"><V2MonthlyUsage deviceId={id} refreshBucket={refresh} manualRefreshBucket={manualRefresh}/><Suspense fallback={<p role="status">Loading archive controls…</p>}><V2LegacyArchive key={session.user.id+':'+id} owner={session.user.id} device={id}/></Suspense></div>}
+    {page==='Usage'&&<UsagePage key={session.user.id+':'+id} owner={session.user.id} device={id} refresh={refresh} manualRefresh={manualRefresh}/>}
     {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
     {page==='Alerts'&&<Alerts key={id} id={id} refresh={refresh}/>}
    </div>}

@@ -586,6 +586,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
  await expect(legacy.getByText(/Effective timezone with as-of historical import accounting/)).toBeVisible();
  expect(archiveReads).toBe(1); // root only, no prefetch
+ const cutover=page.getByRole('region',{name:'V1 to V2 cutover context'});
+ await expect(cutover).toContainText('Selected period ends at or before the V1 frozen boundary.');
+ await expect(cutover).toContainText('first trusted V2 interval and any gap at cutover are not reported');
+
  await expect(legacy.getByText(/2026-12-02T08:23:28.797313/)).toBeVisible();
  await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('buckets');
  await expect(legacy.getByText(/known empty/)).toBeVisible();expect(archiveReads).toBe(1);
@@ -619,6 +623,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await legacy.getByRole('button',{name:'Read first archive page'}).click();
  await expect(legacy.getByRole('alert')).toContainText('Archive verification failed');
  await expect(legacy.getByRole('table')).toHaveCount(0);
+ await expect(cutover).toHaveCount(0);
  archiveMode='ok';
  await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
  await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
@@ -626,6 +631,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await legacy.getByRole('button',{name:'Read first archive page'}).click();
  await expect(legacy.getByRole('alert')).toContainText('no longer authorized');
  await expect(legacy.getByText(/V1 frozen boundary/)).toHaveCount(0);
+ await expect(cutover).toHaveCount(0);
  await expect(legacy.getByText('fixture_private_body')).toHaveCount(0);
  archiveMode='ok';
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();

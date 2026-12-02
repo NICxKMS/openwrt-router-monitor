@@ -3,6 +3,7 @@
 import {afterEach,describe,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
 import {V2MonthlyUsage,decimalGB,reportedHours} from './V2MonthlyUsage';
+import {freezeRelation} from '../lib/v2-cutover';
 import {ownerApi} from '../lib/client';
 import {downloadV2Export} from '../lib/v2-export';
 vi.mock('../lib/v2-export',()=>({downloadV2Export:vi.fn()}));
@@ -183,4 +184,29 @@ it('rejects a wrong-device catalog and an out-of-order continuation',async()=>{
  fireEvent.click(screen.getByRole('button',{name:'Next identities'}));
  await screen.findByText('Unexpected billing catalog device or continuation');
  expect(screen.queryByRole('button',{name:'View ledger '+scopeA})).toBeNull();
+});
+
+it('compares original UTC fractional seconds and end-exclusive periods',()=>{
+ expect(freezeRelation('2026-12-02 08:38:41.610944+00','2026-12-01T00:00:00Z','2027-01-01T00:00:00Z')).toBe('crosses');
+ expect(freezeRelation('2026-12-02T08:38:41.610944+00:00','2026-12-02T08:38:41.610943Z','2026-12-02T08:38:41.610944Z')).toBe('before_or_ends_at');
+ expect(freezeRelation('2026-12-02T08:38:41.610944Z','2026-12-02T14:08:41.610944+05:30','2026-12-02T14:08:41.610945+05:30')).toBe('at_or_after');
+ expect(freezeRelation('invalid','2026-12-01T00:00:00Z','2027-01-01T00:00:00Z')).toBe('unknown');
+});
+it('keeps the exact V2 ledger and unallocated bytes separate from verified archive context',async()=>{
+ const witness={...usage,rx_bytes_exact:'9007199254740993',tx_bytes_exact:'0',unallocated_all_retained:{rx_bytes:'321',tx_bytes:null}};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),start_date:'2026-12-01',end_date:'2027-01-01',start_at:'2026-12-01T00:00:00Z',end_at:'2027-01-01T00:00:00Z',current:witness});
+ const frozen='2026-12-02 08:38:41.610944+00';
+ const {rerender}=render(<V2MonthlyUsage deviceId={device} refreshBucket={0} archiveFrozenAt={frozen}/>);
+ await screen.findByText(/Selected period crosses the V1 frozen boundary/);
+ expect(screen.getByText('9007199254740993 B (exact)')).toBeTruthy();
+ expect(screen.getByText(/321 B exact/)).toBeTruthy();
+ expect(screen.getByText(/first trusted V2 interval and any gap at cutover are not reported/)).toBeTruthy();
+ const calls=vi.mocked(ownerApi).mock.calls.length;
+ fireEvent.click(screen.getByRole('button',{name:'Export usage JSON'}));
+ const args=vi.mocked(downloadV2Export).mock.calls.at(-1)!;
+ expect(args[0].metadata.legacy_archive_context).toMatchObject({frozen_at:frozen,selected_period_relation:'crosses'});
+ expect(args[1][0]).toMatchObject({rx_bytes_exact:'9007199254740993',tx_bytes_exact:'0',unallocated_all_retained:{rx_bytes:'321',tx_bytes:null}});
+ rerender(<V2MonthlyUsage deviceId={device} refreshBucket={0} archiveFrozenAt={null}/>);
+ expect(screen.queryByRole('region',{name:'V1 to V2 cutover context'})).toBeNull();
+ expect(vi.mocked(ownerApi).mock.calls.length).toBe(calls);
 });
