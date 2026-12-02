@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check independent signed monitor APKs against an exact local firmware feed."""
 import argparse
+import os
+import stat
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +13,53 @@ import tempfile
 def metadata(binary, package):
     result = subprocess.check_output([str(binary), "adbdump", str(package)], text=True)
     return dict(re.findall(r"^  (name|version|arch): (.+)$", result, re.M))
+
+
+NATIVE_BINARIES = ("nicx-daemon", "nicx-capture", "nicx-http")
+
+
+def validate_elf(report, name):
+    """Check the actual stripped ELF, not just APK architecture metadata."""
+    def has(pattern):
+        return re.search(pattern, report, re.M) is not None
+    if not (has(r"^\s*Class:\s+ELF64\s*$")
+            and has(r"^\s*Data:.*little endian\s*$")
+            and has(r"^\s*Machine:\s+AArch64\s*$")
+            and has(r"^\s*Type:\s+DYN\b")
+            and has(r"^\s*\[Requesting program interpreter: /lib/ld-musl-aarch64\.so\.1\]\s*$")
+            and has(r"^\s*GNU_RELRO\s+")
+            and has(r"^\s*GNU_STACK\s+(?:0x[0-9a-fA-F]+\s+){5}RW\s+0x[0-9a-fA-F]+\s*$")
+            and has(r"\(FLAGS_1\)\s+Flags:.*\bPIE\b")
+            and (has(r"\(BIND_NOW\)") or has(r"\(FLAGS(?:_1)?\).*\b(?:NOW|BIND_NOW)\b"))):
+        raise ValueError(f"Native executable has incorrect ABI or hardening: {name}")
+    if has(r"\((?:RPATH|RUNPATH|TEXTREL)\)") or has(r"\(FLAGS\).*\bTEXTREL\b"):
+        raise ValueError(f"Unexpected runtime search path or text relocation: {name}")
+    needed = re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]\n]+)\]", report)
+    if not needed or len(needed) != len(set(needed)) or any(
+            not re.fullmatch(r"lib[A-Za-z0-9_+.-]+\.so(?:\.[A-Za-z0-9_+.-]+)?", lib)
+            for lib in needed):
+        raise ValueError(f"Missing or unsafe dynamic dependencies: {name}")
+    return needed
+
+
+def inspect_native_package(binary, keys, package, destination):
+    destination.mkdir()
+    subprocess.run([str(binary), "--network=no", "--keys-dir", str(keys), "extract",
+                    "--no-chown", "--destination", str(destination), str(package)], check=True)
+    directory = destination / "usr/lib/nicx-telemetry"
+    # Never follow a package-provided symlink outside the private extraction root.
+    for part in (destination / "usr", destination / "usr/lib", directory):
+        if not stat.S_ISDIR(part.lstat().st_mode):
+            raise ValueError("Native executable directory is not a regular directory")
+    for name in NATIVE_BINARIES:
+        path = directory / name
+        mode = path.lstat().st_mode
+        if not stat.S_ISREG(mode) or not mode & stat.S_IXUSR or mode & (stat.S_ISUID | stat.S_ISGID):
+            raise ValueError(f"Native executable missing or unsafe mode: {name}")
+        report = subprocess.check_output(["readelf", "-W", "-h", "-l", "-d", str(path)],
+                                         text=True, env={**os.environ, "LC_ALL": "C"})
+        needed = validate_elf(report, name)
+        print(f"Native ELF verified: {name}; NEEDED {', '.join(needed)}", flush=True)
 
 
 def main():
@@ -51,6 +100,12 @@ def main():
                          "Expected matching V2 target agent and noarch LuCI APK pair")
         if args.legacy_rollback:
             print("LEGACY ROLLBACK ONLY: this does not establish native V2 acceptance.", flush=True)
+        else:
+            agent = next(package for package, meta in zip(packages, info) if meta["name"] == "nicx-telemetry")
+            try:
+                inspect_native_package(binary, keys, agent, Path(temporary, "native-package"))
+            except (ValueError, OSError) as error:
+                parser.error(str(error))
         base = [str(binary), "--root", str(root), "--usermode", "--no-cache", "--network=no",
                 "--repositories-file", "/dev/null", "--keys-dir", str(keys), "--arch", "aarch64_cortex-a53"]
         if not args.installed_base_only:

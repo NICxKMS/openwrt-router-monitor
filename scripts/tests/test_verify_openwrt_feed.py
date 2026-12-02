@@ -35,6 +35,7 @@ class VerifyFeedTest(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(name)
         self.commands = []
+        self.inspections = []
 
     def run_command(self, args, *, check):
         self.assertTrue(check)
@@ -60,6 +61,7 @@ class VerifyFeedTest(unittest.TestCase):
                     "version": version, "arch": agent_arch if package == self.agent else luci_arch}
         output = io.StringIO()
         with patch.object(sys, "argv", args), patch.object(verifier, "metadata", metadata), \
+             patch.object(verifier, "inspect_native_package", side_effect=lambda *a: self.inspections.append(a)), \
              patch.object(verifier.subprocess, "run", side_effect=run or self.run_command), \
              contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
             verifier.main()
@@ -74,12 +76,15 @@ class VerifyFeedTest(unittest.TestCase):
     def test_native_agent_and_noarch_luci(self):
         self.invoke(agent_arch="aarch64_cortex-a53")
         self.assertTrue(any("--scripts=no" in c for c in self.commands))
+        self.assertEqual(len(self.inspections), 1)
+        self.assertEqual(self.inspections[0][2], self.agent)
 
     def test_legacy_rollback_requires_explicit_mode(self):
         with self.assertRaises(SystemExit):
             self.invoke(agent_arch="noarch", version="1.1.0_beta4-r1")
         output = self.invoke("--legacy-rollback", agent_arch="noarch", version="1.1.0_beta4-r1")
         self.assertIn("LEGACY ROLLBACK ONLY", output)
+        self.assertEqual(self.inspections, [])
         with self.assertRaises(SystemExit):
             self.invoke("--legacy-rollback")
         with self.assertRaises(SystemExit):
@@ -116,3 +121,59 @@ class VerifyFeedTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.invoke("--installed-root", str(self.base), "--installed-base-only")
         self.assertFalse(any("--simulate" in c for c in self.commands))
+
+
+class NativeElfTest(unittest.TestCase):
+    GOOD = """
+  Class: ELF64
+  Data: 2's complement, little endian
+  Type: DYN (Position-Independent Executable file)
+  Machine: AArch64
+      [Requesting program interpreter: /lib/ld-musl-aarch64.so.1]
+  GNU_STACK 0x000000 0x000000 0x000000 0x000000 0x000000 RW 0x10
+  GNU_RELRO 0x000000 0x000000 0x000000 0x000000 0x000000 R 0x1
+ 0x0000000000000001 (NEEDED) Shared library: [libc.so]
+ 0x0000000000000018 (BIND_NOW)
+ 0x000000006ffffffb (FLAGS_1) Flags: NOW PIE
+"""
+
+    def test_valid_stripped_native_elf(self):
+        self.assertEqual(verifier.validate_elf(self.GOOD, "nicx-daemon"), ["libc.so"])
+
+    def test_unsafe_or_wrong_native_elf(self):
+        for old, new in (
+            ("ELF64", "ELF32"), ("little endian", "big endian"),
+            ("AArch64", "Advanced Micro Devices X86-64"),
+            ("Type: DYN", "Type: EXEC"),
+            ("ld-musl-aarch64.so.1", "ld-linux-aarch64.so.1"),
+            ("GNU_RELRO", "LOAD"), (" RW 0x10", " RWE 0x10"),
+            ("GNU_STACK", "LOAD"), ("NOW PIE", "NOW"),
+            ("(BIND_NOW)", "(DEBUG)"),
+            ("[libc.so]", "[/tmp/libc.so]"),
+            ("(NEEDED)", "(DEBUG)"),
+        ):
+            report = self.GOOD.replace(old, new)
+            if old == "(BIND_NOW)":
+                report = report.replace("NOW PIE", "PIE")
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verifier.validate_elf(report, "nicx-daemon")
+        for line in ("(RPATH) Library rpath: [/tmp]", "(RUNPATH) Library runpath: [/tmp]", "(TEXTREL)"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                verifier.validate_elf(self.GOOD + line, "nicx-daemon")
+
+    def test_missing_unsafe_executable_and_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            def extract(args, *, check):
+                directory = Path(args[args.index("--destination") + 1]) / "usr/lib/nicx-telemetry"
+                directory.mkdir(parents=True)
+                for name in verifier.NATIVE_BINARIES:
+                    path = directory / name
+                    path.write_text("fixture")
+                    path.chmod(0o755)
+                (directory / "nicx-http").unlink()
+                (directory / "nicx-http").symlink_to("/bin/true")
+            with patch.object(verifier.subprocess, "run", side_effect=extract), \
+                 patch.object(verifier.subprocess, "check_output", return_value=self.GOOD):
+                with self.assertRaises(ValueError):
+                    verifier.inspect_native_package(folder/"apk", folder/"keys", folder/"agent", folder/"out")
