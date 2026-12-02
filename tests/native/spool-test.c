@@ -3,6 +3,7 @@
 #include "core-wire.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <linux/falloc.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,9 @@ int main(void){
     assert(nv_spool_seal(&q,batch1,60000,false,128)==NV_SPOOL_STORED);
     char body[NV_BATCH_BYTES],again[NV_BATCH_BYTES];size_t len,alen;
     assert(nv_spool_read_pending(&q,body,sizeof body,&len));
+    int bodyfd=nv_spool_open_pending(&q);
+    assert(bodyfd>=0&&(fcntl(bodyfd,F_GETFL)&O_ACCMODE)==O_RDONLY);
+    assert(read(bodyfd,again,len)==(ssize_t)len&&!memcmp(body,again,len)&&!close(bodyfd));
     assert(nv_spool_seal(&q,batch2,200000,true,1)==NV_SPOOL_STORED);
     assert(nv_spool_read_pending(&q,again,sizeof again,&alen)&&len==alen&&!memcmp(body,again,len));
     // Real spool envelope will be validated by the shared TS batch schema.
@@ -79,6 +83,12 @@ int main(void){
     assert(pwrite(pending,&damaged,1,0)==1);
     assert(!nv_spool_open(&q,d,device,boot,producer,false));
     assert(pwrite(pending,&original,1,0)==1&&!close(pending));
+    // Even unchanged logical length/CRC must not hide preallocated tmpfs pages.
+    int over=openat(d,"pending-body",O_RDWR|O_CLOEXEC);assert(over>=0);
+    off_t page=(off_t)q.page,beyond=2*page;
+    assert(!fallocate(over,FALLOC_FL_KEEP_SIZE,beyond,page));
+    assert(!nv_spool_open(&q,d,device,boot,producer,false));
+    assert(!fallocate(over,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,beyond,page)&&!close(over));
     // A fresh connection must replay exact bytes, not rebuild the batch.
     assert(nv_spool_open(&q,d,device,boot,producer,false));
     assert(nv_spool_read_pending(&q,again,sizeof again,&alen)&&alen==len&&!memcmp(body,again,len));
@@ -99,6 +109,9 @@ int main(void){
     size_t reserved=NV_SPOOL_RESERVE/q.page;
     for(size_t i=0;i<reserved;i++)assert(critical(&q,130000+i)==NV_SPOOL_STORED);
     assert(nv_spool_allocated(&q)==NV_SPOOL_BYTES);
+    // Verify a corrupt unpinned item cannot publish a partially streamed body.
+    // Existing pending bytes must remain readable under full queue pressure.
+    assert(nv_spool_audit(&q)&&nv_spool_read_pending(&q,again,sizeof again,&alen));
     assert(memory(&q,4+pages+9,140000,180000)==NV_SPOOL_STORED);
     assert(q.state.loss[1][NV_EVICTED]==11&&q.state.item[0].pinned);
     // Interrupted event reservation cannot be reused.
@@ -126,6 +139,20 @@ int main(void){
     assert(nv_spool_privacy_purge(&q,1u<<19));
     assert(q.state.count==pages-1&&q.state.loss[19][NV_PRIVACY]==reserved);
 
+    // Corrupt the first retained item after admission. Streaming seal must
+    // never publish a partial batch or mutate the durable unpinned queue.
+    char victim[32];assert(q.state.count>0);
+    int vlen=snprintf(victim,sizeof victim,"i%02u-%016" PRIu64,q.state.item[0].code,q.state.item[0].seq);
+    assert(vlen==20);
+    int itemfd=openat(d,victim,O_RDWR|O_CLOEXEC);assert(itemfd>=0);
+    unsigned char saved;assert(pread(itemfd,&saved,1,0)==1);
+    unsigned char altered=(unsigned char)(saved^1u);assert(pwrite(itemfd,&altered,1,0)==1);
+    size_t retained=q.state.count;
+    assert(nv_spool_seal(&q,batch1,200000,false,128)==NV_SPOOL_ERROR);
+    assert(q.poisoned&&!q.state.pending&&q.state.count==retained&&faccessat(d,"pending-body",F_OK,0)<0);
+    assert(pwrite(itemfd,&saved,1,0)==1&&!close(itemfd));
+    nv_spool_close(&q);assert(nv_spool_open(&q,d,device,boot,producer,false));
+    assert(q.state.count==retained&&!q.state.pending);
     // Explicitly reject new producer creation on nonempty state.
     nv_spool_close(&q);assert(!nv_spool_open(&q,d,device,boot,producer,true));
     // Corruption fails closed instead of deleting retained data.

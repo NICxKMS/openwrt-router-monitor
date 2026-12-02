@@ -174,9 +174,21 @@ int main(int argc,char **argv){
         free(scratch);return ok&&reply(&result,sizeof result)?0:1;
     }
 #ifndef NV_CAPTURE_NO_UBUS
-    if(argc==4&&!strcmp(argv[1],"traffic")){
+    if(argc>=4&&!strcmp(argv[1],"traffic")){
+        struct nv_uplink_config config={0};
+        if(argc!=4){
+            if(argc<5||argc>5+2*NV_UPLINK_MAX||strcmp(argv[4],"--scopes")||(argc-5)%2)return 2;
+            config.enabled=true;config.count=(size_t)(argc-5)/2;
+            for(size_t i=0;i<config.count;i++){
+                struct nv_uplink_scope *row=&config.scopes[i];
+                if(strlen(argv[5+2*i])>=sizeof row->interface||strlen(argv[6+2*i])>=sizeof row->id)return 2;
+                memcpy(row->interface,argv[5+2*i],strlen(argv[5+2*i])+1);
+                memcpy(row->id,argv[6+2*i],strlen(argv[6+2*i])+1);
+            }
+        }
+        if(!nv_uplink_config_valid(&config))return 2;
         int fd=directory(argv[3]);struct nv_links links={0};
-        bool ok=nv_discover_links(argv[2],fd,&links);
+        bool ok=nv_discover_scoped_links(argv[2],fd,&config,&links);
         if(fd>=0)close(fd);
         return ok&&reply(&links,sizeof links)?0:1;
     }

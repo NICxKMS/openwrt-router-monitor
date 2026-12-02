@@ -10,8 +10,8 @@ var status = rpc.declare({ object: 'nicx.telemetry', method: 'status', expect: {
 var test = rpc.declare({ object: 'nicx.telemetry', method: 'test', expect: {} });
 var enroll = rpc.declare({ object: 'nicx.telemetry', method: 'enroll', params: ['endpoint', 'enrollment_token', 'name', 'protocol_version'], expect: {} });
 var snapshot = rpc.declare({ object: 'nicx.telemetry', method: 'snapshot', params: ['kind'], expect: {} });
-var bindV2 = rpc.declare({ object: 'nicx.telemetry', method: 'bind_v2', params: ['endpoint', 'device_id', 'token'], expect: {} });
-var recoverV2 = rpc.declare({ object: 'nicx.telemetry', method: 'recover_v2', expect: {} });
+var bindV2 = rpc.declare({ object: 'nicx.telemetry', method: 'bind_v2', params: ['endpoint', 'device_id', 'token', 'replace_device_id'], expect: {} });
+var recoverV2 = rpc.declare({ object: 'nicx.telemetry', method: 'recover_v2', params: ['replace_device_id'], expect: {} });
 var setToken = rpc.declare({ object: 'nicx.telemetry', method: 'set_token', params: ['token'], expect: {} });
 var restart = rpc.declare({ object: 'nicx.telemetry', method: 'restart', expect: {} });
 
@@ -35,7 +35,8 @@ function actionError(error) {
         rate_limited: _('Server rate or storage limit reached; retrying with backoff.'),
         transport_failed: _('Upload transport failed; retrying without changing the pending body.'),
         v2_use_dashboard_diagnostics: _('For V2, request snapshots from the dashboard after enabling local consent.'),
-        v2_binding_recovery_required: _('The verified credential was saved but configuration was not committed. Use Recover saved V2 binding; do not create another device.'),
+        v2_binding_recovery_required: _('The verified credential was saved but configuration was not committed. Use Recover saved V2 binding; if replacing a predecessor, use the explicit replacement recovery with the same predecessor ID. Do not create another device.'),
+        v2_active_scope_conflict: _('The retained native producer journal does not match this connection, or its identity cannot be verified. Keep the journal. Recover or rotate the existing device binding if it matches; a different identity requires the explicit disabled-telemetry replacement workflow below after reviewing the migration. Do not delete local state or keep retrying enrollment.'),
         v2_binding_unavailable: _('No usable saved V2 binding. Rotate the selected device token in the dashboard and use Bind existing V2 device.'),
         v2_binding_verification_failed: _('V2 credential verification failed. Check the origin, device ID and replacement token. Nothing was changed.'),
         local_log_consent_changed: _('Private log upload was stopped after saved logging consent changed.'),
@@ -60,6 +61,12 @@ function actionError(error) {
         request_unconfirmed: _('The router did not confirm this action. Check the connection and status before trying again.'),
         authentication_rejected: _('Credentials were rejected. Check the saved connection or replace the rotated credential.'),
         credentials_unavailable: _('The device credential is missing or has unsafe permissions. Repair it before retrying.'),
+        credential_unavailable: _('The native agent cannot read a usable saved credential. Recover or bind the existing device before retrying.'),
+        configuration_invalid: _('The native agent rejected its configuration. Check saved stream schedules and connection settings.'),
+        local_authorization_unavailable: _('The native agent cannot confirm local upload permission. Check saved settings; no private data should be sent without permission.'),
+        native_runtime_failed: _('The native agent reported a runtime failure. Check local status and service logs before restarting.'),
+        upload_backoff: _('The native uploader is backing off after an unsuccessful request. The last receipt is not a new acknowledgment.'),
+        transport_local_failure: _('The native transport could not complete the local upload operation. Check status and saved connection.'),
         upload_failed: _('The upload connection failed. Waiting for the scheduled retry.'),
         server_rate_limited: _('The server requested a pause. Waiting for the scheduled retry.'),
         diagnostic_receipt_unconfirmed: _('The server has not confirmed that this snapshot was stored. Waiting to retry.'),
@@ -130,6 +137,7 @@ function ageText(seconds) {
     if(seconds<3600)return _('%s min ago').format(Math.floor(seconds/60));
     return _('%s h ago').format(Math.floor(seconds/3600));
 }
+function validDeviceId(value) { return typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value); }
 function validOrigin(value) {
     return typeof value==='string'&&value.length<=253&&/^https:\/\/[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z][a-zA-Z0-9.-]*$/.test(value)&&value.indexOf('..')<0&&value.indexOf('localhost')<0;
 }
@@ -150,12 +158,13 @@ function healthState(s,config) {
     var age=now!==null&&success!==null&&now>=success?now-success:null;
     var cadence=finite(s.effective_upload_interval)||60;
     if(now!==null&&stamp!==null&&!fresh)return {tone:'warn',title:_('Agent status is stale'),detail:_('The last local status update is old. Upload health cannot be confirmed.'),age:age};
-    if(s.last_error==='authentication_rejected'||s.last_error==='credentials_unavailable')return {tone:'bad',title:_('Credential attention required'),detail:actionError(s.last_error),age:age};
+    if(['authentication_rejected','credentials_unavailable','credential_unavailable','credentials_rejected'].indexOf(s.last_error)>=0)return {tone:'bad',title:_('Credential attention required'),detail:actionError(s.last_error),age:age};
+    if(s.emergency_protection===true)return {tone:'warn',title:_('Emergency protection active'),detail:_('Collection is constrained by severe system pressure. Check router resources; configured schedules are not guaranteed.'),age:age};
     if(s.last_error)return {tone:'warn',title:_('Upload needs attention'),detail:actionError(s.last_error),age:age};
     if(age!==null&&age>Math.max(90,cadence*3+30))return {tone:'warn',title:_('Uploads are overdue'),detail:_('The last acknowledged upload is older than expected. Test the saved connection.'),age:age};
     var queue=finite(s.queue_bytes),capacity=finite(s.queue_limit_bytes);
-    if(queue!==null&&capacity>0&&queue/capacity>=0.8)return {tone:'warn',title:_('Upload buffer under pressure'),detail:_('The RAM queue is at least 80% full. Check upload health before increasing collection frequency.'),age:age};
-    if(s.adaptive_sampling)return {tone:'warn',title:_('Collection reduced'),detail:_('Adaptive protection is active: %s').format(s.pressure_reason||_('system pressure')),age:age};
+    if(queue!==null&&capacity>0&&queue/capacity>=0.8)return {tone:'warn',title:_('Upload buffer under pressure'),detail:s.native===true?_('Allocated spool is at least 80% of its limit. Allocation is not a pending-record count.'):_('The RAM queue is at least 80% full. Check upload health before increasing collection frequency.'),age:age};
+    if(s.adaptive_sampling===true)return {tone:'warn',title:_('Collection reduced'),detail:_('Adaptive protection is active: %s').format(s.pressure_reason||_('system pressure')),age:age};
     if(!fresh)return {tone:'unknown',title:_('Agent running · freshness unverified'),detail:_('This agent does not provide a current status timestamp. Test the saved connection to check authentication.'),age:age};
     if(s.clock_synced===false)return {tone:'warn',title:_('Router clock unverified'),detail:_('Upload timestamps may be unavailable until the router synchronizes its clock.'),age:age};
     if(age!==null&&(s.protocol_version===2||finite(s.successful_uploads)>0))return {tone:'good',title:_('Recent acknowledged upload'),detail:_('The monitoring server acknowledged a recent upload.'),age:age};
@@ -171,18 +180,77 @@ function scopeStatusFields(s) {
     return {queueMaintenance:s.queue_maintenance_failed==null?'—':s.queue_maintenance_failed?_('Admission paused; retrying queue maintenance'):_('Normal'),
         scopeDiscard:d?[d.queue_records,d.pending_batch,d.log_spool_files,d.diagnostic_state].map(function(v){return v==null?'—':String(v);}).join(' / '):'—'};
 }
+// Fixed registry; never trust an arbitrary number of RPC properties.
+function nativeHealthRows(s) {
+    var now=finite(s.router_uptime_s),stamp=finite(s.status_uptime_s);
+    function integer(v){var n=finite(v);return n!==null&&Number.isSafeInteger(n)?n:null;}
+    function seconds(v){return v===null?'—':v+' s';}
+    function ms(v){return v===null?'—':v+' ms';}
+    function own(obj,key){return obj&&typeof obj==='object'&&Object.prototype.hasOwnProperty.call(obj,key)?obj[key]:null;}
+    return v2ScheduleRows.map(function(row){
+        var name=row[0],p=own(s.applied_policies,name),a=own(s.collector_attempts,name);
+        var mode=p&&p.mode, sample=integer(p&&p.sample_s),publish=integer(p&&p.publish_s),points=integer(p&&p.points);
+        var applied=!p||typeof p.enabled!=='boolean'?_('Unknown'):!p.enabled?_('Disabled'):
+            publish===null||publish<15||publish>3600?_('Unknown'):
+            mode==='count'&&points!==null&&points>0&&points<=720? _('%s points / %s s').format(points,publish):
+            mode==='interval'&&sample!==null&&sample>=row[3]&&sample<=row[4]?_('Sample %s; publish %s').format(seconds(sample),seconds(publish)):_('Unknown');
+        var finished=integer(a&&a.finished_ms);
+        // Check against capture time, not the browser's aged extrapolation.
+        var valid=!!a&&finished!==null&&stamp!==null&&finished<=stamp*1000&&now!==null&&now>=stamp;
+        var age=valid?ageText(Math.max(0,now-finished/1000)):_('Unknown');
+        return {name:name.replace(/_/g,' '),applied:applied,attempt:age,lag:valid?ms(integer(a.lag_ms)):'—',
+            duration:valid?ms(integer(a.duration_ms)):'—',publication:valid&&typeof a.published==='boolean'?(a.published?_('Published'):_('Not published')):_('Unknown'),
+            uncertainty:Array.isArray(s.uncertain_streams)?(s.uncertain_streams.indexOf(name)>=0?_('Reported'):_('Not reported')):_('Unknown')};
+    });
+}
+function makeNativeHealthPanel(){
+    var summary=E('p',{'class':'nicx-muted'},''), freshness=E('p',{'class':'nicx-muted'},''),queue=E('p',{'class':'nicx-muted'},'');
+    var keys=['name','applied','attempt','lag','duration','publication','uncertainty'];
+    var labels=[_('Stream'),_('Applied schedule'),_('Last attempt'),_('Scheduling lag'),_('Run duration'),_('Attempt outcome'),_('Gap uncertainty')];
+    var cells=v2ScheduleRows.map(function(row){
+        return keys.map(function(key){return E(key==='name'?'th':'td',key==='name'?{'scope':'row'}:{},'—');});
+    });
+    var table=E('table',{'class':'nicx-native-table'},[
+        E('caption',{},_('Last reported native stream schedules and attempts')),
+        E('thead',{},[E('tr',{},labels.map(function(label){return E('th',{'scope':'col'},label);}))]),
+        E('tbody',{},cells.map(function(row){return E('tr',{},row);}))
+    ]);
+    var details=E('details',{'class':'nicx-details'},[E('summary',{},_('Applied native schedules and collector timing')),summary,freshness,queue,
+        E('p',{'class':'nicx-muted'},_('Applied policy is reported by the agent, not inferred from saved form settings. Attempts are measured at the last local status update; publication means the collector published locally, not a server receipt. Uncertainty is not a count of lost records.')),
+        E('div',{'class':'nicx-native-table-scroll','role':'region','aria-label':_('Native collector schedule table'),'tabindex':'0'},[table])]);
+    details.hidden=true;
+    function set(node,value){if(node.textContent!==value)node.textContent=value;}
+    function update(s){
+        details.hidden=!(s&&s.protocol_version===2&&s.native===true);
+        if(details.hidden)return;
+        var rev=finite(s.policy_revision),now=finite(s.router_uptime_s),stamp=finite(s.status_uptime_s);
+        var fresh=s.running===true&&now!==null&&stamp!==null&&now>=stamp&&now-stamp<=35;
+        var encoding=s.last_receipt_encoding==='gzip'?_('gzip'):s.last_receipt_encoding==='plain'?_('plain'):_('Unknown');
+        var http=finite(s.last_http),httpLabel=http!==null&&http>=100&&http<=599?String(http):_('Unknown');
+        function bool(v){return v===true?_('Yes'):v===false?_('No'):_('Unknown');}
+        set(summary,_('Applied revision: %s · Last HTTP response: %s · Last acknowledged encoding: %s').format(rev!==null&&Number.isSafeInteger(rev)?rev:_('Unknown'),httpLabel,encoding));
+        set(freshness,(fresh?_('Last local status is recent. '):_('Retained or stale status; not live. '))+_('Emergency protection: %s · Session gap uncertainty: %s · Log reader backlog discard uncertainty: %s').format(bool(s.emergency_protection),bool(s.session_gap_uncertain),bool(s.reader_backlog_discard_uncertain)));
+        var count=s.queue_record_count,oldest=s.queue_oldest_age_ms;
+        var countKnown=Number.isSafeInteger(count)&&count>=0&&count<=128;
+        var ageKnown=countKnown&&count>0&&Number.isSafeInteger(oldest)&&oldest>=0&&stamp!==null&&oldest<=stamp*1000;
+        set(queue,_('Last captured queue: %s · Oldest record at capture: %s. Count includes pinned records; not inferred from allocation.').format(
+            countKnown?_('%s records').format(count):_('Unknown'),ageKnown?_('%s ms').format(oldest):_('Unknown')));
+        nativeHealthRows(s).forEach(function(row,i){keys.forEach(function(key,j){set(cells[i][j],row[key]);});});
+    }
+    return {node:details,update:update,unavailable:function(){if(!details.hidden)set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live.'));}};
+}
 function makeStatusPanel(initial,config) {
     var title=E('h3',{},''), detail=E('p',{},''), freshness=E('p',{'class':'nicx-muted'},''), serviceState=E('p',{'class':'nicx-muted nicx-service-state'},'');
     var banner=E('div',{'class':'nicx-health'},[serviceState,E('div',{'role':'status','aria-live':'polite'},[title,detail]),freshness]);
-    var labels={stateBudget:_('V2 state allocation / target'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations'),last:_('Last acknowledged upload'),queue:_('RAM queue'),sample:_('Effective sample interval'),upload:_('Effective upload interval'),drops:_('Dropped items / log occurrences'),queueMaintenance:_('Queue maintenance'),scopeDiscard:_('Last scope discard: queue records / pending batch / log files / diagnostic state'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
+    var labels={stateBudget:_('Local state allocation / configured limit (subset)'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations'),last:_('Last acknowledged upload'),queue:_('RAM queue'),sample:_('Effective sample interval'),upload:_('Effective upload interval'),drops:_('Dropped items / log occurrences'),queueMaintenance:_('Queue maintenance'),scopeDiscard:_('Last scope discard: queue records / pending batch / log files / diagnostic state'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
     var cells={};
     function grid(keys){return E('dl',{'class':'nicx-status-grid'},keys.map(function(key){
         cells[key]=E('dd',{},'—');return E('div',{'class':'nicx-status-cell'},[E('dt',{},labels[key]),cells[key]]);
     }));}
     var primary=grid(['last','queue','sample','upload']);
     var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('RAM queue occupancy')});
-    var barLabel=E('p',{'class':'nicx-muted'},'');
-    var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown.'))]);
+    var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
+    var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
     function update(s){
         var h=healthState(s,config), now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
         s=s||{};
@@ -194,13 +262,16 @@ function makeStatusPanel(initial,config) {
         var values={last:ageText(h.age==null?null:h.age),queue:kib(s.queue_bytes)+' / '+kib(s.queue_limit_bytes),sample:known(s.effective_sample_interval,' s')+(finite(s.local_sample_interval)===null||finite(s.local_sample_interval)===finite(s.effective_sample_interval)?'':' · '+_('local %s s').format(s.local_sample_interval)),upload:known(s.effective_upload_interval,' s')+(finite(s.local_upload_interval)===null||finite(s.local_upload_interval)===finite(s.effective_upload_interval)?'':' · '+_('local %s s').format(s.local_upload_interval)),drops:known(s.dropped_items)+' / '+known(s.dropped_logs),uploads:known(s.successful_uploads)+' / '+known(s.failed_uploads),memory:known(s.parent_rss_kb,' KiB')+' / '+known(s.parent_peak_rss_kb,' KiB'),cpu:finite(s.parent_cpu_pct)===null?'—':Number(s.parent_cpu_pct).toFixed(2)+'%',clock:s.clock_synced===true?_('Synchronized'):s.clock_synced===false?_('Unverified'):'—',version:known(s.version),protection:!s.running?'—':s.adaptive_sampling?_('Actively reduced'):_('Not reducing collection'),retry:known(s.retry_s,' s')};
         Object.assign(values,serviceStatusFields(s),scopeStatusFields(s),{stateBudget:kib(s.state_bytes)+' / '+kib(s.state_limit_bytes),skipped:known(s.skipped_slots),rejected:known(s.server_rejected_count)});
         if(s.protocol_version===2){values.drops=known(s.dropped_samples);values.sample=_('Independent stream schedules');values.upload=_('Independent stream schedules');}
+        if(s.native===true){values.protection=s.emergency_protection===true?_('Emergency protection'):s.adaptive_sampling===true?_('Actively reduced'):s.adaptive_sampling===false?_('Not reducing collection'):_('Unknown');}
+        nativePanel.update(s);
         Object.keys(cells).forEach(function(key){set(cells[key],values[key]);});
         var q=finite(s.queue_bytes),limit=finite(s.queue_limit_bytes);
         bar.hidden=q===null||limit===null||limit===0;
-        if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,_('%s% of queue capacity occupied').format((q/limit*100).toFixed(1)));}else set(barLabel,_('Queue occupancy unavailable'));
+        bar.setAttribute('aria-label',s.native===true?_('Allocated spool as share of limit'):_('RAM queue occupancy'));
+        if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,(s.native===true?_('%s% of spool allocation limit used; pending count not inferred'):_('%s% of queue capacity occupied')).format((q/limit*100).toFixed(1)));}else set(barLabel,s.native===true?_('Spool allocation unavailable'):_('Queue occupancy unavailable'));
     }
     update(initial);
-    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced]),update:update,unavailable:function(message){banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced,nativePanel.node]),update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
 // Mirrors v2-streams.tsv; parity tested against the shared registry.
@@ -212,23 +283,84 @@ var v2ScheduleRows = [
   ['routing',60,120,60,900,8,4096],['services',60,120,60,1800,8,4096],['hardware',300,300,120,3600,4,12288],
   ['filesystem',300,300,60,3600,4,2048],['agent_health',60,120,30,900,8,4096]
 ];
-// Reference charge / allocated spool bytes from three native WSL fixture
-// runs (benchmark-v2-cadence.py). Unavailable sources remain explicit;
-// these are illustrative local measurements, not calibrated router costs.
+// Largest observed valid/partial source item in six 65s native driver runs
+// (Economy/Balanced/Live on signed Stable and Development AArch64 roots,
+// QEMU, private proc/netifd fixture; native source snapshot 99bf731).
+// Unavailable/skipped-only families use the protocol cap, not the tiny
+// unavailable response. Partial and synthetic measurements are not bounds.
+// [estimate bytes, 4KiB allocation, source quality, measured item bytes].
 var v2FixtureSizes = {
- cpu:[704,4096,'partial'],memory:[392,4096,'valid'],traffic:[545,4096,'partial'],
- pressure:[6657,8192,'partial'],temperature:[182,4096,'unavailable'],connectivity:[272,4096,'skipped'],
- wifi:[230,4096,'unavailable'],sqm:[224,4096,'partial'],cake_tins:[260,4096,'partial'],
- process_cpu:[371,4096,'unavailable'],process_memory:[6760,8192,'partial'],conntrack:[321,4096,'valid'],
- routing:[719,4096,'partial'],services:[464,4096,'unavailable'],hardware:[5483,8192,'partial'],
- filesystem:[302,4096,'partial'],agent_health:[569,4096,'valid']
+ cpu:[321,4096,"partial",321],
+ memory:[247,4096,"valid",247],
+ traffic:[746,4096,"valid",746],
+ pressure:[5960,8192,"partial",5960],
+ temperature:[160,4096,"valid",160],
+ connectivity:[4096,4096,"unavailable/skipped; cap used",233],
+ wifi:[12288,12288,"unavailable/skipped; cap used",207],
+ sqm:[4096,4096,"unavailable/skipped; cap used",212],
+ cake_tins:[8192,8192,"unavailable/skipped; cap used",195],
+ process_cpu:[4096,4096,"unavailable/skipped; cap used",321],
+ process_memory:[8939,12288,"partial",8939],
+ conntrack:[273,4096,"valid",273],
+ routing:[717,4096,"partial",717],
+ services:[4096,4096,"unavailable/skipped; cap used",384],
+ hardware:[551,4096,"partial",551],
+ filesystem:[249,4096,"partial",249],
+ agent_health:[586,4096,"valid",586]
 };
+// Native spool.h: 512KiB total, 128KiB protected accounting/critical
+// reserve, 128 records. Separate from the full agent state budget.
+var v2SpoolLimits={total:512*1024,ordinary:384*1024,records:128};
+// Presets only replace interval/count fields of the existing periodic UCI
+// settings. Disabled streams and all non-schedule settings stay untouched.
+// Balanced is exactly the compiled registry default. Live is provisional.
+function v2PresetValues(profile,rows) {
+    if(['economy','balanced','live'].indexOf(profile)<0)return null;
+    var core=['cpu','memory','traffic'],heavy=['wifi','cake_tins','process_memory','routing','services','hardware','filesystem','agent_health'];
+    var values={};
+    rows.forEach(function(row){
+        var name=row[0],sample=row[1],publish=row[2],key='v2_'+name+'_';
+        if(profile==='economy'){
+            sample=Math.min(row[4],Math.max(row[3],core.indexOf(name)>=0?30:heavy.indexOf(name)>=0?300:60));
+            publish=heavy.indexOf(name)>=0?300:120;
+        }else if(profile==='live'){
+            sample=Math.max(row[3],core.indexOf(name)>=0?5:heavy.indexOf(name)>=0?60:15);
+            publish=core.indexOf(name)>=0?30:Math.max(row[3],60);
+        }
+        values[key+'sample']=String(sample);
+        values[key+'publish']=String(publish);
+        values[key+'points']='0';
+    });
+    return values;
+}
+// Resolve every widget before changing any draft. LuCI owns persistence;
+// this helper does not touch UCI, save, apply, reload or invoke RPC.
+function replaceScheduleDraft(values,resolve) {
+    var changes=[];
+    try{
+        Object.keys(values).forEach(function(key){
+            var target=resolve(key);
+            if(!target||typeof target.set!=='function'||target.value==null)throw Error('schedule field unavailable');
+            changes.push({target:target,before:String(target.value),next:values[key],key:key});
+        });
+    }catch(e){return {ok:false,restored:true};}
+    var attempted=[];
+    try{
+        changes.forEach(function(change){attempted.push(change);change.target.set(change.next);});
+    }catch(e){
+        var restored=true;
+        attempted.reverse().forEach(function(change){try{change.target.set(change.before);}catch(e){restored=false;}});
+        return {ok:false,restored:restored};
+    }
+    var previous={};changes.forEach(function(change){previous[change.key]=change.before;});
+    return {ok:true,previous:previous};
+}
 // Aligned synthetic day, with a final open window counted in attempted work
 // but not published before its deadline. 60 s liveness is a separate
 // deadline opportunity, not an extra request at every existing deadline.
 function previewV2Cadence(rows,getValue) {
     var day=86400, due=new Map(),attempts=0,published=0,enabled=0,invalid=[],perStream=[],charge=0,fixtureCharge=0;
-    function deadline(t){if(!due.has(t))due.set(t,{points:0,charge:0,fixture:0,allocation:0,fixtureAllocation:0,splits:1});return due.get(t);}
+    function deadline(t){if(!due.has(t))due.set(t,{points:0,charge:0,fixture:0,allocation:0,ordinaryAllocation:0,fixtureAllocation:0,splits:1});return due.get(t);}
     for(var h=60;h<=day;h+=60)deadline(h);
     rows.forEach(function(row){
         var key='v2_'+row[0]+'_';
@@ -253,28 +385,129 @@ function previewV2Cadence(rows,getValue) {
             var slot=deadline(t+pub);
             slot.points+=n;slot.charge+=n*(size+4);
             slot.allocation+=n*Math.ceil(size/4096)*4096;
+            if(row[0]!=='traffic')slot.ordinaryAllocation+=n*Math.ceil(size/4096)*4096;
             slot.fixture+=n*((ref?ref[0]:size)+4);
             slot.fixtureAllocation+=n*(ref?ref[1]:Math.ceil(size/4096)*4096);
             slot.splits=Math.max(slot.splits,Math.ceil(n/cap));
         }
-        attempts+=total;published+=sent;charge+=total*size;
-        fixtureCharge+=total*(ref?ref[0]:size);
+        attempts+=total;published+=sent;charge+=total*(size+4);
+        fixtureCharge+=total*((ref?ref[0]:size)+4);
         perStream.push({name:row[0],sample:sample,publish:pub,points:points,attempts:total,published:sent,maxWindow:maxWindow,splitWindows:splitWindows,
-            charge:total*size,fixtureCharge:ref?total*ref[0]:null,fixtureStatus:ref?ref[2]:'unknown',allocation:maxWindow*Math.ceil(size/4096)*4096,fixtureAllocation:ref?maxWindow*ref[1]:null});
+            charge:total*(size+4),fixtureCharge:ref?total*(ref[0]+4):null,fixtureStatus:ref?ref[2]:'unknown; cap used',fixtureObserved:ref?ref[3]:null,allocation:maxWindow*Math.ceil(size/4096)*4096,fixtureAllocation:ref?maxWindow*ref[1]:null});
     });
-    var capBatches=0,fixtureBatches=0,peakAllocation=0,peakFixtureAllocation=0,splitDeadlines=0;
+    var capBatches=0,fixtureBatches=0,peakAllocation=0,peakOrdinaryAllocation=0,peakPoints=0,peakFixtureAllocation=0,splitDeadlines=0;
     due.forEach(function(slot){
         // Lower bound for the stated sizes, not a packing simulation or an
         // upper request limit: real batching may split further or defer.
-        var n=Math.max(slot.splits,Math.ceil(slot.points/128),Math.ceil(slot.charge/(80000-2048)));
-        capBatches+=n;fixtureBatches+=Math.max(slot.splits,Math.ceil(slot.points/128),Math.ceil(slot.fixture/(80000-2048)));
+        var n=Math.max(slot.splits,Math.ceil(slot.points/v2SpoolLimits.records),Math.ceil(slot.charge/(80000-2048)));
+        capBatches+=n;fixtureBatches+=Math.max(slot.splits,Math.ceil(slot.points/v2SpoolLimits.records),Math.ceil(slot.fixture/(80000-2048)));
         if(n>1)splitDeadlines++;
         peakAllocation=Math.max(peakAllocation,slot.allocation);
+        peakOrdinaryAllocation=Math.max(peakOrdinaryAllocation,slot.ordinaryAllocation);
+        peakPoints=Math.max(peakPoints,slot.points);
         peakFixtureAllocation=Math.max(peakFixtureAllocation,slot.fixtureAllocation);
     });
     return {enabled:enabled,attempts:attempts,published:published,deadlines:due.size,invalid:invalid,perStream:perStream,
         charge:charge,fixtureCharge:fixtureCharge,capBatches:capBatches,fixtureBatches:fixtureBatches,
-        peakAllocation:peakAllocation,peakFixtureAllocation:peakFixtureAllocation,splitDeadlines:splitDeadlines};
+        peakAllocation:peakAllocation,peakOrdinaryAllocation:peakOrdinaryAllocation,peakPoints:peakPoints,peakFixtureAllocation:peakFixtureAllocation,splitDeadlines:splitDeadlines};
+}
+
+// Explicit immutable uplink identities. Only the normal LuCI save stages UCI changes.
+function uplinkDraft(allowed) {
+    var conf='nicx-telemetry', supported=typeof uci.sections==='function'&&typeof uci.add==='function'&&typeof uci.remove==='function';
+    if(!supported)return {node:E('p',{'class':'nicx-muted'},_('Mapping editor unavailable. Existing settings are unchanged.')),dirty:function(){return false;},update:function(){},reset:function(){}};
+    function read(){
+        var raw=uci.get(conf,'main','uplink_scopes_enabled');
+        return {mode:raw==null?'0':raw,rows:uci.sections(conf,'uplink').map(function(r){return {sid:r['.name'],name:r.interface==null?'':r.interface,id:r.scope_id==null?'':r.scope_id};})};
+    }
+    function copy(x){return JSON.parse(JSON.stringify(x));}
+    function same(a,b){return JSON.stringify(a)===JSON.stringify(b);}
+    function semantic(x){return JSON.stringify([x.mode,x.rows.map(function(r){return [r.name,r.id];}).sort(function(a,b){return JSON.stringify(a).localeCompare(JSON.stringify(b));})]);}
+    var saved=read(), draft=copy(saved), used=new Set(saved.rows.map(function(r){return r.id;}));
+    var panel=E('section',{'class':'nicx-section','id':'nicx-uplink-mapping'}), feedback=E('p',{'role':'status','class':'nicx-muted'});
+    var mode=E('select',{'aria-label':_('Uplink accounting mode'),'style':'max-width:100%'},[
+        E('option',{'value':'0'},_('Legacy fixed WAN / USB roles')),
+        E('option',{'value':'1'},_('Explicit immutable uplink identities')),
+        E('option',{'value':'invalid','disabled':'disabled'},_('Invalid saved mode'))
+    ]);
+    var rowsNode=E('div'), add=E('button',{'type':'button','class':'cbi-button'},_('Add uplink identity'));
+    var rowControls=[];
+    function dirty(){return !same(saved,draft);}
+    function valid(){
+        if(draft.mode!=='0'&&draft.mode!=='1')return _('Choose a valid accounting mode.');
+        if(draft.mode==='0'&&same(saved.rows,draft.rows))return '';
+        if(draft.rows.length>4)return _('At most four explicit uplink identities are supported.');
+        var names=new Set(),ids=new Set();
+        for(var r of draft.rows){
+            if(typeof r.name!=='string'||!(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/).test(r.name)||r.name==='lan')return _('Enter a valid netifd logical interface name (1–64 ASCII letters, digits, underscores or hyphens; not lan).');
+            if(typeof r.id!=='string'||!(/^uplink:[0-9a-f]{32}$/).test(r.id))return _('An uplink identity is invalid. Replace or remove that row explicitly.');
+            if(names.has(r.name)||ids.has(r.id))return _('Logical interface names and uplink identities must be unique.');
+            names.add(r.name);ids.add(r.id);
+        }
+        return '';
+    }
+    function editable(){return allowed();}
+    function update(){
+        panel.hidden=String(uci.get(conf,'main','protocol_version'))!=='2';
+        mode.disabled=!editable();
+        add.disabled=!editable()||draft.mode!=='1'||draft.rows.length>=4;
+        rowControls.forEach(function(c){c.disabled=!editable()||draft.mode!=='1';});
+        feedback.textContent=valid()||(dirty()?_('Draft changes only. Use Save & Apply to activate.'):draft.mode==='1'&&!draft.rows.length?_('Explicit empty set: no uplinks configured.'):_('Saved configuration, not proof of the applied mapping.'));
+    }
+    function generate(){
+        if(typeof crypto==='undefined'||typeof crypto.getRandomValues!=='function')throw new Error(_('Secure identity generation unavailable.'));
+        for(var n=0;n<4;n++){
+            var b=crypto.getRandomValues(new Uint8Array(16));
+            var id='uplink:'+Array.from(b,function(v){return v.toString(16).padStart(2,'0');}).join('');
+            if(!used.has(id)){used.add(id);return id;}
+        }
+        throw new Error(_('Unable to generate a unique uplink identity.'));
+    }
+    function render(){
+        mode.value=draft.mode==='0'||draft.mode==='1'?draft.mode:'invalid';
+        rowsNode.replaceChildren();rowControls=[];
+        if(draft.rows.length>32){rowsNode.appendChild(E('p',{},_('Too many saved rows to display safely. Select legacy mode to preserve them, or repair the configuration manually.')));update();return;}
+        draft.rows.forEach(function(r,index){
+            var name=E('input',{'type':'text','aria-label':_('Logical interface for uplink %s').format(index+1),'maxlength':'64','class':'cbi-input-text'});
+            name.value=typeof r.name==='string'?r.name:'';
+            name.addEventListener('input',function(){if(editable()&&draft.mode==='1'){r.name=name.value;update();}});
+            var replace=E('button',{'type':'button','class':'cbi-button','aria-label':_('Replace uplink identity %s').format(index+1)},_('Replace identity'));
+            replace.addEventListener('click',function(){
+                if(!editable()||draft.mode!=='1'||!window.confirm(_('Create a new identity for this uplink? Its previous ledger remains separate.')))return;
+                try{r.id=generate();render();}catch(e){feedback.textContent=e.message;}
+            });
+            var remove=E('button',{'type':'button','class':'cbi-button','aria-label':_('Remove uplink identity %s').format(index+1)},_('Remove'));
+            remove.addEventListener('click',function(){if(editable()&&draft.mode==='1'&&window.confirm(_('Remove this uplink from collection? Its previous ledger remains separate.'))){draft.rows.splice(index,1);render();}});
+            rowControls.push(name,replace,remove);
+            rowsNode.appendChild(E('div',{'class':'nicx-action'},[E('label',{},[_('Logical interface (rename keeps identity)'),name]),E('p',{'class':'nicx-muted','style':'overflow-wrap:anywhere'},[_('Immutable identity: '),E('code',{},typeof r.id==='string'?r.id:_('Invalid'))]),E('div',{'class':'nicx-action-grid'},[replace,remove])]));
+        });
+        update();
+    }
+    mode.addEventListener('change',function(){if(editable()){draft.mode=mode.value;update();}});
+    add.addEventListener('click',function(){if(!editable()||draft.mode!=='1'||draft.rows.length>=4)return;try{draft.rows.push({sid:null,name:'',id:generate()});render();}catch(e){feedback.textContent=e.message;}});
+    panel.appendChild(E('h3',{},_('Uplink identity mapping')));
+    panel.appendChild(E('p',{'class':'nicx-muted'},_('Choose explicit identities only for the uplinks you intend to count. Names are local netifd logical interfaces, not physical device names. Rename retains history; replace starts a different ledger; removing does not delete history. Legacy mode retains dormant rows. Mapping changes reset measurement baselines; no totals are inferred from configuration.')));
+    panel.appendChild(E('label',{},[_('Accounting mode'),mode]));
+    panel.appendChild(rowsNode);panel.appendChild(add);panel.appendChild(feedback);render();
+    return {node:panel,dirty:dirty,update:update,valid:valid,reset:function(){draft=copy(saved);render();},
+        stage:function(){
+            if(!dirty())return;
+            if(!same(read(),saved))throw new Error(_('Saved uplink mapping changed. Reload before editing.'));
+            var error=valid();if(error)throw new Error(error);
+            if(draft.mode!==saved.mode)uci.set(conf,'main','uplink_scopes_enabled',draft.mode);
+            saved.rows.forEach(function(old){if(!draft.rows.some(function(r){return r.sid===old.sid;}))uci.remove(conf,old.sid);});
+            draft.rows.forEach(function(r){
+                var old=saved.rows.find(function(x){return x.sid===r.sid;});
+                if(!old){var sid=uci.add(conf,'uplink');uci.set(conf,sid,'interface',r.name);uci.set(conf,sid,'scope_id',r.id);}
+                else {if(old.name!==r.name)uci.set(conf,r.sid,'interface',r.name);if(old.id!==r.id)uci.set(conf,r.sid,'scope_id',r.id);}
+            });
+        },
+        saved:function(){
+            var next=read();
+            if(semantic(next)!==semantic(draft))throw new Error(_('Unable to verify saved uplink mapping. Reload before editing.'));
+            saved=next;draft=copy(next);render();
+        }
+    };
 }
 
 return view.extend({
@@ -283,14 +516,30 @@ return view.extend({
         var writable=typeof L.hasViewPermission!=='function'||L.hasViewPermission();
         var busy=false,statusGeneration=0,configurationUnverified=false,actionButtons=[];
         var m = new form.Map('nicx-telemetry', _('Monitoring settings'), _('Use Save & Apply to activate local changes. The dashboard can adjust collection within local limits. Monitoring does not control router networking.'));
+        var uplinks=uplinkDraft(function(){return writable&&!busy&&!configurationUnverified&&String(uci.get('nicx-telemetry','main','protocol_version'))==='2';});
         if(typeof m.save==='function'){
             var nativeSave=m.save;
             m.save=function(){
                 if(busy||configurationUnverified)return Promise.reject(new Error(_('Wait for the current action to finish, or reload LuCI to verify the saved configuration.')));
+                var changed=uplinks.dirty(),staging=false;
+                if(changed&&(!writable||String(uci.get('nicx-telemetry','main','protocol_version'))!=='2'))return Promise.reject(new Error(_('Uplink mapping edits require writable V2 settings.')));
+                if(changed&&uplinks.valid())return Promise.reject(new Error(uplinks.valid()));
                 busy=true;syncActions();
-                var map=this,args=arguments;
-                return Promise.resolve().then(function(){return nativeSave.apply(map,args);}).finally(function(){busy=false;syncActions();});
+                var map=this,cb=arguments[0],silent=arguments[1];
+                return Promise.resolve().then(function(){
+                    return nativeSave.call(map,function(){
+                        if(changed){staging=true;uplinks.stage();}
+                        return typeof cb==='function'?cb():undefined;
+                    },silent);
+                }).then(function(result){if(changed)uplinks.saved();return result;}).catch(function(e){
+                    if(staging)configurationUnverified=true;
+                    throw e;
+                }).finally(function(){busy=false;syncActions();});
             };
+        }
+        if(typeof m.reset==='function'){
+            var nativeReset=m.reset;
+            m.reset=function(){var map=this,args=arguments;return Promise.resolve(nativeReset.apply(map,args)).then(function(result){uplinks.reset();return result;});};
         }
         var s = m.section(form.NamedSection, 'main', 'telemetry', _('Collection settings'));
         s.tab('connection', _('Service'));
@@ -301,7 +550,7 @@ return view.extend({
         o = s.taboption('connection', form.Value, 'endpoint', _('Worker HTTPS origin'), _('For example https://router.example.workers.dev. No path, query string or trailing slash.'));
         o.placeholder = 'https://router.nicx.me';
         o.readonly = true;
-        o.description = _('Saved destination. To change cloud identity or origin, use the explicit enrollment action in Connection.');
+        o.description = _('Saved destination. Use the explicit binding or enrollment actions in Connection. Native V2 has independent stream schedules; legacy collection and buffer values are retained for rollback, not used by the native daemon.');
         o.validate = function(section, value) {
             if (!value) return true;
             return validOrigin(value) ? true : _('Enter an HTTPS origin with a public domain name.');
@@ -330,7 +579,7 @@ return view.extend({
             }
             points.validate=function(section,value){return validPair(Number(publish.formvalue(section)||row[2]),Number(value||0));};
             publish.validate=function(section,value){return validPair(Number(value||row[2]),Number(points.formvalue(section)||0));};
-            [enabled,sample,publish,points].forEach(function(opt){opt.depends('protocol_version','2');});
+            [enabled,sample,publish,points].forEach(function(opt){opt.depends('protocol_version','2');opt.retain=true;});
         });
         [['sample_interval', _('System samples (seconds)'), 5, 300],
          ['upload_interval', _('Uploads (seconds)'), 15, 900],
@@ -339,14 +588,14 @@ return view.extend({
          ['detail_interval', _('Extended detail (seconds)'), 60, 3600],
          ['buffer_kb', _('Maximum RAM buffer (KiB)'), 1024, 2048]].forEach(function(item) {
             var descriptions={sample_interval:_('How often system and traffic counters are sampled. Shorter intervals increase collection work.'),upload_interval:_('Nominal upload spacing. Retries, batching and critical logs can change actual frequency.'),wifi_interval:_('Radio and anonymized station detail.'),process_interval:_('Service and process memory measurements.'),detail_interval:_('Slower kernel, storage and hardware summaries.'),buffer_kb:_('RAM working-space limit, including 512 KiB reserved for pending batches and collectors; not total process memory.')};
-            var opt = s.taboption('cadence', form.Value, item[0], item[1],descriptions[item[0]]); opt.datatype = 'range(%s,%s)'.format(item[2], item[3]); opt.rmempty = false;
+            var opt = s.taboption('cadence', form.Value, item[0], item[1],descriptions[item[0]]); opt.datatype = 'range(%s,%s)'.format(item[2], item[3]); opt.rmempty = false; opt.depends('protocol_version','1');opt.retain=true;
         });
         o = s.taboption('privacy', form.Flag, 'logs_enabled', _('Export redacted system logs'));o.rmempty = false;
         o = s.taboption('privacy', form.ListValue, 'log_severity', _('Log threshold'));o.depends('logs_enabled','1');o.retain=true;
         [['0',_('Emergency')],['1',_('Alert')],['2',_('Critical')],['3',_('Error')],['4',_('Warning')],['5',_('Notice')],['6',_('Information')],['7',_('Debug')]].forEach(function(item) {o.value(item[0],item[1]);});
-        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('Requires permission here and in the dashboard. Cached summaries, installed packages or explicit Qualcomm read-only hardware snapshots. No arbitrary files, commands or debugfs changes.'));o.rmempty = false;
+        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('V2 also requires the separate local dashboard-request opt-in below. Requires permission here and in the dashboard. Cached summaries, installed packages or explicit Qualcomm read-only hardware snapshots. No arbitrary files, commands or debugfs changes.'));o.rmempty = false;
         o = s.taboption('privacy', form.Flag, 'v2_remote_diagnostics', _('Allow V2 dashboard diagnostic requests'), _('Requires Allow requested snapshots above; only fixed read-only snapshot types.'));o.default='0';o.depends('protocol_version','2');
-        o = s.taboption('probes', form.Flag, 'probes_enabled', _('Optional internet reachability checks'), _('Two bounded IPv4/IPv6 and gateway pings plus a fixed DNS lookup every 30 seconds. ICMP filtering can look like packet loss.'));o.rmempty = false;
+        o = s.taboption('probes', form.Flag, 'probes_enabled', _('Optional internet reachability checks'), _('Bounded IPv4/IPv6 and gateway reachability checks and DNS lookup. V2 uses the connectivity stream schedule; V1 uses its fixed probe interval. ICMP filtering can look like packet loss.'));o.rmempty = false;
         o = s.taboption('probes', form.Value, 'probe_ipv4', _('IPv4 probe address'));o.datatype = 'ip4addr';o.depends('probes_enabled','1');o.retain=true;
         o = s.taboption('probes', form.Value, 'probe_ipv6', _('IPv6 probe address'));o.datatype = 'ip6addr';o.depends('probes_enabled','1');o.retain=true;
         o = s.taboption('privacy', form.Flag, 'adguard_stats_enabled', _('Export AdGuard Home aggregate statistics'), _('Optional numeric one-hour DNS statistics only, no domains or client addresses. Local HTTP loopback listener required. If protected, configure a root-only adguard.netrc file using SSH; do not disable authentication.'));o.rmempty = false;o.default = '0';
@@ -369,23 +618,72 @@ return view.extend({
             previewFeedback.textContent=_('%s enabled streams; %s planned observations/day, %s in closed publication windows; %s distinct publication or heartbeat deadlines/day.').format(preview.enabled,preview.attempts,preview.published,preview.deadlines);
             function mb(bytes){return (bytes/1000000).toFixed(2)+' MB';}
             function kib(bytes){return Math.ceil(bytes/1024)+' KiB';}
-            var rows=preview.perStream.map(function(r){return E('li',{},r.name.replace(/_/g,' ')+': '+r.attempts+' '+_('points/day')+' · '+mb(r.charge)+' '+_('item charge at cap')+' · '+(r.fixtureCharge===null?_('no fixture'):mb(r.fixtureCharge)+' '+_('fixture charge')+' ('+r.fixtureStatus+')')+' · '+kib(r.allocation)+' / '+(r.fixtureAllocation===null?_('unknown'):kib(r.fixtureAllocation))+' '+_('largest window allocation (cap / fixture)')+' · '+r.splitWindows+' '+_('windows over point cap'));});
+            var rows=preview.perStream.map(function(r){return E('li',{},r.name.replace(/_/g,' ')+': '+r.attempts+' '+_('points/day')+' · '+mb(r.charge)+' '+_('item charge at cap')+' · '+(r.fixtureCharge===null?_('no fixture'):mb(r.fixtureCharge)+' '+_('reference charge')+' ('+r.fixtureStatus+'; '+_('observed item')+' '+r.fixtureObserved+' B)')+' · '+kib(r.allocation)+' / '+(r.fixtureAllocation===null?_('unknown'):kib(r.fixtureAllocation))+' '+_('largest window allocation (cap / reference)')+' · '+r.splitWindows+' '+_('windows over point cap'));});
             var allocation=finite(currentStatus&&currentStatus.state_bytes),limit=finite(currentStatus&&currentStatus.state_limit_bytes);
             var saved=previewV2Cadence(scheduleRows,function(key){return uci.get('nicx-telemetry','main',key);});
             var delta=preview.attempts-saved.attempts;
             previewDetails.appendChild(E('div',{},[
-                E('p',{},_('Daily item charge: %s at protocol caps; %s using local fixture sizes. Charged JSON bytes include conservative punctuation overhead, not HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.').format(mb(preview.charge),mb(preview.fixtureCharge))),
-                E('p',{},_('Batch lower bounds assuming immediate sends at each aligned deadline: %s at caps; %s at fixture sizes. %s cap-sized deadlines require multiple batches. Not a request forecast: real sizes, packing, heartbeat coalescing, retries, splits and backoff change results.').format(preview.capBatches,preview.fixtureBatches,preview.splitDeadlines)),
-                E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with fixture sizes (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
-                E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state: %s / %s; not a forecast or current free memory.').format(kib(allocation),kib(limit))),
+                E('p',{},_('Daily item charge: %s at protocol caps; %s using native reference sizes or cap fallback. Charged JSON bytes include conservative punctuation overhead, not HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.').format(mb(preview.charge),mb(preview.fixtureCharge))),
+                E('p',{},_('Batch lower bounds assuming immediate sends at each aligned deadline: %s at caps; %s at reference sizes or cap fallback. %s cap-sized deadlines require multiple batches. Not a request forecast: real sizes, packing, heartbeat coalescing, retries, splits and backoff change results.').format(preview.capBatches,preview.fixtureBatches,preview.splitDeadlines)),
+                E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with reference sizes or cap fallback (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
+                E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state allocation: %s / %s configured limit; this tmpfs/status subset is not total RAM or a forecast.').format(kib(allocation),kib(limit))),
                 E('p',{},saved.invalid.length?_('Stored configuration has invalid schedules; no comparison available.'):_('Stored configuration: %s planned points/day. Draft difference: %s points/day. Stored settings may include unapplied changes; neither estimate proves the running schedule.').format(saved.attempts,(delta>0?'+':'')+delta)),
-                E('p',{},_('Reference sizes are three native WSL fixture runs, not measurements from your router. Unavailable, partial and skipped sources can seriously understate real payloads. Database allocation, CPU cost, compression, event streams and physical RAM are not estimated.')),
+                E('p',{},_('Reference sizes are from six 65-second native C target fixture runs (three presets on emulated signed Stable and Development roots). Unavailable or skipped-only sources use protocol caps, not their small response sizes. Partial or synthetic sources can still understate real payloads; this is not router performance, database allocation, CPU cost, compressed transfer, event load or physical RAM.')),
+                preview.splitDeadlines>0?E('p',{'class':'nicx-muted'},_('Budget warning: %s aligned deadlines require multiple batches at item caps. The estimate is not a free-tier or whole-state safety guarantee.').format(preview.splitDeadlines)):null,
+                preview.deadlines>1440?E('p',{'class':'nicx-muted'},_('Budget warning: more than 1,440 aligned deadline opportunities per day. Faster reporting may consume more requests, CPU and storage.')):null,
+                preview.peakPoints>=v2SpoolLimits.records?E('p',{'class':'nicx-muted'},_('Budget warning: a coincident closed window reaches the native 128-record queue limit at planned points. Publication splits or explicit loss may occur; reduce points or shorten windows.')):null,
+                preview.peakOrdinaryAllocation>=v2SpoolLimits.ordinary?E('p',{'class':'nicx-muted'},_('Budget warning: coincident ordinary closed-window allocation at caps reaches the native 384 KiB ordinary queue budget. The 128 KiB protected reserve is not available to ordinary records.')):null,
+                preview.peakAllocation>=v2SpoolLimits.total?E('p',{'class':'nicx-muted'},_('Budget warning: coincident closed-window allocation at caps reaches the native 512 KiB queue budget. Open windows, backlog and pending copies are additional; this is not a total RAM forecast.')):null,
+                limit!==null&&preview.peakAllocation>=limit?E('p',{'class':'nicx-muted'},_('Budget warning: even estimated closed-window allocation at caps reaches the reported local allocation limit. Reduce workload before applying; this is not a total RAM measurement.')):null,
+
                 E('details',{},[E('summary',{},_('Per-stream resource estimate')),E('ul',{},rows)]),
                 E('p',{},_('Preview uses draft settings, not the running schedule. Save & Apply to change settings. The dashboard configuration view reports the applied policy revision; actual intervals may differ due to missed slots, failures and adaptive deferral.'))
             ]));
         }},_('Preview V2 schedule workload'));
+        var presetFeedback=E('p',{'class':'nicx-muted','role':'status','aria-live':'polite'},'');
+        var presetChoice=E('select',{'aria-label':_('Collection preset')},[
+            E('option',{'value':'economy'},_('Economy')),E('option',{'value':'balanced','selected':'selected'},_('Balanced (default)')),
+            E('option',{'value':'live'},_('Live (provisional)'))
+        ]);
+        var previousDraft=null,appliedDraft=null;
+        function resolveScheduleWidget(key){
+            var options=m.lookupOption(key,'main'),o=options&&options[0];
+            if(!o||o.readonly||typeof o.getUIElement!=='function'||typeof o.formvalue!=='function')return null;
+            var widget=o.getUIElement('main');
+            if(!widget||typeof widget.setValue!=='function')return null;
+            return {value:o.formvalue('main'),set:function(v){widget.setValue(v);}};
+        }
+        function presetAllowed(){return writable&&!busy&&!configurationUnverified&&String(uci.get('nicx-telemetry','main','protocol_version'))==='2';}
+        function syncPresets(){
+            presetChoice.disabled=!presetAllowed();presetButton.disabled=!presetAllowed();
+            undoPreset.disabled=!presetAllowed()||!previousDraft;
+        }
+        var presetButton=E('button',{'type':'button','class':'cbi-button','click':function(){
+            if(!presetAllowed())return;
+            var values=v2PresetValues(presetChoice.value,scheduleRows);
+            if(!values)return;
+            var result=replaceScheduleDraft(values,resolveScheduleWidget);
+            if(!result.ok){previousDraft=null;appliedDraft=null;syncPresets();presetFeedback.textContent=result.restored?_('Schedule fields unavailable. No preset was applied.'):_('Draft could not be restored. Reset the form before saving.');return;}
+            previousDraft=result.previous;appliedDraft=values;
+            presetFeedback.textContent=_('Preset loaded into draft only. Previous interval/count values replaced; stream enabled flags and other settings unchanged. Review the estimate before Save & Apply.')+(presetChoice.value==='live'?' '+_('Live is provisional: native target performance and provider capacity are not yet established.'):'');
+            syncPresets();previewButton.click();
+        }},_('Load preset into draft'));
+        var undoPreset=E('button',{'type':'button','class':'cbi-button','disabled':'disabled','click':function(){
+            if(!presetAllowed()||!previousDraft)return;
+            // Do not discard later manual edits under the guise of undo.
+            var edited=Object.keys(appliedDraft).some(function(key){var field=resolveScheduleWidget(key);return !field||String(field.value)!==appliedDraft[key];});
+            if(edited){presetFeedback.textContent=_('Draft changed after loading the preset. Undo would overwrite manual edits; use Reset or edit the fields directly.');previousDraft=null;appliedDraft=null;syncPresets();return;}
+            var result=replaceScheduleDraft(previousDraft,resolveScheduleWidget);
+            previousDraft=null;appliedDraft=null;syncPresets();
+            presetFeedback.textContent=result.ok?_('Previous draft schedule restored. Nothing saved.'):_('Unable to restore the draft. Review the fields or Reset before saving.');
+            previewButton.click();
+        }},_('Undo last loaded preset'));
         var schedulePreview=E('section',{'class':'cbi-section nicx-section'},[
-            E('h3',{},_('V2 schedule estimate')),previewButton,previewFeedback,previewDetails
+            E('h3',{},_('V2 schedule estimate')),
+            E('p',{'class':'nicx-muted'},_('Economy reduces periodic collection. Balanced uses compiled defaults. Live increases collection and is provisional. Loading a preset replaces draft intervals and point counts for all 17 periodic streams, including disabled streams; it never enables a stream, changes consent, billing, retention, or saves settings.')),
+            E('label',{},[_('Collection preset'),presetChoice]),E('div',{'class':'nicx-action-grid'},[presetButton,undoPreset]),presetFeedback,
+            previewButton,previewFeedback,previewDetails,
+            E('p',{'class':'nicx-muted'},_('Presets do not change retention: raw 3 days, hourly 30 days, daily 180 days, weekly 2 years, monthly 5 years, yearly 10 years, billing 400 days, events 7 days; existing caps and replay horizons remain.'))
         ]);
 
         var config={enabled:uci.get('nicx-telemetry','main','enabled')};
@@ -393,9 +691,9 @@ return view.extend({
         function displayedStatus(){return agedStatus(currentStatus,observedAt,performance.now());}
         var dashboard,originText,identityText,connectionHint,recovery,setup;
         function configured(){return Boolean(uci.get('nicx-telemetry','main','device_id'));}
-        function unsaved(){return (s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?(o.default==null?'':o.default):o.cfgvalue('main'));});}
+        function unsaved(){return uplinks.dirty()||(s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?(o.default==null?'':o.default):o.cfgvalue('main'));});}
         function canChange(feedback){if(!writable||busy)return false;if(configurationUnverified){setActionFeedback(feedback,_('Reload LuCI to verify the saved connection before continuing.'),'error');return false;}if(unsaved()){setActionFeedback(feedback,_('Save & Apply or Reset your settings before changing the connection or restarting.'),'error');return false;}return true;}
-        function syncActions(){actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured());});syncSnapshotButtons();}
+        function syncActions(){uplinks.update();syncPresets();actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured())||((button===successorButton||button===successorRecoveryButton)&&!successorAllowed());});syncSnapshotButtons();}
         function afterAppliedSettings(operation) {
             // The form can be clean after Save while server-side UCI deltas are still pending.
             // Never commit identity or restart against that ambiguous configuration.
@@ -444,7 +742,7 @@ return view.extend({
                 if(!validOrigin(submittedOrigin)||!/^[a-zA-Z0-9_-]{32,128}$/.test(tokenInput.value)){
                     setActionFeedback(modalFeedback,_('Enter a valid HTTPS origin and complete enrollment token.'),'error');return Promise.resolve();
                 }
-                if(!window.confirm(_('Connect to %s? Enrollment can create a new device and replace the local credential.').format(submittedOrigin)))return Promise.resolve();
+                if(!window.confirm(_('Connect to %s? Enrollment can create a new device. Native V2 refuses incompatible retained producer state; use credential recovery for an existing identity.').format(submittedOrigin)))return Promise.resolve();
                 var token = tokenInput.value;tokenInput.value='';cancel.disabled=true;enrollButton.disabled=true;endpointInput.disabled=true;nameInput.disabled=true;tokenInput.disabled=true;
                 return runManaged(submit,[modalFeedback,enrollFeedback],function() {
                     return afterAppliedSettings(function(){return enroll(submittedOrigin,token,submittedName,submittedProtocol);}).finally(function(){token='';});
@@ -478,7 +776,7 @@ return view.extend({
                 }).finally(function(){cancel.disabled=false;enrollButton.disabled=false;endpointInput.disabled=false;nameInput.disabled=false;tokenInput.disabled=false;});
             }},_('Enroll'));
             ui.showModal(_('Connect this router'),[
-                E('p',{},_('Create a short-lived enrollment token in the dashboard. Re-enrollment creates a new cloud identity and discards old queued observations. Do not use it for credential rotation.')),
+                E('p',{},_('Create a short-lived enrollment token in the dashboard. Re-enrollment can create a new cloud identity. Native V2 refuses incompatible retained producer state; do not discard queued observations or use enrollment for credential rotation. A reviewed migration is required to change identity safely.')),
                 E('div',{'class':'nicx-modal-fields'},[E('label',{},[_('Telemetry protocol'),protocolInput]),E('label',{},[_('HTTPS destination'),endpointInput]),E('label',{},[_('Device name'),nameInput]),E('label',{},[_('One-use token'),tokenInput])]),
                 modalFeedback,E('div',{'class':'right'},[cancel,submit])
             ]);
@@ -501,10 +799,14 @@ return view.extend({
             }},_('Replace credential'));
             ui.showModal(_('Replace device credential'),[E('p',{},_('Paste the credential returned by dashboard rotation. The router ID is kept.')),tokenInput,modalFeedback,E('div',{'class':'right'},[cancel,submit])]);
         }},_('Replace rotated credential'));
-        function applyV2Binding(result) {
+        function applyV2Binding(result,feedback,requireDisabled) {
             if (!result.ok) return Promise.resolve();
             configurationUnverified=true;
             return Promise.resolve().then(function(){uci.unload('nicx-telemetry');return uci.load('nicx-telemetry');}).then(function(){
+                if(String(uci.get('nicx-telemetry','main','protocol_version'))!=='2'||
+                    (result.device_id&&uci.get('nicx-telemetry','main','device_id')!==result.device_id)||
+                    (result.endpoint&&uci.get('nicx-telemetry','main','endpoint')!==result.endpoint)||
+                    (requireDisabled&&uci.get('nicx-telemetry','main','enabled')!=='0'))throw Error('binding verification failed');
                 ['endpoint','device_id','protocol_version'].forEach(function(key){
                     var value=uci.get('nicx-telemetry','main',key), option=m.lookupOption(key,'main')[0];
                     var widget=option&&option.getUIElement('main');
@@ -512,7 +814,7 @@ return view.extend({
                     if(option&&typeof option.cfgvalue==='function')option.cfgvalue('main',value);
                 });
                 updateConnection();configurationUnverified=false;
-            }).catch(function(){setActionFeedback(recoveryFeedback,_('Binding saved, but verification of local settings failed. Reload LuCI.'),'error');})
+            }).catch(function(){setActionFeedback(feedback||recoveryFeedback,_('Binding saved, but verification of local settings failed. Reload LuCI before continuing.'),'error');})
             .finally(function(){currentStatus=null;needsFreshStatus=true;health.unavailable();syncActions();refreshStatus();});
         }
         var bindFeedback=feedbackNode();
@@ -524,10 +826,10 @@ return view.extend({
             var feedback=feedbackNode();
             var cancel=E('button',{'type':'button','class':'cbi-button','click':function(){secret.value='';ui.hideModal();}},_('Cancel'));
             var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
-                if(!validOrigin(origin.value.trim())||!/^[0-9a-fA-F-]{36}$/.test(device.value)||!/^nxd_[0-9a-f]{64}$/.test(secret.value)){setActionFeedback(feedback,_('Enter a valid origin, device ID and replacement token.'),'error');return Promise.resolve();}
+                if(!validOrigin(origin.value.trim())||!validDeviceId(device.value)||!/^nxd_[0-9a-f]{64}$/.test(secret.value)){setActionFeedback(feedback,_('Enter a valid origin, device ID and replacement token.'),'error');return Promise.resolve();}
                 var token=secret.value;secret.value='';cancel.disabled=true;bindButton.disabled=true;
-                return runManaged(submit,[feedback,bindFeedback],function(){return afterAppliedSettings(function(){return bindV2(origin.value.trim(),device.value,token);}).finally(function(){token='';});},_('Verifying and binding existing device…'),function(result){return result.restart_required?_('Binding saved; restart telemetry.'):_('Existing device binding saved.');})
-                  .then(function(result){if(result.ok){return applyV2Binding(result).then(function(){ui.hideModal();});}})
+                return runManaged(submit,[feedback,bindFeedback],function(){return afterAppliedSettings(function(){return bindV2(origin.value.trim(),device.value,token,'');}).finally(function(){token='';});},_('Verifying and binding existing device…'),function(result){return result.restart_required?_('Binding saved; restart telemetry.'):_('Existing device binding saved.');})
+                  .then(function(result){if(result.ok){return applyV2Binding(result,bindFeedback,false).then(function(){ui.hideModal();});}})
                   .finally(function(){cancel.disabled=false;bindButton.disabled=false;});
             }},_('Verify and bind'));
             ui.showModal(_('Bind existing V2 device'),[E('p',{},_('Rotate the selected device token in the dashboard first. This keeps its existing cloud identity and history; no new cloud device is created.')),E('label',{},[_('Worker origin'),origin]),E('label',{},[_('Device ID'),device]),E('label',{},[_('Replacement token'),secret]),feedback,E('div',{'class':'right'},[cancel,submit])]);
@@ -535,10 +837,64 @@ return view.extend({
         var recoveryFeedback=feedbackNode();
         var recoveryButton=E('button',{'type':'button','class':'cbi-button','click':function(){
             if(!canChange(recoveryFeedback))return;
-            return runManaged(recoveryButton,[recoveryFeedback],function(){return afterAppliedSettings(recoverV2);},_('Verifying saved V2 credential and recovering configuration…'),function(result){return result.restart_required?_('Binding recovered; restart telemetry.'):_('Saved V2 binding recovered.');}).then(applyV2Binding);
+            return runManaged(recoveryButton,[recoveryFeedback],function(){return afterAppliedSettings(function(){return recoverV2('');});},_('Verifying saved V2 credential and recovering configuration…'),function(result){return result.restart_required?_('Binding recovered; restart telemetry.'):_('Saved V2 binding recovered.');}).then(function(result){return applyV2Binding(result,recoveryFeedback,false);});
         }},_('Recover saved V2 binding'));
+        // Scope replacement is deliberately separate from routine credential
+        // repair. Only the native RPC may verify/retire a retained journal.
+        function successorAllowed(){
+            return String(uci.get('nicx-telemetry','main','protocol_version'))==='2'&&
+                uci.get('nicx-telemetry','main','enabled')==='0'&&
+                validDeviceId(uci.get('nicx-telemetry','main','device_id'))&&
+                validOrigin(uci.get('nicx-telemetry','main','endpoint'));
+        }
+        var successorFeedback=feedbackNode(),successorRecoveryFeedback=feedbackNode();
+        function openSuccessor(repair,outer,trigger){
+            if(!canChange(outer)||!successorAllowed())return;
+            var savedOrigin=uci.get('nicx-telemetry','main','endpoint'),savedId=uci.get('nicx-telemetry','main','device_id');
+            var previous=E('input',{'class':'cbi-input-text','type':'text','maxlength':'36','autocomplete':'off','aria-label':_('Confirm predecessor device ID')});
+            var next=E('input',{'class':'cbi-input-text','type':'text','maxlength':'36','autocomplete':'off','aria-label':_('Successor device ID')});
+            var secret=E('input',{'class':'cbi-input-text','type':'password','maxlength':'68','autocomplete':'off','aria-label':_('Successor V2 credential')});
+            var consent=E('input',{'type':'checkbox','aria-label':_('I understand that predecessor RAM observations will be abandoned')});
+            var feedback=feedbackNode();
+            var cancel=E('button',{'type':'button','class':'cbi-button','click':function(){secret.value='';previous.value='';next.value='';consent.checked=false;ui.hideModal();}},_('Cancel'));
+            var submit=E('button',{'type':'button','class':'cbi-button cbi-button-negative','click':function(){
+                if(!canChange(feedback)||!successorAllowed()||uci.get('nicx-telemetry','main','endpoint')!==savedOrigin||uci.get('nicx-telemetry','main','device_id')!==savedId){
+                    setActionFeedback(feedback,_('Saved connection changed or telemetry is enabled. Disable telemetry, apply settings and reopen this action.'),'error');return;
+                }
+                var predecessor=previous.value.trim(),successor=next.value.trim();
+                if(!validDeviceId(predecessor)||(!repair&&(!validDeviceId(successor)||predecessor===successor||(savedId!==predecessor&&savedId!==successor)||!/^nxd_[0-9a-f]{64}$/.test(secret.value)))||!consent.checked){
+                    setActionFeedback(feedback,_('Enter the exact predecessor ID, required successor details, and confirm abandonment of the old RAM observations.'),'error');return;
+                }
+                // Capture the submitted immutable values before asynchronous UCI
+                // checks. Leave the predecessor visible after a failed attempt.
+                var token=secret.value;secret.value='';[previous,next,secret,consent,cancel,trigger].forEach(function(el){el.disabled=true;});
+                return runManaged(submit,[feedback,outer],function(){
+                    return afterAppliedSettings(function(){
+                        if(!successorAllowed()||uci.get('nicx-telemetry','main','endpoint')!==savedOrigin||uci.get('nicx-telemetry','main','device_id')!==savedId)
+                            return {ok:false,error:'v2_active_scope_conflict'};
+                        return repair?recoverV2(predecessor):bindV2(savedOrigin,successor,token,predecessor);
+                    }).finally(function(){token='';});
+                },_('Verifying replacement binding…'),function(result){
+                    return (result.scope_replaced===true?_('Predecessor RAM scope retired. '):_('Binding verified; no predecessor scope retirement reported. '))+
+                        _('Telemetry remains disabled. Review the saved connection and collection settings before enabling.');
+                }).then(function(result){
+                    if(result.ok)return applyV2Binding(result,outer,true).then(function(){ui.hideModal();});
+                }).finally(function(){[previous,next,secret,consent,cancel].forEach(function(el){el.disabled=false;});syncActions();});
+            }},repair?_('Verify and recover replacement'):_('Verify and replace local scope'));
+            ui.showModal(repair?_('Recover interrupted V2 replacement'):_('Replace local V2 scope'),[
+                E('p',{},_('Use only after reviewing the migration. The verified binding is committed before the old native RAM journal is retired. Unsent or ambiguously acknowledged predecessor observations may be lost locally; existing cloud history is not deleted. This is not proof of server-side successor lineage.')),
+                E('p',{},_('Saved origin: %s · Saved device: %s').format(savedOrigin,savedId)),
+                E('p',{},repair?_('Enter the same predecessor ID used in the interrupted replacement, even if the saved device ID is already the successor. No new credential is requested here.'):_('Use an already-created successor at the same origin. Enter the predecessor UUID and the successor UUID and its rotated credential.')),
+                E('label',{},[_('Confirm predecessor device ID'),previous])
+            ].concat(repair?[]:[E('label',{},[_('Successor device ID'),next]),E('label',{},[_('Successor V2 credential'),secret])],[
+                E('label',{},[consent,_('I understand that predecessor RAM observations will be abandoned')]),
+                feedback,E('div',{'class':'right'},[cancel,submit])
+            ]));
+        }
+        var successorButton=E('button',{'type':'button','class':'cbi-button','click':function(){return openSuccessor(false,successorFeedback,successorButton);}},_('Replace local V2 scope'));
+        var successorRecoveryButton=E('button',{'type':'button','class':'cbi-button','click':function(){return openSuccessor(true,successorRecoveryFeedback,successorRecoveryButton);}},_('Recover interrupted V2 replacement'));
         actionButtons.push(tokenButton);
-        actionButtons.push(bindButton,recoveryButton);
+        actionButtons.push(bindButton,recoveryButton,successorButton,successorRecoveryButton);
         var snapshotNode=feedbackNode();
         snapshotNode.textContent=_('No snapshot status reported.');
         var permissionNode=feedbackNode();
@@ -549,8 +905,9 @@ return view.extend({
             var cloud=currentStatus&&currentStatus.cloud_diagnostics_enabled===true;
             var shown=displayedStatus(),now=finite(shown&&shown.router_uptime_s),stamp=finite(shown&&shown.status_uptime_s);
             var stale=now!==null&&stamp!==null&&(now<stamp||now-stamp>35);
-            var allowed=local&&cloud&&currentStatus&&currentStatus.protocol_version!==2&&currentStatus.running===true&&!stale&&!needsFreshStatus;
-            var permissionText=currentStatus&&currentStatus.protocol_version===2?_('V2 snapshots are requested from the dashboard after enabling local consent.'):needsFreshStatus?_('Refreshing status before allowing snapshot requests.'):!local?_('Local permission off: enable requested snapshots in Privacy & diagnostics and Save & Apply.'):!currentStatus||currentStatus.running!==true?_('Agent status unavailable or stopped.'):stale?_('Agent status is stale. Wait for a fresh status read before requesting a snapshot.'):!cloud?_('Cloud permission not confirmed: enable diagnostics in dashboard Settings and wait for configuration refresh.'):_('Local and cloud permissions confirmed.');
+            var savedV2=String(uci.get('nicx-telemetry','main','protocol_version'))==='2';
+            var allowed=!savedV2&&local&&cloud&&currentStatus&&currentStatus.protocol_version!==2&&currentStatus.running===true&&!stale&&!needsFreshStatus;
+            var permissionText=savedV2||(currentStatus&&currentStatus.protocol_version===2)?_('V2 snapshots are requested from the dashboard after enabling local consent.'):needsFreshStatus?_('Refreshing status before allowing snapshot requests.'):!local?_('Local permission off: enable requested snapshots in Privacy & diagnostics and Save & Apply.'):!currentStatus||currentStatus.running!==true?_('Agent status unavailable or stopped.'):stale?_('Agent status is stale. Wait for a fresh status read before requesting a snapshot.'):!cloud?_('Cloud permission not confirmed: enable diagnostics in dashboard Settings and wait for configuration refresh.'):_('Local and cloud permissions confirmed.');
             if(permissionNode.textContent!==permissionText)permissionNode.textContent=permissionText;
             snapshotButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||snapshotBusy||!allowed;});
         }
@@ -666,10 +1023,10 @@ return view.extend({
             var connectShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){select(1);}},_('Manage connection'));
             var overview=E('div',{},[health.node,E('section',{'class':'nicx-section'},[E('h3',{},_('Common actions')),E('div',{'class':'nicx-action-grid'},[dashboard,connectShortcut,refreshButton,testAction.row])])]);
             // Keep one native form mounted across views: all unsaved tab values survive in-page navigation.
-            var settings=E('div',{},[E('p',{'class':'nicx-muted'},_('Edits stay pending across sections. Use Save & Apply or Reset at the bottom of the page.')),node,schedulePreview]);
+            var settings=E('div',{},[E('p',{'class':'nicx-muted'},_('Edits stay pending across sections. Use Save & Apply or Reset at the bottom of the page.')),node,schedulePreview,uplinks.node]);
             originText=E('dd',{},'');identityText=E('dd',{},'');connectionHint=E('p',{'class':'nicx-muted'},'');
             setup=E('p',{'class':'nicx-setup'},_('1. Open the dashboard and create an enrollment token. 2. Enroll below. 3. Enable telemetry in Settings and Save & Apply. 4. Check Overview for the first acknowledged upload.'));
-            recovery=E('details',{'class':'nicx-details'},[E('summary',{},_('Enrollment and credential recovery')),E('p',{},_('Enrollment creates a new cloud identity. Replace a rotated credential to keep the existing device.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback]),E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback])])]);
+            recovery=E('details',{'class':'nicx-details'},[E('summary',{},_('Enrollment and credential recovery')),E('p',{},_('Enrollment creates a new cloud identity. Replace a rotated credential or recover the matching saved V2 binding to keep existing history. Native V2 refuses incompatible retained producer state.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback]),E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback])]),E('details',{'class':'nicx-details'},[E('summary',{},_('Advanced: replace or recover a predecessor scope')),E('p',{'class':'nicx-muted'},_('Available only for a saved V2 connection with telemetry disabled. Disable telemetry in Settings and Save & Apply first. Routine credential repair does not retire a scope. Keep the predecessor ID for interrupted recovery.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[successorButton,successorFeedback]),E('div',{'class':'nicx-action'},[successorRecoveryButton,successorRecoveryFeedback])])])]);
             var connection=E('div',{},[E('section',{'class':'nicx-section'},[
                 E('h3',{},_('Saved cloud connection')),connectionHint,
                 E('dl',{'class':'nicx-status-grid'},[E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Cloud origin')),originText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Device identity')),identityText])]),setup,

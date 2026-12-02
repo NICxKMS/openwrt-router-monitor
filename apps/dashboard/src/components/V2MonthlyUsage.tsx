@@ -1,17 +1,20 @@
 import {lazy,Suspense,useState} from 'react';
 const DailyUsage=lazy(()=>import('./V2DailyUsage'));
-import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
+import {monthlyUsageSchema,trafficScopeSchema,billingScopeCatalogSchema,uplinkScopeIdSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+import {useDisplayTime} from '../lib/v2-timezone';
 import {Button,Card,QueryState} from './ui/primitives';
 
 type Mode='calendar_month'|'billing_cycle';
 type Totals=UsageTotals;
 
 import {decimalGB} from '../lib/v2-format';
+import {freezeRelation,freezeRelationText} from '../lib/v2-cutover';
 export {decimalGB} from '../lib/v2-format';
+const exactDescription=(v:string|null)=>v===null?'Unknown':decimalGB(v)+' ('+v+' B exact)';
 function combined(rx:string|null,tx:string|null){
  return rx===null||tx===null?null:String(BigInt(rx)+BigInt(tx));
 }
@@ -51,8 +54,8 @@ function Usage({value}:{value:Totals}){
  return <>
   <div className="billing-total"><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
   <div className="billing-breakdown">
-   <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong></div>
-   <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong></div>
+   <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong><span className="small muted">{value.rx_bytes_exact===null?'Exact bytes unknown':value.rx_bytes_exact+' B (exact)'}</span></div>
+   <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong><span className="small muted">{value.tx_bytes_exact===null?'Exact bytes unknown':value.tx_bytes_exact+' B (exact)'}</span></div>
   </div>
   <div className="stack">
    <strong>Reported interval duration</strong>
@@ -60,13 +63,38 @@ function Usage({value}:{value:Totals}){
    <p className="small muted">Sum of exactly attributed reported intervals only. Gaps, uncertain clocks and overlapping wall time can affect this number; it is not verified uptime or a completeness percentage.</p>
   </div>
   <WallCoverage value={value.wall_coverage}/>
-  {(value.rx_possible_additional!==null||value.tx_possible_additional!==null)&&<p className="notice warn">Possible additional boundary usage: download {decimalGB(value.rx_possible_additional)}, upload {decimalGB(value.tx_possible_additional)}. Exact attribution is unavailable.</p>}
+  {(value.rx_possible_additional!==null||value.tx_possible_additional!==null)&&<p className="notice warn">Possible additional boundary usage: download {exactDescription(value.rx_possible_additional)}, upload {exactDescription(value.tx_possible_additional)}. Exact attribution is unavailable.</p>}
  </>;
 }
 function initialMode(device:string):Mode{
  try{return localStorage.getItem('nicx-v2-usage:'+device)==='billing_cycle'?'billing_cycle':'calendar_month';}catch{return 'calendar_month';}
 }
-export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number}){
+// Browse a single authenticated page at a time. A retained identity is not
+// a live interface name, and catalog status is not a connectivity claim.
+function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;selected:TrafficScope;choose:(scope:TrafficScope)=>void;disabled:boolean;refresh:number}){
+ const when=useDisplayTime(),[after,setAfter]=useState<string|null>(null),[reload,setReload]=useState(0);
+ const q=useQuery(async signal=>{
+  const params=new URLSearchParams({limit:'100'});if(after)params.set('after',after);
+  const data=billingScopeCatalogSchema.parse(await ownerApi('/api/v2/devices/'+device+'/billing-scopes?'+params,undefined,'GET',signal));
+  if(data.device_id!==device||after!==null&&data.scopes.some(row=>row.scope<=after))throw new Error('Unexpected billing catalog device or continuation');
+  return {data,error:null};
+ },[device,after],[reload,refresh]);
+ const data=q.data,usable=q.isCurrent&&!q.refreshing&&!q.refreshError&&!q.error;
+ return <section className="stack" aria-label="Retained uplink identities">
+  <h3>Retained uplink identities</h3>
+  <p className="small muted">Opaque accounting IDs, not interface names. The last reported topology can be stale; an inactive ID may still have valid history. Only one page of up to 100 identities is retained in this view.</p>
+  <div role="group" aria-label="Uplink catalog navigation"><Button disabled={after===null||q.loading||q.refreshing} onClick={()=>setAfter(null)}>First identities</Button><Button disabled={!usable||!data?.next} onClick={()=>setAfter(data!.next)}>Next identities</Button><Button disabled={q.loading||q.refreshing} onClick={()=>setReload(v=>v+1)}>Refresh identities</Button></div>
+  <QueryState {...q}>{data&&<>
+   <p className="small muted">Catalog as of {when(data.observed_at)}. {data.reported_membership?'Topology reported '+when(data.reported_membership.effective_at):'Current-producer topology unknown.'}</p>
+   {!data.scopes.length?<p>No retained identities on this page.</p>:<div className="stack">{data.scopes.map(row=><div key={row.scope} className="card">
+    <strong><code>{row.scope}</code></strong><p>{row.configured===true?'In last reported topology':row.configured===false?'Not in last reported topology (retained)':'Membership unknown'}</p>
+    <p className="small muted">Calendar: day {row.start_day} · {row.timezone} · {row.policy_scope===row.scope?'Independent policy':'Inherited combined calendar'} · revision {row.policy_revision}. {row.quota_gb===null?'No independent quota':row.quota_gb+' GB quota'}</p>
+    <Button disabled={!usable||disabled||selected===row.scope} onClick={()=>choose(row.scope)}>{selected===row.scope?'Selected ledger':'View ledger '+row.scope}</Button>
+   </div>)}</div>}
+  </>}</QueryState>
+ </section>;
+}
+export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,archiveFrozenAt=null}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number;archiveFrozenAt?:string|null}){
  const [mode,setMode]=useState<Mode>(()=>initialMode(deviceId));
  const [scope,setScope]=useState<TrafficScope>('combined');
  const [reference,setReference]=useState<string|null>(null);
@@ -76,18 +104,18 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{d
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const [exportError,setExportError]=useState('');
- const [daily,setDaily]=useState(false);
+ const [daily,setDaily]=useState(false),[catalogOpen,setCatalogOpen]=useState(false);
  const query=useQuery(async signal=>{
   const params=new URLSearchParams({mode,scope});
   if(reference)params.set('reference',reference);
   if(revision!==null)params.set('revision',revision);
   const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
-  if(data.scope!==scope||data.mode!==mode)throw new Error('Unexpected usage mode or traffic ledger scope');
+  if(data.scope!==scope||data.mode!==mode||revision!==null&&data.policy_revision!==revision)throw new Error('Unexpected usage mode or traffic ledger scope');
   return {data,error:null};
  },[deviceId,mode,scope,reference,revision],[refresh,manualRefreshBucket,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope&&query.data.mode===mode?query.data:null;
  function chooseScope(next:TrafficScope){
-  setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
+  if(next===scope)return;setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
  }
  function choose(next:Mode){
   setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
@@ -107,11 +135,17 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{d
    <Button aria-pressed={mode==='calendar_month'} disabled={saving} onClick={()=>choose('calendar_month')}>Calendar month</Button>
    <Button aria-pressed={mode==='billing_cycle'} disabled={saving} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
   </div>
-  <label>Traffic scope <select value={scope} disabled={saving} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option></select></label>
+  <label>Traffic scope <select value={scope} disabled={saving} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>{scope}</option>}</select></label>
+  <Button aria-expanded={catalogOpen} disabled={saving} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
+  {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
   <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>
   <QueryState {...query}>
    {summary&&<>
-    <p>{summary.start_date} → {summary.end_date} (end exclusive) · {summary.timezone}</p>
+    <p>{summary.start_date} → {summary.end_date} (end exclusive) · {summary.timezone}</p>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
+     <strong>V1 to V2 cutover context</strong>
+     <p>Verified archive frozen at <code>{archiveFrozenAt}</code> (UTC). {freezeRelationText[freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at)]}</p>
+     <p>The selected ledger below contains only V2 exactly attributed observations. Original V1 rows are available separately in the open archive. Clock-uncertain bytes are retained separately, not allocated to this period. The first trusted V2 interval and any gap at cutover are not reported by these reads; no combined historical total or gap size can be inferred.</p>
+    </section>}
     <div role="group" aria-label="Period navigation">
      <Button disabled={saving||!!edit} onClick={()=>{setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
      <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
@@ -122,11 +156,11 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{d
     {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
     <div className="previous-billing"><span>Previous period ({summary.previous_start_date} → {summary.start_date})</span><strong>{decimalGB(combined(summary.previous.rx_bytes_exact,summary.previous.tx_bytes_exact))}</strong></div>
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
-    {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
+    {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {exactDescription(summary.current.unallocated_all_retained.rx_bytes)}, upload {exactDescription(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
     <p className="small muted">{scope!==summary.policy_scope?'Inherited combined calendar. ':'Independent selected-scope calendar. '}Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
     <div role="group" aria-label="Export selected usage summary">{(['json','csv'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.refreshing||!!query.refreshError||saving||!!edit} onClick={()=>{try{
       const {current,previous,...metadata}=summary;
-      downloadV2Export({device:deviceId,kind:'usage-'+scope+'-'+mode,timezone:'UTC',metadata:{...metadata,calendar_timezone:summary.timezone,export_scope:'selected ledger only; current and previous summary, not individual observations',units:{bytes:'exact decimal strings',durations:'milliseconds',quota_gb:'decimal GB'},interval_semantics:'reported intervals are not unique wall time; coverage is a conservative lower bound; unallocated totals cover all retained periods'}},[{period:'selected',start_date:summary.start_date,end_date:summary.end_date,start_at:summary.start_at,end_at:summary.end_at,...current},{period:'previous',start_date:summary.previous_start_date,end_date:summary.start_date,...previous}],format);setExportError('');
+      downloadV2Export({device:deviceId,kind:'usage-'+scope+'-'+mode,timezone:'UTC',metadata:{...metadata,...(archiveFrozenAt?{legacy_archive_context:{frozen_at:archiveFrozenAt,selected_period_relation:freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at),semantics:'Verified V1 archive timestamp only; no combined total or inferred first V2 interval/gap'}}:{}),calendar_timezone:summary.timezone,export_scope:'selected ledger only; current and previous summary, not individual observations',units:{bytes:'exact decimal strings',durations:'milliseconds',quota_gb:'decimal GB'},interval_semantics:'reported intervals are not unique wall time; coverage is a conservative lower bound; unallocated totals cover all retained periods'}},[{period:'selected',start_date:summary.start_date,end_date:summary.end_date,start_at:summary.start_at,end_at:summary.end_at,...current},{period:'previous',start_date:summary.previous_start_date,end_date:summary.start_date,...previous}],format);setExportError('');
     }catch(e){setExportError(actionError(e));}}}>Export usage {format.toUpperCase()}</Button>)}</div>
     <p className="small muted">Export includes the selected ledger and comparison period, exact byte strings, calendar policy, coverage and uncertainty; no other ledger is added and no additional query is made.</p>
     {exportError&&<p role="alert">{exportError}</p>}

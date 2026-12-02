@@ -4,9 +4,10 @@
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <string.h>
+#include <stdio.h>
 
 enum role_state { ROLE_FAILED,ROLE_ABSENT,ROLE_PRESENT };
-struct role_result {enum role_state status;char name[16];};
+struct role_result {enum role_state status;char name[16];bool up_known,up;};
 struct answer {bool seen,bad;struct role_result role;};
 static bool iface(const char *s,size_t n){
     if(!n||n>15||(n==1&&s[0]=='.')||(n==2&&s[0]=='.'&&s[1]=='.'))return false;
@@ -45,6 +46,7 @@ static void data(struct ubus_request *req,int type,struct blob_attr *msg){
         size_t step=blob_pad_len(pos);rem-=step;
         pos=(struct blob_attr *)((char *)pos+step);
     }
+    a->role.up_known=up_seen;a->role.up=up;
     if(device_valid)a->role.status=ROLE_PRESENT;
     else if(up_seen&&!up)a->role.status=ROLE_ABSENT;
     else a->bad=true;
@@ -63,42 +65,75 @@ static struct role_result query(struct ubus_context *ctx,const char *path){
     if(rc||a.bad||!a.seen)return (struct role_result){0};
     return a.role;
 }
-bool nv_discover_links(const char *socket_path,int netfd,struct nv_links *out){
-    if(!socket_path||socket_path[0]!='/'||strnlen(socket_path,108)>=108||!out)return false;
-    const char *const paths[]={"network.interface.wan","network.interface.usbwan","network.interface.lan"};
+static struct role_result configured_query(struct ubus_context *ctx,const char *path,bool strict){
+    struct role_result r=query(ctx,path);
+    if(strict&&r.status==ROLE_PRESENT){
+        if(!r.up_known)r.status=ROLE_FAILED;
+        else if(!r.up)r.status=ROLE_ABSENT;
+    }
+    return r;
+}
+bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_uplink_config *config,struct nv_links *out){
+    if(!socket_path||socket_path[0]!='/'||strnlen(socket_path,108)>=108||!out||!nv_uplink_config_valid(config))return false;
+    char paths[NV_LINK_MAX][sizeof "network.interface."+NV_LOGICAL_IFACE_BYTES];
+    enum nv_role roles[NV_LINK_MAX];
+    size_t count=config->enabled?config->count:2;
+    for(size_t i=0;i<count;i++){
+        const char *name=config->enabled?config->scopes[i].interface:i==0?"wan":"usbwan";
+        int n=snprintf(paths[i],sizeof paths[i],"network.interface.%s",name);
+        if(n<0||(size_t)n>=sizeof paths[i])return false;
+        roles[i]=config->enabled?(enum nv_role)(NV_UPLINK0+i):(enum nv_role)i;
+    }
+    // Preserve the LAN alias fence even in dynamic mode. Its counters
+    // never contribute to billing, and its name is not sent dynamically.
+    memcpy(paths[count],"network.interface.lan",sizeof "network.interface.lan");
+    roles[count++]=NV_LAN;
     struct ubus_context *ctx=ubus_connect(socket_path);
     if(!ctx){
-        struct nv_links unavailable={0};
+        struct nv_links unavailable={.uplinks=*config};
         if(!nv_boot_ms(&unavailable.source_ms))return false;
         *out=unavailable;return true;
     }
-    struct role_result before[3],after[3];
-    struct nv_link_selection selection[3]={0};size_t count=0;bool complete=true;
-    for(unsigned i=0;i<3;i++){
-        before[i]=query(ctx,paths[i]);
-        if(before[i].status==ROLE_FAILED&&i!=NV_LAN)complete=false;
+    struct role_result before[NV_LINK_MAX],after[NV_LINK_MAX];
+    struct nv_link_selection selection[NV_LINK_MAX]={0};size_t selected=0;bool complete=true;
+    for(size_t i=0;i<count;i++){
+        before[i]=configured_query(ctx,paths[i],config->enabled&&roles[i]!=NV_LAN);
+        if(roles[i]!=NV_LAN&&(before[i].status==ROLE_FAILED||(config->enabled&&before[i].status!=ROLE_PRESENT)))complete=false;
         if(before[i].status==ROLE_PRESENT){
-            selection[count].role=(enum nv_role)i;
-            memcpy(selection[count++].name,before[i].name,16);
+            selection[selected].role=roles[i];
+            memcpy(selection[selected++].name,before[i].name,16);
         }
     }
     struct nv_links result;
-    bool ok=nv_capture_links(netfd,selection,count,complete,&result);
+    bool ok=nv_capture_scoped_links(netfd,selection,selected,complete,config,&result);
     if(ok){
-        for(unsigned i=0;i<3;i++){
-            after[i]=query(ctx,paths[i]);
+        bool lan_unknown=false;
+        for(size_t i=0;i<count;i++){
+            after[i]=configured_query(ctx,paths[i],config->enabled&&roles[i]!=NV_LAN);
             bool same=before[i].status!=ROLE_FAILED&&before[i].status==after[i].status&&
                 (before[i].status!=ROLE_PRESENT||!strcmp(before[i].name,after[i].name));
             if(same)continue;
-            if(i!=NV_LAN)result.discovery_complete=false;
-            // Remove changed mappings without invalidating surviving
-            // independent uplinks. Never attribute old bytes to new role.
-            for(size_t j=0;j<result.count;j++)if(result.rows[j].role==(enum nv_role)i){
-                result.rows[j]=result.rows[result.count-1];result.count--;break;
+            if(config->enabled&&roles[i]==NV_LAN)lan_unknown=true;
+            if(roles[i]!=NV_LAN)result.discovery_complete=false;
+            for(size_t j=0;j<result.count;){
+                const struct nv_link *row=&result.rows[j];
+                bool alias=config->enabled&&after[i].status==ROLE_PRESENT&&!strcmp(row->name,after[i].name);
+                if(row->role==roles[i]||alias){
+                    if(row->role!=NV_LAN)result.discovery_complete=false;
+                    result.rows[j]=result.rows[--result.count];
+                }else j++;
             }
         }
+        // A failed or changed LAN status is not evidence of absence.
+        // Keep the configured membership, but no observed accounting
+        // rows when exclusion of an unknown LAN alias cannot be proven.
+        if(lan_unknown){result.count=0;result.discovery_complete=false;}
         *out=result;
     }
     ubus_free(ctx);
     return ok;
+}
+bool nv_discover_links(const char *socket_path,int netfd,struct nv_links *out){
+    const struct nv_uplink_config legacy={0};
+    return nv_discover_scoped_links(socket_path,netfd,&legacy,out);
 }

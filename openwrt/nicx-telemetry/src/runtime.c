@@ -97,6 +97,15 @@ static bool private_file(int fd){
     return !fstat(fd,&s)&&S_ISREG(s.st_mode)&&s.st_uid==geteuid()&&
         (s.st_mode&0777)==0600&&s.st_nlink==1;
 }
+static bool snapshot_extent(int fd){
+    struct stat st;long p=sysconf(_SC_PAGESIZE);
+    if(p<4096||p>65536||fstat(fd,&st)||!private_file(fd)||st.st_size!=SNAP_BYTES||st.st_blocks<0)return false;
+    size_t page=(size_t)p;
+    return (uint64_t)st.st_blocks<=((SNAP_BYTES/page+(SNAP_BYTES%page!=0))*page)/512u;
+}
+static bool empty_lock(int fd){
+    struct stat st;return private_file(fd)&&!fstat(fd,&st)&&!st.st_size&&!st.st_blocks;
+}
 static bool io_all(int fd,unsigned char *p,size_t len,bool writing){
     while(len){
         ssize_t n=writing?write(fd,p,len):read(fd,p,len);
@@ -111,7 +120,7 @@ static bool load(struct nv_runtime *r,bool *exists){
     int fd=openat(r->dirfd,STATE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     if(fd<0)return errno==ENOENT;
     unsigned char buf[SNAP_BYTES],tail;
-    bool ok=private_file(fd)&&io_all(fd,buf,sizeof buf,false);
+    bool ok=snapshot_extent(fd)&&io_all(fd,buf,sizeof buf,false);
     if(ok){
         ssize_t n;do{n=read(fd,&tail,1);}while(n<0&&errno==EINTR);
         ok=n==0&&decode(r,buf,&r->state);
@@ -124,7 +133,7 @@ static bool store(struct nv_runtime *r,const struct nv_runtime_state *s){
     if(unlinkat(r->dirfd,TEMP,0)&&errno!=ENOENT)return false;
     int fd=openat(r->dirfd,TEMP,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0)return false;
-    bool ok=!fchmod(fd,0600)&&io_all(fd,buf,sizeof buf,true);
+    bool ok=!fchmod(fd,0600)&&io_all(fd,buf,sizeof buf,true)&&snapshot_extent(fd);
     if(close(fd))ok=false;
     if(ok&&!renameat(r->dirfd,TEMP,r->dirfd,STATE)){r->state=*s;return true;}
     (void)unlinkat(r->dirfd,TEMP,0);return false;
@@ -151,7 +160,7 @@ bool nv_runtime_open(struct nv_runtime *r,int dirfd,const char *boot,const char 
     r->dirfd=fcntl(dirfd,F_DUPFD_CLOEXEC,3);
     if(r->dirfd<0)return false;
     r->lockfd=openat(r->dirfd,"scheduler.lock",O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0600);
-    if(r->lockfd<0||!private_file(r->lockfd)||flock(r->lockfd,LOCK_EX|LOCK_NB))goto bad;
+    if(r->lockfd<0||!empty_lock(r->lockfd)||flock(r->lockfd,LOCK_EX|LOCK_NB))goto bad;
     memcpy(r->boot,boot,37);memcpy(r->producer,producer,37);
     bool exists;
     if(!load(r,&exists)||exists==create||(!exists&&!policies)||now<r->state.watermark)goto bad;
@@ -175,8 +184,12 @@ bool nv_runtime_open(struct nv_runtime *r,int dirfd,const char *boot,const char 
         // repeat the open slot that may already have been attempted.
         uint64_t start=now;
         if(exists){if(now==NV_WIRE_TIME_MAX)goto bad;start=now+1;}
-        if(exists){if(!nv_init(&r->schedule[i],i+1,&a->policy,start))goto bad;}
-        else if(!nv_init_open(&r->schedule[i],i+1,&a->policy,start))goto bad;
+        if(exists){
+            if(!nv_init(&r->schedule[i],i+1,&a->policy,start))goto bad;
+            // Only collection skips the potentially attempted open slot.
+            // Publication tracks actual now, including boundary-1 recovery.
+            r->schedule[i].last_publication_window=now/((uint64_t)a->policy.publish_s*1000);
+        }else if(!nv_init_open(&r->schedule[i],i+1,&a->policy,start))goto bad;
         r->schedule[i].last_now=now;
     }
     if(changed){if(s.revision>=REV_MAX)goto bad;s.revision++;}

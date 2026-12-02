@@ -1,4 +1,4 @@
-"""Native BusyBox/jshn tests for experimental V2 spool and collector runtime."""
+"""Historical shell V2 spool and collector regression oracle; not the native C daemon."""
 import json
 import fcntl
 import time

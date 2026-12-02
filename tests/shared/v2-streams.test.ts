@@ -78,9 +78,10 @@ describe('LuCI cadence resource estimator parity',()=>{
     if(!p.enabled)continue;
     const complete=Math.floor(86400/p.publishS),tail=windowSlots(id,p,complete).filter(t=>t<86400000).length;
     const count=expected.perStream[id]!.points,all=count+tail;
-    expect(x.perStream.find(r=>r.name===id)).toMatchObject({attempts:all,published:count,splitWindows:expected.perStream[id]!.splitWindows,maxWindow:expected.perStream[id]!.maxWindowBytes/streams[id].maxItemBytes,charge:all*streams[id].maxItemBytes});
+    // LuCI estimates charged JSON including the conservative 4-byte item overhead.
+    expect(x.perStream.find(r=>r.name===id)).toMatchObject({attempts:all,published:count,splitWindows:expected.perStream[id]!.splitWindows,maxWindow:expected.perStream[id]!.maxWindowBytes/streams[id].maxItemBytes,charge:all*(streams[id].maxItemBytes+4)});
     for(let w=1;w<=complete;w++)deadlines.add(w*p.publishS);
-    total+=all;published+=count;charge+=all*streams[id].maxItemBytes;
+    total+=all;published+=count;charge+=all*(streams[id].maxItemBytes+4);
    }
    expect(x).toMatchObject({attempts:total,published,charge,deadlines:deadlines.size});
   }

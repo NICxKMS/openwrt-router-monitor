@@ -6,8 +6,16 @@ cd "$(dirname "$0")/../.."
 repo="$PWD"
 src="$repo/openwrt/nicx-telemetry/src"
 tests="$repo/tests/native"
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
+# Optional explicit private evidence directory for the local final gate.
+# Default/CI still removes all temporary compiler artifacts on exit.
+if [[ -n ${NICX_NATIVE_EVIDENCE_DIR:-} ]]; then
+  [[ -d $NICX_NATIVE_EVIDENCE_DIR && ! -L $NICX_NATIVE_EVIDENCE_DIR && -O $NICX_NATIVE_EVIDENCE_DIR ]] || exit 2
+  out=$(mktemp -d "$NICX_NATIVE_EVIDENCE_DIR/run.XXXXXXXX")
+  echo "NATIVE_EVIDENCE=$out"
+else
+  out=$(mktemp -d)
+  trap 'rm -rf -- "$out"' EXIT
+fi
 flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
 san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
@@ -45,6 +53,10 @@ wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+uplink_core_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/uplink-core-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${uplink_core_sources[@]}" "${json_libs[@]}" -lm -o "$out/uplink-core"
+"$out/uplink-core" > "$out/uplink-core.jsonl"
+node --import tsx "$tests/uplink-wire-validate.mts" < "$out/uplink-core.jsonl"
 core_oracle_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/core-oracle.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${core_oracle_sources[@]}" "${json_libs[@]}" -lm -o "$out/core-oracle"
 python3 "$tests/core-oracle.py" "$repo" "$out/core-oracle" > "$out/core-oracle.jsonl"
@@ -169,6 +181,9 @@ upload_sources=("$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/contro
 bash "$tests/http-fixture.sh" host "$out/http-test" "$out/http-helper"
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
 "$out/recovery"
+parser_fault_sources=("${recovery_sources[@]:0:${#recovery_sources[@]}-1}" "$src/event.c" "$tests/parser-fault-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${parser_fault_sources[@]}" "${json_libs[@]}" -lm -o "$out/parser-fault"
+"$out/parser-fault"
 struct_sources=("$src/structural.c" "$src/package-graph.c" "$src/process-memory.c" "$src/process-cpu.c" "$src/readers.c" "$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$tests/structural-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${struct_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/structural"
 "$out/structural" > "$out/structural.jsonl"
@@ -307,11 +322,14 @@ if [[ ${1:-} == --target ]]; then
   python3 "$tests/core-oracle.py" "$repo" "${em[@]}" "$out/core-oracle-target" > "$out/core-oracle-target.jsonl"
   node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle-target.jsonl"
   if [[ -n ${NICX_TARGET_UBUSD:-} ]]; then
-    bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"
+    { time bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"; } 2> "$out/driver-all-target-timing.log"
     node --import tsx "$tests/driver-validate.mts" --traffic < "$out/driver-all-target.json"
     "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/traffic-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/traffic-driver-target"
     bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/traffic-driver-target" "$out/helper-target" > "$out/traffic-driver-target.jsonl"
     node --import tsx "$tests/traffic-driver-validate.mts" < "$out/traffic-driver-target.jsonl"
+    "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/uplink-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/uplink-driver-target"
+    bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/uplink-driver-target" "$out/helper-target" > "$out/uplink-driver-target.jsonl"
+    node --import tsx "$tests/uplink-wire-validate.mts" --driver < "$out/uplink-driver-target.jsonl"
   fi
 
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_HTTP_FIXTURE "${http_sources[@]}" -lcurl -lz -o "$out/http-helper-target"
@@ -320,6 +338,8 @@ if [[ ${1:-} == --target ]]; then
   bash "$tests/http-fixture.sh" target "$out/http-test-target" "$out/http-helper-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${recovery_sources[@]}" -ljson-c -lm -o "$out/recovery-target"
   "${em[@]}" "$out/recovery-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${parser_fault_sources[@]}" -ljson-c -lm -o "$out/parser-fault-target"
+  "${em[@]}" "$out/parser-fault-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${struct_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/structural-target"
   "${em[@]}" "$out/structural-target" > "$out/structural-target.jsonl"
   node --import tsx "$tests/structural-validate.mts" < "$out/structural-target.jsonl"
@@ -336,6 +356,18 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   python3 "$tests/daemon-online-fixture.py" "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+  python3 "$tests/daemon-online-fixture.py" --rotate "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+  python3 "$tests/daemon-online-fixture.py" --faults "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+  # Optional longer local saturation/withdrawal gates; no CI startup-age
+  # assumption. Use the actual signed target trust bundle plus fixture CA.
+  if [[ ${NICX_NATIVE_SATURATION:-0} == 1 ]]; then
+    : "${NICX_TARGET_ROOT:?}"
+    export NICX_FIXTURE_CA="$NICX_TARGET_ROOT/etc/ssl/certs/ca-certificates.crt"
+    test -s "$NICX_FIXTURE_CA"
+    python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+    python3 "$tests/daemon-online-fixture.py" --saturation --withdraw "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+    python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target" --source-capture "${em[@]}" "$out/capture-target"
+  fi
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'
 from pathlib import Path
@@ -375,6 +407,13 @@ d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
 
 PY
   timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/config-fault-test.c" -luci -lm -o "$out/config-fault-target"
+  "${em[@]}" "$out/config-fault-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/uplink-config-test.c" -luci -lm -o "$out/uplink-config-target"
+  "${em[@]}" "$out/uplink-config-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${uplink_core_sources[@]}" -ljson-c -lm -o "$out/uplink-core-target"
+  "${em[@]}" "$out/uplink-core-target" > "$out/uplink-core-target.jsonl"
+  node --import tsx "$tests/uplink-wire-validate.mts" < "$out/uplink-core-target.jsonl"
 else
   if [[ $# != 0 ]]; then echo 'Usage: run.sh [--target]' >&2; exit 2; fi
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule"

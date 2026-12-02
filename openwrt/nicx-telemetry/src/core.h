@@ -9,7 +9,10 @@
 #define NV_CPU_MODES 10
 #define NV_CPU_SCHEDULER 6
 #define NV_MEM_FIELDS 7
-#define NV_LINK_MAX 3
+#define NV_UPLINK_MAX 4
+#define NV_LINK_MAX (NV_UPLINK_MAX+1)
+#define NV_SCOPE_ID_BYTES 40
+#define NV_LOGICAL_IFACE_BYTES 65
 #define NV_SOURCE_TIME_MAX UINT64_C(10000000000000)
 #define NV_JSON_INT_MAX UINT64_C(9007199254740991)
 
@@ -52,7 +55,12 @@ bool nv_decimal_u64(const char *text,size_t len,uint64_t *out);
 /* Discovery supplies stable role/name/index/iflink/carrier identity and
  * one source timestamp for the entire sweep. Unknown optional identity
  * components are explicit. Partial discovery never makes a total exact. */
-enum nv_role { NV_WAN,NV_USBWAN,NV_LAN };
+enum nv_role { NV_WAN,NV_USBWAN,NV_LAN,NV_UPLINK0,NV_UPLINK1,NV_UPLINK2,NV_UPLINK3 };
+struct nv_uplink_scope {char interface[NV_LOGICAL_IFACE_BYTES],id[NV_SCOPE_ID_BYTES];};
+struct nv_uplink_config {bool enabled;size_t count;struct nv_uplink_scope scopes[NV_UPLINK_MAX];};
+bool nv_uplink_config_valid(const struct nv_uplink_config *c);
+bool nv_uplink_config_equal(const struct nv_uplink_config *a,const struct nv_uplink_config *b);
+bool nv_link_role_valid(const struct nv_uplink_config *c,enum nv_role role);
 struct nv_link {
     enum nv_role role;
     char name[16];
@@ -64,11 +72,12 @@ struct nv_links {
     uint64_t source_ms;
     size_t count;
     bool discovery_complete;
+    struct nv_uplink_config uplinks;
     struct nv_link rows[NV_LINK_MAX];
 };
 struct nv_link_delta { bool valid;uint64_t rx,tx; };
 struct nv_traffic {
-    bool sample_interval_valid,interval_valid,combined_valid;
+    bool sample_interval_valid,interval_valid,combined_valid,rx_valid,tx_valid;
     uint64_t start_ms,end_ms,rx,tx;
     size_t count;
     struct nv_link_delta rows[NV_LINK_MAX];

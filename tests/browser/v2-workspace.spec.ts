@@ -1,4 +1,5 @@
 import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -35,7 +36,26 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const ruleOne='60000000-0000-4000-8000-000000000001',ruleTwo='60000000-0000-4000-8000-000000000002',quotaIncident='70000000-0000-4000-8000-000000000001';
+ const alertBase={metric:'mem_available_kb',enabled:true,operator:'lt',threshold:32000,hysteresis:1000,duration_s:86400,max_gap_s:10800,cooldown_s:604800};
+ let alertRules=[{...alertBase,rule_id:ruleOne,default_rule:true},{...alertBase,threshold:16000,rule_id:ruleTwo,default_rule:false}];
+ const incidentBase={rule_id:null,billing_scope:null,event_boot_id:null,event_time_quality:null,quota_cycle_start:null,quota_cycle_end:null,quota_policy_revision:null,quota_lower_bound_bytes:null,quota_limit_bytes:null,opened_at:now,resolved_at:null,acknowledged_at:null,value:null};
+ let alertIncidents=[{...incidentBase,id:quotaIncident,metric:'billing_quota',billing_scope:'uplink:'+'a'.repeat(32),quota_cycle_start:'2026-11-08T00:00:00Z',quota_cycle_end:'2026-12-08T00:00:00Z',quota_policy_revision:'9007199254740993',quota_lower_bound_bytes:'18446744073709551616',quota_limit_bytes:'18446744073709551615'},{...incidentBase,id:'70000000-0000-4000-8000-000000000002',metric:'oom',event_boot_id:bootB,event_time_quality:'receipt_inferred',resolved_at:now}];
+ const ruleWrites:any[]=[];let ambiguousRule=true;
+ const archiveId='80000000-0000-4000-8000-000000000001',sourceId='80000000-0000-4000-8000-000000000002';
+ const encode=(v:unknown)=>{const content=JSON.stringify(v)+'\n';return {content,bytes:Buffer.byteLength(content),sha256:createHash('sha256').update(content).digest('hex')};};
+ const archiveRow={day:'2026-11-30',interface_name:'eth0',role:'wan',rx_bytes:'9007199254740993',tx_bytes:'123.25',coverage_s:null};
+ const pages=[
+  ['daily',0,[archiveRow]],['daily',1,[{...archiveRow,day:'2026-12-01',rx_bytes:null,tx_bytes:'0'}]],
+  ['historical_imports',0,[{...archiveRow,cutover_at:'2026-12-01 00:00:00.123456+00',recovered_rx_bytes:'9007199254741016',recovered_tx_bytes:'23.25',rx_adjustment:'-23',tx_adjustment:'100.00'}]],
+  ['diagnostics',0,[{id:diag,boot_id:bootA,created_at:'2026-11-30 00:00:00+00',object:{state:'verified_private_copy',bytes:128,sha256:'a'.repeat(64)}}]]
+ ].map(([section,index,rows])=>({section,index,...encode({archive_id:archiveId,section,page:index,rows})}));
+ const desc=(section:string)=>{const list=pages.filter(x=>x.section===section);return {state:'present',rows:list.length,pages:list.map(x=>({page:x.index,rows:1,bytes:x.bytes,sha256:x.sha256}))};};
+ const archiveManifest=encode({version:1,archive_id:archiveId,owner_id:owner,device_id:sourceId,frozen_at:'2026-12-02T08:23:28.797313+00:00',source_lineage:'effective_zone_history_asof_day31',billing_timezone:'Asia/Kolkata',billing_day:8,billing_source_policy:{lineage:'effective_zone_history_asof_day31',raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:desc('daily'),buckets:desc('buckets'),historical_imports:desc('historical_imports'),diagnostics:desc('diagnostics')}});
+ const archiveBinding={archive_id:archiveId,v2_device_id:device,manifest_sha256:archiveManifest.sha256,manifest_bytes:archiveManifest.bytes};
+ let archiveReads=0,archiveMode:'ok'|'corrupt'|'forbidden'|'changed'='ok';
+
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;let releaseRotation:()=>void=()=>{};const rotationHeld=new Promise<void>(r=>{releaseRotation=r;});const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -64,14 +84,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/owner_overview')){
     expect(r.postDataJSON()).toEqual({p_device:device});
-    data={device_id:device,observed_at:now,heartbeat_ms:60000,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,values:{mem_total_kb:100,mem_available_kb:100}},
-    traffic:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{rx_bytes_delta:maxCounter,tx_bytes_delta:'0'}},
-    pressure:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:new Date(Date.parse(now)-241000).toISOString(),status:1,clock_quality:2,values:null},
+    data={device_id:device,observed_at:now,heartbeat_ms:60000,router_timezone:structureZone&&structureProducer===producerB?{zone:structureZone,producer_key:producerB,source_ms:10000,effective_at:now}:null,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,policy_revision:2,values:{mem_total_kb:100,mem_available_kb:100}},
+    traffic:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{rx_bytes_delta:maxCounter,tx_bytes_delta:'0'},interval_start_ms:9000,policy_revision:1},
+    pressure:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:new Date(Date.parse(now)-241000).toISOString(),status:1,clock_quality:2,values:null,policy_revision:1,selective:{psi_some_avg10:0,psi_full_avg10:null}},
     wifi:{revision:'2',producer_key:producerA,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null},
     sqm:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:4,clock_quality:2,values:null},
     connectivity:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:3,clock_quality:2,values:null},
     temperature:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:5,clock_quality:2,values:null},
-    agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},memory:{publish_ms:60000,sample_ms:10000,points:0},traffic:{publish_ms:60000,sample_ms:10000,points:6},pressure:{publish_ms:120000,sample_ms:60000,points:0},wifi:{publish_ms:300000,sample_ms:60000,points:0},sqm:{publish_ms:300000,sample_ms:60000,points:0},connectivity:{publish_ms:120000,sample_ms:60000,points:0},temperature:{publish_ms:60000,sample_ms:10000,points:0},filesystem:{publish_ms:300000,sample_ms:60000,points:0},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
+    agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null,selective:{queue_record_count:3,queue_oldest_age_ms:123000,queue_allocated_kb:64,adaptive_active:true,local_loss_count:0,skipped_slots:null,server_rejected_count:0}}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},memory:{publish_ms:60000,sample_ms:10000,points:0},traffic:{publish_ms:60000,sample_ms:10000,points:6},pressure:{publish_ms:120000,sample_ms:60000,points:0},wifi:{publish_ms:300000,sample_ms:60000,points:0},sqm:{publish_ms:300000,sample_ms:60000,points:0},connectivity:{publish_ms:120000,sample_ms:60000,points:0},temperature:{publish_ms:60000,sample_ms:10000,points:0},filesystem:{publish_ms:300000,sample_ms:60000,points:0},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
    }
    else if(path.endsWith('/structural_versions')){
     const p=new URL(r.url()).searchParams;
@@ -103,7 +123,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/current_structure')){
     if(failStructure){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Fixture structure unavailable'})});return;}
-    data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
+    data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now,producer_key:structureProducer},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
     structureBytes+=Buffer.byteLength(JSON.stringify(data));
    }
    else if(path.endsWith('/rpc/raw_history')){
@@ -128,18 +148,48 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
      {bucket:new Date(Date.parse(b)+3600000).toISOString(),mean:null,min:null,max:null,count:0,sample_count:1,valid_status_count:0,secondary_mean:null,secondary_min:null,secondary_max:null,secondary_count:0}
     ]:[{bucket:b,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};
    }
-   else if(path.endsWith('/alert_rules'))data=[];
-   else if(path.endsWith('/alert_incidents'))data=[];
+   else if(path.endsWith('/alert_rules')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('65');expect(p.get('select')).toContain('rule_id,default_rule');data=alertRules;}
+   else if(path.endsWith('/alert_incidents')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('100');expect(p.get('select')).toContain('quota_lower_bound_bytes');data=alertIncidents;}
   }
   await route.fulfill({status:200,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
  });
  await page.route('**/api/v2/**',async route=>{
   const r=route.request(),url=new URL(r.url()),path=url.pathname;let data:unknown={ok:true};
-  if(path.endsWith('/monthly-usage')){
+  if(path.includes('/legacy-archive')){
+   archiveReads++;expect(r.method()).toBe('GET');expect(r.headers().authorization).toBe('Bearer '+token);
+   const base='/api/v2/devices/'+device+'/legacy-archive';
+   expect(path.startsWith(base)).toBe(true);
+   if(archiveMode==='forbidden'||archiveMode==='changed'){await route.fulfill({status:archiveMode==='forbidden'?403:409,contentType:'application/json',body:JSON.stringify({error:'fixture_private_body'})});return;}
+   if(path===base){data={...archiveBinding,content:archiveManifest.content};}
+   else{
+    expect(url.searchParams.get('manifest_sha256')).toBe(archiveManifest.sha256);
+    const [archive,section,index]=path.slice(base.length+1).split('/');expect(archive).toBe(archiveId);
+    const item=pages.find(x=>x.section===section&&x.index===Number(index))!;
+    expect(item).toBeTruthy();
+    data={...archiveBinding,section,page:Number(index),page_bytes:item.bytes,page_sha256:item.sha256,next_page:pages.some(x=>x.section===section&&x.index===Number(index)+1)?Number(index)+1:null,content:archiveMode==='corrupt'?item.content.replace('9007199254740993','9007199254740994'):item.content};
+   }
+  }else if(path.endsWith('/alert-rule')&&r.method()==='PUT'){
+   expect(path).toBe('/api/v2/devices/'+device+'/alert-rule');
+   const body=r.postDataJSON();expect(body.rule_id).toMatch(/^[0-9a-f-]{36}$/);ruleWrites.push(body);
+   const old=alertRules.find(x=>x.rule_id===body.rule_id);
+   if(old)expect(body.metric).toBe(old.metric);
+   alertRules=alertRules.filter(x=>x.rule_id!==body.rule_id).concat({...body,default_rule:old?.default_rule??false});
+   if(ambiguousRule){ambiguousRule=false;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'backend_unavailable'})});return;}
+   data={ok:true,rule_id:body.rule_id};
+  }else if(path.includes('/alert-rule/')&&r.method()==='DELETE'){
+   const rid=path.split('/').at(-1);expect(rid).toBe(ruleTwo);alertRules=alertRules.filter(x=>x.rule_id!==rid);data={ok:true};
+  }else if(path.endsWith('/alerts/'+quotaIncident+'/ack')){
+   alertIncidents=alertIncidents.map(x=>x.id===quotaIncident?{...x,acknowledged_at:now}:x);data={ok:true};
+  }else if(path.endsWith('/billing-scopes')){
+   catalogReads++;expect(url.searchParams.get('limit')).toBe('100');expect(url.searchParams.get('after')).toBeNull();
+   const row=(scope:string,configured:boolean)=>({scope,first_received_at:now,configured,policy_revision:'3',policy_scope:scope,start_day:25,timezone:'UTC',quota_gb:75,policy_effective_at:now});
+   data={device_id:device,observed_at:now,reported_membership:{producer_key:producerB,source_ms:10000,effective_at:now,scope_ids:[opaqueScope]},scopes:[row(opaqueScope,true),row(retainedScope,false)],next:null,has_more:false};
+  }else if(path.endsWith('/monthly-usage')){
    usageReads++;
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
+   if(url.searchParams.get('scope')===retainedScope)data={...data as object,policy_scope:retainedScope,policy_revision:'3',timezone:'UTC',billing_start_day:25,quota_gb:75,current:{...totals,rx_bytes_exact:maxCounter,tx_bytes_exact:'0'}};
   }else if(path.endsWith('/daily-usage')){
    dailyReads++;
    const from=url.searchParams.get('from')!,to=url.searchParams.get('to')!,scope=url.searchParams.get('scope')!,timezone=url.searchParams.get('timezone')!;
@@ -171,7 +221,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    expect(body.expected_revision).toBe('1');
    expect(body.credential_hash).toMatch(/^[0-9a-f]{64}$/);
    expect(Object.keys(body).sort()).toEqual(['credential_hash','expected_revision']);
-   if(rotationBodies.length===1){credentialRevision=2;await route.abort();return;}
+   if(rotationBodies.length===1){credentialRevision=2;await rotationHeld;await route.abort();return;}
    expect(body).toEqual(rotationBodies[0]);data={ok:true,revision:'2'};
   }
   else if(path.endsWith('/prepare-history-erase'))data={device_id:device,scope:'history',challenge:eraseChallenge,revision:String(credentialRevision),expires_at:new Date(Date.now()+300000).toISOString()};
@@ -221,6 +271,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(collector('Routing')).toContainText('Disabled by reported policy');
  await expect(page.getByText(maxCounter+' bytes (exact)',{exact:true})).toBeVisible();
  await expect(page.getByText('0 bytes (exact)',{exact:true})).toBeVisible();
+ await expect(page.getByText('147573952589676.413 Mbps (measured interval)',{exact:true})).toBeVisible();
+ await expect(page.getByText('0.000 Mbps (measured interval)',{exact:true})).toBeVisible();
+ await expect(page.getByText('Some: 0 % · Full: Unknown',{exact:true})).toBeVisible();
+ await expect(page.getByText(/3 queued records \(including pinned\)/)).toBeVisible();
+ await expect(page.getByText(/Oldest queued record at capture: 123 s/)).toBeVisible();
+ await expect(collector('Memory')).toContainText('different policy revision');
+ await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('Asia/Kolkata (reported router timezone)');
+ expect(paths.some(p=>p.endsWith('/rpc/current_structure'))).toBe(false);
+
  // The timezone preference changes rendering only, without another read.
  const beforeZone=paths.length;
  await page.locator('summary').filter({hasText:'Display timezone:'}).click();
@@ -271,6 +330,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText('Router timezone: UTC. Billing calendar is independently configurable.')).toBeVisible();
  await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('UTC (reported router timezone)');
  expect(structureReadCount()).toBe(initialReads+1);
+ // A retained structural record from an earlier producer is visible as history,
+ // but cannot silently become the current router display zone.
+ structureRevision++;structureProducer=producerA;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/not confirmed by active producer/).first()).toBeVisible();
+ await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('fallback; router timezone unavailable');
  structureRevision++;stateRevision++;structureZone='';failStructure=true;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByRole('alert').filter({hasText:'Fixture structure unavailable'})).toBeVisible();
@@ -470,6 +535,23 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(usageExport.records[1].period).toBe('previous');
  expect(usageReads).toBe(beforeUsageExport);
  await audit(page,'Usage');
+ expect(catalogReads).toBe(0);
+ await page.getByRole('button',{name:'Browse retained uplink identities'}).click();
+ await expect(page.getByText('Not in last reported topology (retained)',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'View ledger '+retainedScope}).click();
+ await expect(page.getByText('ISP quota: 75 GB',{exact:true})).toBeVisible();
+ await expect(page.getByText(maxCounter+' B (exact)',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Traffic scope')).toHaveValue(retainedScope);
+ await audit(page,'Arbitrary retained uplink catalog');
+ expect(catalogReads).toBe(1);
+ const opaqueFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export usage JSON'}).click();
+ const opaqueExport=JSON.parse(await readFile((await (await opaqueFile).path())!,'utf8'));
+ expect(opaqueExport.scope.metadata).toMatchObject({scope:retainedScope,policy_revision:'3',calendar_timezone:'UTC'});
+ expect(opaqueExport.records[0]).toMatchObject({rx_bytes_exact:maxCounter,tx_bytes_exact:'0'});
+ await page.getByRole('button',{name:'Hide retained uplink identities'}).click();
+ await page.getByLabel('Traffic scope').selectOption('usbwan');
+ await expect(page.getByText('2.0 h',{exact:true})).toBeVisible();
  expect(dailyReads).toBe(0);
  await page.getByRole('button',{name:'Show daily usage'}).click();
  await expect(page.getByText(maxCounter+' B',{exact:true})).toBeVisible();
@@ -498,6 +580,60 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Usage billing editor');
  await page.getByRole('button',{name:'Cancel',exact:true}).click();
  expect(settingsWrites).toBe(0);
+ expect(archiveReads).toBe(0);
+ const legacy=page.getByRole('region',{name:'Retained V1 archive view'});
+ await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
+ await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
+ await expect(legacy.getByText(/Effective timezone with as-of historical import accounting/)).toBeVisible();
+ expect(archiveReads).toBe(1); // root only, no prefetch
+ const cutover=page.getByRole('region',{name:'V1 to V2 cutover context'});
+ await expect(cutover).toContainText('Selected period ends at or before the V1 frozen boundary.');
+ await expect(cutover).toContainText('first trusted V2 interval and any gap at cutover are not reported');
+
+ await expect(legacy.getByText(/2026-12-02T08:23:28.797313/)).toBeVisible();
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('buckets');
+ await expect(legacy.getByText(/known empty/)).toBeVisible();expect(archiveReads).toBe(1);
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('daily');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('9007199254740993');
+ await expect(legacy.getByRole('table')).toContainText('123.25');
+ await expect(legacy.getByRole('table')).toContainText('Unknown (null)');
+ expect(archiveReads).toBe(2);
+ await legacy.getByRole('button',{name:'Next archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('2026-12-01');
+ await expect(legacy.getByRole('table')).not.toContainText('9007199254740993');
+ expect(archiveReads).toBe(3);
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('historical_imports');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('-23');
+ await expect(legacy.getByRole('table')).toContainText('100.00');
+ await audit(page,'Legacy archive exact original precision');
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('diagnostics');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('No browser payload');
+ const archiveDownload=page.waitForEvent('download');
+ await legacy.getByRole('button',{name:'Start legacy archive export'}).click();
+ const archiveLines=(await readFile((await (await archiveDownload).path())!,'utf8')).trimEnd().split('\n').map(line=>JSON.parse(line));
+ expect(archiveLines[0].content).toBe(archiveManifest.content);
+ expect(archiveLines.slice(1,-1).map(x=>x.content)).toEqual(pages.map(x=>x.content));
+ expect(archiveLines.at(-1)).toMatchObject({complete:true,next_page_offset:4});
+ await expect(legacy.getByText(/All listed archive pages verified/)).toBeVisible();
+ archiveMode='corrupt';
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('daily');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('alert')).toContainText('Archive verification failed');
+ await expect(legacy.getByRole('table')).toHaveCount(0);
+ await expect(cutover).toHaveCount(0);
+ archiveMode='ok';
+ await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
+ await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
+ archiveMode='forbidden';
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('alert')).toContainText('no longer authorized');
+ await expect(legacy.getByText(/V1 frozen boundary/)).toHaveCount(0);
+ await expect(cutover).toHaveCount(0);
+ await expect(legacy.getByText('fixture_private_body')).toHaveCount(0);
+ archiveMode='ok';
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
@@ -520,7 +656,49 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Diagnostics with populated result');
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
+ await expect(page.getByText('2 of 64 rules')).toBeVisible();
+ expect(loaded('V2Alerts')).toBe(true);
+ await expect(page.getByText(/Proven lower bound: 18446744073709551616 bytes/)).toBeVisible();
+ await expect(page.getByRole('region',{name:'Incident 70000000-0000-4000-8000-000000000002'})).toContainText('Recorded');
+ await expect(page.getByText(/Kernel OOM report/)).toBeVisible();
+ await expect(page.getByText(/Receipt-inferred time/)).toBeVisible();
+ await page.getByRole('button',{name:'Acknowledge',exact:true}).first().click();
+ await expect(page.getByText('Acknowledged',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Add threshold rule'}).click();
+ page.setDefaultTimeout(10000);
+ let editor=page.getByRole('form',{name:'Create threshold rule'});
+ await editor.getByRole('combobox',{name:'Metric',exact:true}).selectOption('loss_pct');
+ await editor.getByRole('combobox',{name:'Trigger when',exact:true}).selectOption('lt');
+ await editor.getByLabel('Threshold (%)',{exact:true}).fill('0.5');
+ await editor.getByLabel('Recovery margin (%)').fill('1.5');
+ await editor.getByLabel('Sustained seconds').fill('86400');
+ await editor.getByLabel('Maximum observation gap (s)').fill('10800');
+ await editor.getByLabel('Cooldown seconds').fill('604800');
+ await editor.getByLabel('Enabled',{exact:true}).check();
+ await editor.getByRole('button',{name:'Save rule',exact:true}).click();
+ await expect(editor.getByText(/Save not confirmed/)).toBeVisible();
+ await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toBeDisabled();
+ await editor.getByRole('button',{name:'Retry same rule'}).click();
+ await expect(editor).toHaveCount(0);
+ expect(ruleWrites).toHaveLength(2);expect(ruleWrites[0]).toEqual(ruleWrites[1]);
+ await expect(page.getByText('3 of 64 rules')).toBeVisible();
+ const secondRule=page.getByRole('region',{name:'Rule '+ruleTwo,exact:true});
+ await secondRule.getByRole('button',{name:'Edit rule',exact:true}).click();
+ editor=page.getByRole('form',{name:'Edit threshold rule'});
+ await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toBeDisabled();
+ await editor.getByLabel('Threshold (KiB)',{exact:true}).fill('15000');
+ await editor.getByRole('button',{name:'Save rule',exact:true}).click();
+ await expect(editor).toHaveCount(0);
+ expect(ruleWrites[2].rule_id).toBe(ruleTwo);
+ await expect(secondRule.getByText(/Less than 15000 KiB/)).toBeVisible();
+ await secondRule.getByRole('button',{name:'Delete rule'}).click();
+ await secondRule.getByRole('button',{name:'Cancel deletion'}).click();
+ await expect(page.getByText('3 of 64 rules')).toBeVisible();
+ await secondRule.getByRole('button',{name:'Delete rule'}).click();
+ await secondRule.getByRole('button',{name:'Confirm delete rule'}).click();
+ await expect(page.getByText('2 of 64 rules')).toBeVisible();
  await audit(page,'Alerts');
+ page.setDefaultTimeout(0);
  await page.getByRole('button',{name:'Settings',exact:true}).click();
  await page.getByRole('button',{name:'Rename router',exact:true}).click();
  await page.getByLabel('Router name',{exact:true}).fill('Renamed fixture router');
@@ -573,8 +751,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.keyboard.press('Enter');
  await page.keyboard.press('Tab');
  await page.keyboard.press('Enter');
+ await expect.poll(()=>rotationBodies.length).toBe(1);
+ await page.getByRole('button',{name:'Overview',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'A credential action is still in progress'})).toBeVisible();
+ await page.getByRole('button',{name:'Sign out',exact:true}).click();
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(true);
+ releaseRotation();
  await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
  await expect(page.getByRole('region',{name:'Credential change status'})).toBeFocused();
+ const confirmDismiss=async(action:()=>Promise<unknown>)=>{
+  const prompt=page.waitForEvent('dialog');const pending=action();const dialog=await prompt;
+  expect(dialog.type()).toBe('confirm');await dialog.dismiss();await pending;
+ };
+ await confirmDismiss(()=>page.getByRole('button',{name:'Overview',exact:true}).click());
+ await confirmDismiss(()=>page.getByRole('button',{name:'Sign out',exact:true}).click());
+ await confirmDismiss(()=>page.getByRole('button',{name:'Discard unconfirmed attempt'}).click());
+ await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
  await expect(page.getByLabel('Replacement device token')).toHaveCount(0);
  await audit(page,'Unconfirmed credential change');
  await page.getByRole('button',{name:'Retry credential change'}).click();
@@ -583,13 +775,19 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const replacement=await page.getByLabel('Replacement device token').inputValue();
  const hash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),replacement);
  expect(rotationBodies).toEqual([{expected_revision:'1',credential_hash:hash},{expected_revision:'1',credential_hash:hash}]);
+ await confirmDismiss(()=>page.getByRole('button',{name:'Overview',exact:true}).click());
+ await expect(page.getByLabel('Replacement device token')).toHaveValue(replacement);
  await page.getByRole('button',{name:'Hide credential'}).click();
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
  capacityAvailable=true;
  await page.getByRole('button',{name:'Check registration capacity'}).click();
  await page.getByRole('button',{name:'Retire exhausted device and create successor'}).click();
  await expect(page.getByRole('region',{name:'Confirm permanent retirement'})).toBeFocused();
  await page.getByRole('button',{name:'Confirm permanent retirement'}).click();
  await expect(page.getByRole('button',{name:'Retry successor creation'})).toBeEnabled();
+ await confirmDismiss(()=>page.getByRole('button',{name:'Overview',exact:true}).click());
+ await confirmDismiss(()=>page.getByRole('button',{name:'Discard unconfirmed successor attempt'}).click());
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(true);
  await expect(page.getByRole('button',{name:'Check registration capacity'})).toBeDisabled();
  await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  await page.getByRole('button',{name:'Retry successor creation'}).click();
@@ -601,6 +799,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(successorBodies[0].successor_id,{exact:true})).toBeVisible();
  await audit(page,'Successor recovery');
  await page.getByRole('button',{name:'Hide successor credential'}).click();
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
  await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  // Reflow: 320 CSS px approximates a 1280px desktop at 400% zoom.
@@ -668,7 +867,10 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  const now=new Date('2026-11-30T12:30:00Z');
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now.toISOString()};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:+now/1000+86400,iat:+now/1000})).toString('base64url'),'fixture-signature'].join('.');
- let inventory:'empty'|'error'|'one'='empty',deviceReads=0,liveReads=0;
+ const secondId='10000000-0000-4000-8000-000000000002';
+ let inventory:'empty'|'error'|'one'|'two'='empty',deviceReads=0,liveReads=0;
+ let logoutReads=0,failLogout=true,releaseLogout:()=>void=()=>{};const logoutHeld=new Promise<void>(r=>{releaseLogout=r;});
+ let liveMode:'normal'|'error'|'disconnected'|'unregistered'|'awaiting'|'wrong-device'='normal';
  let holdLive:Promise<void>|null=null,releaseLive:()=>void=()=>{};
  function holdNext(){holdLive=new Promise<void>(resolve=>{releaseLive=resolve;});}
  function release(){const done=releaseLive;holdLive=null;done();}
@@ -695,21 +897,25 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   const reply=(data:unknown,status=200)=>route.fulfill({status,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
   if(p.endsWith('/token'))return reply({access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
   if(p.endsWith('/user'))return reply(user);
+  if(p.endsWith('/logout')){logoutReads++;if(failLogout){await logoutHeld;return reply({message:'Fixture sign-out refused',error_code:'validation_failed'},400);}return reply({});}
   if(p.endsWith('/devices')){
    deviceReads++;
-   return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='one'?[{id,name:'Polling fixture'}]:[]);
+   return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='two'?[{id,name:'Polling fixture'},{id:secondId,name:'Second fixture'}]:inventory==='one'?[{id,name:'Polling fixture'}]:[]);
   }
+  if(p.endsWith('/alert_rules')||p.endsWith('/alert_incidents')||p.endsWith('/client_names'))return reply([]);
   if(p.endsWith('/rpc/owner_overview')){
+   const requested=route.request().postDataJSON().p_device;expect([id,secondId]).toContain(requested);
    const n=++liveReads;
    const pending=holdLive;
    if(pending)await pending;
    try{
-    return await reply({device_id:id,observed_at:now.toISOString(),heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:now.toISOString(),last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(n),producer_key:'1',source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}},cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}});
+    if(liveMode==='error')return await reply({message:'Fixture cloud overview unavailable'},503);
+    return await reply({device_id:liveMode==='wrong-device'?'10000000-0000-4000-8000-000000000003':requested,observed_at:now.toISOString(),heartbeat_ms:60000,router_timezone:liveMode==='unregistered'?null:{zone:requested===secondId?'America/New_York':'UTC',producer_key:'1',source_ms:1000,effective_at:now.toISOString()},live:liveMode==='unregistered'?null:{structure_revision:'1',active_producer_key:'1',registered_at:now.toISOString(),last_active_receipt_at:liveMode==='awaiting'?null:liveMode==='disconnected'?new Date(+now-181000).toISOString():now.toISOString(),summary:{cpu:{revision:String(n),producer_key:'1',source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}},cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}});
    }catch(error){if(!pending)throw error;/* deliberate client cancellation */}
   }
   throw new Error('Unexpected fixture read '+p);
  });
- await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
+ await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(new URL(route.request().url()).pathname.endsWith('/enrollment')?{token:'nxe_'+'a'.repeat(64),expires_at:now.toISOString()}:{daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
  await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
  await page.clock.install({time:now});
  await page.goto('/');
@@ -801,5 +1007,110 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
  expect(liveReads).toBe(afterManual+5);
+ await expect(page.getByText(/Auto-refresh paused. Displayed freshness/)).toBeVisible();
+ // Cloud read failure must not be mistaken for a new disconnected receipt.
+ liveMode='error';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Cached view; refresh failed. Cloud read degraded/)).toBeVisible();
+ await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
+ await expect(page.getByText(/Transport disconnected or delayed/)).toHaveCount(0);
+ liveMode='disconnected';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Transport disconnected or delayed/)).toBeVisible();
+ await expect(page.getByText(/Cached view; refresh failed/)).toHaveCount(0);
+ liveMode='unregistered';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Waiting for the router’s first registration.'.replace('’',"'"))).toBeVisible();
+ await expect(page.getByText(/Transport disconnected or delayed/)).toHaveCount(0);
+ liveMode='awaiting';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Awaiting first active upload/)).toBeVisible();
+ liveMode='wrong-device';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Unexpected overview device')).toBeVisible();
+ await expect(page.getByText(/Awaiting first active upload/)).toBeVisible();
+ liveMode='normal';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Recently connected/)).toBeVisible();
+ await expect(page.getByText('Unexpected overview device')).toHaveCount(0);
+ const zoneSummary=page.locator('summary').filter({hasText:'Display timezone:'});
+ await expect(zoneSummary).toContainText('UTC (reported router timezone)');
+ inventory='two';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Second fixture');
+ await expect(page.getByText(/Recently connected/)).toBeVisible();
+ await page.getByRole('button',{name:'Alerts',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Incidents'})).toBeVisible();
+ const seedBefore=liveReads;
+ // A held read on the other page must not expose the previous router zone,
+ // and changing back aborts that exact in-flight request.
+ holdNext();
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(secondId);
+ await expect.poll(()=>liveReads).toBe(seedBefore+1);
+ await expect(zoneSummary).toContainText('fallback; router timezone unavailable');
+ const beforeSeedAbort=await aborts();
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(id);
+ await expect.poll(aborts).toBe(beforeSeedAbort+1);
+ release();
+ await expect(zoneSummary).toContainText('UTC (reported router timezone)');
+ liveMode='wrong-device';
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(secondId);
+ await expect(page.getByText('Router timezone could not be read. Using the fallback timezone.')).toBeVisible();
+ await expect(zoneSummary).toContainText('fallback; router timezone unavailable');
+ liveMode='normal';
+ await page.getByRole('button',{name:'Retry router timezone'}).click();
+ await expect(zoneSummary).toContainText('America/New_York (reported router timezone)');
+ const seeded=liveReads;
+ await page.clock.fastForward(10*60000);
+ expect(liveReads).toBe(seeded);
+ await page.getByRole('button',{name:'Resume auto-refresh'}).click();
+ await page.clock.fastForward(10*60000);
+ expect(liveReads).toBe(seeded);
+ // A browser preference applies regardless of selected router, and reset
+ // seeds only the newly selected router if necessary.
+ await zoneSummary.click();
+ await page.getByLabel('Display timezone (IANA)').fill('Asia/Tokyo');
+ await page.getByRole('button',{name:'Apply display timezone'}).click();
+ await page.getByRole('combobox',{name:/^Router/}).selectOption(id);
+ await expect(zoneSummary).toContainText('Asia/Tokyo (browser preference)');
+ expect(liveReads).toBe(seeded);
+ await page.getByRole('button',{name:'Use reported router timezone'}).click();
+ await expect(zoneSummary).toContainText('UTC (reported router timezone)');
+ expect(liveReads).toBe(seeded+1);
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await page.getByLabel('New router name').fill('Fixture enrollment');
+ await page.getByRole('button',{name:'Create V2 enrollment code'}).click();
+ const code=page.getByLabel('Enrollment code');
+ await expect(code).toBeVisible();
+ const picker=page.getByRole('combobox',{name:/^Router/});
+ const ask=async(action:()=>Promise<unknown>,accept=false)=>{
+  const prompted=page.waitForEvent('dialog');const pending=action();const dialog=await prompted;
+  expect(dialog.type()).toBe('confirm');if(accept)await dialog.accept();else await dialog.dismiss();await pending;
+ };
+ await ask(()=>picker.selectOption(secondId));await expect(picker).toHaveValue(id);await expect(code).toBeVisible();
+ await ask(()=>picker.selectOption(secondId),true);await expect(picker).toHaveValue(secondId);await expect(code).toHaveCount(0);
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
+ const signout=page.getByRole('button',{name:'Sign out',exact:true});
+ await signout.evaluate(el=>{(el as HTMLButtonElement).click();(el as HTMLButtonElement).click();});
+ await expect.poll(()=>logoutReads).toBe(1);
+ await expect(page.getByRole('button',{name:'Signing out…',exact:true})).toBeDisabled();
+ await expect(picker).toBeDisabled();
+ releaseLogout();
+ await expect(page.getByRole('alert').filter({hasText:'Fixture sign-out refused'})).toBeVisible();
+ await expect(signout).toBeEnabled();
+ await page.evaluate(async()=>{const url='/src/lib/client.ts';const {db}=await import(url);const original=db.auth.signOut.bind(db.auth);db.auth.signOut=async()=>{db.auth.signOut=original;throw Error('Fixture rejected sign-out');};});
+ await signout.click();await expect(page.getByRole('alert').filter({hasText:'Fixture rejected sign-out'})).toBeVisible();
+ await page.getByLabel('New router name').fill('Fixture enrollment');
+ await page.getByRole('button',{name:'Create V2 enrollment code'}).click();await expect(code).toBeVisible();
+ failLogout=false;
+ await page.evaluate(async()=>{const url='/src/lib/client.ts';const {db}=await import(url);await db.auth.signOut({scope:'local'});});
+ await expect(page.getByRole('button',{name:/sign in/i})).toBeVisible();
+ await expect(code).toHaveCount(0);expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
+ await page.getByLabel('Email address').fill('fixture@example.test');
+ await page.getByLabel('Password',{exact:true}).fill('fixture-password');
+ await page.getByRole('button',{name:/sign in/i}).click();
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await expect(code).toHaveCount(0);
+ await signout.click();await expect(page.getByRole('button',{name:/sign in/i})).toBeVisible();
  expect(errors).toEqual([]);
 });

@@ -23,6 +23,8 @@ struct nv_link_selection { enum nv_role role;char name[16]; };
  * counters; a changed interface cannot inherit an earlier baseline. */
 bool nv_capture_links(int netfd,const struct nv_link_selection *selected,size_t count,
     bool discovery_complete,struct nv_links *out);
+bool nv_capture_scoped_links(int netfd,const struct nv_link_selection *selected,size_t count,
+    bool discovery_complete,const struct nv_uplink_config *config,struct nv_links *out);
 
 /* A missing/unreadable proc file or mount is unavailable, not zero.
  * Callers supply fixed read-only directory descriptors. */

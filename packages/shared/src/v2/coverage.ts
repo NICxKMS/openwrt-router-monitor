@@ -16,8 +16,12 @@ export const agentCoverageSchema=z.object({
  uncertain_fast_streams:z.array(z.enum(['cpu','memory','traffic','temperature'])).max(4).refine(v=>new Set(v).size===v.length).optional(),
  uncertain_slow_streams:z.array(z.enum(['pressure','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health'])).max(13).refine(v=>new Set(v).size===v.length).optional(),
  queue_allocated_kb:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+ queue_record_count:counter.nullable().optional(),queue_oldest_age_ms:z.number().int().min(0).max(1e13).nullable().optional(),
  adaptive_active:z.union([z.literal(0),z.literal(1)]),source_uptime_s:z.number().finite().nonnegative().max(1e10),
 }).strict().superRefine((v,ctx)=>{
+ if((v.queue_record_count===undefined)!==(v.queue_oldest_age_ms===undefined)||
+  (v.queue_oldest_age_ms!=null&&(v.queue_record_count==null||v.queue_record_count===0)))
+  ctx.addIssue({code:'custom',message:'Inconsistent observed queue metadata'});
  const totals=[0,0,0,0,0,0];
  for(const row of Object.values(v.coverage.streams))if(row)row.forEach((n,i)=>totals[i]+=n);
  const sat=(n:number)=>Math.min(n,999999999);

@@ -39,6 +39,31 @@ class DailyUsage(base.PostgreSQLRaces):
         self.sql(f"insert into auth.users values({base.literal(other)})",role=False)
         self.read(*dates,owner=other,error='device not owned')
 
+    def test_daily_dynamic_scopes_independent(self):
+        d,boot=map(base.literal,(self.device,self.boot))
+        a,b,c=('uplink:'+x*32 for x in 'abc')
+        self.sql(f"insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at) values({d},{base.literal(a)},now()),({d},{base.literal(b)},now())")
+        midnight="date_trunc('day',now(),'UTC')"
+        self.sql(f"""select monitor_v2.account_traffic({d},{boot},0,10000,9007199254740993,0,
+            {midnight}-interval '1 day',{midnight}-interval '1 day'+interval '10 seconds',now(),{base.literal(a)});
+            select monitor_v2.account_traffic({d},{boot},10000,20000,12,7,
+            {midnight}-interval '5 seconds',{midnight}+interval '5 seconds',now(),{base.literal(a)});
+            select monitor_v2.account_traffic({d},{boot},20000,30000,999,3,null,null,now(),{base.literal(a)})""")
+        dates=self.sql("select (now() at time zone 'UTC')::date-1;select (now() at time zone 'UTC')::date+2").splitlines()
+        result=self.read(*dates,scope=a)
+        self.assertEqual(result['scope'],a)
+        rows=[r['totals'] for r in result['rows']]
+        self.assertEqual([r['rx_bytes_exact'] for r in rows],['9007199254740993',None,None])
+        self.assertEqual(rows[0]['tx_bytes_exact'],'0')
+        self.assertEqual([r['rx_possible_additional'] for r in rows[:2]],['12','12'])
+        for r in rows:self.assertNotIn('unallocated_all_retained',r)
+        for scope in (b,'combined'):
+            self.assertTrue(all(r['totals']['rx_bytes_exact'] is None for r in self.read(*dates,scope=scope)['rows']))
+        self.read(*dates,scope=c,error='unknown traffic scope')
+        other=base.uid()
+        self.sql(f"insert into auth.users values({base.literal(other)})",role=False)
+        self.read(*dates,scope=a,owner=other,error='device not owned')
+
     def test_daily_calendar_transitions(self):
         for a,b,seconds in [('2026-03-08','2026-03-09',82800),('2026-11-01','2026-11-02',90000)]:
             r=self.read(a,b,'America/New_York')['rows'][0]

@@ -1,5 +1,6 @@
 import {PGlite} from '@electric-sql/pglite';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import assert from 'node:assert/strict';
 import {balanced,streams,windowSlots,type StreamId} from '../packages/shared/src/v2/streams';
@@ -11,9 +12,24 @@ const windows=Number(process.argv[2]??120);
 const emitOnly=process.argv.includes('--emit-only');
 const compact=process.argv.includes('--compact')||emitOnly;
 const uplinks=Number(process.argv.find(a=>a.startsWith('--uplinks='))?.split('=')[1]??0);
-if(![0,1,2].includes(uplinks)||(uplinks>0&&!compact))throw new Error('uplinks must be 0, 1 or 2; scoped ledger requires --compact');
+const dynamicUplinks=process.argv.includes('--dynamic-uplinks');
+// Stable across cohorts but not artificially similar/low entropy; all
+// matched variants receive exactly the same fixture identities.
+const scopeIds=Array.from({length:uplinks},(_,i)=>'uplink:'+createHash('sha256')
+ .update('nicx-capacity-fixture-uplink:'+i).digest('hex').slice(0,32));
+if(!(dynamicUplinks?[1,2,3,4]:[0,1,2]).includes(uplinks)||(uplinks>0&&!compact))
+ throw new Error('legacy uplinks 0–2; dynamic uplinks 1–4; scoped ledger requires --compact');
 if(!Number.isInteger(windows)||windows<10||windows>4320||!process.argv[3])throw new Error('Usage: node --import tsx benchmarks/benchmark-v2-ingest.ts <10–4320 minute windows> <native fixture>');
-const fixture=JSON.parse(readFileSync(process.argv[3],'utf8'));
+const input=JSON.parse(readFileSync(process.argv[3],'utf8'));
+// Accept the recovered V2 envelope as well as the older flat fixture.
+// Only actual source fields are copied; the rest of this workload is synthetic.
+const fixture=Array.isArray(input.items)?{
+ detail:input.items.find((x:{stream:string})=>x.stream==='cpu')?.detail,
+ interfaces:input.items.find((x:{stream:string})=>x.stream==='traffic')?.detail?.interfaces,
+ ...input.items.find((x:{stream:string})=>x.stream==='memory')?.detail,
+}:input;
+if(!fixture.detail?.cpu||!Array.isArray(fixture.interfaces))
+ throw new Error('fixture must contain CPU detail and traffic interface rows');
 const db=emitOnly?null:new PGlite();
 const id=()=>crypto.randomUUID();
 const owner=id(),device=id(),boot=id(),producer=id(),clockEpoch=id(),token='a'.repeat(64);
@@ -57,12 +73,18 @@ function observation(stream:StreamId,slot:number):ObservationV2{
  if(stream==='traffic'&&uplinks){
   const item=raw as {detail:Record<string,unknown>};
   const rx=seq*307,tx=seq*91,secondRx=uplinks===2?Math.floor(rx/3):0,secondTx=uplinks===2?Math.floor(tx/3):0;
-  item.detail.uplinks=slot<10000?{}:{wan:{ifindex:1,rx_bytes_delta:String(rx-secondRx),tx_bytes_delta:String(tx-secondTx)},...(uplinks===2?{usbwan:{ifindex:2,rx_bytes_delta:String(secondRx),tx_bytes_delta:String(secondTx)}}:{})};
+  if(dynamicUplinks){
+   item.detail.uplink_scope_ids=scopeIds;
+   item.detail.uplinks=slot<10000?{}:Object.fromEntries(scopeIds.map((scope,i)=>[scope,{
+    ifindex:i+1,rx_bytes_delta:String(Math.floor(rx/uplinks)+(i<rx%uplinks?1:0)),
+    tx_bytes_delta:String(Math.floor(tx/uplinks)+(i<tx%uplinks?1:0)),
+   }]));
+  }else item.detail.uplinks=slot<10000?{}:{wan:{ifindex:1,rx_bytes_delta:String(rx-secondRx),tx_bytes_delta:String(tx-secondTx)},...(uplinks===2?{usbwan:{ifindex:2,rx_bytes_delta:String(secondRx),tx_bytes_delta:String(secondTx)}}:{})};
  }
  return raw as ObservationV2;
 }
 try{
- if(emitOnly)console.log(JSON.stringify({type:'workload',epoch,windows,uplinks,owner,device,boot,producer,token}));
+ if(emitOnly)console.log(JSON.stringify({type:'workload',epoch,windows,uplinks,dynamicUplinks,scopeIds:dynamicUplinks?scopeIds:undefined,owner,device,boot,producer,token}));
  else{
  await db!.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
  for(const file of compact?['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql']:['foundation.sql','ingest.sql','reclaim.sql'])await db!.exec(readFileSync(new URL('../v2/schema/'+file,import.meta.url),'utf8'));

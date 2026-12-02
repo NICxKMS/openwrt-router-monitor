@@ -102,6 +102,12 @@ begin
  structure_revision=device_live.structure_revision+case when active_boot is distinct from p_boot then 1 else 0 end,
  last_active_receipt_at=null,registered_at=ts,
  summary=case when active_boot is distinct from p_boot then '{}'::jsonb else device_live.summary end;
+ -- Registration is credential/challenge-fenced; only a newly accepted
+ -- distinct boot is a reboot event. Receipt time is not exact boot time.
+ if active_boot is not null and active_boot is distinct from p_boot then
+  insert into monitor_v2.alert_incidents(device_id,metric,event_boot_id,event_time_quality,opened_at,resolved_at)
+  values(p_device,'reboot',p_boot,'receipt_inferred',ts,ts);
+ end if;
  return jsonb_build_object('active',true,'producer_key',pk::text);
 end $$;
 revoke execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint,boolean) from public,anon,authenticated;
@@ -312,12 +318,15 @@ grant execute on function monitor_v2.diagnostic_status(uuid) to authenticated,se
 -- results remain immutable, and a late cancelled capture is rejected.
 create function monitor_v2.cancel_diagnostic(p_owner uuid,p_device uuid,p_id uuid) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz;
 begin
  perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
  where d.id=p_device and d.owner_id=p_owner for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
- update monitor_v2.diagnostic_requests set cancelled_at=coalesce(cancelled_at,statement_timestamp())
- where device_id=p_device and id=p_id and completed_at is null and failed_at is null and (cancelled_at is not null or expires_at>statement_timestamp());
+ -- Expiry must reflect the time after waiting for the credential lock.
+ ts:=clock_timestamp();
+ update monitor_v2.diagnostic_requests set cancelled_at=coalesce(cancelled_at,ts)
+ where device_id=p_device and id=p_id and completed_at is null and failed_at is null and (cancelled_at is not null or expires_at>ts);
  if not found then raise exception 'diagnostic not cancellable' using errcode='22023';end if;
  return jsonb_build_object('ok',true);
 end $$;

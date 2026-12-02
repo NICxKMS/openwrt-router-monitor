@@ -129,24 +129,94 @@ v2_token_valid() {
     [ "${#token}" -eq 68 ] || return 1
     case "$token" in nxd_*)case "${token#nxd_}" in *[!a-f0-9]*)return 1;;esac;;*)return 1;;esac
 }
+native_uuid() {
+    valid_uuid "$1" || return 1
+    case "$1" in *[!a-f0-9-]*)return 1;;esac
+    [ "$(printf '%s' "$1" | tr -d '-' | wc -c)" -eq 32 ]
+}
+# Match the C daemon's exact origin grammar (including each DNS label).
+native_origin() {
+    printf '%s\n' "$1" | LC_ALL=C awk '
+      NR!=1 || length($0)>253 || substr($0,1,8)!="https://" {exit 1}
+      {n=split(substr($0,9),a,"[.]");if(n<2)exit 1
+       for(i=1;i<=n;i++)if(length(a[i])>63 || a[i]!~/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/)exit 1
+       if(a[n]!~/^[A-Za-z]/ || tolower(a[n])=="localhost")exit 1}'
+}
+# Do not publish a binding that the native journal will refuse.
+# Empty requested identity means fresh enrollment; never discard a scope.
+native_scope_allows_binding() {
+    local ns="$root_state/native-v2" active manifest magic bound_origin bound_device boot producer current size
+    [ ! -L "$ns" ] || return 1
+    [ -e "$ns" ] || return 0
+    [ -d "$ns" ] && [ "$(stat -c '%a:%u' "$ns")" = "700:$(id -u)" ] || return 1
+    active="$ns/active"
+    [ ! -L "$active" ] || return 1
+    [ -e "$active" ] || return 0
+    [ -n "$1" ] && [ -n "$2" ] && [ -d "$active" ] &&
+      [ "$(stat -c '%a:%u' "$active")" = "700:$(id -u)" ] || return 1
+    manifest="$active/scope"
+    [ -f "$manifest" ] && [ ! -L "$manifest" ] || return 1
+    size=$(stat -c '%s' "$manifest") || return 1
+    number "$size" && [ "$size" -gt 0 ] && [ "$size" -lt 512 ] &&
+      [ "$(stat -c '%a:%u:%h' "$manifest")" = "600:$(id -u):1" ] || return 1
+    { IFS= read -r magic && IFS= read -r bound_origin && IFS= read -r bound_device &&
+      IFS= read -r boot && IFS= read -r producer; } < "$manifest" || return 1
+    IFS= read -r current < /proc/sys/kernel/random/boot_id || return 1
+    [ "$magic" = nicx-native-v2 ] && [ "$bound_origin" = "$1" ] &&
+      [ "$bound_device" = "$2" ] && [ "$boot" = "$current" ] &&
+      native_uuid "$bound_device" && native_uuid "$boot" && native_uuid "$producer" &&
+      [ "$size" -eq "$((${#magic}+${#bound_origin}+${#bound_device}+${#boot}+${#producer}+5))" ] &&
+      [ "$(stat -c '%a:%u:%h:%s' "$manifest")" = "600:$(id -u):1:$size" ]
+}
+# Explicit local replacement of an existing identity is not token rotation.
+# It requires the disabled agent and a predecessor-specific confirmation.
+# A retry after the token/UCI commit may already see the new saved ID.
+native_binding_preflight() {
+    retire_scope=0
+    if [ -z "$replace_device_id" ];then
+        native_scope_allows_binding "$endpoint" "$device_id"
+        return $?
+    fi
+    native_uuid "$replace_device_id" && [ "$replace_device_id" != "$device_id" ] &&
+      [ "$(uget enabled)" = 0 ] && [ "$(uget endpoint)" = "$endpoint" ] || return 1
+    local saved_id
+    saved_id=$(uget device_id)
+    [ "$saved_id" = "$replace_device_id" ] || [ "$saved_id" = "$device_id" ] || return 1
+    if native_scope_allows_binding "$endpoint" "$device_id";then return 0;fi
+    native_scope_allows_binding "$endpoint" "$replace_device_id" || return 1
+    # Native scope and retirement workspace must both be private RAM.
+    [ "$(stat -f -c '%T' "$root_state/native-v2/active")" = tmpfs ] &&
+      [ "$(stat -f -c '%T' "$STATE")" = tmpfs ] &&
+      [ "$(stat -c '%d' "$root_state/native-v2/active")" = "$(stat -c '%d' "$STATE")" ] || return 1
+    retire_scope=1
+}
 v2_read_binding() {
+    local size
+    [ -d "$CONFIG_DIR" ] && [ ! -L "$CONFIG_DIR" ] &&
+      [ "$(stat -c '%a:%u' "$CONFIG_DIR")" = "700:$(id -u)" ] || return 1
     [ -f "$credential" ] && [ ! -L "$credential" ] &&
-      [ "$(stat -c '%a:%u' "$credential")" = "600:$(id -u)" ] || return 1
+      [ "$(stat -c '%a:%u:%h' "$credential")" = "600:$(id -u):1" ] || return 1
+    size=$(stat -c '%s' "$credential") || return 1
+    number "$size" && [ "$size" -gt 0 ] && [ "$size" -lt 361 ] || return 1
     { IFS= read -r token && IFS= read -r endpoint && IFS= read -r device_id; } < "$credential" || return 1
-    v2_token_valid && valid_endpoint "$endpoint" && valid_uuid "$device_id"
+    v2_token_valid && native_origin "$endpoint" && native_uuid "$device_id" &&
+      [ "$size" -eq "$((${#token}+${#endpoint}+${#device_id}+3))" ] &&
+      [ "$(stat -c '%a:%u:%h:%s' "$credential")" = "600:$(id -u):1:$size" ]
 }
 v2_verify_binding() {
-    v2_token_valid && valid_endpoint "$endpoint" && valid_uuid "$device_id" || return 1
+    v2_token_valid && native_origin "$endpoint" && native_uuid "$device_id" || return 1
     printf 'header = "Authorization: Bearer %s"\n' "$token" > "$STATE/auth" || return 1
     printf '{"device_id":"%s"}\n' "$device_id" > "$STATE/request" || return 1
     local code ok version
     code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v2/credential-check") || return 1
     rm -f "$STATE/auth" "$STATE/request" || return 1
     [ "$code" = 200 ] && parse_json_file "$STATE/response" || return 1
+    json_is_a ok boolean && json_is_a protocol_version int || { json_cleanup;return 1; }
     json_get_var ok ok;json_get_var version protocol_version;json_cleanup
     [ "$ok" = 1 ] && [ "$version" = 2 ]
 }
 v2_commit_binding() {
+    native_binding_preflight || { reply_error v2_active_scope_conflict;return; }
     # Stage UCI before touching the token. A failure at commit leaves the
     # verified bound token intact for explicit recovery, rather than
     # restoring a possibly revoked credential. The agent remains stopped.
@@ -167,6 +237,11 @@ v2_commit_binding() {
         start_after_enrollment
         reply_error enrollment_stop_failed;return
     fi
+    # Recheck under the exclusive agent lock before publishing the token.
+    if ! native_binding_preflight;then
+        start_after_enrollment
+        reply_error v2_active_scope_conflict;return
+    fi
     if ! publish_token;then
         start_after_enrollment
         reply_error enrollment_credential_write_failed;return
@@ -175,17 +250,30 @@ v2_commit_binding() {
     if ! uci -t "$STATE/uci" commit nicx-telemetry;then
         reply_error v2_binding_recovery_required;return
     fi
+    # The new verified binding is committed before retiring the old RAM
+    # namespace. A crash before rename leaves the old scope intact and
+    # incompatible with the new binding; repeat explicitly confirmed
+    # recovery. After atomic rename no sender can discover old records.
+    local scope_replaced=0
+    if [ "$retire_scope" = 1 ];then
+        if ! mv -T "$root_state/native-v2/active" "$STATE/retired-native-scope";then
+            reply_error v2_binding_recovery_required;return
+        fi
+        scope_replaced=1
+    fi
     [ -z "$enrollment_attempt" ] || rm -f "$enrollment_attempt"
     local restarted=0 restart_required=0
     if start_after_enrollment;then
         [ "$telemetry_enabled" != 1 ] || restarted=1
     else restart_required=1;fi
     json_init;json_add_boolean ok 1;json_add_string device_id "$device_id";json_add_string endpoint "$endpoint"
-    json_add_boolean restarted "$restarted";json_add_boolean restart_required "$restart_required";json_dump
+    json_add_boolean restarted "$restarted";json_add_boolean restart_required "$restart_required"
+    json_add_boolean scope_replaced "$scope_replaced";json_dump
 }
+replace_device_id=''
 case "$1" in
     list)
-        echo '{"status":{},"test":{},"restart":{},"set_token":{"token":""},"bind_v2":{"endpoint":"","device_id":"","token":""},"recover_v2":{},"snapshot":{"kind":""},"enroll":{"endpoint":"","enrollment_token":"","name":"","protocol_version":0}}'
+        echo '{"status":{},"test":{},"restart":{},"set_token":{"token":""},"bind_v2":{"endpoint":"","device_id":"","token":"","replace_device_id":""},"recover_v2":{"replace_device_id":""},"snapshot":{"kind":""},"enroll":{"endpoint":"","enrollment_token":"","name":"","protocol_version":0}}'
         ;;
     call)
         case "$2" in
@@ -219,15 +307,17 @@ case "$1" in
                 load_config
                 valid_endpoint "$endpoint" || { reply_error invalid_https_origin;exit 0; }
                 credential_private_work || { reply_error local_state_unavailable;exit 0; }
-                make_curl_config "$STATE/auth" || { reply_error credential_missing_or_unsafe_permissions;exit 0; }
                 if [ "$(uget protocol_version)" = 2 ];then
-                    printf '{"device_id":"%s"}\n' "$device_id" > "$STATE/request"
-                    code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v2/credential-check")
+                    saved_endpoint=$endpoint;saved_device=$device_id
+                    v2_read_binding && [ "$endpoint" = "$saved_endpoint" ] && [ "$device_id" = "$saved_device" ] ||
+                      { reply_error credential_missing_or_unsafe_permissions;exit 0; }
+                    if v2_verify_binding;then reply_ok;else reply_error v2_binding_verification_failed;fi
                 else
+                    make_curl_config "$STATE/auth" || { reply_error credential_missing_or_unsafe_permissions;exit 0; }
                     code=$(https --request GET "$endpoint/api/v1/device/config")
+                    result=$?
+                    if [ "$result" -eq 0 ] && [ "$code" = 200 ];then reply_ok;else reply_error "connection_or_authentication_failed_$code";fi
                 fi
-                result=$?
-                if [ "$result" -eq 0 ] && [ "$code" = 200 ];then reply_ok;else reply_error "connection_or_authentication_failed_$code";fi
                 ;;
             set_token)
                 read_input || { reply_error invalid_input;exit 0; }
@@ -245,6 +335,7 @@ case "$1" in
                     credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt=''
                     trap enroll_cleanup EXIT
                     v2_token_valid || { reply_error invalid_device_credential;exit 0; }
+                    native_scope_allows_binding "$endpoint" "$device_id" || { reply_error v2_active_scope_conflict;exit 0; }
                     v2_verify_binding || { reply_error v2_binding_verification_failed;exit 0; }
                     v2_commit_binding
                     exit 0
@@ -258,10 +349,12 @@ case "$1" in
             bind_v2|recover_v2)
                 if [ "$2" = bind_v2 ];then
                     read_input || { reply_error invalid_input;exit 0; }
-                    json_get_vars endpoint device_id token
+                    json_get_vars endpoint device_id token replace_device_id
                     export -n token;json_cleanup
                 else
-                    init_state_dirs || { reply_error local_state_unavailable;exit 0; }
+                    read_input || { reply_error invalid_input;exit 0; }
+                    json_get_var replace_device_id replace_device_id
+                    json_cleanup
                 fi
                 root_state=$STATE
                 credential_lock "$root_state" || { reply_error credential_operation_in_progress;exit 0; }
@@ -271,7 +364,8 @@ case "$1" in
                 if [ "$2" = recover_v2 ];then
                     v2_read_binding || { reply_error v2_binding_unavailable;exit 0; }
                 fi
-                v2_token_valid && valid_endpoint "$endpoint" && valid_uuid "$device_id" || { reply_error invalid_input;exit 0; }
+                v2_token_valid && native_origin "$endpoint" && native_uuid "$device_id" || { reply_error invalid_input;exit 0; }
+                native_binding_preflight || { reply_error v2_active_scope_conflict;exit 0; }
                 v2_verify_binding || { reply_error v2_binding_verification_failed;exit 0; }
                 v2_commit_binding
                 ;;
@@ -284,6 +378,7 @@ case "$1" in
                 case "$enrollment_token" in ''|*[!a-zA-Z0-9_-]*)reply_error invalid_enrollment_token;exit 0;;esac
                 [ "${#enrollment_token}" -ge 32 ] && [ "${#enrollment_token}" -le 128 ] && [ "${#name}" -ge 1 ] && [ "${#name}" -le 64 ] || { reply_error invalid_input;exit 0; }
                 if [ "$protocol_version" = 2 ];then
+                    native_origin "$endpoint" || { reply_error invalid_https_origin;exit 0; }
                     [ "${#enrollment_token}" -eq 68 ] || { reply_error invalid_enrollment_token;exit 0; }
                     case "$enrollment_token" in nxe_*)case "${enrollment_token#nxe_}" in *[!a-f0-9]*)reply_error invalid_enrollment_token;exit 0;;esac;;*)reply_error invalid_enrollment_token;exit 0;;esac
                 fi
@@ -293,6 +388,7 @@ case "$1" in
                 credential_tmp='';previous_token='';salt_tmp='';candidate_device='';candidate_token='';candidate_hash='';enrollment_attempt=''
                 trap enroll_cleanup EXIT
                 if [ "$protocol_version" = 2 ];then
+                    native_scope_allows_binding "" "" || { reply_error v2_active_scope_conflict;exit 0; }
                     prepare_v2_enrollment || { reply_error local_state_unavailable;exit 0; }
                 fi
                 model=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192 | jsonfilter -e '@.model' 2>/dev/null)

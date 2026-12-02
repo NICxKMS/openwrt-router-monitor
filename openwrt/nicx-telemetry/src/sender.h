@@ -23,6 +23,10 @@ bool nv_sender_submit(struct nv_sender *s,const struct nv_credential *credential
     const char *body,size_t len,bool gzip,nv_sender_done done,void *arg);
 bool nv_sender_submit_hint(struct nv_sender *s,const struct nv_credential *credential,enum nv_route route,
     const char *body,size_t len,bool gzip,bool hint,nv_sender_done done,void *arg);
+/* Transfer a verified read-only pending descriptor, not an entire
+ * payload packet. The descriptor is borrowed; caller closes it. */
+bool nv_sender_submit_file(struct nv_sender *s,const struct nv_credential *credential,int fd,
+    size_t len,uint32_t crc,bool gzip,bool hint,nv_sender_done done,void *arg);
 void nv_sender_stop(struct nv_sender *s);
 bool nv_sender_idle(const struct nv_sender *s);
 bool nv_sender_reaped(const struct nv_sender *s);

@@ -2,6 +2,7 @@
 #include "runtime.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <linux/falloc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +15,67 @@ static const char boot[]="12345678-1234-4123-8123-123456789abc";
 static const char producer[]="11111111-1111-4111-8111-111111111111";
 static const char other[]="22222222-2222-4222-8222-222222222222";
 
+/* Both dispatch paths: fast interval and slow count mode. A restart
+ * already requests a seal for old observations. It must not manufacture
+ * another generation, skip downtime, or repeat the potentially attempted slot. */
+static void restart_boundary(uint64_t now){
+    char path[]="/dev/shm/nicx-runtime-boundary.XXXXXX";assert(mkdtemp(path));
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
+    struct nv_policy p[NV_PERIODIC_COUNT];
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){
+        p[i]=nv_default(i+1);p[i].enabled=i==0||i==3;
+    }
+    p[3]=(struct nv_policy){true,NV_COUNT,60,0,2};
+    struct nv_runtime r;struct nv_work w;
+    assert(nv_runtime_open(&r,fd,boot,producer,p,0,true));
+    assert(nv_runtime_dispatch(&r,0,false,&w));
+    assert(w.jobs[0].seq==1&&w.jobs[3].seq==1);
+    assert(nv_runtime_complete(&r,&w.jobs[0],true));
+    assert(nv_runtime_complete(&r,&w.jobs[3],true));
+    nv_runtime_close(&r);
+    assert(nv_runtime_open(&r,fd,boot,producer,NULL,now,false));
+    assert(r.state.session_gap&&nv_runtime_pending(&r)==9);
+    uint64_t pub=r.state.row[0].publication;
+    assert(pub==1&&r.state.row[3].publication==pub);
+    assert(nv_runtime_dispatch(&r,now,false,&w));
+    assert(!nv_runtime_active(&r));
+    assert(w.dispatch.stream[0].elapsed_publication_windows==0&&w.dispatch.stream[3].elapsed_publication_windows==0);
+    assert(w.dispatch.stream[0].publication_at==NV_NONE&&w.dispatch.stream[3].publication_at==NV_NONE);
+    assert(r.state.row[0].publication==pub&&r.state.row[3].publication==pub);
+    assert(nv_runtime_sealed(&r,1,pub)&&nv_runtime_sealed(&r,4,pub)&&!nv_runtime_pending(&r));
+    assert(nv_runtime_dispatch(&r,now,false,&w)&&!nv_runtime_active(&r)&&!nv_runtime_pending(&r));
+    uint64_t next=now==59999?60000:120000;
+    if(now==60000){
+        // Exact-boundary recovery skips the current collection slot.
+        // Advance through subsequent legitimate slots, not invented downtime.
+        for(uint64_t t=70000;t<next;t+=10000){
+            assert(nv_runtime_dispatch(&r,t,false,&w)&&w.jobs[0].code==1);
+            assert(nv_runtime_complete(&r,&w.jobs[0],true));
+            if(w.jobs[3].code)assert(nv_runtime_complete(&r,&w.jobs[3],true));
+        }
+    }
+    assert(nv_runtime_dispatch(&r,next,false,&w));
+    assert(w.jobs[0].code==1&&w.jobs[3].code==4);
+    assert(w.dispatch.stream[0].elapsed_publication_windows==1&&w.dispatch.stream[3].elapsed_publication_windows==1);
+    assert(w.dispatch.stream[0].publication_at==next&&w.dispatch.stream[3].publication_at==next);
+    assert(r.state.row[0].publication==pub+1&&r.state.row[3].publication==pub+1);
+    assert(!r.state.row[0].skipped&&!r.state.row[3].skipped);
+    assert(nv_runtime_complete(&r,&w.jobs[0],true)&&nv_runtime_complete(&r,&w.jobs[3],true));
+    assert(!nv_runtime_sealed(&r,1,pub+2));
+    nv_runtime_close(&r);
+    assert(nv_runtime_open(&r,fd,boot,producer,NULL,next,false));
+    assert(r.state.row[0].publication==pub+2&&r.state.row[3].publication==pub+2);
+    assert(nv_runtime_dispatch(&r,next,false,&w)&&!nv_runtime_active(&r));
+    assert(!w.dispatch.stream[0].elapsed_publication_windows&&!w.dispatch.stream[3].elapsed_publication_windows);
+    assert(r.state.row[0].publication==pub+2&&r.state.row[3].publication==pub+2);
+    nv_runtime_close(&r);
+    assert(!unlinkat(fd,"scheduler-state",0)&&!unlinkat(fd,"scheduler.lock",0));
+    assert(!close(fd)&&!rmdir(path));
+}
 int main(void){
+    restart_boundary(59999);
+    restart_boundary(60000);
+    puts("PASS restart publication cursor at boundary-1 and boundary, fast/slow, no duplicate collection or generation");
     char path[]="/dev/shm/nicx-runtime.XXXXXX";assert(mkdtemp(path));
     int d=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(d>=0);
     struct nv_policy p[NV_PERIODIC_COUNT];
@@ -97,6 +158,13 @@ int main(void){
     assert(!unlinkat(d,"scheduler-state.new",AT_REMOVEDIR));
     assert(nv_runtime_complete(&r,&w.jobs[0],false)&&r.state.row[0].failed==2);
     nv_runtime_close(&r);
+    // An oversized allocated extent with unchanged logical bytes is invalid.
+    int extra=openat(d,"scheduler-state",O_RDWR|O_CLOEXEC);assert(extra>=0);
+    off_t page=(off_t)sysconf(_SC_PAGESIZE);assert(page>=4096);
+    assert(!fallocate(extra,FALLOC_FL_KEEP_SIZE,2*page,page));
+    assert(!nv_runtime_open(&r,d,boot,producer,p,91000,false));
+    assert(!fallocate(extra,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,2*page,page)&&!close(extra));
+    assert(nv_runtime_open(&r,d,boot,producer,p,91000,false));nv_runtime_close(&r);
     // One-byte corruption, even if a field would otherwise be valid.
     int fd=openat(d,"scheduler-state",O_RDWR|O_CLOEXEC);assert(fd>=0);
     unsigned char byte;assert(pread(fd,&byte,1,120)==1);

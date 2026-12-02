@@ -27,9 +27,9 @@ H = fixture.PostgreSQLRaces
 lit, rpc = fixture.literal, fixture.rpc
 
 
-def workload(minutes, path, age, uplinks, epoch=None):
+def workload(minutes, path, age, uplinks, epoch=None, dynamic=False):
     result = subprocess.run(['node', '--import', 'tsx', 'benchmarks/benchmark-v2-ingest.ts',
-                             str(minutes), str(path), '--emit-only', f'--uplinks={uplinks}', f'--age-days={age}']+([f'--epoch-ms={epoch}'] if epoch is not None else []),
+                             str(minutes), str(path), '--emit-only', f'--uplinks={uplinks}', f'--age-days={age}']+(['--dynamic-uplinks'] if dynamic else [])+([f'--epoch-ms={epoch}'] if epoch is not None else []),
                             cwd=ROOT, check=True, capture_output=True, text=True, timeout=180)
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     assert rows[0]['type'] == 'workload'
@@ -225,14 +225,28 @@ def populate_horizons(device, owner, scopes, expected, rolling=False, rich=False
     # present roles; interval lengths partition a quarter-hour.
     weight="case scope when 'combined' then "+str(len(scopes)-1)+" else 1 end"
     packed_buckets=H.sql("select to_regclass('monitor_v2.traffic_bucket_sets') is not null",role=False)=='t'
+    dynamic=[scope for scope in scopes if scope.startswith('uplink:')]
+    keys={}
+    if dynamic:
+        assert packed_buckets,'dynamic workload needs a compatible packed schema'
+        keys=json.loads(H.sql(f"select jsonb_object_agg(scope,scope_key) from monitor_v2.traffic_scope_catalog where device_id={d}",role=False))
+        assert set(dynamic)==set(keys),(dynamic,keys)
     if packed_buckets:
         def slot(scope):
             if scope not in scopes:return 'null'
             factor=len(scopes)-1 if scope=='combined' else 1
             return f"row({1234567*factor},{765432*factor},89,89,890000,890000,int4multirange(int4range(5000,895000)),int4multirange(int4range(5000,895000)),false,false)::monitor_v2.bucket_value"
+        extra_col=extra_value=''
+        if dynamic:
+            extra_col=',dynamic_scopes'
+            flat=H.sql("select to_regprocedure('monitor_v2.pack_scoped_bucket(bigint,monitor_v2.bucket_value)') is not null",role=False)=='t'
+            def encoded(scope):
+                return (f"monitor_v2.pack_scoped_bucket({keys[scope]},{slot(scope)})" if flat else
+                        f"row({keys[scope]},{slot(scope)})::monitor_v2.scoped_bucket_value")
+            extra_value=',array['+','.join(encoded(scope) for scope in dynamic)+']'
         n=int(H.sql(f"""with inserted as (
-          insert into monitor_v2.traffic_bucket_sets(device_id,bucket,combined,wan,usbwan)
-          select {d},at,{slot('combined')},{slot('wan')},{slot('usbwan')}
+          insert into monitor_v2.traffic_bucket_sets(device_id,bucket,combined,wan,usbwan{extra_col})
+          select {d},at,{slot('combined')},{slot('wan')},{slot('usbwan')}{extra_value}
           from generate_series({bounds}) at on conflict do nothing returning 1
         ) select count(*) from inserted""",role=False))
         bucket_totals={scope:[n*1234567*(len(scopes)-1 if scope=='combined' else 1),n*765432*(len(scopes)-1 if scope=='combined' else 1),n] for scope in scopes}
@@ -258,11 +272,15 @@ def populate_horizons(device, owner, scopes, expected, rolling=False, rich=False
             boot_col=',boot_key';boot_val=','+key
         combined=len(scopes)-1
         role=lambda name,value:str(value) if name in scopes else 'null'
+        extra_col=extra_value=''
+        if dynamic:
+            extra_col=',dynamic_scopes'
+            extra_value=',array['+','.join(f"row({keys[scope]},1234,765)::monitor_v2.scoped_boundary_value" for scope in dynamic)+']'
         n=int(H.sql(f"""with inserted as (
           insert into monitor_v2.traffic_boundary(device_id,boot_id{boot_col},start_ms,start_at,end_at,duration_ms,
-           rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes)
+           rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes{extra_col})
           select {d},{fixture_boot}{boot_val},i*900000,at+interval '14 minutes 55 seconds',at+interval '15 minutes 5 seconds',
-           10000,{1234*combined},{765*combined},{role('wan',1234)},{role('wan',765)},{role('usbwan',1234)},{role('usbwan',765)}
+           10000,{1234*combined},{765*combined},{role('wan',1234)},{role('wan',765)},{role('usbwan',1234)},{role('usbwan',765)}{extra_value}
           from (select at,row_number() over(order by at) i from generate_series({bounds}) at) t returning 1
         ) select count(*) from inserted""",role=False))
         boundary_totals={scope:[n*1234*(combined if scope=='combined' else 1),n*765*(combined if scope=='combined' else 1),n] for scope in scopes}
@@ -437,22 +455,35 @@ def project_stress(device,owner,token,base):
       window_count=0,ordinary_bytes=67108864,accounting_bytes=0,control_bytes=0,
       admitted_bytes=67108864 where device_id={d}""")
     sent=base['sent_uptime_ms']+10000
+    has_catalog=H.sql("select to_regclass('monitor_v2.traffic_scope_catalog') is not null",role=False)=='t'
+    scope_ids=(json.loads(H.sql(f"select coalesce(jsonb_agg(scope order by scope),'[]'::jsonb) from monitor_v2.traffic_scope_catalog where device_id={d}",role=False))
+               if has_catalog else [])
     def mixed(seq,source):
         cpu=dict(stream='cpu',seq=seq,source_ms=source,interval_start_ms=source-10000,
           observed_at=None,policy_revision=1,status='valid',values=dict(cpu_pct=10,load1=0.1))
         traffic=dict(stream='traffic',seq=seq,source_ms=source,interval_start_ms=source-10000,
           observed_at=None,policy_revision=1,status='valid',values=dict(rx_bytes_delta='123',tx_bytes_delta='0'))
+        if scope_ids:
+            assert len(scope_ids)<=4,'stress fixture expects one fixed reported topology'
+            traffic['detail']={'uplink_scope_ids':scope_ids,'uplinks':{
+                scope:dict(ifindex=i+1,rx_bytes_delta=str(123//len(scope_ids)+(i<123%len(scope_ids))),tx_bytes_delta='0')
+                for i,scope in enumerate(scope_ids)}}
         return {**base,'batch_id':str(uuid.uuid4()),'sent_uptime_ms':source,'items':[cpu,traffic]}
+    def individual_unallocated():
+        return int(H.sql(f"select coalesce(sum(rx_bytes),0)::text from monitor_v2.traffic_unallocated where device_id={d} and scope like 'uplink:%'"))
     def unallocated():
         return int(H.sql(f"select coalesce(sum(rx_bytes),0)::text from monitor_v2.traffic_unallocated where device_id={d} and scope='combined'"))
     before=unallocated()
+    individual_before=individual_unallocated()
     batch=mixed(200000,sent)
     ack=json.loads(H.sql(ingest(batch,token)))
     assert [(i['status'],i.get('reason')) for i in ack['items']]==[('rejected','capacity_priority'),('stored',None)],ack
     assert unallocated()==before+123 and json.loads(H.sql(ingest(batch,token)))==ack
+    if scope_ids:assert individual_unallocated()==individual_before+123
     H.sql(f"update monitor_v2.credentials set accounting_bytes=25165824,control_bytes=8388608,admitted_bytes=100663296 where device_id={d}")
     H.sql(ingest(mixed(200001,sent+10000),token),error='daily ingress byte quota')
     assert json.loads(H.sql(ingest(batch,token)))==ack and unallocated()==before+123
+    if scope_ids:assert individual_unallocated()==individual_before+123
     H.sql(f"update monitor_v2.credentials set ordinary_bytes=0,accounting_bytes=0,control_bytes=0,admitted_bytes=0,window_count=0 where device_id={d}")
 
     # Actual physical allocation for up to five synthetic devices. Copy only
@@ -471,23 +502,43 @@ def project_stress(device,owner,token,base):
         if not soft_checked and 167772160<=physical<335544320:
             second=mixed(200001,sent+10000)
             previous=unallocated()
+            individual_previous=individual_unallocated()
             soft_ack=json.loads(H.sql(ingest(second,token)))
             assert [(i['status'],i.get('reason')) for i in soft_ack['items']]==[('rejected','capacity_priority'),('stored',None)],soft_ack
             assert unallocated()==previous+123 and json.loads(H.sql(ingest(second,token)))==soft_ack
+            if scope_ids:assert individual_unallocated()==individual_previous+123
             soft_checked=True
     for i in range(1,5):
         other=str(uuid.uuid4());devices.append(other)
         H.sql(f"insert into monitor_v2.devices values({lit(other)},{lit(owner)},'synthetic additional router'); insert into monitor_v2.credentials(device_id,token_hash) values({lit(other)},{lit(uuid.uuid4().hex+uuid.uuid4().hex)})",role=False)
+        dynamic=H.sql("select to_regclass('monitor_v2.traffic_scope_catalog') is not null",role=False)=='t'
+        if dynamic:
+            H.sql(f"insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at) select {lit(other)},scope,first_received_at from monitor_v2.traffic_scope_catalog where device_id={d}",role=False)
         for table in tables:
             cols=H.sql(f"select string_agg(column_name,',' order by ordinal_position) from information_schema.columns where table_schema='monitor_v2' and table_name={lit(table)} and column_name<>'device_id'",role=False)
+            # Remap packed entries to the destination's own scope keys.
+            select_cols=cols
+            if dynamic and 'dynamic_scopes' in cols.split(','):
+                entry_type='scoped_bucket_value' if table=='traffic_bucket_sets' else 'scoped_boundary_value'
+                projection=f"(select array_agg(jsonb_populate_record(null::monitor_v2.{entry_type},to_jsonb(v)||jsonb_build_object('scope_key',dst.scope_key)) order by ordinality) from unnest(b.dynamic_scopes) with ordinality v join monitor_v2.traffic_scope_catalog src on src.device_id={d} and src.scope_key=v.scope_key join monitor_v2.traffic_scope_catalog dst on dst.device_id={lit(other)} and dst.scope=src.scope)"
+                select_cols=','.join(projection if c=='dynamic_scopes' else 'b.'+c for c in cols.split(','))
             if table=='traffic_boundary' and 'boot_key' in cols.split(','):
                 # Independent device identity: preserve the UUIDs but assign
                 # each copied boot its own genuine globally unique anchor.
                 H.sql(f"insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) select {lit(other)},a.boot_id,a.estimated_boot_at from monitor_v2.boot_anchors a where a.device_id={d} and exists(select 1 from monitor_v2.traffic_boundary b where b.device_id=a.device_id and b.boot_id=a.boot_id)",role=False)
                 cols=','.join(c for c in cols.split(',') if c!='boot_key')
-                H.sql(f"insert into monitor_v2.traffic_boundary(device_id,boot_key,{cols}) select {lit(other)},(select a.boot_key from monitor_v2.boot_anchors a where a.device_id={lit(other)} and a.boot_id=b.boot_id),{cols} from monitor_v2.traffic_boundary b where b.device_id={d}",role=False)
+                select_cols=select_cols.replace(',b.boot_key,',',').replace(',boot_key,',',')
+                H.sql(f"insert into monitor_v2.traffic_boundary(device_id,boot_key,{cols}) select {lit(other)},(select a.boot_key from monitor_v2.boot_anchors a where a.device_id={lit(other)} and a.boot_id=b.boot_id),{select_cols} from monitor_v2.traffic_boundary b where b.device_id={d}",role=False)
             else:
-                H.sql(f"insert into monitor_v2.{table}(device_id,{cols}) select {lit(other)},{cols} from monitor_v2.{table} where device_id={d}",role=False)
+                H.sql(f"insert into monitor_v2.{table}(device_id,{cols}) select {lit(other)},{select_cols} from monitor_v2.{table} b where b.device_id={d}",role=False)
+        if dynamic:
+            logical_rows=lambda dev:f"select scope,count(*) n,sum(rx_bytes) rx,sum(tx_bytes) tx from monitor_v2.traffic_buckets where device_id={dev} group by scope order by scope"
+            assert H.sql(logical_rows(d),role=False)==H.sql(logical_rows(lit(other)),role=False)
+            logical_boundaries=lambda dev:f"select c.scope,count(*) n,sum(v.rx_bytes) rx,sum(v.tx_bytes) tx from monitor_v2.traffic_boundary b cross join lateral unnest(b.dynamic_scopes) v join monitor_v2.traffic_scope_catalog c on c.device_id=b.device_id and c.scope_key=v.scope_key where b.device_id={dev} group by c.scope order by c.scope"
+            assert H.sql(logical_boundaries(d),role=False)==H.sql(logical_boundaries(lit(other)),role=False)
+            for dev in (d,lit(other)):
+                assert H.sql(f"select count(*) from monitor_v2.traffic_boundary b cross join lateral unnest(b.dynamic_scopes) v left join monitor_v2.traffic_scope_catalog c on c.device_id=b.device_id and c.scope_key=v.scope_key where b.device_id={dev} and c.scope_key is null",role=False)=='0'
+
         run_sql(['vacuum (analyze);'],role=False)
         physical=refresh()
         measurements.append({'devices':i+1,'v2_allocated_bytes':physical,'whole_database_bytes':allocation()['database_bytes']})
@@ -542,7 +593,7 @@ def rich_fixture_values(item):
 
 def run(args,cohorts,label):
     device,owner,token=(cohorts[0][0][x] for x in ('device','owner','token'))
-    expected={s:[0,0] for s in ('combined','wan','usbwan')[:args.uplinks+1]}
+    expected={s:[0,0] for s in (['combined',*cohorts[0][0]['scopeIds']] if args.dynamic_uplinks else ('combined','wan','usbwan')[:args.uplinks+1])}
     rich_expected=Counter();rich_values={name:[[],[]] for name in ('pressure','connectivity','wifi','sqm','conntrack')}
     H.setUpClass()
     try:
@@ -617,11 +668,11 @@ def run(args,cohorts,label):
                         if rich:
                             for field,value in enumerate(rich_fixture_values(item)):
                                 if value is not None:rich_values[item['stream']][field].append(value)
-                    if item['stream']!='traffic' or item['values']['rx_bytes_delta'] is None:
+                    if item['stream']!='traffic':
                         continue
                     for scope,values in [('combined',item['values']),*item['detail']['uplinks'].items()]:
                         for i,direction in enumerate(('rx','tx')):
-                            expected[scope][i]+=int(values[direction+'_bytes_delta'])
+                            if values[direction+'_bytes_delta'] is not None:expected[scope][i]+=int(values[direction+'_bytes_delta'])
             started=time.monotonic()
             replies,timings=measured(lines)
             elapsed=time.monotonic()-started
@@ -740,6 +791,10 @@ def run(args,cohorts,label):
                         queries[f'{stream}_{tier}']=f"select monitor_v2.rollup_history({d},{lit(stream)},{lit(tier)},date_trunc({lit(tier)},now()-interval '{span}','UTC'),date_trunc({lit(tier)},now(),'UTC')+monitor_v2.tier_span({lit(tier)}))"
             queries['raw']=f"select monitor_v2.raw_history({d},'cpu',now()-interval '1 hour',now(),400)"
             queries['billing_month']=f"select monitor_v2.traffic_summary({d},date_trunc('month',now(),'UTC')-interval '1 month',date_trunc('month',now(),'UTC'),'combined')"
+            if args.dynamic_uplinks:
+                for scope in expected:
+                    if scope!='combined':
+                        queries['billing_'+scope]=f"select monitor_v2.traffic_summary({d},date_trunc('month',now(),'UTC')-interval '1 month',date_trunc('month',now(),'UTC'),{lit(scope)})"
             # Fixed three rounds; no selective removal of slow samples.
             # Rotate query order so one timing burst cannot systematically
             # affect the same tier in both variants. Report each round too.
@@ -781,12 +836,17 @@ def main():
     parser.add_argument('--fast-autovac',action='store_true',help='private native clocked fixture only: launcher naptime 1s, same for both variants')
     parser.add_argument('--stress',action='store_true',help='exercise retained event caps, registration growth and viewer egress in the same database')
     parser.add_argument('--project-stress',action='store_true',help='after reporting allocation gate, saturate pools and measure additional-device physical guards')
-    parser.add_argument('--uplinks',type=int,choices=[1,2],default=2)
+    parser.add_argument('--uplinks',type=int,choices=[1,2,3,4],default=2)
+    parser.add_argument('--dynamic-uplinks',action='store_true',help='opaque stable IDs and explicit configured membership')
     parser.add_argument('--full-horizons',action='store_true',help='populate older synthetic billing/rollup rows in the same database after ingest')
     parser.add_argument('--raw-reference',action='store_true',help='compare retained raw allocation against a matched inline JSONB row layout')
     parser.add_argument('--baseline',help='trusted local commit with comparison compact SQL schema')
     args=parser.parse_args()
     CLOCKED=args.clocked
+    if not args.dynamic_uplinks and args.uplinks>2:parser.error('3–4 uplinks require --dynamic-uplinks')
+    if args.dynamic_uplinks and args.baseline:
+        source=subprocess.check_output(['git','show',args.baseline+':v2/schema/compact-billing.sql'],cwd=ROOT,text=True)
+        if 'scoped_bucket_value' not in source:parser.error('baseline cannot represent the same dynamic identities')
     if args.fast_autovac and not args.clocked:parser.error('fast-autovac requires the disposable clocked workload')
     try:args.ages=[float(x) for x in args.ages.split(',')]
     except ValueError:parser.error('ages must be comma-separated integer days')
@@ -799,7 +859,7 @@ def main():
     if args.clocked and (not args.rolling or any(not x.is_integer() for x in args.ages)):parser.error('clocked requires rolling and whole-day ages')
     end_epoch=int(time.time()*1000)//60000*60000
     cohorts=[workload(args.minutes,args.fixture,0 if args.clocked else age,args.uplinks,
-                      end_epoch-int(age*86400000)-args.minutes*60000 if args.clocked else None) for age in args.ages]
+                      end_epoch-int(age*86400000)-args.minutes*60000 if args.clocked else None,args.dynamic_uplinks) for age in args.ages]
     if args.baseline:
         rev=subprocess.check_output(['git','rev-parse','--verify','--end-of-options',args.baseline+'^{commit}'],cwd=ROOT,text=True).strip()
         with tempfile.TemporaryDirectory(prefix='nicx-benchmark-schema-') as temp:

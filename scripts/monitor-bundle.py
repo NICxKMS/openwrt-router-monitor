@@ -54,6 +54,7 @@ def unpack(archive_path, destination, expected_commit, expected_tag=None):
                 raise ValueError("Bundle source commit differs from the approved source")
             if expected_tag is not None:
                 version = ReleaseVersion.parse(expected_tag)
+                version.require_legacy_web_release()
                 config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
                 if (metadata.get("release_tag") != expected_tag or metadata.get("channel") != version.channel
                     or metadata.get("supabase_url") != database_for_build(config, version.channel)):
@@ -78,6 +79,7 @@ def pack(destination, worker, dashboard, source_commit, release_tag=None, databa
         raise ValueError("Dashboard assets must be regular files")
     provenance = {"source_commit": source_commit}
     if release_tag is not None:
+        ReleaseVersion.parse(release_tag).require_legacy_web_release()
         provenance.update(release_tag=release_tag, channel=ReleaseVersion.parse(release_tag).channel, supabase_url=database)
     metadata = json.dumps(provenance, sort_keys=True).encode()
     files = [("worker.js", worker)]
@@ -138,6 +140,8 @@ def database_for_build(config, channel):
 
 
 def build(destination, source_commit, channel, release_tag=None):
+    if release_tag is not None:
+        ReleaseVersion.parse(release_tag).require_legacy_web_release()
     key = os.environ.get("VITE_SUPABASE_ANON_KEY", "")
     if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
         raise ValueError(f"Set VITE_SUPABASE_ANON_KEY to the {channel} browser publishable key")

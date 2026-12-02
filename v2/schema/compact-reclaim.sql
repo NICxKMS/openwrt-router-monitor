@@ -173,35 +173,74 @@ begin
  if exists(select 1 from monitor_v2.alert_incidents where device_id=p_device and metric='cloud_gap' and opened_at=detected) then return;end if;
  insert into monitor_v2.alert_incidents(device_id,metric,opened_at,value)
  values(p_device,'cloud_gap',detected,extract(epoch from detected-started))
- on conflict(device_id,metric) where resolved_at is null do nothing;
+ on conflict do nothing;
 end $$;
 revoke execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) to service_role;
 
--- Service-only, one bounded device per call. Refresh allocation even if
--- no device exists. Never block on the scheduler's own concurrent run.
+-- Service-only: reclaim one device, evaluate lightweight alert/lease
+-- maintenance for up to five distinct devices per invocation. One scheduler
+-- and one allocation measurement; rotate the reclaim cursor as before.
+-- Skip busy credentials rather than delaying active ingestion or rotation.
 create function monitor_v2.maintenance() returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare d uuid; previous uuid; prior_run timestamptz; ts timestamptz:=statement_timestamp(); allocation bigint; result jsonb:='{}';
+declare d uuid; candidate uuid; locked uuid; previous uuid; prior_run timestamptz; ts timestamptz:=statement_timestamp(); allocation bigint; result jsonb:='{}';
 begin
  select last_device,last_run_at into previous,prior_run from monitor_v2.maintenance_cursor where singleton for update skip locked;
  if not found then return jsonb_build_object('busy',true);end if;
- if prior_run<ts-interval '5 minutes' then
+ -- Five-minute cron plus two minutes of scheduling jitter tolerance.
+ if prior_run<ts-interval '7 minutes' then
   update monitor_v2.maintenance_cursor set gap_started_at=prior_run,gap_detected_at=ts where singleton;
  end if;
- select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1;
- if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1;end if;
+ select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1 for update skip locked;
+ if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1 for update skip locked;end if;
  delete from monitor_v2.enrollment_codes where expires_at<statement_timestamp() and owner_id in (select owner_id from monitor_v2.enrollment_codes where expires_at<statement_timestamp() order by expires_at limit 500);
- if d is not null then result:=monitor_v2.reclaim(d,5000);perform monitor_v2.maintain_alerts(d,ts);perform monitor_v2.maintain_cloud_gap(d,ts);end if;
+ if d is not null then
+  result:=monitor_v2.reclaim(d,5000);
+  perform monitor_v2.maintain_quota_alerts(d,ts);
+  -- Index-bounded circular scan. Every supported five-device single-owner
+  -- installation is checked each cron; larger projects rotate across runs.
+  for candidate in
+   select device_id from (
+    (select device_id,0 as part from monitor_v2.credentials where device_id>=d order by device_id limit 5)
+    union all
+    (select device_id,1 as part from monitor_v2.credentials where device_id<d order by device_id limit 5)
+   ) page order by part,device_id limit 5
+  loop
+   select device_id into locked from monitor_v2.credentials where device_id=candidate for update skip locked;
+   if found then
+    perform monitor_v2.maintain_alerts(locked,ts);
+    perform monitor_v2.maintain_cloud_gap(locked,ts);
+   end if;
+  end loop;
+ end if;
  select coalesce(sum(pg_total_relation_size(c.oid)),0)::bigint into allocation
  from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='monitor_v2' and c.relkind='r';
  update monitor_v2.storage_health set allocated_bytes=allocation,measured_at=statement_timestamp() where singleton;
- update monitor_v2.maintenance_cursor set last_device=d,last_run_at=statement_timestamp() where singleton;
+ update monitor_v2.maintenance_cursor set last_device=coalesce(d,previous),last_run_at=statement_timestamp() where singleton;
  return jsonb_build_object('busy',false,'device_id',d,'allocated_bytes',allocation::text,'reclaim',result);
 end $$;
 revoke execute on function monitor_v2.maintenance() from public,anon,authenticated;
 grant execute on function monitor_v2.maintenance() to service_role;
 
+
+-- On-demand admin-only allocation evidence. Cached V2 relation size
+-- is the admission snapshot, not provider metering. Do not report the
+-- initial zero sentinel as a measured allocation before maintenance.
+create function monitor_v2.resource_usage() returns jsonb
+language sql stable security invoker set search_path=pg_catalog as $$
+ select jsonb_build_object(
+  'database_bytes',pg_database_size(current_database())::text,
+  'v2_allocated_bytes',case when m.last_run_at is not null then h.allocated_bytes::text end,
+  'allocation_measured_at',case when m.last_run_at is not null then h.measured_at end,
+  'observed_at',statement_timestamp(),
+  'last_maintenance_at',m.last_run_at,
+  'provider_usage_available',false)
+ from monitor_v2.storage_health h cross join monitor_v2.maintenance_cursor m
+ where h.singleton and m.singleton
+$$;
+revoke execute on function monitor_v2.resource_usage() from public,anon,authenticated;
+grant execute on function monitor_v2.resource_usage() to service_role;
 
 -- A single bounded overview read, including current producer policy and
 -- minimal cloud health. The private cursor is not granted to API roles.
@@ -210,22 +249,92 @@ grant execute on function monitor_v2.maintenance() to service_role;
 create function monitor_v2.owner_overview(p_device uuid) returns jsonb
 language plpgsql stable security definer set search_path=pg_catalog as $$
 declare l monitor_v2.device_live%rowtype; m monitor_v2.maintenance_cursor%rowtype;
- policy jsonb; live jsonb; ts timestamptz:=statement_timestamp();
+ policy jsonb; zone jsonb; live jsonb; summary jsonb; ts timestamptz:=statement_timestamp();
 begin
  if auth.uid() is null or not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=auth.uid())
  then raise exception 'device not owned' using errcode='42501';end if;
  select * into l from monitor_v2.device_live where device_id=p_device;
  if found then
+  -- No extra persisted copy or ingest writes. At most 17 primary-keyed
+  -- latest rows, with bounded projections over already retained detail.
+  select coalesce(jsonb_object_agg(monitor_v2.stream_name(c.stream_id),jsonb_build_object(
+   'revision',c.commit_revision::text,'producer_key',c.producer_key::text,'source_ms',c.source_ms,
+   'effective_at',c.effective_at,'clock_quality',c.clock_quality,'status',c.status,'values',c.values_json,
+   'interval_start_ms',c.interval_start_ms,'policy_revision',c.policy_revision,
+   'selective',case when c.producer_key=l.active_producer_key and c.status in (1,2) then
+    case c.stream_id
+     when 4 then jsonb_build_object('psi_some_avg10',g.gauge,'psi_full_avg10',g.secondary)
+     when 6 then jsonb_build_object('ipv4_latency_ms',g.gauge,'ipv4_reachable',case g.secondary when 100 then true when 0 then false end)
+     when 8 then jsonb_build_object('cake_peak_delay_ms',g.gauge,'cake_avg_delay_ms',g.secondary)
+     when 17 then jsonb_build_object(
+      'queue_allocated_kb',monitor_v2.bounded_count(c.detail->'queue_allocated_kb'),
+      'queue_record_count',monitor_v2.bounded_count(c.detail->'queue_record_count'),
+      'queue_oldest_age_ms',case when monitor_v2.bounded_count(c.detail->'queue_record_count')>0 then
+       monitor_v2.bounded_number(c.detail->'queue_oldest_age_ms',0,10000000000000) end,
+      'adaptive_active',case c.detail->'adaptive_active' when '1'::jsonb then true when '0'::jsonb then false end,
+      'local_loss_count',monitor_v2.bounded_count(c.detail->'local_loss_count'),
+      'skipped_slots',monitor_v2.bounded_count(c.detail->'skipped_slots'),
+      'server_rejected_count',monitor_v2.bounded_count(c.detail->'server_rejected_count'))
+    end end)), '{}') into summary
+  from monitor_v2.collector_latest c
+  cross join lateral monitor_v2.rich_history_gauges(c.stream_id,c.status,c.detail) g
+  where c.device_id=p_device;
   live:=jsonb_build_object('structure_revision',l.structure_revision::text,'last_active_receipt_at',l.last_active_receipt_at,
-   'registered_at',l.registered_at,'active_producer_key',l.active_producer_key::text,'summary',l.summary);
+   'registered_at',l.registered_at,'active_producer_key',l.active_producer_key::text,'summary',summary);
   select v.payload into policy from monitor_v2.structural_latest s join monitor_v2.structural_versions v on v.id=s.structural_id
   where s.device_id=p_device and s.kind='cadence' and s.producer_key=l.active_producer_key;
+  select jsonb_build_object('zone',v.payload->>'zone','producer_key',s.producer_key::text,
+    'source_ms',s.source_ms,'effective_at',s.effective_at) into zone
+  from monitor_v2.structural_latest s join monitor_v2.structural_versions v on v.id=s.structural_id
+  where s.device_id=p_device and s.kind='timezone' and s.producer_key=l.active_producer_key
+    and exists(select 1 from pg_timezone_names where name=v.payload->>'zone');
  end if;
  select * into m from monitor_v2.maintenance_cursor where singleton;
- return jsonb_build_object('device_id',p_device,'observed_at',ts,'heartbeat_ms',60000,'live',live,'cadence',policy,
+ return jsonb_build_object('device_id',p_device,'observed_at',ts,'heartbeat_ms',60000,'live',live,'cadence',policy,'router_timezone',zone,
   'maintenance',jsonb_build_object('last_run_at',m.last_run_at,'gap_started_at',m.gap_started_at,'gap_detected_at',m.gap_detected_at,
    'status',case when m.last_run_at is null then 'never_run' when m.last_run_at>ts then 'clock_uncertain'
-     when m.last_run_at<ts-interval '5 minutes' then 'delayed' else 'current' end));
+     when m.last_run_at<ts-interval '7 minutes' then 'delayed' else 'current' end));
 end $$;
 revoke execute on function monitor_v2.owner_overview(uuid) from public,anon,service_role;
 grant execute on function monitor_v2.owner_overview(uuid) to authenticated;
+
+
+create function monitor_v2.billing_scope_catalog(p_device uuid,p_after text default null,p_limit integer default 100)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare membership jsonb; rows jsonb; next_scope text; more boolean; ts timestamptz:=statement_timestamp();
+begin
+ if p_limit is null or p_limit not between 1 and 100 or
+   (p_after is not null and p_after!~'^uplink:[0-9a-f]{32}$') then
+  raise exception 'invalid scope catalog page' using errcode='22023';end if;
+ if not exists(select 1 from monitor_v2.devices where id=p_device) then
+  raise exception 'device not owned' using errcode='42501';end if;
+ select jsonb_build_object('producer_key',c.producer_key::text,'source_ms',c.source_ms,
+  'effective_at',c.effective_at,'scope_ids',c.detail->'uplink_scope_ids') into membership
+ from monitor_v2.collector_latest c join monitor_v2.device_live l on l.device_id=c.device_id
+ where c.device_id=p_device and c.stream_id=3 and c.producer_key=l.active_producer_key
+  and jsonb_typeof(c.detail->'uplink_scope_ids')='array';
+ with candidates as materialized (
+  select c.scope,c.first_received_at from monitor_v2.traffic_scope_catalog c
+  where c.device_id=p_device and (p_after is null or c.scope>p_after)
+  order by c.scope limit p_limit+1
+ ), page as (
+  select c.* from candidates c order by c.scope limit p_limit
+ )
+ select coalesce(jsonb_agg(jsonb_build_object(
+  'scope',c.scope,'first_received_at',c.first_received_at,
+  'configured',case when membership is not null then (membership->'scope_ids')?c.scope end,
+  'policy_revision',coalesce(p.revision,0)::text,'policy_scope',coalesce(p.scope,'combined'),
+  'start_day',coalesce(p.start_day,1),'timezone',coalesce(p.timezone,'Asia/Kolkata'),
+  'quota_gb',case when p.scope=c.scope then p.quota_gb end,'policy_effective_at',p.effective_at
+ ) order by c.scope),'[]'::jsonb),max(c.scope),(select count(*)>p_limit from candidates)
+ into rows,next_scope,more
+ from page c left join lateral (
+  select b.* from monitor_v2.billing_policies b where b.device_id=p_device
+    and b.scope in (c.scope,'combined') and b.effective_at<=ts
+  order by (b.scope=c.scope) desc,b.revision desc limit 1
+ ) p on true;
+ return jsonb_build_object('device_id',p_device,'observed_at',ts,'reported_membership',membership,
+   'scopes',rows,'next',case when more then next_scope end,'has_more',more);
+end $$;
+revoke execute on function monitor_v2.billing_scope_catalog(uuid,text,integer) from public,anon,service_role;
+grant execute on function monitor_v2.billing_scope_catalog(uuid,text,integer) to authenticated;

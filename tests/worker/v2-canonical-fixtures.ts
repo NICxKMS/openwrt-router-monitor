@@ -20,7 +20,18 @@ export function canonicalFixtures(){
   const next=log(maxItems.length+1,'x'.repeat(n));
   if(jsonStorageBytes(envelope([...maxItems,next]))<=MAX_BODY_BYTES){maxItems.push(next);break;}
  }
- const fixtures={core,rich:envelope(rich),max:envelope(maxItems),expansion};
+ const ids=['uplink:'+'8ecdb9ed411feb685580e8b25fcb1776','uplink:'+'270c0cb56d8ae53e52e0a1603e903a35','uplink:'+'541b7e37a3c60b5821e97f447f4464f6','uplink:'+'a5ea36f2bf727c5666bb73f67f855b64'];
+ const scoped=Array.from({length:12},(_,i):ObservationV2=>{
+  const partial=i%3===1,overflow=i%3===2;
+  const rows=Object.fromEntries(ids.slice(0,partial?2:4).map((scope,n)=>[scope,{
+   ifindex:n+1,rx_bytes_delta:overflow&&n===0?'18446744073709551615':'1',tx_bytes_delta:'0',
+  }]));
+  return {...base(i+1),stream:'traffic',interval_start_ms:0,status:partial||overflow?'partial':'valid',
+   values:{rx_bytes_delta:partial||overflow?null:'4',tx_bytes_delta:partial?null:'0'},detail:{uplink_scope_ids:ids,uplinks:rows}};
+ });
+ const maxCount=envelope([...Array.from({length:100},(_,i)=>log(i+1,'bounded event '+i)),
+  ...Array.from({length:16},(_,i):ObservationV2=>({...base(i+1),stream:'critical',detail:{severity:3,service:'kernel',message:'critical fixture '+i}})),...scoped]);
+ const fixtures={core,rich:envelope(rich),max:envelope(maxItems),expansion,scoped:envelope(scoped),maxCount};
  for(const [name,body] of Object.entries(fixtures)){
   if(!batchV2Schema.safeParse(body).success)throw new Error('Invalid benchmark fixture '+name);
  }

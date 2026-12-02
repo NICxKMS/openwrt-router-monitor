@@ -52,6 +52,57 @@ class HistoryErase(base.PostgreSQLRaces):
         i=self.intent()
         self.race(self.erase(i),base.rpc('reclaim',self.device,100))
         self.assertEqual(self.observations(),0)
+    def test_history_dynamic_billing_survives_history_erase_and_retention(self):
+        d,b=map(base.literal,(self.device,self.boot))
+        scope='uplink:'+'a'*32
+        scope2='uplink:'+'b'*32
+        l=base.literal
+        batch=self.batch()
+        item=batch['items'][0]
+        item['detail']={'uplink_scope_ids':[scope,scope2],
+          'uplinks':{scope:{'ifindex':4,'rx_bytes_delta':'123','tx_bytes_delta':'0'}}}
+        item['status']='partial'
+        item['values']={'rx_bytes_delta':None,'tx_bytes_delta':None}
+        ack=json.loads(self.sql(self.ingest(batch)))
+        self.assertEqual(ack['items'][0]['status'],'stored')
+        catalog=lambda:json.loads(self.sql(f"select jsonb_object_agg(scope,scope_key) from monitor_v2.traffic_scope_catalog where device_id={d}"))
+        identities=catalog()
+        self.assertEqual(set(identities),{scope,scope2})
+        self.sql(base.rpc('set_billing_policy',self.owner,self.device,0,8,'UTC',75,scope))
+        ledger=lambda: self.sql(f"select scope,sum(rx_bytes)::text,sum(tx_bytes)::text from monitor_v2.traffic_unallocated where device_id={d} group by scope order by scope")
+        self.assertEqual(ledger(),scope+'|123|0')
+        result=json.loads(self.sql(self.erase(self.intent())))
+        self.assertEqual(result['scope'],'history')
+        self.assertEqual(self.observations(),0)
+        self.assertEqual(ledger(),scope+'|123|0')
+        self.assertEqual(catalog(),identities)
+        self.assertEqual(self.sql(f"select quota_gb from monitor_v2.billing_policies where device_id={d} and scope={l(scope)}"),'75')
+        self.assertEqual(json.loads(self.sql(self.ingest(batch))),ack)
+        resealed={**batch,'batch_id':base.uid()}
+        self.assertEqual(json.loads(self.sql(self.ingest(resealed)))['items'][0]['reason'],'pruned_identity')
+        # Expire one physical historical packed row (all scopes), but not
+        # the current uncertain-clock byte ledger or the retained identities.
+        self.sql(f"select monitor_v2.account_traffic({d},{b},100000,110000,1,2,now()-interval '401 days',now()-interval '401 days'+interval '10 seconds',now(),{l(scope)})")
+        self.sql(f"select monitor_v2.store_boundary({d},{b},100000,now()-interval '401 days',now()-interval '401 days'+interval '10 seconds',10000,1,2,{l(scope2)})")
+        old=self.sql(f"select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}")
+        self.assertGreater(int(old),0)
+        self.sql(base.rpc('reclaim',self.device,5000))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_bucket_sets where device_id={d}"),'0')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_boundary where device_id={d}"),'0')
+        self.assertEqual(ledger(),scope+'|123|0')
+        self.assertEqual(catalog(),identities)
+        # A different owner's same textual scope gets a different surrogate.
+        foreign_owner,foreign=base.uid(),base.uid()
+        self.sql(f"insert into auth.users values({l(foreign_owner)});insert into monitor_v2.devices values({l(foreign)},{l(foreign_owner)},'foreign');insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at) values({l(foreign)},{l(scope)},now())",role=False)
+        foreign_key=int(self.sql(f"select scope_key from monitor_v2.traffic_scope_catalog where device_id={l(foreign)}"))
+        self.assertNotEqual(foreign_key,identities[scope])
+        self.assertEqual(self.sql(f"set role authenticated;set request.jwt.claim.sub={l(self.owner)};select count(*) from monitor_v2.traffic_scope_catalog where device_id={l(foreign)}",role=False),'0')
+        erase=json.loads(self.sql(base.rpc('prepare_device_erase',self.owner,self.device)))
+        self.sql(base.rpc('confirm_device_erase',self.owner,self.device,erase['challenge'],erase['revision']))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_scope_catalog where device_id={d}"),'0')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.traffic_unallocated where device_id={d}"),'0')
+        self.assertEqual(self.sql(f"select scope_key from monitor_v2.traffic_scope_catalog where device_id={l(foreign)}"),str(foreign_key))
+
     def test_history_populated_atomic_cost(self):
         # Synthetic SQL sizing fixture: 180k observations and 9k receipts,
         # not wire-replayed production data or a full export soak.

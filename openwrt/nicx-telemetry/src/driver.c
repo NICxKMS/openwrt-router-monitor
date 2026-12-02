@@ -50,7 +50,7 @@ static void child_done(void *arg,const struct nv_job *job,bool ok,const void *da
     if(ok&&job->code==3&&len==sizeof(struct nv_links)){
         struct nv_links links;memcpy(&links,data,sizeof links);source=links.source_ms;
         struct nv_traffic measured;
-        if(sane_source(job,source)&&nv_traffic_measure(d->have_traffic?&d->traffic:NULL,&links,&measured)){
+        if(nv_uplink_config_equal(&links.uplinks,&d->src.uplinks)&&sane_source(job,source)&&nv_traffic_measure(d->have_traffic?&d->traffic:NULL,&links,&measured)){
             struct nv_meta m=meta(d,job,source,&proof);
             ok=nv_wire_traffic(&m,&links,&measured,d->have_clock?&d->traffic_clock:NULL,d->wire,sizeof d->wire,&n);
             d->traffic=links;d->have_traffic=true;d->have_clock=m.clock!=NULL;
@@ -170,7 +170,16 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         break;
       }
       case 3:{
-        char *args[]={(char *)d->src.helper,"traffic",(char *)d->src.ubus_socket,(char *)d->src.net_class,NULL};
+        char *args[6+2*NV_UPLINK_MAX]={(char *)d->src.helper,"traffic",(char *)d->src.ubus_socket,(char *)d->src.net_class};
+        size_t n=4;
+        if(d->src.uplinks.enabled){
+            args[n++]="--scopes";
+            for(size_t i=0;i<d->src.uplinks.count;i++){
+                args[n++]=d->src.uplinks.scopes[i].interface;
+                args[n++]=d->src.uplinks.scopes[i].id;
+            }
+        }
+        args[n]=NULL;
         d->traffic_publish=period;
         if(nv_child_start(&d->traffic_child,d->src.helper,args,job,sizeof(struct nv_links),child_done,d))return NV_START_ASYNC;
         break;
@@ -265,7 +274,7 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
       }
       case 17:{
         struct nv_health health;
-        if(!nv_boot_ms(&source)||!nv_health_snapshot(d->r,d->q,d->governor.active,&health))break;
+        if(!nv_boot_ms(&source)||!nv_health_snapshot(d->r,d->q,d->governor.active,source,&health))break;
         struct nv_meta md=meta(d,job,source,&proof);
         health.reader=d->reader;
         ok=nv_wire_health(&md,&health,d->session,d->wire,sizeof d->wire,&len);break;
@@ -344,11 +353,12 @@ static bool prepare(void *arg,uint64_t now){return nv_driver_guard(arg,now);}
 static bool emergency_active(void *arg){return ((struct nv_driver *)arg)->governor.emergency;}
 static bool pressure_active(void *arg){return ((struct nv_driver *)arg)->governor.active;}
 bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,const struct nv_driver_sources *src){
-    if(!d||!r||!q||!src||!src->helper||src->helper[0]!='/'||!src->ubus_socket||!src->net_class)return false;
+    if(!d||!r||!q||!src||!nv_uplink_config_valid(&src->uplinks)||!src->helper||src->helper[0]!='/'||!src->ubus_socket||!src->net_class)return false;
     struct nv_policy p[NV_PERIODIC_COUNT];
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)p[i]=r->state.row[i].policy;
     struct nv_health health;
-    if(!nv_driver_policies_supported(p)||!nv_health_snapshot(r,q,false,&health))return false;
+    uint64_t now;
+    if(!nv_driver_policies_supported(p)||!nv_boot_ms(&now)||!nv_health_snapshot(r,q,false,now,&health))return false;
     memset(d,0,sizeof *d);d->r=r;d->q=q;d->src=*src;
     nv_child_init(&d->traffic_child);nv_child_init(&d->slow_child);
     if(!nv_random_uuid(d->session))return false;
@@ -360,6 +370,14 @@ bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_C
        offload.hardware<NV_UNKNOWN||offload.hardware>NV_ON)return false;
     if(!nv_loop_reload(&d->loop,p))return false;
     d->src.offload=offload;return true;
+}
+bool nv_driver_set_uplinks(struct nv_driver *d,const struct nv_uplink_config *config){
+    if(!d||!nv_uplink_config_valid(config))return false;
+    if(nv_uplink_config_equal(&d->src.uplinks,config))return true;
+    if(d->traffic_child.active&&!nv_child_cancel(&d->traffic_child,&d->traffic_child.job))return false;
+    reset_baseline(d,3);
+    d->src.uplinks=*config;
+    return true;
 }
 bool nv_driver_destroy(struct nv_driver *d){
     if(!d||d->external_slow_busy||nv_child_busy(&d->traffic_child)||nv_child_busy(&d->slow_child))return false;
