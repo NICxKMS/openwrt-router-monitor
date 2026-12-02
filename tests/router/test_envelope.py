@@ -1588,6 +1588,99 @@ print('200',end='')
         self.assertTrue(self.rpc('set_token',{'token':candidate})['ok'])
 
 
+    def test_v2_native_active_scope_fences_binding_and_preserves_pending(self):
+        config,prior,payload=self.setup_enrollment()
+        device='11111111-1111-4111-8111-111111111111'
+        endpoint=payload['endpoint']
+        token='nxd_'+'d'*64
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        producer='33333333-3333-3333-3333-333333333333'
+        ns=self.state/'native-v2';ns.mkdir(mode=0o700)
+        active=ns/'active';active.mkdir(mode=0o700)
+        manifest=active/'scope'
+        original=f'nicx-native-v2\n{endpoint}\n{device}\n{boot}\n{producer}\n'
+        manifest.write_text(original);manifest.chmod(0o600)
+        spool=active/'spool';spool.mkdir(mode=0o700)
+        pending=spool/'pending-body';pending.write_bytes(b'fixture immutable pending')
+        self.write_tool('curl', """#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+a=sys.argv[1:]
+root=Path(os.environ['NICX_STATE'])
+(root/'credential-check-called').touch()
+assert a[-1].endswith('/api/v2/credential-check')
+Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':True,'protocol_version':2}))
+print('200',end='')
+""")
+        bind={'endpoint':endpoint,'device_id':device,'token':token}
+        conflict={'ok':False,'error':'v2_active_scope_conflict'}
+        self.assertEqual(self.rpc('bind_v2',{**bind,'device_id':prior['device_id']}),conflict)
+        self.assertEqual(self.rpc('bind_v2',{**bind,'endpoint':prior['endpoint']}),conflict)
+        self.assertEqual(self.rpc('enroll',{**payload,'protocol_version':2,'enrollment_token':'nxe_'+'e'*64}),conflict)
+        self.assertFalse((self.state/'credential-check-called').exists())
+        self.assertFalse((self.state/'service-calls').exists())
+        self.assertEqual((config/'token').read_text(),'a'*64+'\n')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        for damaged in (original+'extra\n',original.replace(boot,producer),original.replace('nicx-native-v2','wrong')):
+            manifest.write_text(damaged)
+            self.assertEqual(self.rpc('bind_v2',bind),conflict)
+        manifest.write_text(original)
+        hard=active/'manifest-hard';os.link(manifest,hard)
+        self.assertEqual(self.rpc('bind_v2',bind),conflict)
+        hard.unlink()
+        self.assertFalse((self.state/'credential-check-called').exists())
+        result=self.rpc('bind_v2',bind)
+        self.assertTrue(result['ok'],result)
+        self.assertEqual((config/'token').read_text().splitlines(),[token,endpoint,device])
+        self.assertEqual(manifest.read_text(),original)
+        self.assertEqual(pending.read_bytes(),b'fixture immutable pending')
+        self.assertTrue(self.rpc('set_token',{'token':token})['ok'])
+        credential=config/'token';contents=credential.read_text()
+        credential.write_text(contents+'extra\n')
+        self.assertEqual(self.rpc('recover_v2',{}),{'ok':False,'error':'v2_binding_unavailable'})
+        credential.write_text(contents)
+        hard=config/'token-hard';os.link(credential,hard)
+        self.assertEqual(self.rpc('recover_v2',{}),{'ok':False,'error':'v2_binding_unavailable'})
+        hard.unlink()
+        self.assertTrue(self.rpc('recover_v2',{})['ok'])
+        self.assertEqual(pending.read_bytes(),b'fixture immutable pending')
+
+    def test_v2_binding_rechecks_native_scope_under_agent_lock(self):
+        config,prior,payload=self.setup_enrollment()
+        device='11111111-1111-4111-8111-111111111111'
+        token='nxd_'+'d'*64
+        self.write_tool('curl', """#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+a=sys.argv[1:]
+Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':True,'protocol_version':2}))
+print('200',end='')
+""")
+        # The preflight and verification see no active journal. Simulate
+        # the old daemon publishing its bound state while UCI is staged.
+        uci=self.bin/'uci'
+        text=uci.read_text()
+        mark="    staged[key]=value;delta.write_text(json.dumps(staged))"
+        assert text.count(mark)==1
+        uci.write_text(text.replace(mark,mark+"""
+    if key=='protocol_version':
+        ns=root/'native-v2';ns.mkdir(mode=0o700)
+        active=ns/'active';active.mkdir(mode=0o700)
+        boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        manifest=active/'scope'
+        manifest.write_text('nicx-native-v2\\n'+settings['endpoint']+'\\n'+settings['device_id']+'\\n'+boot+'\\n33333333-3333-3333-3333-333333333333\\n')
+        manifest.chmod(0o600)
+        spool=active/'spool';spool.mkdir(mode=0o700)
+        (spool/'pending-body').write_bytes(b'old producer bytes')
+"""))
+        result=self.rpc('bind_v2',{'endpoint':payload['endpoint'],'device_id':device,'token':token})
+        self.assertEqual(result,{'ok':False,'error':'v2_active_scope_conflict'})
+        self.assertEqual((config/'token').read_text(),'a'*64+'\n')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertEqual((self.state/'native-v2/active/spool/pending-body').read_bytes(),b'old producer bytes')
+        self.assertEqual((self.state/'service-calls').read_text().splitlines(),['start'])
+        self.assertEqual(list(config.glob('token.*')),[])
+
     def test_v2_binding_sigkill_before_publish_and_on_both_sides_of_config_commit(self):
         import signal
         config,prior,payload=self.setup_enrollment()
