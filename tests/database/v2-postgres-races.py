@@ -725,6 +725,47 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(reply)['items'][0]['reason'],'diagnostic_request')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.diagnostic_requests where device_id={d} and completed_at is not null"),'0')
 
+    def test_diagnostic_cancel_expiry_after_credential_lock_wait(self):
+        d=literal(self.device)
+        job=uid()
+        j=literal(job)
+        request=rpc('request_diagnostic',self.owner,self.device,job,'system')
+        cancel=rpc('cancel_diagnostic',self.owner,self.device,job)
+        self.sql(request)
+        self.sql(f"update monitor_v2.diagnostic_requests set expires_at=clock_timestamp()+interval '2 seconds' where device_id={d} and id={j}")
+        def wait_past_expiry(app):
+            self.assertEqual(self.sql(f"select (a.query_start<r.expires_at)::text from pg_stat_activity a cross join monitor_v2.diagnostic_requests r where a.application_name={literal(app)} and r.device_id={d} and r.id={j}",role=False),'true')
+            time.sleep(2.1)
+            self.assertEqual(self.sql(f"select (clock_timestamp()>expires_at)::text from monitor_v2.diagnostic_requests where device_id={d} and id={j}"),'true')
+        self.race(f"select 1 from monitor_v2.credentials where device_id={d} for update",
+                  cancel,error='diagnostic not cancellable',before_release=wait_past_expiry)
+        self.assertEqual(self.sql(f"select (cancelled_at is null)::text from monitor_v2.diagnostic_requests where device_id={d} and id={j}"),'true')
+        self.sql(f"update monitor_v2.diagnostic_requests set expires_at=clock_timestamp()+interval '10 minutes' where device_id={d} and id={j}")
+        self.assertEqual(json.loads(self.sql(cancel)),{'ok':True})
+        at=self.sql(f"select cancelled_at::text from monitor_v2.diagnostic_requests where device_id={d} and id={j}")
+        self.sql(f"update monitor_v2.diagnostic_requests set expires_at=clock_timestamp()-interval '1 millisecond' where device_id={d} and id={j}")
+        self.assertEqual(json.loads(self.sql(cancel)),{'ok':True})
+        self.assertEqual(self.sql(f"select cancelled_at::text from monitor_v2.diagnostic_requests where device_id={d} and id={j}"),at)
+
+    def test_recovery_uses_current_rate_window_after_credential_lock_wait(self):
+        d=literal(self.device)
+        batch=self.batch()
+        self.sql(f"update monitor_v2.credentials set window_start=clock_timestamp()-interval '58 seconds',window_count=10 where device_id={d}")
+        def wait_past_window(app):
+            self.assertEqual(self.sql(f"select (a.query_start<c.window_start+interval '1 minute')::text from pg_stat_activity a cross join monitor_v2.credentials c where a.application_name={literal(app)} and c.device_id={d}",role=False),'true')
+            time.sleep(2.1)
+            self.assertEqual(self.sql(f"select (clock_timestamp()>window_start+interval '1 minute')::text from monitor_v2.credentials where device_id={d}"),'true')
+        _,reply=self.race(f"select 1 from monitor_v2.credentials where device_id={d} for update",
+                          self.recover(batch),before_release=wait_past_window)
+        result=json.loads(reply)
+        self.assertEqual(result,{'schema_version':2,'device_id':self.device,'batch_id':batch['batch_id'],'abandoned':True})
+        self.assertEqual(self.sql(f"select window_count from monitor_v2.credentials where device_id={d}"),'1')
+        self.assertEqual(json.loads(self.sql(self.recover(batch))),result)
+        self.assertEqual(self.sql(f"select window_count from monitor_v2.credentials where device_id={d}"),'1')
+        self.assertEqual(self.count('batch_fences',batch),1)
+        self.sql(self.ingest(batch),error='batch fenced')
+        self.assertEqual(self.count('receipts',batch),0)
+
     def test_registration_daily_quota_serializes_and_preserves_known_retries(self):
         d=literal(self.device)
         self.sql(f"update monitor_v2.credentials set registration_count=63,window_count=0 where device_id={d}")
