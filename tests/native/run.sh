@@ -16,6 +16,11 @@ else
   out=$(mktemp -d)
   trap 'rm -rf -- "$out"' EXIT
 fi
+# These differential comparisons use pinned historical sources, not shipped
+# shell files. The current C sources and current test scripts remain under test.
+python3 "$tests/oracle-fixtures-test.py"
+oracle="$out/historical-oracle"
+python3 "$tests/oracle-fixtures.py" "$repo" "$oracle"
 flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
 san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
@@ -59,7 +64,7 @@ uplink_core_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/uplink
 node --import tsx "$tests/uplink-wire-validate.mts" < "$out/uplink-core.jsonl"
 core_oracle_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/core-oracle.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${core_oracle_sources[@]}" "${json_libs[@]}" -lm -o "$out/core-oracle"
-python3 "$tests/core-oracle.py" "$repo" "$out/core-oracle" > "$out/core-oracle.jsonl"
+python3 "$tests/core-oracle.py" "$oracle" "$out/core-oracle" > "$out/core-oracle.jsonl"
 node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle.jsonl"
 
 pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/pressure-test.c")
@@ -110,7 +115,7 @@ max_rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/max-rich-
 node --import tsx "$tests/max-rich-validate.mts" < "$out/max-rich.jsonl"
 kernel_sources=("${wifi_sources[@]:0:${#wifi_sources[@]}-1}" "$tests/kernel-memory-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${kernel_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/kernel-memory"
-python3 "$tests/kernel-memory-fixture.py" "$repo" "$out/kernel-memory" > "$out/kernel-memory.jsonl"
+python3 "$tests/kernel-memory-fixture.py" "$oracle" "$out/kernel-memory" > "$out/kernel-memory.jsonl"
 node --import tsx "$tests/kernel-memory-validate.mts" < "$out/kernel-memory.jsonl"
 spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
@@ -136,7 +141,7 @@ qualcomm_sources=("$src/qualcomm.c" "$src/readers.c" "$src/core.c" "$src/clock.c
 timeout 15 "$out/diagnostic" "$out/diagnostic" > "$out/diagnostic.jsonl"
 node --import tsx "$tests/diagnostic-validate.mts" < "$out/diagnostic.jsonl"
 "$cc" "${flags[@]}" "${san[@]}" "${qualcomm_sources[@]}" -lm -o "$out/qualcomm"
-python3 "$tests/qualcomm-differential.py" "$repo" "$out/qualcomm" > "$out/qualcomm.jsonl"
+python3 "$tests/qualcomm-differential.py" "$oracle" "$out/qualcomm" > "$out/qualcomm.jsonl"
 node --import tsx "$tests/diagnostic-validate.mts" < "$out/qualcomm.jsonl"
 
 
@@ -263,7 +268,7 @@ if [[ ${1:-} == --target ]]; then
 
 
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${kernel_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/kernel-memory-target"
-  python3 "$tests/kernel-memory-fixture.py" "$repo" "${em[@]}" "$out/kernel-memory-target" > "$out/kernel-memory-target.jsonl"
+  python3 "$tests/kernel-memory-fixture.py" "$oracle" "${em[@]}" "$out/kernel-memory-target" > "$out/kernel-memory-target.jsonl"
   node --import tsx "$tests/kernel-memory-validate.mts" < "$out/kernel-memory-target.jsonl"
   cmp "$out/kernel-memory.jsonl" "$out/kernel-memory-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${max_rich_sources[@]}" -ljson-c -lm -o "$out/max-rich-target"
@@ -309,7 +314,7 @@ if [[ ${1:-} == --target ]]; then
   timeout 15 "${em[@]}" "$out/diagnostic-target" "$out/diagnostic-helper" > "$out/diagnostic-target.jsonl"
   node --import tsx "$tests/diagnostic-validate.mts" < "$out/diagnostic-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "${qualcomm_sources[@]}" -lm -o "$out/qualcomm-target"
-  python3 "$tests/qualcomm-differential.py" "$repo" "${em[@]}" "$out/qualcomm-target" > "$out/qualcomm-target.jsonl"
+  python3 "$tests/qualcomm-differential.py" "$oracle" "${em[@]}" "$out/qualcomm-target" > "$out/qualcomm-target.jsonl"
   node --import tsx "$tests/diagnostic-validate.mts" < "$out/qualcomm-target.jsonl"
 
 
@@ -324,7 +329,7 @@ if [[ ${1:-} == --target ]]; then
   timeout 15 "${em[@]}" "$out/driver-target" "$out/helper-target" > "$out/driver-target.json"
   node --import tsx "$tests/driver-validate.mts" < "$out/driver-target.json"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${core_oracle_sources[@]}" -ljson-c -lm -o "$out/core-oracle-target"
-  python3 "$tests/core-oracle.py" "$repo" "${em[@]}" "$out/core-oracle-target" > "$out/core-oracle-target.jsonl"
+  python3 "$tests/core-oracle.py" "$oracle" "${em[@]}" "$out/core-oracle-target" > "$out/core-oracle-target.jsonl"
   node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle-target.jsonl"
   if [[ -n ${NICX_TARGET_UBUSD:-} ]]; then
     { time bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"; } 2> "$out/driver-all-target-timing.log"
