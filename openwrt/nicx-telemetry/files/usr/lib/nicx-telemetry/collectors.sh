@@ -993,7 +993,8 @@ collect_sample() {
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
     # Bound both compact bytes and the estimated expanded JSONB text size.
     # The database limit applies to detail, not unrelated top-level fields.
-    storage_size=$(json_budget_bytes "$STATE/sample" 1);base_storage_size=$storage_size
+    storage_size=$(json_budget_bytes "$STATE/sample" 1) || { add_drop 1;return 1; }
+    base_storage_size=$storage_size
     for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
         [ -f "$STATE/$part.dirty" ] && [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}

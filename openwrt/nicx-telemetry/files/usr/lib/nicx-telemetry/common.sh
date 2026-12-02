@@ -88,7 +88,7 @@ add_drop() { read -r drops < "$STATE/dropped";number "$drops" || drops=0;echo $(
 # whitespace after structural colons and commas. Counting string punctuation
 # as well is intentional; retain additional headroom for server redaction.
 json_budget_bytes() {
-    LC_ALL=C awk -v detail_only="${2:-0}" 'detail_only && !started {p=index($0,"\"detail\":");if(!p)next;$0=substr($0,p+9);started=1} {size+=length($0)+1;size+=gsub(/[:,]/,"")} END{printf "%.0f\n",size}' "$1"
+    LC_ALL=C timeout 3 awk -v detail_only="${2:-0}" 'detail_only && !started {p=index($0,"\"detail\":");if(!p)next;$0=substr($0,p+9);started=1} {size+=length($0)+1;size+=gsub(/[:,]/,"")} END{printf "%.0f\n",size}' "$1"
 }
 queue_bytes() {
     local usage

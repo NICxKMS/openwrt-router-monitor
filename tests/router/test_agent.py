@@ -154,6 +154,18 @@ cat "$STATE/dropped"
                 self.assertEqual(r.stdout.strip(),'1')
                 self.assertEqual(len(list(queue.iterdir())),10)
 
+    def test_json_budget_timeout_is_not_a_valid_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+init_state;echo '{"detail":{}}' > "$STATE/item"
+timeout(){ case "$2" in awk)return 124;;esac;command timeout "$@"; }
+if json_budget_bytes "$STATE/item" 1;then exit 41;fi
+unset -f timeout
+json_budget_bytes "$STATE/item" 1 || exit 42
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertGreater(int(r.stdout.strip()),0)
+
     def test_empty_queue_returns_without_starting_selector(self):
         with tempfile.TemporaryDirectory() as d:
             r=self.shell(r"""
