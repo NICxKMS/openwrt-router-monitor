@@ -740,11 +740,11 @@ now_ms=60000;v2_seal || exit 92
     def test_saved_log_consent_distinguishes_missing_from_failed_configuration(self):
         self.shell(r"""
 logs_enabled=1
-uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') return 1;;*'show nicx-telemetry.main') printf 'nicx-telemetry.main=telemetry\\n';;*)return 1;;esac; }
+uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') return 1;;*'show nicx-telemetry.main') printf 'nicx-telemetry.main=telemetry\n';;*)return 1;;esac; }
 v2_log_consent || exit 41
 uci(){ return 1; }
 if v2_log_consent;then exit 42;fi
-uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') printf '0\\n';;*)return 1;;esac; }
+uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') printf '0\n';;*)return 1;;esac; }
 if v2_log_consent;then exit 43;fi
 """)
 
