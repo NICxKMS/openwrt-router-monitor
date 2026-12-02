@@ -8,6 +8,16 @@ Use GitHub draft releases to assemble and verify assets before publication. Keep
 
 ## Prepare and publish a release
 
+**Native V2 transition:** official release preparation and the published-release
+workflow fail closed for every tag on this transitional source. The agent APK
+recipe is already native, while the existing web release helpers still verify
+protocol 1. Do not label a native APK as V1 or publish a V2 package alongside a
+legacy web bundle. Existing releases and installed V1 rollback artifacts are
+unchanged. Ordinary CI and local test-key package rehearsals remain available;
+they do not establish production signing trust. Replace this temporary guard
+only when the coherent V2-only package, web, schema and readiness contract is
+verified. The historical release procedure below is not currently executable.
+
 Use a clean checkout of a commit already merged into protected main and passing its main-branch CI run. Install the locked pnpm dependencies and prepare the firmware-compatible OpenWrt SDK with the two package recipe links pointing into that checkout. Keep the trusted firmware signing key pair outside version control. The SDK is only needed on your local builder, not on the GitHub deployment runner.
 
 ```sh

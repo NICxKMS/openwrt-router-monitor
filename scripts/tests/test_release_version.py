@@ -1,3 +1,6 @@
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 from scripts.release_version import ReleaseVersion
@@ -21,6 +24,41 @@ class ReleaseVersionTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "native V2 web bundle"):
                 ReleaseVersion.parse(tag).require_legacy_web_release()
         self.assertEqual(ReleaseVersion.parse("v2.0.0-beta.1").apk_version, "2.0.0_beta1-r1")
+
+    def test_official_release_blocks_both_protocols_and_channels(self):
+        root = Path(__file__).resolve().parents[2]
+        for tag in ("v1.1.5", "v1.1.5-beta.2", "v2.0.0", "v2.0.0-beta.1", "v3.0.0"):
+            with self.subTest(tag=tag):
+                release = ReleaseVersion.parse(tag)
+                with self.assertRaisesRegex(ValueError, "Official release blocked"):
+                    release.require_official_release()
+                check = subprocess.run(
+                    [sys.executable, "-B", str(root / "scripts/release_version.py"),
+                     "--official-release", tag], capture_output=True, text=True, check=False)
+                self.assertNotEqual(check.returncode, 0)
+                self.assertIn("Official release blocked", check.stderr)
+                self.assertEqual(check.stdout, "")
+                # The package-only version CLI is intentionally unaffected.
+                local = subprocess.check_output(
+                    [sys.executable, "-B", str(root / "scripts/release_version.py"), tag], text=True)
+                self.assertEqual(local.strip(), release.apk_version)
+
+    def test_official_entrypoints_fail_before_external_work(self):
+        root = Path(__file__).resolve().parents[2]
+        # Inspect the actual entrypoint order; do not invoke it with real keys,
+        # GitHub credentials or a configured SDK.
+        prepare = (root / "scripts/prepare-monitor-release.sh").read_text()
+        guard = 'python3 -B scripts/release_version.py --official-release "$tag"'
+        self.assertEqual(prepare.count(guard), 1)
+        for command in ("git fetch", "gh repo view", "sh scripts/build-monitor-apks.sh",
+                        "gh release create"):
+            self.assertLess(prepare.index(guard), prepare.index(command))
+        workflow = (root / ".github/workflows/monitor-release.yml").read_text()
+        gate = 'python3 -B scripts/release_version.py --official-release "$RELEASE_TAG"'
+        self.assertEqual(workflow.count(gate), 1)
+        self.assertLess(workflow.index(gate), workflow.index("gh api"))
+        self.assertLess(workflow.index(gate), workflow.index("gh release download"))
+        self.assertIn("needs: verify", workflow)
 
     def test_rejects_versions_outside_the_two_channels(self):
         for tag in ("1.2.3", "v01.2.3", "v1.2.3-beta.0", "v1.2.3-beta.01",

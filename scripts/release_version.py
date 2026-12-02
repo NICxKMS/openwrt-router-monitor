@@ -27,6 +27,10 @@ class ReleaseVersion:
         if not self.series.startswith("1."):
             raise ValueError("Release blocked: native V2 web bundle, schema and readiness gate not yet enabled")
 
+    def require_official_release(self) -> None:
+        """Fail closed on the transitional native-agent / legacy-web tree."""
+        raise ValueError("Official release blocked: native V2 package, web, schema and readiness gates must agree")
+
     def compatible_with_apk(self, installed: str) -> bool:
         """Both directions of PATCH compatibility; beta suffix and APK revision are independent."""
         match = APK_VERSION.fullmatch(installed) if isinstance(installed, str) else None
@@ -46,9 +50,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Print the OpenWrt APK version for a monitor release tag.")
     parser.add_argument("tag")
     parser.add_argument("--legacy-web-release", action="store_true", help="Fail closed while the native V2 web release gate is incomplete")
+    parser.add_argument("--official-release", action="store_true",
+                        help="Reject every official release until the coherent V2 release gate is enabled")
     args = parser.parse_args()
     try:
         release = ReleaseVersion.parse(args.tag)
+        if args.official_release:
+            release.require_official_release()
         if args.legacy_web_release:
             release.require_legacy_web_release()
         print(release.apk_version)

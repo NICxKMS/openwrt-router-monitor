@@ -12,9 +12,9 @@ private=$4
 public=$5
 [[ $# == 5 || $6 == --draft ]]
 cd "$(dirname "$0")/.."
+python3 -B scripts/release_version.py --official-release "$tag"
 commit=$(git rev-parse HEAD)
 [[ -z "$(git status --porcelain)" ]]
-python3 -B scripts/release_version.py --legacy-web-release "$tag"
 case "$tag" in *-beta.*) channel=beta;; *) channel=stable;; esac
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 [[ "$repo" == NICxKMS/openwrt-router-monitor ]]
