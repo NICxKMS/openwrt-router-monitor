@@ -741,6 +741,76 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(json.loads(reply)['items'][0]['reason'],'diagnostic_request')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.diagnostic_requests where device_id={d} and completed_at is not null"),'0')
 
+    def test_selected_detail_history_owner_bounds_exact_values_and_reset(self):
+        # Source-shaped typed projections; real native wire bridge is a
+        # separate fixture witness, not inferred from these SQL rows.
+        d=literal(self.device)
+        def service(name,mem,memstate='active',verified=1,measured=1):
+            return dict(name=name,usage_usec=100,user_usec=80,system_usec=20,memory_bytes=mem,
+                peak_bytes=None,swap_bytes=None,anon_bytes=None,file_bytes=None,kernel_bytes=None,slab_bytes=None,
+                oom=None,oom_kill=None,memory_state=memstate,verified_instances=verified,memory_instances=measured,
+                window_s=10,core_equivalent_pct=4,cpu_pct=1)
+        def memory(rows,uptime):
+            return dict(process_accounting={'reason':'scan timed out or unavailable'},process_groups=[],processes=[],
+                processes_uptime_s=uptime,service_resources_uptime_s=uptime,
+                service_resources=dict(scope='procd_parent',online_cores=4,discovered_services=len(rows),
+                    reported_services=len(rows),omitted_or_unverified=0,mapping_limit_reached=False,
+                    agent_membership_verified=False,rows=rows))
+        a=dict(interface='wan',handle='1:',kind='cake',attachment='root')
+        z=dict(interface='usbwan',handle='2:',kind='fq_codel',attachment='parent')
+        def queue(identity,byte_count):
+            return dict(**identity,bytes=byte_count,packets='100',drops=None,overlimits=None,requeues=None,
+                backlog_bytes=None,backlog_packets=None,ecn_marks=None,bandwidth_bps=1000000,rate_mode='limited',
+                capacity_estimate_bps=2000000,max_tin_avg_delay_ms=1,max_tin_peak_delay_ms=2)
+        def sqm(rows,uptime):return dict(qdiscs=rows,qdisc_status='observed',qdisc_uptime_s=uptime)
+        def item(stream,seq,src,detail):
+            return dict(stream=stream,seq=seq,source_ms=src,interval_start_ms=None,policy_revision=1,
+                observed_at=None,status='partial',detail=detail)
+        batch=self.batch()
+        batch['items']=[item('process_memory',1,10000,memory([service('dnsmasq',0),service('network',2048,'partial',2,1),service('other',555)],10)),
+            item('process_memory',2,20000,memory([service('network',4096)],20)),
+            item('sqm',1,10000,sqm([queue(a,'9007199254740993'),queue(z,'0')],10)),
+            item('sqm',2,20000,sqm([queue(a,'9007199254741993'),queue(a,'9007199254742000')],20))]
+        self.assertTrue(all(i['status']=='stored' for i in json.loads(self.sql(self.ingest(batch)))['items']))
+        def project(stream,selectors,limit=120,extra='',actor=None,error=None):
+            prefix=f"set role authenticated;set request.jwt.claim.sub={literal(actor or self.owner)};"
+            query=f"select monitor_v2.selected_detail_history({d},{literal(stream)},{literal(json.dumps(selectors))},now()-interval '2 minutes',now()+interval '1 minute',{limit}{extra})"
+            result=self.sql(prefix+query,role=False,error=error)
+            return json.loads(result) if error is None else None
+        r=project('process_memory',['dnsmasq','network'])
+        self.assertEqual(r['selectors'],['dnsmasq','network'])
+        first,second=r['rows']
+        self.assertEqual(first['selected'][0]['memory_bytes'],0)
+        self.assertEqual(first['selected'][1]['memory_state'],'partial')
+        self.assertEqual(first['selected'][1]['memory_instances'],1)
+        self.assertIsNone(second['selected'][0])
+        self.assertEqual(second['selected'][1]['memory_bytes'],4096)
+        self.assertEqual([first['detail_source_uptime_s'],second['detail_source_uptime_s']],[10,20])
+        self.assertNotIn('other',json.dumps(r));self.assertNotIn('usage_usec',json.dumps(r))
+        q=project('sqm',[a,z])
+        self.assertEqual(q['rows'][0]['selected'][0]['bytes'],'9007199254740993')
+        self.assertEqual(q['rows'][0]['selected'][1]['bytes'],'0')
+        self.assertEqual(q['rows'][0]['selected'][0]['bandwidth_bps'],1000000)
+        self.assertEqual(q['rows'][0]['selected'][0]['capacity_estimate_bps'],2000000)
+        self.assertEqual(q['rows'][1]['selected'],[None,None])
+        first=project('process_memory',['network'],1);self.assertTrue(first['has_more'])
+        c=first['cursor'];extra=f",{first['revision']},{first['retention_epoch']},{literal(c['at'])},{c['producer']},{c['seq']},{first['generation']}"
+        nxt=project('process_memory',['network'],1,extra)
+        self.assertFalse(nxt['has_more']);self.assertEqual(nxt['rows'][0]['seq'],2)
+        self.assertTrue(project('process_memory',['network'],1,f",{first['revision']},{int(first['retention_epoch'])+1},null,null,null,{first['generation']}")['reset_required'])
+        project('process_memory',['network'],1,extra.rsplit(',',1)[0],error='invalid selected')
+        for stream,sel,limit in [('process_memory',[],120),('process_memory',['a','b','c'],120),
+            ('process_memory',['a','a'],120),('process_memory',['a/b'],120),('process_memory',['.'],120),
+            ('process_memory',['a'],241),('sqm',[{**a,'extra':'x'}],120),('cpu',['a'],120)]:
+            project(stream,sel,limit,error='invalid selected')
+        project('process_memory',['network'],actor=uid(),error='device not owned')
+        query=f"select monitor_v2.selected_detail_history({d},'process_memory','[\"network\"]',now()-interval '1 minute',now())"
+        self.sql('set role anon;'+query,role=False,error='permission denied')
+        self.sql(query,error='permission denied')
+        self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(self.owner)};"+query.replace('1 minute','4 days'),role=False,error='invalid history request')
+        self.producer=uid();self.confirm(self.prepare())
+        self.assertTrue(project('process_memory',['network'],1,extra)['reset_required'])
+
     def test_package_inventory_diagnostic_owner_claim_receipt_and_withdrawal(self):
         d=literal(self.device)
         job=uid();other=uid()
@@ -1413,7 +1483,10 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual({f['name'] for f in functions if f['owner']},{
             'stream_code','stream_name','tier_span','tier_bucket_end','tier_cutoff','billing_bounds',
             'traffic_summary','monthly_usage_summary','daily_usage_history','traffic_scope_known','billing_scope_catalog','owner_overview','current_structure','diagnostic_status',
-            'raw_history','rollup_history','observation_detail','diagnostic_result','device_export_page'})
+            'raw_history','rollup_history','observation_detail','diagnostic_result','device_export_page','selected_detail_history'})
+        projection=[f for f in functions if f['name']=='selected_detail_history']
+        self.assertEqual([(f['signature'],f['definer'],f['owner'],f['service']) for f in projection],
+            [('uuid, text, jsonb, timestamp with time zone, timestamp with time zone, integer, bigint, bigint, timestamp with time zone, bigint, bigint, bigint',False,True,False)])
         discovery=[f for f in functions if f['name']=='billing_scope_catalog']
         self.assertEqual([(f['signature'],f['definer'],f['owner'],f['service']) for f in discovery],
                          [('uuid, text, integer',False,True,False)])
