@@ -46,6 +46,32 @@ describe('experimental V2 gateway',()=>{
   const r=await createApp(async()=>Response.json({code:'P0001',message},{status:400})).fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000,challenge:batchId}),env);
   expect(r.status).toBe(429);expect(await r.json()).toEqual({error});
  });
+ it('exposes on-demand allocation only to the configured admin, not as provider billing',async()=>{
+  const owner=crypto.randomUUID(),ts='2026-12-02T00:00:00Z';
+  const status={database_bytes:'9007199254740993',v2_allocated_bytes:'153532083',
+   allocation_measured_at:ts,observed_at:ts,last_maintenance_at:ts,provider_usage_available:false};
+  let result:unknown=status;
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
+   expect(String(url)).toMatch(/resource_usage$/);
+   expect(new Headers(init?.headers).get('Content-Profile')).toBe('monitor_v2');
+   expect(JSON.parse(String(init?.body))).toEqual({});
+   return Response.json(result);
+  });
+  const app=createApp(f),url='https://router.nicx.me/api/v2/usage';
+  const get=(auth='fixture.owner.session.jwt')=>new Request(url,{headers:{Authorization:'Bearer '+auth}});
+  expect((await app.fetch(get(token),env)).status).toBe(401);expect(f).not.toHaveBeenCalled();
+  expect((await app.fetch(get(),env)).status).toBe(403);expect(f).toHaveBeenCalledTimes(1);
+  expect((await app.fetch(get(),{...env,ADMIN_USER_ID:crypto.randomUUID()})).status).toBe(403);expect(f).toHaveBeenCalledTimes(2);
+  const admin={...env,ADMIN_USER_ID:owner};
+  const r=await app.fetch(get(),admin);expect(r.status).toBe(200);expect(await r.json()).toEqual(status);
+  expect(f).toHaveBeenCalledTimes(4);
+  result={...status,v2_allocated_bytes:null,allocation_measured_at:null,last_maintenance_at:null};
+  expect((await app.fetch(get(),admin)).status).toBe(200);
+  for(const invalid of [{...status,database_bytes:123},{...status,provider_usage_available:true},{...status,allocation_measured_at:null},{...status,unexpected:'private'}]){
+   result=invalid;expect((await app.fetch(get(),admin)).status).toBe(503);
+  }
+ });
  it('exposes registration capacity only through an authenticated owner RPC',async()=>{
   const owner=crypto.randomUUID(),status={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:'2026-12-02T00:00:00Z',storage_status:'hard_limit',revoked:false};
   const f:Fetcher=async(url,init)=>{

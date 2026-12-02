@@ -12,6 +12,27 @@ spec=importlib.util.spec_from_file_location('base',Path(__file__).with_name('v2-
 base=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 class Overview(base.PostgreSQLRaces):
+    def test_overview_admin_resource_usage(self):
+        self.addCleanup(self.sql,f'delete from monitor_v2.devices where id={base.literal(self.device)}',role=False)
+        read='select monitor_v2.resource_usage()'
+        # Reset only the singleton timestamps in the disposable fixture.
+        self.sql('update monitor_v2.maintenance_cursor set last_run_at=null')
+        initial=json.loads(self.sql(read))
+        self.assertGreater(int(initial['database_bytes']),0)
+        self.assertIsNone(initial['v2_allocated_bytes'])
+        self.assertIsNone(initial['allocation_measured_at'])
+        self.assertFalse(initial['provider_usage_available'])
+        actual=json.loads(self.sql('select monitor_v2.maintenance()'))
+        after=json.loads(self.sql(read))
+        self.assertEqual(after['v2_allocated_bytes'],actual['allocated_bytes'])
+        self.assertEqual(after['database_bytes'],self.sql('select pg_database_size(current_database())::text'))
+        self.assertIsNotNone(after['allocation_measured_at'])
+        self.assertIsNotNone(after['last_maintenance_at'])
+        self.assertFalse(after['provider_usage_available'])
+        self.assertEqual(json.loads(self.sql(read))['allocation_measured_at'],after['allocation_measured_at'])
+        self.sql('set role authenticated;'+read,role=False,error='permission denied')
+        self.sql('set role anon;'+read,role=False,error='permission denied')
+
     def test_overview_maintenance_five_devices_and_jitter(self):
         # This method runs first in the native suite; five registered devices,
         # three expired, one recent and one revoked. Only one reclaim cursor

@@ -224,6 +224,24 @@ revoke execute on function monitor_v2.maintenance() from public,anon,authenticat
 grant execute on function monitor_v2.maintenance() to service_role;
 
 
+-- On-demand admin-only allocation evidence. Cached V2 relation size
+-- is the admission snapshot, not provider metering. Do not report the
+-- initial zero sentinel as a measured allocation before maintenance.
+create function monitor_v2.resource_usage() returns jsonb
+language sql stable security invoker set search_path=pg_catalog as $$
+ select jsonb_build_object(
+  'database_bytes',pg_database_size(current_database())::text,
+  'v2_allocated_bytes',case when m.last_run_at is not null then h.allocated_bytes::text end,
+  'allocation_measured_at',case when m.last_run_at is not null then h.measured_at end,
+  'observed_at',statement_timestamp(),
+  'last_maintenance_at',m.last_run_at,
+  'provider_usage_available',false)
+ from monitor_v2.storage_health h cross join monitor_v2.maintenance_cursor m
+ where h.singleton and m.singleton
+$$;
+revoke execute on function monitor_v2.resource_usage() from public,anon,authenticated;
+grant execute on function monitor_v2.resource_usage() to service_role;
+
 -- A single bounded overview read, including current producer policy and
 -- minimal cloud health. The private cursor is not granted to API roles.
 -- SECURITY DEFINER is narrowly scoped to this read with an explicit

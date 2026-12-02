@@ -59,6 +59,19 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
   await next();
  });
+ // Project-level allocation is not an ordinary device-owner read.
+ app.get('/usage',async c=>{
+  const db=new Database(c.env,fetcher),user=await db.user(bearer(c.req.header('Authorization')));
+  if(!c.env.ADMIN_USER_ID||user.id!==c.env.ADMIN_USER_ID)throw new ApiError(403,'admin_required');
+  const bytes=z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v=>BigInt(v)<=9223372036854775807n);
+  const timestamp=z.iso.datetime({offset:true});
+  const result=backendReply(z.object({database_bytes:bytes,v2_allocated_bytes:bytes.nullable(),
+   allocation_measured_at:timestamp.nullable(),observed_at:timestamp,last_maintenance_at:timestamp.nullable(),
+   provider_usage_available:z.literal(false)}).strict().refine(x=>(x.v2_allocated_bytes===null)===(x.allocation_measured_at===null)&&
+   (x.v2_allocated_bytes===null)===(x.last_maintenance_at===null)),await db.v2Rpc('resource_usage',{}));
+  c.header('Cache-Control','no-store');
+  return c.json(result);
+ });
  // Enrollment codes are generated at the edge; V2 device credentials
  // are generated and retained by clients before a mutating request.
  app.post('/enrollment',async c=>{
