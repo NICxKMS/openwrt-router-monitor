@@ -22,10 +22,10 @@ static void append(struct writer *w,const char *fmt,...){
     if(n<0||(size_t)n>=w->cap-w->n){w->ok=false;return;}w->n+=(size_t)n;
 }
 const char *nv_diag_name(enum nv_diag_kind k){
-    switch(k){case NV_DIAG_SYSTEM:return "system";case NV_DIAG_PPE:return "ppe";case NV_DIAG_EDMA:return "edma";default:return NULL;}
+    switch(k){case NV_DIAG_SYSTEM:return "system";case NV_DIAG_PPE:return "ppe";case NV_DIAG_EDMA:return "edma";case NV_DIAG_PACKAGES:return "packages";default:return NULL;}
 }
 enum nv_diag_kind nv_diag_kind(const char *s){
-    if(s)for(unsigned i=1;i<=3;i++)if(!strcmp(s,nv_diag_name((enum nv_diag_kind)i)))return (enum nv_diag_kind)i;
+    if(s)for(unsigned i=1;i<=NV_DIAG_PACKAGES;i++)if(!strcmp(s,nv_diag_name((enum nv_diag_kind)i)))return (enum nv_diag_kind)i;
     return 0;
 }
 struct shape {

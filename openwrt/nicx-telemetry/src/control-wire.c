@@ -89,6 +89,7 @@ bool nv_control_diagnostic(const char *json,size_t len,struct nv_diagnostic_job 
                 if(!strcmp(f[i].value,"system"))job.kind=NV_DIAG_SYSTEM;
                 else if(!strcmp(f[i].value,"ppe"))job.kind=NV_DIAG_PPE;
                 else if(!strcmp(f[i].value,"edma"))job.kind=NV_DIAG_EDMA;
+                else if(!strcmp(f[i].value,"packages"))job.kind=NV_DIAG_PACKAGES;
                 else return false;
                 seen|=2;
             }else if(!strcmp(f[i].key,"expires_at")&&timestamp(f[i].value))seen|=4;

@@ -5,7 +5,7 @@
 #include <stdint.h>
 #define NV_DIAG_SNAPSHOT_BYTES 12000u
 #define NV_DIAG_SOURCE_BYTES 16384u
-enum nv_diag_kind {NV_DIAG_SYSTEM=1,NV_DIAG_PPE,NV_DIAG_EDMA};
+enum nv_diag_kind {NV_DIAG_SYSTEM=1,NV_DIAG_PPE,NV_DIAG_EDMA,NV_DIAG_PACKAGES};
 struct nv_diag_reply {
     uint64_t source_ms;
     uint32_t length;

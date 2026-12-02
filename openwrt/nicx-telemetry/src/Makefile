@@ -9,7 +9,7 @@ LINK_HARDEN := -pie -Wl,-z,relro,-z,now,--gc-sections
 HEADERS := $(wildcard *.h)
 CORE := core.c readers.c clock.c pressure.c process-cpu.c process-memory.c \
 	service-packages.c routing.c services.c connectivity.c hardware.c kernel-memory.c qdisc.c
-CAPTURE := adguard.c wireguard.c capture-main.c qualcomm.c wifi.c package-graph.c $(CORE) \
+CAPTURE := adguard.c wireguard.c capture-main.c qualcomm.c package-inventory.c wifi.c package-graph.c $(CORE) \
 	discovery.c service-roots.c routing-ubus.c services-ubus.c log-feed.c event.c
 TRANSPORT := http-protocol.c credential.c clock.c
 DAEMON := daemon-main.c daemon.c qualcomm.c diagnostic.c event.c log-reader.c \
