@@ -60,6 +60,12 @@ function actionError(error) {
         request_unconfirmed: _('The router did not confirm this action. Check the connection and status before trying again.'),
         authentication_rejected: _('Credentials were rejected. Check the saved connection or replace the rotated credential.'),
         credentials_unavailable: _('The device credential is missing or has unsafe permissions. Repair it before retrying.'),
+        credential_unavailable: _('The native agent cannot read a usable saved credential. Recover or bind the existing device before retrying.'),
+        configuration_invalid: _('The native agent rejected its configuration. Check saved stream schedules and connection settings.'),
+        local_authorization_unavailable: _('The native agent cannot confirm local upload permission. Check saved settings; no private data should be sent without permission.'),
+        native_runtime_failed: _('The native agent reported a runtime failure. Check local status and service logs before restarting.'),
+        upload_backoff: _('The native uploader is backing off after an unsuccessful request. The last receipt is not a new acknowledgment.'),
+        transport_local_failure: _('The native transport could not complete the local upload operation. Check status and saved connection.'),
         upload_failed: _('The upload connection failed. Waiting for the scheduled retry.'),
         server_rate_limited: _('The server requested a pause. Waiting for the scheduled retry.'),
         diagnostic_receipt_unconfirmed: _('The server has not confirmed that this snapshot was stored. Waiting to retry.'),
@@ -149,12 +155,13 @@ function healthState(s,config) {
     var age=now!==null&&success!==null&&now>=success?now-success:null;
     var cadence=finite(s.effective_upload_interval)||60;
     if(now!==null&&stamp!==null&&!fresh)return {tone:'warn',title:_('Agent status is stale'),detail:_('The last local status update is old. Upload health cannot be confirmed.'),age:age};
-    if(s.last_error==='authentication_rejected'||s.last_error==='credentials_unavailable')return {tone:'bad',title:_('Credential attention required'),detail:actionError(s.last_error),age:age};
+    if(['authentication_rejected','credentials_unavailable','credential_unavailable','credentials_rejected'].indexOf(s.last_error)>=0)return {tone:'bad',title:_('Credential attention required'),detail:actionError(s.last_error),age:age};
+    if(s.emergency_protection===true)return {tone:'warn',title:_('Emergency protection active'),detail:_('Collection is constrained by severe system pressure. Check router resources; configured schedules are not guaranteed.'),age:age};
     if(s.last_error)return {tone:'warn',title:_('Upload needs attention'),detail:actionError(s.last_error),age:age};
     if(age!==null&&age>Math.max(90,cadence*3+30))return {tone:'warn',title:_('Uploads are overdue'),detail:_('The last acknowledged upload is older than expected. Test the saved connection.'),age:age};
     var queue=finite(s.queue_bytes),capacity=finite(s.queue_limit_bytes);
-    if(queue!==null&&capacity>0&&queue/capacity>=0.8)return {tone:'warn',title:_('Upload buffer under pressure'),detail:_('The RAM queue is at least 80% full. Check upload health before increasing collection frequency.'),age:age};
-    if(s.adaptive_sampling)return {tone:'warn',title:_('Collection reduced'),detail:_('Adaptive protection is active: %s').format(s.pressure_reason||_('system pressure')),age:age};
+    if(queue!==null&&capacity>0&&queue/capacity>=0.8)return {tone:'warn',title:_('Upload buffer under pressure'),detail:s.native===true?_('Allocated spool is at least 80% of its limit. Allocation is not a pending-record count.'):_('The RAM queue is at least 80% full. Check upload health before increasing collection frequency.'),age:age};
+    if(s.adaptive_sampling===true)return {tone:'warn',title:_('Collection reduced'),detail:_('Adaptive protection is active: %s').format(s.pressure_reason||_('system pressure')),age:age};
     if(!fresh)return {tone:'unknown',title:_('Agent running · freshness unverified'),detail:_('This agent does not provide a current status timestamp. Test the saved connection to check authentication.'),age:age};
     if(s.clock_synced===false)return {tone:'warn',title:_('Router clock unverified'),detail:_('Upload timestamps may be unavailable until the router synchronizes its clock.'),age:age};
     if(age!==null&&(s.protocol_version===2||finite(s.successful_uploads)>0))return {tone:'good',title:_('Recent acknowledged upload'),detail:_('The monitoring server acknowledged a recent upload.'),age:age};
@@ -164,6 +171,60 @@ function serviceStatusFields(s) {
     function kib(v){return finite(v)===null?'—':Math.ceil(Number(v)/1024)+' KiB';}
     function known(v,suffix){return v==null||v===''?'—':String(v)+(suffix||'');}
     return {serviceCpu:finite(s.service_cpu_pct)===null?'—':Number(s.service_cpu_pct).toFixed(2)+'%',serviceMemory:s.service_memory_state==='active'?kib(s.service_memory_bytes):'—',serviceCoverage:s.service_memory_state==='active'?_('Observed instances accounted'):s.service_memory_state==='partial'?_('Partial coverage'):s.service_memory_state==='inactive'?_('Controller inactive'):_('Not verified'),serviceAge:finite(s.service_usage_age_s)===null?'—':known(Number(s.service_usage_age_s)+(finite(s.router_uptime_s)!==null&&finite(s.status_uptime_s)!==null?Math.max(0,Number(s.router_uptime_s)-Number(s.status_uptime_s)):0),' s')};
+}
+// Fixed registry; never trust an arbitrary number of RPC properties.
+function nativeHealthRows(s) {
+    var now=finite(s.router_uptime_s),stamp=finite(s.status_uptime_s);
+    function integer(v){var n=finite(v);return n!==null&&Number.isSafeInteger(n)?n:null;}
+    function seconds(v){return v===null?'—':v+' s';}
+    function ms(v){return v===null?'—':v+' ms';}
+    function own(obj,key){return obj&&typeof obj==='object'&&Object.prototype.hasOwnProperty.call(obj,key)?obj[key]:null;}
+    return v2ScheduleRows.map(function(row){
+        var name=row[0],p=own(s.applied_policies,name),a=own(s.collector_attempts,name);
+        var mode=p&&p.mode, sample=integer(p&&p.sample_s),publish=integer(p&&p.publish_s),points=integer(p&&p.points);
+        var applied=!p||typeof p.enabled!=='boolean'?_('Unknown'):!p.enabled?_('Disabled'):
+            publish===null||publish<15||publish>3600?_('Unknown'):
+            mode==='count'&&points!==null&&points>0&&points<=720? _('%s points / %s s').format(points,publish):
+            mode==='interval'&&sample!==null&&sample>=row[3]&&sample<=row[4]?_('Sample %s; publish %s').format(seconds(sample),seconds(publish)):_('Unknown');
+        var finished=integer(a&&a.finished_ms);
+        // Check against capture time, not the browser's aged extrapolation.
+        var valid=!!a&&finished!==null&&stamp!==null&&finished<=stamp*1000&&now!==null&&now>=stamp;
+        var age=valid?ageText(Math.max(0,now-finished/1000)):_('Unknown');
+        return {name:name.replace(/_/g,' '),applied:applied,attempt:age,lag:valid?ms(integer(a.lag_ms)):'—',
+            duration:valid?ms(integer(a.duration_ms)):'—',publication:valid&&typeof a.published==='boolean'?(a.published?_('Published'):_('Not published')):_('Unknown'),
+            uncertainty:Array.isArray(s.uncertain_streams)?(s.uncertain_streams.indexOf(name)>=0?_('Reported'):_('Not reported')):_('Unknown')};
+    });
+}
+function makeNativeHealthPanel(){
+    var summary=E('p',{'class':'nicx-muted'},''), freshness=E('p',{'class':'nicx-muted'},'');
+    var keys=['name','applied','attempt','lag','duration','publication','uncertainty'];
+    var labels=[_('Stream'),_('Applied schedule'),_('Last attempt'),_('Scheduling lag'),_('Run duration'),_('Attempt outcome'),_('Gap uncertainty')];
+    var cells=v2ScheduleRows.map(function(row){
+        return keys.map(function(key){return E(key==='name'?'th':'td',key==='name'?{'scope':'row'}:{},'—');});
+    });
+    var table=E('table',{'class':'nicx-native-table'},[
+        E('caption',{},_('Last reported native stream schedules and attempts')),
+        E('thead',{},[E('tr',{},labels.map(function(label){return E('th',{'scope':'col'},label);}))]),
+        E('tbody',{},cells.map(function(row){return E('tr',{},row);}))
+    ]);
+    var details=E('details',{'class':'nicx-details'},[E('summary',{},_('Applied native schedules and collector timing')),summary,freshness,
+        E('p',{'class':'nicx-muted'},_('Applied policy is reported by the agent, not inferred from saved form settings. Attempts are measured at the last local status update; publication means the collector published locally, not a server receipt. Uncertainty is not a count of lost records.')),
+        E('div',{'class':'nicx-native-table-scroll','role':'region','aria-label':_('Native collector schedule table'),'tabindex':'0'},[table])]);
+    details.hidden=true;
+    function set(node,value){if(node.textContent!==value)node.textContent=value;}
+    function update(s){
+        details.hidden=!(s&&s.protocol_version===2&&s.native===true);
+        if(details.hidden)return;
+        var rev=finite(s.policy_revision),now=finite(s.router_uptime_s),stamp=finite(s.status_uptime_s);
+        var fresh=s.running===true&&now!==null&&stamp!==null&&now>=stamp&&now-stamp<=35;
+        var encoding=s.last_receipt_encoding==='gzip'?_('gzip'):s.last_receipt_encoding==='plain'?_('plain'):_('Unknown');
+        var http=finite(s.last_http),httpLabel=http!==null&&http>=100&&http<=599?String(http):_('Unknown');
+        function bool(v){return v===true?_('Yes'):v===false?_('No'):_('Unknown');}
+        set(summary,_('Applied revision: %s · Last HTTP response: %s · Last acknowledged encoding: %s').format(rev!==null&&Number.isSafeInteger(rev)?rev:_('Unknown'),httpLabel,encoding));
+        set(freshness,(fresh?_('Last local status is recent. '):_('Retained or stale status; not live. '))+_('Emergency protection: %s · Session gap uncertainty: %s · Log reader backlog discard uncertainty: %s').format(bool(s.emergency_protection),bool(s.session_gap_uncertain),bool(s.reader_backlog_discard_uncertain)));
+        nativeHealthRows(s).forEach(function(row,i){keys.forEach(function(key,j){set(cells[i][j],row[key]);});});
+    }
+    return {node:details,update:update,unavailable:function(){if(!details.hidden)set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live.'));}};
 }
 function makeStatusPanel(initial,config) {
     var title=E('h3',{},''), detail=E('p',{},''), freshness=E('p',{'class':'nicx-muted'},''), serviceState=E('p',{'class':'nicx-muted nicx-service-state'},'');
@@ -175,7 +236,7 @@ function makeStatusPanel(initial,config) {
     }));}
     var primary=grid(['last','queue','sample','upload']);
     var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('RAM queue occupancy')});
-    var barLabel=E('p',{'class':'nicx-muted'},'');
+    var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
     var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown.'))]);
     function update(s){
         var h=healthState(s,config), now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
@@ -188,13 +249,16 @@ function makeStatusPanel(initial,config) {
         var values={last:ageText(h.age==null?null:h.age),queue:kib(s.queue_bytes)+' / '+kib(s.queue_limit_bytes),sample:known(s.effective_sample_interval,' s')+(finite(s.local_sample_interval)===null||finite(s.local_sample_interval)===finite(s.effective_sample_interval)?'':' · '+_('local %s s').format(s.local_sample_interval)),upload:known(s.effective_upload_interval,' s')+(finite(s.local_upload_interval)===null||finite(s.local_upload_interval)===finite(s.effective_upload_interval)?'':' · '+_('local %s s').format(s.local_upload_interval)),drops:known(s.dropped_items)+' / '+known(s.dropped_logs),uploads:known(s.successful_uploads)+' / '+known(s.failed_uploads),memory:known(s.parent_rss_kb,' KiB')+' / '+known(s.parent_peak_rss_kb,' KiB'),cpu:finite(s.parent_cpu_pct)===null?'—':Number(s.parent_cpu_pct).toFixed(2)+'%',clock:s.clock_synced===true?_('Synchronized'):s.clock_synced===false?_('Unverified'):'—',version:known(s.version),protection:!s.running?'—':s.adaptive_sampling?_('Actively reduced'):_('Not reducing collection'),retry:known(s.retry_s,' s')};
         Object.assign(values,serviceStatusFields(s),{stateBudget:kib(s.state_bytes)+' / '+kib(s.state_limit_bytes),skipped:known(s.skipped_slots),rejected:known(s.server_rejected_count)});
         if(s.protocol_version===2){values.drops=known(s.dropped_samples);values.sample=_('Independent stream schedules');values.upload=_('Independent stream schedules');}
+        if(s.native===true){values.protection=s.emergency_protection===true?_('Emergency protection'):s.adaptive_sampling===true?_('Actively reduced'):s.adaptive_sampling===false?_('Not reducing collection'):_('Unknown');}
+        nativePanel.update(s);
         Object.keys(cells).forEach(function(key){set(cells[key],values[key]);});
         var q=finite(s.queue_bytes),limit=finite(s.queue_limit_bytes);
         bar.hidden=q===null||limit===null||limit===0;
-        if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,_('%s% of queue capacity occupied').format((q/limit*100).toFixed(1)));}else set(barLabel,_('Queue occupancy unavailable'));
+        bar.setAttribute('aria-label',s.native===true?_('Allocated spool as share of limit'):_('RAM queue occupancy'));
+        if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,(s.native===true?_('%s% of spool allocation limit used; pending count not inferred'):_('%s% of queue capacity occupied')).format((q/limit*100).toFixed(1)));}else set(barLabel,s.native===true?_('Spool allocation unavailable'):_('Queue occupancy unavailable'));
     }
     update(initial);
-    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced]),update:update,unavailable:function(message){banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced,nativePanel.node]),update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
 // Mirrors v2-streams.tsv; parity tested against the shared registry.
