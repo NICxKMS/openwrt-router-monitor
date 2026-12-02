@@ -549,10 +549,11 @@ begin
  update monitor_v2.notification_outbox set failed_at=p_now,lease_id=null,lease_until=null
  where device_id=p_device and delivered_at is null and failed_at is null and attempts=5 and lease_until<=p_now;
  delete from monitor_v2.notification_outbox n using (
-  select incident_id,event from monitor_v2.notification_outbox where device_id=p_device and
+  select incident_id,event,attempts from monitor_v2.notification_outbox where device_id=p_device and
   (created_at<p_now-interval '2 days' or delivered_at<p_now-interval '1 day' or failed_at<p_now-interval '1 day')
   order by created_at limit 500
- ) x where n.device_id=p_device and (n.incident_id,n.event)=(x.incident_id,x.event);
+ ) x where n.device_id=p_device and n.incident_id=x.incident_id
+ and (n.event=x.event or (x.event='opened' and x.attempts=0 and n.event='resolved'));
 end $$;
 revoke execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) to service_role;

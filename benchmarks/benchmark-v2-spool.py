@@ -16,7 +16,9 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 REL='openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
 LIB=ROOT/REL
-previous=sys.argv[1] if len(sys.argv)>1 else 'b4c2d9f'
+if len(sys.argv)<2:raise SystemExit('Usage: benchmark-v2-spool.py TRUSTED_BASELINE [runs]')
+try:previous=subprocess.check_output(['git','rev-parse','--verify','--end-of-options',sys.argv[1]+'^{commit}'],cwd=ROOT,text=True,stderr=subprocess.DEVNULL,timeout=10).strip()
+except subprocess.CalledProcessError:raise SystemExit('Baseline commit unavailable; supply a trusted local commit')
 runs=int(sys.argv[2]) if len(sys.argv)>2 else 20
 shell=[os.environ['NICX_BUSYBOX'],'ash'] if os.getenv('NICX_BUSYBOX') else ['bash','--posix']
 staging=Path(os.environ['NICX_TEST_STAGING'])
@@ -46,7 +48,7 @@ with tempfile.TemporaryDirectory() as d:
         path=old if which=='old' else LIB/'agent-v2.sh'
         command='. "$1"; shift; device_id=00000000-0000-4000-8000-000000000001; boot_id=00000000-0000-4000-8000-000000000002; producer_id=00000000-0000-4000-8000-000000000003; now_ms=300000; '+body
         start=time.perf_counter()
-        subprocess.run(shell+['-c',command,'bench',str(path)],env=env,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        subprocess.run(shell+['-c',command,'bench',str(path)],env=env,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=60)
         return (time.perf_counter()-start)*1000
     def seal():
         results={}
@@ -74,7 +76,7 @@ with tempfile.TemporaryDirectory() as d:
                 reset(files)
                 elapsed=run(which,f'queue_limit={limit};v2_trim')
                 remaining[which]=sorted(p.name for p in spool.iterdir())
-                count=int((state/'lost').read_text()) if (state/'lost').exists() else int(subprocess.check_output(shell+['-c','. "$NICX_LIB/agent-v2.sh";v2_total_loss'],env=env).strip())
+                count=int((state/'lost').read_text()) if (state/'lost').exists() else int(subprocess.check_output(shell+['-c','. "$NICX_LIB/agent-v2.sh";v2_total_loss'],env=env,timeout=60).strip())
                 assert count==120-len(remaining[which])
                 if i>=2:times[which].append(elapsed)
             assert remaining['old']==remaining['new']

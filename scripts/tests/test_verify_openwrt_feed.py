@@ -56,7 +56,7 @@ class VerifyFeedTest(unittest.TestCase):
                 self.assertEqual((root / "etc/apk/world").read_text(), "etc/apk/world")
                 self.assertEqual((root / "lib/apk/db/installed").read_text(), "lib/apk/db/installed")
 
-    def invoke(self, *options, run=None, agent_arch="aarch64_cortex-a53", luci_arch="noarch", version="2.0.0_beta99-r1", supplement_arch="aarch64_cortex-a53", stat_version="9.12-r1"):
+    def invoke(self, *options, run=None, agent_arch="aarch64_cortex-a53", luci_arch="noarch", version="2.0.0_beta99-r1", supplement_arch="aarch64_cortex-a53", stat_version="9.12-r1", versions=None):
         args = ["verify-openwrt-feed.py", "--apk-bin", str(self.binary),
                 "--feed", str(self.feed), "--firmware-key", str(self.key),
                 *options, str(self.agent), str(self.luci)]
@@ -66,7 +66,7 @@ class VerifyFeedTest(unittest.TestCase):
                         "version": stat_version if package == self.stat else "9.12-r1",
                         "arch": supplement_arch}
             return {"name": package.name.removesuffix("-1.1.0-r1.apk"),
-                    "version": version, "arch": agent_arch if package == self.agent else luci_arch}
+                    "version": versions[package] if versions else version, "arch": agent_arch if package == self.agent else luci_arch}
         output = io.StringIO()
         with patch.object(sys, "argv", args), patch.object(verifier, "metadata", metadata), \
              patch.object(verifier, "inspect_native_package", side_effect=lambda *a: self.inspections.append(a)), \
@@ -104,6 +104,25 @@ class VerifyFeedTest(unittest.TestCase):
         for agent, luci in (("x86_64", "noarch"), ("aarch64_cortex-a53", "aarch64_cortex-a53")):
             with self.subTest(agent=agent, luci=luci), self.assertRaises(SystemExit):
                 self.invoke(agent_arch=agent, luci_arch=luci)
+
+    def test_default_recipe_revisions_reach_solver_and_successful_mock_install(self):
+        output = self.invoke("--legacy-rollback",agent_arch="noarch",versions={self.agent:"1.0.0-r10",self.luci:"1.0.0-r6"})
+        simulation = [c for c in self.commands if "--simulate" in c]
+        install = [c for c in self.commands if "--scripts=no" in c]
+        self.assertEqual(len(simulation), 1)
+        self.assertEqual(len(install), 1)
+        self.assertEqual(simulation[0][-2:], [str(self.agent),str(self.luci)])
+        self.assertEqual(install[0][-2:], [str(self.agent),str(self.luci)])
+        self.assertIn("Signed dependency closure installed", output)
+        # A real solver rejection must prevent the success path.
+        self.commands.clear()
+        def reject(args, *, check):
+            self.run_command(args, check=check)
+            if "--simulate" in args:
+                raise subprocess.CalledProcessError(1,args)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke("--legacy-rollback",agent_arch="noarch",versions={self.agent:"1.0.0-r10",self.luci:"1.0.0-r6"},run=reject)
+        self.assertFalse(any("--scripts=no" in c for c in self.commands))
 
     def test_installed_only_does_not_attempt_fresh_install(self):
         output = self.invoke("--installed-root", str(self.base), "--installed-base-only")

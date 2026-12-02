@@ -681,9 +681,12 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.devices where owner_id={literal(self.owner)}"),'2')
         self.sql(rpc('enroll_device',code,key,uid()),error='invalid credential')
         self.sql(rpc('enroll_device',code,self.token,device),error='invalid credential')
-        self.sql(f"update monitor_v2.enrollment_codes set expires_at=clock_timestamp()+interval '400 milliseconds' where owner_id={literal(self.owner)}")
+        self.sql(f"update monitor_v2.enrollment_codes set expires_at=clock_timestamp()+interval '2 seconds' where owner_id={literal(self.owner)}")
         lock=f"select pg_advisory_xact_lock(hashtextextended({literal(self.owner)},24612))"
-        self.race(lock,query,error='expired enrollment',before_release=lambda _:time.sleep(.5))
+        def wait_for_expiry(app):
+            self.assertEqual(self.sql(f"select (a.query_start<c.expires_at)::text from pg_stat_activity a cross join monitor_v2.enrollment_codes c where a.application_name={literal(app)} and c.owner_id={literal(self.owner)}",role=False),'true')
+            time.sleep(2.2)
+        self.race(lock,query,error='expired enrollment',before_release=wait_for_expiry)
 
     def test_structural_revision_changes_once_across_concurrent_receipts(self):
         def revision():
@@ -711,9 +714,12 @@ class PostgreSQLRaces(unittest.TestCase):
         self.sql(request)
         hold=f"select 1 from monitor_v2.credentials where device_id={d} for update"
         def expire():
-            self.sql(f"update monitor_v2.diagnostic_requests set expires_at=clock_timestamp()+interval '400 milliseconds' where device_id={d} and id={literal(job)}")
+            self.sql(f"update monitor_v2.diagnostic_requests set expires_at=clock_timestamp()+interval '2 seconds' where device_id={d} and id={literal(job)}")
+        def wait_for_expiry(app):
+            self.assertEqual(self.sql(f"select (a.query_start<r.expires_at)::text from pg_stat_activity a cross join monitor_v2.diagnostic_requests r where a.application_name={literal(app)} and r.device_id={d} and r.id={literal(job)}",role=False),'true')
+            time.sleep(2.2)
         expire()
-        _,reply=self.race(hold,poll,before_release=lambda _:time.sleep(.5))
+        _,reply=self.race(hold,poll,before_release=wait_for_expiry)
         self.assertEqual(json.loads(reply),{'request':None})
         self.sql(f"update monitor_v2.diagnostic_requests set expires_at=now()+interval '10 minutes' where device_id={d} and id={literal(job)}")
         self.assertEqual(json.loads(self.sql(poll))['request']['id'],job)
@@ -721,7 +727,7 @@ class PostgreSQLRaces(unittest.TestCase):
         batch['items']=[dict(stream='diagnostics',seq=1,source_ms=30000,interval_start_ms=None,policy_revision=1,
                              observed_at=None,status='valid',detail=dict(kind='system',request_id=job,snapshot={'status':'unavailable_or_oversize'}))]
         expire()
-        _,reply=self.race(hold,self.ingest(batch),before_release=lambda _:time.sleep(.5))
+        _,reply=self.race(hold,self.ingest(batch),before_release=wait_for_expiry)
         self.assertEqual(json.loads(reply)['items'][0]['reason'],'diagnostic_request')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.diagnostic_requests where device_id={d} and completed_at is not null"),'0')
 

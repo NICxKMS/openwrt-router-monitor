@@ -25,7 +25,10 @@ describe('V2 observation envelope',()=>{
  });
  it('bounds per-stream points, detail bytes and unknown fields',()=>{
   expect(batchV2Schema.safeParse({...batch,items:Array.from({length:13},(_,i)=>({...traffic,seq:i}))}).success).toBe(false);
-  expect(observationSchema.safeParse({...base,stream:'wifi',detail:{data:'x'.repeat(13000)}}).success).toBe(false);
+  const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'界'.repeat(700)}};
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,message:'界'.repeat(10)}}).success).toBe(true);
+  const oversized=observationSchema.safeParse(log);expect(oversized.success).toBe(false);
+  if(!oversized.success)expect(oversized.error.issues.some(i=>/byte/i.test(i.message))).toBe(true);
   expect(batchV2Schema.safeParse({...batch,unexpected:true}).success).toBe(false);
  });
 });
@@ -269,6 +272,26 @@ it('retains typed inventory metadata while bounding descriptive redaction expans
  expect(cleaned.payload).toMatchObject({description:'[description omitted after redaction]',source_commit:payload.source_commit,kernel_config:{PSI:'y'}});
 });
 
+it('rejects PostgreSQL-incompatible log text but preserves valid Unicode',()=>{
+ const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'Hello 😀 नमस्ते'}};
+ expect(observationSchema.parse(log)).toEqual(log);
+ for(const text of ['a\u0000b','\uD800','\uDC00']){
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,message:text}}).success).toBe(false);
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,service:text}}).success).toBe(false);
+ }
+});
+it('canonicalizes UUID identity before persistence',()=>{
+ const upper='AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+ const result=batchV2Schema.parse({...batch,device_id:upper,boot_id:upper,producer_id:upper,batch_id:upper});
+ expect([result.device_id,result.boot_id,result.producer_id,result.batch_id]).toEqual(Array(4).fill(upper.toLowerCase()));
+});
+
+it('accepts bounded flow-limit inventory from the router collector',()=>{
+ const payload={agent_version:'1.0.0',model:'fixture',kernel:'6.18',version:'fixture',revision:'fixture',target:'fixture',description:'fixture',kernel_config:{PSI:'y',NET_FLOW_LIMIT:'y'}};
+ const item={...base,stream:'structural',interval_start_ms:null,detail:{kind:'inventory',payload}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ expect(observationSchema.safeParse({...item,detail:{...item.detail,payload:{...payload,kernel_config:{...payload.kernel_config,UNEXPECTED:'y'}}}}).success).toBe(false);
+});
 it('accepts only actual iw PHY projection and matches log class to severity',()=>{
  const item={...base,stream:'wifi',status:'partial',interval_start_ms:null,detail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),rx_phy:'EHT/MCS13/NSS16/320MHz/GI2'}],survey:{}}]},wifi_uptime_s:10}};
  expect(observationSchema.safeParse(item).success).toBe(true);

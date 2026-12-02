@@ -59,6 +59,7 @@ export function streamCode(id:string):number|null {
 }
 
 
+
 function integer(n:number,min:number,max:number):boolean {
   return Number.isSafeInteger(n)&&n>=min&&n<=max;
 }

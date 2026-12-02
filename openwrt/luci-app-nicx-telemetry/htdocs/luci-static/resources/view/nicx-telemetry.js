@@ -48,6 +48,8 @@ function actionError(error) {
         invalid_enrollment_token: _('Paste a valid one-use enrollment token from the dashboard.'),
         enrollment_failed: _('Enrollment was not confirmed. For V2, retry with the same unexpired code and endpoint before creating a new code. Check the connection; if the code expired or the router rebooted, use the dashboard to recover the device credential.'),
         enrollment_stop_failed: _('The router could not stop telemetry safely. Check the running status and use a fresh enrollment token to try again.'),
+        v2_enrollment_config_write_failed: _('V2 enrollment could not be saved. Retry the same unexpired enrollment code and Worker origin. If expired, rotate the existing device credential in the dashboard and bind that device.'),
+        v2_binding_config_write_failed: _('V2 binding could not be saved. Retry binding the same device and credential.'),
         enrollment_config_write_failed: _('The router could not save the new enrollment settings. The previous enrollment was kept. Use a fresh token to try again.'),
         enrollment_credential_write_failed: _('The router could not store the new enrollment credential. Use a fresh enrollment token to try again.'),
         enrollment_rollback_failed: _('The router could not restore its previous enrollment. Re-enroll with a fresh token before restarting telemetry.'),
@@ -274,6 +276,13 @@ function makeStatusPanel(initial,config) {
     return {node:E('section',{'class':'cbi-section nicx-section'},[banner,primary,bar,barLabel,advanced,nativePanel.node]),update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
+// Estimate planned work, not actual requests or bytes. Distinct deadlines
+// coalesce across streams and the independent 60-second heartbeat.
+function scheduleInteger(value,min,max,fallback) {
+    if(value==null||value==='')return fallback;
+    var raw=String(value),n=Number(raw);
+    return /^(0|[1-9][0-9]*)$/.test(raw)&&Number.isInteger(n)&&n>=min&&n<=max?n:NaN;
+}
 // Mirrors v2-streams.tsv; parity tested against the shared registry.
 var v2ScheduleRows = [
   ['cpu',10,60,5,300,12,4096],['memory',10,60,5,300,12,1024],['traffic',10,60,5,300,12,4096],
@@ -365,7 +374,7 @@ function previewV2Cadence(rows,getValue) {
     rows.forEach(function(row){
         var key='v2_'+row[0]+'_';
         if(getValue(key+'enabled')==='0')return;
-        var sample=Number(getValue(key+'sample')||row[1]),pub=Number(getValue(key+'publish')||row[2]),points=Number(getValue(key+'points')||0);
+        var sample=scheduleInteger(getValue(key+'sample'),row[3],row[4],row[1]),pub=scheduleInteger(getValue(key+'publish'),15,3600,row[2]),points=scheduleInteger(getValue(key+'points'),0,720,0);
         if(!Number.isInteger(sample)||sample<row[3]||sample>row[4]||
            !Number.isInteger(pub)||pub<15||pub>3600||!Number.isInteger(points)||points<0||points>720||
            (points>0&&(pub<points*row[3]||pub>points*row[4]))){invalid.push(row[0]);return;}
@@ -567,9 +576,9 @@ return view.extend({
             var enabled=s.taboption('v2cadence',form.Flag,key+'enabled',label+' — '+_('enabled'));
             enabled.default='1';enabled.rmempty=false;
             var sample=s.taboption('v2cadence',form.Value,key+'sample',label+' — '+_('sample seconds'));
-            sample.datatype='range(%s,%s)'.format(row[3],row[4]);sample.placeholder=String(row[1]);
+            sample.datatype='range(%s,%s)'.format(row[3],row[4]);sample.placeholder=String(row[1]);sample.validate=function(section,value){return Number.isInteger(scheduleInteger(value,row[3],row[4],row[1]))?true:_('Enter a whole number without leading zeros.');};
             var publish=s.taboption('v2cadence',form.Value,key+'publish',label+' — '+_('publish seconds'));
-            publish.datatype='range(15,3600)';publish.placeholder=String(row[2]);
+            publish.datatype='range(15,3600)';publish.placeholder=String(row[2]);publish.validate=function(section,value){return Number.isInteger(scheduleInteger(value,15,3600,row[2]))?true:_('Enter a whole number without leading zeros.');};
             var points=s.taboption('v2cadence',form.Value,key+'points',label+' — '+_('points per window (0 = interval)'));
             points.datatype='range(0,720)';points.placeholder='0';
             function validPair(seconds,n){
@@ -577,8 +586,8 @@ return view.extend({
                     return _('Enter whole seconds and a whole point count within the allowed range.');
                 return n===0||(seconds>=n*row[3]&&seconds<=n*row[4])?true:_('Point count is outside the supported interval range.');
             }
-            points.validate=function(section,value){return validPair(Number(publish.formvalue(section)||row[2]),Number(value||0));};
-            publish.validate=function(section,value){return validPair(Number(value||row[2]),Number(points.formvalue(section)||0));};
+            points.validate=function(section,value){return validPair(scheduleInteger(publish.formvalue(section),15,3600,row[2]),scheduleInteger(value,0,720,0));};
+            publish.validate=function(section,value){return validPair(scheduleInteger(value,15,3600,row[2]),scheduleInteger(points.formvalue(section),0,720,0));};
             [enabled,sample,publish,points].forEach(function(opt){opt.depends('protocol_version','2');opt.retain=true;});
         });
         [['sample_interval', _('System samples (seconds)'), 5, 300],
@@ -974,7 +983,7 @@ return view.extend({
                 if(generation!==statusGeneration)return;
                 if(!result||typeof result.running!=='boolean')throw Error('status unavailable');
                 config.enabled=uci.get('nicx-telemetry','main','enabled');
-                currentStatus=result;observedAt=performance.now();needsFreshStatus=false;health.update(result);showSnapshotStatus(result);syncSnapshotButtons();
+                currentStatus=result;observedAt=performance.now();needsFreshStatus=false;health.update(result);updateDiagnosticProtocol(result.protocol_version||uci.get('nicx-telemetry','main','protocol_version')||'1');showSnapshotStatus(result);syncSnapshotButtons();
             }).catch(function(){if(generation===statusGeneration){currentStatus=null;health.unavailable();syncSnapshotButtons();}}).finally(function(){refreshPending=null;});
             return refreshPending;
         }
@@ -1003,6 +1012,7 @@ return view.extend({
         },5);
         function updateConnection(){
             if(!originText)return;
+            updateDiagnosticProtocol(uci.get('nicx-telemetry','main','protocol_version')||'1');
             var origin=uci.get('nicx-telemetry','main','endpoint')||'';
             originText.textContent=origin||_('Not configured');
             identityText.textContent=uci.get('nicx-telemetry','main','device_id')||_('Not enrolled');
@@ -1011,11 +1021,19 @@ return view.extend({
             enrollButton.textContent=configured()?_('Re-enroll router (new identity)'):_('Enroll router');
             connectionHint.textContent=configured()?_('A device ID is saved. Check Overview for actual upload health.'):_('Create an enrollment token, then connect the router.');
         }
-        var diagnostic=E('section',{'class':'cbi-section nicx-section'},[
-            E('h3',{},_('Requested snapshots')),
+        var localDiagnostic=E('div',{},[
             E('p',{'class':'cbi-value-description'},_('Request a bounded local snapshot. Its final state appears here after cloud acknowledgment. Local and dashboard permission are required.')),
             permissionNode,E('div',{'class':'nicx-snapshot-result'},[E('h4',{},_('Latest request')),snapshotNode,E('div',{'class':'nicx-muted'},[_('Request ID: '),snapshotId])]),snapshots
         ]);
+        var cloudDiagnostic=E('p',{'class':'cbi-value-description'},_('For V2, enable Allow requested snapshots and Allow V2 dashboard diagnostic requests in Privacy & diagnostics, Save & Apply, restart telemetry, and request a snapshot from the dashboard Diagnostics page.'));
+        function updateDiagnosticProtocol(protocol){
+            var v2=String(protocol)==='2';
+            localDiagnostic.style.display=v2?'none':'';
+            cloudDiagnostic.style.display=v2?'':'none';
+            if(v2){snapshotBusy=false;ownSnapshotActive=false;}
+        }
+        var diagnostic=E('section',{'class':'cbi-section nicx-section'},[E('h3',{},_('Requested snapshots')),localDiagnostic,cloudDiagnostic]);
+        updateDiagnosticProtocol(uci.get('nicx-telemetry','main','protocol_version')||(data[1]&&data[1].protocol_version)||'1');
         return m.render().then(function(node){
             var origin=uci.get('nicx-telemetry','main','endpoint')||'https://router.nicx.me';
             dashboard=E('a',{'class':'cbi-button cbi-button-positive nicx-dashboard-link','href':validOrigin(origin)?origin:'https://router.nicx.me','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));

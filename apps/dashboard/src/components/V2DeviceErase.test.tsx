@@ -32,6 +32,14 @@ describe('V2 owner erase controls',()=>{
   fireEvent.click(btn('Check current router inventory'));
   await waitFor(()=>expect(onRemoved).toHaveBeenCalledWith(expect.stringContaining('previous erase response was not confirmed')));
  });
+ it.each([null, false, 'ok', [], {ok:true}, {ok:true,device_id:challenge}])('keeps an unverified erase response uncertain: %j',async(value)=>{
+  vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockResolvedValueOnce(value);
+  const {onRemoved,onLock}=setup();await review();typeId();fireEvent.click(btn('Permanently delete selected router'));
+  await screen.findByText('The selected device erase was not confirmed.');
+  expect(onRemoved).not.toHaveBeenCalled();expect(onLock).toHaveBeenLastCalledWith(true);
+  expect(btn('Permanently delete selected router').disabled).toBe(true);
+  expect(btn('Check current router inventory').disabled).toBe(false);
+ });
  it('retries only the same prepared request after a still-present inventory read',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockRejectedValueOnce(new Error('Connection interrupted')).mockResolvedValueOnce({ok:true,device_id:id});
   lookup.mockResolvedValueOnce({data:{id},error:null});

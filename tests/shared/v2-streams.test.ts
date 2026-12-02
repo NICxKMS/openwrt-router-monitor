@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs';
+import {streamCodes} from '../../packages/shared/src/v2/streams';
 import { describe,it,expect } from 'vitest';
 import { balanced,streams,windowSlots,dueSlot,publicationPreview,validatePolicy,type StreamId,type SchedulePolicy } from '../../packages/shared/src/v2/streams';
 describe('V2 independent stream policy',()=>{
@@ -52,6 +54,13 @@ describe('V2 independent stream policy',()=>{
   });
 });
 
+it('keeps persisted collector codes aligned with SQL independently of label order',()=>{
+ const sql=readFileSync(new URL('../../v2/schema/compact-runtime.sql',import.meta.url),'utf8');
+ const names=sql.match(/array_position\(array\[([^\]]+)\],p\)/)?.[1].match(/'([^']+)'/g)?.map(v=>v.slice(1,-1));
+ expect(names).toBeDefined();
+ expect(Object.entries(streamCodes).sort((a,b)=>a[1]-b[1]).map(([name])=>name)).toEqual(names);
+ expect(Object.values(streamCodes).sort((a,b)=>a-b)).toEqual(Array.from({length:21},(_,i)=>i+1));
+});
 describe('LuCI cadence resource estimator parity',()=>{
  it('matches registry, exact day slots and closed windows for interval/count policies',async()=>{
   const {readFileSync}=await import('node:fs');

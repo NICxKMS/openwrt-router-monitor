@@ -37,7 +37,7 @@ function defaults(metric:AlertRule['metric'],rule_id:string):AlertRuleInput{
  const {threshold,operator,hysteresis}=metrics[metric];
  return {rule_id,metric,enabled:false,operator,threshold,hysteresis,duration_s:60,max_gap_s:120,cooldown_s:0};
 }
-function RuleEditor({id,existing,close,onSaved}:{id:string;existing?:AlertRule;close:()=>void;onSaved:()=>void}){
+export function RuleEditor({id,existing,close,onSaved}:{id:string;existing?:AlertRule;close:()=>void;onSaved:()=>void}){
  const [draft,setDraft]=useState<AlertRuleInput>(()=>existing?{rule_id:existing.rule_id,metric:existing.metric,enabled:existing.enabled,operator:existing.operator,threshold:existing.threshold,hysteresis:existing.hysteresis,duration_s:existing.duration_s,max_gap_s:existing.max_gap_s,cooldown_s:existing.cooldown_s}:defaults('cpu',crypto.randomUUID()));
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[uncertain,setUncertain]=useState(false);
  const guard=useRef(false),info=metrics[draft.metric],valid=alertRuleSchema.safeParse(draft);
