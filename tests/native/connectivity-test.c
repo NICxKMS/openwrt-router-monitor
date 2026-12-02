@@ -7,6 +7,65 @@ static void emit(struct nv_connectivity *c){
     char out[4097];size_t n;struct nv_meta m={.seq=1,.revision=1,.source_ms=c->source_ms};
     assert(nv_wire_connectivity(&m,c,out,sizeof out,&n));assert(fwrite(out,1,n,stdout)==n&&putchar('\n')!=EOF);
 }
+static size_t rr(unsigned char *p,size_t pos,const unsigned char *owner,size_t owner_len,unsigned type,const unsigned char *data,size_t len){
+    memcpy(p+pos,owner,owner_len);pos+=owner_len;
+    const unsigned char header[]={0,(unsigned char)type,0,1,0,0,0,1,0,(unsigned char)len};
+    memcpy(p+pos,header,sizeof header);pos+=sizeof header;
+    memcpy(p+pos,data,len);return pos+len;
+}
+static void dns_aliases(void){
+    const unsigned char q[]={0xc0,0x0c},ip[]={192,0,2,1};
+    const unsigned char alias[]={5,'A','l','i','a','s',0xc0,0x0c};
+    const unsigned char alias_lower[]={5,'a','l','i','a','s',0xc0,0x0c};
+    const unsigned char other[]={5,'o','t','h','e','r',0xc0,0x0c};
+    const unsigned char root[]={7,'E','X','A','M','P','L','E',3,'C','O','M',0};
+    unsigned char p[512]={0};size_t n;
+    nv_dns_query(p,1234);p[2]=0x81;p[3]=0x80;p[7]=1;
+    n=rr(p,NV_DNS_QUERY,other,sizeof other,1,ip,sizeof ip);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_FAILED);
+    n=rr(p,NV_DNS_QUERY,root,sizeof root,1,ip,sizeof ip);
+    p[13]='E';p[21]='C';
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_OK);
+    p[7]=2;
+    n=rr(p,NV_DNS_QUERY,alias_lower,sizeof alias_lower,1,ip,sizeof ip);
+    n=rr(p,n,q,sizeof q,5,alias,sizeof alias);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_OK); /* out-of-order mixed case */
+    p[7]=3;
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,alias,sizeof alias);
+    n=rr(p,n,alias_lower,sizeof alias_lower,5,other,sizeof other);
+    n=rr(p,n,other,sizeof other,1,ip,sizeof ip);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_OK);
+    assert(nv_dns_reply(p,n-1,1234)==NV_DNS_UNKNOWN);
+    /* Conflicting CNAMEs and an A alongside CNAME are ambiguous. */
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,alias,sizeof alias);
+    n=rr(p,n,q,sizeof q,5,other,sizeof other);
+    n=rr(p,n,other,sizeof other,1,ip,sizeof ip);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_UNKNOWN);
+    p[7]=2;
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,alias,sizeof alias);
+    n=rr(p,n,q,sizeof q,1,ip,sizeof ip);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_UNKNOWN);
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,alias,sizeof alias);
+    n=rr(p,n,alias_lower,sizeof alias_lower,5,q,sizeof q);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_UNKNOWN);
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,alias,sizeof alias);
+    n=rr(p,n,other,sizeof other,1,ip,sizeof ip);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_FAILED);
+    p[7]=1;p[11]=1; /* additional A cannot establish positive answer */
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,alias,sizeof alias);
+    n=rr(p,n,alias_lower,sizeof alias_lower,1,ip,sizeof ip);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_FAILED);
+    p[11]=0;
+    const unsigned char bad[]={0xc0,0xff};
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,bad,sizeof bad);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_UNKNOWN);
+    const unsigned char tail[]={0xc0,0x0c,0};
+    n=rr(p,NV_DNS_QUERY,q,sizeof q,5,tail,sizeof tail);
+    assert(nv_dns_reply(p,n,1234)==NV_DNS_UNKNOWN);
+    p[7]=0;assert(nv_dns_reply(p,NV_DNS_QUERY,1234)==NV_DNS_FAILED);
+    p[3]=0x83;assert(nv_dns_reply(p,NV_DNS_QUERY,1234)==NV_DNS_FAILED);
+    fprintf(stderr,"PASS DNS exact owner, case folding, compressed alias chain, unrelated/additional refusal, cycles, conflicts and truncation\n");
+}
 static void parsers(void){
     char ip[46];
     const char route[]="Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\neth0 00000000 0102A8C0 0003 0 0 100 00000000 0 0 0\neth1 00000000 0101A8C0 0003 0 0 10 00000000 0 0 0\n";
@@ -28,7 +87,7 @@ static void parsers(void){
     reply[7]=0;reply[3]=0x83;assert(nv_dns_reply(reply,NV_DNS_QUERY,1234)==NV_DNS_FAILED);
 }
 int main(void){
-    parsers();
+    parsers();dns_aliases();
     struct nv_probe_config p={.ipv4="127.0.0.1",.ipv6="::1"};
     assert(nv_probe_config_valid(&p));
     struct nv_connectivity c;
