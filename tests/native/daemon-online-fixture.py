@@ -1,6 +1,6 @@
 """Real native daemon + verified loopback HTTPS; lost ACK and SIGKILL replay.
 
-Usage: daemon-online-fixture.py [--rotate | --saturation [--withdraw]] <daemon command...>
+Usage: daemon-online-fixture.py [--rotate | --faults | --saturation [--withdraw]] <daemon command...>
        --http <helper command...>
 The helper must be compiled with NV_HTTP_FIXTURE. No real tokens or network.
 Saturation is an opt-in local test requiring at least 700 seconds boot
@@ -28,6 +28,10 @@ import time
 saturation = "--saturation" in sys.argv
 withdrawal = "--withdraw" in sys.argv
 rotation = "--rotate" in sys.argv
+faults = "--faults" in sys.argv
+if faults:
+    sys.argv.remove("--faults")
+    assert not saturation and not withdrawal and not rotation
 if rotation:
     sys.argv.remove("--rotate")
     assert not saturation and not withdrawal
@@ -88,6 +92,11 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
     public_after_withdrawal = threading.Event()
     revoked = threading.Event()
     rejected = threading.Event()
+    registration_limited = threading.Event()
+    telemetry_limited = threading.Event()
+    limited_body = []
+    challenge_requests = []
+    fault_requests = []
     lock = threading.Lock()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -96,9 +105,11 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
         def log_message(self, *_args):
             pass
 
-        def reply(self, data, status=200):
+        def reply(self, data, status=200, retry=None):
             raw = json.dumps(data, separators=(",", ":")).encode()
             self.send_response(status)
+            if retry is not None:
+                self.send_header("Retry-After", str(retry))
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -125,6 +136,11 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     return
                 assert auth == "Bearer " + (REPLACEMENT if revoked.is_set() else TOKEN)
                 if route == "/api/v2/registration-challenge":
+                    challenge_requests.append(producer)
+                    if faults and not registration_limited.is_set():
+                        self.reply({"error":"registration_daily_quota"},429,retry=60)
+                        registration_limited.set()
+                        return
                     return self.reply({"challenge": CHALLENGE})
                 if route == "/api/v2/register":
                     assert data["challenge"] == CHALLENGE
@@ -143,6 +159,15 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     replayed.set()
                     return
                 assert route == "/api/v2/telemetry"
+                if faults:
+                    fault_requests.append(raw)
+                    if not telemetry_limited.is_set():
+                        limited_body.append(raw)
+                        self.reply({"error":"rate_limited"},429,retry=60)
+                        telemetry_limited.set()
+                        return
+                    if not first:
+                        assert raw == limited_body[0], "quota retry changed pending envelope"
                 if consent_off.is_set():
                     assert first and bid != first[0][1], "withdrawn pending was retransmitted"
                     assert all(i["stream"] not in ("logs", "critical", "diagnostics") for i in data["items"])
@@ -172,6 +197,10 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     elif first and bid == first[0][1]:
                         retries.append(raw)
                 if lose:
+                    if faults:
+                        # Commit the exact batch but return a mismatched
+                        # receipt. The client must not retire anything.
+                        return self.reply({**receipt,"batch_id":"55555555-5555-4555-8555-555555555555"})
                     assert release.wait(20), "fixture did not release lost response"
                     self.close_connection = True
                     return
@@ -283,9 +312,26 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                 phase = time.clock_gettime(time.CLOCK_BOOTTIME) % 60
                 time.sleep((56.0 - phase) % 60)
             p = launch()
+            if faults:
+                until(registration_limited.is_set, 30)
+                until(lambda: status.exists() and json.loads(status.read_text()).get("last_error") == "registration_daily_quota")
+                before=len(challenge_requests)
+                time.sleep(.25)
+                assert len(challenge_requests)==before==1
+                p.send_signal(signal.SIGHUP)
+                until(telemetry_limited.is_set,75)
+                until(lambda: status.exists() and json.loads(status.read_text()).get("last_http")==429 and json.loads(status.read_text()).get("last_error")=="upload_backoff")
+                assert pending.read_bytes()==limited_body[0]
+                time.sleep(.25)
+                assert len(fault_requests)==1 and not accepted
+                p.send_signal(signal.SIGHUP)
             until(committed.is_set, 75)
             producer, bid, body, count = first[0]
             assert pending.read_bytes() == body
+            if faults:
+                until(lambda: status.exists() and json.loads(status.read_text()).get("last_http")==200 and json.loads(status.read_text()).get("last_error")=="upload_backoff")
+                assert pending.read_bytes()==body==limited_body[0]
+                assert json.loads(status.read_text())["last_ack_uptime_ms"]==0
             if saturation:
                 assert body == seeded
                 until(lambda: overlap, 12)
@@ -343,7 +389,8 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     "overlap": overlap, "withdrawal": withdrawal, "host_process_peak": peak,
                     "emulated": any("qemu" in x for x in daemon_command)}, sort_keys=True))
             settlement = ("exact receipt recovery without private retransmission" if withdrawal else
-                          "revocation pause, rotated credential registration and exact replay" if rotation else "exact replay")
+                          "revocation pause, rotated credential registration and exact replay" if rotation else
+                          "registration and telemetry quota backoff, mismatched ACK, exact replay" if faults else "exact replay")
             print(f"PASS native online daemon: committed lost ACK, SIGKILL, {settlement} ({count} items), same producer, uncertainty and graceful shutdown")
         finally:
             release.set()

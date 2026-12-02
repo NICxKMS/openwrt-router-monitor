@@ -169,6 +169,9 @@ upload_sources=("$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/contro
 bash "$tests/http-fixture.sh" host "$out/http-test" "$out/http-helper"
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
 "$out/recovery"
+parser_fault_sources=("${recovery_sources[@]:0:${#recovery_sources[@]}-1}" "$src/event.c" "$tests/parser-fault-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${parser_fault_sources[@]}" "${json_libs[@]}" -lm -o "$out/parser-fault"
+"$out/parser-fault"
 struct_sources=("$src/structural.c" "$src/package-graph.c" "$src/process-memory.c" "$src/process-cpu.c" "$src/readers.c" "$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$tests/structural-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${struct_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/structural"
 "$out/structural" > "$out/structural.jsonl"
@@ -320,6 +323,8 @@ if [[ ${1:-} == --target ]]; then
   bash "$tests/http-fixture.sh" target "$out/http-test-target" "$out/http-helper-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${recovery_sources[@]}" -ljson-c -lm -o "$out/recovery-target"
   "${em[@]}" "$out/recovery-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${parser_fault_sources[@]}" -ljson-c -lm -o "$out/parser-fault-target"
+  "${em[@]}" "$out/parser-fault-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${struct_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/structural-target"
   "${em[@]}" "$out/structural-target" > "$out/structural-target.jsonl"
   node --import tsx "$tests/structural-validate.mts" < "$out/structural-target.jsonl"
@@ -337,6 +342,7 @@ if [[ ${1:-} == --target ]]; then
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   python3 "$tests/daemon-online-fixture.py" "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
   python3 "$tests/daemon-online-fixture.py" --rotate "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+  python3 "$tests/daemon-online-fixture.py" --faults "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
   # Optional longer local saturation/withdrawal gates; no CI startup-age
   # assumption. Use the actual signed target trust bundle plus fixture CA.
   if [[ ${NICX_NATIVE_SATURATION:-0} == 1 ]]; then
@@ -385,6 +391,8 @@ d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
 
 PY
   timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/config-fault-test.c" -luci -lm -o "$out/config-fault-target"
+  "${em[@]}" "$out/config-fault-target"
 else
   if [[ $# != 0 ]]; then echo 'Usage: run.sh [--target]' >&2; exit 2; fi
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule"
