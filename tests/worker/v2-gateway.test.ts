@@ -162,6 +162,7 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   // Local PostgREST-shaped adapter; no actual HTTP server or hosted schema.
   const app=createApp(async(url,init)=>{
    const body=JSON.parse(String(init?.body));
+   if(!['prepare_registration','confirm_registration','recover_batch','ingest'].some(name=>String(url)===env.SUPABASE_URL+'/rest/v1/rpc/'+name))throw new Error('Unexpected SQL adapter RPC');
    try{
     const rows=String(url).endsWith('/prepare_registration')
      ?await q('select monitor_v2.prepare_registration($1,$2,$3,$4,$5) result',[body.p_token_hash,body.p_device,body.p_boot,body.p_producer,body.p_uptime_ms])

@@ -312,12 +312,14 @@ grant execute on function monitor_v2.diagnostic_status(uuid) to authenticated,se
 -- results remain immutable, and a late cancelled capture is rejected.
 create function monitor_v2.cancel_diagnostic(p_owner uuid,p_device uuid,p_id uuid) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz;
 begin
  perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
  where d.id=p_device and d.owner_id=p_owner for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
- update monitor_v2.diagnostic_requests set cancelled_at=coalesce(cancelled_at,statement_timestamp())
- where device_id=p_device and id=p_id and completed_at is null and failed_at is null and (cancelled_at is not null or expires_at>statement_timestamp());
+ ts:=clock_timestamp();
+ update monitor_v2.diagnostic_requests set cancelled_at=coalesce(cancelled_at,ts)
+ where device_id=p_device and id=p_id and completed_at is null and failed_at is null and (cancelled_at is not null or expires_at>ts);
  if not found then raise exception 'diagnostic not cancellable' using errcode='22023';end if;
  return jsonb_build_object('ok',true);
 end $$;

@@ -31,8 +31,8 @@ export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:st
   if(Date.parse(intent.expires_at)<=Date.now()){setError('This confirmation has expired. Check the current inventory before preparing another erase.');setUncertain(true);return;}
   setBusy(true);setError('');
   try{
-   const v=await ownerApi('/api/v2/devices/'+id+'/erase',{challenge:intent.challenge,expected_revision:intent.revision,confirmation:confirm});
-   if(v.ok!==true||v.device_id!==id)throw new Error('The selected device erase was not confirmed.');
+   const v:unknown=await ownerApi('/api/v2/devices/'+id+'/erase',{challenge:intent.challenge,expected_revision:intent.revision,confirmation:confirm});
+   if(!v||typeof v!=='object'||Array.isArray(v)||!('ok' in v)||v.ok!==true||!('device_id' in v)||v.device_id!==id)throw new Error('The selected device erase was not confirmed.');
    onLock(false);onRemoved('The selected router and its retained V2 database history were deleted.');
   }catch(e){setError(actionError(e));setUncertain(true);}
   finally{setBusy(false);}

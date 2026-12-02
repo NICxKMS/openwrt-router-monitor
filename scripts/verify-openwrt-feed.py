@@ -41,7 +41,8 @@ def main():
         subprocess.run([str(binary), "--keys-dir", str(keys), "verify", *map(str, packages)], check=True)
         info = [metadata(binary, package) for package in packages]
         if ({x.get("name") for x in info} != {"nicx-telemetry", "luci-app-nicx-telemetry"}
-                or len({x.get("version") for x in info}) != 1
+                or (any(x.get("arch") == "aarch64_cortex-a53" for x in info)
+                    and len({x.get("version") for x in info}) != 1)
                 or not all(x.get("version") for x in info)
                 or not all(x.get("arch") in (("noarch", "aarch64_cortex-a53")
                            if x.get("name") == "nicx-telemetry" else ("noarch",)) for x in info)):

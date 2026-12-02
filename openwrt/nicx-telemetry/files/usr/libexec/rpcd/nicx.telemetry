@@ -160,7 +160,7 @@ v2_commit_binding() {
         ! uci -t "$STATE/uci" set "nicx-telemetry.main.endpoint=$endpoint" ||
         ! uci -t "$STATE/uci" set "nicx-telemetry.main.device_id=$device_id" ||
         ! uci -t "$STATE/uci" set "nicx-telemetry.main.protocol_version=2";then
-        reply_error enrollment_config_write_failed;return
+        if [ "$1" = enroll ];then reply_error v2_enrollment_config_write_failed;else reply_error v2_binding_config_write_failed;fi;return
     fi
     telemetry_enabled=$(uget enabled)
     if ! lock_agent_for_enrollment;then
@@ -200,6 +200,7 @@ case "$1" in
                     reply_error local_state_unavailable;exit 0
                 fi
                 json_init;json_add_boolean running 0
+                if [ "$(uget protocol_version)" = 2 ];then json_add_int protocol_version 2;else json_add_int protocol_version 1;fi
                 read -r router_boot < /proc/sys/kernel/random/boot_id
                 json_add_string boot_id "$router_boot"
                 json_add_boolean enrolled "$([ -s "$credential" ] && echo 1 || echo 0)"
@@ -227,7 +228,16 @@ case "$1" in
                     code=$(https --request GET "$endpoint/api/v1/device/config")
                 fi
                 result=$?
-                if [ "$result" -eq 0 ] && [ "$code" = 200 ];then reply_ok;else reply_error "connection_or_authentication_failed_$code";fi
+                if [ "$result" -eq 0 ] && [ "$code" = 200 ];then
+                    if [ "$(uget protocol_version)" = 2 ];then
+                        if parse_json_file "$STATE/response";then
+                            json_get_var ok ok;json_get_var version protocol_version
+                            json_get_type ok_type ok;json_get_type version_type protocol_version;json_cleanup
+                            if [ "$ok" = 1 ] && [ "$ok_type" = boolean ] && [ "$version" = 2 ] && [ "$version_type" = int ];then reply_ok;exit 0;fi
+                        fi
+                        reply_error "connection_or_authentication_failed_$code"
+                    else reply_ok;fi
+                else reply_error "connection_or_authentication_failed_$code";fi
                 ;;
             set_token)
                 read_input || { reply_error invalid_input;exit 0; }
@@ -313,7 +323,7 @@ case "$1" in
                     [ "$returned_protocol" = 2 ] && [ "$device_id" = "$candidate_device" ] &&
                       [ -z "$token" ] || { reply_error invalid_enrollment_response;exit 0; }
                     token=$candidate_token
-                    v2_commit_binding
+                    v2_commit_binding enroll
                     exit 0
                 fi
                 valid_uuid "$device_id" || { reply_error invalid_device_id;exit 0; }

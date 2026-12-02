@@ -1617,7 +1617,7 @@ print('201',end='')
         self.assertNotIn(payload['enrollment_token'],attempt.read_text())
         self.env.pop('NICX_LOST_ENROLLMENT')
         self.env['NICX_UCI_FAULT']='protocol_version'
-        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'enrollment_config_write_failed'})
+        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'v2_enrollment_config_write_failed'})
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         self.assertEqual((config/'token').read_text().strip(),'a'*64)
         self.assertEqual(attempt.read_text().split()[-1],candidate_token)
@@ -2174,6 +2174,18 @@ kill -0 "$child" 2>/dev/null && exit 1
         self.assertFalse((self.state/'logs/current.tmp').exists())
         rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
         self.assertEqual([(r['message'],r['count']) for r in rows],[('second',2)])
+
+    def test_log_drop_counter_rename_failure_does_not_stop_reader(self):
+        (self.state/'logs').mkdir()
+        self.write_tool('mv', '#!/bin/sh\ncase "$1" in */log-dropped.new) if [ ! -e "'+str(self.state)+'/failed-once" ];then : > "'+str(self.state)+'/failed-once";exit 1;fi;;esac\nexec /bin/mv "$@"\n')
+        data='Wed Nov 25 10:00:00 2026 daemon.err test: first\n__NICX_TICK__\nWed Nov 25 10:00:05 2026 daemon.err test: second\n__NICX_TICK__\n'
+        args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
+        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(LIB/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertTrue((self.state/'failed-once').exists())
+        self.assertTrue((self.state/'log-dropped').exists())
+        rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
+        self.assertEqual(sorted(r['message'] for r in rows),['first','second'])
 
     def test_log_stream_spool_is_bounded_and_redacted(self):
         data='Wed Nov 25 10:00:00 2026 daemon.err hostapd: peer 10.1.2.3 aa:bb:cc:dd:ee:ff failed\n'*1000+'__NICX_TICK__\n'

@@ -21,7 +21,8 @@ const uplinksSchema=z.object({wan:uplinkCounters.optional(),usbwan:uplinkCounter
 const coreStreams=['cpu','memory','traffic','temperature'] as const;
 const extraStreams=Object.keys(streams).filter(id=>!coreStreams.includes(id as typeof coreStreams[number])) as [Exclude<StreamId,typeof coreStreams[number]>,...Exclude<StreamId,typeof coreStreams[number]>[]];
 export const structuralKinds=['cadence','timezone','capabilities','package_dependencies','sqm_config','inventory'] as const;
-const logFields={severity:z.number().int().min(0).max(7),service:z.string().max(80),message:z.string().min(1).max(1024),message_omitted:z.literal('byte_budget').optional(),count:z.number().int().min(1).max(1000000).optional(),first_at:z.iso.datetime({offset:true}).optional(),last_at:z.iso.datetime({offset:true}).optional()};
+const pgText=(s:string)=>!s.includes('\u0000')&&!/[\uD800-\uDFFF]/u.test(s);
+const logFields={severity:z.number().int().min(0).max(7),service:z.string().max(80).refine(pgText),message:z.string().min(1).max(1024).refine(pgText),message_omitted:z.literal('byte_budget').optional(),count:z.number().int().min(1).max(1000000).optional(),first_at:z.iso.datetime({offset:true}).optional(),last_at:z.iso.datetime({offset:true}).optional()};
 const typed=<T extends z.ZodRawShape>(shape:T)=>z.object(shape).strict();
 export const observationSchema=z.discriminatedUnion('stream',[
  typed({...base,stream:z.literal('cpu'),values:typed({cpu_pct:z.number().min(0).max(100).nullable(),load1:z.number().finite().nonnegative().nullable()}),detail}),
@@ -73,7 +74,7 @@ export const observationSchema=z.discriminatedUnion('stream',[
 });
 
 export const batchV2Schema=z.object({
- schema_version:z.literal(2),device_id:z.uuid(),boot_id:z.uuid(),producer_id:z.uuid(),batch_id:z.uuid(),
+ schema_version:z.literal(2),device_id:z.uuid().transform(v=>v.toLowerCase()),boot_id:z.uuid().transform(v=>v.toLowerCase()),producer_id:z.uuid().transform(v=>v.toLowerCase()),batch_id:z.uuid().transform(v=>v.toLowerCase()),
  sent_uptime_ms:monotonic,items:z.array(observationSchema).max(128),
 }).strict().superRefine((batch,ctx)=>{
  const fail=(message:string)=>ctx.addIssue({code:'custom',message});
