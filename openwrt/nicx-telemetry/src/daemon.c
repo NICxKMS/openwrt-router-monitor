@@ -118,7 +118,7 @@ static bool status_write(struct daemon_state *d,bool running){
     uint64_t bytes,now;
     struct nv_health h;
     if(!nv_boot_ms(&now)||!nv_scope_allocated(&d->scope,&bytes)||
-       !nv_health_snapshot(&d->scope.runtime,&d->scope.spool,d->driver.governor.active,&h))return false;
+       !nv_health_snapshot(&d->scope.runtime,&d->scope.spool,d->driver.governor.active,now,&h))return false;
     // Reserve two complete 8 KiB status files (old and atomic replacement)
     // and one PID page. This is tmpfs allocation, not process PSS.
     uint64_t page=d->scope.spool.page;
@@ -140,6 +140,10 @@ static bool status_write(struct daemon_state *d,bool running){
         h.adaptive?"true":"false",h.session_gap?"true":"false",(d->upload.allowed&NV_DIAG_MASK)?"true":"false",status_name(d));
     if(n<=0||(size_t)n>=sizeof text)return false;
     size_t used=(size_t)n;
+    if(!status_append(text,sizeof text,&used,",\"queue_record_count\":%zu,\"queue_oldest_age_ms\":",h.queue_record_count))return false;
+    if(h.queue_age_known){
+        if(!status_append(text,sizeof text,&used,"%" PRIu64,h.queue_oldest_age_ms))return false;
+    }else if(!status_append(text,sizeof text,&used,"null"))return false;
     if(!status_append(text,sizeof text,&used,",\"pressure_reason\":\"%s\",\"emergency_protection\":%s,\"last_receipt_encoding\":%s,\"applied_policies\":{",
         nv_pressure_reason_name(d->driver.governor.reason),d->driver.governor.emergency?"true":"false",
         !d->upload.receipt_encoding_known?"null":d->upload.receipt_gzip?"\"gzip\"":"\"plain\""))return false;

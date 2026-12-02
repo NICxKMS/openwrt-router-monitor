@@ -265,7 +265,7 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
       }
       case 17:{
         struct nv_health health;
-        if(!nv_boot_ms(&source)||!nv_health_snapshot(d->r,d->q,d->governor.active,&health))break;
+        if(!nv_boot_ms(&source)||!nv_health_snapshot(d->r,d->q,d->governor.active,source,&health))break;
         struct nv_meta md=meta(d,job,source,&proof);
         health.reader=d->reader;
         ok=nv_wire_health(&md,&health,d->session,d->wire,sizeof d->wire,&len);break;
@@ -348,7 +348,8 @@ bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     struct nv_policy p[NV_PERIODIC_COUNT];
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)p[i]=r->state.row[i].policy;
     struct nv_health health;
-    if(!nv_driver_policies_supported(p)||!nv_health_snapshot(r,q,false,&health))return false;
+    uint64_t now;
+    if(!nv_driver_policies_supported(p)||!nv_boot_ms(&now)||!nv_health_snapshot(r,q,false,now,&health))return false;
     memset(d,0,sizeof *d);d->r=r;d->q=q;d->src=*src;
     nv_child_init(&d->traffic_child);nv_child_init(&d->slow_child);
     if(!nv_random_uuid(d->session))return false;

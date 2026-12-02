@@ -36,6 +36,18 @@ def config(enabled=True, sample=10, origin="https://fixture.invalid", active_str
     tmp.write_text("\n".join(lines) + "\n")
     os.replace(tmp, root / "config" / "nicx-telemetry")
 status_path = root / "state" / "status.json"
+def verify_stopped_queue():
+    # The single writer is stopped, so the committed index's immutable
+    # item files and cached final status must agree exactly.
+    status = json.loads(status_path.read_text())
+    assert status["running"] is False
+    files = list((root/"state/native-v2/active/spool").glob("i[0-9][0-9]-*"))
+    records = [json.loads(f.read_text()) for f in files]
+    assert status["queue_record_count"] == len(records)
+    expected = (round(status["status_uptime_s"] * 1000) - min(r["source_ms"] for r in records)) if records else None
+    assert status["queue_oldest_age_ms"] == expected
+    assert status["queue_bytes"] == sum(f.stat().st_blocks * 512 for f in files)
+
 def wait_for(p, predicate):
     end = time.monotonic() + 6
     while time.monotonic() < end:
@@ -86,6 +98,7 @@ try:
     p.send_signal(signal.SIGHUP)
     assert p.wait(timeout=5) == 0
     assert not json.loads(status_path.read_text())["running"]
+    verify_stopped_queue()
     assert not (root / "state" / "lock" / "pid").exists()
     config(sample=15)
     p = launch()
@@ -117,6 +130,8 @@ try:
     s=wait_for(p,lambda x:not x["emergency_protection"] and x["pressure_reason"]=="none")
     p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=5)==0
+    verify_stopped_queue()
+    print("PASS stopped native queue exact count, monotonic age and allocated item pages")
     print("PASS independent PSI safety with memory/pressure streams disabled, withheld optional work, core attempt provenance and opt-out")
     print("PASS native daemon offline status, shared service lock, atomic reload, invalid config, graceful stop, same-producer restart and endpoint fencing")
 finally:
