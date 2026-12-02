@@ -386,20 +386,134 @@ function previewV2Cadence(rows,getValue) {
         peakAllocation:peakAllocation,peakFixtureAllocation:peakFixtureAllocation,splitDeadlines:splitDeadlines};
 }
 
+// Explicit immutable uplink identities. Only the normal LuCI save stages UCI changes.
+function uplinkDraft(allowed) {
+    var conf='nicx-telemetry', supported=typeof uci.sections==='function'&&typeof uci.add==='function'&&typeof uci.remove==='function';
+    if(!supported)return {node:E('p',{'class':'nicx-muted'},_('Mapping editor unavailable. Existing settings are unchanged.')),dirty:function(){return false;},update:function(){},reset:function(){}};
+    function read(){
+        var raw=uci.get(conf,'main','uplink_scopes_enabled');
+        return {mode:raw==null?'0':raw,rows:uci.sections(conf,'uplink').map(function(r){return {sid:r['.name'],name:r.interface==null?'':r.interface,id:r.scope_id==null?'':r.scope_id};})};
+    }
+    function copy(x){return JSON.parse(JSON.stringify(x));}
+    function same(a,b){return JSON.stringify(a)===JSON.stringify(b);}
+    function semantic(x){return JSON.stringify([x.mode,x.rows.map(function(r){return [r.name,r.id];}).sort(function(a,b){return JSON.stringify(a).localeCompare(JSON.stringify(b));})]);}
+    var saved=read(), draft=copy(saved), used=new Set(saved.rows.map(function(r){return r.id;}));
+    var panel=E('section',{'class':'nicx-section','id':'nicx-uplink-mapping'}), feedback=E('p',{'role':'status','class':'nicx-muted'});
+    var mode=E('select',{'aria-label':_('Uplink accounting mode'),'style':'max-width:100%'},[
+        E('option',{'value':'0'},_('Legacy fixed WAN / USB roles')),
+        E('option',{'value':'1'},_('Explicit immutable uplink identities')),
+        E('option',{'value':'invalid','disabled':'disabled'},_('Invalid saved mode'))
+    ]);
+    var rowsNode=E('div'), add=E('button',{'type':'button','class':'cbi-button'},_('Add uplink identity'));
+    var rowControls=[];
+    function dirty(){return !same(saved,draft);}
+    function valid(){
+        if(draft.mode!=='0'&&draft.mode!=='1')return _('Choose a valid accounting mode.');
+        if(draft.mode==='0'&&same(saved.rows,draft.rows))return '';
+        if(draft.rows.length>4)return _('At most four explicit uplink identities are supported.');
+        var names=new Set(),ids=new Set();
+        for(var r of draft.rows){
+            if(typeof r.name!=='string'||!(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/).test(r.name)||r.name==='lan')return _('Enter a valid netifd logical interface name (1–64 ASCII letters, digits, underscores or hyphens; not lan).');
+            if(typeof r.id!=='string'||!(/^uplink:[0-9a-f]{32}$/).test(r.id))return _('An uplink identity is invalid. Replace or remove that row explicitly.');
+            if(names.has(r.name)||ids.has(r.id))return _('Logical interface names and uplink identities must be unique.');
+            names.add(r.name);ids.add(r.id);
+        }
+        return '';
+    }
+    function editable(){return allowed();}
+    function update(){
+        panel.hidden=String(uci.get(conf,'main','protocol_version'))!=='2';
+        mode.disabled=!editable();
+        add.disabled=!editable()||draft.mode!=='1'||draft.rows.length>=4;
+        rowControls.forEach(function(c){c.disabled=!editable()||draft.mode!=='1';});
+        feedback.textContent=valid()||(dirty()?_('Draft changes only. Use Save & Apply to activate.'):draft.mode==='1'&&!draft.rows.length?_('Explicit empty set: no uplinks configured.'):_('Saved configuration, not proof of the applied mapping.'));
+    }
+    function generate(){
+        if(typeof crypto==='undefined'||typeof crypto.getRandomValues!=='function')throw new Error(_('Secure identity generation unavailable.'));
+        for(var n=0;n<4;n++){
+            var b=crypto.getRandomValues(new Uint8Array(16));
+            var id='uplink:'+Array.from(b,function(v){return v.toString(16).padStart(2,'0');}).join('');
+            if(!used.has(id)){used.add(id);return id;}
+        }
+        throw new Error(_('Unable to generate a unique uplink identity.'));
+    }
+    function render(){
+        mode.value=draft.mode==='0'||draft.mode==='1'?draft.mode:'invalid';
+        rowsNode.replaceChildren();rowControls=[];
+        if(draft.rows.length>32){rowsNode.appendChild(E('p',{},_('Too many saved rows to display safely. Select legacy mode to preserve them, or repair the configuration manually.')));update();return;}
+        draft.rows.forEach(function(r,index){
+            var name=E('input',{'type':'text','aria-label':_('Logical interface for uplink %s').format(index+1),'maxlength':'64','class':'cbi-input-text'});
+            name.value=typeof r.name==='string'?r.name:'';
+            name.addEventListener('input',function(){if(editable()&&draft.mode==='1'){r.name=name.value;update();}});
+            var replace=E('button',{'type':'button','class':'cbi-button','aria-label':_('Replace uplink identity %s').format(index+1)},_('Replace identity'));
+            replace.addEventListener('click',function(){
+                if(!editable()||draft.mode!=='1'||!window.confirm(_('Create a new identity for this uplink? Its previous ledger remains separate.')))return;
+                try{r.id=generate();render();}catch(e){feedback.textContent=e.message;}
+            });
+            var remove=E('button',{'type':'button','class':'cbi-button','aria-label':_('Remove uplink identity %s').format(index+1)},_('Remove'));
+            remove.addEventListener('click',function(){if(editable()&&draft.mode==='1'&&window.confirm(_('Remove this uplink from collection? Its previous ledger remains separate.'))){draft.rows.splice(index,1);render();}});
+            rowControls.push(name,replace,remove);
+            rowsNode.appendChild(E('div',{'class':'nicx-action'},[E('label',{},[_('Logical interface (rename keeps identity)'),name]),E('p',{'class':'nicx-muted','style':'overflow-wrap:anywhere'},[_('Immutable identity: '),E('code',{},typeof r.id==='string'?r.id:_('Invalid'))]),E('div',{'class':'nicx-action-grid'},[replace,remove])]));
+        });
+        update();
+    }
+    mode.addEventListener('change',function(){if(editable()){draft.mode=mode.value;update();}});
+    add.addEventListener('click',function(){if(!editable()||draft.mode!=='1'||draft.rows.length>=4)return;try{draft.rows.push({sid:null,name:'',id:generate()});render();}catch(e){feedback.textContent=e.message;}});
+    panel.appendChild(E('h3',{},_('Uplink identity mapping')));
+    panel.appendChild(E('p',{'class':'nicx-muted'},_('Choose explicit identities only for the uplinks you intend to count. Names are local netifd logical interfaces, not physical device names. Rename retains history; replace starts a different ledger; removing does not delete history. Legacy mode retains dormant rows. Mapping changes reset measurement baselines; no totals are inferred from configuration.')));
+    panel.appendChild(E('label',{},[_('Accounting mode'),mode]));
+    panel.appendChild(rowsNode);panel.appendChild(add);panel.appendChild(feedback);render();
+    return {node:panel,dirty:dirty,update:update,valid:valid,reset:function(){draft=copy(saved);render();},
+        stage:function(){
+            if(!dirty())return;
+            if(!same(read(),saved))throw new Error(_('Saved uplink mapping changed. Reload before editing.'));
+            var error=valid();if(error)throw new Error(error);
+            if(draft.mode!==saved.mode)uci.set(conf,'main','uplink_scopes_enabled',draft.mode);
+            saved.rows.forEach(function(old){if(!draft.rows.some(function(r){return r.sid===old.sid;}))uci.remove(conf,old.sid);});
+            draft.rows.forEach(function(r){
+                var old=saved.rows.find(function(x){return x.sid===r.sid;});
+                if(!old){var sid=uci.add(conf,'uplink');uci.set(conf,sid,'interface',r.name);uci.set(conf,sid,'scope_id',r.id);}
+                else {if(old.name!==r.name)uci.set(conf,r.sid,'interface',r.name);if(old.id!==r.id)uci.set(conf,r.sid,'scope_id',r.id);}
+            });
+        },
+        saved:function(){
+            var next=read();
+            if(semantic(next)!==semantic(draft))throw new Error(_('Unable to verify saved uplink mapping. Reload before editing.'));
+            saved=next;draft=copy(next);render();
+        }
+    };
+}
+
 return view.extend({
     load: function() { return Promise.all([uci.load('nicx-telemetry'), status().catch(function(){return null;})]); },
     render: function(data) {
         var writable=typeof L.hasViewPermission!=='function'||L.hasViewPermission();
         var busy=false,statusGeneration=0,configurationUnverified=false,actionButtons=[];
         var m = new form.Map('nicx-telemetry', _('Monitoring settings'), _('Use Save & Apply to activate local changes. The dashboard can adjust collection within local limits. Monitoring does not control router networking.'));
+        var uplinks=uplinkDraft(function(){return writable&&!busy&&!configurationUnverified&&String(uci.get('nicx-telemetry','main','protocol_version'))==='2';});
         if(typeof m.save==='function'){
             var nativeSave=m.save;
             m.save=function(){
                 if(busy||configurationUnverified)return Promise.reject(new Error(_('Wait for the current action to finish, or reload LuCI to verify the saved configuration.')));
+                var changed=uplinks.dirty(),staging=false;
+                if(changed&&(!writable||String(uci.get('nicx-telemetry','main','protocol_version'))!=='2'))return Promise.reject(new Error(_('Uplink mapping edits require writable V2 settings.')));
+                if(changed&&uplinks.valid())return Promise.reject(new Error(uplinks.valid()));
                 busy=true;syncActions();
-                var map=this,args=arguments;
-                return Promise.resolve().then(function(){return nativeSave.apply(map,args);}).finally(function(){busy=false;syncActions();});
+                var map=this,cb=arguments[0],silent=arguments[1];
+                return Promise.resolve().then(function(){
+                    return nativeSave.call(map,function(){
+                        if(changed){staging=true;uplinks.stage();}
+                        return typeof cb==='function'?cb():undefined;
+                    },silent);
+                }).then(function(result){if(changed)uplinks.saved();return result;}).catch(function(e){
+                    if(staging)configurationUnverified=true;
+                    throw e;
+                }).finally(function(){busy=false;syncActions();});
             };
+        }
+        if(typeof m.reset==='function'){
+            var nativeReset=m.reset;
+            m.reset=function(){var map=this,args=arguments;return Promise.resolve(nativeReset.apply(map,args)).then(function(result){uplinks.reset();return result;});};
         }
         var s = m.section(form.NamedSection, 'main', 'telemetry', _('Collection settings'));
         s.tab('connection', _('Service'));
@@ -548,9 +662,9 @@ return view.extend({
         function displayedStatus(){return agedStatus(currentStatus,observedAt,performance.now());}
         var dashboard,originText,identityText,connectionHint,recovery,setup;
         function configured(){return Boolean(uci.get('nicx-telemetry','main','device_id'));}
-        function unsaved(){return (s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?(o.default==null?'':o.default):o.cfgvalue('main'));});}
+        function unsaved(){return uplinks.dirty()||(s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?(o.default==null?'':o.default):o.cfgvalue('main'));});}
         function canChange(feedback){if(!writable||busy)return false;if(configurationUnverified){setActionFeedback(feedback,_('Reload LuCI to verify the saved connection before continuing.'),'error');return false;}if(unsaved()){setActionFeedback(feedback,_('Save & Apply or Reset your settings before changing the connection or restarting.'),'error');return false;}return true;}
-        function syncActions(){syncPresets();actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured())||((button===successorButton||button===successorRecoveryButton)&&!successorAllowed());});syncSnapshotButtons();}
+        function syncActions(){uplinks.update();syncPresets();actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured())||((button===successorButton||button===successorRecoveryButton)&&!successorAllowed());});syncSnapshotButtons();}
         function afterAppliedSettings(operation) {
             // The form can be clean after Save while server-side UCI deltas are still pending.
             // Never commit identity or restart against that ambiguous configuration.
@@ -880,7 +994,7 @@ return view.extend({
             var connectShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){select(1);}},_('Manage connection'));
             var overview=E('div',{},[health.node,E('section',{'class':'nicx-section'},[E('h3',{},_('Common actions')),E('div',{'class':'nicx-action-grid'},[dashboard,connectShortcut,refreshButton,testAction.row])])]);
             // Keep one native form mounted across views: all unsaved tab values survive in-page navigation.
-            var settings=E('div',{},[E('p',{'class':'nicx-muted'},_('Edits stay pending across sections. Use Save & Apply or Reset at the bottom of the page.')),node,schedulePreview]);
+            var settings=E('div',{},[E('p',{'class':'nicx-muted'},_('Edits stay pending across sections. Use Save & Apply or Reset at the bottom of the page.')),node,schedulePreview,uplinks.node]);
             originText=E('dd',{},'');identityText=E('dd',{},'');connectionHint=E('p',{'class':'nicx-muted'},'');
             setup=E('p',{'class':'nicx-setup'},_('1. Open the dashboard and create an enrollment token. 2. Enroll below. 3. Enable telemetry in Settings and Save & Apply. 4. Check Overview for the first acknowledged upload.'));
             recovery=E('details',{'class':'nicx-details'},[E('summary',{},_('Enrollment and credential recovery')),E('p',{},_('Enrollment creates a new cloud identity. Replace a rotated credential or recover the matching saved V2 binding to keep existing history. Native V2 refuses incompatible retained producer state.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback]),E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback])]),E('details',{'class':'nicx-details'},[E('summary',{},_('Advanced: replace or recover a predecessor scope')),E('p',{'class':'nicx-muted'},_('Available only for a saved V2 connection with telemetry disabled. Disable telemetry in Settings and Save & Apply first. Routine credential repair does not retire a scope. Keep the predecessor ID for interrupted recovery.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[successorButton,successorFeedback]),E('div',{'class':'nicx-action'},[successorRecoveryButton,successorRecoveryFeedback])])])]);

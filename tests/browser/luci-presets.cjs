@@ -31,7 +31,9 @@ async function main(){
     return el;
    }
    class Map {
-    constructor(){this.options=[];}
+    constructor(){this.options=[];window.fixture.map=this;}
+    save(cb){return Promise.resolve().then(()=>{if(window.fixture.rejectParse)throw Error('fixture parse failure');return cb();}).then(()=>{if(window.fixture.rejectSave)throw Error('fixture save failure');});}
+    reset(){return Promise.resolve();}
     section(){return {children:this.options,tab(){},taboption:(_tab,_type,key,label)=>{
      const input=E('input',{value:saved[key]||'','aria-label':label});
      const opt={key,label,input,value(){},depends(){},isActive:()=>true,formvalue:()=>input.value,cfgvalue:(_s,v)=>{if(v!==undefined)saved[key]=v;return saved[key]||'';},getUIElement:()=>window.fixture.missingWidget===key?null:({setValue:v=>input.value=v})};
@@ -65,7 +67,14 @@ async function main(){
     if(method==='snapshot')return Promise.resolve({ok:true,kind:args[0],request_id:'fixture-request',state:'queued',boot_id:'fixture',requested_uptime_s:1000});
     return Promise.resolve({ok:true});
    }};
-   const uci={unload:()=>{},get:(_c,_s,k)=>saved[k],set:(_c,_s,k,v)=>{window.fixture.writes.push([k,v]);saved[k]=v;},load:()=>Promise.resolve(),changes:()=>Promise.resolve(window.fixture.changes||{})};
+   const mappings=[];
+   let sid=0;
+   window.fixture.mappings=mappings;
+   const uci={unload:()=>{},get:(_c,_s,k)=>saved[k],sections:(_c,type)=>type==='uplink'?mappings:[],
+    add:()=>{const id='cfg'+(++sid);mappings.push({'.name':id});window.fixture.writes.push(['add',id]);return id;},
+    remove:(_c,id)=>{mappings.splice(mappings.findIndex(r=>r['.name']===id),1);window.fixture.writes.push(['remove',id]);},
+    set:(_c,section,k,v)=>{window.fixture.writes.push([k,v]);if(section==='main')saved[k]=v;else mappings.find(r=>r['.name']===section)[k]=v;},
+    load:()=>Promise.resolve(),changes:()=>Promise.resolve(window.fixture.changes||{})};
    let modal;
    const ui={showModal:(title,children)=>{modal=E('dialog',{'aria-label':title},[E('h3',{},title),...children]);document.body.append(modal);modal.showModal();},hideModal:()=>{modal?.remove();}};
    const poll={add:fn=>window.fixture.poll=fn};
@@ -235,7 +244,64 @@ async function main(){
   await page.evaluate(async()=>{window.fixture.readOnly=false;window.fixture.saved.protocol_version='1';await window.fixture.render();});
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
+  assert.equal(await page.getByLabel('Uplink accounting mode').isVisible(),false);
+  await page.evaluate(async()=>{window.fixture.saved.protocol_version='2';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
+  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  const mode=page.getByLabel('Uplink accounting mode'), add=page.getByRole('button',{name:'Add uplink identity'});
+  const row=i=>page.getByLabel('Logical interface for uplink '+i,{exact:true});
+  const ids=()=>page.locator('section').filter({has:page.getByRole('heading',{name:'Uplink identity mapping'})}).locator('code').allTextContents();
+  const save=()=>page.evaluate(async()=>{try{await window.fixture.map.save();return true;}catch(e){return e.message;}});
+  const writes=()=>page.evaluate(()=>window.fixture.writes.length);
+  const startWrites=await writes();
+  assert.equal(await add.isDisabled(),true);
+  await mode.selectOption('1');
+  await page.getByText('Draft changes only. Use Save & Apply to activate.',{exact:true}).waitFor();
+  assert.equal(await writes(),startWrites);
+  await add.click();await row(1).fill('lan');
+  assert.match(await save(),/valid netifd/);assert.equal(await writes(),startWrites);
+  await row(1).fill('wan');let first=(await ids())[0];assert.match(first,/^uplink:[0-9a-f]{32}$/);
+  await add.click();await row(2).fill('wan');
+  assert.match(await save(),/unique/);assert.equal(await writes(),startWrites);
+  await row(2).fill('lte-backup');let second=(await ids())[1];assert.notEqual(first,second);
+  await page.evaluate(()=>{window.fixture.rejectParse=true;});
+  assert.match(await save(),/parse failure/);assert.equal(await writes(),startWrites);
+  await page.evaluate(()=>{window.fixture.rejectParse=false;});
+  assert.equal(await save(),true);
+  const savedMap=await page.evaluate(()=>window.fixture.mappings.map(x=>({...x})));
+  assert.deepEqual(savedMap.map(x=>[x.interface,x.scope_id]),[['wan',first],['lte-backup',second]]);
+  await row(1).fill('wan-renamed');assert.equal((await ids())[0],first);
+  await page.evaluate(()=>window.fixture.map.reset());assert.equal(await row(1).inputValue(),'wan');
+  await row(1).fill('wan-renamed');assert.equal(await save(),true);
+  assert.equal(await page.evaluate(()=>window.fixture.mappings[0].scope_id),first);
+  await add.click();await row(3).fill('fiber');
+  await add.click();await row(4).fill('wireless');
+  assert.equal(await add.isDisabled(),true);
+  const mappingA11y=await new AxeBuilder({page}).include('#nicx-uplink-mapping').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  assert.deepEqual(mappingA11y.violations.map(v=>v.id),[]);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),true);
+  await page.evaluate(()=>window.fixture.map.reset());
+  const replaceId=page.getByRole('button',{name:'Replace uplink identity 1',exact:true});
+  page.once('dialog',d=>d.dismiss());await replaceId.click();assert.equal((await ids())[0],first);
+  page.once('dialog',d=>d.accept());await replaceId.click();
+  let replacement=(await ids())[0];assert.notEqual(replacement,first);
+  assert.equal(await page.evaluate(()=>window.fixture.mappings[0].scope_id),first);
+  assert.equal(await save(),true);assert.equal(await page.evaluate(()=>window.fixture.mappings[0].scope_id),replacement);
+  await mode.selectOption('0');assert.equal(await save(),true);
+  assert.equal(await page.evaluate(()=>window.fixture.mappings.length),2);
+  assert.equal(await row(1).isDisabled(),true);
+  await mode.selectOption('1');
+  for(let n=0;n<2;n++){page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Remove uplink identity 1',exact:true}).click();}
+  assert.equal(await save(),true);
+  assert.equal(await page.evaluate(()=>window.fixture.saved.uplink_scopes_enabled),'1');
+  assert.equal(await page.evaluate(()=>window.fixture.mappings.length),0);
+  await page.getByText('Explicit empty set: no uplinks configured.',{exact:true}).waitFor();
+  await add.click();await row(1).fill('wan');
+  await page.evaluate(()=>{window.fixture.rejectSave=true;});
+  assert.match(await save(),/save failure/);assert.equal(await mode.isDisabled(),true);
+  await page.evaluate(async()=>{window.fixture.rejectSave=false;window.fixture.readOnly=true;await window.fixture.render();});
+  await nav.getByRole('button',{name:'Settings',exact:true}).click();assert.equal(await mode.isDisabled(),true);
   assert.deepEqual(errors,[]);
+  console.log(name+': immutable uplink mapping draft, grammar/duplicate reject, parse failure, explicit replacement, rename, reset, dormant legacy, empty set, ambiguous save and read-only PASS');
   console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, explicit successor/recovery, offline consent, axe, read-only/V1 and reflow PASS');
   await context.close();
  }
