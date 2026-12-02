@@ -22,7 +22,7 @@ flowchart LR
 
 ## Local development
 
-Use Node 24 LTS (CI pins 24.23.0) and pnpm 10.33.2. CI targets Ubuntu 26.04 and PostgreSQL 17 to match Supabase. In WSL Ubuntu:
+Use Node 24 LTS (CI pins 24.23.0) and pnpm 12.25.1. CI targets Ubuntu 26.04 and PostgreSQL 17 to match Supabase. In WSL Ubuntu:
 
 ```sh
 pnpm install --frozen-lockfile
