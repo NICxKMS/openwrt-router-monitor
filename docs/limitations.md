@@ -53,3 +53,114 @@ It is unavailable when any included valid reading lacks duration provenance,
 including older rollups or detail stripped under storage pressure. The summed duration is not unique coverage:
 interval overlaps, clock alignment and range-edge clipping are not resolved.
 The sample average remains available independently.
+
+## Experimental V2 reliability boundary
+
+Native PostgreSQL 18.6 concurrency and targeted host BusyBox SIGKILL tests
+now pass (60e68ef). This does not establish hosted PostgREST, whole-loop or
+actual-device failure behavior. Consent opt-out on restart cannot recall
+previously submitted private data; it preserves non-private observations
+with unchanged identities rather than deleting entire mixed batches.
+Singleton loss is idempotent within the RAM scope, but ordinary queue
+losses and per-stream coverage are not yet crash-exact. Pinned data may
+exceed the measured queue target. A reboot loses RAM state. See the living
+V2 report for the remaining accounting, collector, UI and release gates.
+
+### V2 coverage counters
+
+The 1323999 candidate distinguishes per-stream missed slots, collection
+failures, evictions, privacy discards, backend rejections and fenced
+discards. Counts are cumulative best-effort RAM-scope snapshots, not
+per-period losses, verified completeness or guaranteed delivery. Ordinary
+process interruption can miss or overcount a transition, and gaps outside
+attempted slots, unsupported/partial measurements, grouped log filtering
+and loss of the health snapshot itself may be absent. Reboots reset RAM
+counters. The current-reader log occurrence counter is separate from
+grouped observations. Billing interval-duration sums may overlap in wall
+time; they exclude uncertain and partially attributed intervals and must
+not be interpreted as unique uptime or total coverage. Per-uplink ledger
+and stronger clock provenance remain unimplemented.
+
+### V2 WAN/USB scope limitations
+
+The ebca0b4 candidate accounts for the fixed wan and usbwan roles
+separately, including continuous intervals lost from incomplete combined
+measurements. Combined totals still exclude incomplete aggregate intervals.
+Never sum combined and role ledgers; they overlap. A shared index within
+one sweep is rejected, but the backend cannot prove topology, detect all
+layered-interface overlap, or attest kernel/offload counter correctness.
+A role change requires a new baseline; missing measurements are not zero.
+The two roles use the same configured billing calendar, and combined
+quota is not a per-ISP quota. Existing aggregate-only history is not
+split. Separate clocks are not attested and per-scope overlap protection
+does not establish unique wall-clock coverage. Additional long-term
+storage and write churn require sustained measurement before release.
+
+### V2 clock evidence limitations
+
+The 5290fbc candidate uses boot-bound NTP event evidence with a
+30-minute expiry, two-second offset/duration consistency tolerance and
+two-minute server-estimated boot timeline tolerance. A clock step,
+stale evidence or missing proof excludes otherwise valid traffic bytes
+from calendar attribution. This does not authenticate NTP or prove
+clock truth. Concurrent or delayed hotplug events, small undetected
+wall adjustments and unusually delayed registration may affect
+attribution; actual hardware validation is required. Legacy log
+timestamp behavior is unchanged. Retained uncertain durations are
+interval sums, not unique wall-clock coverage or selected-month gaps.
+
+### V2 unique wall coverage limitations
+
+The 0149ea5 candidate unions reported wall intervals with inward
+millisecond rounding and a 16-fragment cap per direction per scope
+bucket. Fragmentation can understate coverage; the sticky flag
+discloses that limitation without changing byte totals. The elapsed
+denominator includes time before enrollment and absent or unsupported
+uplinks; unconfirmed duration is not proof of downtime or lost bytes.
+Reported clock evidence is not external attestation. A static native
+400-day, three-scope fixture used 24.56 MB for contiguous coverage
+and 70.62 MB with maximum fragmentation, including billing bucket
+indexes, not entire database storage or steady-state bloat.
+
+### V2 collector quality limitations
+
+The dcf22c7 candidate validates five additional collector families and
+removes recognized sensitive dictionary keys. Generic detail, structural
+and diagnostic content still uses best-effort redaction, not a complete
+privacy proof. Failure markers can themselves be lost under pressure;
+partial sources do not establish measurement completeness. Native host
+output and synthetic browser fixtures do not replace actual wireless,
+routing, filesystem and process-accounting validation on the router.
+The stricter experimental wire requires coordinated agent/Worker
+deployment. No new storage layout or sustained performance claim.
+
+### V2 rich collector checkpoint
+
+The bc3f12e candidate adds five more typed rich collector projections.
+The SQM/CAKE budget fallback can omit detail to preserve an explicit
+unavailable observation rather than silently reject an oversized item.
+Actual populated device fixtures, remaining collector budgets, hardware
+and pressure details, structural/diagnostic privacy and complete workspace
+accessibility remain unverified. Targeted axe results are not a full audit.
+Track these in docs/v2-remaining-objectives.md.
+
+### V2 pressure/hardware and resource evidence
+
+The d487387 candidate completes typed rich periodic family projections,
+but does not prove target-device source correctness, full event privacy,
+or full dashboard parity. Oversized slow measurements may yield a
+bounded unavailable marker at the source timestamp; marker delivery
+and crash-exact loss-ledger transitions remain unverified. The native
+billing-only WAL harness measures generated WAL for rapid commits, not
+retained WAL, long-term mixed-ingest bloat or hosted free-tier headroom.
+
+### V2 core/structural and notification checkpoint
+
+The 59725d4 candidate adds all periodic and structural contracts. Remote
+diagnostic snapshots and free-text privacy remain incomplete. The slow
+failure journal guarantees idempotent ledger recovery for a published RAM
+journal, not marker delivery, power-loss persistence or crash-exact ordinary
+loss paths. The opt-in outbox is database-only and disabled by default.
+Provider delivery, owner settings and delivery status, ordering and capacity
+policy remain open. The mixed PGlite benchmark is synthetic, not a hosted
+capacity or real-time runtime measurement.

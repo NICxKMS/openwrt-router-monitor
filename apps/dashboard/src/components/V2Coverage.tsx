@@ -1,0 +1,26 @@
+import {agentCoverageSchema,coverageReasons} from '@nicx/shared/v2/coverage';
+
+const reasonLabels=['Missed slots','Collection failures','Queue evictions','Privacy discards','Server rejections','Fenced discards'];
+export function V2Coverage({detail,labels={}}:{detail:unknown;labels?:Record<string,string>}){
+ const parsed=agentCoverageSchema.safeParse(detail);
+ if(!parsed.success)return <p className="muted">Per-stream loss reporting unavailable in this snapshot. Missing information is not zero loss.</p>;
+ const v=parsed.data;
+ const rows=Object.entries(v.coverage.streams).filter(([,row])=>row?.some(n=>n>0));
+ return <section className="stack" aria-label="Reported data loss">
+  <h3>Reported data loss</h3>
+  <p className="small muted">Cumulative counters for this producer's RAM scope; not counts for the selected billing period. Restart gaps, unreported failures and partial observations may be absent.</p>
+  <p className="small muted">Spool allocation {v.queue_allocated_kb.toLocaleString()} KiB · {v.adaptive_active===1?'Adaptive pressure deferral active':'Normal collection policy'}</p>
+  <div className="two-col">
+   <div><strong>{v.skipped_slots.toLocaleString()}</strong> missed schedule slots</div>
+   <div><strong>{v.local_loss_count.toLocaleString()}</strong> local losses</div>
+   <div><strong>{v.server_rejected_count.toLocaleString()}</strong> rejected observations</div>
+   <div><strong>{v.reader_dropped_occurrences?.toLocaleString()??'Not reported'}</strong> dropped log occurrences (current reader)</div>
+  </div>
+  {rows.length===0?<p>No losses reported by this snapshot. Complete coverage is not established.</p>:<div role="region" aria-label="Per-stream loss counters table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Per-stream counters (reported only)</caption><thead><tr><th scope="col">Stream</th>{coverageReasons.map((r,i)=><th key={r} scope="col">{reasonLabels[i]}</th>)}</tr></thead><tbody>{rows.map(([id,row])=><tr key={id}><th scope="row">{id==='unknown'?'Unattributed / older counters':labels[id]??id.replaceAll('_',' ')}</th>{row!.map((n,i)=><td key={i}>{n.toLocaleString()}</td>)}</tr>)}</tbody></table></div>}
+  {!!v.uncertain_fast_streams?.length&&<p className="notice warn">Fast collection interrupted: {v.uncertain_fast_streams.map(s=>labels[s]??s).join(', ')}. Exact loss and interval coverage are not established.</p>}
+  {!!v.uncertain_slow_streams?.length&&<p className="notice warn">Collection interrupted during a prior agent session: {v.uncertain_slow_streams.map(s=>labels[s]??s.replaceAll('_',' ')).join(', ')}. The number of affected measurements is unknown; not included in exact loss counters.</p>}
+  {v.reader_backlog_discard_uncertain&&<p className="notice warn">Raw log-reader backlog may have been lost or discarded. The number of affected occurrences is not known.</p>}
+  <p className="small muted">Reader occurrence counts reset when the reader restarts; they are not producer-lifetime totals.</p>
+  <p className="small muted">Local losses exclude missed slots and server rejections. Log occurrences and grouped records are different units. Counters saturate at 999,999,999.</p>
+ </section>;
+}

@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs';
+import {streamCodes} from '../../packages/shared/src/v2/streams';
 import { describe,it,expect } from 'vitest';
 import { balanced,streams,windowSlots,dueSlot,publicationPreview,validatePolicy } from '../../packages/shared/src/v2/streams';
 describe('V2 independent stream policy',()=>{
@@ -42,4 +44,20 @@ describe('V2 independent stream policy',()=>{
     expect(preview.perStream.cpu).toMatchObject({points:24,splitWindows:1});
     expect(windowSlots('wifi',{...balanced.wifi,enabled:false},0)).toEqual([]);
   });
+
+  it('keeps the native scheduler registry exactly aligned with the shared policy',async()=>{
+    const {readFileSync}=await import('node:fs');
+    const file=readFileSync(new URL('../../openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv',import.meta.url),'utf8');
+    const priorities={accounting:'a',core:'k',normal:'n',optional:'o'};
+    const expected=Object.entries(streams).map(([name,d])=>[name,d.sampleS,d.publishS,d.minSampleS,d.maxSampleS,d.maxPoints,d.maxItemBytes,priorities[d.priority]].join(' '));
+    expect(file.trim().split('\n')).toEqual(expected);
+  });
+});
+
+it('keeps persisted collector codes aligned with SQL independently of label order',()=>{
+ const sql=readFileSync(new URL('../../v2/schema/compact-runtime.sql',import.meta.url),'utf8');
+ const names=sql.match(/array_position\(array\[([^\]]+)\],p\)/)?.[1].match(/'([^']+)'/g)?.map(v=>v.slice(1,-1));
+ expect(names).toBeDefined();
+ expect(Object.entries(streamCodes).sort((a,b)=>a[1]-b[1]).map(([name])=>name)).toEqual(names);
+ expect(Object.values(streamCodes).sort((a,b)=>a-b)).toEqual(Array.from({length:21},(_,i)=>i+1));
 });

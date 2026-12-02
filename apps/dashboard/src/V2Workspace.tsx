@@ -1,0 +1,158 @@
+import {formatV2Time,v2DisplayTimezone} from './lib/v2-format';
+import {lazy,Suspense,useEffect,useState} from 'react';
+import type {Session} from '@supabase/supabase-js';
+import {db,ownerApi} from './lib/client';
+import {useQuery} from './lib/data';
+import {actionError,copyText} from './lib/async';
+import {Button,Card,Input,QueryState} from './components/ui/primitives';
+import {ActionForm,ActionSubmit} from './components/Actions';
+import {streamCodes,type StreamId} from '@nicx/shared/v2/streams';
+import {Brand} from './components/Brand';
+import {PageBoundary} from './components/PageBoundary';
+import {decimalGB} from './lib/v2-format';
+const V2MonthlyUsage=lazy(()=>import('./components/V2MonthlyUsage').then(m=>({default:m.V2MonthlyUsage})));
+const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({default:m.V2Diagnostics})));
+const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
+const V2StructuralDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2StructuralDetail})));
+const History=lazy(()=>import('./components/V2History'));
+const labels:Record<StreamId,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
+const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
+const db2=()=>db!.schema('monitor_v2');
+type Device={id:string;name:string};
+type Collector={revision:string;source_ms:number;effective_at:string;status:number;clock_quality:number;values:Record<string,number|string|null>|null};
+type Live={structure_revision:number;last_active_receipt_at:string|null;summary:Record<string,Collector>};
+type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
+type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
+const when=(v:string|null)=>v?formatV2Time(v):'—';
+function Detail({id,stream,revision}:{id:string;stream:StreamId;revision:string}){
+ const q=useQuery<{detail:unknown}>(async signal=>{const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',streamCodes[stream]).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></Suspense></QueryState>;
+}
+function LivePanel({id,refresh}:{id:string;refresh:number}){
+ const q=useQuery<Live>(async signal=>{const r=await db2().from('device_live').select('structure_revision,last_active_receipt_at,summary').eq('device_id',id).abortSignal(signal).maybeSingle();return {data:r.data as Live|null,error:r.error};},[id],[refresh]);
+ const [opened,setOpened]=useState('');
+ const [structure,setStructure]=useState(false);
+ const l=q.data;
+ const current=(stream:string)=>{const c=l?.summary[stream];return c&&(c.status===1||c.status===2)?c.values:null;};
+ const cpu=current('cpu')?.cpu_pct, memory=current('memory'), temp=current('temperature')?.temp_c;
+ const used=typeof memory?.mem_total_kb==='number'&&typeof memory.mem_available_kb==='number'&&memory.mem_total_kb>0?100*(1-memory.mem_available_kb/memory.mem_total_kb):null;
+ return <Card title="Router live state" description="Last accepted observations, independently timed. Details load only when expanded.">
+  <QueryState {...q}>{!l?<p>Waiting for the router's first registration.</p>:<>
+   <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {l.last_active_receipt_at&&Date.now()-Date.parse(l.last_active_receipt_at)<180000?'Recently connected':'No recent upload'}</p>
+   <div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof current('traffic')?.rx_bytes_delta==='string'?String(current('traffic')?.rx_bytes_delta):null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
+   {(Object.entries(labels) as [StreamId,string][]).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'}</span>} {c&&<Button aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
+   <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
+   {structure&&<Structure id={id} revision={String(l.structure_revision)}/>}
+  </>}</QueryState>
+ </Card>;
+}
+function Structure({id,revision}:{id:string;revision:string}){
+ const [retry,setRetry]=useState(0);
+ // Revision belongs to the scope: never show the previous boot's
+ // structural state while the new revision is being fetched.
+ const q=useQuery(async signal=>await db2().rpc('current_structure',{p_device:id}).abortSignal(signal),[id,revision],[retry]);
+ const data=q.data as Record<string,{payload:unknown;effective_at?:string}>|null;
+ const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
+ return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
+}
+export function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'];existing?:Rule;onSaved:()=>void}){
+ const [draft,setDraft]=useState<Rule>(existing??{metric,enabled:false,threshold:metric==='temperature'?85:90,hysteresis:5,duration_s:60,max_gap_s:120});
+ return <ActionForm className="stack" actionKey={'v2:alert-rule:'+id+':'+metric}
+  pending="Saving alert rule…" success="Alert rule saved."
+  onSubmit={async(_form,action)=>{if(draft.hysteresis>draft.threshold)throw new Error('Recovery margin exceeds threshold.');await ownerApi('/api/v2/devices/'+id+'/alert-rule',draft,'PUT',action.signal);action.signal.throwIfAborted();onSaved();}}>
+  <h3>{labels[metric]}</h3><label><input type="checkbox" checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/> Enabled</label>
+  <div className="two-col">{([['threshold','Threshold',0,metric==='temperature'?200:100],['hysteresis','Recovery margin',0,50],['duration_s','Sustained seconds',0,3600],['max_gap_s','Maximum observation gap (s)',10,600]] as const).map(([key,label,min,max])=><label key={key}>{label}<Input type="number" required min={min} max={max} step={1} value={draft[key]} onChange={e=>setDraft({...draft,[key]:e.currentTarget.valueAsNumber})}/></label>)}</div>
+  <ActionSubmit disabled={draft.hysteresis>draft.threshold} pendingLabel="Saving alert rule…">Save {labels[metric]} rule</ActionSubmit>
+ </ActionForm>;
+}
+function Alerts({id,refresh}:{id:string;refresh:number}){
+ const [rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
+ const rules=useQuery<Rule[]>(async signal=>{const r=await db2().from('alert_rules').select('metric,enabled,threshold,hysteresis,duration_s,max_gap_s').eq('device_id',id).abortSignal(signal);return {data:r.data as Rule[]|null,error:r.error};},[id],[rev]);
+ const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select('id,metric,opened_at,resolved_at,acknowledged_at,value').eq('device_id',id).order('resolved_at',{ascending:true,nullsFirst:true}).order('opened_at',{ascending:false}).limit(100).abortSignal(signal);return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev]);
+ async function ack(incident:string){setBusy(incident);setError('');try{await ownerApi('/api/v2/devices/'+id+'/alerts/'+incident+'/ack');setRev(v=>v+1);}catch(e){setError(actionError(e));}finally{setBusy('');}}
+ return <div className="stack"><Card title="Incidents" description="Offline detection is automatic; threshold alerts use valid observations and configured duration."><QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><div key={a.id}><strong>{labels[a.metric as StreamId]??a.metric}</strong> · {a.resolved_at?'Resolved':'Open'} · {when(a.opened_at)} {a.value!==null&&'· '+a.value.toFixed(1)} {a.acknowledged_at?' · Acknowledged':<Button disabled={!!busy} onClick={()=>void ack(a.id)}>Acknowledge</Button>}</div>)}</QueryState>{error&&<p role="alert">{error}</p>}</Card><Card title="Threshold rules" description="Memory means used percentage; temperature is °C. Unknown measurements do not resolve an incident."><QueryState {...rules}>{(['cpu','memory','temperature'] as const).map(metric=>{const r=rules.data?.find(x=>x.metric===metric);return <RuleEditor key={metric+JSON.stringify(r)} id={id} metric={metric} existing={r} onSaved={()=>setRev(v=>v+1)}/>;})}</QueryState></Card></div>;
+}
+type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean};
+function RegistrationCapacity({id}:{id:string}){
+ const [result,setResult]=useState<RegistrationStatus|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function read(){
+  setBusy(true);setError('');setResult(null);
+  try{setResult(await ownerApi('/api/v2/devices/'+id+'/registration-status',undefined,'GET') as RegistrationStatus);}
+  catch(e){setError(actionError(e));}finally{setBusy(false);}
+ }
+ return <div className="stack"><Button disabled={busy} onClick={()=>void read()}>{busy?'Checking registration capacity…':'Check registration capacity'}</Button>
+ {error&&<p role="alert" className="notice danger">{error}</p>}
+ {result&&<div className="notice" role="status"><strong>New registration capacity (snapshot)</strong>
+ <p>Today: {result.daily_used} / {result.daily_limit}. Daily allowance resets {when(result.next_day_at)}.</p>
+ <p>Lifetime: {result.lifetime_used} / {result.lifetime_limit}.</p>
+ <p>Storage admission: {result.storage_status==='available'?'Available':result.storage_status==='unavailable'?'Waiting for fresh storage measurement':'Hard storage limit reached'}. {result.revoked?'Device access revoked.':''}</p>
+ {result.lifetime_used>=result.lifetime_limit&&<p>Existing identities remain protected. Rotating the token does not reset this limit. Preserve this device history; enroll a separate device only if needed and capacity permits.</p>}
+ </div>}</div>;
+}
+type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
+function Credentials({id,onRefresh,onLock}:{id:string;onRefresh:()=>void;onLock:(locked:boolean)=>void}){
+ const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
+ const [pending,setPending]=useState<CredentialChange|null>(null);
+ async function act(kind:'enrollment'|'rotate'|'revoke'){
+  let retain=!!pending||!!secret;
+  onLock(true);setBusy(true);setError('');
+  try{
+   if(kind==='enrollment'){
+    const result=await ownerApi('/api/v2/enrollment',{name});
+    if(typeof result.token!=='string')throw new Error('Credential response was unreadable');
+    retain=true;setSecret({token:result.token,expires_at:result.expires_at,kind});
+   }else{
+    let change=pending;
+    if(!change){
+     const status=await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET');
+     if(typeof status.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(status.revision))throw new Error('Credential revision unavailable');
+     change={kind,revision:status.revision};
+     if(kind==='rotate'){
+      const token='nxd_'+Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,'0')).join('');
+      change={...change,token,hash};
+     }
+     retain=true;setPending(change);
+     if(secret?.kind==='rotate')setSecret(null);
+    }
+    const result=await ownerApi('/api/v2/devices/'+id+'/'+change.kind,{expected_revision:change.revision,...(change.hash?{credential_hash:change.hash}:{})});
+    if(result.ok!==true||result.revision!==(BigInt(change.revision)+1n).toString())throw new Error('Credential change was not confirmed');
+    setSecret(change.token?{token:change.token,kind:'rotate'}:null);
+    setPending(null);retain=!!change.token;
+   }
+   setConfirm(null);onRefresh();
+  }catch(e){setError(actionError(e));}finally{setBusy(false);onLock(retain);}
+ }
+ return <Card title="Router credentials" description="One-use enrollment codes expire after ten minutes. Choose V2 in the router's LuCI enrollment dialog.">
+  <form onSubmit={e=>{e.preventDefault();void act('enrollment');}}><label>New router name <Input required maxLength={128} value={name} onChange={e=>setName(e.target.value)}/></label><Button type="submit" disabled={busy||!!pending}>Create V2 enrollment code</Button></form>
+  {id&&<div className="stack"><p>Existing device ID: <code>{id}</code></p><RegistrationCapacity key={id} id={id}/><p>To recover this device on a router without its saved credential, rotate the token below, then use Bind existing V2 device in LuCI with this ID and the replacement token. History remains attached to this device.</p><Button disabled={busy||!!pending} onClick={()=>setConfirm('rotate')}>Rotate device token</Button><Button variant="destructive" disabled={busy||!!pending} onClick={()=>setConfirm('revoke')}>Revoke device access</Button>{confirm&&!pending&&<div className="notice warn"><p>{confirm==='rotate'?'This immediately invalidates the current token. Copy the replacement into LuCI.':'This stops all uploads until a new token is installed.'}</p><Button disabled={busy} onClick={()=>void act(confirm)}>Confirm {confirm}</Button><Button disabled={busy} onClick={()=>setConfirm(null)}>Cancel</Button></div>}</div>}
+  {pending&&<div className="notice warn" role="status"><p>{busy?'Confirming credential change…':'Credential change not confirmed. Retry the same operation; it cannot overwrite a newer credential revision.'} Router switching and navigation are locked until you confirm or explicitly discard the attempt. Keep this browser tab open; reloading loses the in-memory replacement.</p><Button disabled={busy} onClick={()=>void act(pending.kind)}>Retry credential change</Button><Button disabled={busy} onClick={()=>{setPending(null);setConfirm(null);onLock(!!secret);setError('Previous change may have committed. Read the latest revision before making another change.');}}>Discard unconfirmed attempt</Button></div>}
+  {secret&&<div className="secret"><label>{secret.kind==='enrollment'?'Enrollment code':'Replacement device token'}<textarea readOnly value={secret.token}/></label>{secret.expires_at&&<p>Expires {when(secret.expires_at)}</p>}<Button onClick={()=>void copyText(secret.token).catch(e=>setError(actionError(e)))}>Copy</Button><Button disabled={busy} onClick={()=>{setSecret(null);onLock(!!pending);}}>Hide credential</Button></div>}
+  {error&&<p role="alert" className="notice danger">{error}</p>}
+ </Card>;
+}
+
+export default function V2Workspace({session}:{session:Session}){
+ const [refresh,setRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
+ useEffect(()=>{if(paused)return;const id=setInterval(()=>{if(document.visibilityState==='visible')setRefresh(v=>v+1);},60000);return()=>clearInterval(id);},[paused]);
+ const [credentialLock,setCredentialLock]=useState<string|null>(null);
+ const credentialsLocked=credentialLock!==null;
+ const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id],[refresh]);
+ const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=credentialLock??selected?.id??'';
+ const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];
+ return <main className="stack" style={{maxWidth:'100rem',margin:'auto',padding:'1rem'}}>
+  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records · Display timezone: {v2DisplayTimezone()}</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button disabled={credentialsLocked} onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
+  <QueryState {...devices}><label>Router <select value={id} disabled={credentialsLocked} onChange={e=>{if(!credentialsLocked)setSelection(e.target.value);}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
+  <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===page} disabled={credentialsLocked||(!id&&p!=='Settings')} onClick={()=>{if(!credentialsLocked)setPage(p);}}>{p}</Button>)}</nav>
+  <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
+   {(!id||page==='Settings')?<Credentials key={id} id={id} onLock={locked=>setCredentialLock(locked?id:null)} onRefresh={()=>setRefresh(v=>v+1)}/>:<div key={id+page}>
+    {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
+    {page==='History'&&<History id={id} refreshBucket={refresh}/>}
+    {page==='Logs'&&<History id={id} events refreshBucket={refresh}/>}
+    {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh}/>}
+    {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
+    {page==='Alerts'&&<Alerts id={id} refresh={refresh}/>}
+   </div>}
+  </Suspense></PageBoundary>
+ </main>;
+}

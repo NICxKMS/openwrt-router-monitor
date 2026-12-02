@@ -1,0 +1,251 @@
+import {sanitizeCollectorDetail} from '@nicx/shared/v2/collector-detail';
+import {Hono} from 'hono';
+import {z} from 'zod';
+import {MAX_BODY_BYTES,jsonStorageBytes} from '@nicx/shared';
+import {eventStreams} from '@nicx/shared/v2/streams';
+import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
+import {batchV2Schema,type BatchV2} from '@nicx/shared/v2/wire';
+import {trafficScopeSchema} from '@nicx/shared/v2/billing';
+import {Database,type Env,type Fetcher} from './db';
+import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
+
+const credentialRevision=z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v=>BigInt(v)<=9223372036854775807n);
+const credentialHash=z.string().regex(/^[a-f0-9]{64}$/);
+const registration=z.object({
+ schema_version:z.literal(2),device_id:z.uuid(),boot_id:z.uuid(),producer_id:z.uuid(),
+ uptime_ms:z.number().int().min(0).max(1e13),
+}).strict();
+const registrationReply=z.object({
+ active:z.boolean(),producer_key:z.string().regex(/^[1-9][0-9]{0,18}$/),
+}).strict();
+const outcome=z.object({
+ stream:z.string(),seq:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+ status:z.enum(['stored','duplicate','rejected']),
+ reason:z.enum(['admission_time','pruned_identity','traffic_overlap','capacity_priority','diagnostic_request']).optional(),
+}).strict().refine(x=>(x.status==='rejected')===(x.reason!==undefined));
+const receipt=z.object({
+ schema_version:z.literal(2),device_id:z.uuid(),batch_id:z.uuid(),items:z.array(outcome).max(128),
+}).strict();
+function parsed<T>(schema:z.ZodType<T>,value:unknown):T{
+ const result=schema.safeParse(value);
+ if(!result.success)throw new ApiError(400,'validation_failed');
+ return result.data;
+}
+function backendReply<T>(schema:z.ZodType<T>,value:unknown):T{
+ const result=schema.safeParse(value);
+ if(!result.success)throw new ApiError(503,'invalid_backend_response');
+ return result.data;
+}
+function verifyReceipt(body:BatchV2,value:unknown){
+ const reply=backendReply(receipt,value);
+ if(reply.device_id!==body.device_id||reply.batch_id!==body.batch_id||reply.items.length!==body.items.length)
+  throw new ApiError(503,'invalid_backend_response');
+ const expected=new Set(body.items.map(x=>x.stream+':'+x.seq));
+ for(const item of reply.items)if((item.stream==='traffic'&&item.reason==='capacity_priority')||(item.reason==='diagnostic_request'&&item.stream!=='diagnostics')||!expected.delete(item.stream+':'+item.seq))
+  throw new ApiError(503,'invalid_backend_response');
+ if(expected.size)throw new ApiError(503,'invalid_backend_response');
+ return reply;
+}
+
+/** Experimental routes, disabled unless explicitly enabled on an isolated
+ * deployment. They inherit the parent app's transport/origin/rate middleware.
+ * No V1 route falls back to V2 or vice versa. */
+export function v2Routes(fetcher:Fetcher){
+ const app=new Hono<{Bindings:Env}>();
+ app.use('*',async(c,next)=>{
+  if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
+  await next();
+ });
+ // Enrollment codes are generated at the edge; V2 device credentials
+ // are generated and retained by clients before a mutating request.
+ app.post('/enrollment',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const {name}=parsed(z.object({name:z.string().trim().min(1).max(128)}).strict(),await readJson(c.req.raw,4096));
+  const token=issueToken('nxe_');
+  const result=backendReply(z.object({expires_at:z.iso.datetime({offset:true})}),await db.v2Rpc('issue_enrollment',{p_owner:owner.id,p_hash:await sha256(token),p_name:name}));
+  return c.json({token,...result},201);
+ });
+ app.post('/devices/enroll',async c=>{
+  const body=parsed(z.object({enrollment_token:z.string().regex(/^nxe_[a-f0-9]{64}$/),device_id:z.uuid(),credential_hash:credentialHash,name:z.string().max(128).optional(),model:z.string().max(128).optional()}).strict(),await readJson(c.req.raw,4096));
+  const result=backendReply(z.object({device_id:z.uuid()}).strict(),await new Database(c.env,fetcher).v2Rpc('enroll_device',{p_hash:await sha256(body.enrollment_token),p_token_hash:body.credential_hash,p_device:body.device_id}));
+  if(result.device_id!==body.device_id)throw new ApiError(503,'invalid_backend_response');
+  return c.json({device_id:body.device_id,protocol_version:2},201);
+ });
+ app.get('/devices/:id/credential-status',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  return c.json(backendReply(z.object({revision:credentialRevision,revoked:z.boolean()}).strict(),await db.v2Rpc('credential_status',{p_owner:owner.id,p_device:device})));
+ });
+ app.get('/devices/:id/registration-status',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  return c.json(backendReply(z.object({daily_used:z.number().int().min(0).max(64),daily_limit:z.literal(64),
+   lifetime_used:z.number().int().min(0).max(32768),lifetime_limit:z.literal(32768),next_day_at:z.iso.datetime({offset:true}),
+   storage_status:z.enum(['available','unavailable','hard_limit']),revoked:z.boolean()}).strict(),
+   await db.v2Rpc('registration_status',{p_owner:owner.id,p_device:device})));
+ });
+ app.post('/devices/:id/rotate',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({expected_revision:credentialRevision,credential_hash:credentialHash}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({ok:z.literal(true),revision:credentialRevision}).strict(),await db.v2Rpc('change_credential_cas',{p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_new_hash:body.credential_hash}));
+  if(BigInt(reply.revision)!==BigInt(body.expected_revision)+1n)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.post('/devices/:id/revoke',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({expected_revision:credentialRevision}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.object({ok:z.literal(true),revision:credentialRevision}).strict(),await db.v2Rpc('change_credential_cas',{p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_new_hash:null}));
+  if(BigInt(reply.revision)!==BigInt(body.expected_revision)+1n)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.put('/devices/:id/alert-rule',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const rule=parsed(z.object({metric:z.enum(['cpu','memory','temperature']),enabled:z.boolean(),threshold:z.number().min(0).max(200),hysteresis:z.number().min(0).max(50),duration_s:z.number().int().min(0).max(3600),max_gap_s:z.number().int().min(10).max(600)}).strict().refine(r=>r.hysteresis<=r.threshold&&(r.metric==='temperature'||r.threshold<=100)),await readJson(c.req.raw,4096));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('set_alert_rule',{p_owner:owner.id,p_device:device,p_metric:rule.metric,p_enabled:rule.enabled,p_threshold:rule.threshold,p_hysteresis:rule.hysteresis,p_duration:rule.duration_s,p_gap:rule.max_gap_s})));
+ });
+ app.post('/devices/:id/alerts/:alertId/ack',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('ack_alert',{p_owner:owner.id,p_device:parsed(z.uuid(),c.req.param('id')),p_id:parsed(z.uuid(),c.req.param('alertId'))})));
+ });
+ app.post('/credential-check',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const {device_id}=parsed(z.object({device_id:z.uuid()}).strict(),await readJson(c.req.raw,4096));
+  return c.json(backendReply(z.object({ok:z.literal(true),protocol_version:z.literal(2)}),await new Database(c.env,fetcher).v2Rpc('check_credential',{p_hash:await sha256(token),p_device:device_id})));
+ });
+ app.post('/registration-challenge',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const body=parsed(registration,await readJson(c.req.raw,4096));
+  return c.json(backendReply(z.object({challenge:z.uuid()}).strict(),await new Database(c.env,fetcher).v2Rpc('prepare_registration',{
+   p_token_hash:await sha256(token),p_device:body.device_id,p_boot:body.boot_id,p_producer:body.producer_id,p_uptime_ms:body.uptime_ms,
+  })));
+ });
+ app.post('/register',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const body=parsed(registration.extend({challenge:z.uuid()}),await readJson(c.req.raw,4096));
+  const result=await new Database(c.env,fetcher).v2Rpc('confirm_registration',{
+   p_token_hash:await sha256(token),p_device:body.device_id,p_boot:body.boot_id,
+   p_producer:body.producer_id,p_uptime_ms:body.uptime_ms,p_challenge:body.challenge,
+  });
+  return c.json({schema_version:2,...backendReply(registrationReply,result)});
+ });
+ // Recovery never infers noncommit from an HTTP failure. The database
+ // serializes the explicit fence against any late original request.
+ app.post('/recover-batch',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const body=parsed(z.object({schema_version:z.literal(2),device_id:z.uuid().transform(v=>v.toLowerCase()),boot_id:z.uuid().transform(v=>v.toLowerCase()),producer_id:z.uuid().transform(v=>v.toLowerCase()),batch_id:z.uuid().transform(v=>v.toLowerCase())}).strict(),await readJson(c.req.raw,4096));
+  const reply=backendReply(z.union([receipt,z.object({schema_version:z.literal(2),device_id:z.uuid(),batch_id:z.uuid(),abandoned:z.literal(true)}).strict()]),await new Database(c.env,fetcher).v2Rpc('recover_batch',{
+   p_token_hash:await sha256(token),p_device:body.device_id,p_boot:body.boot_id,p_producer:body.producer_id,p_batch_id:body.batch_id,
+  }));
+  if(reply.device_id!==body.device_id||reply.batch_id!==body.batch_id)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.post('/telemetry',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const body=parsed(batchV2Schema,await readJson(c.req.raw,MAX_BODY_BYTES,true));
+  // Preserve typed counter strings; only rich collector details are redacted.
+  for(const item of body.items)if(item.detail!==undefined){
+   item.detail=sanitizeCollectorDetail(item.stream,item.detail);
+   if((item.stream==='logs'||item.stream==='critical')&&jsonStorageBytes(item)>eventStreams[item.stream].maxItemBytes)
+    item.detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget'};
+  }
+  // Redaction can expand JSON. Enforce all limits on the actual RPC object.
+  let expandedBytes=jsonStorageBytes(body);
+  if(expandedBytes>MAX_BODY_BYTES){
+   // Prefer the greatest byte savings; stable order for equal savings.
+   // Exact per-item JSONB spacing estimates are additive here because
+   // the item count and array/object boundaries do not change.
+   const candidates=body.items.flatMap(item=>{
+    if(item.stream!=='logs'&&item.stream!=='critical')return [];
+    const detail={...item.detail,message:'[message omitted: byte budget]',message_omitted:'byte_budget' as const};
+    const saved=jsonStorageBytes(item)-jsonStorageBytes({...item,detail});
+    return saved>0?[{item,detail,saved}]:[];
+   }).sort((a,b)=>b.saved-a.saved);
+   for(const {item,detail,saved} of candidates){
+    item.detail=detail;expandedBytes-=saved;
+    if(expandedBytes<=MAX_BODY_BYTES)break;
+   }
+  }
+  const canonical=parsed(batchV2Schema,body);
+  const result=await new Database(c.env,fetcher).v2Rpc('ingest',{
+   p_token_hash:await sha256(token),p_batch:canonical,
+  });
+  return c.json(verifyReceipt(canonical,result));
+ });
+ const kind=diagnosticKind;const job=diagnosticJob;
+ app.post('/diagnostic-poll',async c=>{
+  const token=deviceToken(c.req.header('Authorization'));
+  const body=parsed(registration,await readJson(c.req.raw,4096));
+  const result=await new Database(c.env,fetcher).v2Rpc('poll_diagnostic',{
+   p_token_hash:await sha256(token),p_device:body.device_id,p_boot:body.boot_id,
+   p_producer:body.producer_id,p_uptime_ms:body.uptime_ms,
+  });
+  return c.json(backendReply(z.object({request:job.nullable()}).strict(),result));
+ });
+ app.post('/devices/:id/diagnostic-requests',async c=>{
+  const db=new Database(c.env,fetcher);
+  const owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({id:z.uuid(),kind}).strict(),await readJson(c.req.raw,4096));
+  const result=await db.v2Rpc('request_diagnostic',{p_owner:owner.id,p_device:device,p_id:body.id,p_kind:body.kind});
+  const created=backendReply(job,result);
+  if(created.id!==body.id||created.kind!==body.kind)throw new ApiError(503,'invalid_backend_response');
+  return c.json(created);
+ });
+ app.get('/devices/:id/diagnostic-requests',async c=>{
+  const token=bearer(c.req.header('Authorization'));
+  if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const result=await new Database(c.env,fetcher).v2Rpc('diagnostic_status',{p_device:device},token);
+  return c.json({requests:backendReply(diagnosticRequests,result)});
+ });
+ app.post('/devices/:id/diagnostic-requests/:requestId/cancel',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('cancel_diagnostic',{
+   p_owner:owner.id,p_device:parsed(z.uuid(),c.req.param('id')),p_id:parsed(z.uuid(),c.req.param('requestId')),
+  })));
+ });
+ app.get('/devices/:id/diagnostic-requests/:requestId',async c=>{
+  const token=bearer(c.req.header('Authorization'));
+  if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');
+  const device=parsed(z.uuid(),c.req.param('id')),id=parsed(z.uuid(),c.req.param('requestId'));
+  const result=backendReply(diagnosticResult,await new Database(c.env,fetcher).v2Rpc('diagnostic_result',{p_device:device,p_id:id},token));
+  if(result&&result.request_id!==id)throw new ApiError(503,'invalid_backend_response');
+  return c.json({result});
+ });
+ // Read under the owner's actual JWT and RLS, not the service role.
+ app.get('/devices/:id/monthly-usage',async c=>{
+  const token=bearer(c.req.header('Authorization'));
+  if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const query=parsed(z.object({
+   mode:z.enum(['calendar_month','billing_cycle']),scope:trafficScopeSchema.optional(),
+   reference:z.iso.datetime({offset:true}).optional(),
+   revision:z.string().regex(/^(0|[1-9][0-9]{0,17})$/).optional(),
+  }).strict(),c.req.query());
+  const result=await new Database(c.env,fetcher).v2Rpc('monthly_usage_summary',{
+   p_device:device,p_mode:query.mode,...(query.scope?{p_scope:query.scope}:{}),...(query.reference?{p_reference:query.reference}:{}),
+   ...(query.revision!==undefined?{p_revision:query.revision}:{}),
+  },token);
+  if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
+  return c.json(result);
+ });
+ app.put('/devices/:id/billing-policy',async c=>{
+  const db=new Database(c.env,fetcher);
+  const owner=await db.user(bearer(c.req.header('Authorization')));
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({
+   expected_revision:z.string().regex(/^(0|[1-9][0-9]{0,17})$/),
+   start_day:z.number().int().min(1).max(31),
+   timezone:z.string().min(1).max(128),quota_gb:z.number().int().min(1).max(100000).nullable().optional(),
+  }).strict(),await readJson(c.req.raw,4096));
+  const result=await db.v2Rpc('set_billing_policy',{
+   p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,...(body.quota_gb!==undefined?{p_quota_gb:body.quota_gb}:{}),
+  });
+  if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
+  return c.json(result);
+ });
+ return app;
+}

@@ -42,6 +42,28 @@ class Collectors(unittest.TestCase):
         self.assertEqual(reports['cpu_code']['rows'][0]['code'],121)
         self.assertEqual(reports['qm']['rows'][1]['index'],8)
 
+    def test_qualcomm_v2_wire_round_trip(self):
+        import re
+        items=[]
+        for kind in ('edma','ppe'):
+            data=(ROOT/'tests/router/fixtures/qualcomm'/f'{kind}.txt').read_text()
+            parts=re.split(r'^--- (\w+) ---\s*$',data,flags=re.M)
+            sources={name:json.loads(self.run_awk(f'{kind}-snapshot.awk',body,source=name))
+                     for name,body in zip(parts[1::2],parts[2::2])}
+            items.append({'stream':'diagnostics','seq':len(items)+1,'policy_revision':1,
+                          'source_ms':20000,'interval_start_ms':None,'observed_at':None,
+                          'status':'valid','detail':{'kind':kind,
+                          'request_id':'11111111-1111-4111-8111-111111111111',
+                          'snapshot':{'started_uptime_s':10,'finished_uptime_s':20,'sources':sources}}})
+        result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+            "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+            "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+            "import {readFileSync} from 'node:fs';"
+            "for(const i of JSON.parse(readFileSync(0,'utf8'))){observationSchema.parse(i);"
+            "observationSchema.parse({...i,detail:sanitizeCollectorDetail(i.stream,i.detail)});}"],
+            input=json.dumps(items),text=True,capture_output=True,cwd=ROOT,timeout=20)
+        self.assertEqual(result.returncode,0,result.stderr)
+
     def test_qualcomm_parsers_reject_malformed_and_prioritize_bounded_errors(self):
         def edma(text):return json.loads(self.run_awk('edma-snapshot.awk',text,source='tx_ring_stats'))
         valid='txdesc[31]:no_desc_avail = 18446744073709551615\ntxdesc[31]:tso_max_seg_exceed = 0\n'
@@ -444,6 +466,39 @@ class Collectors(unittest.TestCase):
             self.assertIsNone(role['interfaces'][0]['rx_delta'])
             self.assertEqual(role['interfaces'][1]['rx_delta'],30)
 
+
+    def test_v2_uplink_projection_preserves_independent_survivors(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'net')
+            def sample(data,failed=0):
+                return json.loads(self.run_awk('network.awk',data,state=state,v2=1,discovery_failed=failed))
+            self.assertEqual(sample('wan0 wan 1 10 100 200\nusb0 usbwan 2 10 300 400\n')['uplinks'],{})
+            both=sample('wan0 wan 1 20 120 230\nusb0 usbwan 2 20 330 440\n')
+            self.assertEqual(both['rx_bytes_delta'],50)
+            self.assertEqual(both['uplinks'],{'wan':{'ifindex':1,'rx_bytes_delta':'20','tx_bytes_delta':'30'},'usbwan':{'ifindex':2,'rx_bytes_delta':'30','tx_bytes_delta':'40'}})
+            missing=sample('wan0 wan 1 30 140 260\n')
+            self.assertIsNone(missing['rx_bytes_delta'])
+            self.assertEqual(missing['uplink_elapsed_s'],10)
+            self.assertEqual(missing['uplinks'],{'wan':both['uplinks']['wan']})
+            failed=sample('wan0 wan 1 40 160 290\n',failed=1)
+            self.assertIsNone(failed['rx_bytes_delta'])
+            self.assertEqual(failed['uplinks'],missing['uplinks'])
+            returned=sample('wan0 wan 1 50 180 320\nusb0 usbwan 2 50 390 500\n')
+            self.assertEqual(returned['uplinks'],missing['uplinks'])
+            self.assertIsNone(returned['rx_bytes_delta'])
+            moved=sample('wan0 usbwan 1 60 200 350\n')
+            self.assertEqual(moved['uplinks'],{})
+            self.assertIsNone(moved['uplink_elapsed_s'])
+            self.assertEqual(sample('wan0 usbwan 1 70 220 380\n')['uplinks']['usbwan']['rx_bytes_delta'],'20')
+            long_gap=sample('wan0 usbwan 1 4000 240 400\n')
+            self.assertEqual(long_gap['uplinks'],{})
+            self.assertIsNone(long_gap['rx_bytes_delta'])
+            # Two interface names with the same index are not independent.
+            sample('wan0 wan 3 4010 100 100\nusb0 usbwan 3 4010 100 100\n')
+            alias=sample('wan0 wan 3 4020 120 120\nusb0 usbwan 3 4020 120 120\n')
+            self.assertEqual(alias['uplinks'],{})
+            self.assertIsNone(alias['rx_bytes_delta'])
+
     def test_benchmark_omits_a_reset_or_changed_uplink_window(self):
         analyze = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[2] / 'benchmarks/analyze-router.py'))['analyze']
         fields = ('uptime_s', 'cpu_total_ticks', 'cpu_idle_ticks', 'mem_available_kb', 'agent_rss_kb', 'queue_disk_kb',
@@ -535,6 +590,45 @@ class Collectors(unittest.TestCase):
             self.assertEqual([g['name'] for g in f['process_groups']],[g['name'] for g in b['process_groups']])
             self.assertTrue(all(not g['members'] for g in b['process_groups']))
 
+    def test_irq_parser_rejects_out_of_range_duplicate_cpu_ids_and_long_actions(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'previous')
+            for header in (' CPU0 CPU00',' CPU0 CPU9999',' CPU00000000000000000001 CPU2'):
+                out=json.loads(self.run_awk('irq-detail.awk',header+'\n101: 1 2 GIC DP_EXT_IRQ\n',state=state,now=20))
+                self.assertEqual(out['irq_rows'],[])
+                self.assertEqual(out['irq_cpu_count'],0)
+            out=json.loads(self.run_awk('irq-detail.awk',' CPU0 CPU2\n101: 1 2 GIC ath11k-'+('x'*130)+'\n102: 3 4 GIC ce1\n',state=state,now=20))
+            self.assertEqual(out['irq_invalid'],1)
+            self.assertEqual([r['irq'] for r in out['irq_rows']],[102])
+            self.assertEqual(out['irq_cpu_ids'],[0,2])
+
+    def test_process_memory_extreme_names_shrink_ranked_subset_without_losing_totals(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);mapping=root/'services';paths=[]
+            mapping.write_text(''.join(f'{pid} svc{pid}{"a"*70} pkg{pid}{"b"*150}\n' for pid in range(100,164)))
+            for pid in range(100,164):
+                name=f'task{pid}'+('c'*70)
+                proc=root/str(pid);proc.mkdir()
+                status=proc/'status';paths.append(str(status))
+                status.write_text(f'Name: {name}\nPid: {pid}\nPPid: 1\nVmRSS: {pid*1000000} kB\n')
+                (proc/'stat').write_text(f'{pid} ({name}) S '+' '.join(['0']*18+['100'])+'\n')
+                (proc/'smaps_rollup').write_text(f'Pss: {pid*500000} kB\n')
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def read(*options):
+                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(LIB/'process-memory.awk'),str(mapping),*paths],text=True)
+            full=json.loads(read('-v','summary_only=1'))
+            self.assertGreater(len(json.dumps(full,separators=(',',':')).encode()),10500)
+            for budget in (10500,5000,1000):
+                raw=read('-v',f'max_bytes={budget}')
+                self.assertLessEqual(len(raw.encode()),budget)
+                result=json.loads(raw);a=result['process_accounting'];groups=result['process_groups']
+                self.assertEqual(a,full['process_accounting'])
+                self.assertEqual(sum(g['count'] for g in groups)+result['process_group_omitted_count'],a['scanned'])
+                self.assertEqual(sum(g['rss_kb'] for g in groups)+result['process_group_omitted_rss_kb'],a['rss_kb'])
+                self.assertEqual(sum(g['pss_kb'] or 0 for g in groups)+result['process_group_omitted_pss_kb'],a['measured_pss_kb'])
+                self.assertEqual([g['name'] for g in groups],[g['name'] for g in full['process_groups'][:len(groups)]])
+            self.assertEqual(len(json.loads(read('-v','max_bytes=1000'))['process_groups']),0)
+
     def test_sparse_admission_checks_timestamp_and_exact_expanded_cost(self):
         def check(data,key='stamp',uptime=10):
             return self.run_awk('sparse-admission.awk',data+'\n',key=key,uptime=uptime).strip()
@@ -557,6 +651,35 @@ class Collectors(unittest.TestCase):
             self.assertEqual(set(a['running_dependencies']),{'package-b-1.0-r1','package-c-1.0-r1'})
             self.assertEqual(a['unresolved_references'],1)
             self.assertFalse(a['limited'])
+
+    def test_package_graph_retains_bounded_subset_at_worst_case_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            names=['pkg'+str(i).zfill(2)+'x'*72 for i in range(24)]
+            version='v'+'a'*78
+            installed=root/'installed';services=root/'services'
+            installed.write_text(''.join(f'P:{name}\nV:{version}\nD:{" ".join(n for n in names if n!=name)}\n\n' for name in names))
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            rows=[f'{i+1} x {name}-{version}\n' for i,name in enumerate(names)]
+            services.write_text(''.join(rows))
+            cmd=args+['-f',str(LIB/'package-dependencies.awk'),str(installed),str(services)]
+            raw=subprocess.check_output(cmd,text=True)
+            services.write_text(''.join(reversed(rows)))
+            self.assertEqual(subprocess.check_output(cmd,text=True),raw)
+            data=json.loads(raw)
+            self.assertLessEqual(len(raw.encode()),10500)
+            self.assertGreater(len(data['package_dependencies']),0)
+            self.assertGreater(data['package_dependency_omitted'],0)
+            self.assertEqual(len(data['package_dependencies'])+data['package_dependency_omitted'],24)
+            self.assertTrue(all(r['limited'] for r in data['package_dependencies']))
+            item={'stream':'structural','seq':1,'policy_revision':1,'source_ms':10000,'interval_start_ms':None,'observed_at':None,'status':'valid','detail':{'kind':'package_dependencies','payload':data}}
+            result=subprocess.run(['node','--import','tsx','--input-type=module','-e',
+                "import {observationSchema} from './packages/shared/src/v2/wire.ts';"
+                "import {sanitizeCollectorDetail} from './packages/shared/src/v2/collector-detail.ts';"
+                "import {readFileSync} from 'node:fs';const i=observationSchema.parse(JSON.parse(readFileSync(0,'utf8')));"
+                "observationSchema.parse({...i,detail:sanitizeCollectorDetail(i.stream,i.detail)});"],
+                input=json.dumps(item),text=True,capture_output=True,cwd=ROOT,timeout=20)
+            self.assertEqual(result.returncode,0,result.stderr)
 
     def test_sqm_config_allowlisted_baseline_zero_and_unknown(self):
         fixture="""sqm.@queue[0]=queue
@@ -665,6 +788,21 @@ sqm.unrelated.interface='secret'
             self.assertNotIn('private-name',json.dumps(second))
             self.assertNotIn('0001:',json.dumps(second))
 
+    def test_irq_extreme_rows_fit_combined_payload_budget(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'irq')
+            header=' '.join('CPU%d'%i for i in range(8))+'\n'
+            def fixture(n):
+                return header+''.join(f'{i+1}: '+(' '.join([str(n)]*8))+' GIC ath11k_'+'x'*120+'\n' for i in range(24))
+            first=json.loads(self.run_awk('irq-detail.awk',fixture(100000000000000),state=state,now=10))
+            pathlib.Path(state+'.new').replace(state)
+            second=json.loads(self.run_awk('irq-detail.awk',fixture(999999999999999),state=state,now=40))
+            for result in (first,second):
+                self.assertGreater(result['irq_omitted'],0)
+                self.assertEqual(len(result['irq_rows'])+result['irq_omitted'],24)
+                self.assertLessEqual(len(json.dumps(result).encode()),8100)
+            self.assertTrue(all(row['delta']==[899999999999999]*8 for row in second['irq_rows']))
+
     def test_irq_cpu_identity_and_invalid_row_never_reuses_counts(self):
         with tempfile.TemporaryDirectory() as d:
             state=str(pathlib.Path(d)/'irq')
@@ -740,6 +878,28 @@ sqm.unrelated.interface='secret'
         self.assertNotIn('aa:bb', rows[0]['message'])
         self.assertEqual(rows[0]['severity'], 3)
 
+    def test_logs_redact_bare_credentials_and_sensitive_service_names(self):
+        prefix='Wed Nov 25 10:00:00 2026 daemon.err '
+        key='nxd_'+'a'*64
+        code='nxe_'+'b'*64
+        jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature'
+        data=''.join(prefix+line+'\n' for line in [
+            'test: '+key,
+            'test: '+code,
+            'test: '+jwt,
+            key+': failed',
+            '192.0.2.25: failed',
+            'test: psk=wifi-credential',
+        ])
+        for addresses in (0,1):
+            raw=self.run_awk('logs.awk',data,uptime=10,threshold=7,addresses=addresses)
+            self.assertNotIn(key,raw)
+            self.assertNotIn(code,raw)
+            self.assertNotIn(jwt,raw)
+            self.assertNotIn('wifi-credential',raw)
+            if not addresses:self.assertNotIn('192.0.2.25',raw)
+            self.assertEqual(sum(json.loads(row)['count'] for row in raw.splitlines()),6)
+
     def test_log_json_escapes_and_ipv6_redaction(self):
         line = 'Wed Nov 25 10:00:00 2026 daemon.err test: peer 2001:db8::42 says "failed" at C:\\tmp\\name\n'
         row = json.loads(self.run_awk('logs.awk', line, uptime=10, threshold=7, budget=100))
@@ -767,6 +927,48 @@ sqm.unrelated.interface='secret'
                     self.assertTrue(marker.exists())
                     subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION=action,stratum=stratum),check=True)
                     self.assertFalse(marker.exists())
+                    self.assertFalse(pathlib.Path(str(marker)+".v2").exists())
+
+
+    def test_ntp_proof_epoch_refresh_step_and_reboot_binding(self):
+        hook=ROOT/'openwrt/nicx-telemetry/files/etc/hotplug.d/ntp/90-nicx-telemetry'
+        with tempfile.TemporaryDirectory() as directory:
+            marker=pathlib.Path(directory)/'sync-marker'
+            proof=pathlib.Path(str(marker)+'.v2')
+            script=hook.read_text().replace('/tmp/nicx-telemetry-clock-synced',str(marker))
+            shell=[os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['sh']
+            def fire(action):
+                subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION=action,stratum='3'),check=True)
+                return proof.read_text().split()
+            a=fire('stratum')
+            self.assertEqual(a[0],pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+            self.assertEqual(fire('periodic')[1],a[1])
+            self.assertNotEqual(fire('step')[1],a[1])
+            current=proof.read_text().split()
+            proof.write_text('other '+' '.join(current[1:])+'\n')
+            self.assertNotEqual(fire('periodic')[1],current[1])
+
+
+    def test_ntp_proof_periodic_refresh_rotates_after_staleness_or_wall_step(self):
+        hook=ROOT/'openwrt/nicx-telemetry/files/etc/hotplug.d/ntp/90-nicx-telemetry'
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory)
+            marker=root/'sync-marker';proof=root/'sync-marker.v2'
+            script=hook.read_text().replace('/tmp/nicx-telemetry-clock-synced',str(marker)).replace('/proc/uptime',str(root/'uptime')).replace('date +%s','cat "'+str(root/'wall')+'"')
+            shell=[os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['sh']
+            def fire(mono,wall,action='periodic'):
+                (root/'uptime').write_text(str(mono)+' 0\n')
+                (root/'wall').write_text(str(wall)+'\n')
+                subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION=action,stratum='3'),check=True)
+                return proof.read_text().split()[1]
+            epoch=fire(100,1800000100)
+            self.assertEqual(fire(700,1800000700),epoch)
+            stale=fire(2501,1800002501)
+            self.assertNotEqual(stale,epoch)
+            stepped=fire(2511,1800002600)
+            self.assertNotEqual(stepped,stale)
+            self.assertEqual(fire(2521,1800002610),stepped)
+            self.assertNotEqual(fire(2522,1800002611,'step'),stepped)
 
     def test_stream_rechecks_clock_before_every_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:

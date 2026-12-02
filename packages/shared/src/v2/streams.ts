@@ -12,7 +12,7 @@ export const streams = {
   cpu: {sampleS:10,publishS:60,minSampleS:5,maxSampleS:300,maxPoints:12,maxItemBytes:4096,priority:'core',source:'proc_stat',retentionDays:3},
   memory: {sampleS:10,publishS:60,minSampleS:5,maxSampleS:300,maxPoints:12,maxItemBytes:1024,priority:'core',source:'meminfo',retentionDays:3},
   traffic: {sampleS:10,publishS:60,minSampleS:5,maxSampleS:300,maxPoints:12,maxItemBytes:4096,priority:'accounting',source:'network',retentionDays:3},
-  pressure: {sampleS:30,publishS:60,minSampleS:15,maxSampleS:900,maxPoints:12,maxItemBytes:4096,priority:'core',source:'pressure_vmstat_softnet',retentionDays:3},
+  pressure: {sampleS:30,publishS:60,minSampleS:15,maxSampleS:900,maxPoints:12,maxItemBytes:8192,priority:'core',source:'pressure_vmstat_softnet',retentionDays:3},
   temperature: {sampleS:30,publishS:60,minSampleS:10,maxSampleS:900,maxPoints:12,maxItemBytes:2048,priority:'normal',source:'thermal',retentionDays:3},
   connectivity: {sampleS:30,publishS:60,minSampleS:15,maxSampleS:900,maxPoints:12,maxItemBytes:4096,priority:'core',source:'probes',retentionDays:3},
   wifi: {sampleS:30,publishS:120,minSampleS:30,maxSampleS:900,maxPoints:8,maxItemBytes:12288,priority:'normal',source:'wireless',retentionDays:3},
@@ -37,11 +37,21 @@ export const balanced = Object.fromEntries(Object.entries(streams).map(([id,d])=
 ])) as Record<StreamId,SchedulePolicy>;
 
 export const eventStreams = {
-  structural: {heartbeatS:1800,priority:'normal'},
-  logs: {publishS:60,priority:'normal'},
-  critical: {publishS:15,priority:'critical'},
-  diagnostics: {priority:'optional'},
+  structural: {heartbeatS:1800,priority:'normal',maxPoints:8,maxItemBytes:16384},
+  logs: {publishS:60,priority:'normal',maxPoints:100,maxItemBytes:2048},
+  critical: {publishS:15,priority:'critical',maxPoints:16,maxItemBytes:2048},
+  diagnostics: {priority:'optional',maxPoints:2,maxItemBytes:16384},
 } as const;
+
+export const allStreams={...streams,...eventStreams};
+export type ObservationStreamId=keyof typeof allStreams;
+
+// Persisted protocol codes; never derive these from presentation order.
+export const streamCodes={
+ cpu:1,memory:2,traffic:3,pressure:4,temperature:5,connectivity:6,wifi:7,sqm:8,cake_tins:9,
+ process_cpu:10,process_memory:11,conntrack:12,routing:13,services:14,hardware:15,filesystem:16,
+ agent_health:17,structural:18,logs:19,critical:20,diagnostics:21,
+} as const satisfies Record<ObservationStreamId,number>;
 
 function integer(n:number,min:number,max:number):boolean {
   return Number.isSafeInteger(n)&&n>=min&&n<=max;

@@ -11,14 +11,17 @@
     "dev": "pnpm --filter @nicx/dashboard dev --host 127.0.0.1",
     "dev:worker": "pnpm --filter @nicx/worker dev",
     "test": "vitest run",
-    "test:v2": "vitest run tests/shared/v2-streams.test.ts && node --test tests/database/v2-foundation.test.mjs",
+    "test:v2": "vitest run tests/shared/v2-*.test.ts tests/worker/v2-*.test.ts apps/dashboard/src/components/V2*.test.tsx && pnpm test:v2:database",
+    "test:v2:database": "node --test tests/database/v2-*.test.mjs",
+    "test:v2:postgres": "python3 tests/database/v2-postgres-races.py",
     "test:router": "python3 -m unittest discover -s tests/router -v",
     "test:database": "node tests/database/integration.test.mjs && node tests/database/schema.test.mjs",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm --filter @nicx/dashboard build && pnpm --filter @nicx/worker build",
     "estimate": "node --import tsx scripts/estimate.ts",
     "preflight": "node --import tsx scripts/preflight.mjs",
-    "test:browser": "playwright test -c tests/browser/playwright.config.ts"
+    "test:browser": "playwright test -c tests/browser/playwright.config.ts",
+    "test:browser:v2": "playwright test -c tests/browser/playwright-v2.config.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

@@ -1,0 +1,286 @@
+import {describe,it,expect} from 'vitest';
+import {batchV2Schema,observationSchema} from '../../packages/shared/src/v2/wire';
+const id='11111111-1111-4111-8111-111111111111';
+const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:0,observed_at:null,status:'valid'};
+const traffic={...base,stream:'traffic',values:{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}};
+const batch={schema_version:2,device_id:id,boot_id:id,producer_id:id,batch_id:id,sent_uptime_ms:60000,items:[traffic]};
+describe('V2 observation envelope',()=>{
+ it('preserves exact unsigned counter strings and independent identities',()=>{
+  expect(batchV2Schema.parse({...batch,items:[traffic,{...base,stream:'cpu',values:{cpu_pct:0,load1:0}}]}).items[0]).toEqual(traffic);
+ });
+ it('rejects invalid unsigned counter values and noncanonical encodings',()=>{
+  for(const value of ['18446744073709551616','00','-1',9007199254740992])
+   expect(observationSchema.safeParse({...traffic,values:{...traffic.values,rx_bytes_delta:value}}).success).toBe(false);
+ });
+ it('rejects fabricated counter intervals, duplicate IDs and future source timestamps',()=>{
+  expect(observationSchema.safeParse({...traffic,interval_start_ms:null}).success).toBe(false);
+  expect(batchV2Schema.safeParse({...batch,items:[traffic,traffic]}).success).toBe(false);
+  expect(batchV2Schema.safeParse({...batch,sent_uptime_ms:9999}).success).toBe(false);
+ });
+ it('distinguishes missing measurements from zero and rejects foreign typed fields',()=>{
+  expect(observationSchema.safeParse({...traffic,status:'unavailable'}).success).toBe(false);
+  expect(observationSchema.safeParse({...traffic,status:'unavailable',values:{rx_bytes_delta:null,tx_bytes_delta:null}}).success).toBe(true);
+  expect(observationSchema.safeParse({...base,stream:'cpu',values:{cpu_pct:0,load1:0,temp_c:10}}).success).toBe(false);
+  expect(observationSchema.safeParse({...base,stream:'memory',values:{mem_total_kb:null,mem_available_kb:1}}).success).toBe(false);
+ });
+ it('bounds per-stream points, detail bytes and unknown fields',()=>{
+  expect(batchV2Schema.safeParse({...batch,items:Array.from({length:13},(_,i)=>({...traffic,seq:i}))}).success).toBe(false);
+  const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'界'.repeat(700)}};
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,message:'界'.repeat(10)}}).success).toBe(true);
+  const oversized=observationSchema.safeParse(log);expect(oversized.success).toBe(false);
+  if(!oversized.success)expect(oversized.error.issues.some(i=>/byte/i.test(i.message))).toBe(true);
+  expect(batchV2Schema.safeParse({...batch,unexpected:true}).success).toBe(false);
+ });
+});
+
+it('admits bounded event classes and rejects invalid severity, state kind and event intervals',()=>{
+ const common={...base,interval_start_ms:null};
+ const log={...common,stream:'logs',detail:{severity:5,service:'kernel',message:'hello'}};
+ const critical={...log,stream:'critical',detail:{...log.detail,severity:2}};
+ const structural={...common,stream:'structural',detail:{kind:'timezone',payload:{zone:'Asia/Kolkata'}}};
+ const diagnostic={...common,stream:'diagnostics',detail:{kind:'edma',request_id:id,snapshot:{status:'unavailable_or_oversize'}}};
+ expect(batchV2Schema.safeParse({...batch,items:[log,critical,structural,diagnostic]}).success).toBe(true);
+ for(const bad of [{...critical,detail:log.detail},{...structural,detail:{kind:'unknown',payload:{}}},{...diagnostic,interval_start_ms:0},{...log,status:'skipped'}])
+  expect(observationSchema.safeParse(bad).success).toBe(false);
+});
+
+import {coverageStreams,agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
+import {readFileSync} from 'node:fs';
+const coverageDetail={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
+it('validates typed coverage snapshots and rejects unknown keys, negative and inconsistent counts',()=>{
+ const health={...base,stream:'agent_health',interval_start_ms:null,status:'partial',detail:coverageDetail};
+ expect(observationSchema.safeParse(health).success).toBe(true);
+ for(const detail of [
+  {local_loss_count:0},
+  {...coverageDetail,local_loss_count:0},
+  {...coverageDetail,coverage:{version:1,streams:{arbitrary:[2,1,3,0,4,1]}}},
+  {...coverageDetail,coverage:{version:1,streams:{traffic:[2,-1,3,0,4,1]}}},
+  {...coverageDetail,coverage:{version:1,streams:{traffic:[2,1,3,0,4,1,1]}}},
+  {...coverageDetail,hostname:'private'},
+ ])expect(observationSchema.safeParse({...health,detail}).success).toBe(false);
+});
+it('keeps native ledger streams aligned with wire and bounds the saturated snapshot',()=>{
+ const awk=readFileSync(new URL('../../openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-coverage.awk',import.meta.url),'utf8');
+ expect(awk.match(/count=split\("([^"]+)"/)?.[1].split(' ')).toEqual(coverageStreams);
+ const max=999999999,detail={...coverageDetail,coverage:{version:1,streams:Object.fromEntries(coverageStreams.map(s=>[s,Array(6).fill(max)]))},local_loss_count:max,skipped_slots:max,server_rejected_count:max};
+ expect(agentCoverageSchema.safeParse(detail).success).toBe(true);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_slow_streams:['wifi','hardware'],uncertain_fast_streams:['traffic','cpu']}).success).toBe(true);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_fast_streams:['wifi']}).success).toBe(false);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_fast_streams:['traffic','traffic']}).success).toBe(false);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_slow_streams:['wifi','wifi']}).success).toBe(false);
+ expect(agentCoverageSchema.safeParse({...detail,uncertain_slow_streams:['traffic']}).success).toBe(false);
+ expect(observationSchema.safeParse({...base,stream:'agent_health',interval_start_ms:null,status:'partial',detail}).success).toBe(true);
+});
+
+it('validates independent uplink counters and exact aggregate equality without coercing strings',()=>{
+ const wan={ifindex:1,rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'};
+ const usbwan={ifindex:2,rx_bytes_delta:'0',tx_bytes_delta:'0'};
+ const good={...traffic,detail:{uplinks:{wan,usbwan}}};
+ expect(observationSchema.safeParse(good).success).toBe(true);
+ const partial={...good,status:'partial',values:{rx_bytes_delta:null,tx_bytes_delta:null},detail:{uplinks:{wan}}};
+ expect(observationSchema.safeParse(partial).success).toBe(true);
+ for(const bad of [
+  {...good,values:{...good.values,rx_bytes_delta:'not-an-integer'}},
+  {...good,detail:{uplinks:{wan:{...wan,ifindex:0}}}},
+  {...partial,interval_start_ms:null},
+  {...partial,status:'unavailable'},
+  {...good,detail:{uplinks:{wan,usbwan:{...usbwan,ifindex:1}}}},
+  {...good,detail:{uplinks:{wan,usbwan:{...usbwan,rx_bytes_delta:'1'}}}},
+  {...good,detail:{uplinks:{wan:{...wan,rx_bytes_delta:'00'}}}},
+  {...good,detail:{uplinks:{wan:{...wan,rx_bytes_delta:'18446744073709551616'}}}},
+  {...good,detail:{uplinks:{lan:wan}}},
+  {...good,detail:{uplinks:{}}},
+ ])expect(observationSchema.safeParse(bad).success).toBe(false);
+});
+
+it('validates clock provenance shape while permitting downgrade of stale evidence',()=>{
+ const clock_proof={start_epoch:id,end_epoch:id,start_sync_ms:0,end_sync_ms:0};
+ expect(observationSchema.safeParse({...traffic,detail:{clock_proof}}).success).toBe(true);
+ expect(observationSchema.safeParse({...traffic,detail:{clock_proof:null}}).success).toBe(true);
+ expect(observationSchema.safeParse({...traffic,detail:{clock_proof:{...clock_proof,end_sync_ms:10001}}}).success).toBe(true);
+ for(const proof of [{...clock_proof,start_epoch:'invalid'},{...clock_proof,start_sync_ms:-1},{...clock_proof,end_sync_ms:'10000'},{...clock_proof,extra:true}])
+  expect(observationSchema.safeParse({...traffic,detail:{clock_proof:proof}}).success).toBe(false);
+});
+
+import {wallCoverageSchema} from '../../packages/shared/src/v2/billing';
+it('validates wall coverage as exact nonnegative integer durations with reconciled gaps',()=>{
+ const v={elapsed_ms:'100000',rx_observed_wall_ms:'75000',tx_observed_wall_ms:'100000',rx_unconfirmed_ms:'25000',tx_unconfirmed_ms:'0',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ expect(wallCoverageSchema.safeParse(v).success).toBe(true);
+ for(const bad of [{...v,rx_observed_wall_ms:'100001'},{...v,tx_unconfirmed_ms:'1'},{...v,elapsed_ms:'invalid'},{...v,rx_observed_wall_ms:'-1'},{...v,tx_unconfirmed_ms:0},{...v,extra:true}])
+  expect(wallCoverageSchema.safeParse(bad).success).toBe(false);
+});
+
+import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
+it('requires pseudonymous Wi-Fi clients and fixed collector shapes',()=>{
+ const radio={name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45,rx_bytes:'18446744073709551615'}],survey:{}};
+ const item={...base,stream:'wifi',interval_start_ms:null,status:'partial',detail:{wifi:{available:true,radios:[radio]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const extra of [{ssid:'private'}, {client_id:'aa:bb:cc:dd:ee:ff'}, {rx_bytes:123}]){
+  expect(observationSchema.safeParse({...item,detail:{...item.detail,wifi:{available:true,radios:[{...radio,clients:[{...radio.clients[0],...extra}]}]}}}).success).toBe(false);
+ }
+ const unavailable={...item,detail:{wifi:{available:false,radios:[]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(unavailable).success).toBe(false);
+ expect(observationSchema.safeParse({...unavailable,status:'unavailable'}).success).toBe(true);
+});
+it('distinguishes disabled probes, unavailable sources and valid zero counts',()=>{
+ const item=(stream:string,status:string,detail:unknown)=>({...base,stream,interval_start_ms:null,status,detail});
+ const disabled={connectivity:{reason:'optional probes disabled'},connectivity_uptime_s:10};
+ expect(observationSchema.safeParse(item('connectivity','skipped',disabled)).success).toBe(true);
+ expect(observationSchema.safeParse(item('connectivity','valid',disabled)).success).toBe(false);
+ const f={firewall:{conntrack_count:0,conntrack_max:null,flow_offloading:null,flow_offloading_hw:null},source_uptime_s:10};
+ expect(observationSchema.safeParse(item('conntrack','partial',f)).success).toBe(true);
+ expect(observationSchema.safeParse(item('conntrack','valid',f)).success).toBe(false);
+ const fs={storage:{tmp:{total_kb:100,used_kb:10,available_kb:90}},source_uptime_s:10};
+ expect(observationSchema.safeParse(item('filesystem','partial',fs)).success).toBe(true);
+ expect(observationSchema.safeParse(item('filesystem','valid',fs)).success).toBe(false);
+ expect(observationSchema.safeParse(item('process_cpu','partial',{processes_cpu:[{name:'task',pid:1,cpu_pct:50,cmdline:'private'}],processes_uptime_s:10})).success).toBe(false);
+ for(const stream of ['wifi','filesystem','agent_health','process_cpu','hardware']){
+  expect(observationSchema.safeParse(item(stream,'unavailable',{collection_failure:true})).success).toBe(true);
+  expect(observationSchema.safeParse(item(stream,'valid',{collection_failure:true})).success).toBe(false);
+ }
+});
+it('removes address keys recursively and preserves typed log timestamps',()=>{
+ const d={nested:{'192.168.1.2':1,'aa:bb:cc:dd:ee:ff':2,wifiPsk:'fixture',cookie:'fixture', ['nxe_'+'a'.repeat(64)]:1,ok:'safe'}};
+ expect(sanitizeCollectorDetail('hardware',d)).toEqual({nested:{ok:'safe'}});
+ const event={severity:5,service:'kernel',message:'client 192.168.1.2',first_at:'2026-12-01T08:00:20Z',last_at:'2026-12-01T08:00:25Z'};
+ const cleaned=sanitizeCollectorDetail('logs',event);
+ expect(cleaned).toEqual({...event,message:'client [ip]'});
+ expect(observationSchema.safeParse({...base,stream:'logs',interval_start_ms:null,detail:cleaned}).success).toBe(true);
+});
+
+it('validates rich queue, service, routing and process projections without private source fields',()=>{
+ const item=(stream:string,detail:unknown,status='partial')=>({...base,stream,interval_start_ms:null,status,detail});
+ const q={qdiscs:null,qdisc_status:'oversize',qdisc_uptime_s:10};
+ expect(observationSchema.safeParse(item('sqm',q,'unavailable')).success).toBe(true);
+ expect(observationSchema.safeParse(item('sqm',q)).success).toBe(false);
+ const tin={cake_tins:{queues:[{interface:'wan0',handle:'1:',tins:[{name:'Voice',bytes:'0',avg_delay_ms:0}]}],queue_count:1,reported_count:1},cake_tins_uptime_s:10};
+ expect(observationSchema.safeParse(item('cake_tins',tin)).success).toBe(true);
+ expect(observationSchema.safeParse(item('cake_tins',{...tin,cake_tins:{...tin.cake_tins,reported_count:2}})).success).toBe(false);
+ const route={routing_status:{status:'observed',total_interfaces:1,rows:[{interface:'wan',protocol:'dhcp',up:true}]},routing_status_uptime_s:10};
+ expect(observationSchema.safeParse(item('routing',route)).success).toBe(true);
+ expect(observationSchema.safeParse(item('routing',{...route,routing_status:{...route.routing_status,rows:[{...route.routing_status.rows[0],address:'192.168.0.1'}]}})).success).toBe(false);
+ const services={services:{dnsmasq:true,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats:{status:'observed',queries:100,blocked_filtering:0,requested_window_s:3600,blocked_pct:0}};
+ expect(observationSchema.safeParse(item('services',services)).success).toBe(true);
+ expect(observationSchema.safeParse(item('services',{...services,adguard_stats:{...services.adguard_stats,top_queries:['private.example']}})).success).toBe(false);
+ const failed={process_accounting:{reason:'scan timed out or unavailable'},process_groups:[],processes:[],processes_uptime_s:10};
+ expect(observationSchema.safeParse(item('process_memory',failed,'unavailable')).success).toBe(true);
+ expect(observationSchema.safeParse(item('process_memory',failed)).success).toBe(false);
+});
+
+it('validates pressure baseline, directional CPU identity and fixed kernel projections',()=>{
+ const item=(stream:string,detail:unknown,status='partial')=>({...base,stream,interval_start_ms:null,status,detail});
+ const m={uptime_s:10,window_s:null,vm:[{name:'pgfault',total:100,delta:null,per_s:null}],slab:{total_kb:100,reclaimable_kb:20,unreclaimable_kb:80,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:0,free_kb:0},psi:[],zram:[]};
+ const core={cpu:3,processed_delta:null,dropped_delta:null,time_squeeze_delta:null,received_rps_delta:null,flow_limit_delta:null,backlog:0,input_queue:0,process_queue:0};
+ const t={uptime_s:11,window_s:null,cores:[core],softirq:[],invalid_rows:0,omitted_rows:0};
+ const p={memory_activity:m,softnet:t,source_uptime_s:12};
+ expect(observationSchema.safeParse(item('pressure',p)).success).toBe(true);
+ expect(observationSchema.safeParse(item('pressure',{...p,softnet:{...t,cores:[core,core]}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('pressure',{...p,memory_activity:{...m,vm:[{...m.vm[0],delta:1}]}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('pressure',{...p,memory_activity:{...m,psi:[{resource:'cpu',scope:'full',avg10:0,avg60:0,avg300:0,total_usec:0,delta_usec:null,interval_pct:null}]}})).success).toBe(false);
+ const missing={uptime_s:10,window_s:null,reason:'unavailable_or_timeout'};
+ expect(observationSchema.safeParse(item('pressure',{memory_activity:missing,softnet:{...missing,cores:[]},source_uptime_s:10},'unavailable')).success).toBe(true);
+ const irq={irq:100,action:'DP_EXT_IRQ-1',counts:['200','0'],delta:[10,0]};
+ const h={hardware:{irq_rows:[irq],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:10,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10};
+ expect(observationSchema.safeParse(item('hardware',h)).success).toBe(true);
+ expect(observationSchema.safeParse(item('hardware',{...h,hardware:{...h.hardware,irq_rows:[{...irq,counts:['200']}]}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('hardware',{...h,private_key:'secret'})).success).toBe(false);
+ expect(observationSchema.safeParse(item('hardware',{...h,steering:{irqs:[],queues:[{interface:'eth0',queue:'rx-0',rps_cpus:'f'}],queue_files_seen:1,queue_files_reported:1},steering_uptime_s:10})).success).toBe(true);
+ expect(observationSchema.safeParse(item('hardware',{collection_failure:true,reason:'byte_budget'},'unavailable')).success).toBe(true);
+});
+
+it('rejects arbitrary core detail and private cadence/timezone payloads',()=>{
+ const memory={...base,stream:'memory',interval_start_ms:null,values:{mem_total_kb:1000,mem_available_kb:300},detail:{mem_total_kb:1000,mem_available_kb:300,slab_kb:50}};
+ expect(observationSchema.safeParse(memory).success).toBe(true);
+ expect(observationSchema.safeParse({...memory,detail:{...memory.detail,hostname:'private'}}).success).toBe(false);
+ expect(observationSchema.safeParse({...base,stream:'temperature',values:{temp_c:40},detail:{address:'private'}}).success).toBe(false);
+ const iface={name:'eth0',role:'wan',rx_bytes:'18446744073709551615',tx_bytes:'0',rx_delta:0,tx_delta:0,elapsed_s:10,reset:false};
+ expect(observationSchema.safeParse({...traffic,detail:{interfaces:[iface]}}).success).toBe(true);
+ expect(observationSchema.safeParse({...traffic,detail:{interfaces:[{...iface,mac:'aa:bb:cc:dd:ee:ff'}]}}).success).toBe(false);
+ const state={...base,stream:'structural',interval_start_ms:null,detail:{kind:'cadence',payload:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:0}}}}};
+ expect(observationSchema.safeParse(state).success).toBe(true);
+ expect(observationSchema.safeParse({...state,detail:{...state.detail,payload:{...state.detail.payload,secret:'private'}}}).success).toBe(false);
+ expect(observationSchema.safeParse({...state,detail:{kind:'timezone',payload:{zone:'Asia/Kolkata',hostname:'private'}}}).success).toBe(false);
+});
+
+it('enforces bounded structural inventory, capabilities and dependency metadata',()=>{
+ const item=(kind:string,payload:unknown)=>({...base,stream:'structural',interval_start_ms:null,detail:{kind,payload}});
+ const inv={agent_version:'1.2.0',model:'JIDU',kernel:'6.18.65',version:'SNAPSHOT',revision:'r1',target:'qualcommax/be1',description:'OpenWrt',kernel_config:{PSI:'y'}};
+ expect(observationSchema.safeParse(item('inventory',inv)).success).toBe(true);
+ expect(observationSchema.safeParse(item('inventory',{...inv,serial_number:'secret'})).success).toBe(false);
+ expect(observationSchema.safeParse(item('inventory',{...inv,kernel_config:{UNKNOWN:'y'}})).success).toBe(false);
+ const dep={package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:1,unresolved_references:0,limited:false}],package_dependency_omitted:0};
+ expect(observationSchema.safeParse(item('package_dependencies',dep)).success).toBe(true);
+ expect(observationSchema.safeParse(item('package_dependencies',{...dep,configuration:'private'})).success).toBe(false);
+ const sqm={sqm_config:{queue_count:1,reported_count:1,queues:[{section:'@queue[0]',interface:'wan',enabled:true,ingress_kbps:27000,egress_kbps:26000,qdisc:'cake',script:'piece_of_cake.qos'}]},sqm_config_status:'observed'};
+ expect(observationSchema.safeParse(item('sqm_config',sqm)).success).toBe(true);
+ expect(observationSchema.safeParse(item('sqm_config',{...sqm,sqm_config_status:'unavailable'})).success).toBe(false);
+});
+
+it('accepts only source-matched bounded Qualcomm diagnostic projections',()=>{
+ const good={...base,stream:'diagnostics',interval_start_ms:null,detail:{kind:'edma',request_id:id,snapshot:{started_uptime_s:1,finished_uptime_s:2,sources:{
+ rx_ring_stats:{status:'observed',total_rows:1,rows:[{scope:'rxfill',index:4,counters:{alloc_failed:'18446744073709551615',page_alloc_failed:'0'}}]},
+ tx_ring_stats:{status:'unavailable',rows:[]},err_stats:{status:'unavailable',rows:[]}}}}};
+ expect(observationSchema.safeParse(good).success).toBe(true);
+ const bad=structuredClone(good);bad.detail.snapshot.sources.rx_ring_stats.rows[0].counters.alloc_failed='192.168.0.1';
+ expect(observationSchema.safeParse(bad).success).toBe(false);
+ for(const change of [{scope:'txdesc'},{index:256},{counters:{alloc_failed:'0',secret:'1'}},{counters:{alloc_failed:'0'}}]){
+  const v=structuredClone(good);
+  Object.assign(v.detail.snapshot.sources.rx_ring_stats.rows[0],change);
+  expect(observationSchema.safeParse(v).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...good,detail:{...good.detail,kind:'system'}}).success).toBe(false);
+ expect(observationSchema.safeParse({...good,detail:{...good.detail,snapshot:{raw:'private config'}}}).success).toBe(false);
+ const system={...good,detail:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10}}};
+ expect(observationSchema.safeParse(system).success).toBe(true);
+});
+
+it('requires partial quality for budget-omitted core details',()=>{
+ const cpu={...base,stream:'cpu',status:'partial',values:{cpu_pct:25,load1:1},detail:{detail_omitted:'byte_budget'}};
+ expect(observationSchema.safeParse(cpu).success).toBe(true);
+ expect(observationSchema.safeParse({...cpu,status:'valid'}).success).toBe(false);
+ const memory={...base,stream:'memory',interval_start_ms:null,status:'partial',values:{mem_total_kb:1000,mem_available_kb:0},detail:{detail_omitted:'byte_budget'}};
+ expect(observationSchema.safeParse(memory).success).toBe(true);
+ expect(observationSchema.safeParse({...memory,status:'valid'}).success).toBe(false);
+ expect(observationSchema.safeParse({...cpu,detail:{detail_omitted:'byte_budget',secret:'private'}}).success).toBe(false);
+});
+
+it('rejects contradictory task CPU coverage and distinguishes absent baselines',()=>{
+ const detail={processes_cpu:[],processes_uptime_s:10,process_cpu_coverage:{status:'baseline_unavailable',scanned:3,matched:0,active:0,reported:0,limited:false}};
+ const item={...base,stream:'process_cpu',interval_start_ms:null,status:'unavailable',detail};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ expect(observationSchema.safeParse({...item,status:'valid'}).success).toBe(false);
+ const zero={...item,status:'partial',detail:{...detail,process_cpu_coverage:{...detail.process_cpu_coverage,status:'observed',matched:3}}};
+ expect(observationSchema.safeParse(zero).success).toBe(true);
+ expect(observationSchema.safeParse({...zero,detail:{...zero.detail,process_cpu_coverage:{...zero.detail.process_cpu_coverage,active:4}}}).success).toBe(false);
+});
+
+it('retains typed inventory metadata while bounding descriptive redaction expansion',()=>{
+ const payload={agent_version:'1.2.0',model:'JIDU',kernel:'6.18.65',version:'SNAPSHOT',revision:'r1',target:'qualcommax/be1',
+  description:'password=x '.repeat(22),kernel_config:{PSI:'y'},source_commit:'a'.repeat(40)};
+ const item={...base,stream:'structural',interval_start_ms:null,detail:{kind:'inventory',payload}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ const cleaned=sanitizeCollectorDetail('structural',item.detail);
+ expect(observationSchema.safeParse({...item,detail:cleaned}).success).toBe(true);
+ expect(cleaned.payload).toMatchObject({description:'[description omitted after redaction]',source_commit:payload.source_commit,kernel_config:{PSI:'y'}});
+});
+
+it('rejects PostgreSQL-incompatible log text but preserves valid Unicode',()=>{
+ const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'Hello 😀 नमस्ते'}};
+ expect(observationSchema.parse(log)).toEqual(log);
+ for(const text of ['a\u0000b','\uD800','\uDC00']){
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,message:text}}).success).toBe(false);
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,service:text}}).success).toBe(false);
+ }
+});
+it('canonicalizes UUID identity before persistence',()=>{
+ const upper='AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+ const result=batchV2Schema.parse({...batch,device_id:upper,boot_id:upper,producer_id:upper,batch_id:upper});
+ expect([result.device_id,result.boot_id,result.producer_id,result.batch_id]).toEqual(Array(4).fill(upper.toLowerCase()));
+});
+
+it('accepts bounded flow-limit inventory from the router collector',()=>{
+ const payload={agent_version:'1.0.0',model:'fixture',kernel:'6.18',version:'fixture',revision:'fixture',target:'fixture',description:'fixture',kernel_config:{PSI:'y',NET_FLOW_LIMIT:'y'}};
+ const item={...base,stream:'structural',interval_start_ms:null,detail:{kind:'inventory',payload}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ expect(observationSchema.safeParse({...item,detail:{...item.detail,payload:{...payload,kernel_config:{...payload.kernel_config,UNEXPECTED:'y'}}}}).success).toBe(false);
+});

@@ -11,7 +11,7 @@ permissions:
 jobs:
   verify:
     name: Required repository checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -24,10 +24,26 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: python3 -B -m unittest discover -s scripts/tests -v
-      - run: pnpm preflight && pnpm test && pnpm typecheck
-      - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev
-      - run: sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
-      - run: echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
+      - name: Check project configuration
+        run: pnpm preflight
+      - name: Check native Preview configuration
+        run: python3 -B scripts/preview-config.py --check
+      - name: Run application unit tests
+        run: pnpm test
+      - name: Check TypeScript
+        run: pnpm typecheck
+      - name: V2 embedded database tests
+        run: pnpm test:v2:database
+      - name: Prepare router test tools
+        run: |
+          set -euo pipefail
+          packages=(busybox-static libjson-c-dev)
+          if ! cmake --help | grep -F -- '--install' >/dev/null; then
+            packages+=(cmake)
+          fi
+          bash scripts/install-ci-test-packages.sh "${packages[@]}"
+          sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
+          echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
       - run: pnpm test:router
         env:
           NICX_BUSYBOX: /usr/bin/busybox
@@ -37,19 +53,43 @@ jobs:
       - run: pnpm test:database
         env:
           NICX_AGENT_SAMPLE: ${{ runner.temp }}/nicx-agent-fixture.json
-      - run: pnpm exec playwright install --with-deps chromium
+      - name: Install native PostgreSQL test binaries
+        run: |
+          set -euo pipefail
+          pg_bin=/usr/lib/postgresql/16/bin
+          if [[ -x $pg_bin/initdb && -x $pg_bin/pg_ctl && -x $pg_bin/psql &&
+                -r /usr/share/postgresql/16/postgres.bki ]] &&
+             "$pg_bin/postgres" --version | grep -E '^postgres \(PostgreSQL\) 16\.'; then
+            exit 0
+          fi
+          bash scripts/install-ci-test-packages.sh postgresql-16 postgresql-client-16
+      - name: V2 native transaction races (private socket-only fixture)
+        run: |
+          set -eu
+          "$NICX_PG_BIN/postgres" --version
+          pnpm test:v2:postgres
+        env:
+          NICX_PG_BIN: /usr/lib/postgresql/16/bin
+          NICX_PG_SHARE: /usr/share/postgresql/16
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
       - run: pnpm test:browser
-      - run: pnpm build
+      - name: V2 browser and accessibility fixture
+        run: pnpm test:browser:v2
+      - name: Build V2 and default release artifacts
+        run: |
+          set -euo pipefail
+          # The workspace typecheck already checked both applications.
+          VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard exec vite build
+          pnpm --filter @nicx/dashboard exec vite build
+          pnpm --filter @nicx/worker build
         env:
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_SUPABASE_ANON_KEY: local-test-public-key
       - name: Check native Preview isolation
         run: |
           set -euo pipefail
-          python3 -B scripts/preview-config.py --check
-          pnpm --filter @nicx/worker exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/preview-source"
           mkdir "$RUNNER_TEMP/preview-bundle"
-          cp "$RUNNER_TEMP/preview-source/index.js" "$RUNNER_TEMP/preview-bundle/worker.js"
+          cp apps/worker/dist/index.js "$RUNNER_TEMP/preview-bundle/worker.js"
           cp -a apps/dashboard/dist "$RUNNER_TEMP/preview-bundle/dashboard"
           python3 -B scripts/preview-config.py --bundle "$RUNNER_TEMP/preview-bundle" --output "$RUNNER_TEMP/preview-wrangler.json"
           pnpm --filter @nicx/worker exec wrangler deploy --config "$RUNNER_TEMP/preview-wrangler.json" --dry-run --outdir "$RUNNER_TEMP/preview-worker"

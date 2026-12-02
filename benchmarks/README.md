@@ -294,3 +294,113 @@ CPU/interface JSONB blocks 30,998,528 bytes; thirty-sample readable blocks
 memory marker is unchanged. Gzip variants are smaller but need decode
 machinery. Local projection and point timings are not complete RPC/ingest
 or hosted performance. No live mutations, migrations or new dependencies.
+
+### Scoped V2 accounting
+
+Run the existing compact ingestion benchmark with --uplinks=0, 1 or 2
+to compare aggregate-only, WAN and dual-uplink projections without
+changing the collection schedule. Example:
+node --import tsx benchmarks/benchmark-v2-ingest.ts 120 <native-fixture.json> --compact --uplinks=2
+Use isolated sequential runs and sufficiently long churn/maintenance
+cycles for a capacity or latency claim. The two-hour checkpoint
+preserves request and observation counts but is not a steady-state test.
+
+### V2 native wall-coverage allocation
+
+Use the same NICX_PG_BIN, optional NICX_PG_SHARE and LD_LIBRARY_PATH
+as the native PostgreSQL tests, then run:
+
+    python3 benchmarks/benchmark-v2-coverage.py
+
+The harness creates a private temporary socket-only cluster. It inserts
+400 days of synthetic quarter-hour buckets across all three scopes for
+empty, contiguous and 16-fragment coverage. Reports table/index
+allocation after vacuum/analyze and median owner query timings including
+psql startup. It does not measure a deployed database, ingest churn,
+WAL, or whole-project free-tier capacity.
+
+### V2 native billing WAL and vacuum
+
+Use the native PostgreSQL test environment (NICX_PG_BIN, NICX_PG_SHARE
+if needed, LD_LIBRARY_PATH) and run:
+
+    python3 benchmarks/benchmark-v2-billing-wal.py 360
+
+The harness creates a disposable socket-only cluster and performs a
+combined-only and a three-scope billing workload with real transaction
+commits. Reports WAL generated and ledger relation allocation before
+and after ordinary vacuum. Historical timestamps simulate six hours;
+actual runtime is much shorter. The harness does not exercise the full
+Worker/ingest/rollup workload or measure provider capacity.
+
+## V2 dashboard initial overview import closure
+
+Run python3 benchmarks/benchmark-v2-dashboard-bundle.py b2ce85e with
+pinned dependencies installed. Use a trusted local baseline commit with
+identical shared package, lockfile and root/dashboard dependency config.
+Build baseline from a temporary archive and current dashboard source
+using identical synthetic API settings. Sum each unique JavaScript
+asset in the Vite manifest's static entry, authenticated-workspace and
+initial V2-overview import closure; gzip each separately at level 6.
+Temporary builds are cleaned automatically, no hosted connection.
+
+At 6586c96, baseline 723,381 raw/213,734 gzip bytes vs candidate
+559,964 raw/166,292 gzip bytes, saving 163,417 raw/47,442 gzip bytes.
+The 22.2% compressed JS improvement measures cold static code closure,
+not browser cache, CSS, complete site size, network throughput, or CDN
+egress. Chart chunk warning remains. Browser fixture test independently
+verifies lazy module loading and structural read counts.
+
+## Native V2 mixed ingest and retention churn
+
+With the native PostgreSQL and router fixture prerequisites from
+docs/v2-handoff.md, generate a synthetic sample using
+tests/router/export_sample.py. Run:
+
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/agent.json --minutes 360 --baseline e695fa1
+
+The benchmark reuses a disposable socket-only native PostgreSQL cluster,
+generates identical validated/redacted periodic and event batches for
+both schemas, and uses three historical 4/2/0-day boot cohorts for one
+device. Each upload commits separately. It resets synthetic minute
+rate windows and ages receipt timestamps explicitly, verifies exact
+replay and pruned identity rejection, scoped byte and rollup sums,
+reclaim convergence, retained slot visibility and owner history reads.
+It reports heap/index/TOAST allocation, WAL generated/retained, vacuum
+and query timings. Optional trusted baseline is SQL-only from a local
+Git commit; no hosted database URL or real credentials are accepted.
+Use --minutes 10 for a smoke run, 360 for this measured comparison,
+and --uplinks 1 or 2. No diagnostic request workload in this benchmark.
+
+At 10b0865, using the earlier synthetic native fixture with SHA256
+5d3e949781b0e23092e450f4ea1e3dbcfb9641c65d0340e0f840c0f1da863eb1,
+PostgreSQL 18.6: each variant 43,167 observations, 1,080 uploads,
+26,241,288 serialized bytes. First-cohort unreferenced detail slots
+13,284 -> 0 (7,542,943 logical JSON bytes); block relation allocation
+1,826,816 -> 319,488 bytes after vacuum. Final all V2 relations
+18,767,872 -> 17,244,160 bytes (8.1% reduction), generated WAL
+58,101,528 -> 58,408,544 bytes (+0.53%), first reclaim elapsed
+244.274 -> 287.980 ms including psql, final-cohort ingest p95
+14.521 -> 14.480 ms. Retained WAL segments 83,886,080 bytes in both.
+See progress for owner query timings and exact byte totals. WAL
+includes fixture resets/aging. Actual provider storage, long-term
+steady-state quota, real multi-day soak and full 400-day mixed
+retention are not established. Regenerated fixtures may differ.
+
+## Native V2 registration metadata ceiling
+
+    python3 benchmarks/benchmark-v2-registration-capacity.py
+
+Use native prerequisites from docs/v2-handoff.md. Disposable socket-only
+cluster, one synthetic device, 32,768 distinct boot/producer identities
+and 21 watermarks/producer (688,128). Bulk fixture insertion is not
+normal admission; VACUUM ANALYZE then measure actual relation+index
+allocation, status/limit lookup and known retry. No live credentials
+or DB URL. At 66a1034, PostgreSQL 18.6: 7,634,944 producer bytes,
+4,521,984 boot-anchor bytes, 64,872,448 watermark bytes, total
+77,029,376 bytes (73.46 MiB); initial 90,112 bytes. Build/vacuum
+2.864s. Nine runs each, median incl psql: owner status 4.226 ms
+initial/5.868 ms ceiling, cap lookup 5.579 ms, known retry 4.595 ms.
+Guard denies next identity, existing active retry succeeds. Not
+representative long-term churn, other relations, actual hosted
+quota or multi-device headroom.

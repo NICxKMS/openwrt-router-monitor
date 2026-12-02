@@ -1,0 +1,107 @@
+
+// @vitest-environment jsdom
+import {afterEach,describe,it,expect,vi} from 'vitest';
+import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import {V2MonthlyUsage,decimalGB,reportedHours} from './V2MonthlyUsage';
+import {ownerApi} from '../lib/client';
+vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
+const device='00000000-0000-4000-8000-000000000001';
+const usage={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:'10000000',tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null}};
+const summary=(mode:string)=>({mode,start_date:mode==='calendar_month'?'2026-11-01':'2026-11-08',end_date:mode==='calendar_month'?'2026-12-01':'2026-12-08',start_at:mode==='calendar_month'?'2026-10-31T18:30:00Z':'2026-11-07T18:30:00Z',end_at:mode==='calendar_month'?'2026-11-30T18:30:00Z':'2026-12-07T18:30:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',current:usage,previous:usage});
+afterEach(()=>{cleanup();localStorage.clear();vi.resetAllMocks();});
+describe('V2 monthly usage card',()=>{
+ it('preserves exact integer arithmetic and nulls',()=>{
+  expect(decimalGB('18446744073709551615')).toBe('18,44,67,44,073.71 GB');
+  expect(decimalGB(null)).toBe('—');
+  expect(decimalGB('0')).toBe('0.00 GB');
+ });
+ it('switches modes without saving policy, and navigates using the pinned revision',async()=>{
+  vi.mocked(ownerApi).mockImplementation(async(path)=>{const params=new URLSearchParams(path.split('?')[1]);const current=summary(params.get('mode')==='billing_cycle'?'billing_cycle':'calendar_month');return params.get('reference')==='2026-11-07T18:29:59.999Z'&&params.get('revision')==='1'?{...current,start_date:'2026-10-08',end_date:'2026-11-08',start_at:'2026-10-07T18:30:00Z',end_at:'2026-11-07T18:30:00Z',previous_start_date:'2026-09-08'}:current;});
+  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+  await screen.findByText(/2026-11-01 → 2026-12-01/);
+  fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
+  await screen.findByText(/2026-11-08 → 2026-12-08/);
+  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
+  await screen.findByText(/2026-10-08 → 2026-11-08 \(end exclusive\)/);
+  const params=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)?.[0].split('?')[1]);
+  expect(params.get('revision')).toBe('1');expect(params.get('reference')).toBe('2026-11-07T18:29:59.999Z');
+ });
+ it('saves a revisioned custom day and timezone separately',async()=>{
+  vi.mocked(ownerApi).mockImplementation(async(path)=>path.endsWith('/billing-policy')?{revision:'2'}:summary('calendar_month'));
+  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Edit billing settings'}));
+  fireEvent.change(screen.getByLabelText('Billing start day'),{target:{value:'15'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+  await waitFor(()=>expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/'+device+'/billing-policy',{expected_revision:'1',start_day:15,timezone:'Asia/Kolkata'},'PUT'));
+ });
+});
+
+it('preserves interval metadata without implying complete wall-clock coverage',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'0',rx_count:120,tx_count:0}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('2.0 h');
+ expect(screen.getByText('0.0 h')).toBeTruthy();
+ expect(screen.getByText('120 intervals')).toBeTruthy();
+ expect(screen.getByText(/not verified uptime or a completeness percentage/)).toBeTruthy();
+ expect(reportedHours(undefined)).toBe('Not reported');
+ expect(reportedHours('10000')).toBe('<0.1 h');
+});
+
+it('switches independent uplink ledgers without adding totals or applying combined quota',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const scope=new URLSearchParams(path.split('?')[1]).get('scope')??'combined';
+  return {...summary('billing_cycle'),scope,quota_gb:1000,current:scope==='usbwan'?{...usage,rx_bytes_exact:null,tx_bytes_exact:null}:usage};
+ });
+ localStorage.setItem('nicx-v2-usage:'+device,'billing_cycle');
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText(/ISP quota:/);
+ fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ await screen.findByText(/No exactly attributed observations for this uplink/);
+ expect(screen.queryByText(/ISP quota:/)).toBeNull();
+ expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan');
+ expect(screen.getByText(/never add them to the combined total/)).toBeTruthy();
+});
+
+it('reports clock-uncertain retained duration separately from selected period usage',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,unallocated_all_retained:{rx_bytes:'20000000',tx_bytes:'0',rx_reported_interval_ms:'3600000',tx_reported_interval_ms:'10000'}}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ const notice=await screen.findByText(/Clock-uncertain bytes across all retained periods/);
+ expect(notice.textContent).toContain('download 1.0 h, upload <0.1 h');
+ expect(notice.textContent).toContain('not a gap count for this period');
+});
+
+it('shows unique coverage independently of bytes and excludes future time from the denominator',async()=>{
+ const wall={elapsed_ms:'100000',rx_observed_wall_ms:'75000',tx_observed_wall_ms:'99999',rx_unconfirmed_ms:'25000',tx_unconfirmed_ms:'1',rx_fragment_limit:true,tx_fragment_limit:false,retention_limited:true};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:wall}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('Download: 75.00% of elapsed wall time reported');
+ expect(screen.getByText('Upload: 99.99% of elapsed wall time reported')).toBeTruthy();
+ expect(screen.getByText(/Future time is excluded/)).toBeTruthy();
+ expect(screen.getByText(/fragmented coverage exceeded/)).toBeTruthy();
+ expect(screen.getByText(/extends beyond the billing retention window/)).toBeTruthy();
+ expect(screen.getByText(/not verified uptime or proof of billing completeness/)).toBeTruthy();
+});
+it('does not show a percentage when the period has no elapsed time',async()=>{
+ const wall={elapsed_ms:'0',rx_observed_wall_ms:'0',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'0',tx_unconfirmed_ms:'0',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:wall}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('No elapsed time in this period.');
+ expect(screen.queryByLabelText('Download reported wall-time coverage')).toBeNull();
+});
+
+it('retains rejected billing draft and original revision',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{if(path.endsWith('/billing-policy'))throw Object.assign(new Error('Rejected timezone'),{status:400});return summary('calendar_month');});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Edit billing settings'}));
+ fireEvent.change(screen.getByLabelText('Billing start day'),{target:{value:'15'}});
+ fireEvent.change(screen.getByLabelText('Billing timezone'),{target:{value:'Invalid/Zone'}});
+ fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+ await screen.findByRole('alert');
+ expect((screen.getByLabelText('Billing start day') as HTMLInputElement).value).toBe('15');
+ expect((screen.getByLabelText('Billing timezone') as HTMLInputElement).value).toBe('Invalid/Zone');
+ expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[2]==='GET')).toHaveLength(1);
+ fireEvent.change(screen.getByLabelText('Billing timezone'),{target:{value:'Asia/Kolkata'}});
+ fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+ await waitFor(()=>expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/'+device+'/billing-policy',{expected_revision:'1',start_day:15,timezone:'Asia/Kolkata'},'PUT'));
+});

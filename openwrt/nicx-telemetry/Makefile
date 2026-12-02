@@ -32,7 +32,7 @@ define Package/nicx-telemetry/install
 	printf '%s\n' '$(PKG_VERSION)-r$(PKG_RELEASE)' > $(1)/usr/lib/nicx-telemetry/version
 	$(INSTALL_DIR) $(1)/etc/nicx-telemetry
 	chmod 700 $(1)/etc/nicx-telemetry
-	chmod 755 $(1)/etc/init.d/nicx-telemetry $(1)/usr/libexec/rpcd/nicx.telemetry $(1)/usr/lib/nicx-telemetry/agent.sh
+	chmod 755 $(1)/etc/init.d/nicx-telemetry $(1)/usr/libexec/rpcd/nicx.telemetry $(1)/usr/lib/nicx-telemetry/agent.sh $(1)/usr/lib/nicx-telemetry/agent-v2.sh
 endef
 
 $(eval $(call BuildPackage,nicx-telemetry))

@@ -1,0 +1,245 @@
+import {z} from 'zod';
+import {redact,sanitizeJson,sensitiveDetailKey} from '../index';
+
+// Fixed collector shapes: no arbitrary names, SSIDs, addresses, DNS
+// targets, command lines or private application response bodies.
+const n=z.number().finite().nonnegative();
+const count=n.int().max(Number.MAX_SAFE_INTEGER);
+const nullableCount=count.nullable();
+const pct=n.max(100);
+const signed=z.number().finite().min(-200).max(0);
+const uint=z.string().regex(/^(0|[1-9][0-9]{0,19})$/).refine(v=>v.length<20||v<='18446744073709551615');
+const iface=z.string().regex(/^[A-Za-z0-9_.:-]{1,15}$/).refine(v=>v!=='.'&&v!=='..'&&redact(v)===v);
+const obj=<T extends z.ZodRawShape>(shape:T)=>z.object(shape).strict();
+const client=obj({
+ client_id:z.string().regex(/^[a-f0-9]{32}$/),signal_dbm:signed.optional(),
+ rx_bytes:uint.optional(),tx_bytes:uint.optional(),tx_retries:uint.optional(),tx_failed:uint.optional(),
+ rx_rate_mbps:n.optional(),tx_rate_mbps:n.optional(),connected_s:uint.optional(),
+ rx_phy:z.string().max(128).optional(),tx_phy:z.string().max(128).optional(),interval_s:n.positive().optional(),
+ rx_bytes_delta:uint.optional(),tx_bytes_delta:uint.optional(),tx_retries_delta:uint.optional(),tx_failed_delta:uint.optional(),
+});
+const radio=obj({
+ name:iface,stations_available:z.boolean(),stations:count.optional(),signal_samples:count.optional(),
+ frequency:count.optional(),width_mhz:count.optional(),signal_avg_dbm:signed.optional(),
+ clients:z.array(client).max(24),survey:obj({active_ms:uint.optional(),busy_ms:uint.optional(),frequency:count.optional(),noise_dbm:signed.optional(),window_s:n.positive().optional(),interval_busy_pct:pct.optional()}),
+});
+const wifi=obj({wifi:obj({available:z.boolean(),radios:z.array(radio).max(4),interfaces_complete:z.boolean().optional(),country:z.string().regex(/^[A-Z]{2}$/).optional(),phy_detail_limit:count.optional(),phy_detail_reported:count.optional(),client_detail_omitted:z.literal('byte_budget').optional()}),wifi_uptime_s:n}).superRefine((v,c)=>{
+ const w=v.wifi,phy=w.radios.reduce((sum,r)=>sum+r.clients.filter(c=>c.rx_phy!==undefined||c.tx_phy!==undefined).length,0);
+ if((w.phy_detail_reported!==undefined&&w.phy_detail_reported!==phy)||(w.phy_detail_limit!==undefined&&phy>w.phy_detail_limit)||(w.client_detail_omitted&&(w.phy_detail_reported!==0||w.radios.some(r=>r.clients.length>0)))||(!w.available&&w.radios.length>0)||w.radios.reduce((a,r)=>a+r.clients.length,0)>24||w.radios.some(r=>!r.stations_available&&(r.stations!==undefined||r.clients.length>0)||r.stations!==undefined&&r.clients.length>r.stations))
+  c.addIssue({code:'custom',message:'Inconsistent Wi-Fi availability'});
+});
+const probe=obj({observation_uptime_s:n,available:z.boolean(),reachable:z.boolean().optional(),packets_sent:count.optional(),packets_received:count.optional(),loss_pct:pct.optional(),latency_ms:n.optional(),jitter_ms:n.optional(),reason:z.literal('probe_failed_or_incomplete').optional()}).superRefine((v,c)=>{
+ if((!v.available&&[v.reachable,v.packets_sent,v.packets_received,v.loss_pct,v.latency_ms,v.jitter_ms].some(x=>x!==undefined))||(v.available&&v.reachable===undefined)||(v.packets_received!==undefined&&(v.packets_sent===undefined||v.packets_received>v.packets_sent)))
+ c.addIssue({code:'custom',message:'Inconsistent probe availability'});
+});
+const connectivity=obj({connectivity:obj({ipv4:probe.optional(),ipv6:probe.optional(),gateway:probe.optional(),dns:probe.optional(),reason:z.literal('optional probes disabled').optional(),interpretation:z.literal('Reachability hints; ICMP may be filtered; DNS includes local caching; spread is max minus min of two successful replies.').optional()}),connectivity_uptime_s:n});
+const process_cpu=obj({processes_cpu:z.array(obj({name:z.string().min(1).max(64),pid:count.positive(),cpu_pct:pct})).max(8),processes_uptime_s:n,process_cpu_coverage:obj({
+ status:z.enum(['baseline_unavailable','no_comparable_tasks','observed']),scanned:count.max(512),matched:count.max(512),active:count.max(512),reported:count.max(8),limited:z.boolean(),
+}).optional()}).superRefine((v,c)=>{
+ const p=v.process_cpu_coverage;
+ if(p&&(p.matched>p.scanned||p.active>p.matched||p.reported!==Math.min(8,p.active)||p.reported!==v.processes_cpu.length||(p.status==='observed')!==(p.matched>0)))
+  c.addIssue({code:'custom',message:'Inconsistent task CPU coverage'});
+});
+const conntrack=obj({firewall:obj({conntrack_count:nullableCount,conntrack_max:nullableCount,flow_offloading:z.boolean().nullable(),flow_offloading_hw:z.boolean().nullable()}),source_uptime_s:n});
+const volume=obj({total_kb:count,used_kb:count,available_kb:count}).superRefine((v,c)=>{
+ if(v.used_kb>v.total_kb||v.available_kb>v.total_kb)c.addIssue({code:'custom',message:'Invalid filesystem total'});
+});
+const filesystem=obj({storage:obj({overlay:volume.optional(),tmp:volume.optional()}),source_uptime_s:n});
+// Rich projections emitted by the existing read-only OpenWrt collectors.
+const handle=z.string().regex(/^[0-9a-fA-F]{1,8}:$/);
+const logicalName=z.string().regex(/^[A-Za-z0-9_.:-]{1,32}$/).refine(v=>v!=='.'&&v!=='..'&&redact(v)===v);
+const taskName=z.string().regex(/^[A-Za-z0-9_.:+@-]{1,80}$/).refine(v=>redact(v)===v);
+const packageName=z.string().regex(/^[A-Za-z0-9_.:+@~-]{1,160}$/).refine(v=>redact(v)===v);
+const counter=uint.nullable();
+const qdisc=obj({
+ kind:z.enum(['cake','fq_codel']),interface:logicalName,handle,attachment:z.enum(['root','parent','unknown']),
+ bytes:uint,packets:uint,drops:counter,overlimits:counter,requeues:counter,backlog_bytes:counter,
+ backlog_packets:counter,ecn_marks:counter,bandwidth_bps:nullableCount,
+ rate_mode:z.enum(['unknown','limited','unlimited','kernel_autorate_ingress']),
+ capacity_estimate_bps:nullableCount,max_tin_avg_delay_ms:n.nullable(),max_tin_peak_delay_ms:n.nullable(),
+});
+const sqm=obj({qdiscs:z.array(qdisc).max(12).nullable(),qdisc_status:z.enum(['unavailable','query_failed','observed','oversize']),qdisc_uptime_s:n}).superRefine((v,c)=>{
+ if((v.qdisc_status==='observed')!==(v.qdiscs!==null))c.addIssue({code:'custom',message:'Inconsistent qdisc availability'});
+});
+const tin=obj({name:z.enum(['Bulk','Best Effort','Video','Voice','Tin 0','Tin 1','Tin 2','Tin 3','Tin 4','Tin 5','Tin 6','Tin 7']),packets:counter.optional(),bytes:counter.optional(),drops:counter.optional(),ecn_marks:counter.optional(),avg_delay_ms:n.nullable().optional(),peak_delay_ms:n.nullable().optional()});
+const cake_tins=obj({cake_tins:obj({queues:z.array(obj({interface:iface,handle,tins:z.array(tin).min(1).max(8)})).max(4),queue_count:count,reported_count:count}).nullable(),cake_tins_uptime_s:n}).superRefine((v,c)=>{
+ const t=v.cake_tins;if(t&&(t.reported_count!==t.queues.length||t.queue_count<t.reported_count))c.addIssue({code:'custom',message:'Inconsistent queue count'});
+});
+const routeRow=obj({interface:logicalName,protocol:z.enum(['static','dhcp','dhcpv6','pppoe','wireguard','wwan','qmi','mbim','ncm','3g','pptp','l2tp','6in4','6rd','dslite','none','other']),
+ up:z.boolean().optional(),pending:z.boolean().optional(),available:z.boolean().optional(),uptime_s:count.optional(),device:iface.optional(),
+ default_ipv4:z.boolean().optional(),default_ipv6:z.boolean().optional(),handshake_status:z.enum(['observed','unavailable','query_failed']).optional(),
+ peers:count.optional(),peers_ever_handshaken:count.optional(),peers_never_handshaken:count.optional(),peers_recent_handshake:count.optional(),youngest_handshake_age_s:n.optional()});
+const linkRow=obj({interface:iface,rx_errors:uint,rx_dropped:uint,rx_fifo:uint,tx_errors:uint,tx_dropped:uint,tx_fifo:uint,collisions:uint,tx_carrier_errors:uint,device_backed_ethernet:z.boolean().optional(),carrier:z.boolean().optional(),speed_mbps:count.positive().optional(),duplex:z.enum(['full','half']).optional()});
+const routing=obj({routing_status:obj({status:z.enum(['observed','query_failed']),total_interfaces:count,rows:z.array(routeRow).max(12)}),routing_status_uptime_s:n,
+ link_errors:obj({status:z.enum(['observed','query_failed']),total_interfaces:count.optional(),rows:z.array(linkRow).max(12).optional()}).optional(),link_errors_uptime_s:n.optional(),link_errors_omitted:z.literal('combined_byte_budget').optional()}).superRefine((v,c)=>{
+ const r=v.routing_status,l=v.link_errors;
+ if(r.rows.length>r.total_interfaces||(r.status!=='observed'&&(r.rows.length||r.total_interfaces))||(l?.rows&&l.rows.length>(l.total_interfaces??-1))||(l?.status==='query_failed'&&(l.rows!==undefined||l.total_interfaces!==undefined)))
+ c.addIssue({code:'custom',message:'Inconsistent routing availability'});
+});
+const serviceFlag=z.boolean().nullable().optional();
+const services=obj({services:obj({dnsmasq:serviceFlag,odhcpd:serviceFlag,sysntpd:serviceFlag,'https-dns-proxy':serviceFlag,adguardhome:serviceFlag,hostapd:serviceFlag,rpcd:serviceFlag,network:serviceFlag,uhttpd:serviceFlag,firewall:serviceFlag,'adblock-fast':serviceFlag}),
+ service_checks:obj({firewall:z.enum(['nft_unavailable','nft_table_present','nft_query_unknown','nft_table_absent']),'adblock-fast':z.enum(['procd_status_unavailable','procd_status_success','procd_status_stopped','procd_status_failed','procd_status_transition'])}),
+ source_uptime_s:n,adguard_stats:obj({status:z.enum(['disabled','invalid_configuration','query_failed','invalid_response','observed','authentication_required']),queries:count.optional(),blocked_filtering:count.optional(),requested_window_s:z.literal(3600).optional(),blocked_pct:pct.optional(),average_processing_ms:n.optional()}).optional(),adguard_stats_uptime_s:n.optional(),adguard_stats_omitted:z.literal('combined_byte_budget').optional()}).superRefine((v,c)=>{
+ const a=v.adguard_stats;if(!a)return;
+ if(a.status==='observed'?(a.queries===undefined||a.blocked_filtering===undefined||a.blocked_filtering>a.queries||a.requested_window_s!==3600):[a.queries,a.blocked_filtering,a.requested_window_s,a.blocked_pct,a.average_processing_ms].some(x=>x!==undefined))
+ c.addIssue({code:'custom',message:'Inconsistent DNS statistics'});
+});
+const memberFields={pid:count.positive(),ppid:count,name:taskName,rss_kb:nullableCount,pss_kb:nullableCount,uss_kb:nullableCount};
+const group=obj({name:taskName,kind:z.enum(['service','process']),package:packageName.nullable(),count,pss_count:count,rss_kb:count,pss_kb:nullableCount,members:z.array(obj(memberFields)).max(12)});
+const procAccounting=z.union([obj({reason:z.literal('scan timed out or unavailable')}),obj({observed:count,scanned:count,pss_measured:count,omitted:count,rss_kb:count,measured_pss_kb:nullableCount})]);
+const process_memory=obj({process_accounting:procAccounting,process_groups:z.array(group).max(32),process_group_omitted_count:count.optional(),process_group_omitted_rss_kb:count.optional(),process_group_omitted_pss_kb:nullableCount.optional(),processes:z.array(obj({...memberFields,pss_anon_kb:nullableCount,pss_file_kb:nullableCount,pss_shmem_kb:nullableCount,swap_pss_kb:nullableCount,private_hugetlb_kb:nullableCount,swap_kb:nullableCount})).max(8),processes_uptime_s:n}).superRefine((v,c)=>{
+ const a=v.process_accounting;
+ if(('reason' in a&&(v.process_groups.length||v.processes.length))||(!('reason' in a)&&(a.pss_measured>a.scanned||a.scanned>a.observed))||v.process_groups.some(g=>g.pss_count>g.count||g.members.length>g.count)||v.process_groups.reduce((sum,g)=>sum+g.members.length,0)>64)
+ c.addIssue({code:'custom',message:'Inconsistent process accounting'});
+});
+const vmName=z.enum(['pgmajfault','pgfault','pswpin','pswpout','oom_kill','pgscan_kswapd','pgsteal_kswapd','pgscan_direct','pgsteal_direct','pgscan_proactive','pgsteal_proactive','compact_stall','compact_fail','compact_success','workingset_refault_anon','workingset_refault_file','allocstall_dma','allocstall_dma32','allocstall_normal','allocstall_movable','allocstall_highmem','allocstall_device']);
+const signedCount=z.number().int().min(-Number.MAX_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER);
+const zramName=z.string().regex(/^zram[0-9]{1,6}$/);
+const zramBase={name:zramName,original_bytes:count,compressed_bytes:count,allocated_bytes:count};
+const memActivity=obj({uptime_s:n,window_s:n.positive().nullable(),vm:z.array(obj({name:vmName,total:count,delta:nullableCount,per_s:n.nullable()})).max(22),
+ slab:obj({total_kb:nullableCount,reclaimable_kb:nullableCount,unreclaimable_kb:nullableCount,reclaimable_delta_kb:signedCount.nullable(),unreclaimable_delta_kb:signedCount.nullable()}),
+ swap:obj({total_kb:nullableCount,free_kb:nullableCount}),
+ psi:z.array(obj({resource:z.enum(['cpu','memory','io']),scope:z.enum(['some','full']),avg10:pct.nullable(),avg60:pct.nullable(),avg300:pct.nullable(),total_usec:count,delta_usec:nullableCount,interval_pct:pct.nullable()})).max(5),
+ zram:z.array(obj({...zramBase,limit_bytes:nullableCount,peak_bytes:nullableCount,same_pages:nullableCount,pages_compacted:nullableCount,huge_pages:nullableCount,huge_pages_since:nullableCount,compression_ratio:n.nullable(),effective_ratio:n.nullable(),failed_reads:nullableCount.optional(),failed_writes:nullableCount.optional(),invalid_io:nullableCount.optional(),notify_free:nullableCount.optional()})).max(4),
+}).superRefine((v,c)=>{
+ if(new Set(v.vm.map(x=>x.name)).size!==v.vm.length||new Set(v.psi.map(x=>x.resource+':'+x.scope)).size!==v.psi.length||v.psi.some(x=>x.resource==='cpu'&&x.scope==='full')||new Set(v.zram.map(x=>x.name)).size!==v.zram.length||
+ (v.window_s===null&&(v.vm.some(x=>x.delta!==null||x.per_s!==null)||v.psi.some(x=>x.delta_usec!==null||x.interval_pct!==null)||v.slab.reclaimable_delta_kb!==null||v.slab.unreclaimable_delta_kb!==null)))
+ c.addIssue({code:'custom',message:'Inconsistent memory activity baseline'});
+});
+const missingMemory=obj({uptime_s:n,window_s:z.null(),reason:z.literal('unavailable_or_timeout')});
+const cpuId=count.max(4095),u32=count.max(4294967295),delta32=u32.nullable();
+const softnetData=obj({uptime_s:n,window_s:n.positive().max(1800).nullable(),cores:z.array(obj({cpu:cpuId,processed_delta:delta32,dropped_delta:delta32,time_squeeze_delta:delta32,received_rps_delta:delta32,flow_limit_delta:delta32,backlog:u32,input_queue:u32,process_queue:u32})).max(16),invalid_rows:count,omitted_rows:count,softirq:z.array(obj({cpu:cpuId,rx_delta:delta32,tx_delta:delta32})).max(16)}).superRefine((v,c)=>{
+ const ids=new Set(v.cores.map(x=>x.cpu));
+ if(ids.size!==v.cores.length||new Set(v.softirq.map(x=>x.cpu)).size!==v.softirq.length||v.softirq.some(x=>!ids.has(x.cpu))||(v.window_s===null&&(v.cores.some(x=>[x.processed_delta,x.dropped_delta,x.time_squeeze_delta,x.received_rps_delta,x.flow_limit_delta].some(y=>y!==null))||v.softirq.some(x=>x.rx_delta!==null||x.tx_delta!==null))))
+ c.addIssue({code:'custom',message:'Inconsistent softnet baseline'});
+});
+const missingSoftnet=obj({uptime_s:n,window_s:z.null(),cores:z.array(z.never()).max(0),reason:z.literal('unavailable_or_timeout')});
+const pressure=obj({memory_activity:z.union([memActivity,missingMemory]),softnet:z.union([softnetData,missingSoftnet]).optional(),softnet_omitted:z.literal('combined_byte_budget').optional(),source_uptime_s:n}).superRefine((v,c)=>{
+ if(!!v.softnet===!!v.softnet_omitted)c.addIssue({code:'custom',message:'Expected softnet data or omission'});
+});
+const irqRow=obj({irq:count.max(999999999),action:z.string().max(128).regex(/^(DP_EXT_IRQ[-_0-9]*|ce[0-9]+|ath11k[-_a-zA-Z0-9]*|ppe[-_a-zA-Z0-9]*|edma[-_a-zA-Z0-9]*)$/),counts:z.array(uint).max(8),delta:z.array(nullableCount).max(8)});
+const irqSummary=z.union([obj({irq_rows:z.array(z.never()).max(0)}),obj({irq_rows:z.array(irqRow).max(24),irq_omitted:count,irq_invalid:count,irq_cpu_count:count.max(8),irq_window_s:n.positive().max(7200).nullable(),irq_cpu_ids:z.array(cpuId).max(8)}).superRefine((v,c)=>{
+ if(v.irq_cpu_ids.length!==v.irq_cpu_count||new Set(v.irq_cpu_ids).size!==v.irq_cpu_count||v.irq_rows.some(x=>x.counts.length!==v.irq_cpu_count||x.delta.length!==v.irq_cpu_count||(v.irq_window_s===null&&x.delta.some(y=>y!==null))))
+ c.addIssue({code:'custom',message:'Inconsistent IRQ CPU layout'});
+})]);
+const connEvents=obj({cpu_rows:count.max(64),complete:z.boolean(),counters:z.partialRecord(z.enum(['insert_failed','drop','early_drop','invalid','error','icmp_error','search_restart','clashres','chainlength']),uint)}).superRefine((v,c)=>{if(!v.complete&&Object.keys(v.counters).length)c.addIssue({code:'custom',message:'Incomplete conntrack counters'});});
+const steering=obj({irqs:z.array(obj({irq:count,smp_affinity_list:z.string().max(128).regex(/^[0-9,-]+$/).optional(),effective_affinity_list:z.string().max(128).regex(/^[0-9,-]+$/).optional()})).max(24),queues:z.array(obj({interface:iface,queue:z.string().regex(/^(rx|tx)-[0-9]{1,12}$/),rps_cpus:z.string().max(128).regex(/^[0-9a-fA-F,]+$/).optional(),xps_cpus:z.string().max(128).regex(/^[0-9a-fA-F,]+$/).optional()})).max(48),queue_files_seen:count.optional(),queue_files_reported:count.optional(),reason:z.literal('unavailable_or_oversize').optional()}).superRefine((v,c)=>{
+ if(v.reason?(v.irqs.length>0||v.queues.length>0):v.queue_files_reported!==v.queues.length||(v.queue_files_seen??-1)<v.queues.length)c.addIssue({code:'custom',message:'Inconsistent steering counts'});
+});
+const accountingKeys=z.enum(['free','anonymous','shared_and_tmpfs','file_cache','block_buffers','slab','other_reclaimable_kernel','kernel_stacks','shadow_call_stacks','page_tables','secondary_page_tables','per_cpu','hugetlb','total','available','measured_categories','counter_difference']);
+const kernelKeys=z.enum(['Active','Inactive','Active(anon)','Inactive(anon)','Active(file)','Inactive(file)','Unevictable','Mlocked','Dirty','Writeback','Mapped','SwapCached','SReclaimable','SUnreclaim','VmallocUsed','CmaTotal','CmaFree','AnonHugePages','ShmemHugePages','FileHugePages','KernelStack','PageTables','SecPageTables','Percpu','KReclaimable','Bounce','HardwareCorrupted','Zswap','Zswapped']);
+const socketCounters=obj({used:count.optional(),inuse:count.optional(),orphan:count.optional(),tw:count.optional(),alloc:count.optional(),mem:count.optional(),memory:count.optional()});
+const zoneName=z.string().regex(/^[0-9]{1,6}_[A-Za-z0-9_]{1,32}$/);
+const kernelMemory=obj({page_kb:count.optional(),accounting_kb:z.partialRecord(accountingKeys,signedCount).refine(v=>Object.entries(v).every(([k,x])=>k==='counter_difference'||x>=0)),kernel_kb:z.partialRecord(kernelKeys,count),dt_ram_bytes:count.optional(),
+ reservations:z.array(obj({id:z.string().regex(/^reservation-[0-9a-f]{16}$/).optional(),name:z.string().regex(/^[A-Za-z0-9_.,-]{1,64}$/),bytes:count,no_map:z.boolean().optional(),reusable:z.boolean().optional()})).max(32).optional(),
+ zones:z.array(obj({zone:zoneName,free:count.optional(),min:count.optional(),low:count.optional(),high:count.optional(),spanned:count.optional(),present:count.optional(),managed:count.optional()})).max(16),
+ free_blocks:z.array(obj({zone:zoneName,largest_order:z.number().int().min(-1).max(19),blocks_by_order:z.array(count).min(1).max(20)})).max(16),
+ slab:z.array(obj({name:z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),allocated_bytes:count,active_object_bytes:count})).max(12).optional(),
+ allocinfo:z.array(obj({name:z.string().regex(/^[A-Za-z0-9_./+-]+:[0-9]+$/).max(160),allocated_bytes:count,allocations:uint})).max(12).optional(),
+ swap:obj({total_kb:count.optional(),free_kb:count.optional()}),zram:z.array(obj({...zramBase,limit_bytes:count.optional(),peak_bytes:count.optional()})).max(4),
+ sockets:obj({used:count.optional(),TCP:socketCounters.optional(),UDP:socketCounters.optional(),UDPLITE:socketCounters.optional(),RAW:socketCounters.optional(),FRAG:socketCounters.optional()})});
+const hardware=obj({hardware:irqSummary,conntrack_events:connEvents.nullable(),hardware_uptime_s:n,
+ steering:steering.optional(),steering_uptime_s:n.optional(),steering_omitted:z.literal('combined_byte_budget').optional(),
+ memory:kernelMemory.optional(),cpu_frequency:z.array(obj({policy:z.string().regex(/^policy[0-9]{1,6}$/),scaling_cur_freq:count.optional(),scaling_min_freq:count.optional(),scaling_max_freq:count.optional()})).max(16).optional(),
+ cpu_softirq:z.partialRecord(z.enum(['HI','TIMER','NET_TX','NET_RX','BLOCK','IRQ_POLL','TASKLET','SCHED','HRTIMER','RCU']),uint).optional(),
+ diagnostic_uptime_s:n.optional(),kernel_detail_omitted:z.literal('combined_byte_budget').optional()});
+const cpuKey=z.string().regex(/^cpu[0-9]{1,6}$/);
+const modes=z.enum(['user','nice','system','idle','iowait','irq','softirq','steal','guest','guest_nice']);
+const cpuData=obj({cpu_pct:pct.nullable(),cores:z.record(cpuKey,pct.nullable()).refine(v=>Object.keys(v).length<=16),
+ modes:z.partialRecord(modes,pct),core_modes:z.record(cpuKey,z.array(pct).length(10)).refine(v=>Object.keys(v).length<=16),
+ scheduler:z.partialRecord(z.enum(['ctxt','intr','softirq','procs_running','procs_blocked','processes']),uint),
+ window_s:n.positive().nullable(),observed_cores:count.max(64),core_limit:z.literal(16)});
+export const coreDetails={
+ cpu:z.union([obj({cpu:cpuData}),obj({detail_omitted:z.literal('byte_budget')})]),
+ memory:obj({mem_total_kb:nullableCount.optional(),mem_available_kb:nullableCount.optional(),mem_free_kb:count.optional(),cached_kb:count.optional(),slab_kb:count.optional(),sreclaimable_kb:count.optional(),sunreclaim_kb:count.optional(),detail_omitted:z.literal('byte_budget').optional()}),
+ traffic:obj({interfaces:z.array(obj({name:iface,role:z.enum(['wan','usbwan','lan']),rx_bytes:uint,tx_bytes:uint,rx_delta:nullableCount,tx_delta:nullableCount,elapsed_s:n.positive().nullable(),reset:z.boolean()})).max(3).optional(),
+ rx_bytes_delta:nullableCount.optional(),tx_bytes_delta:nullableCount.optional(),elapsed_s:n.positive().nullable().optional(),uplink_elapsed_s:n.positive().nullable().optional(),
+ uplinks:obj({wan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional(),usbwan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional()}).optional(),
+ clock_proof:obj({start_epoch:z.uuid(),end_epoch:z.uuid(),start_sync_ms:count.max(1e13),end_sync_ms:count.max(1e13)}).nullable().optional(),detail_omitted:z.literal('byte_budget').optional()}),
+ temperature:obj({}),
+} as const;
+export function validateCoreDetail(stream:string,detail:unknown){
+ if(!Object.hasOwn(coreDetails,stream)||detail===undefined)return true;
+ return coreDetails[stream as keyof typeof coreDetails].safeParse(detail).success;
+}
+// Fixed structural projections for scheduling and timezone. Other kinds
+// still require populated router fixtures before strict enforcement.
+const cadence=obj({revision:count,streams:z.partialRecord(z.enum(['cpu','memory','traffic','pressure','temperature','connectivity','wifi','sqm','cake_tins','process_cpu','process_memory','conntrack','routing','services','hardware','filesystem','agent_health']),obj({publish_ms:count.min(15000).max(3600000),sample_ms:count.min(1000).max(3600000),points:count.max(720)}))});
+const timezone=obj({zone:z.string().min(1).max(128).regex(/^[A-Za-z0-9_+/-]+$/)});
+const compiled=z.enum(['y','m','n','unknown']);
+const capability=obj({compiled,state:z.enum(['active','inactive','interface_exposed','interface_unavailable','permission_unavailable','not_compiled','temporarily_unavailable','unknown'])});
+const capabilities=obj({kernel_capabilities:obj({pss:capability,psi:capability,slab:capability,allocation_profiling:capability,task_delay:capability,scheduler_stats:capability,service_memory:capability})});
+const inventory=obj({agent_version:z.string().max(80).regex(/^[A-Za-z0-9_.+~-]+$/),model:z.string().max(256),kernel:z.string().max(256),version:z.string().max(256),revision:z.string().max(256),target:z.string().max(256),description:z.string().max(256),source_commit:z.string().regex(/^[a-f0-9]{40}$/).optional(),build_id:z.string().regex(/^[a-f0-9]{32}$/).optional(),radio_profile:z.enum(['dual-band','wcss-off']).optional(),kernel_config:z.partialRecord(z.enum(['PROC_PAGE_MONITOR','PSI','MEMCG','SLUB_DEBUG','CPU_FREQ_STAT','TASKSTATS','TASK_DELAY_ACCT','SCHEDSTATS','MEM_ALLOC_PROFILING','IRQ_TIME_ACCOUNTING','NET_FLOW_LIMIT']),z.enum(['y','m','n']))});
+const sqmConfigData=obj({queue_count:count,reported_count:count,queues:z.array(obj({section:z.string().max(64).regex(/^([A-Za-z0-9_]+|@queue\[[0-9]+\])$/),interface:iface.nullable(),enabled:z.boolean().nullable(),ingress_kbps:count.max(1000000000).nullable(),egress_kbps:count.max(1000000000).nullable(),qdisc:z.string().max(32).regex(/^[A-Za-z0-9_.:-]+$/).nullable(),script:z.string().max(64).regex(/^[A-Za-z0-9_.:-]+$/).nullable()})).max(12)}).superRefine((v,c)=>{
+ if(v.reported_count!==v.queues.length||v.reported_count>v.queue_count)c.addIssue({code:'custom',message:'Inconsistent SQM configuration count'});
+});
+const sqm_config=obj({sqm_config:sqmConfigData.nullable(),sqm_config_status:z.enum(['observed','unavailable','query_failed'])}).superRefine((v,c)=>{
+ if((v.sqm_config!==null)!==(v.sqm_config_status==='observed'))c.addIssue({code:'custom',message:'Inconsistent SQM configuration status'});
+});
+const package_dependencies=obj({package_dependencies:z.array(obj({package:packageName,running_dependencies:z.array(packageName).max(12),resolved_package_count:count.max(128),unresolved_references:count,limited:z.boolean()})).max(24),package_dependency_omitted:nullableCount});
+export const structuralDetails={cadence,timezone,capabilities,inventory,sqm_config,package_dependencies} as const;
+export function validateStructuralDetail(kind:string,payload:unknown){
+ return Object.hasOwn(structuralDetails,kind)&&structuralDetails[kind as keyof typeof structuralDetails].safeParse(payload).success;
+}
+export const collectorDetails={wifi,connectivity,process_cpu,conntrack,filesystem,sqm,cake_tins,routing,services,process_memory,pressure,hardware} as const;
+export const collectionFailure=obj({collection_failure:z.literal(true),reason:z.literal('byte_budget').optional()});
+export function validateCollectorDetail(stream:string,status:string,detail:unknown):boolean{
+ if(collectionFailure.safeParse(detail).success)return status==='unavailable';
+ if(!Object.hasOwn(collectorDetails,stream))return true;
+ const parsed=collectorDetails[stream as keyof typeof collectorDetails].safeParse(detail);
+ if(!parsed.success)return false;
+ // Status claims may be conservative (partial), but cannot turn known
+ // unavailable sources into valid measurements or vice versa.
+ if(stream==='wifi'){
+  const w=wifi.parse(detail).wifi;
+  return w.available?['valid','partial'].includes(status):status==='unavailable';
+ }
+ if(stream==='connectivity'){
+  const c=connectivity.parse(detail).connectivity;
+  const available=[c.ipv4,c.ipv6,c.gateway,c.dns].some(p=>p?.available);
+  if(c.reason)return !available&&status==='skipped';
+  return available?['valid','partial'].includes(status):status==='unavailable';
+ }
+ if(stream==='conntrack'){
+  const f=conntrack.parse(detail).firewall;
+  const present=f.conntrack_count!==null||f.conntrack_max!==null;
+  return status==='valid'?f.conntrack_count!==null&&f.conntrack_max!==null&&f.conntrack_max>0:status==='partial'?present:status==='unavailable'&&!present;
+ }
+ if(stream==='filesystem'){
+  const v=filesystem.parse(detail).storage;
+  return status==='valid'?!!v.overlay&&!!v.tmp:status==='partial'?!!v.overlay||!!v.tmp:status==='unavailable'&&!v.overlay&&!v.tmp;
+ }
+ if(stream==='sqm')return sqm.parse(detail).qdiscs===null?status==='unavailable':status==='partial';
+ if(stream==='cake_tins')return cake_tins.parse(detail).cake_tins===null?status==='unavailable':status==='partial';
+ if(stream==='process_cpu'){const p=process_cpu.parse(detail).process_cpu_coverage;return !p?['valid','partial'].includes(status):p.status!=='observed'?status==='unavailable':status==='partial';}
+ if(stream==='process_memory')return 'reason' in process_memory.parse(detail).process_accounting?status==='unavailable':status==='partial';
+ if(stream==='pressure'){const p=pressure.parse(detail);return 'reason' in p.memory_activity&&(!p.softnet||'reason' in p.softnet)?status==='unavailable':status==='partial';}
+ if(stream==='routing'||stream==='services'||stream==='hardware')return status==='partial';
+ return ['valid','partial'].includes(status);
+}
+
+// Avoid changing typed event timestamps or numeric strings. Generic
+// collector/diagnostic dictionaries may contain sensitive dynamic keys;
+// drop those keys rather than replacing them with a colliding key.
+function cleanKeys(value:unknown):unknown {
+ if(Array.isArray(value))return value.map(cleanKeys);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>redact(k)===k&&!sensitiveDetailKey(k)).map(([k,v])=>[k,cleanKeys(v)]));
+ return value;
+}
+export function sanitizeCollectorDetail(stream:string,detail:Record<string,unknown>):Record<string,unknown>{
+ if(stream==='logs'||stream==='critical'){
+  // The wire schema has already validated the exact event shape.
+  const service=redact(String(detail.service)),message=redact(String(detail.message));
+  return {...detail,service:service.length>80?'[service redacted]':service,
+   ...(message.length>1024?{message:'[message omitted: byte budget]',message_omitted:'byte_budget'}:{message})};
+ }
+ if(stream==='structural'&&detail.kind==='inventory'){
+  const p=inventory.parse(detail.payload);
+  const safe=(v:string)=>{const r=redact(v);return r.length<=256?r:'[description omitted after redaction]';};
+  return {...detail,payload:{...p,agent_version:redact(p.agent_version)===p.agent_version?p.agent_version:'redacted',model:safe(p.model),kernel:safe(p.kernel),version:safe(p.version),revision:safe(p.revision),target:safe(p.target),description:safe(p.description)}};
+ }
+ // Clock proofs and strict numeric/UUID metadata must survive redaction.
+ const cleaned=sanitizeJson(cleanKeys(detail)) as Record<string,unknown>;
+ if(stream==='traffic'&&Object.hasOwn(detail,'clock_proof'))cleaned.clock_proof=detail.clock_proof;
+ return cleaned;
+}

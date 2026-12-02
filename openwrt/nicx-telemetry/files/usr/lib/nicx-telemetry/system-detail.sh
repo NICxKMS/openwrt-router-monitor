@@ -88,7 +88,7 @@ collect_memory_diagnostics() {
 
     collect_device_tree_memory "$sys/firmware/devicetree/base"
     json_add_array zones
-    if [ -r "$proc/zoneinfo" ] && timeout 2 awk -v mode=zone -f "$LIB/memory-detail.awk" "$proc/zoneinfo" > "$STATE/memdetail.input"; then
+    if [ -r "$proc/zoneinfo" ] && timeout -k 1 2 awk -v mode=zone -f "$LIB/memory-detail.awk" "$proc/zoneinfo" > "$STATE/memdetail.input"; then
         last=; count=0
         while read -r zone key value; do
             if [ "$zone" != "$last" ]; then
@@ -105,7 +105,7 @@ collect_memory_diagnostics() {
     json_close_array
 
     json_add_array free_blocks
-    if [ -r "$proc/buddyinfo" ] && timeout 2 awk -v mode=buddy -f "$LIB/memory-detail.awk" "$proc/buddyinfo" > "$STATE/memdetail.input"; then
+    if [ -r "$proc/buddyinfo" ] && timeout -k 1 2 awk -v mode=buddy -f "$LIB/memory-detail.awk" "$proc/buddyinfo" > "$STATE/memdetail.input"; then
         count=0
         while read -r zone largest orders; do
             count=$((count + 1)); [ "$count" -le 16 ] || break
@@ -123,7 +123,7 @@ collect_memory_diagnostics() {
     for mode in slab allocinfo; do
         case "$mode" in slab) input=slabinfo;; allocinfo) input=allocinfo;; esac
         if [ -r "$proc/$input" ] &&
-            timeout 3 awk -v mode="$mode" -v page_kb="${page_kb:-0}" -f "$LIB/memory-detail.awk" "$proc/$input" > "$STATE/memdetail.input" 2>/dev/null; then
+            timeout -k 1 3 awk -v mode="$mode" -v page_kb="${page_kb:-0}" -f "$LIB/memory-detail.awk" "$proc/$input" > "$STATE/memdetail.input" 2>/dev/null; then
             json_add_array "$mode"
             while read -r allocated count name; do
                 json_add_object ''
