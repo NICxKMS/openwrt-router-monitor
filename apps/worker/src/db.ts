@@ -10,6 +10,7 @@ export interface Env {
   DEV_LOOPBACK_SUPABASE?:string;
   ADMIN_USER_ID?:string;
   DATABASE_CRON_OWNS_MAINTENANCE?:string;
+  V2_ONLY_MAINTENANCE?:string;
   TELEGRAM_BOT_TOKEN?:string;
   TELEGRAM_CHAT_ID?:string;
   TELEGRAM_OWNER_ID?:string;

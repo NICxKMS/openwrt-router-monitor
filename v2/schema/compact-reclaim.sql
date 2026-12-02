@@ -178,25 +178,45 @@ end $$;
 revoke execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) to service_role;
 
--- Service-only, one bounded device per call. Refresh allocation even if
--- no device exists. Never block on the scheduler's own concurrent run.
+-- Service-only: reclaim one device, evaluate lightweight alert/lease
+-- maintenance for up to five distinct devices per invocation. One scheduler
+-- and one allocation measurement; rotate the reclaim cursor as before.
+-- Skip busy credentials rather than delaying active ingestion or rotation.
 create function monitor_v2.maintenance() returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare d uuid; previous uuid; prior_run timestamptz; ts timestamptz:=statement_timestamp(); allocation bigint; result jsonb:='{}';
+declare d uuid; candidate uuid; locked uuid; previous uuid; prior_run timestamptz; ts timestamptz:=statement_timestamp(); allocation bigint; result jsonb:='{}';
 begin
  select last_device,last_run_at into previous,prior_run from monitor_v2.maintenance_cursor where singleton for update skip locked;
  if not found then return jsonb_build_object('busy',true);end if;
- if prior_run<ts-interval '5 minutes' then
+ -- Five-minute cron plus two minutes of scheduling jitter tolerance.
+ if prior_run<ts-interval '7 minutes' then
   update monitor_v2.maintenance_cursor set gap_started_at=prior_run,gap_detected_at=ts where singleton;
  end if;
- select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1;
- if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1;end if;
+ select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1 for update skip locked;
+ if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1 for update skip locked;end if;
  delete from monitor_v2.enrollment_codes where expires_at<statement_timestamp() and owner_id in (select owner_id from monitor_v2.enrollment_codes where expires_at<statement_timestamp() order by expires_at limit 500);
- if d is not null then result:=monitor_v2.reclaim(d,5000);perform monitor_v2.maintain_alerts(d,ts);perform monitor_v2.maintain_cloud_gap(d,ts);end if;
+ if d is not null then
+  result:=monitor_v2.reclaim(d,5000);
+  -- Index-bounded circular scan. Every supported five-device single-owner
+  -- installation is checked each cron; larger projects rotate across runs.
+  for candidate in
+   select device_id from (
+    (select device_id,0 as part from monitor_v2.credentials where device_id>=d order by device_id limit 5)
+    union all
+    (select device_id,1 as part from monitor_v2.credentials where device_id<d order by device_id limit 5)
+   ) page order by part,device_id limit 5
+  loop
+   select device_id into locked from monitor_v2.credentials where device_id=candidate for update skip locked;
+   if found then
+    perform monitor_v2.maintain_alerts(locked,ts);
+    perform monitor_v2.maintain_cloud_gap(locked,ts);
+   end if;
+  end loop;
+ end if;
  select coalesce(sum(pg_total_relation_size(c.oid)),0)::bigint into allocation
  from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='monitor_v2' and c.relkind='r';
  update monitor_v2.storage_health set allocated_bytes=allocation,measured_at=statement_timestamp() where singleton;
- update monitor_v2.maintenance_cursor set last_device=d,last_run_at=statement_timestamp() where singleton;
+ update monitor_v2.maintenance_cursor set last_device=coalesce(d,previous),last_run_at=statement_timestamp() where singleton;
  return jsonb_build_object('busy',false,'device_id',d,'allocated_bytes',allocation::text,'reclaim',result);
 end $$;
 revoke execute on function monitor_v2.maintenance() from public,anon,authenticated;
@@ -254,7 +274,7 @@ begin
  return jsonb_build_object('device_id',p_device,'observed_at',ts,'heartbeat_ms',60000,'live',live,'cadence',policy,'router_timezone',zone,
   'maintenance',jsonb_build_object('last_run_at',m.last_run_at,'gap_started_at',m.gap_started_at,'gap_detected_at',m.gap_detected_at,
    'status',case when m.last_run_at is null then 'never_run' when m.last_run_at>ts then 'clock_uncertain'
-     when m.last_run_at<ts-interval '5 minutes' then 'delayed' else 'current' end));
+     when m.last_run_at<ts-interval '7 minutes' then 'delayed' else 'current' end));
 end $$;
 revoke execute on function monitor_v2.owner_overview(uuid) from public,anon,service_role;
 grant execute on function monitor_v2.owner_overview(uuid) to authenticated;

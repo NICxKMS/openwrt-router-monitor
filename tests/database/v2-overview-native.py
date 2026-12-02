@@ -2,16 +2,80 @@
 """Cloud-gap lifecycle and isolated owner overview on disposable PostgreSQL."""
 import importlib.util
 import json
+import os
+import select
+import subprocess
+import time
 from pathlib import Path
 import unittest
 spec=importlib.util.spec_from_file_location('base',Path(__file__).with_name('v2-postgres-races.py'))
 base=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 class Overview(base.PostgreSQLRaces):
+    def test_overview_maintenance_five_devices_and_jitter(self):
+        # This method runs first in the native suite; five registered devices,
+        # three expired, one recent and one revoked. Only one reclaim cursor
+        # advances, but all supported devices get timely alert maintenance.
+        d=base.literal(self.device);owner=base.literal(self.owner)
+        devices=[self.device]
+        for i in range(4):
+            dev,boot,producer=base.uid(),base.uid(),base.uid()
+            token=base.uuid.uuid4().hex*2
+            l=base.literal
+            self.sql(f"insert into monitor_v2.devices values({l(dev)},{owner},'maintenance fixture');insert into monitor_v2.credentials(device_id,token_hash) values({l(dev)},{l(token)})",role=False)
+            self.assertTrue(json.loads(self.sql(base.rpc('register_producer',token,dev,boot,producer,60000)))['active'])
+            devices.append(dev)
+        ids=','.join(map(base.literal,devices))
+        self.sql(f"update monitor_v2.device_live set registered_at=now()-interval '1 hour',last_active_receipt_at=now()-interval '10 minutes' where device_id in ({ids})")
+        self.sql(f"update monitor_v2.device_live set last_active_receipt_at=now()-interval '1 minute' where device_id={base.literal(devices[3])}")
+        self.sql(f"update monitor_v2.credentials set revoked=true where device_id={base.literal(devices[4])}")
+        self.sql("update monitor_v2.maintenance_cursor set last_device=null,last_run_at=now()-interval '6 minutes',gap_started_at=null,gap_detected_at=null")
+        # Hold the smallest credential lock, simulating an upload that is
+        # still committing. Scheduler must not wait on it or open an offline
+        # incident from the old receipt. The next invocation checks it.
+        busy=min(devices[:3])
+        l=base.literal
+        holder=subprocess.Popen(self.command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=self.env)
+        try:
+            holder.stdin.write(f"begin;set role service_role;select 1 from monitor_v2.credentials where device_id={l(busy)} for update;\n\\echo READY\n".encode())
+            holder.stdin.flush()
+            output=b''; deadline=time.monotonic()+5
+            while b'READY\n' not in output:
+                remaining=deadline-time.monotonic()
+                self.assertTrue(remaining>0 and select.select([holder.stdout],[],[],remaining)[0])
+                chunk=os.read(holder.stdout.fileno(),4096)
+                self.assertTrue(chunk)
+                output+=chunk
+            first=json.loads(self.sql("set lock_timeout='500ms';select monitor_v2.maintenance()"))
+            self.assertEqual(first['device_id'],min(x for x in devices if x!=busy))
+            self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id in ({ids}) and metric='offline' and resolved_at is null"),'2')
+            self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={l(busy)}"),'0')
+            # The held upload commits its fresh receipt before releasing lock.
+            holder.stdin.write(f"update monitor_v2.device_live set last_active_receipt_at=now() where device_id={l(busy)};commit;\n".encode())
+            holder.stdin.close()
+            self.assertEqual(holder.wait(timeout=5),0,holder.stderr.read().decode())
+        finally:
+            if holder.poll() is None:
+                holder.kill();holder.wait(timeout=5)
+            for pipe in (holder.stdin,holder.stdout,holder.stderr):
+                if pipe and not pipe.closed:pipe.close()
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id in ({ids}) and metric='cloud_gap'"),'0')
+        self.sql("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '10 minutes'")
+        second=json.loads(self.sql('select monitor_v2.maintenance()'))
+        self.assertNotEqual(second['device_id'],first['device_id'])
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id in ({ids}) and metric='cloud_gap'"),'4')
+        self.sql('select monitor_v2.maintenance()')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id in ({ids}) and metric='cloud_gap'"),'4')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id in ({ids}) and metric='cloud_gap' and resolved_at is null"),'0')
+        # Remove only this test's synthetic devices so other overview fixture
+        # tests retain their independent single-device assumptions.
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={base.literal(busy)} and metric='offline'"),'0')
+        self.sql(f"delete from monitor_v2.devices where id in ({ids})",role=False)
+
     def test_overview_owner_and_gap(self):
         d=base.literal(self.device);o=base.literal(self.owner)
         self.sql(f"update monitor_v2.device_live set registered_at=now()-interval '1 hour' where device_id={d}")
-        self.sql(f"update monitor_v2.maintenance_cursor set last_run_at=now()-interval '6 minutes',last_device=(select device_id from monitor_v2.credentials where device_id<{d} order by device_id desc limit 1)")
+        self.sql(f"update monitor_v2.maintenance_cursor set last_run_at=now()-interval '10 minutes',last_device=(select device_id from monitor_v2.credentials where device_id<{d} order by device_id desc limit 1)")
         read=f'select monitor_v2.owner_overview({d})'
         def owner_read():
             return json.loads(self.sql(f'set role authenticated;set request.jwt.claim.sub={o};'+read,role=False))

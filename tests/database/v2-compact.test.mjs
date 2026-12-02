@@ -1564,11 +1564,11 @@ test('cloud gap incidents retain measured gap, deduplicate and resolve without s
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,hash]);
  await register(envelope([],{device_id:d,boot_id:b,producer_id:p}),hash);
  await q("update monitor_v2.device_live set registered_at=now()-interval '1 hour' where device_id=$1",[d]);
- await q("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '6 minutes',last_device=(select device_id from monitor_v2.credentials where device_id<$1 order by device_id desc limit 1),gap_started_at=null,gap_detected_at=null",[d]);
+ await q("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '10 minutes',last_device=(select device_id from monitor_v2.credentials where device_id<$1 order by device_id desc limit 1),gap_started_at=null,gap_detected_at=null",[d]);
  const m=(await q('select monitor_v2.maintenance() result'))[0].result;
  assert.equal(m.device_id,d);
  const incidents=async()=>q("select opened_at,resolved_at,value from monitor_v2.alert_incidents where device_id=$1 and metric='cloud_gap'",[d]);
- let rows=await incidents();assert.equal(rows.length,1);assert.equal(rows[0].resolved_at,null);assert.ok(rows[0].value>=360);
+ let rows=await incidents();assert.equal(rows.length,1);assert.equal(rows[0].resolved_at,null);assert.ok(rows[0].value>=600);
  await q("select monitor_v2.maintain_cloud_gap($1,now()+interval '1 minute')",[d]);rows=await incidents();assert.equal(rows.length,1);assert.ok(rows[0].resolved_at);
  await q("select monitor_v2.maintain_cloud_gap($1,now()+interval '2 minutes')",[d]);assert.equal((await incidents()).length,1);
  await q("update monitor_v2.maintenance_cursor set gap_started_at=now()-interval '25 minutes',gap_detected_at=now()-interval '16 minutes'");
