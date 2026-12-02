@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check independent signed monitor APKs against an exact local firmware feed."""
 import argparse
+import hashlib
 import os
 import stat
 from pathlib import Path
@@ -70,13 +71,18 @@ def main():
     parser.add_argument("--installed-root", type=Path, help="Extracted firmware root with APK installed database and world; simulate against the installed base as well")
     parser.add_argument("--installed-base-only", action="store_true", help="Validate an existing installation, not a fresh dependency closure; requires --installed-root")
     parser.add_argument("--legacy-rollback", action="store_true", help="Explicitly verify an original V1 noarch rollback pair; not native V2 acceptance")
+    parser.add_argument("--stat-supplement", type=Path, nargs=2, metavar=("COREUTILS_APK", "STAT_APK"),
+                        help="Explicit firmware-key-signed coreutils and coreutils-stat pair for a fresh feed missing stat; does not change installed-base simulation")
     parser.add_argument("--test-monitor-key", type=Path, help="Different SDK test key; never use this result as router trust evidence")
     parser.add_argument("packages", type=Path, nargs=2, help="The independently built agent and LuCI APKs")
     args = parser.parse_args()
     if args.installed_base_only and not args.installed_root:
         parser.error("--installed-base-only requires --installed-root")
+    if args.stat_supplement and args.installed_base_only:
+        parser.error("--stat-supplement requires a fresh dependency closure")
     binary, feed, key = (p.resolve(strict=True) for p in (args.apk_bin, args.feed, args.firmware_key))
     packages = [p.resolve(strict=True) for p in args.packages]
+    supplement = [p.resolve(strict=True) for p in (args.stat_supplement or [])]
     with tempfile.TemporaryDirectory(prefix="nicx-feed-verification-") as temporary:
         root, keys = (Path(temporary, name) for name in ("root", "keys"))
         root.mkdir()
@@ -85,6 +91,20 @@ def main():
         # The canonical feed must authenticate with the firmware key alone,
         # before any separate test key is added to the package trust set.
         subprocess.run([str(binary), "--keys-dir", str(keys), "verify", str(feed)], check=True)
+        if supplement:
+            # Supplemental dependencies must authenticate with the firmware
+            # key alone. A monitor test key must never expand dependency trust.
+            subprocess.run([str(binary), "--keys-dir", str(keys), "verify", *map(str, supplement)], check=True)
+            supplemental_info = [metadata(binary, package) for package in supplement]
+            if ({x.get("name") for x in supplemental_info} != {"coreutils", "coreutils-stat"}
+                    or len({x.get("version") for x in supplemental_info}) != 1
+                    or not all(x.get("version") and x.get("arch") == "aarch64_cortex-a53" for x in supplemental_info)):
+                parser.error("Expected matching firmware-key-signed target coreutils and coreutils-stat APKs")
+            print("SUPPLEMENTED FRESH CLOSURE: original feed alone is not sufficient.", flush=True)
+            for package in supplement:
+                with package.open("rb") as source:
+                    digest = hashlib.file_digest(source, "sha256").hexdigest()
+                print(f"Supplemental APK SHA256 {digest}  {package.name}", flush=True)
         if args.test_monitor_key:
             shutil.copyfile(args.test_monitor_key, keys / "monitor-test.pem")
             print("TEST ONLY: separate package and firmware keys; this does not prove router trust.", flush=True)
@@ -113,8 +133,8 @@ def main():
             # The local files are intentionally outside the firmware feed. This
             # permits local packages but does not bypass signature verification.
             command = [*base, "-X", feed.as_uri(), "add", "--force-non-repository"]
-            subprocess.run([*command, "--simulate", *map(str, packages)], check=True)
-            subprocess.run([*command, "--scripts=no", "--commit-hooks=no", *map(str, packages)], check=True)
+            subprocess.run([*command, "--simulate", *map(str, supplement + packages)], check=True)
+            subprocess.run([*command, "--scripts=no", "--commit-hooks=no", *map(str, supplement + packages)], check=True)
             print("Signed dependency closure installed in an isolated temporary root; no router modified.", flush=True)
         if args.installed_root:
             installed = args.installed_root.resolve(strict=True)

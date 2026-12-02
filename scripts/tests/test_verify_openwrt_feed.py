@@ -34,13 +34,17 @@ class VerifyFeedTest(unittest.TestCase):
             target = self.base / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(name)
+        self.coreutils = self.folder / "coreutils-9.12-r1.apk"
+        self.stat = self.folder / "coreutils-stat-9.12-r1.apk"
+        self.coreutils.write_text("fixture coreutils")
+        self.stat.write_text("fixture stat")
         self.commands = []
         self.inspections = []
 
     def run_command(self, args, *, check):
         self.assertTrue(check)
         self.commands.append(list(args))
-        if "verify" in args and str(self.feed) in args:
+        if "verify" in args and any(str(p) in args for p in (self.feed, self.coreutils, self.stat)):
             keys = Path(args[args.index("--keys-dir") + 1])
             self.assertEqual(sorted(p.name for p in keys.iterdir()), ["firmware.pem"])
         if "--root" in args:
@@ -52,11 +56,15 @@ class VerifyFeedTest(unittest.TestCase):
                 self.assertEqual((root / "etc/apk/world").read_text(), "etc/apk/world")
                 self.assertEqual((root / "lib/apk/db/installed").read_text(), "lib/apk/db/installed")
 
-    def invoke(self, *options, run=None, agent_arch="aarch64_cortex-a53", luci_arch="noarch", version="2.0.0_beta99-r1"):
+    def invoke(self, *options, run=None, agent_arch="aarch64_cortex-a53", luci_arch="noarch", version="2.0.0_beta99-r1", supplement_arch="aarch64_cortex-a53", stat_version="9.12-r1"):
         args = ["verify-openwrt-feed.py", "--apk-bin", str(self.binary),
                 "--feed", str(self.feed), "--firmware-key", str(self.key),
                 *options, str(self.agent), str(self.luci)]
         def metadata(binary, package):
+            if package in (self.coreutils, self.stat):
+                return {"name": package.name.removesuffix("-9.12-r1.apk"),
+                        "version": stat_version if package == self.stat else "9.12-r1",
+                        "arch": supplement_arch}
             return {"name": package.name.removesuffix("-1.1.0-r1.apk"),
                     "version": version, "arch": agent_arch if package == self.agent else luci_arch}
         output = io.StringIO()
@@ -115,6 +123,43 @@ class VerifyFeedTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.invoke("--test-monitor-key", str(self.test_key), run=fail)
         self.assertEqual(len(self.commands), 1)
+
+    def test_supplement_verified_before_test_key_and_used_only_in_fresh_root(self):
+        output = self.invoke("--stat-supplement", str(self.coreutils), str(self.stat),
+                             "--test-monitor-key", str(self.test_key), "--installed-root", str(self.base))
+        self.assertIn("SUPPLEMENTED FRESH CLOSURE", output)
+        self.assertEqual(output.count("Supplemental APK SHA256"), 2)
+        verify = [c for c in self.commands if "verify" in c]
+        self.assertEqual(verify[1][-2:], [str(self.coreutils), str(self.stat)])
+        fresh = [c for c in self.commands if "--root" in c and ("--simulate" in c or "--scripts=no" in c)]
+        self.assertEqual(len(fresh), 3)
+        self.assertTrue(all(str(self.stat) in c for c in fresh[:2]))
+        self.assertNotIn(str(self.stat), fresh[-1])
+        self.assertNotIn(str(self.coreutils), fresh[-1])
+
+    def test_wrong_supplement_stops_before_solver(self):
+        for options in ({"supplement_arch": "x86_64"}, {"stat_version": "9.13-r1"}):
+            with self.subTest(options=options), self.assertRaises(SystemExit):
+                self.invoke("--stat-supplement", str(self.coreutils), str(self.stat), **options)
+        with self.assertRaises(SystemExit):
+            self.invoke("--stat-supplement", str(self.coreutils), str(self.coreutils))
+        self.assertFalse(any("--root" in c for c in self.commands))
+
+    def test_supplement_signature_failure_never_uses_monitor_test_key(self):
+        def fail(args, *, check):
+            self.run_command(args, check=check)
+            if str(self.stat) in args:
+                raise subprocess.CalledProcessError(1, args)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke("--stat-supplement", str(self.coreutils), str(self.stat),
+                        "--test-monitor-key", str(self.test_key), run=fail)
+        self.assertEqual(len(self.commands), 2)
+
+    def test_supplement_is_not_installed_base_only(self):
+        with self.assertRaises(SystemExit):
+            self.invoke("--stat-supplement", str(self.coreutils), str(self.stat),
+                        "--installed-root", str(self.base), "--installed-base-only")
+        self.assertEqual(self.commands, [])
 
     def test_missing_inventory_file_blocks_simulation(self):
         (self.base / "etc/apk/world").unlink()
