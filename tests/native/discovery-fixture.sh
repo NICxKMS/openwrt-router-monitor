@@ -4,8 +4,14 @@
 set -euo pipefail
 : "${NICX_QEMU:?}" "${NICX_TARGET_ROOT:?}" "${NICX_TARGET_UBUSD:?}" "${NICX_TARGET_UBUSD_LIBDIR:?}"
 bin=${1:?target discovery-test binary}
+shift
+mode=server
+if [[ $# -ne 0 ]];then
+  [[ $# == 2 ]] || exit 2
+  mode=stable-server
+fi
 if [[ $(id -u) != 0 && ${NICX_FIXTURE_USERNS:-} != 1 ]]; then
-  exec unshare -Ur env NICX_FIXTURE_USERNS=1 bash "$0" "$bin"
+  exec unshare -Ur env NICX_FIXTURE_USERNS=1 bash "$0" "$bin" "$@"
 fi
 t=$(mktemp -d /tmp/nicx-discovery-fixture.XXXXXX)
 daemon= server=
@@ -45,8 +51,12 @@ em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:
 daemon=$!
 for i in $(seq 1 100);do [[ -S $t/bus ]] && break; sleep .02;done
 [[ -S $t/bus ]] || { cat "$t/daemon.log";exit 1; }
-"${em[@]}" "$bin" server "$t/bus" "$t/ready" > "$t/server.log" 2>&1 &
+"${em[@]}" "$bin" "$mode" "$t/bus" "$t/ready" > "$t/server.log" 2>&1 &
 server=$!
 for i in $(seq 1 100);do [[ -f $t/ready ]] && break; sleep .02;done
 [[ -f $t/ready ]] || { cat "$t/server.log";exit 1; }
-timeout 10 "${em[@]}" "$bin" client "$t/bus" "$t/net"
+if [[ $mode == stable-server ]]; then
+  timeout 30 "${em[@]}" "$1" "$2" "$t/bus" "$t/net"
+else
+  timeout 10 "${em[@]}" "$bin" client "$t/bus" "$t/net"
+fi

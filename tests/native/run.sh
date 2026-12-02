@@ -44,6 +44,11 @@ wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+core_oracle_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/core-oracle.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${core_oracle_sources[@]}" "${json_libs[@]}" -lm -o "$out/core-oracle"
+python3 "$tests/core-oracle.py" "$repo" "$out/core-oracle" > "$out/core-oracle.jsonl"
+node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle.jsonl"
+
 pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/pressure-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
 "$out/pressure" > "$out/pressure.jsonl"
@@ -258,6 +263,17 @@ if [[ ${1:-} == --target ]]; then
   chmod 700 "$out/helper-target"
   timeout 15 "${em[@]}" "$out/driver-target" "$out/helper-target" > "$out/driver-target.json"
   node --import tsx "$tests/driver-validate.mts" < "$out/driver-target.json"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${core_oracle_sources[@]}" -ljson-c -lm -o "$out/core-oracle-target"
+  python3 "$tests/core-oracle.py" "$repo" "${em[@]}" "$out/core-oracle-target" > "$out/core-oracle-target.jsonl"
+  node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle-target.jsonl"
+  if [[ -n ${NICX_TARGET_UBUSD:-} ]]; then
+    bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"
+    node --import tsx "$tests/driver-validate.mts" --traffic < "$out/driver-all-target.json"
+    "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/traffic-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/traffic-driver-target"
+    bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/traffic-driver-target" "$out/helper-target" > "$out/traffic-driver-target.jsonl"
+    node --import tsx "$tests/traffic-driver-validate.mts" < "$out/traffic-driver-target.jsonl"
+  fi
+
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_HTTP_FIXTURE "${http_sources[@]}" -lcurl -lz -o "$out/http-helper-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${http_sources[@]}" -lcurl -lz -o "$out/http-production-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${sender_sources[@]}" -lubox -o "$out/http-test-target"
