@@ -336,6 +336,15 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   python3 "$tests/daemon-online-fixture.py" "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+  # Optional longer local saturation/withdrawal gates; no CI startup-age
+  # assumption. Use the actual signed target trust bundle plus fixture CA.
+  if [[ ${NICX_NATIVE_SATURATION:-0} == 1 ]]; then
+    : "${NICX_TARGET_ROOT:?}"
+    export NICX_FIXTURE_CA="$NICX_TARGET_ROOT/etc/ssl/certs/ca-certificates.crt"
+    test -s "$NICX_FIXTURE_CA"
+    python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+    python3 "$tests/daemon-online-fixture.py" --saturation --withdraw "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
+  fi
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'
 from pathlib import Path

@@ -1,7 +1,15 @@
 """Real native daemon + verified loopback HTTPS; lost ACK and SIGKILL replay.
 
-Usage: daemon-online-fixture.py <daemon command...> --http <helper command...>
+Usage: daemon-online-fixture.py [--saturation [--withdraw]] <daemon command...>
+       --http <helper command...>
 The helper must be compiled with NV_HTTP_FIXTURE. No real tokens or network.
+Saturation is an opt-in local test requiring at least 700 seconds boot
+uptime for a historically valid seeded queue. It aligns to a real slow
+collector deadline (up to 60 seconds) and uses synthetic typed rich/log
+replies, not a live router or source-parity test. Set NICX_FIXTURE_CA to a
+verified CA bundle to append the local test CA without replacing trust.
+Host process PSS/RSS are sampled, and QEMU samples include the emulator.
+
 """
 import sys
 import gzip
@@ -17,6 +25,13 @@ import tempfile
 import threading
 import time
 
+saturation = "--saturation" in sys.argv
+withdrawal = "--withdraw" in sys.argv
+if saturation:
+    sys.argv.remove("--saturation")
+if withdrawal:
+    sys.argv.remove("--withdraw")
+    assert saturation
 split = sys.argv.index("--http")
 daemon_command, http_command = sys.argv[1:split], sys.argv[split + 1:]
 assert daemon_command and http_command
@@ -42,7 +57,11 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
              " option endpoint 'https://fixture.invalid'", f" option device_id '{DEVICE}'",
              " option logs_enabled '0'", " option diagnostics_enabled '0'",
              " option v2_remote_diagnostics '0'", " option adaptive_sampling '0'"]
-    lines.extend(f" option v2_{name}_enabled '{int(name in ('cpu','memory'))}'" for name in STREAMS)
+    if saturation:
+        lines[5] = " option logs_enabled '1'"
+        lines.append(" option v2_process_memory_sample '60'")
+    active = ("cpu", "memory", "process_memory") if saturation else ("cpu", "memory")
+    lines.extend(f" option v2_{name}_enabled '{int(name in active)}'" for name in STREAMS)
     (root / "config/nicx-telemetry").write_text("\n".join(lines) + "\n")
     token = root / "credentials/token"
     token.touch(mode=0o600)
@@ -59,6 +78,9 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
     first = []
     retries = []
     registrations = set()
+    recovered = []
+    consent_off = threading.Event()
+    public_after_withdrawal = threading.Event()
     lock = threading.Lock()
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -95,8 +117,24 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                     assert data["challenge"] == CHALLENGE
                     registrations.add(producer)
                     return self.reply({"schema_version": 2, "active": True, "producer_key": "123"})
-                assert route == "/api/v2/telemetry" and producer in registrations
+                assert producer in registrations
                 bid = data["batch_id"]
+                if route == "/api/v2/recover-batch":
+                    assert withdrawal and consent_off.is_set()
+                    assert set(data) == {"schema_version", "device_id", "boot_id", "producer_id", "batch_id"}
+                    with lock:
+                        assert first and bid == first[0][1] and bid in batches
+                        receipt = batches[bid][1]
+                        recovered.append(bid)
+                    self.reply(receipt)
+                    replayed.set()
+                    return
+                assert route == "/api/v2/telemetry"
+                if consent_off.is_set():
+                    assert first and bid != first[0][1], "withdrawn pending was retransmitted"
+                    assert all(i["stream"] not in ("logs", "critical", "diagnostics") for i in data["items"])
+                    if data["items"]:
+                        public_after_withdrawal.set()
                 with lock:
                     previous = batches.get(bid)
                     if previous is not None:
@@ -144,7 +182,12 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
     # private wrapper on the normal test filesystem; data stays in tmpfs.
     with tempfile.TemporaryDirectory(prefix="nicx-online-helper.") as helper_dir:
         helper = Path(helper_dir) / "http"
-        command = [*http_command, str(root / "cert.pem"),
+        ca = root / "cert.pem"
+        if os.environ.get("NICX_FIXTURE_CA"):
+            full = root / "full-ca.pem"
+            full.write_bytes(Path(os.environ["NICX_FIXTURE_CA"]).read_bytes() + ca.read_bytes())
+            ca = full
+        command = [*http_command, str(ca),
                    f"fixture.invalid:443:127.0.0.1:{server.server_port}"]
         helper.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n")
         helper.chmod(0o700)
@@ -152,9 +195,60 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
         pending = state / "native-v2/active/spool/pending-body"
         status = state / "status.json"
         p = None
+        capture = Path(helper_dir) / "capture"
+        capture.write_text("#!/bin/sh\nexec " + shlex.join(daemon_command) + ' "$@"\n')
+        capture.chmod(0o700)
+        if saturation:
+            subprocess.run([*daemon_command, "--seed", str(root)], check=True)
+            seeded = pending.read_bytes()
+            assert len(json.loads(seeded)["items"]) >= 16
+        peak = {"rss_kib": 0, "pss_kib": 0, "tmpfs_bytes": 0, "processes": 0}
+        overlap = False
+        def sample():
+            # PSS/RSS are host kernel process values. For qemu these include
+            # emulator overhead and must never be presented as router PSS.
+            global overlap
+            todo = [p.pid]
+            rss = pss = 0
+            roles = set()
+            seen = set()
+            while todo:
+                pid = todo.pop()
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                proc = Path(f"/proc/{pid}")
+                try:
+                    todo.extend(map(int, (proc / f"task/{pid}/children").read_text().split()))
+                    cmd = (proc / "cmdline").read_bytes().split(b"\0")
+                    if b"process-memory" in cmd:
+                        roles.add("rich")
+                    if b"log-feed" in cmd:
+                        roles.add("log")
+                    if any(b"http-helper" in x for x in cmd):
+                        roles.add("https")
+                    for line in (proc / "smaps_rollup").read_text().splitlines():
+                        if line.startswith("Rss:"):
+                            rss += int(line.split()[1])
+                        if line.startswith("Pss:"):
+                            pss += int(line.split()[1])
+                except (OSError, ValueError, ProcessLookupError):
+                    continue
+            allocated = 0
+            for f in state.rglob("*"):
+                try:
+                    allocated += f.stat().st_blocks * 512
+                except FileNotFoundError:
+                    pass
+            for key, value in (("rss_kib", rss), ("pss_kib", pss),
+                               ("tmpfs_bytes", allocated), ("processes", len(seen))):
+                peak[key] = max(peak[key], value)
+            if committed.is_set() and not release.is_set() and roles == {"rich", "log", "https"}:
+                overlap = True
 
         def launch():
-            return subprocess.Popen([*daemon_command, str(root), str(helper)],
+            extra = [str(capture)] if saturation else []
+            return subprocess.Popen([*daemon_command, str(root), str(helper), *extra],
                                     stdin=subprocess.DEVNULL)
 
         def until(predicate, seconds=25):
@@ -162,20 +256,37 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
             while time.monotonic() < end:
                 assert p.poll() is None, ("daemon exited", p.returncode)
                 assert not errors, errors
+                if saturation:
+                    sample()
                 if predicate():
                     return
                 time.sleep(.025)
             raise AssertionError(("fixture deadline", first, len(retries), errors))
 
         try:
+            if saturation:
+                # Recovery does not repeat the currently open slot. Start
+                # shortly before the next real 60-second slow-stream slot.
+                phase = time.clock_gettime(time.CLOCK_BOOTTIME) % 60
+                time.sleep((56.0 - phase) % 60)
             p = launch()
             until(committed.is_set, 75)
             producer, bid, body, count = first[0]
             assert pending.read_bytes() == body
+            if saturation:
+                assert body == seeded
+                until(lambda: overlap, 12)
+                assert peak["tmpfs_bytes"] >= 512 * 1024
             p.kill()
             assert p.wait(timeout=5) == -signal.SIGKILL
             release.set()
             assert pending.read_bytes() == body
+            if withdrawal:
+                # Consent changes while the daemon is dead. The immutable
+                # ambiguous batch is still retained, but cannot be resent.
+                conf = root / "config/nicx-telemetry"
+                conf.write_text(conf.read_text().replace(" option logs_enabled '1'", " option logs_enabled '0'"))
+                consent_off.set()
             p = launch()
             until(replayed.is_set)
             # Receipt must settle the original pending envelope, not just
@@ -186,7 +297,14 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
             snapshot = json.loads(status.read_text())
             assert snapshot["producer_id"] == producer
             assert snapshot["session_gap_uncertain"]
-            assert retries and all(raw == body for raw in retries)
+            if withdrawal:
+                assert recovered and all(b == bid for b in recovered) and not retries
+                until(public_after_withdrawal.is_set)
+                # No unpinned private data remains in the durable spool.
+                spool = pending.parent
+                assert not list(spool.glob("i19-*")) and not list(spool.glob("i20-*"))
+            else:
+                assert retries and all(raw == body for raw in retries)
             assert len(batches[bid][1]["items"]) == count
             assert len([item for key, item in accepted.items()
                         if key[0] == producer and item in json.loads(body)["items"]]) == count
@@ -194,7 +312,13 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
             assert p.wait(timeout=5) == 0
             assert not json.loads(status.read_text())["running"]
             assert not errors, errors
-            print(f"PASS native online daemon: committed lost ACK, SIGKILL, exact replay ({count} items), same producer, uncertainty and graceful shutdown")
+            if saturation:
+                print("SATURATION", json.dumps({"initial_queue_bytes": 512 * 1024,
+                    "pending_bytes": len(body), "pending_items": count,
+                    "overlap": overlap, "withdrawal": withdrawal, "host_process_peak": peak,
+                    "emulated": any("qemu" in x for x in daemon_command)}, sort_keys=True))
+            settlement = "exact receipt recovery without private retransmission" if withdrawal else "exact replay"
+            print(f"PASS native online daemon: committed lost ACK, SIGKILL, {settlement} ({count} items), same producer, uncertainty and graceful shutdown")
         finally:
             release.set()
             if p is not None and p.poll() is None:
