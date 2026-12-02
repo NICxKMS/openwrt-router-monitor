@@ -29,6 +29,7 @@ def rpc(name, *args):
 
 class PostgreSQLRaces(unittest.TestCase):
     schema_dir = ROOT / "v2/schema"
+    permissive_defaults = False
     @classmethod
     def setUpClass(cls):
         path = os.environ.get('NICX_PG_BIN')
@@ -57,6 +58,10 @@ class PostgreSQLRaces(unittest.TestCase):
                 "$$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;"
                 "grant usage on schema auth to authenticated;"
                 "grant execute on function auth.uid() to authenticated;", role=False)
+        if cls.permissive_defaults:
+            cls.sql("alter default privileges grant all on tables to anon,authenticated,service_role;"
+                    "alter default privileges grant all on sequences to anon,authenticated,service_role;"
+                    "alter default privileges grant execute on functions to anon,authenticated,service_role;",role=False)
         for name in SCHEMA:
             subprocess.run(cls.command + ['-f', str(cls.schema_dir / f'compact-{name}.sql')],
                            env=cls.env, check=True, capture_output=True, timeout=30)
@@ -1277,10 +1282,10 @@ class PostgreSQLRaces(unittest.TestCase):
         # Audit the actual catalog, not SQL text or a few representative RPCs.
         tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(
           'name',c.relname,'rls',c.relrowsecurity or (c.relname='traffic_buckets' and c.relkind='v' and coalesce(c.reloptions @> array['security_invoker=true'],false)),
-          'anon',has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          'anon',has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                  or has_any_column_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,REFERENCES'),
           'owner_read',has_table_privilege('authenticated',c.oid,'SELECT') or has_any_column_privilege('authenticated',c.oid,'SELECT'),
-          'owner_write',has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          'owner_write',has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                  or has_any_column_privilege('authenticated',c.oid,'INSERT,UPDATE,REFERENCES')))
           from pg_class c join pg_namespace n on n.oid=c.relnamespace
           where n.nspname='monitor_v2' and c.relkind in ('r','p','v','m','f')"""))
@@ -1323,6 +1328,62 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(self.sql("""select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
           where n.nspname='monitor_v2' and c.relkind='S' and
           (has_sequence_privilege('anon',c.oid,'USAGE,SELECT,UPDATE') or has_sequence_privilege('authenticated',c.oid,'USAGE,SELECT,UPDATE'))"""),'0')
+
+    def test_permissive_default_grants_do_not_expose_identity_sequences(self):
+        # Use a second disposable socket-only cluster, never a hosted project.
+        # Keep the ordinary fixture and benchmark defaults unchanged.
+        class PermissiveSchema(PostgreSQLRaces):
+            permissive_defaults = True
+
+        def acl_snapshot(fixture):
+            return json.loads(fixture.sql("""select jsonb_build_object(
+              'relations',(select jsonb_object_agg(c.relname,c.relacl::text)
+                from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                where n.nspname='monitor_v2' and c.relkind in ('r','p','v','m','f')),
+              'columns',(select jsonb_object_agg(c.relname||'.'||a.attname,a.attacl::text)
+                from pg_attribute a join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace
+                where n.nspname='monitor_v2' and a.attacl is not null),
+              'routines',(select jsonb_object_agg(p.oid::regprocedure::text,p.proacl::text)
+                from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='monitor_v2'))""",role=False))
+
+        fixture=PermissiveSchema('test_exposed_schema_has_only_reviewed_owner_read_privileges')
+        try:
+            PermissiveSchema.setUpClass()
+            fixture.setUp()
+            fixture.test_exposed_schema_has_only_reviewed_owner_read_privileges()
+            # Default ACL entries can have a different serialization order,
+            # so compare effective privilege sets rather than ACL array order.
+            def normalized(snapshot):
+                return {kind:{name:sorted(acl.strip('{}').split(',')) if acl else []
+                              for name,acl in entries.items()} for kind,entries in snapshot.items()}
+            self.assertEqual(normalized(acl_snapshot(self)),normalized(acl_snapshot(fixture)))
+            seqs=json.loads(fixture.sql("""select jsonb_object_agg(c.relname,jsonb_build_array(
+              has_sequence_privilege('anon',c.oid,'USAGE,SELECT,UPDATE'),
+              has_sequence_privilege('authenticated',c.oid,'USAGE,SELECT,UPDATE'),
+              has_sequence_privilege('service_role',c.oid,'USAGE'),
+              has_sequence_privilege('service_role',c.oid,'SELECT'),
+              has_sequence_privilege('service_role',c.oid,'UPDATE')))
+              from pg_class c join pg_namespace n on n.oid=c.relnamespace
+              where n.nspname='monitor_v2' and c.relkind='S'""",role=False))
+            self.assertEqual(seqs,{name:[False,False,True,True,False] for name in (
+                'boot_anchors_boot_key_seq','producers_id_seq','receipts_id_seq',
+                'structural_versions_id_seq','traffic_scope_catalog_scope_key_seq')})
+            scope='uplink:'+'a'*32
+            batch=fixture.batch()
+            batch['items'][0]['detail']={'uplink_scope_ids':[scope],'uplinks':{
+                scope:{'ifindex':1,'rx_bytes_delta':'123','tx_bytes_delta':'7'}}}
+            ack=json.loads(fixture.sql(fixture.ingest(batch)))
+            self.assertEqual(ack['items'][0]['status'],'stored')
+            self.assertEqual(json.loads(fixture.sql(fixture.ingest(batch))),ack)
+            d=literal(fixture.device)
+            self.assertEqual(fixture.sql(f"select count(*) from monitor_v2.traffic_scope_catalog where device_id={d}"),'1')
+            self.assertEqual(fixture.sql(f"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where device_id={d} and scope={literal(scope)}"),'123')
+            # The existing exact structural identity/replay test also creates
+            # structural_versions using the service role in this same fixture.
+            fixture.setUp()  # Independent device/producer for seq1.
+            fixture.test_structural_revision_changes_once_across_concurrent_receipts()
+        finally:
+            PermissiveSchema.doClassCleanups()
 
     def test_mixed_block_pruning_is_atomic_with_exact_replay(self):
         batch=self.batch()

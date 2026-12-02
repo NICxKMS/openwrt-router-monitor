@@ -589,3 +589,8 @@ begin
 end $$;
 revoke execute on function monitor_v2.daily_usage_history(uuid,date,date,text,text) from public,anon;
 grant execute on function monitor_v2.daily_usage_history(uuid,date,date,text,text) to authenticated,service_role;
+
+-- All selected baseline identity sequences have now been created.
+-- Table RLS does not protect sequences from permissive default ACLs.
+revoke all on all sequences in schema monitor_v2 from public,anon,authenticated,service_role;
+grant usage,select on all sequences in schema monitor_v2 to service_role;
