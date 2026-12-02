@@ -23,7 +23,7 @@ struct response {
     size_t headers;
     bool limited,retry_seen,retry_invalid,hint_seen,hint_invalid;
 };
-static char body[NV_BATCH_BYTES],compressed[NV_BATCH_BYTES];
+static char payload[NV_BATCH_BYTES],inline_body[NV_HTTP_INLINE_BYTES];
 static struct response response;
 static size_t receive(char *p,size_t size,size_t n,void *arg){
     struct response *r=arg;
@@ -80,18 +80,47 @@ static voidpf gzip_alloc(voidpf opaque,uInt count,uInt size){
     void *p=w->data+start;memset(p,0,n);w->used=start+n;return p;
 }
 static void gzip_free(voidpf opaque,voidpf address){(void)opaque;(void)address;}
-static size_t compress_body(size_t len){
+/* Read exactly the requested bytes, even on short reads. File offsets
+ * stay independent of the sending process's descriptor offset. */
+static bool read_exact(int fd,char *out,size_t len,size_t offset){
+    size_t used=0;
+    while(used<len){
+        ssize_t n=pread(fd,out+used,len-used,(off_t)(offset+used));
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return false;
+        used+=(size_t)n;
+    }
+    return true;
+}
+/* No second full plain-body buffer: file input is streamed into the
+ * compressor. The CRC covers the exact bytes passed to zlib. A failed
+ * or nonbeneficial compression is followed by a fresh verified read.
+ * Inline input is bounded separately by the private IPC contract. */
+static size_t compress_body(const struct nv_http_request *r,int fd){
+    size_t len=r->length;
     if(len<1024)return 0;
     struct gzip_work w={0};
     z_stream z={.zalloc=gzip_alloc,.zfree=gzip_free,.opaque=&w};
-    // 4 KiB window: signed zlib-ng uses 156288 bytes with memLevel 3.
-    // Low-memory gzip, no on-disk copies or timestamp dependence.
     if(deflateInit2(&z,Z_BEST_SPEED,Z_DEFLATED,12+16,3,Z_DEFAULT_STRATEGY)!=Z_OK){free(w.data);return 0;}
-    z.next_in=(Bytef *)body;z.avail_in=(uInt)len;
-    z.next_out=(Bytef *)compressed;z.avail_out=(uInt)len;
-    int rc=deflate(&z,Z_FINISH);size_t n=(size_t)z.total_out;
-    deflateEnd(&z);free(w.data);
-    return rc==Z_STREAM_END&&n<len?n:0;
+    z.next_out=(Bytef *)payload;z.avail_out=(uInt)len;
+    char chunk[4096];size_t offset=0;uLong crc=crc32(0,Z_NULL,0);
+    int rc=Z_OK;
+    while(offset<len&&rc==Z_OK&&z.avail_out){
+        size_t n=len-offset;
+        if(n>sizeof chunk)n=sizeof chunk;
+        const char *input=chunk;
+        if(fd>=0){
+            if(!read_exact(fd,chunk,n,offset)){rc=Z_DATA_ERROR;break;}
+            crc=crc32(crc,(const Bytef *)input,(uInt)n);
+        }else input=inline_body+offset;
+        z.next_in=(Bytef *)(void *)input;z.avail_in=(uInt)n;
+        offset+=n;
+        rc=deflate(&z,offset==len?Z_FINISH:Z_NO_FLUSH);
+        if(z.avail_in){rc=Z_BUF_ERROR;break;}
+    }
+    size_t n=(size_t)z.total_out;
+    deflateEnd(&z);free(w.data);nv_secret_clear(chunk,sizeof chunk);
+    return rc==Z_STREAM_END&&offset==len&&n<len&&(fd<0||(uint32_t)crc==r->body_crc)?n:0;
 }
 static void free_headers(struct curl_slist *h){
     for(struct curl_slist *p=h;p;p=p->next)if(p->data)nv_secret_clear(p->data,strlen(p->data));
@@ -102,14 +131,20 @@ static bool append(struct curl_slist **h,const char *s){
     if(!next)return false;
     *h=next;return true;
 }
-static void transfer(CURL *e,const struct nv_http_request *r,const char *ca,struct curl_slist *fixture){
+static void transfer(CURL *e,const struct nv_http_request *r,int fd,const char *ca,struct curl_slist *fixture){
     memset(&response,0,sizeof response);response.head.id=r->id;response.head.error=NV_HTTP_LOCAL;
     char url[NV_ORIGIN_BYTES+64],auth[NV_TOKEN_BYTES+32];
     struct curl_slist *h=NULL;
     int a=snprintf(auth,sizeof auth,"Authorization: Bearer %s",r->credential.token);
     int u=snprintf(url,sizeof url,"%s/api/v2/%s",r->credential.origin,nv_route_path(r->route));
     if(a<0||(size_t)a>=sizeof auth||u<0||(size_t)u>=sizeof url)goto done;
-    size_t zipped=r->gzip?compress_body(r->length):0;
+    size_t zipped=r->gzip?compress_body(r,fd):0;
+    if(!zipped&&fd>=0&&(!read_exact(fd,payload,r->length,0)||
+       (uint32_t)crc32(0,(const Bytef *)payload,r->length)!=r->body_crc))goto done;
+    // No descriptor remains open during DNS/TLS or HTTP. The verified
+    // bytes are now in our private payload buffer.
+    if(fd>=0){close(fd);fd=-1;}
+    const char *data=zipped||r->file_body?payload:inline_body;
     response.head.gzip=zipped!=0;
     if(!append(&h,auth)||!append(&h,zipped?"Content-Type: application/gzip":"Content-Type: application/json")||
        !append(&h,"Expect:")||!append(&h,"Accept: application/json")||
@@ -135,7 +170,7 @@ static void transfer(CURL *e,const struct nv_http_request *r,const char *ca,stru
     SET(CURLOPT_TCP_KEEPALIVE,1L);
     SET(CURLOPT_HTTPHEADER,h);
     SET(CURLOPT_POST,1L);
-    SET(CURLOPT_POSTFIELDS,zipped?compressed:body);
+    SET(CURLOPT_POSTFIELDS,data);
     SET(CURLOPT_POSTFIELDSIZE,(long)(zipped?zipped:r->length));
     SET(CURLOPT_WRITEFUNCTION,receive);
     SET(CURLOPT_WRITEDATA,&response);
@@ -155,6 +190,7 @@ static void transfer(CURL *e,const struct nv_http_request *r,const char *ca,stru
     if(response.retry_invalid)response.head.retry_after=0;
     if(!r->want_hint||status!=200||response.hint_invalid)response.head.diagnostic_hint=NV_HINT_UNKNOWN;
 done:
+    if(fd>=0)close(fd);
     curl_easy_reset(e);free_headers(h);nv_secret_clear(auth,sizeof auth);
     if(response.head.error!=NV_HTTP_OK){response.head.status=0;response.head.length=0;response.head.retry_after=0;response.head.diagnostic_hint=NV_HINT_UNKNOWN;}
 }
@@ -188,7 +224,7 @@ static int body_descriptor(struct msghdr *msg,bool *valid){
     if(!*valid&&fd>=0){close(fd);fd=-1;}
     return fd;
 }
-static bool read_body(int fd,const struct nv_http_request *r){
+static bool body_extent(int fd,const struct nv_http_request *r){
     struct stat st;struct statfs fs;long page=sysconf(_SC_PAGESIZE);
     int flags=fcntl(fd,F_GETFL);
     if(flags<0||(flags&O_ACCMODE)!=O_RDONLY||page<4096||page>65536||
@@ -196,14 +232,7 @@ static bool read_body(int fd,const struct nv_http_request *r){
        st.st_uid!=geteuid()||(st.st_mode&0777)!=0600||st.st_nlink!=1||
        st.st_size!=(off_t)r->length||st.st_blocks<0||
        (uint64_t)st.st_blocks>((r->length+(size_t)page-1)/(size_t)page*(size_t)page)/512u)return false;
-    size_t used=0;
-    while(used<r->length){
-        ssize_t n=pread(fd,body+used,r->length-used,(off_t)used);
-        if(n<0&&errno==EINTR)continue;
-        if(n<=0)return false;
-        used+=(size_t)n;
-    }
-    return (uint32_t)crc32(0,(const Bytef *)body,r->length)==r->body_crc;
+    return true;
 }
 int main(int argc,char **argv){
     const char *ca=NULL;struct curl_slist *fixture=NULL;
@@ -219,7 +248,7 @@ int main(int argc,char **argv){
     int result=0;
     for(;;){
         struct nv_http_request r={0};
-        struct iovec iov[]={{&r,sizeof r},{body,NV_HTTP_INLINE_BYTES}};
+        struct iovec iov[]={{&r,sizeof r},{inline_body,sizeof inline_body}};
         union {struct cmsghdr align;unsigned char bytes[CMSG_SPACE(sizeof(int))];} control={0};
         struct msghdr msg={.msg_iov=iov,.msg_iovlen=2,.msg_control=control.bytes,.msg_controllen=sizeof control.bytes};
         ssize_t n;do{n=recvmsg(3,&msg,MSG_CMSG_CLOEXEC);}while(n<0&&errno==EINTR);
@@ -232,12 +261,11 @@ int main(int argc,char **argv){
             nv_secret_clear(&r,sizeof r);result=2;break;
         }
         if(fd>=0){
-            bool ok=read_body(fd,&r);close(fd);
-            if(!ok){
-                memset(&response,0,sizeof response);response.head.id=r.id;response.head.error=NV_HTTP_LOCAL;
-            }else transfer(e,&r,ca,fixture);
-        }else transfer(e,&r,ca,fixture);
-        nv_secret_clear(&r,sizeof r);nv_secret_clear(body,sizeof body);nv_secret_clear(compressed,sizeof compressed);
+            if(!body_extent(fd,&r)){
+                close(fd);memset(&response,0,sizeof response);response.head.id=r.id;response.head.error=NV_HTTP_LOCAL;
+            }else transfer(e,&r,fd,ca,fixture);
+        }else transfer(e,&r,-1,ca,fixture);
+        nv_secret_clear(&r,sizeof r);nv_secret_clear(payload,sizeof payload);nv_secret_clear(inline_body,sizeof inline_body);
         bool sent=send_reply(3);nv_secret_clear(&response,sizeof response);
         if(!sent){result=2;break;}
     }

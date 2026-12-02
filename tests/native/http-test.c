@@ -112,9 +112,20 @@ int main(int argc,char **argv){
         assert(!nv_sender_submit(&sender,&cred,NV_ROUTE_TELEMETRY,max_body,sizeof max_body,false,done,NULL));
         request_file(max_body,sizeof max_body,false,true);
         assert(last.error==NV_HTTP_LOCAL&&!last.status&&!last.length);
+        request_file(max_body,sizeof max_body,true,true);
+        assert(last.error==NV_HTTP_LOCAL&&!last.status&&!last.length);
         request_file(max_body,sizeof max_body,false,false);
         assert(last.status==200&&last.length==NV_RECEIPT_BYTES&&last.connections==0);
         for(size_t i=0;i<NV_RECEIPT_BYTES;i++)assert(reply[i]=='r');
+        // A deterministic incompressible payload must fall back to its
+        // exact original bytes, not a partial deflate output.
+        uint32_t random=UINT32_C(0xa135b792);
+        for(size_t i=0;i<sizeof max_body;i++){
+            random^=random<<13;random^=random>>17;random^=random<<5;
+            max_body[i]=(char)(random&255u);
+        }
+        request_file(max_body,sizeof max_body,true,false);
+        assert(last.status==200&&!last.gzip&&last.connections==0&&!strcmp(reply,"ok"));
         memset(big,'a',sizeof big);memcpy(big,"gzip",4);
         request_file(big,sizeof big,true,false);assert(last.status==200&&last.gzip==1&&last.connections==0&&!strcmp(reply,"ok"));
         request("retry",5,false,false);assert(last.status==429&&last.retry_after==900);
