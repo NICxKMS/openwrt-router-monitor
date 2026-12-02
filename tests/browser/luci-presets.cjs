@@ -114,6 +114,12 @@ async function main(){
   await choice.selectOption('balanced');await load.click();
   assert.equal(await cpuSample.inputValue(),'10');
   assert.equal(await cpuPub.inputValue(),'60');
+  await page.getByText(/six 65-second native C target fixture runs/).waitFor();
+  await cpuPub.fill('3600');await cpuPoints.fill('720');
+  await page.getByRole('button',{name:'Preview V2 schedule workload'}).click();
+  await page.getByText(/reaches the native 128-record queue limit/).waitFor();
+  await page.getByText(/reaches the native 384 KiB ordinary queue budget/).waitFor();
+  await page.getByText(/reaches the native 512 KiB queue budget/).waitFor();
   await choice.selectOption('live');await load.click();
   await page.getByText(/Live is provisional: native target performance/).waitFor();
   await page.getByText(/more than 1,440 aligned deadline opportunities/).waitFor();
@@ -309,12 +315,21 @@ async function main(){
 }
 function sourceChecks(){
  const prefix=source.slice(0,source.indexOf('return view.extend('));
- const {rows,preset,preview,replace}=new Function('rpc','ui','E','_',prefix+';return {rows:v2ScheduleRows,preset:v2PresetValues,preview:previewV2Cadence,replace:replaceScheduleDraft};')({declare:()=>()=>{}},{},()=>{},x=>x);
+ const {rows,preset,preview,replace,refs,limits}=new Function('rpc','ui','E','_',prefix+';return {rows:v2ScheduleRows,preset:v2PresetValues,preview:previewV2Cadence,replace:replaceScheduleDraft,refs:v2FixtureSizes,limits:v2SpoolLimits};')({declare:()=>()=>{}},{},()=>{},x=>x);
  const registry=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv'),'utf8').trim().split('\n').map(x=>x.split(/\s+/).slice(0,7).map((v,i)=>i===0?v:Number(v)));
  assert.deepEqual(rows,registry);
  const native=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/src/schedule.c'),'utf8');
  const nativeRows=[...native.matchAll(/ROW\(\d+,([a-z_]+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),[A-Z_]+\)/g)].slice(0,17).map(m=>[m[1],...m.slice(2).map(Number)]);
  assert.deepEqual(rows,nativeRows);
+ const spool=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/src/spool.h'),'utf8');
+ assert.match(spool,/#define NV_SPOOL_ITEMS 128/);assert.match(spool,/#define NV_SPOOL_BYTES \(512u\*1024u\)/);assert.match(spool,/#define NV_SPOOL_RESERVE \(128u\*1024u\)/);
+ assert.deepEqual(limits,{total:512*1024,ordinary:384*1024,records:128});
+ for(const [name,,,,,,cap] of rows){const ref=refs[name];assert.ok(ref[0]<=cap&&ref[3]<=cap);assert.equal(ref[1],Math.ceil(ref[0]/4096)*4096);
+  if(ref[2].includes('cap used'))assert.equal(ref[0],cap);else assert.equal(ref[0],ref[3]);
+ }
+ const overload=preview(rows,k=>k==='v2_cpu_points'?'720':k==='v2_cpu_publish'?'3600':null);
+ assert.ok(overload.peakPoints>=limits.records&&overload.peakOrdinaryAllocation>=limits.ordinary&&overload.peakAllocation>=limits.total);
+
  let prev=0;
  for(const [profile,attempts,deadlines] of [['economy',19584,1440],['balanced',56016,1440],['live',94320,2880]]){
   const values=preset(profile,rows);assert.equal(Object.keys(values).length,51);

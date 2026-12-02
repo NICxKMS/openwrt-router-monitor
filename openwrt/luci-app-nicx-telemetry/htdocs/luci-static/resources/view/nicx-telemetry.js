@@ -277,17 +277,34 @@ var v2ScheduleRows = [
   ['routing',60,120,60,900,8,4096],['services',60,120,60,1800,8,4096],['hardware',300,300,120,3600,4,12288],
   ['filesystem',300,300,60,3600,4,2048],['agent_health',60,120,30,900,8,4096]
 ];
-// Reference charge / allocated spool bytes from three shell V2 WSL fixture
-// runs (benchmark-v2-cadence.py). Unavailable sources remain explicit;
-// these are illustrative local measurements, not calibrated router costs.
+// Largest observed valid/partial source item in six 65s native driver runs
+// (Economy/Balanced/Live on signed Stable and Development AArch64 roots,
+// QEMU, private proc/netifd fixture; native source snapshot 99bf731).
+// Unavailable/skipped-only families use the protocol cap, not the tiny
+// unavailable response. Partial and synthetic measurements are not bounds.
+// [estimate bytes, 4KiB allocation, source quality, measured item bytes].
 var v2FixtureSizes = {
- cpu:[704,4096,'partial'],memory:[392,4096,'valid'],traffic:[545,4096,'partial'],
- pressure:[6657,8192,'partial'],temperature:[182,4096,'unavailable'],connectivity:[272,4096,'skipped'],
- wifi:[230,4096,'unavailable'],sqm:[224,4096,'partial'],cake_tins:[260,4096,'partial'],
- process_cpu:[371,4096,'unavailable'],process_memory:[6760,8192,'partial'],conntrack:[321,4096,'valid'],
- routing:[719,4096,'partial'],services:[464,4096,'unavailable'],hardware:[5483,8192,'partial'],
- filesystem:[302,4096,'partial'],agent_health:[569,4096,'valid']
+ cpu:[321,4096,"partial",321],
+ memory:[247,4096,"valid",247],
+ traffic:[746,4096,"valid",746],
+ pressure:[5960,8192,"partial",5960],
+ temperature:[160,4096,"valid",160],
+ connectivity:[4096,4096,"unavailable/skipped; cap used",233],
+ wifi:[12288,12288,"unavailable/skipped; cap used",207],
+ sqm:[4096,4096,"unavailable/skipped; cap used",212],
+ cake_tins:[8192,8192,"unavailable/skipped; cap used",195],
+ process_cpu:[4096,4096,"unavailable/skipped; cap used",321],
+ process_memory:[8939,12288,"partial",8939],
+ conntrack:[273,4096,"valid",273],
+ routing:[717,4096,"partial",717],
+ services:[4096,4096,"unavailable/skipped; cap used",384],
+ hardware:[551,4096,"partial",551],
+ filesystem:[249,4096,"partial",249],
+ agent_health:[586,4096,"valid",586]
 };
+// Native spool.h: 512KiB total, 128KiB protected accounting/critical
+// reserve, 128 records. Separate from the full agent state budget.
+var v2SpoolLimits={total:512*1024,ordinary:384*1024,records:128};
 // Presets only replace interval/count fields of the existing periodic UCI
 // settings. Disabled streams and all non-schedule settings stay untouched.
 // Balanced is exactly the compiled registry default. Live is provisional.
@@ -337,7 +354,7 @@ function replaceScheduleDraft(values,resolve) {
 // deadline opportunity, not an extra request at every existing deadline.
 function previewV2Cadence(rows,getValue) {
     var day=86400, due=new Map(),attempts=0,published=0,enabled=0,invalid=[],perStream=[],charge=0,fixtureCharge=0;
-    function deadline(t){if(!due.has(t))due.set(t,{points:0,charge:0,fixture:0,allocation:0,fixtureAllocation:0,splits:1});return due.get(t);}
+    function deadline(t){if(!due.has(t))due.set(t,{points:0,charge:0,fixture:0,allocation:0,ordinaryAllocation:0,fixtureAllocation:0,splits:1});return due.get(t);}
     for(var h=60;h<=day;h+=60)deadline(h);
     rows.forEach(function(row){
         var key='v2_'+row[0]+'_';
@@ -362,6 +379,7 @@ function previewV2Cadence(rows,getValue) {
             var slot=deadline(t+pub);
             slot.points+=n;slot.charge+=n*(size+4);
             slot.allocation+=n*Math.ceil(size/4096)*4096;
+            if(row[0]!=='traffic')slot.ordinaryAllocation+=n*Math.ceil(size/4096)*4096;
             slot.fixture+=n*((ref?ref[0]:size)+4);
             slot.fixtureAllocation+=n*(ref?ref[1]:Math.ceil(size/4096)*4096);
             slot.splits=Math.max(slot.splits,Math.ceil(n/cap));
@@ -369,21 +387,23 @@ function previewV2Cadence(rows,getValue) {
         attempts+=total;published+=sent;charge+=total*(size+4);
         fixtureCharge+=total*((ref?ref[0]:size)+4);
         perStream.push({name:row[0],sample:sample,publish:pub,points:points,attempts:total,published:sent,maxWindow:maxWindow,splitWindows:splitWindows,
-            charge:total*(size+4),fixtureCharge:ref?total*(ref[0]+4):null,fixtureStatus:ref?ref[2]:'unknown',allocation:maxWindow*Math.ceil(size/4096)*4096,fixtureAllocation:ref?maxWindow*ref[1]:null});
+            charge:total*(size+4),fixtureCharge:ref?total*(ref[0]+4):null,fixtureStatus:ref?ref[2]:'unknown; cap used',fixtureObserved:ref?ref[3]:null,allocation:maxWindow*Math.ceil(size/4096)*4096,fixtureAllocation:ref?maxWindow*ref[1]:null});
     });
-    var capBatches=0,fixtureBatches=0,peakAllocation=0,peakFixtureAllocation=0,splitDeadlines=0;
+    var capBatches=0,fixtureBatches=0,peakAllocation=0,peakOrdinaryAllocation=0,peakPoints=0,peakFixtureAllocation=0,splitDeadlines=0;
     due.forEach(function(slot){
         // Lower bound for the stated sizes, not a packing simulation or an
         // upper request limit: real batching may split further or defer.
-        var n=Math.max(slot.splits,Math.ceil(slot.points/128),Math.ceil(slot.charge/(80000-2048)));
-        capBatches+=n;fixtureBatches+=Math.max(slot.splits,Math.ceil(slot.points/128),Math.ceil(slot.fixture/(80000-2048)));
+        var n=Math.max(slot.splits,Math.ceil(slot.points/v2SpoolLimits.records),Math.ceil(slot.charge/(80000-2048)));
+        capBatches+=n;fixtureBatches+=Math.max(slot.splits,Math.ceil(slot.points/v2SpoolLimits.records),Math.ceil(slot.fixture/(80000-2048)));
         if(n>1)splitDeadlines++;
         peakAllocation=Math.max(peakAllocation,slot.allocation);
+        peakOrdinaryAllocation=Math.max(peakOrdinaryAllocation,slot.ordinaryAllocation);
+        peakPoints=Math.max(peakPoints,slot.points);
         peakFixtureAllocation=Math.max(peakFixtureAllocation,slot.fixtureAllocation);
     });
     return {enabled:enabled,attempts:attempts,published:published,deadlines:due.size,invalid:invalid,perStream:perStream,
         charge:charge,fixtureCharge:fixtureCharge,capBatches:capBatches,fixtureBatches:fixtureBatches,
-        peakAllocation:peakAllocation,peakFixtureAllocation:peakFixtureAllocation,splitDeadlines:splitDeadlines};
+        peakAllocation:peakAllocation,peakOrdinaryAllocation:peakOrdinaryAllocation,peakPoints:peakPoints,peakFixtureAllocation:peakFixtureAllocation,splitDeadlines:splitDeadlines};
 }
 
 // Explicit immutable uplink identities. Only the normal LuCI save stages UCI changes.
@@ -592,19 +612,22 @@ return view.extend({
             previewFeedback.textContent=_('%s enabled streams; %s planned observations/day, %s in closed publication windows; %s distinct publication or heartbeat deadlines/day.').format(preview.enabled,preview.attempts,preview.published,preview.deadlines);
             function mb(bytes){return (bytes/1000000).toFixed(2)+' MB';}
             function kib(bytes){return Math.ceil(bytes/1024)+' KiB';}
-            var rows=preview.perStream.map(function(r){return E('li',{},r.name.replace(/_/g,' ')+': '+r.attempts+' '+_('points/day')+' · '+mb(r.charge)+' '+_('item charge at cap')+' · '+(r.fixtureCharge===null?_('no fixture'):mb(r.fixtureCharge)+' '+_('fixture charge')+' ('+r.fixtureStatus+')')+' · '+kib(r.allocation)+' / '+(r.fixtureAllocation===null?_('unknown'):kib(r.fixtureAllocation))+' '+_('largest window allocation (cap / fixture)')+' · '+r.splitWindows+' '+_('windows over point cap'));});
+            var rows=preview.perStream.map(function(r){return E('li',{},r.name.replace(/_/g,' ')+': '+r.attempts+' '+_('points/day')+' · '+mb(r.charge)+' '+_('item charge at cap')+' · '+(r.fixtureCharge===null?_('no fixture'):mb(r.fixtureCharge)+' '+_('reference charge')+' ('+r.fixtureStatus+'; '+_('observed item')+' '+r.fixtureObserved+' B)')+' · '+kib(r.allocation)+' / '+(r.fixtureAllocation===null?_('unknown'):kib(r.fixtureAllocation))+' '+_('largest window allocation (cap / reference)')+' · '+r.splitWindows+' '+_('windows over point cap'));});
             var allocation=finite(currentStatus&&currentStatus.state_bytes),limit=finite(currentStatus&&currentStatus.state_limit_bytes);
             var saved=previewV2Cadence(scheduleRows,function(key){return uci.get('nicx-telemetry','main',key);});
             var delta=preview.attempts-saved.attempts;
             previewDetails.appendChild(E('div',{},[
-                E('p',{},_('Daily item charge: %s at protocol caps; %s using local fixture sizes. Charged JSON bytes include conservative punctuation overhead, not HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.').format(mb(preview.charge),mb(preview.fixtureCharge))),
-                E('p',{},_('Batch lower bounds assuming immediate sends at each aligned deadline: %s at caps; %s at fixture sizes. %s cap-sized deadlines require multiple batches. Not a request forecast: real sizes, packing, heartbeat coalescing, retries, splits and backoff change results.').format(preview.capBatches,preview.fixtureBatches,preview.splitDeadlines)),
-                E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with fixture sizes (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
+                E('p',{},_('Daily item charge: %s at protocol caps; %s using native reference sizes or cap fallback. Charged JSON bytes include conservative punctuation overhead, not HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.').format(mb(preview.charge),mb(preview.fixtureCharge))),
+                E('p',{},_('Batch lower bounds assuming immediate sends at each aligned deadline: %s at caps; %s at reference sizes or cap fallback. %s cap-sized deadlines require multiple batches. Not a request forecast: real sizes, packing, heartbeat coalescing, retries, splits and backoff change results.').format(preview.capBatches,preview.fixtureBatches,preview.splitDeadlines)),
+                E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with reference sizes or cap fallback (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
                 E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state allocation: %s / %s configured limit; this tmpfs/status subset is not total RAM or a forecast.').format(kib(allocation),kib(limit))),
                 E('p',{},saved.invalid.length?_('Stored configuration has invalid schedules; no comparison available.'):_('Stored configuration: %s planned points/day. Draft difference: %s points/day. Stored settings may include unapplied changes; neither estimate proves the running schedule.').format(saved.attempts,(delta>0?'+':'')+delta)),
-                E('p',{},_('Reference sizes are three shell V2 WSL fixture runs, not native C timings or measurements from your router. Unavailable, partial and skipped sources can seriously understate real payloads. Database allocation, CPU cost, compression, event streams and physical RAM are not estimated.')),
+                E('p',{},_('Reference sizes are from six 65-second native C target fixture runs (three presets on emulated signed Stable and Development roots). Unavailable or skipped-only sources use protocol caps, not their small response sizes. Partial or synthetic sources can still understate real payloads; this is not router performance, database allocation, CPU cost, compressed transfer, event load or physical RAM.')),
                 preview.splitDeadlines>0?E('p',{'class':'nicx-muted'},_('Budget warning: %s aligned deadlines require multiple batches at item caps. The estimate is not a free-tier or whole-state safety guarantee.').format(preview.splitDeadlines)):null,
                 preview.deadlines>1440?E('p',{'class':'nicx-muted'},_('Budget warning: more than 1,440 aligned deadline opportunities per day. Faster reporting may consume more requests, CPU and storage.')):null,
+                preview.peakPoints>=v2SpoolLimits.records?E('p',{'class':'nicx-muted'},_('Budget warning: a coincident closed window reaches the native 128-record queue limit at planned points. Publication splits or explicit loss may occur; reduce points or shorten windows.')):null,
+                preview.peakOrdinaryAllocation>=v2SpoolLimits.ordinary?E('p',{'class':'nicx-muted'},_('Budget warning: coincident ordinary closed-window allocation at caps reaches the native 384 KiB ordinary queue budget. The 128 KiB protected reserve is not available to ordinary records.')):null,
+                preview.peakAllocation>=v2SpoolLimits.total?E('p',{'class':'nicx-muted'},_('Budget warning: coincident closed-window allocation at caps reaches the native 512 KiB queue budget. Open windows, backlog and pending copies are additional; this is not a total RAM forecast.')):null,
                 limit!==null&&preview.peakAllocation>=limit?E('p',{'class':'nicx-muted'},_('Budget warning: even estimated closed-window allocation at caps reaches the reported local allocation limit. Reduce workload before applying; this is not a total RAM measurement.')):null,
 
                 E('details',{},[E('summary',{},_('Per-stream resource estimate')),E('ul',{},rows)]),
