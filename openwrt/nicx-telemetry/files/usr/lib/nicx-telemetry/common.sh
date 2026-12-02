@@ -28,6 +28,16 @@ init_state() {
     [ -f "$STATE/dropped" ] || echo 0 > "$STATE/dropped"
 }
 number() { case "$1" in ''|*[!0-9]*|0?*) return 1;; esac; [ "${#1}" -le 9 ]; }
+# Keep a stable lock inode for snapshot publication and scope binding.
+# Legacy publishers do not hold this flock. A dead recorded PID cannot
+# establish that their descendants have stopped writing. Fail closed, with
+# a distinct reason so startup can wait for a live publisher or report the
+# need for an owner-approved reboot to clear abandoned volatile state.
+snapshot_guard() {
+    exec 7>> "$STATE/snapshot.guard" || return 1
+    flock -n 7 || return 3
+    if [ -d "$STATE/snapshot.lock" ];then flock -u 7;return 2;fi
+}
 agent_owner_alive() {
     local owner
     [ -r "$1/lock/pid" ] && IFS= read -r owner < "$1/lock/pid" &&
@@ -74,24 +84,94 @@ parse_json() {
 }
 next_seq() { read -r seq < "$STATE/sequence"; number "$seq" || seq=0;seq=$((seq+1));echo "$seq" > "$STATE/sequence"; }
 add_drop() { read -r drops < "$STATE/dropped";number "$drops" || drops=0;echo $((drops+${1:-1})) > "$STATE/dropped"; }
-queue_bytes() { du -sk "$STATE/queue" | awk '{print $1*1024}'; }
+# Conservative bound for compact, locally generated JSON: PostgreSQL adds
+# whitespace after structural colons and commas. Counting string punctuation
+# as well is intentional; retain additional headroom for server redaction.
+json_budget_bytes() {
+    LC_ALL=C timeout 3 awk -v detail_only="${2:-0}" 'detail_only && !started {p=index($0,"\"detail\":");if(!p)next;$0=substr($0,p+9);started=1} {size+=length($0)+1;size+=gsub(/[:,]/,"")} END{printf "%.0f\n",size}' "$1"
+}
+queue_bytes() {
+    local usage
+    usage=$(timeout 3 du -sk "$STATE/queue") || return 1
+    usage=${usage%%[[:space:]]*}
+    number "$usage" || return 1
+    printf '%s\n' "$((usage*1024))"
+}
 trim_queue() {
-    bytes=$(queue_bytes)
-    for priority in l s c; do
-        for file in "$STATE/queue"/*."$priority"; do
-            [ "$bytes" -gt "$queue_limit" ] || return 0
+    # Do not keep a cached byte counter: allocation sizes and recovered files
+    # may differ after a restart. Only scan individual records under pressure.
+    local priority file removed=0 before
+    bytes=$(queue_bytes) || { bytes=$queue_limit;return 1; }
+    [ "$bytes" -gt "$queue_limit" ] || return 0
+    # Usually a single eviction restores the bound. Avoid a full allocation
+    # plan in that common case, but switch to bulk trimming for a backlog.
+    local first=''
+    for priority in l s c;do
+        for file in "$STATE/queue/"*."$priority";do
             [ -f "$file" ] || continue
-            rm -f "$file"; bytes=$(queue_bytes);add_drop 1
+            first=$file;break 2
         done
     done
+    [ -n "$first" ] && rm -f "$first" && [ ! -e "$first" ] || return 1
+    add_drop 1
+    bytes=$(queue_bytes) || { bytes=$queue_limit;return 1; }
+    while [ "$bytes" -gt "$queue_limit" ];do
+        before=$bytes
+        # Limit both elapsed time and staged output. A truncated allocation
+        # snapshot or plan must never drive eviction. The limit is at most
+        # 128 KiB (ash uses 512- or 1024-byte units across hosts).
+        if ! (ulimit -f 128 && timeout 3 du -ak "$STATE/queue") > "$STATE/queue-sizes" ||
+           [ "$(wc -c < "$STATE/queue-sizes")" -ge 131072 ];then
+            rm -f "$STATE/queue-sizes" "$STATE/queue-evict";return 1
+        fi
+        # Globs give the existing priority and filename order. The planner
+        # uses measured allocated blocks, not logical JSON lengths.
+        if ! (
+            for priority in l s c;do
+                for file in "$STATE/queue/"*."$priority";do
+                    [ ! -f "$file" ] || printf '%s\n' "$file"
+                done
+            done
+        ) | (ulimit -f 128 && LC_ALL=C timeout 3 awk -v root="$STATE/queue" -v limit="$queue_limit" -f "$LIB/queue-evict.awk" "$STATE/queue-sizes" -) > "$STATE/queue-evict" ||
+           [ "$(wc -c < "$STATE/queue-evict")" -ge 131072 ];then
+            rm -f "$STATE/queue-sizes" "$STATE/queue-evict";return 1
+        fi
+        set --
+        while IFS= read -r file;do
+            [ ! -f "$file" ] || set -- "$@" "$file"
+        done < "$STATE/queue-evict"
+        rm -f "$STATE/queue-sizes" "$STATE/queue-evict"
+        [ "$#" -gt 0 ] || return 1
+        # A partial rm failure must count only actual removals.
+        rm -f "$@"
+        removed=0
+        for file do [ -e "$file" ] || removed=$((removed+1));done
+        [ "$removed" -eq 0 ] || add_drop "$removed"
+        bytes=$(queue_bytes) || { bytes=$queue_limit;return 1; }
+        [ "$bytes" -le "$queue_limit" ] || [ "$bytes" -lt "$before" ] || return 1
+    done
+}
+queue_admission_ready() {
+    [ "${queue_maintenance_failed:-0}" = 0 ] || finish_queue_maintenance
+}
+finish_queue_maintenance() {
+    if trim_queue;then queue_maintenance_failed=0;return 0;fi
+    queue_maintenance_failed=1
+    return 1
 }
 enqueue() {
     priority=$1; source_file=$2
     case "$priority" in s|l|c);;*)return 1;;esac
+    if ! queue_admission_ready;then add_drop 1;return 1;fi
     next_seq
     target=$(printf '%s/queue/%010d.%s' "$STATE" "$seq" "$priority")
-    cp "$source_file" "$target"
-    trim_queue
+    # Publish only a complete queue record. Failed copies must not become poison batches.
+    if ! cp "$source_file" "$target.new" || [ ! -s "$target.new" ] || ! mv "$target.new" "$target";then
+        rm -f "$target.new";add_drop 1;return 1
+    fi
+    finish_queue_maintenance || :
+    # Only a retained record consumes its sparse observations.
+    [ -s "$target" ]
 }
 make_curl_config() {
     [ -f "$credential" ] && [ ! -L "$credential" ] || return 1
@@ -114,7 +194,7 @@ https() {
     valid_endpoint "$endpoint" || return 1
     exec curl --disable --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 20 \
         --max-filesize 16384 --max-redirs 0 --config "$STATE/auth" \
-        --header 'Content-Type: application/json' --output "$STATE/response" \
+        --header "Content-Type: ${transport_content_type:-application/json}" --output "$STATE/response" \
         --write-out '%{http_code}' "$@" 2> "$STATE/transport-error"
 }
 pressure_update() {

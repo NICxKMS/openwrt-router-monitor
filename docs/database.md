@@ -105,3 +105,48 @@ Live history windows over three hours and up to 30 days use incremental overlap 
 ### Quota alert evidence
 
 The monthly quota is evaluated against observed traffic, not the ISP's authoritative meter. A breach persists when the current ledger becomes incomplete. A small private table stores one known peak and breach threshold per device when a breach has been established; unchanged evidence does not trigger another write. Explicitly raising the quota above both the retained peak and current observed usage clears that old breach. Raising it below the retained peak does not. An older breach without recoverable evidence remains conservative until the cycle ends, quota is disabled, or a new observation establishes evidence. No missing traffic is invented.
+
+### Compact raw memory observations
+
+New ingestion stores the seven typed memory gauges once when the incoming
+`detail.meminfo` is exactly the same complete numeric object as the seven
+sample columns. In this case the raw JSON contains the reserved internal
+marker `{"_from_sample_columns":true}` at `detail.meminfo`. Direct raw-table
+consumers should use the seven typed columns for these marked rows. Live
+latest-state and historical snapshot RPCs expand the marker into the original
+object; historical expansion uses the source observation's columns, not a
+later anchor's values. Nonmatching, incomplete, null-containing or extended
+legacy observations are not compacted. Older stored rows are not rewritten.
+The router wire format, retention, rollups and owner isolation are unchanged.
+As normal retention replaces legacy rows, the heap may reuse space; allocated
+hosted files do not necessarily shrink immediately.
+
+The router may send the same reserved memory marker directly when all seven
+typed gauges are present. The Worker rejects malformed markers and missing
+values, and continues accepting legacy full memory objects. This requires
+the compact-memory reconstruction migration from Cycle 30 to be applied
+before distributing the new agent; validate the matched release in Beta.
+No new migration or wire schema version is required.
+
+The CPU-duration rollup migration adds nullable cpu_duration_s and
+cpu_duration_sum to existing rollup rows. These are additive only when all
+valid CPU observations in a bucket carry validated duration provenance; older
+or incomplete buckets stay unknown. Logical budget accounting includes the
+added keys on existing rows. The API exposes the complete bucket duration and
+interval-weighted mean separately from the ordinary sample-weighted mean.
+
+Upload gzip affects router-to-Worker bodies only; the Worker restores the
+original JSON before validation, sanitization and database ingestion. It does
+not change stored row format, receipt identity or retention. Repeated package
+dependency graphs now publish on change or at a 300-second heartbeat checked
+at collection time. This lowers logical stored bytes; physical page savings
+depend on PostgreSQL's existing TOAST compression and page layout. No database
+compression settings or retention limits were changed in this cycle.
+
+The greenfield storage contract is documented in [storage architecture](storage-architecture.md).
+New raw CPU-mode and interface fields use versioned lossless internal codecs;
+readable latest/historical snapshots and billing decode them. Direct raw table
+queries are storage-format reads. Rollup counts are stored as bounded integers
+with the original bigint history response types. Ordinary receipts omit the
+redundant reason string but preserve its API semantics. The matched Worker
+may use the service-only packed ingestion RPC; apply its migration first.

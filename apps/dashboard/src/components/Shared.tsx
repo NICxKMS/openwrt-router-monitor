@@ -16,6 +16,8 @@ import {
   rows,
   sentenceCase,
   sumWindowTraffic,
+  summarizeGauge,
+  summarizeCpuIntervals,
   trafficDelta,
   observedTrafficDelta,
   timeRangeKey,
@@ -30,14 +32,18 @@ import type { ChartMode, CompareData } from './Chart';
 const Chart = lazy(() => import('./Chart'));
 const NO_SAMPLES:Sample[]=[];
 
-export function Export({ data, name = 'observations' }: { data: unknown[]; name?: string }) {
+export function Export({ data, name = 'observations', loadData }: { data: unknown[]; name?: string; loadData?: (signal:AbortSignal)=>Promise<Row[]> }) {
+  const prepare=async(signal:AbortSignal,type:'csv'|'json')=>{
+    const records=loadData?await loadData(signal):data as Row[];
+    signal.throwIfAborted();download(records,name,type);
+  };
   return (
     <div className="button-group">
       <ActionButton
         disabled={!data.length}
         pendingLabel="Preparing CSV…"
         successMessage="CSV file prepared and handed to your browser. Check its downloads; completion is not tracked."
-        onAction={() => download(data as Row[], name, 'csv')}
+        onAction={({signal}) => prepare(signal,'csv')}
       >
         <Download size={14} /> CSV
       </ActionButton>
@@ -45,7 +51,7 @@ export function Export({ data, name = 'observations' }: { data: unknown[]; name?
         disabled={!data.length}
         pendingLabel="Preparing JSON…"
         successMessage="JSON file prepared and handed to your browser. Check its downloads; completion is not tracked."
-        onAction={() => download(data as Row[], name, 'json')}
+        onAction={({signal}) => prepare(signal,'json')}
       >
         JSON
       </ActionButton>
@@ -82,9 +88,10 @@ export function HistoryChart({
   const [memMode, setMemMode] = useState<'mem_available_mib' | 'mem_used_pct'>('mem_available_mib');
   const [zoomScope, setZoomScope] = useState<string | null>(null);
   const memTotalKb = num(latest?.mem_total_kb);
+  const hasMemoryTotal = memTotalKb !== null && memTotalKb > 0;
 
   const activeMetric: ChartMode | keyof Sample =
-    allowMemoryToggle && memTotalKb && memTotalKb > 0
+    allowMemoryToggle && hasMemoryTotal
       ? memMode
       : metric === 'mem_available_kb'
         ? 'mem_available_mib'
@@ -94,60 +101,27 @@ export function HistoryChart({
     setZoomScope(zoomed ? scopeKey : null);
   }, []);
 
+  const cpuIntervals = activeMetric==='cpu_pct' ? summarizeCpuIntervals(history) : null;
   const cadence = bucketCadenceLabel(history);
   const trafficTotals = activeMetric === 'network_mbps' || activeMetric === 'network_mib' ? sumWindowTraffic(history) : null;
 
   let summaryContent: ReactNode = null;
   if (history.length) {
-    if (activeMetric === 'cpu_pct') {
-      const s = summarizeValues(history.map((d) => num(d.cpu_pct)));
-      const peak = summarizeValues(history.map((d) => num(d.cpu_max) ?? num(d.cpu_pct)));
-      const minimum = summarizeValues(history.map((d) => num(d.cpu_min) ?? num(d.cpu_pct)));
-      if (s) {
+    if (activeMetric === 'cpu_pct' || activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct' || activeMetric === 'temp_c') {
+      const gauge = activeMetric === 'cpu_pct' ? 'cpu_pct' : activeMetric === 'temp_c' ? 'temp_c' : 'mem_available_kb';
+      const s = summarizeGauge(history,gauge);
+      const used = activeMetric === 'mem_used_pct' && hasMemoryTotal;
+      const transform = (value:number) => used ? ((memTotalKb! - value) / memTotalKb!) * 100 : activeMetric === 'mem_available_mib' ? value/1024 : value;
+      const suffix = activeMetric === 'mem_available_mib' ? ' MiB' : activeMetric === 'temp_c' ? ' °C' : '%';
+      if (s && (activeMetric !== 'mem_used_pct' || hasMemoryTotal)) {
         summaryContent = (
           <>
-            <span>Min <strong>{fmt(minimum?.min ?? s.min, '%')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, '%')}</strong></span>
-            <span>Max <strong>{fmt(peak?.max ?? s.max, '%')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, '%')}</strong></span>}
-          </>
-        );
-      }
-    } else if (activeMetric === 'mem_available_mib') {
-      const s = summarizeValues(history.map((d) => { const v = num(d.mem_available_kb); return v !== null ? v / 1024 : null; }));
-      if (s) {
-        summaryContent = (
-          <>
-            <span>Min <strong>{fmt(s.min, ' MiB')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, ' MiB')}</strong></span>
-            <span>Max <strong>{fmt(s.max, ' MiB')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, ' MiB')}</strong></span>}
-          </>
-        );
-      }
-    } else if (activeMetric === 'mem_used_pct' && memTotalKb) {
-      const s = summarizeValues(
-        history.map((d) => { const v = num(d.mem_available_kb); return v !== null ? ((memTotalKb - v) / memTotalKb) * 100 : null; }),
-      );
-      if (s) {
-        summaryContent = (
-          <>
-            <span>Min <strong>{fmt(s.min, '%')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, '%')}</strong></span>
-            <span>Max <strong>{fmt(s.max, '%')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, '%')}</strong></span>}
-          </>
-        );
-      }
-    } else if (activeMetric === 'temp_c') {
-      const s = summarizeValues(history.map((d) => num(d.temp_c)));
-      if (s) {
-        summaryContent = (
-          <>
-            <span>Min <strong>{fmt(s.min, ' °C')}</strong></span>
-            <span>Avg <strong>{fmt(s.avg, ' °C')}</strong></span>
-            <span>Max <strong>{fmt(s.max, ' °C')}</strong></span>
-            {s.latest !== null && <span>Latest <strong>{fmt(s.latest, ' °C')}</strong></span>}
+            <span>{s.extremaExact?'Min':'Reported min'} <strong>{fmt(transform(used?s.max:s.min),suffix)}</strong></span>
+            <span>{s.observationCount!==null?'Sample avg':'Point avg'} <strong>{fmt(transform(s.avg),suffix)}</strong></span>
+            {cpuIntervals && <span>Interval-weighted avg <strong>{fmt(cpuIntervals.avg,'%')}</strong></span>}
+            <span>{s.extremaExact?'Max':'Reported max'} <strong>{fmt(transform(used?s.min:s.max),suffix)}</strong></span>
+            <span>Latest valid point <strong>{fmt(transform(s.latest),suffix)}</strong></span>
+            {s.observationCount!==null && <span>{s.observationCount.toLocaleString()} valid samples</span>}
           </>
         );
       }
@@ -191,7 +165,8 @@ export function HistoryChart({
   const hasValues = history.some(d => {
     if (activeMetric === 'network_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null || rate(trafficDelta(d,'tx'),d.elapsed_s)!==null;
     if (activeMetric === 'network_mib') return observedTrafficDelta(d,'rx')!==null || observedTrafficDelta(d,'tx')!==null;
-    if (activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct') return num(d.mem_available_kb)!==null;
+    if (activeMetric === 'mem_used_pct') return hasMemoryTotal && num(d.mem_available_kb)!==null;
+    if (activeMetric === 'mem_available_mib') return num(d.mem_available_kb)!==null;
     if (activeMetric==='rx_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null;
     return num(d[activeMetric as keyof Sample])!==null;
   });
@@ -202,7 +177,7 @@ export function HistoryChart({
           <RotateCcw size={13} /> Reset zoom
         </Button>
       )}
-      {allowMemoryToggle && memTotalKb && memTotalKb > 0 ? (
+      {allowMemoryToggle && hasMemoryTotal ? (
         <div className="segmented compact-seg" role="group" aria-label="Memory unit">
           <button type="button" aria-pressed={memMode === 'mem_available_mib'} onClick={() => setMemMode('mem_available_mib')}>
             Avail MiB
@@ -230,6 +205,8 @@ export function HistoryChart({
           {summaryContent}
         </div>
       )}
+      {summaryContent && ['cpu_pct','mem_available_mib','mem_used_pct','temp_c'].includes(activeMetric) && <p className="small muted">Sample average weights valid observations equally, not time. Point average is used if observation counts are unavailable. Latest valid point excludes missing readings and may be a bucket average; rollup summaries describe returned buckets.{activeMetric==='mem_used_pct'?' Used percentage estimates use the displayed total RAM.':''}</p>}
+      {cpuIntervals && <p className="small muted">Interval-weighted CPU average uses reported CPU durations, not network intervals. Summed duration is {fmt(cpuIntervals.duration,' s',1)}; gaps and overlaps are not resolved, and intervals may cross the selected range boundary.</p>}
       {hasValues ? (
         <Suspense fallback={<div className="loading">Loading chart…</div>}>
           <Chart

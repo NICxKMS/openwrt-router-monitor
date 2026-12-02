@@ -16,12 +16,14 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
   const frequencies = rows(detail.cpu_frequency);
   const softirq = object(detail.cpu_softirq);
   const tasks = rows(detail.processes_cpu);
+  const hardware = object(detail.hardware);
+  const irqCpuIds = Array.isArray(hardware.irq_cpu_ids) ? hardware.irq_cpu_ids : [];
 
-  if (!Object.keys(modes).length && !Object.keys(scheduler).length && !tasks.length) return null;
+  if (!Object.keys(modes).length && !cores.length && !Object.keys(scheduler).length && !tasks.length && !frequencies.length) return null;
   return (
     <>
-      <Card title="CPU time by state" description="Percent of elapsed CPU time since the previous sample.">
-        {Object.keys(modes).length ? (
+      <Card title="CPU time by state" description={num(cpu.window_s)!==null?`Share of CPU ticks over ${fmt(cpu.window_s,' s',1)}. I/O wait and idle are excluded from the utilization gauge; guest time is split out of user and nice.`:'Share of CPU ticks between observations; exact interval unknown.'}>
+        {Object.keys(modes).length || cores.length ? (
           <DataTable
             data={cpuStates.map(([key, state], index) => ({
               state, total: modes[key],
@@ -56,11 +58,12 @@ export function CpuBreakdown({ detail }: { detail: Row }) {
           ]} columns={[{ key: 'label', label: 'Counter' }, { key: 'count', label: 'Count' }]} />
         </Card>
       </div>
-      {rows(object(detail.hardware).irq_rows).length>0 && <Card title="Network interrupt distribution" description="Counts since boot and per-core changes between diagnostic snapshots. Qualcomm/network IRQ actions only." action={<CollectorLag uptimeKey="hardware_uptime_s" label="IRQ" />}>
+      {rows(object(detail.hardware).irq_rows).length>0 && <Card title="Network interrupt distribution" description="Allowlisted Qualcomm/network IRQ events, not CPU time. Counts since boot; changes over the observed interval." action={<CollectorLag uptimeKey="hardware_uptime_s" label="IRQ" />}>
+        <p className="small muted">{irqCpuIds.length ? irqCpuIds.map(id=>`CPU ${id}`).join(' / ') : 'CPU ordering not reported'} · {num(hardware.irq_window_s)!==null ? fmt(hardware.irq_window_s,' s',1) : 'Interval unavailable'}{Number(hardware.irq_invalid)>0 || Number(hardware.irq_omitted)>0 ? ' · Some rows omitted or invalid' : ''}</p>
         <DataTable data={rows(object(detail.hardware).irq_rows).map(r=>({...r,id:String(r.irq)}))} columns={[
           {key:'irq',label:'IRQ'},{key:'action',label:'Action'},
           {key:'counts',label:'Per-core counts',render:v=>Array.isArray(v)?v.join(' / '):'—'},
-          {key:'delta',label:'Per-core interval changes',render:v=>Array.isArray(v)?v.map(n=>n??'—').join(' / '):'—'},
+          {key:'delta',label:'Per-core interval changes',render:v=>Array.isArray(v)?v.map(n=>num(hardware.irq_window_s)!==null?n??'—':'—').join(' / '):'—'},
         ]}/>
       </Card>}
       {frequencies.length > 0 && <Card title="CPU frequency" action={<CollectorLag uptimeKey="detail_uptime_s" label="Frequency" />}>

@@ -13,7 +13,9 @@ import {
   rate,
   relativeAge,
   ruleCategoryLabel,
+  rows,
   sentenceCase,
+  summaryRefreshBucket,
   timeRangeKey,
   type Row,
   type Sample,
@@ -266,49 +268,76 @@ export function Logs() {
   );
 }
 
+function QualcommSnapshot({value}:{value:unknown}){
+  const snapshot=object(value);
+  const sources=object(snapshot.sources);
+  const statusLabels:Record<string,string>={observed:'Observed',observed_partial:'Some counter fields missing',observed_sparse:'Sparse hardware report',unavailable:'Interface unavailable',invalid_response:'Unrecognized or invalid response',unrecognized:'No recognized counters',read_failed_or_oversize:'Read failed or exceeded limit'};
+  return <div className="stack">
+    <p className="small muted">Read-only snapshot taken on the router between uptime {fmt(snapshot.started_uptime_s,' s',2)} and {fmt(snapshot.finished_uptime_s,' s',2)}. Hardware indexes are not Linux interface indexes. Counters can reset or wrap; queue pending and buffer usage are gauges. Missing rows are not zero; these data do not measure acceleration ratios.</p>
+    {Object.entries(sources).map(([name,source])=>{
+      const report=object(source),data=rows(report.rows);
+      const total=num(report.total_rows);
+      const keys=Array.from(new Set(data.flatMap(r=>Object.keys(object(r.counters)))));
+      return <details key={name} open={data.length>0&&data.length<=8}>
+        <summary>{sentenceCase(name)} · {statusLabels[String(report.status)]??'Unknown status'} · {data.length}{total!==null?' / '+total:''} rows</summary>
+        {data.length?<DataTable mobileCards data={data.map(r=>({...object(r.counters),scope:r.scope,index:r.index,code:r.code,id:JSON.stringify([r.scope,r.index,r.code])}))} columns={[
+          {key:'scope',label:'Scope'},{key:'index',label:'Hardware index'},...(data.some(r=>r.code!=null)?[{key:'code',label:'Drop code'}]:[]),
+          ...keys.map(key=>({key,label:sentenceCase(key)}))
+        ]}/>:<p className="small muted">No counter rows reported. A sparse report may omit inactive entries; unavailable reads do not establish zero errors.</p>}
+        {total!==null&&total>data.length&&<p className="small muted">{total-data.length} rows not included. Reporting bounds prioritize observed errors/drops where applicable.</p>}
+      </details>;
+    })}
+  </div>;
+}
+
 export function Diagnostics() {
-  const { device, zone, range, tick } = useMonitor();
+  const { device, range } = useMonitor();
+  return <DiagnosticRecords key={JSON.stringify([device?.id,timeRangeKey(range)])}/>;
+}
+
+function DiagnosticRecords() {
+  const { device, zone, range, refreshAt } = useMonitor();
   const [page, setPage] = useState(0);
   const [revision, setRevision] = useState(0);
   const [links, setLinks] = useState<Record<string, { url: string; expiresAt: number }>>({});
   const [pagingRange, setPagingRange] = useState<TimeRange | null>(null);
-  const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
-  const [openPkgIds, setOpenPkgIds] = useState<Set<string>>(() => new Set());
+  const [openIds, setOpenIds] = useState<Map<string,boolean>>(() => new Map());
   const queryRange = pagingRange || range;
   const rangeIdentity = timeRangeKey(range);
 
-  useEffect(() => {
-    setPage(0);
-    setPagingRange(null);
-    setLinks({});
-    setOpenIds(new Set());
-    setOpenPkgIds(new Set());
-  }, [device?.id, rangeIdentity]);
-
-  const toggleOpen = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string, isOpen: boolean) => {
-    setter((prev) => {
-      if (prev.has(id) === isOpen) return prev;
-      const next = new Set(prev);
-      if (isOpen) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-  };
-
-  const q = useQuery(
-    () =>
-      db!
+  const result = useQuery(
+    async (signal) => {
+      if(!device)return {data:{rows:[] as Row[],range:queryRange},error:null};
+      const request=db!
         .from('diagnostics')
-        .select('id,device_id,boot_id,created_at,object_path,payload')
-        .eq('device_id', device!.id)
+        .select('id,device_id,boot_id,created_at,object_path,kind:payload->>kind,request_id:payload->>request_id')
+        .eq('device_id', device.id)
         .gte('created_at', queryRange.from)
         .lte('created_at', queryRange.to)
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })
-        .range(page * 20, page * 20 + 20),
+        .range(page * 20, page * 20 + 20);
+      const {data,error}=await (typeof request.abortSignal==='function'?request.abortSignal(signal):request);
+      return {data:{rows:(data??[]) as Row[],range:queryRange},error};
+    },
     [device?.id, rangeIdentity, page],
-    [revision, range.live && !pagingRange ? tick : 0, queryRange.from, queryRange.to],
+    [revision, range.live && !pagingRange ? summaryRefreshBucket(refreshAt) : 0],
   );
+  const q={...result,data:result.data?.rows??null};
+  const exportRows=!q.isCurrent||q.loading||q.error?[]:(q.data||[]).slice(0,20);
+  // Export the exact visible page, not a new rolling selection. Retention
+  // may remove rows between listing and export; fail rather than truncate.
+  const loadExport=async(signal:AbortSignal)=>{
+    const ids=exportRows.map(r=>String(r.id));
+    if(!device||!ids.length)throw new Error('No diagnostic snapshots on this page');
+    const {data,error}=await db!.from('diagnostics').select('id,device_id,boot_id,created_at,object_path,payload')
+      .eq('device_id',device.id).in('id',ids).abortSignal(signal);
+    if(error)throw error;
+    const byId=new Map((data??[]).map(row=>[String(row.id),row as Row]));
+    if(ids.some(id=>!byId.has(id)))throw new Error('A diagnostic snapshot expired. Refresh the page before exporting.');
+    return ids.map(id=>byId.get(id)!);
+  };
+
 
   return (
     <>
@@ -319,12 +348,13 @@ export function Diagnostics() {
       <Card
         title="Received diagnostic snapshots"
         description="Cloud receipt and private archive creation are separate stages."
-        action={<Export data={!q.isCurrent || q.loading || q.error ? [] : (q.data || []).slice(0, 20)} name="diagnostics" />}
+        action={<Export data={exportRows} loadData={loadExport} name="diagnostics" />}
       >
         <div className="record-overview"><div><span>Snapshots on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?Math.min(20,q.data?.length??0):'—'}</strong></div><div><span>Archive ready on this page</span><strong>{q.isCurrent&&!q.loading&&!q.error?(q.data||[]).slice(0,20).filter(row=>row.object_path).length:'—'}</strong></div><div><span>Collection source</span><strong>Router initiated</strong></div></div>
         <p className="record-state">
           Records last checked {date(q.refreshedAt, zone, true)}
           {q.loading || q.refreshing ? ' · checking cloud records…' : ''}
+          {range.live&&!pagingRange?' · automatic check every two minutes (or slower at your refresh setting)':''}
         </p>
         <QueryState
           {...q}
@@ -334,53 +364,36 @@ export function Diagnostics() {
         >
           {(q.data || []).slice(0, 20).map((row: Row) => {
             const id = String(row.id);
-            const payload = object(row.payload);
             const link = links[id];
-            const packagesText = typeof payload.packages === 'string' ? payload.packages : null;
-            const otherPayload = Object.fromEntries(
-              Object.entries(payload).filter(([k]) => k !== 'packages' && k !== 'request_id'),
-            );
+            const hardwareKind=row.kind==='ppe'||row.kind==='edma'?String(row.kind).toUpperCase():null;
+            const expanded=openIds.get(id)===true;
+            // Mount only visited records; closing one must not unmount its pending action.
+            const mounted=openIds.has(id);
 
             return (
               <details
                 className="record"
                 key={id}
-                open={openIds.has(id)}
-                onToggle={(e) => toggleOpen(setOpenIds, id, e.currentTarget.open)}
+                open={expanded}
+                onToggle={(e) => {
+                  const open=e.currentTarget.open;
+                  setOpenIds(prev=>prev.get(id)===open||(!open&&!prev.has(id))?prev:new Map(prev).set(id,open));
+                }}
               >
                 <summary>
                   <span>
-                    {date(row.created_at, zone, true)} <span className="badge good">Received in cloud</span>{' '}
+                    {date(row.created_at, zone, true)} {hardwareKind&&<strong> · Qualcomm {hardwareKind} </strong>}<span className="badge good">Received in cloud</span>{' '}
                     <span className={`badge ${row.object_path ? 'info' : ''}`}>
                       {row.object_path ? 'Archive stored' : 'Snapshot only'}
                     </span>
                   </span>
                   <span className="muted small">
                     Boot <code>{String(row.boot_id).slice(0, 8)}</code>
-                    {typeof payload.request_id === 'string' ? ` · Req ${payload.request_id.slice(0, 8)}` : ''}
+                    {typeof row.request_id === 'string' ? ' · Req '+row.request_id.slice(0,8) : ''}
                   </span>
                 </summary>
-                {typeof payload.request_id === 'string' && (
-                  <p className="record-state">
-                    Router request <code>{String(payload.request_id)}</code>
-                  </p>
-                )}
-                <Fields value={otherPayload} />
-                {packagesText && (
-                  <details
-                    style={{ marginTop: 10 }}
-                    open={openPkgIds.has(id)}
-                    onToggle={(e) => {
-                      e.stopPropagation();
-                      toggleOpen(setOpenPkgIds, id, e.currentTarget.open);
-                    }}
-                  >
-                    <summary style={{ cursor: 'pointer', color: 'var(--accent)', fontSize: 13 }}>
-                      Installed packages ({packagesText.split('\n').filter(Boolean).length} lines)
-                    </summary>
-                    <pre className="pkg-list">{packagesText}</pre>
-                  </details>
-                )}
+                {mounted && <>
+                <DiagnosticPayload deviceId={device!.id} id={id} hardwareKind={hardwareKind}/>
                 <p className="record-state">
                   {row.object_path
                     ? 'Private archive stored. Prepare a short-lived link to download it.'
@@ -417,6 +430,7 @@ export function Diagnostics() {
                   )}
                   {link && <PreparedArchiveLink id={id} link={link} zone={zone} />}
                 </div>
+                </>}
               </details>
             );
           })}
@@ -436,9 +450,9 @@ export function Diagnostics() {
             Previous
           </Button>
           <Button
-            disabled={(q.data?.length || 0) <= 20 || q.loading}
+            disabled={(q.data?.length || 0) <= 20 || q.loading || q.refreshing}
             onClick={() => {
-              if (!pagingRange) setPagingRange(range);
+              if (!pagingRange && result.data) setPagingRange(result.data.range);
               setPage((p) => p + 1);
             }}
           >
@@ -448,6 +462,28 @@ export function Diagnostics() {
       </Card>
     </>
   );
+}
+
+
+function DiagnosticPayload({deviceId,id,hardwareKind}:{deviceId:string;id:string;hardwareKind:string|null}){
+  const [packagesOpen,setPackagesOpen]=useState(false);
+  const q=useQuery(async signal=>{
+    const request=db!.from('diagnostics').select('id,payload').eq('device_id',deviceId).eq('id',id).limit(1);
+    const {data,error}=await (typeof request.abortSignal==='function'?request.abortSignal(signal):request);
+    if(!error&&!(data??[]).some(row=>String(row.id)===id))return {data:null,error:{message:'This diagnostic snapshot is no longer retained.'}};
+    return {data:(data??[]).find(row=>String(row.id)===id)?.payload??null,error};
+  },[deviceId,id]);
+  const payload=object(q.data);
+  const packagesText=typeof payload.packages==='string'?payload.packages:null;
+  const otherPayload=Object.fromEntries(Object.entries(payload).filter(([key])=>key!=='packages'&&key!=='request_id'));
+  return <QueryState {...q} empty={!q.data} emptyTitle="Snapshot unavailable">
+    {typeof payload.request_id==='string'&&<p className="record-state">Router request <code>{payload.request_id}</code></p>}
+    {hardwareKind?<QualcommSnapshot value={payload.snapshot}/>:<Fields value={otherPayload}/>}
+    {packagesText&&<details style={{marginTop:10}} open={packagesOpen} onToggle={e=>{e.stopPropagation();setPackagesOpen(e.currentTarget.open);}}>
+      <summary style={{cursor:'pointer',color:'var(--accent)',fontSize:13}}>Installed packages ({packagesText.split('\n').filter(Boolean).length} lines)</summary>
+      {packagesOpen&&<pre className="pkg-list">{packagesText}</pre>}
+    </details>}
+  </QueryState>;
 }
 
 function PreparedArchiveLink({ id, link, zone }: { id: string; link: { url: string; expiresAt: number }; zone: string }) {

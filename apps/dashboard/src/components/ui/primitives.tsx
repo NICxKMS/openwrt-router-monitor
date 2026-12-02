@@ -4,7 +4,7 @@ import {clsx,type ClassValue} from 'clsx';
 import {twMerge} from 'tailwind-merge';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {X,Activity,LoaderCircle} from 'lucide-react';
-import {sectionId} from '../Workspace';
+import {sectionId} from '../../lib/sectionId';
 export const cn=(...v:ClassValue[])=>twMerge(clsx(v));
 const variants=cva('button',{variants:{variant:{default:'primary',outline:'btn-outline',ghost:'ghost',destructive:'destructive'}},defaultVariants:{variant:'outline'}});
 export function Button({variant='outline',className,...props}:ButtonHTMLAttributes<HTMLButtonElement>&{variant?:'default'|'outline'|'ghost'|'destructive'}){return <button className={cn(variants({variant}),className)} {...props}/>;}

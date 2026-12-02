@@ -18,7 +18,170 @@ class Collectors(unittest.TestCase):
         args = [os.environ['NICX_BUSYBOX'], 'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
         for key, value in variables.items():
             args += ['-v', f'{key}={value}']
-        return subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
+        result=subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
+        if name=='network.awk':
+            pathlib.Path(variables['state']+'.new').replace(variables['state'])
+        return result
+
+    def test_qualcomm_pinned_fixtures_preserve_scope_and_sparse_semantics(self):
+        import re
+        reports={}
+        for kind in ('edma','ppe'):
+            data=(ROOT/'tests/router/fixtures/qualcomm'/f'{kind}.txt').read_text()
+            parts=re.split(r'^--- (\w+) ---\s*$',data,flags=re.M)
+            for name,body in zip(parts[1::2],parts[2::2]):
+                report=json.loads(self.run_awk(f'{kind}-snapshot.awk',body,source=name))
+                self.assertIn(report['status'],('observed','observed_sparse'),name)
+                reports[name]=report
+        self.assertEqual(reports['rx_ring_stats']['rows'][0]['index'],20)
+        self.assertEqual(reports['tx_ring_stats']['total_rows'],48)
+        self.assertEqual(len(reports['tx_ring_stats']['rows']),48)
+        self.assertEqual(reports['err_stats']['rows'][0]['counters']['Tx_timeout'],'0')
+        self.assertEqual(reports['bm']['rows'],[])
+        self.assertEqual(reports['port_rx']['rows'][0],{'scope':'port_rx','index':2,'counters':{'rx':'5974312','drops':'4'}})
+        self.assertEqual(reports['cpu_code']['rows'][0]['code'],121)
+        self.assertEqual(reports['qm']['rows'][1]['index'],8)
+
+    def test_qualcomm_parsers_reject_malformed_and_prioritize_bounded_errors(self):
+        def edma(text):return json.loads(self.run_awk('edma-snapshot.awk',text,source='tx_ring_stats'))
+        valid='txdesc[31]:no_desc_avail = 18446744073709551615\ntxdesc[31]:tso_max_seg_exceed = 0\n'
+        self.assertEqual(edma(valid)['rows'][0]['counters']['no_desc_avail'],'18446744073709551615')
+        self.assertEqual(edma(valid+valid)['status'],'invalid_response')
+        self.assertEqual(edma(valid.replace('18446744073709551615','18446744073709551616'))['rows'],[])
+        self.assertEqual(edma('txdesc[31]:no_desc_avail = 0\n')['status'],'observed_partial')
+        def ppe(text):return json.loads(self.run_awk('ppe-snapshot.awk',text,source='qm'))
+        many='QUEUE TX/PEND/DROP: '+' '.join(f'100/0/{int(i==299)}(queue={i:04})' for i in range(300))
+        report=ppe(many)
+        self.assertEqual(report['total_rows'],300)
+        self.assertEqual(len(report['rows']),8)
+        self.assertEqual(report['rows'][0]['index'],299)
+        self.assertEqual(ppe('QUEUE TX/PEND/DROP: 1/8192/0(queue=1)')['status'],'invalid_response')
+        self.assertEqual(ppe('unknown format')['rows'],[])
+        self.assertEqual(ppe('QUEUE TX/PEND/DROP:')['status'],'observed_sparse')
+
+    def test_ppe_adjacent_fixed_width_records(self):
+        def parse(text):return json.loads(self.run_awk('ppe-snapshot.awk',text,source='vlan_rx'))
+        valid='VLAN RX: 123456789(vsi=0000)1000000000(vsi=0001)'
+        data=parse(valid)
+        self.assertEqual(data['status'],'observed_sparse')
+        self.assertEqual([r['counters']['rx'] for r in data['rows']],['123456789','1000000000'])
+        self.assertEqual(parse(valid+'garbage')['status'],'invalid_response')
+        self.assertEqual(parse(valid+'1(vsi=0001)')['status'],'invalid_response')
+
+    def test_softnet_flow_limit_requires_known_support(self):
+        with tempfile.TemporaryDirectory() as d:
+            for flag in ('','n','y'):
+                state=pathlib.Path(d)/('prior-'+flag)
+                row=' '.join(['0']*15)+'\n'
+                for t in (10,40):
+                    data=json.loads(self.run_awk('softnet.awk',row,state=state,now=t,flow_limit_supported=flag))
+                    pathlib.Path(str(state)+'.new').replace(state)
+                self.assertEqual(data['softnet']['cores'][0]['flow_limit_delta'],0 if flag=='y' else None)
+
+    def test_ping_summary_distinguishes_loss_from_missing_and_single_reply(self):
+        def parse(summary):return self.run_awk('ping-summary.awk',summary).split()
+        self.assertEqual(parse('2 packets transmitted, 2 packets received, 0% packet loss\nround-trip min/avg/max = 1.0/2.0/3.0 ms\n'),['reachable','2','2','0.000','2.000','2.000'])
+        self.assertEqual(parse('2 packets transmitted, 1 received, 50% packet loss, time 1000ms\nrtt min/avg/max/mdev = 12.0/12.0/12.0/0.0 ms\n'),['reachable','2','1','50.000','12.000','-'])
+        self.assertEqual(parse('2 packets transmitted, 0 packets received, 100% packet loss\n'),['unreachable','2','0','100.000','-','-'])
+        self.assertEqual(parse('ping: permission denied\n')[0],'unknown')
+        self.assertEqual(parse('2 packets transmitted, 3 received, 0% packet loss\n')[0],'unknown')
+
+    def test_softnet_cpu_ids_wrap_reset_and_queue_gauges(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=pathlib.Path(d)/'previous'
+            def row(cpu,processed,drops,squeeze,queued):
+                vals=[processed,drops,squeeze,0,0,0,0,0,0,9,3,queued,cpu,queued,0]
+                return ' '.join(f'{v:08x}' for v in vals)+'\n'
+            def sample(t,data):
+                result=json.loads(self.run_awk('softnet.awk',data,state=state,now=t))['softnet']
+                pathlib.Path(str(state)+'.new').replace(state)
+                return result
+            first=sample(10,row(3,0xfffffff0,20,5,1)+row(1,100,10,0,0))
+            self.assertIsNone(first['cores'][0]['processed_delta'])
+            second=sample(40,row(1,125,0,2,4)+row(3,16,22,7,2))
+            self.assertEqual(second['window_s'],30)
+            self.assertEqual(second['cores'][0]['cpu'],1)
+            self.assertEqual(second['cores'][0]['processed_delta'],25)
+            self.assertIsNone(second['cores'][0]['dropped_delta'])
+            self.assertEqual(second['cores'][0]['backlog'],4)
+            self.assertEqual(second['cores'][1]['processed_delta'],32)
+            self.assertEqual(second['cores'][1]['time_squeeze_delta'],2)
+            self.assertEqual(sample(70,'invalid\n')['invalid_rows'],1)
+            self.assertIsNone(sample(100,row(1,140,1,3,0))['cores'][0]['processed_delta'])
+
+    def test_softnet_softirq_matches_explicit_cpu_header(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);state=root/'previous';net=root/'net';irq=root/'irq'
+            net.write_text(' '.join(['0']*12+['3','0','0'])+'\n'+' '.join(['0']*12+['1','0','0'])+'\n')
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def sample(t,content):
+                irq.write_text(content)
+                data=json.loads(subprocess.check_output(args+['-v',f'state={state}','-v',f'now={t}','-v',f'softirq_path={irq}','-f',str(LIB/'softnet.awk'),str(net),str(irq)],text=True))['softnet']
+                pathlib.Path(str(state)+'.new').replace(state)
+                return {r['cpu']:r for r in data['softirq']}
+            self.assertIsNone(sample(10,'CPU1 CPU3\nNET_RX: 10 100\nNET_TX: 20 200\n')[3]['rx_delta'])
+            result=sample(40,'CPU3 CPU1\nNET_RX: 150 12\nNET_TX: 210 22\n')
+            self.assertEqual(result[3]['rx_delta'],50)
+            self.assertEqual(result[1]['tx_delta'],2)
+
+    def test_wireguard_handshakes_never_infer_health_from_idle_peers_or_future_clock(self):
+        def parse(time,lines):return self.run_awk('wg-handshakes.awk',lines,now=time).split()
+        a='A'*43+'=';b='B'*43+'=';c='C'*43+'='
+        lines=f'{a} 1000\n{b} 0\n{c} 600\n'
+        self.assertEqual(parse(1100,lines),['3','2','1','1','100'])
+        self.assertEqual(parse(0,lines),['3','2','1','-','-'])
+        self.assertEqual(parse(900,lines),['3','2','1','-','-'])
+        self.assertEqual(parse(1100,''),['0','0','0','0','-'])
+
+    def test_wifi_station_phy_metadata_is_allowlisted_and_unknown_is_not_guessed(self):
+        fixture=(ROOT/'tests/router/fixtures/qualcomm/iw-station.txt').read_text()
+        rows=[line.split() for line in self.run_awk('wifi-stations.awk',fixture).splitlines()]
+        self.assertEqual(rows[0][-2:],['HE/MCS11/NSS2/80MHz/GI1','HE/MCS11/NSS2/80MHz/GI0'])
+        self.assertEqual(rows[1][-2:],['VHT/MCS9/NSS2/80MHz/short-GI','-'])
+        malformed='Station 02:00:00:00:00:01\n rx bitrate: 100 MBit/s HE-MCS 11 HE-NSS 99 private.example\n tx bitrate: 100 MBit/s MCS 7 40MHz short GI\n'
+        row=self.run_awk('wifi-stations.awk',malformed).split()
+        self.assertEqual(row[-2:],['-','HT/MCS7/40MHz/short-GI'])
+        self.assertNotIn('private.example',row)
+
+    def test_wifi_client_intervals_require_continuous_association_and_exact_counters(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=pathlib.Path(d)/'previous';nextstate=pathlib.Path(d)/'next'
+            key='a'*32
+            def sample(now,age,rx,tx=100,retry=5,failed=1,idx=5,iface='wlan0',present=True):
+                nextstate.write_text('')
+                line=f'{key} -50 {rx} {tx} {retry} {failed} 600 600 {age}\n' if present else ''
+                result=self.run_awk('wifi-client-interval.awk',line,iface=iface,idx=idx,now=now,state=state,nextstate=nextstate)
+                nextstate.replace(state)
+                return result.split()[9:]
+            self.assertEqual(sample(10,100,9007199254740993),['-']*5)
+            self.assertEqual(sample(40,130,9007199254741000,120,7,1),['30.000','7','20','2','0'])
+            self.assertEqual(sample(70,2,9007199254741001,130,8,1),['-']*5)
+            self.assertEqual(sample(100,32,9007199254741002,140,9,1),['-']*5)
+            self.assertEqual(sample(130,62,9007199254741003,150,10,2),['30.000','1','10','1','1'])
+            self.assertEqual(sample(160,92,9007199254741004,1,11,2),['-']*5)
+            self.assertEqual(sample(190,122,9007199254741005,2,12,2,idx=6),['-']*5)
+            self.assertEqual(sample(220,152,9007199254741006,3,13,2,idx=6,present=False),[])
+            self.assertEqual(sample(250,182,9007199254741007,4,14,2,idx=6),['-']*5)
+            self.assertEqual(sample(280,'-',9007199254741008,5,15,2,idx=6),['-']*5)
+
+    def test_wifi_survey_intervals(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=pathlib.Path(d)/'previous'
+            nextstate=pathlib.Path(d)/'next'
+            def sample(t,a,b,f=5180,idx=5):
+                nextstate.write_text('')
+                result=self.run_awk('wifi-survey.awk',f'frequency {f}\nactive_ms {a}\nbusy_ms {b}\n',iface='wlan0',idx=idx,now=t,state=state,nextstate=nextstate)
+                nextstate.replace(state)
+                return result.strip()
+            self.assertEqual(sample(10,1000,500),'')
+            self.assertEqual(sample(40,31000,6500),'30.00 20.00')
+            self.assertEqual(sample(70,61000,6500),'30.00 0.00')
+            self.assertEqual(sample(100,100,10),'')
+            self.assertEqual(sample(130,500,30,5200),'')
+            self.assertEqual(sample(160,700,60,5200,6),'')
+            self.assertEqual(sample(190,800,900,5200,6),'')
+            self.assertEqual(sample(220,900,60,5200,6),'')
+            self.assertEqual(sample(1,1000,70,5200,6),'')
 
     def test_cpu_guest_excluded_and_per_core(self):
         with tempfile.TemporaryDirectory() as d:
@@ -30,6 +193,183 @@ class Collectors(unittest.TestCase):
             b = json.loads(self.run_awk('cpu.awk', second, state=state))
             self.assertAlmostEqual(b['cpu_pct'], 35)
             self.assertEqual(b['cores']['cpu0'], 35)
+
+    def test_cpu_real_window_hotplug_reset_and_malformed_fields(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'cpu')
+            def collect(t,rows):
+                return json.loads(self.run_awk('cpu.awk',rows,state=state,uptime=t))
+            a='cpu 100 0 50 800 20 10 20 0 0 0\ncpu0 100 0 50 800 20 10 20 0 0 0\n'
+            b='cpu 120 0 60 860 25 10 25 0 0 0\ncpu0 120 0 60 860 25 10 25 0 0 0\n'
+            self.assertIsNone(collect(10,a)['cpu_pct'])
+            good=collect(22,b)
+            self.assertEqual(good['window_s'],12)
+            self.assertEqual(good['cpu_pct'],35)
+            self.assertEqual(good['cores']['cpu0'],35)
+            self.assertEqual(good['modes']['softirq'],5)
+            self.assertIsNone(collect(32,b+'cpu1 0 0 0 100 0 0 0 0 0 0\n')['cpu_pct'])
+            self.assertIsNone(collect(42,b)['cpu_pct'])
+            self.assertIsNone(collect(52,b.replace('860 25','870 24'))['cpu_pct'])
+            self.assertIsNone(collect(62,b.replace('120 0','oops 0'))['cpu_pct'])
+            self.assertIsNone(collect(1,a)['cpu_pct'])
+
+    def test_memory_activity_real_intervals_resets_and_zram(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';(proc/'pressure').mkdir(parents=True)
+            zram=root/'zram0';zram.mkdir()
+            (zram/'mm_stat').write_text(' 4096  1024  2048 0 8192 1 2 3 4\n')
+            (zram/'io_stat').write_text('0 1 2 3\n')
+            state=root/'previous'
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def collect(t,scans,stall,slab):
+                (proc/'vmstat').write_text(f'pgscan_direct {scans}\npswpin 0\noom_kill 1\npgmajfault bad\n')
+                (proc/'meminfo').write_text(f'Slab: 120 kB\nSReclaimable: 20 kB\nSUnreclaim: {slab} kB\nSwapTotal: 100 kB\nSwapFree: 40 kB\n')
+                (proc/'pressure'/'memory').write_text(f'some avg10=2.00 avg60=1.00 avg300=0.50 total={stall}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+                (proc/'pressure'/'cpu').write_text('some avg10=5.00 avg60=0.00 avg300=0.00 total=10\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+                data=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'state={state}','-v',f'uptime={t}','-f',str(LIB/'memory-activity.awk'),str(zram/'mm_stat')],text=True))['memory_activity']
+                pathlib.Path(str(state)+'.new').replace(state)
+                return data
+            first=collect(10,100,100000,80)
+            self.assertIsNone(first['window_s'])
+            self.assertTrue(all(v['delta'] is None for v in first['vm']))
+            second=collect(30,140,1100000,100)
+            self.assertEqual(second['window_s'],20)
+            vm={v['name']:v for v in second['vm']}
+            self.assertEqual(vm['pgscan_direct']['delta'],40)
+            self.assertEqual(vm['pgscan_direct']['per_s'],2)
+            self.assertEqual(vm['pswpin']['delta'],0)
+            self.assertNotIn('pgmajfault',vm)
+            psi={(v['resource'],v['scope']):v for v in second['psi']}
+            self.assertEqual(psi['memory','some']['interval_pct'],5)
+            self.assertNotIn(('cpu','full'),psi)
+            self.assertEqual(second['slab']['unreclaimable_delta_kb'],20)
+            self.assertEqual(second['zram'][0]['compression_ratio'],4)
+            self.assertEqual(second['zram'][0]['effective_ratio'],2)
+            self.assertEqual(second['zram'][0]['failed_writes'],1)
+            reset=collect(50,1,10,90)
+            self.assertIsNone(next(v for v in reset['vm'] if v['name']=='pgscan_direct')['delta'])
+            self.assertIsNone(next(v for v in reset['psi'] if v['resource']=='memory' and v['scope']=='some')['interval_pct'])
+            self.assertEqual(reset['slab']['unreclaimable_delta_kb'],-10)
+            impossible=collect(60,2,20000000,90)
+            self.assertIsNone(next(v for v in impossible['psi'] if v['resource']=='memory' and v['scope']=='some')['interval_pct'])
+            self.assertIsNone(collect(1,1,10,90)['window_s'])
+
+    def test_native_service_parent_cpu_and_conditional_memory(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';cg=root/'cg';proc.mkdir();cg.mkdir()
+            service=cg/'services'/'dnsmasq';leaf=service/'instance1';leaf.mkdir(parents=True)
+            (cg/'cgroup.controllers').write_text('cpu memory\n')
+            (cg/'services'/'cgroup.subtree_control').write_text('\n')
+            mapping=root/'map';mapping.write_text('101 dnsmasq -\n102 dnsmasq -\n103 bogus -\n')
+            for pid in (101,102,103):
+                p=proc/str(pid);p.mkdir()
+                (p/'stat').write_text(f'{pid} (task) S '+' '.join(['0']*18+['100'])+'\n')
+                (p/'cgroup').write_text('0::/services/dnsmasq/instance1\n')
+            (proc/'stat').write_text('cpu 1 0 1 10 0 0 0 0 0 0\ncpu0 1 0 1 10 0 0 0 0 0 0\ncpu1 1 0 1 10 0 0 0 0 0 0\n')
+            state=root/'previous'
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def collect(t,usage):
+                (proc/'uptime').write_text(f'{t} 0\n')
+                (service/'cpu.stat').write_text(f'usage_usec {usage}\nuser_usec 1\nsystem_usec 2\n')
+                (leaf/'cpu.stat').write_text('usage_usec 999999999\n')
+                result=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'root={cg}','-v',f'state={state}','-f',str(LIB/'service-resources.awk'),str(mapping)],text=True))['service_resources']
+                pathlib.Path(str(state)+'.new').replace(state)
+                self.assertEqual(result['discovered_services'],2)
+                self.assertEqual(result['reported_services'],1)
+                self.assertEqual(result['omitted_or_unverified'],1)
+                self.assertEqual(result['rows'][0]['verified_instances'],1)
+                return result['rows'][0]
+            first=collect(10,1000000)
+            self.assertIsNone(first['cpu_pct'])
+            self.assertEqual(first['memory_state'],'inactive')
+            self.assertIsNone(first['memory_bytes'])
+            second=collect(20,6000000)
+            self.assertEqual(second['cpu_pct'],25)
+            self.assertEqual(second['core_equivalent_pct'],50)
+            self.assertEqual(second['window_s'],10)
+            (service/'memory.current').write_text('4096\n')
+            (service/'memory.stat').write_text('anon 2048\nfile 1024\nkernel 1024\nslab 512\n')
+            (service/'cgroup.subtree_control').write_text('memory\n')
+            self.assertEqual(collect(30,7000000)['memory_state'],'partial')
+            (cg/'services'/'cgroup.subtree_control').write_text('memory\n')
+            (leaf/'memory.current').write_text('4096\n')
+            active=collect(40,8000000)
+            self.assertEqual(active['memory_state'],'active')
+            self.assertEqual(active['memory_bytes'],4096)
+            self.assertEqual(active['slab_bytes'],512)
+            self.assertIsNone(active['peak_bytes'])
+            self.assertIsNone(collect(50,1)['cpu_pct'])
+            (proc/'stat').write_text('cpu 1 0 1 10 0 0 0 0 0 0\ncpu0 1 0 1 10 0 0 0 0 0 0\n')
+            self.assertIsNone(collect(60,1000000)['cpu_pct'])
+            # Replace the directory while retaining the old inode to prevent reuse.
+            service.rename(service.with_name('old'))
+            leaf.mkdir(parents=True)
+            self.assertIsNone(collect(70,2000000)['cpu_pct'])
+
+    def test_monitor_cgroup_is_prioritized_only_with_verified_self_membership(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';cg=root/'cg'
+            proc.mkdir();(cg/'services').mkdir(parents=True)
+            (cg/'cgroup.controllers').write_text('cpu memory\n')
+            (cg/'services'/'cgroup.subtree_control').write_text('memory\n')
+            (proc/'uptime').write_text('10 0\n')
+            (proc/'stat').write_text('cpu0 1 0 1 10 0 0 0 0 0 0\n')
+            mapping=[]
+            for pid,name in [(100,'nicx-telemetry')]+[(101+i,f'a{i:02d}') for i in range(25)]:
+                task=proc/str(pid);task.mkdir()
+                (task/'stat').write_text(f'{pid} (task) S '+' '.join(['0']*18+['100'])+'\n')
+                (task/'cgroup').write_text(f'0::/services/{name}/instance1\n')
+                service=cg/'services'/name;leaf=service/'instance1';leaf.mkdir(parents=True)
+                (service/'cpu.stat').write_text('usage_usec 1000000\n')
+                (service/'memory.current').write_text('4096\n')
+                (service/'cgroup.subtree_control').write_text('memory\n')
+                (leaf/'memory.current').write_text('4096\n')
+                if pid!=100:mapping.append(f'{pid} {name} -\n')
+            state=root/'previous';status=root/'agent'
+            def sample():
+                return json.loads(self.run_awk('service-resources.awk',''.join(mapping),proc=proc,root=cg,state=state,self_pid=100,self_file=status))['service_resources']
+            first=sample()
+            self.assertTrue(first['agent_membership_verified'])
+            self.assertEqual(first['rows'][0]['name'],'nicx-telemetry')
+            self.assertEqual(len(first['rows']),24)
+            self.assertEqual(status.read_text().split(),['10','null','null','4096','active'])
+            (proc/'100'/'cgroup').write_text('0::/services/unrelated/instance1\n')
+            second=sample()
+            self.assertFalse(second['agent_membership_verified'])
+            self.assertEqual(second['discovered_services'],25)
+            self.assertEqual(status.read_text(),'')
+            self.assertNotIn('nicx-telemetry',[r['name'] for r in second['rows']])
+
+    def test_service_rows_fit_serialized_budget(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';cg=root/'cg'
+            proc.mkdir();(cg/'services').mkdir(parents=True)
+            (cg/'cgroup.controllers').write_text('cpu memory\n')
+            (cg/'services'/'cgroup.subtree_control').write_text('memory\n')
+            (proc/'uptime').write_text('10 0\n')
+            (proc/'stat').write_text('cpu0 1 0 1 10 0 0 0 0 0 0\n')
+            mapping=[]
+            for pid,name in [(100,'nicx-telemetry')]+[(101+i,f'a{i:02d}'+'x'*77) for i in range(23)]:
+                task=proc/str(pid);task.mkdir()
+                (task/'stat').write_text(f'{pid} (task) S '+' '.join(['0']*18+['100'])+'\n')
+                (task/'cgroup').write_text(f'0::/services/{name}/instance1\n')
+                service=cg/'services'/name;leaf=service/'instance1';leaf.mkdir(parents=True)
+                (service/'cpu.stat').write_text('usage_usec 999999999999\nuser_usec 99999999999\nsystem_usec 99999999999\n')
+                for key in ('memory.current','memory.peak','memory.swap.current'):
+                    (service/key).write_text('999999999999\n')
+                (service/'memory.stat').write_text('anon 999999999999\nfile 999999999999\nkernel 999999999999\nslab 999999999999\n')
+                (service/'memory.events').write_text('oom 999999999999\noom_kill 999999999999\n')
+                (service/'cgroup.subtree_control').write_text('memory\n')
+                (leaf/'memory.current').write_text('4096\n')
+                mapping.append(f'{pid} {name} -\n')
+            raw=self.run_awk('service-resources.awk',''.join(mapping),proc=proc,root=cg,state=root/'previous',self_pid=100,self_file=root/'agent')
+            self.assertLessEqual(len(raw.encode('utf-8')),11000)
+            data=json.loads(raw)['service_resources']
+            self.assertEqual(data['rows'][0]['name'],'nicx-telemetry')
+            self.assertGreater(data['reported_services'],1)
+            self.assertLess(data['reported_services'],24)
+            self.assertEqual(data['reported_services'],len(data['rows']))
+            self.assertEqual(data['omitted_or_unverified'],24-len(data['rows']))
 
     def test_process_cpu_uses_machine_ticks_and_ignores_reused_pid(self):
         with tempfile.TemporaryDirectory() as d:
@@ -77,10 +417,32 @@ class Collectors(unittest.TestCase):
             state = str(pathlib.Path(d) / 'net')
             self.run_awk('network.awk', 'eth1 lan 3 10 1000 2000\n', state=state)
             changed = json.loads(self.run_awk('network.awk', 'eth1 wan 3 20 1020 2030\n', state=state))
-            self.assertEqual(changed['interfaces'][0]['rx_delta'], 20)
+            self.assertIsNone(changed['interfaces'][0]['rx_delta'])
+            self.assertTrue(changed['interfaces'][0]['reset'])
             self.assertIsNone(changed['rx_bytes_delta'])
             continued = json.loads(self.run_awk('network.awk', 'eth1 wan 3 30 1030 2040\n', state=state))
             self.assertEqual(continued['rx_bytes_delta'], 10)
+
+    def test_uplink_disappearance_invalidates_aggregate_without_losing_survivor(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'net')
+            def collect(data):return json.loads(self.run_awk('network.awk',data,state=state))
+            collect('wan0 wan 1 10 100 200\nusb0 usbwan 2 10 300 400\n')
+            both=collect('wan0 wan 1 20 120 230\nusb0 usbwan 2 20 330 440\n')
+            self.assertEqual(both['rx_bytes_delta'],50)
+            lost=collect('wan0 wan 1 30 140 260\n')
+            self.assertIsNone(lost['rx_bytes_delta'])
+            self.assertIsNone(lost['elapsed_s'])
+            self.assertEqual(lost['interfaces'][0]['rx_delta'],20)
+            stable=collect('wan0 wan 1 40 160 290\n')
+            self.assertEqual(stable['rx_bytes_delta'],20)
+            returned=collect('wan0 wan 1 50 180 320\nusb0 usbwan 2 50 390 500\n')
+            self.assertIsNone(returned['rx_bytes_delta'])
+            self.assertTrue(returned['interfaces'][1]['reset'])
+            role=collect('wan0 lan 1 60 200 350\nusb0 usbwan 2 60 420 540\n')
+            self.assertIsNone(role['rx_bytes_delta'])
+            self.assertIsNone(role['interfaces'][0]['rx_delta'])
+            self.assertEqual(role['interfaces'][1]['rx_delta'],30)
 
     def test_benchmark_omits_a_reset_or_changed_uplink_window(self):
         analyze = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[2] / 'benchmarks/analyze-router.py'))['analyze']
@@ -133,7 +495,7 @@ class Collectors(unittest.TestCase):
                 status.write_text(f'Name:\t{name}\nPid:\t{pid}\nPPid:\t{ppid}\n'+(f'VmRSS:\t{rss} kB\n' if rss is not None else ''))
                 (proc/'stat').write_text(f'{pid} ({name}) S '+ ' '.join(['0']*18+['100'])+'\n')
                 if pss is not None:
-                    (proc/'smaps_rollup').write_text(f'Pss: {pss} kB\nPss_Anon: {pss} kB\nPss_File: 0 kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\n')
+                    (proc/'smaps_rollup').write_text(f'Pss: {pss} kB\nPss_Anon: {pss} kB\nPss_File: 0 kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\nPrivate_Clean: 10 kB\nPrivate_Dirty: 20 kB\nPrivate_Hugetlb: 0 kB\nSwap: 0 kB\n')
                 paths.append(status)
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
             data=json.loads(subprocess.check_output(args+['-v','read_pss=1','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
@@ -141,10 +503,47 @@ class Collectors(unittest.TestCase):
             group=data['process_groups'][0]
             self.assertEqual((group['name'],group['package'],group['count'],group['rss_kb'],group['pss_kb']),('dnsmasq','dnsmasq-full-2.92-r1',3,1600,900))
             self.assertEqual([m['pid'] for m in group['members']],[101,102,103])
+            self.assertEqual(group['members'][0]['uss_kb'],30)
+            self.assertEqual(data['processes'][0]['private_hugetlb_kb'],0)
+            self.assertIsNone(next(p for p in data['processes'] if p['pid']==104)['uss_kb'])
             self.assertIsNone(data['process_groups'][1]['pss_kb'])
             data=json.loads(subprocess.check_output(args+['-v','read_pss=0','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
             self.assertEqual(data['process_accounting']['pss_measured'],0)
             self.assertIsNone(data['process_accounting']['measured_pss_kb'])
+
+    def test_process_memory_size_fallback_reuses_observed_totals_and_group_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);mapping=root/'services';paths=[]
+            mapping.write_text(''.join(f'{pid} service{pid} package{pid}-1.0-r1\n' for pid in range(100,164,2)))
+            for pid in range(100,164):
+                name='long_process_name_'+str(pid)
+                proc=root/str(pid);proc.mkdir()
+                status=proc/'status';paths.append(str(status))
+                status.write_text(f'Name: {name}\nPid: {pid}\nPPid: {1 if pid%2==0 else pid-1}\nVmRSS: {pid*10} kB\n')
+                (proc/'stat').write_text(f'{pid} ({name}) S '+' '.join(['0']*18+['100'])+'\n')
+                (proc/'smaps_rollup').write_text(f'Pss: {pid*5} kB\n')
+            args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
+            def read(*options):
+                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(LIB/'process-memory.awk'),str(mapping),*paths],text=True)
+            full=read();summary=read('-v','summary_only=1');bounded=read('-v','max_bytes=10500')
+            self.assertGreater(len(full.encode()),10500)
+            self.assertLess(len(summary.encode()),10500)
+            self.assertEqual(json.loads(bounded),json.loads(summary))
+            f=json.loads(full);b=json.loads(bounded)
+            self.assertEqual(f['process_accounting'],b['process_accounting'])
+            self.assertEqual(f['processes'],b['processes'])
+            self.assertEqual([g['name'] for g in f['process_groups']],[g['name'] for g in b['process_groups']])
+            self.assertTrue(all(not g['members'] for g in b['process_groups']))
+
+    def test_sparse_admission_checks_timestamp_and_exact_expanded_cost(self):
+        def check(data,key='stamp',uptime=10):
+            return self.run_awk('sparse-admission.awk',data+'\n',key=key,uptime=uptime).strip()
+        fragment='"data":{"message":"a:b,c"},"stamp": 10.0 '
+        self.assertEqual(check(fragment),f'ready {len(fragment)} {len(fragment)+1+fragment.count(":")+fragment.count(",")}')
+        self.assertEqual(check('"stamp":11'),'future')
+        self.assertEqual(check('"stamp":null'),'invalid')
+        self.assertEqual(check('"stamp":1,"another":2'),'invalid')
+        self.assertEqual(check('"legacy":true'),'ready 13 15')
 
     def test_running_package_dependency_graph_is_bounded_and_nonadditive(self):
         with tempfile.TemporaryDirectory() as d:
@@ -159,22 +558,129 @@ class Collectors(unittest.TestCase):
             self.assertEqual(a['unresolved_references'],1)
             self.assertFalse(a['limited'])
 
+    def test_sqm_config_allowlisted_baseline_zero_and_unknown(self):
+        fixture="""sqm.@queue[0]=queue
+sqm.@queue[0].interface='wan'
+sqm.@queue[0].enabled='1'
+sqm.@queue[0].download='30000'
+sqm.@queue[0].upload='0'
+sqm.@queue[0].qdisc='cake'
+sqm.@queue[0].script='piece_of_cake.qos'
+sqm.@queue[0].ingress_extra='secret raw value'
+sqm.other=queue
+sqm.other.interface='eth0'
+sqm.other.enabled='maybe'
+sqm.other.download='bad'
+sqm.other.upload='12345'
+sqm.other.upload='67890'
+sqm.other.script='bad script'
+sqm.unrelated=other
+sqm.unrelated.interface='secret'
+"""
+        report=json.loads(self.run_awk('sqm-config.awk',fixture))
+        self.assertEqual(report['queue_count'],2)
+        a,b=report['queues']
+        self.assertEqual(a,{'section':'@queue[0]','interface':'wan','enabled':True,'ingress_kbps':30000,'egress_kbps':0,'qdisc':'cake','script':'piece_of_cake.qos'})
+        self.assertEqual(b['interface'],'eth0')
+        for key in ('enabled','ingress_kbps','egress_kbps','script'):
+            self.assertIsNone(b[key])
+        self.assertNotIn('secret',json.dumps(report))
+        capped=json.loads(self.run_awk('sqm-config.awk',''.join(f'sqm.q{i}=queue\n' for i in range(15))))
+        self.assertEqual((capped['queue_count'],capped['reported_count']), (15,12))
+        self.assertEqual(capped['queues'][0]['section'],'q0')
+
     def test_qdisc_allowlist_and_counters(self):
         source="qdisc cake 8001: dev wan root bandwidth 30Mbit\n Sent 1200 bytes 12 pkt (dropped 0, overlimits 5 requeues 2)\nqdisc fq_codel 8002: dev ifb4wan root\n Sent 99 bytes 1 pkt (dropped 1, overlimits 0 requeues 0)\nqdisc mq 0: dev eth0 root\n Sent 200 bytes 2 pkt (dropped 3, overlimits 4 requeues 5)\n"
         values=json.loads(self.run_awk('qdisc-detail.awk',source))
         self.assertEqual([(v['interface'],v['drops'],v['overlimits']) for v in values],[('wan','0','5'),('ifb4wan','1','0')])
 
+    def test_cake_tins_parse_pinned_text_layout_and_do_not_invent_values(self):
+        fixture=("qdisc cake 1: dev wan root bandwidth 30Mbit diffserv4\n"
+                 " Bulk Best Effort Video Voice\n pkts 1 2 3 4\n bytes 10 9007199254740993 30 40\n"
+                 " drops 0 1 2 3\n marks 0 2 3 4\n av_delay 900us 2ms 3ms 4ms\n pk_delay 1ms bad 3ms 4ms\n"
+                 "qdisc cake 2: dev ifb root besteffort\n Tin 0\n pkts 5\n marks 0\n"
+                 "qdisc fq_codel 3: dev lan root\n pkts 999\n")
+        report=json.loads(self.run_awk('cake-tins.awk',fixture))
+        self.assertEqual(report['queue_count'],2)
+        a,b=report['queues']
+        self.assertEqual([t['name'] for t in a['tins']],['Bulk','Best Effort','Video','Voice'])
+        self.assertEqual(a['tins'][1]['bytes'],'9007199254740993')
+        self.assertEqual(a['tins'][0]['avg_delay_ms'],0.9)
+        self.assertIsNone(a['tins'][1]['peak_delay_ms'])
+        self.assertEqual(b['tins'],[{'name':'Tin 0','packets':'5','ecn_marks':'0'}])
+        many=json.loads(self.run_awk('cake-tins.awk',('qdisc cake 1: dev wan root\n Tin 0\n pkts 5\n')*6))
+        self.assertEqual((many['queue_count'],many['reported_count']),(6,4))
+
+    def test_cake_shaper_rates_capacity_and_delay_units(self):
+        fixture=("qdisc cake 1: dev wan root bandwidth 27.5Mbit diffserv4\n Sent 1 bytes 1 pkt\n"
+                 " capacity estimate: 90Mbit\n av_delay 900us 2.5ms 1ms 0us\n pk_delay 3ms 10ms 0us 1ms\n"
+                 "qdisc cake 2: dev ifb4wan root bandwidth 500Kbit autorate-ingress\n Sent 2 bytes 2 pkt\n"
+                 " capacity estimate: 1.25Mbit\n av_delay 1ms bad\n"
+                 "qdisc cake 3: dev other root unlimited\n Sent 3 bytes 3 pkt\n"
+                 "qdisc fq_codel 4: dev lan root\n Sent 4 bytes 4 pkt\n")
+        a,b,c,d=json.loads(self.run_awk('qdisc-detail.awk',fixture))
+        self.assertEqual((a['bandwidth_bps'],a['capacity_estimate_bps'],a['rate_mode']),(27500000,90000000,'limited'))
+        self.assertEqual((a['max_tin_avg_delay_ms'],a['max_tin_peak_delay_ms']),(2.5,10))
+        self.assertEqual((b['bandwidth_bps'],b['capacity_estimate_bps'],b['rate_mode']),(500000,1250000,'kernel_autorate_ingress'))
+        self.assertIsNone(b['max_tin_avg_delay_ms'])
+        self.assertEqual(c['rate_mode'],'unlimited')
+        self.assertIsNone(c['bandwidth_bps'])
+        self.assertIsNone(d['capacity_estimate_bps'])
+
+    def test_cake_tin_backlog_does_not_override_queue_backlog(self):
+        fixture="qdisc cake 1: dev wan root\n Sent 100 bytes 3 pkt\n backlog 100b 3p requeues 0\n Bulk Best Effort Video Voice\n backlog 0b 100b 0b 0b\n"
+        row=json.loads(self.run_awk('qdisc-detail.awk',fixture))[0]
+        self.assertEqual((row['backlog_bytes'],row['backlog_packets']),('100','3'))
+
+    def test_qdisc_backlog_ecn_missing_and_malformed_values(self):
+        fixture=("qdisc fq_codel 1: dev wan root\n Sent 123 bytes 4 pkt (dropped 0, overlimits oops12 requeues 0)\n"
+                 " backlog 500b 2p requeues 0\n  maxpacket 1000 ecn_mark 4\n"
+                 "qdisc cake 2: dev ifb root\n Sent 7 bytes 1 pkt (dropped 0, overlimits 0 requeues 0)\n")
+        a,b=json.loads(self.run_awk('qdisc-detail.awk',fixture))
+        self.assertEqual((a['backlog_bytes'],a['backlog_packets'],a['ecn_marks']),('500','2','4'))
+        self.assertIsNone(a['overlimits'])
+        self.assertIsNone(b['backlog_bytes'])
+        self.assertIsNone(b['ecn_marks'])
+
+    def test_conntrack_header_defined_totals_and_invalid_rows(self):
+        fixture='entries drop early_drop insert_failed search_restart\n00000010 00000002 00000000 ffffffff 00000003\n00000010 00000004 00000001 00000001 00000000\n'
+        result=json.loads(self.run_awk('conntrack.awk',fixture))
+        self.assertTrue(result['complete'])
+        self.assertEqual(result['cpu_rows'],2)
+        self.assertEqual(result['counters'],{'drop':'6','early_drop':'1','insert_failed':'4294967296','search_restart':'3'})
+        self.assertNotIn('entries',result['counters'])
+        invalid=json.loads(self.run_awk('conntrack.awk',fixture+'0 0 badhex 0 0\n'))
+        self.assertFalse(invalid['complete'])
+        self.assertEqual(invalid['counters'],{})
+
     def test_irq_distribution_uses_per_core_delta_and_ignores_other_devices(self):
         with tempfile.TemporaryDirectory() as d:
             state=str(pathlib.Path(d)/'irq')
             fixture=" CPU0 CPU1 CPU2 CPU3\n101: 100 20 30 40 GIC 0001:01:00.0 DP_EXT_IRQ\n97: 10 0 0 1 GIC 0001:01:00.0 ce1\n55: 1 2 3 4 GIC private-name\n"
-            first=json.loads(self.run_awk('irq-detail.awk',fixture,state=state))
+            first=json.loads(self.run_awk('irq-detail.awk',fixture,state=state,now=10))
             self.assertEqual(first['irq_rows'][0]['delta'],[None,None,None,None])
             pathlib.Path(state+'.new').replace(state)
-            second=json.loads(self.run_awk('irq-detail.awk',fixture.replace('100 20 30 40','120 25 30 1'),state=state))
+            second=json.loads(self.run_awk('irq-detail.awk',fixture.replace('100 20 30 40','120 25 30 1'),state=state,now=40))
             self.assertEqual(second['irq_rows'][0]['delta'],[20,5,0,None])
             self.assertNotIn('private-name',json.dumps(second))
             self.assertNotIn('0001:',json.dumps(second))
+
+    def test_irq_cpu_identity_and_invalid_row_never_reuses_counts(self):
+        with tempfile.TemporaryDirectory() as d:
+            state=str(pathlib.Path(d)/'irq')
+            def sample(t, fixture):
+                result=json.loads(self.run_awk('irq-detail.awk',fixture,state=state,now=t))
+                pathlib.Path(state+'.new').replace(state)
+                return result
+            sample(10,'CPU0 CPU2\n101: 10 100 GIC DP_EXT_IRQ\n')
+            result=sample(40,'CPU2 CPU0\n101: 110 15 GIC DP_EXT_IRQ\n97: 3 bad GIC ce1\n')
+            self.assertEqual(result['irq_cpu_ids'],[2,0])
+            self.assertEqual(result['irq_rows'][0]['delta'],[10,5])
+            self.assertEqual(result['irq_invalid'],1)
+            self.assertEqual(len(result['irq_rows']),1)
+            self.assertEqual(result['irq_window_s'],30)
+            reset=sample(1,'CPU2 CPU0\n101: 120 20 GIC DP_EXT_IRQ\n')
+            self.assertEqual(reset['irq_rows'][0]['delta'],[None,None])
 
     def test_memory_and_pressure(self):
         r = json.loads(self.run_awk('memory.awk', 'MemTotal: 500000 kB\nMemFree: 12000 kB\nMemAvailable: 140000 kB\nSlab: 12000 kB\nSReclaimable: 8000 kB\nSUnreclaim: 4000 kB\nCached: 30000 kB\n'))

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { prepareTimeline, projectSeries, type SeriesPointMeta } from '../lib/chartSeries';
 import * as echarts from 'echarts/core';
 import { BarChart, LineChart } from 'echarts/charts';
 import { DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent } from 'echarts/components';
@@ -6,11 +7,14 @@ import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
 import { useMonitor } from '../lib/data';
 import { getSavedZoom, setSavedZoom, subscribeZoomReset } from '../lib/chartZoom';
-import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample } from '../lib/model';
+import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample, type TimeRange } from '../lib/model';
 
 echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
 export type ChartMode =
+  | 'sqm_rate_comparison'
+  | 'sqm_queue_delay'
+  | 'sqm_probe_rtt'
   | 'cpu_pct'
   | 'mem_available_mib'
   | 'mem_used_pct'
@@ -29,61 +33,8 @@ export interface CompareData {
   metric: 'cpu_pct' | 'mem_available_kb' | 'temp_c' | 'rx_mbps';
 }
 
-interface SeriesPointMeta {
-  value: [number, number | null];
-  sampleCount?: number;
-  elapsedS?: number | null;
-  symbolSize?: number;
-  showSymbol?: boolean;
-}
-
 function escapeHtml(s: string): string {
   return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-}
-
-function seriesPoints(
-  data: Sample[],
-  extract: (d: Sample) => number | null,
-  xMode: 'time' | 'uptime' = 'time',
-): (SeriesPointMeta | [number, null])[] {
-  const sorted = data
-    .map((d) => {
-      const x = xMode === 'uptime' ? (typeof d.uptime_s === 'number' ? d.uptime_s : NaN) : Date.parse(String(d.bucket || d.observed_at || d.received_at));
-      return {
-        x,
-        y: extract(d),
-        sampleCount: num(d.sample_count) ?? undefined,
-        elapsedS: num(d.elapsed_s),
-      };
-    })
-    .filter((v) => Number.isFinite(v.x))
-    .sort((a, b) => a.x - b.x);
-
-  const intervals = sorted
-    .slice(1)
-    .map((p, i) => p.x - sorted[i].x)
-    .filter((v) => v > 0)
-    .sort((a, b) => a - b);
-  const median = intervals[Math.floor(intervals.length / 2)] || 0;
-  const gapThreshold = median > 0 ? (xMode === 'uptime' ? median * 3 : Math.max(median * 2.5, 35000)) : 0;
-
-  const out: (SeriesPointMeta | [number, null])[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const curr = sorted[i];
-    if (i > 0 && gapThreshold && curr.x - sorted[i - 1].x > gapThreshold) {
-      out.push([sorted[i - 1].x + (median || 10000), null]);
-    }
-    const prevValid = i > 0 && sorted[i - 1].y !== null && (!gapThreshold || curr.x - sorted[i - 1].x <= gapThreshold);
-    const nextValid = i < sorted.length - 1 && sorted[i + 1].y !== null && (!gapThreshold || sorted[i + 1].x - curr.x <= gapThreshold);
-    const isolated = curr.y !== null && !prevValid && !nextValid;
-    out.push({
-      value: [curr.x, curr.y],
-      sampleCount: curr.sampleCount,
-      elapsedS: curr.elapsedS,
-      ...(isolated ? { showSymbol: true, symbolSize: 5 } : {}),
-    });
-  }
-  return out;
 }
 
 export default function Chart({
@@ -100,6 +51,7 @@ export default function Chart({
   height,
   group,
   onZoomStateChange,
+  rangeOverride,
 }: {
   data: Sample[];
   dailyRows?: Row[];
@@ -114,11 +66,14 @@ export default function Chart({
   height?: number;
   group?: string;
   onZoomStateChange?: (zoomed: boolean, scopeKey: string) => void;
+  rangeOverride?: TimeRange;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const instance = useRef<ECharts | null>(null);
   const { zone, theme, device, range:monitorRange } = useMonitor();
-  const range=metric==='daily_traffic'?undefined:monitorRange;
+  const timeline=useMemo(()=>prepareTimeline(data),[data]);
+  const range=metric==='daily_traffic'?undefined:rangeOverride??monitorRange;
+  const rangeFrom=range?.from,rangeTo=range?.to;
   const [error, setError] = useState('');
   const chartGroup = group || (compare ? 'compare' : metric === 'daily_traffic' ? 'daily' : 'telemetry');
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
@@ -205,19 +160,16 @@ export default function Chart({
       const isCompare = Boolean(compare);
       const isDaily = metric === 'daily_traffic';
 
-      const rangeFromMs = range ? Date.parse(range.from) : NaN;
-      const rangeToMs = range ? Date.parse(range.to) : NaN;
-      const timestamps = data.map((d) => Date.parse(String(d.bucket || d.observed_at || d.received_at))).filter(Number.isFinite);
+      const rangeFromMs = rangeFrom ? Date.parse(rangeFrom) : NaN;
+      const rangeToMs = rangeTo ? Date.parse(rangeTo) : NaN;
+      const timestamps = timeline.map(p=>p.x);
       const hasPointsInsideRange =
         Number.isFinite(rangeFromMs) &&
         Number.isFinite(rangeToMs) &&
         (!timestamps.length || timestamps.some((ts) => ts >= rangeFromMs - 60000 && ts <= rangeToMs + 60000));
       const hasValidRangeBounds = !isCompare && !isDaily && hasPointsInsideRange && rangeToMs > rangeFromMs;
 
-      const extent = timestamps.reduce(
-        ([min, max], timestamp) => [Math.min(min, timestamp), Math.max(max, timestamp)],
-        [Infinity, -Infinity],
-      );
+      const extent = [timestamps[0]??Infinity,timestamps.at(-1)??-Infinity];
       const fullSpanMs = hasValidRangeBounds
         ? rangeToMs - rangeFromMs
         : timestamps.length > 1
@@ -279,8 +231,8 @@ export default function Chart({
         if (key === 'rx_mbps') yBounds = { min: 0, max: null };
         showLegend = true;
         series = [
-          makeLine('Baseline boot', palette.mutedLine, seriesPoints(compare.baseline, extract, 'uptime'), { dashed: true }),
-          makeLine('Comparison boot', palette.primary, seriesPoints(compare.comparison, extract, 'uptime'), { area: true }),
+          makeLine('Baseline boot', palette.mutedLine, projectSeries(prepareTimeline(compare.baseline,'uptime'),extract), { dashed: true }),
+          makeLine('Comparison boot', palette.primary, projectSeries(prepareTimeline(compare.comparison,'uptime'),extract), { area: true }),
         ];
       } else if (isDaily) {
         const byDay = new Map<string, { rx: number | null; tx: number | null }>();
@@ -324,11 +276,11 @@ export default function Chart({
         showLegend = hasSpread;
         series = hasSpread
           ? [
-              makeLine('Minimum', palette.mutedLine, seriesPoints(data, (d) => num(d.cpu_min)), { dashed: true }),
-              makeLine('Maximum', palette.secondary, seriesPoints(data, (d) => num(d.cpu_max)), { dashed: true }),
-              makeLine(label, palette.primary, seriesPoints(data, (d) => num(d.cpu_pct)), { area: true }),
+              makeLine('Minimum', palette.mutedLine, projectSeries(timeline, (d) => num(d.cpu_min)), { dashed: true }),
+              makeLine('Maximum', palette.secondary, projectSeries(timeline, (d) => num(d.cpu_max)), { dashed: true }),
+              makeLine(label, palette.primary, projectSeries(timeline, (d) => num(d.cpu_pct)), { area: true }),
             ]
-          : [makeLine(label, palette.primary, seriesPoints(data, (d) => num(d.cpu_pct)), { area: true })];
+          : [makeLine(label, palette.primary, projectSeries(timeline, (d) => num(d.cpu_pct)), { area: true })];
       } else if (metric === 'mem_available_mib' || metric === 'mem_available_kb') {
         effectiveUnit = ' MiB';
         showLegend = false;
@@ -336,7 +288,7 @@ export default function Chart({
           makeLine(
             label || 'Available RAM',
             palette.primary,
-            seriesPoints(data, (d) => {
+            projectSeries(timeline, (d) => {
               const v = num(d.mem_available_kb);
               return v !== null ? Number((v / 1024).toFixed(2)) : null;
             }),
@@ -350,12 +302,30 @@ export default function Chart({
           makeLine(
             label || 'Memory in use',
             palette.primary,
-            seriesPoints(data, (d) => {
+            projectSeries(timeline, (d) => {
               const v = num(d.mem_available_kb);
               return v !== null ? Number((((memTotalKb - v) / memTotalKb) * 100).toFixed(2)) : null;
             }),
             { area: true },
           ),
+        ];
+      } else if (metric === 'sqm_probe_rtt') {
+        effectiveUnit=' ms';yBounds={min:0,max:null};showLegend=true;
+        series=([
+          ['ipv4_rtt_ms','IPv4 RTT',palette.primary],
+          ['ipv6_rtt_ms','IPv6 RTT',palette.secondary],
+          ['gateway_rtt_ms','Gateway RTT',palette.mutedLine]
+        ] as const).filter(([key])=>data.some(d=>num(d[key])!==null)).map(([key,name,color])=>makeLine(name,color,projectSeries(prepareTimeline(data.filter(d=>key in d)),d=>num(d[key]))));
+      } else if (metric === 'sqm_rate_comparison' || metric === 'sqm_queue_delay') {
+        const delay=metric==='sqm_queue_delay';
+        effectiveUnit=delay?' ms':' Mbps';
+        yBounds={min:0,max:null};showLegend=true;
+        series=delay?[
+          makeLine('Highest tin average delay',palette.primary,projectSeries(timeline,d=>num(d.qdisc_avg_delay_ms))),
+          makeLine('Highest tin peak delay',palette.secondary,projectSeries(timeline,d=>num(d.qdisc_peak_delay_ms)))
+        ]:[
+          makeLine('Applied CAKE bandwidth',palette.primary,projectSeries(timeline,d=>num(d.shaper_rate_mbps))),
+          makeLine('Queue-accounted throughput',palette.secondary,projectSeries(timeline,d=>num(d.qdisc_throughput_mbps)))
         ];
       } else if (metric === 'network_mbps') {
         effectiveUnit = ' Mbps';
@@ -365,7 +335,7 @@ export default function Chart({
           makeLine(
             'Download speed (Rx)',
             palette.primary,
-            seriesPoints(data, (d) => {
+            projectSeries(timeline, (d) => {
               const r = rate(trafficDelta(d, 'rx'), d.elapsed_s);
               return r === null ? null : Number(r.toFixed(3));
             }),
@@ -374,7 +344,7 @@ export default function Chart({
           makeLine(
             'Upload speed (Tx)',
             palette.secondary,
-            seriesPoints(data, (d) => {
+            projectSeries(timeline, (d) => {
               const r = rate(trafficDelta(d, 'tx'), d.elapsed_s);
               return r === null ? null : Number(r.toFixed(3));
             }),
@@ -394,7 +364,7 @@ export default function Chart({
           makeBar(
             'Downloaded volume (Rx)',
             palette.primary,
-            seriesPoints(data, (d) => {
+            projectSeries(timeline, (d) => {
               const v = observedTrafficDelta(d, 'rx');
               return v !== null ? v / divisor : null;
             }),
@@ -402,7 +372,7 @@ export default function Chart({
           makeBar(
             'Uploaded volume (Tx)',
             palette.secondary,
-            seriesPoints(data, (d) => {
+            projectSeries(timeline, (d) => {
               const v = observedTrafficDelta(d, 'tx');
               return v !== null ? v / divisor : null;
             }),
@@ -410,11 +380,13 @@ export default function Chart({
         ];
       } else {
         const key = metric as keyof Sample;
+        if(metric==='shaper_rate_mbps'||metric==='service_memory_mib')yBounds={min:0,max:null};
+        if(metric==='service_cpu_pct')yBounds={min:0,max:100};
         series = [
           makeLine(
             label,
             palette.primary,
-            seriesPoints(data, (d) => num(d[key])),
+            projectSeries(timeline, (d) => num(d[key])),
             { area: true },
           ),
         ];
@@ -600,7 +572,7 @@ export default function Chart({
     } catch {
       setError('Chart could not load. Refresh to retry.');
     }
-  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, range, chartGroup, zoomScopeKey]);
+  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, rangeFrom, rangeTo, chartGroup, zoomScopeKey]);
 
   return (
     <>

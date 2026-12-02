@@ -98,24 +98,32 @@ function statusFields(s) {
     s = s || {};
     function known(v, suffix) { return v == null || v === '' ? '—' : String(v) + (suffix || ''); }
     function kib(v) { return typeof v === 'number' && v >= 0 ? Math.ceil(v / 1024) + ' KiB' : '—'; }
+    var discard = s.scope_discard;
     return {
         state: s.running ? _('Running') : s.enrolled ? _('Stopped') : _('Not enrolled'),
         queue: kib(s.queue_bytes) + ' / ' + kib(s.queue_limit_bytes),
         uploads: known(s.successful_uploads) + ' / ' + known(s.failed_uploads),
         drops: known(s.dropped_items) + ' / ' + known(s.dropped_logs),
+        queueMaintenance: s.queue_maintenance_failed == null ? '—' : s.queue_maintenance_failed ? _('Admission paused; retrying queue maintenance') : _('Normal'),
+        scopeDiscard: discard ? [discard.queue_records,discard.pending_batch,discard.log_spool_files,discard.diagnostic_state].map(function(v){return known(v);}).join(' / ') : '—',
         cadence: known(s.effective_sample_interval, ' s') + ' / ' + known(s.effective_upload_interval, ' s'),
         memory: known(s.parent_rss_kb, ' KiB') + ' / ' + known(s.parent_peak_rss_kb, ' KiB'),
+        serviceCpu: typeof s.service_cpu_pct === 'number' ? s.service_cpu_pct.toFixed(2) + '%' : '—',
+        serviceMemory: s.service_memory_state === 'active' ? kib(s.service_memory_bytes) : '—',
+        serviceAge: known(s.service_usage_age_s, ' s'),
+        serviceCoverage: s.service_memory_state === 'active' ? _('Observed instances accounted') : s.service_memory_state === 'partial' ? _('Partial coverage') : s.service_memory_state === 'inactive' ? _('Controller inactive') : _('Not verified'),
         cpu: typeof s.parent_cpu_pct === 'number' ? s.parent_cpu_pct.toFixed(2) + '%' : '—',
         clock: !s.running ? '—' : s.clock_synced ? _('Synchronized') : _('Unverified'),
         pressure: !s.running ? '—' : s.adaptive_sampling ? _('Reduced collection: %s').format(s.pressure_reason || _('system pressure')) : _('Normal collection'),
-        connection: !s.running ? _('Start telemetry to upload observations.') : s.last_error ? _('Last upload issue: ') + actionError(s.last_error) : s.pending ? _('Waiting for server acknowledgment') : _('No current upload error reported')
+        connection: !s.running && s.legacy_snapshot_lock ? _('Legacy snapshot lock is still present. Wait for an active snapshot to finish; if abandoned, arrange an approved reboot to clear volatile state.') : !s.running ? _('Start telemetry to upload observations.') : s.last_error ? _('Last upload issue: ') + actionError(s.last_error) : s.pending ? _('Waiting for server acknowledgment') : _('No current upload error reported')
     };
 }
 function makeStatusPanel(initial) {
     var labels = {
         state: _('Agent state'), queue: _('RAM queue / limit'), uploads: _('Successful / failed uploads'),
-        drops: _('Dropped items / log occurrences'), cadence: _('Sample / upload cadence'),
-        memory: _('Parent RSS / peak'), cpu: _('Parent CPU share'), clock: _('Router clock'),
+        drops: _('Dropped items / log occurrences'), queueMaintenance: _('Queue maintenance'),
+        scopeDiscard: _('Last scope discard: queue records / pending batch / log files / diagnostic state'), cadence: _('Sample / upload cadence'),
+        memory: _('Parent RSS / peak'), cpu: _('Parent CPU share'), serviceCpu: _('Service CPU share'), serviceMemory: _('Charged service RAM'), serviceCoverage: _('Service RAM coverage'), serviceAge: _('Service observation age'), clock: _('Router clock'),
         pressure: _('Adaptive sampling'), connection: _('Upload state')
     };
     var fields = statusFields(initial), cells = {};
@@ -127,7 +135,7 @@ function makeStatusPanel(initial) {
     return {
         node: E('section', {'class':'cbi-section nicx-section'}, [
             E('h3', {}, _('Agent health')), panel, announcement,
-            E('p', {'class':'cbi-value-description'}, _('CPU and RSS here measure the agent parent only, excluding curl and collector children. The cloud dashboard shows detailed process and memory accounting.'))
+            E('p', {'class':'cbi-value-description'}, _('Parent CPU and RSS exclude curl and collector children. Native service counters include descendants charged to the verified cgroup; complete memory accounting requires an active controller. Measurements update at different intervals.'))
         ]),
         update: function(result) {
             var next = statusFields(result);
@@ -174,10 +182,13 @@ return view.extend({
         o = s.taboption('privacy', form.ListValue, 'log_severity', _('Log threshold'));o.depends('logs_enabled','1');
         [['0',_('Emergency')],['1',_('Alert')],['2',_('Critical')],['3',_('Error')],['4',_('Warning')],['5',_('Notice')],['6',_('Information')],['7',_('Debug')]].forEach(function(item) {o.value(item[0],item[1]);});
         o = s.taboption('privacy', form.Flag, 'privacy_addresses', _('Include addresses in log messages'), _('Off by default. Wi-Fi client IDs remain salted hashes. DNS queries, URLs and credential-bearing messages are always suppressed.'));o.rmempty = false;
-        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('Requires permission here and in the dashboard. Only cached summaries or the installed-package list; no arbitrary files, commands or debugfs changes.'));o.rmempty = false;
+        o = s.taboption('privacy', form.Flag, 'diagnostics_enabled', _('Allow requested snapshots'), _('Requires permission here and in the dashboard. Cached summaries, installed packages or explicit Qualcomm read-only hardware snapshots. No arbitrary files, commands or debugfs changes.'));o.rmempty = false;
         o = s.taboption('probes', form.Flag, 'probes_enabled', _('Optional internet reachability checks'), _('Two bounded IPv4/IPv6 and gateway pings plus a fixed DNS lookup every 30 seconds. ICMP filtering can look like packet loss.'));o.rmempty = false;
         o = s.taboption('probes', form.Value, 'probe_ipv4', _('IPv4 probe address'));o.datatype = 'ip4addr';o.depends('probes_enabled','1');
         o = s.taboption('probes', form.Value, 'probe_ipv6', _('IPv6 probe address'));o.datatype = 'ip6addr';o.depends('probes_enabled','1');
+        o = s.taboption('privacy', form.Flag, 'adguard_stats_enabled', _('Export AdGuard Home aggregate statistics'), _('Optional numeric one-hour DNS statistics only, no domains or client addresses. Local HTTP loopback listener required. If protected, configure a root-only adguard.netrc file using SSH; do not disable authentication.'));o.rmempty = false;o.default = '0';
+        o = s.taboption('privacy', form.Value, 'adguard_stats_port', _('AdGuard Home local HTTP port'));o.datatype = 'range(1,65535)';o.default = '3000';o.depends('adguard_stats_enabled','1');
+
 
         var health = makeStatusPanel(data[1]);
         function feedbackNode() { return E('p', {'class':'cbi-value-description', 'role':'status', 'aria-live':'polite'}, ''); }
@@ -273,8 +284,8 @@ return view.extend({
             }
             showSnapshot(result.snapshot);
         }
-        var snapshots=E('div',{'class':'nicx-action-grid'},['memory','network','wifi','packages'].map(function(kind){
-            var names={memory:_('Memory'),network:_('Interfaces'),wifi:_('Wi-Fi'),packages:_('Installed packages')};
+        var snapshots=E('div',{'class':'nicx-action-grid'},['memory','network','wifi','packages','edma','ppe'].map(function(kind){
+            var names={memory:_('Memory'),network:_('Interfaces'),wifi:_('Wi-Fi'),packages:_('Installed packages'),edma:_('Qualcomm EDMA'),ppe:_('Qualcomm PPE')};
             var feedback=feedbackNode();snapshotFeedback[kind]=feedback;
             var button=E('button',{'type':'button','class':'cbi-button','click':function(){
                 if(snapshotBusy)return;

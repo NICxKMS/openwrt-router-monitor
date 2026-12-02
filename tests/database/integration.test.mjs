@@ -32,6 +32,17 @@ before(async()=>{
 });
 beforeEach(async()=>{await db.exec('reset role');await q('update private.device_credentials set window_start=now(),window_count=0')});
 after(async()=>{await db?.close()});
+test('latest detail merge never retains a replaced CPU object timestamp',async()=>{
+ const previous={cpu:{cores:{cpu0:50}},cpu_uptime_s:30,memory:{foo:7},detail_uptime_s:20};
+ const updated={cpu:{cores:{cpu0:5}},detail_uptime_s:40};
+ const merge=async(a,b)=>(await q('select private.merge_detail($1::jsonb,$2::jsonb) as detail',[JSON.stringify(a),JSON.stringify(b)]))[0].detail;
+ assert.deepEqual(await merge(previous,updated),{...updated,memory:{foo:7}});
+ assert.deepEqual(await merge(previous,{wifi:{bar:9}}),{...previous,wifi:{bar:9}});
+ assert.deepEqual(await merge(previous,{cpu_uptime_s:40,wifi:{bar:9}}),{...previous,wifi:{bar:9}});
+ assert.deepEqual(await merge({}, {cpu_uptime_s:40}),{});
+ assert.deepEqual(await merge(previous,{cpu:null}),{cpu:null,memory:{foo:7},detail_uptime_s:20});
+ assert.deepEqual(await merge(previous,{cpu:null,cpu_uptime_s:null}),{...previous,cpu:null,cpu_uptime_s:null});
+});
 test('archive replacement queues old objects without reverting the new pointer',async()=>{
  const d=(await q('insert into public.devices(owner_id,name) values($1,$2) returning id',[owner,'ARCHIVE TEST FIXTURE']))[0].id;
  const oldPath=d+'/'+crypto.randomUUID()+'.json.gz',newPath=d+'/'+crypto.randomUUID()+'.json.gz';
@@ -63,6 +74,60 @@ test('ingest dedupes, rejects changed replay, protects latest and preserves null
  const daily=await q('select role,sum(rx_bytes)::int bytes from public.bandwidth_buckets group by role order by role');
  assert.deepEqual(daily,[{role:'usbwan',bytes:60},{role:'wan',bytes:200}]);
 });
+test('rollup counters use bounded integers while the history API preserves bigint counts',async()=>{
+ const counts=['sample_count','cpu_count','mem_available_count','temp_count','rx_delta_count','tx_delta_count'];
+ const cols=await q("select column_name,data_type from information_schema.columns where table_schema='public' and table_name='metric_rollups' and column_name=any($1::text[])",[counts]);
+ assert.equal(cols.length,6);assert.ok(cols.every(c=>c.data_type==='integer'));
+ await assert.rejects(q("update public.metric_rollups set cpu_count=sample_count+1 where device_id=$1",[device]),/metric_rollups_count_bounds/);
+ await assert.rejects(q("update public.metric_rollups set sample_count=-1 where device_id=$1",[device]),/metric_rollups_count_bounds/);
+ assert.equal((await q("select pg_get_function_result('public.history(uuid,timestamptz,timestamptz)'::regprocedure) result"))[0].result.includes('sample_count bigint'),true);
+});
+
+test('versioned raw layout is lossless across packed ingestion, replay, latest, billing and historical reads',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'PACKED RAW FIXTURE') returning id",[owner]))[0].id;
+ const secret='9'.repeat(64),session=crypto.randomUUID(),t=new Date(Date.now()-60000);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,secret]);
+ const modes={user:10,nice:0,system:5,idle:85,iowait:0,irq:0,softirq:0,steal:0,guest:0,guest_nice:0};
+ const iface={name:'wan',role:'wan',rx_bytes:'18446744073709551615',tx_bytes:'000001',rx_delta:0,tx_delta:5,elapsed_s:10,reset:false};
+ const sample={...batch(2).samples[0],observed_at:t.toISOString(),interfaces:[iface],detail:{cpu:{modes,window_s:10},cpu_uptime_s:20}};
+ const canonical={...batch(2),device_id:id,boot_id:session,clock_synced:true,samples:[sample]};
+ const encoded={...canonical,samples:[{...sample,interfaces:[['i1',...Object.values(iface)]],detail:{...sample.detail,cpu:{...sample.detail.cpu,modes:['m1',...Object.values(modes)]}}}]};
+ try{
+  await db.exec('set role service_role');
+  const receipt=await rpc('ingest_packed_batch',[secret,encoded]);
+  assert.equal(receipt.accepted,true);assert.equal(receipt.diagnostics_reason,'no_diagnostics');
+  const replay=await rpc('ingest_batch',[secret,canonical]);
+  assert.equal(replay.duplicate,true);assert.equal(replay.diagnostics_reason,'no_diagnostics');
+  await assert.rejects(rpc('ingest_packed_batch',[secret,{...encoded,sent_at:t.toISOString()}]),/replay/i);
+  await db.exec('reset role');
+  const raw=(await q('select detail,interfaces from public.metric_samples where device_id=$1',[id]))[0];
+  assert.deepEqual(raw.detail.cpu.modes,encoded.samples[0].detail.cpu.modes);
+  assert.deepEqual(raw.interfaces,encoded.samples[0].interfaces);
+  const latest=(await q('select detail,interfaces from public.device_latest where device_id=$1',[id]))[0];
+  assert.deepEqual(latest.detail,sample.detail);assert.deepEqual(latest.interfaces,[iface]);
+  const billed=(await q('select sum(rx_bytes)::int rx,sum(tx_bytes)::int tx from public.bandwidth_buckets where device_id=$1',[id]))[0];
+  assert.deepEqual(billed,{rx:0,tx:5});
+  assert.equal((await q('select diagnostics_reason from private.ingest_batches where device_id=$1',[id]))[0].diagnostics_reason,null);
+  const extended={...iface,custom:null};
+  const preserve=(await q('select private.pack_raw_interfaces($1::jsonb) p',[JSON.stringify([extended])]))[0].p;
+  assert.deepEqual(preserve,[extended]);
+  const partial={detail:{cpu:{modes:{user:0,extra:1}}}};
+  assert.deepEqual((await q('select private.pack_raw_detail($1::jsonb) p',[JSON.stringify(partial)]))[0].p,partial.detail);
+  for(const invalid of [null,[],{},[null],['unknown']]){
+   const result=(await q('select public.unpack_sample_interfaces($1::jsonb) p',[JSON.stringify(invalid)]))[0].p;
+   assert.deepEqual(result,invalid);
+  }
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const historical=await rpc('historical_snapshot',[id,new Date(+t-1000),new Date(+t+1000)]);
+  assert.deepEqual(historical.detail,sample.detail);assert.deepEqual(historical.interfaces,[iface]);
+  const history=await rpc('history',[id,new Date(+t-1000),new Date(+t+1000)]);
+  assert.equal(history[0].cpu_window_s,10);
+  await assert.rejects(rpc('ingest_packed_batch',[secret,encoded]),/permission denied/i);
+  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('historical_snapshot',[id,new Date(+t-1000),new Date(+t+1000)]),/device not owned/);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('RLS isolates two owners and denies direct credential access and privileged RPCs',async()=>{
  await db.exec(`set role authenticated; set request.jwt.claim.sub='${other}';`);
  assert.equal((await q('select * from public.devices')).length,0);
@@ -204,6 +269,35 @@ test('maintenance deletes expired raw rows but replay cannot re-add their rollup
  assert.equal((await q('select count(*)::int n from public.metric_samples'))[0].n,0);
  assert.equal((await q('select sum(sample_count)::int n from public.metric_rollups where resolution_s=60'))[0].n,total);
 });
+test('raw cap trims only surplus rows in bounded passes and retains replay watermarks',async()=>{
+ const id=crypto.randomUUID(),small=crypto.randomUUID(),session=crypto.randomUUID(),credential='6'.repeat(64);
+ await q('insert into public.devices(id,owner_id,name) values($1,$3,$4),($2,$3,$5)',[id,small,owner,'RAW CAP','UNDER CAP']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ await q('insert into public.boot_sessions(device_id,boot_id) values($1,$2),($3,$2)',[id,session,small]);
+ const state=async(deviceId)=>(await q('select count(*)::int n,min(seq)::int first,max(seq)::int last from public.metric_samples where device_id=$1',[deviceId]))[0];
+ try{
+  await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,received_at,uptime_s)
+    select $1,$2,n,now()-interval '1 day'+n*interval '1 second',now()-interval '1 day'+n*interval '1 second',n
+    from generate_series(1,35001) n`,[id,session]);
+  await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s)
+    select $1,$2,n,now(),n from generate_series(1,10) n`,[small,session]);
+  await rpc('maintenance',[]);
+  assert.deepEqual(await state(id),{n:30001,first:1,last:35001});
+  assert.equal(Number((await q('select discarded_through_seq from public.boot_sessions where device_id=$1',[id]))[0].discarded_through_seq),5001);
+  assert.deepEqual(await state(small),{n:10,first:1,last:10});
+  await rpc('maintenance',[]);
+  assert.deepEqual(await state(id),{n:30000,first:5002,last:35001});
+  assert.equal(Number((await q('select discarded_through_seq from public.boot_sessions where device_id=$1',[id]))[0].discarded_through_seq),5001);
+  const replay=batch(100,{device_id:id,boot_id:session});
+  assert.equal((await rpc('ingest_batch',[credential,replay])).accepted,true);
+  assert.deepEqual(await state(id),{n:30000,first:5002,last:35001});
+  assert.deepEqual(await state(small),{n:10,first:1,last:10});
+  assert.equal(Number((await q('select discarded_through_seq from public.boot_sessions where device_id=$1',[small]))[0].discarded_through_seq),-1);
+ }finally{
+  await q('delete from public.devices where id=$1 or id=$2',[id,small]);
+ }
+});
+
 test('private Storage policy isolates owners and reports real object metadata bytes',async()=>{
  assert.equal((await q("select public from storage.buckets where id='router-diagnostics'"))[0].public,false);
  await q("insert into storage.objects(bucket_id,name,metadata) values('router-diagnostics',$1,'{\"size\":1234}')",[device+'/snapshot.json.gz']);
@@ -225,6 +319,148 @@ test('rollups use per-gauge counts and fall back to retained history after raw e
  assert.ok(rows.length>0); assert.equal(Number(rows[0].mem_available_kb),0);
  await db.exec('reset role');
 });
+test('history exposes valid counts and true extrema for raw, rollup and incremental reads',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'HISTORY STATS') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ try{
+  for(const [seq,offset,cpu,mem,temp] of [[1,10,0,100,20],[2,20,20,300,null],[3,30,null,200,40],[4,70,100,null,50]]){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,mem_available_kb,temp_c) values($1,$2,$3,$4,$5,$6,$7,$8)',[id,boot,seq,time(offset),offset,cpu,mem,temp]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  }
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const raw=await rpc('history',[id,time(0),time(120)]);
+  assert.equal(raw.length,4);
+  assert.deepEqual(raw.map(r=>[Number(r.cpu_count),Number(r.mem_available_count),Number(r.temp_count)]),[[1,1,1],[1,1,0],[0,1,1],[1,0,1]]);
+  assert.equal(raw[1].temp_min,null);assert.equal(raw[2].cpu_min,null);
+  assert.equal(Number(raw[1].mem_available_max),300);
+  const full=await rpc('history',[id,time(-21600),time(120)]);
+  assert.equal(full.length,2);
+  const a=full[0],b=full[1];
+  assert.deepEqual([a.sample_count,a.cpu_count,a.mem_available_count,a.temp_count].map(Number),[3,2,3,2]);
+  assert.equal(a.cpu_min,0);
+  const stats=[a.cpu_pct,a.cpu_max,a.mem_available_kb,a.mem_available_min,a.mem_available_max,a.temp_c,a.temp_min,a.temp_max];
+  assert.ok(stats.every(v=>v!==null&&v!==undefined));assert.deepEqual(stats.map(Number),[10,20,200,100,300,30,20,40]);
+  assert.equal(Number(b.mem_available_count),0);assert.equal(b.mem_available_min,null);
+  const tail=await rpc('history_tail',[id,time(-21600),time(120),time(70)]);
+  assert.deepEqual(tail,full.slice(1));
+  await db.exec('reset role;set role anon');
+  await assert.rejects(rpc('history',[id,time(0),time(120)]),/permission denied/);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('raw CPU durations require valid same-sample monotonic provenance',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU WINDOW FIXTURE') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ try{
+  const fixtures=[
+   [0,{cpu:{window_s:10},cpu_uptime_s:99}],
+   [90,{cpu:{window_s:30},cpu_uptime_s:100}],
+   [30,{cpu:{window_s:'10'},cpu_uptime_s:100}],
+   [30,{cpu:{window_s:10},cpu_uptime_s:101}],
+   [30,{cpu:{window_s:10},cpu_uptime_s:5}],
+   [30,{cpu:{window_s:0},cpu_uptime_s:99}],
+   [30,{cpu:{window_s:3601},cpu_uptime_s:99}],
+   [null,{cpu:{window_s:10},cpu_uptime_s:99}],
+   [30,null],
+   [30,{cpu:{window_s:10}}],
+  ];
+  for(const [i,[cpu,detail]] of fixtures.entries()){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,detail) values($1,$2,$3,$4,100,$5,$6)',[id,boot,i+1,time(i+1),cpu,detail===null?null:JSON.stringify(detail)]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,i+1]);
+  }
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const raw=await rpc('history',[id,time(0),time(60)]);
+  assert.deepEqual(raw.map(r=>r.cpu_window_s),[10,30,...Array(8).fill(null)]);
+  assert.equal(raw[0].cpu_pct,0);
+  const rollup=await rpc('history',[id,time(-21600),time(60)]);
+  assert.equal(rollup.length,1);assert.equal(rollup[0].cpu_window_s,null);
+  const tail=await rpc('history_tail',[id,time(-21600),time(60),time(0)]);
+  assert.deepEqual(tail,rollup);
+  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('history',[id,time(0),time(60)]),/device not owned/);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('CPU interval rollups accumulate complete durations and never reinterpret older buckets',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU ROLLUP FIXTURE') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ try{
+  const insert=async(seq,offset,cpu,seconds)=>{
+   const detail=seconds===null?null:JSON.stringify({cpu:{window_s:seconds},cpu_uptime_s:100});
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,detail) values($1,$2,$3,$4,100,$5,$6)',[id,boot,seq,time(offset),cpu,detail]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  };
+  await insert(1,10,0,10);await insert(2,20,90,30);await insert(3,30,null,null);
+  const buckets=()=>q('select resolution_s,cpu_count,cpu_duration_s,cpu_duration_sum from public.metric_rollups where device_id=$1 order by resolution_s',[id]);
+  assert.equal((await buckets()).length,4);
+  for(const r of await buckets())assert.deepEqual([Number(r.cpu_count),r.cpu_duration_s,r.cpu_duration_sum],[2,40,2700]);
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  const rows=await rpc('history',[id,time(-21600),time(60)]);
+  assert.equal(rows[0].cpu_interval_avg,67.5);assert.equal(rows[0].cpu_window_s,40);
+  assert.deepEqual(await rpc('history_tail',[id,time(-21600),time(60),time(0)]),rows);
+  await db.exec('reset role');
+  // Untimed valid observations poison the duration statistic permanently.
+  await insert(4,40,20,null);await insert(5,50,30,10);
+  for(const r of await buckets()){assert.equal(r.cpu_duration_s,null);assert.equal(r.cpu_duration_sum,null);}
+  // An old bucket with valid observations but no duration cannot be backfilled.
+  await q('update public.metric_rollups set cpu_duration_s=null,cpu_duration_sum=null where device_id=$1',[id]);
+  await insert(6,55,60,10);
+  for(const r of await buckets())assert.equal(r.cpu_duration_s,null);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('CPU rollup interval mean preserves 100 percent and leaves invalid and untimed values visible',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU ROUNDING FIXTURE') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ const read=async()=>{
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  try{
+   const full=await rpc('history',[id,time(-21600),time(60)]);
+   const tail=await rpc('history_tail',[id,time(-21600),time(60),time(0)]);
+   assert.deepEqual(tail,full);return full[0].cpu_interval_avg;
+  }finally{await db.exec('reset role');}
+ };
+ try{
+  for(const [seq,seconds] of [[1,10.1],[2,10.7]]){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,detail) values($1,$2,$3,$4,100,100,$5)',[id,boot,seq,time(seq*10),JSON.stringify({cpu:{window_s:seconds},cpu_uptime_s:100})]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  }
+  assert.equal(await read(),100);
+  // Explicitly reproduce the floating-point overshoot independent of the
+  // engine's summation order, without concealing materially invalid values.
+  await q('update public.metric_rollups set cpu_duration_sum=cpu_duration_s*100.00000000000001 where device_id=$1',[id]);
+  assert.equal(await read(),100);
+  await q('update public.metric_rollups set cpu_duration_sum=cpu_duration_s*100.01 where device_id=$1',[id]);
+  assert.ok(await read()>100.001);
+  await q('update public.metric_rollups set cpu_duration_sum=null,cpu_duration_s=null where device_id=$1',[id]);
+  assert.equal(await read(),null);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('historical CPU snapshot binds timestamp to the same winning observation',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU SNAPSHOT FIXTURE') returning id",[owner]))[0].id;
+ const t=Date.now()-120000,time=s=>new Date(t+s*1000);
+ const put=(seq,detail)=>q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,$3,$4,$5,$6)',[id,boot,seq,time(seq*10),seq*10,JSON.stringify(detail)]);
+ const read=async()=>{
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  try{return (await rpc('historical_snapshot',[id,time(0),time(100)])).detail;}
+  finally{await db.exec('reset role');}
+ };
+ try{
+  await put(1,{cpu:{cores:{cpu0:10}},cpu_uptime_s:10});
+  await put(2,{cpu_uptime_s:20,wifi:{observed:true}});
+  assert.deepEqual(await read(),{cpu:{cores:{cpu0:10}},cpu_uptime_s:10,wifi:{observed:true}});
+  await put(3,{cpu:{cores:{cpu0:30}}});
+  assert.deepEqual(await read(),{cpu:{cores:{cpu0:30}},wifi:{observed:true}});
+  await put(4,{cpu:null,cpu_uptime_s:null});
+  assert.deepEqual(await read(),{cpu:null,cpu_uptime_s:null,wifi:{observed:true}});
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('known old boot cannot replace latest; distinct boot inventory and log events are retained',async()=>{
  const boot2=crypto.randomUUID();
  await rpc('ingest_batch',[token,batch(1,{boot_id:boot2,inventory:{firmware:'fixture-only'},logs:[{seq:1,uptime_s:10,observed_at:null,severity:2,service:'kernel',message:'Out of memory: fixture',count:3},{seq:2,uptime_s:10,observed_at:null,severity:3,service:'ath11k',message:'firmware crashed',count:1}]})]);
@@ -272,9 +508,12 @@ test('diagnostic receipt distinguishes stored, budget-skipped, and historical un
  await q("update public.devices set config=config||'{\"diagnostics_enabled\":true}' where id=$1",[device]);
  const diagnostic=(n)=>batch(n,{diagnostics:{request_id:crypto.randomUUID(),kind:'memory',snapshot:{fixture:true}}});
  const good=diagnostic(700);
+ good.diagnostics.kind='ppe';
+ good.diagnostics.snapshot={started_uptime_s:10,finished_uptime_s:12,sources:{qm:{status:'observed_sparse',total_rows:300,rows:[{scope:'queue',index:299,counters:{tx:'4294967295',pending:'0',drops:'1'}}]},bm:{status:'unavailable',rows:[]}}};
  let receipt=await rpc('ingest_batch',[token,good]);
  assert.equal(receipt.diagnostics_accepted,true);assert.equal(receipt.diagnostics_request_id,good.diagnostics.request_id);
  assert.equal((await q("select count(*)::int n from public.diagnostics where payload->>'request_id'=$1",[good.diagnostics.request_id]))[0].n,1);
+ assert.deepEqual((await q("select payload from public.diagnostics where payload->>'request_id'=$1",[good.diagnostics.request_id]))[0].payload,good.diagnostics);
  const budget=(await q('select live_bytes from private.storage_budget'))[0].live_bytes;
  await db.exec('update private.storage_budget set live_bytes=335544321');
  const skipped=diagnostic(701);receipt=await rpc('ingest_batch',[token,skipped]);
@@ -424,6 +663,58 @@ test('unchanged logical size leaves storage accounting row untouched',async()=>{
   assert.equal(Number((await q('select live_bytes from private.storage_budget'))[0].live_bytes),Number(before.live_bytes)+1);
  }finally{await q('delete from public.devices where id=$1',[id]);}
 });
+test('bulk storage deletion accounts exact logical bytes once and remains transactional',async()=>{
+ const id=crypto.randomUUID(),session=crypto.randomUUID();
+ const budget=async()=>Number((await q('select live_bytes from private.storage_budget where singleton'))[0].live_bytes);
+ const count=async()=>Number((await q('select count(*) n from budget_delete_writes'))[0].n);
+ const size=async(table)=>Number((await q(`select coalesce(sum(octet_length(to_jsonb(r)::text)::bigint+256),0) n from ${table} r where device_id=$1`,[id]))[0].n);
+ const tables=['public.metric_samples','public.system_logs','public.metric_rollups','public.bandwidth_buckets','private.ingest_batches'];
+ const original=await budget();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BULK DELETE FIXTURE']);
+ const deviceBudget=await budget();
+ await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail)
+  select $1,$2,n,now(),n*10,jsonb_build_object('fixture',repeat('x',n%100)) from generate_series(1,300) n`,[id,session]);
+ await q(`insert into public.system_logs(device_id,boot_id,seq,uptime_s,severity,service,message,count)
+  select $1,$2,n,n*10,5,'fixture',repeat('x',n%50),1 from generate_series(1,50) n`,[id,session]);
+ await q(`insert into public.metric_rollups(device_id,resolution_s,bucket,sample_count,cpu_count,mem_available_count,temp_count)
+  select $1,60,now()+n*interval '1 minute',1,0,0,0 from generate_series(1,20) n`,[id]);
+ await q(`insert into public.bandwidth_buckets(device_id,bucket,role,interface_name,rx_bytes)
+  select $1,now()+n*interval '15 minutes','wan','fixture',n from generate_series(1,20) n`,[id]);
+ await q(`insert into private.ingest_batches(device_id,batch_id,payload_hash)
+  select $1,gen_random_uuid(),'fixture' from generate_series(1,20)`,[id]);
+ const sizes=await Promise.all(tables.map(size));
+ assert.equal(await budget(),deviceBudget+sizes.reduce((a,b)=>a+b,0));
+ await db.exec(`create temporary table budget_delete_writes(dummy bool);
+ create function pg_temp.track_budget_delete() returns trigger language plpgsql as $$begin
+ insert into budget_delete_writes values(true);return null;end$$;
+ create trigger test_budget_delete after update on private.storage_budget for each row execute function pg_temp.track_budget_delete();`);
+ try{
+  const before=await budget();
+  await q('delete from public.metric_samples where device_id=$1 and seq<0',[id]);
+  assert.equal(await count(),0);assert.equal(await budget(),before);
+  await db.exec('begin');
+  try{
+   await q('delete from public.metric_samples where device_id=$1',[id]);
+   assert.equal(await count(),1);assert.equal(await budget(),before-sizes[0]);
+  }finally{await db.exec('rollback');}
+  assert.equal(await count(),0);assert.equal(await budget(),before);
+  for(let i=0;i<tables.length;i++){
+   const start=await budget(),writes=await count();
+   await q(`delete from ${tables[i]} where device_id=$1`,[id]);
+   assert.equal(await budget(),start-sizes[i],tables[i]);
+   assert.equal(await count(),writes+1,tables[i]);
+  }
+  assert.equal(await budget(),deviceBudget);
+  // Cascading deletion must also account for the affected child rows.
+  await q(`insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s)
+   select $1,$2,n,now(),n*10 from generate_series(1,30) n`,[id,session]);
+  await q('delete from public.devices where id=$1',[id]);
+  assert.equal(await budget(),original);
+ }finally{
+  await db.exec('drop trigger test_budget_delete on private.storage_budget;drop function pg_temp.track_budget_delete();drop table budget_delete_writes;');
+  await q('delete from public.devices where id=$1',[id]);
+ }
+});
 test('batch aggregation writes each bucket once and preserves raw, sparse latest, and duplicate semantics',async()=>{
  const id=crypto.randomUUID(),credential='f'.repeat(64),session=crypto.randomUUID();
  await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BATCH WRITE FIXTURE']);
@@ -437,14 +728,14 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
  try{
   const start=Math.floor((Date.now()-120000)/900000)*900000+60000;
   const samples=[1,2,3].map(seq=>({...batch(seq).samples[0],observed_at:new Date(start+seq*10000).toISOString(),cpu_pct:seq*10,
-   rx_bytes_delta:seq===2?null:100,tx_bytes_delta:0,detail:seq===1?{memory:{foo:7}}:seq===3?{wifi:{bar:9}}:{}}));
+   rx_bytes_delta:seq===2?null:100,tx_bytes_delta:0,detail:{cpu:{cores:{cpu0:seq*10},window_s:seq===1?null:10},cpu_uptime_s:seq*10,...(seq===1?{memory:{foo:7}}:seq===3?{wifi:{bar:9}}:{})}}));
   const b=batch(3,{device_id:id,boot_id:session,clock_synced:true,samples});
   assert.equal((await rpc('ingest_batch',[credential,b])).accepted,true);
   assert.deepEqual(await q('select relation_name,count(*)::int as n from batch_writes group by 1 order by 1'),[
    {relation_name:'bandwidth_buckets',n:2},{relation_name:'device_latest',n:1},{relation_name:'metric_rollups',n:4}]);
   assert.equal((await q('select count(*)::int n from public.metric_samples where device_id=$1',[id]))[0].n,3);
   const latest=(await q('select seq,detail from public.device_latest where device_id=$1',[id]))[0];
-  assert.equal(Number(latest.seq),3);assert.deepEqual(latest.detail,{memory:{foo:7},wifi:{bar:9}});
+  assert.equal(Number(latest.seq),3);assert.deepEqual(latest.detail,{memory:{foo:7},wifi:{bar:9},cpu:{cores:{cpu0:30},window_s:10},cpu_uptime_s:30});
   const roll=(await q('select sample_count,cpu_sum,cpu_min,cpu_max,rx_delta_count,tx_delta_count,rx_bytes,tx_bytes from public.metric_rollups where device_id=$1 and resolution_s=60',[id]))[0];
   assert.notEqual(roll.tx_bytes,null);
   assert.deepEqual([roll.sample_count,roll.cpu_sum,roll.cpu_min,roll.cpu_max,roll.rx_delta_count,roll.tx_delta_count,roll.rx_bytes,roll.tx_bytes].map(Number),[3,60,10,30,2,3,200,0]);
@@ -455,6 +746,81 @@ test('batch aggregation writes each bucket once and preserves raw, sparse latest
   assert.equal((await q('select count(*)::int n from batch_writes'))[0].n,7);
  }finally{
   await db.exec('drop trigger test_batch_writes on public.metric_rollups;drop trigger test_batch_writes on public.device_latest;drop trigger test_batch_writes on public.bandwidth_buckets;drop function pg_temp.track_batch_write();drop table batch_writes;');
+  await q('delete from public.devices where id=$1',[id]);
+ }
+});
+
+test('duplicate memory gauges compact only on exact match and expand at the correct observation',async()=>{
+ const id=crypto.randomUUID(),credential='7'.repeat(64),session=crypto.randomUUID();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'COMPACT MEMORY']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ const t=Math.floor((Date.now()-120000)/60000)*60000;
+ const memory={mem_total_kb:444272,mem_available_kb:180000,mem_free_kb:80000,cached_kb:70000,slab_kb:40000,sreclaimable_kb:10000,sunreclaim_kb:30000};
+ const marker={_from_sample_columns:true};
+ const make=(seq,gauges,detail)=>({...batch(seq).samples[0],...gauges,observed_at:new Date(t+seq*10000).toISOString(),detail});
+ const compact=async sample=>(await q('select private.compact_sample_detail($1) d',[sample]))[0].d;
+ assert.deepEqual(await compact(make(1,memory,{meminfo:memory,foo:true})),{meminfo:marker,foo:true});
+ for(const info of [{...memory,extra:1},{...memory,cached_kb:1},{...memory,cached_kb:null},{...memory,cached_kb:'70000'}]){
+  assert.deepEqual(await compact(make(1,memory,{meminfo:info})),{meminfo:info});
+ }
+ const send=async(samples)=>rpc('ingest_batch',[credential,batch(samples.at(-1).seq,{device_id:id,boot_id:session,clock_synced:true,samples})]);
+ try{
+  await send([make(1,memory,{meminfo:memory,foo:true})]);
+  const raw=(await q('select * from public.metric_samples where device_id=$1 and seq=1',[id]))[0];
+  assert.deepEqual(raw.detail,{meminfo:marker,foo:true});
+  for(const [key,value] of Object.entries(memory))assert.equal(Number(raw[key]),value);
+  assert.deepEqual((await q('select detail from public.device_latest where device_id=$1',[id]))[0].detail,{meminfo:memory,foo:true});
+  const changed={...memory,cached_kb:90000};
+  await send([make(2,changed,{bar:true})]);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  const snapshot=await rpc('historical_snapshot',[id,new Date(t),new Date(t+25000)]);
+  assert.equal(Number(snapshot.seq),2);assert.deepEqual(snapshot.detail.meminfo,memory);
+  await db.exec('reset role');
+  await send([make(3,changed,{meminfo:marker})]);
+  assert.deepEqual((await q('select detail from public.device_latest where device_id=$1',[id]))[0].detail.meminfo,changed);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  assert.deepEqual((await rpc('historical_snapshot',[id,new Date(t),new Date(t+35000)])).detail.meminfo,changed);
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  await assert.rejects(rpc('historical_snapshot',[id,new Date(t),new Date(t+35000)]),/owned/i);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('bulk ingestion preserves duplicate precedence, watermarks, alert order and final receipts',async()=>{
+ const id=crypto.randomUUID(),credential='d'.repeat(64),session=crypto.randomUUID();
+ await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[id,owner,'BULK INGEST FIXTURE']);
+ await q('insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,credential]);
+ const start=Math.floor((Date.now()-120000)/60000)*60000;
+ const sample=(seq,uptime,cpu)=>({...batch(seq).samples[0],uptime_s:uptime,cpu_pct:cpu,observed_at:new Date(start+uptime*1000).toISOString()});
+ const log=(seq,message)=>({seq,uptime_s:seq,observed_at:null,severity:3,service:'kernel',message,count:1,first_at:null,last_at:null});
+ const b=batch(5,{device_id:id,boot_id:session,clock_synced:true,samples:[sample(4,40,40),sample(3,30,30),sample(3,20,20),sample(4,40,80),sample(5,50,50)],logs:[log(9,'ordinary'),log(9,'out of memory'),log(8,'ath11k restart')]});
+ await db.exec(`create temporary table ingest_writes(relation_name text,operation text);
+ create function pg_temp.track_ingest_write() returns trigger language plpgsql as $$begin
+ insert into ingest_writes values(tg_table_name,tg_op);return null;end$$;
+ create trigger test_ingest_write after insert or update on private.ingest_batches for each row execute function pg_temp.track_ingest_write();
+ create trigger test_ingest_write after insert on public.metric_samples for each statement execute function pg_temp.track_ingest_write();
+ create trigger test_ingest_write after insert on public.system_logs for each statement execute function pg_temp.track_ingest_write();`);
+ try{
+  assert.equal((await rpc('ingest_batch',[credential,b])).accepted,true);
+  assert.deepEqual(await q('select seq::int,uptime_s,cpu_pct from public.metric_samples where device_id=$1 order by seq',[id]),[{seq:3,uptime_s:20,cpu_pct:20},{seq:4,uptime_s:40,cpu_pct:40},{seq:5,uptime_s:50,cpu_pct:50}]);
+  assert.deepEqual(await q('select seq::int,message from public.system_logs where device_id=$1 order by seq',[id]),[{seq:8,message:'ath11k restart'},{seq:9,message:'ordinary'}]);
+  assert.deepEqual((await q('select rule_key from public.alerts where device_id=$1',[id])).map(x=>x.rule_key),['ath11k:'+session]);
+  assert.deepEqual(await q('select relation_name,operation from ingest_writes order by relation_name,operation'),[
+   {relation_name:'ingest_batches',operation:'INSERT'},{relation_name:'metric_samples',operation:'INSERT'},{relation_name:'system_logs',operation:'INSERT'}]);
+  assert.equal((await rpc('ingest_batch',[credential,b])).duplicate,true);
+  await q('update public.boot_sessions set discarded_through_seq=5,discarded_log_through_seq=9 where device_id=$1',[id]);
+  const late={...b,batch_id:crypto.randomUUID(),samples:[sample(2,10,99),sample(6,60,60)],logs:[log(7,'out of memory'),log(10,'normal')]};
+  await rpc('ingest_batch',[credential,late]);
+  assert.deepEqual((await q('select seq::int from public.metric_samples where device_id=$1 order by seq',[id])).map(x=>x.seq),[3,4,5,6]);
+  assert.deepEqual((await q('select seq::int from public.system_logs where device_id=$1 order by seq',[id])).map(x=>x.seq),[8,9,10]);
+  const before=(await q('select live_bytes from private.storage_budget'))[0].live_bytes;
+  const invalid={...late,batch_id:crypto.randomUUID(),samples:[sample(7,70,70)],logs:[{...log(11,'invalid'),severity:9}]};
+  await assert.rejects(rpc('ingest_batch',[credential,invalid]),/check constraint/i);
+  assert.equal((await q('select live_bytes from private.storage_budget'))[0].live_bytes,before);
+  assert.equal((await q('select count(*)::int n from public.metric_samples where device_id=$1 and seq=7',[id]))[0].n,0);
+  assert.equal((await q('select count(*)::int n from private.ingest_batches where device_id=$1 and batch_id=$2',[id,invalid.batch_id]))[0].n,0);
+  assert.equal((await q("select has_function_privilege('authenticated','private.account_storage_inserted_rows()','execute') allowed"))[0].allowed,false);
+ }finally{
+  await db.exec('drop trigger test_ingest_write on private.ingest_batches;drop trigger test_ingest_write on public.metric_samples;drop trigger test_ingest_write on public.system_logs;drop function pg_temp.track_ingest_write();drop table ingest_writes;');
   await q('delete from public.devices where id=$1',[id]);
  }
 });
@@ -666,6 +1032,30 @@ test('historical sparse snapshot retains same-boot fragments but never reads bef
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });
 
+test('historical snapshot key selection preserves nulls, unknown fields and observation ordering',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SNAPSHOT KEY FIXTURE') returning id",[owner]))[0].id;
+ const now=Date.now(),time=offset=>new Date(now+offset*1000);
+ const insert=(seq,offset,uptime,detail)=>q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,$3,$4,$5,$6)',[id,boot,seq,time(offset),uptime,JSON.stringify(detail)]);
+ try{
+  await insert(1,-7300,10,{expired:true});
+  await insert(2,-7190,20,{at_boundary:true});
+  await insert(3,-100,100,{custom:{v:1},nullable:1,legacy:true});
+  await insert(4,-80,200,{custom:{v:2},nullable:null});
+  await insert(5,-70,150,{custom:{v:3},another:42});
+  await insert(6,-60,200,{custom:{v:4}});
+  await insert(7,-50,500,{future_uptime:true});
+  await insert(8,-40,300,['non-object']);
+  await insert(9,-30,350,{anchor:true});
+  await insert(10,-45,340,{future_seq:true});
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  const snap=await rpc('historical_snapshot',[id,time(-8000),time(-20)]);
+  assert.equal(Number(snap.seq),9);
+  assert.deepEqual(snap.detail,{at_boundary:true,custom:{v:4},nullable:null,legacy:true,another:42,anchor:true});
+  const short=await rpc('historical_snapshot',[id,time(-90),time(-20)]);
+  assert.deepEqual(short.detail,{custom:{v:4},nullable:null,another:42,anchor:true});
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
 test('historical billing includes a completed imported day before a later cutover, not an incomplete source day',async()=>{
  const id=(await q("insert into public.devices(owner_id,name,config) values($1,'HISTORICAL AS OF',jsonb_build_object('billing_timezone','UTC','billing_day',1)) returning id",[owner]))[0].id;
  const day=new Date(Date.now()-4*86400000);day.setUTCHours(0,0,0,0);
@@ -681,4 +1071,34 @@ test('historical billing includes a completed imported day before a later cutove
   assert.equal(Number(partial.current[0].rx_bytes),100);
   assert.equal(Number(partial.current[0].unallocated_history_days),1);
  }finally{await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('owner-scoped shaper history projects sparse qdisc observations without exposing other devices',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SQM HISTORY TEST') returning id",[owner]))[0].id;
+ const qdiscs=[{kind:'cake',interface:'wan',handle:'1:',bandwidth_bps:25000000,rate_mode:'limited'}];
+ const now=Date.now();
+ try{
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,1,$3,30,$4)',[id,boot,new Date(now-10000),JSON.stringify({qdisc_uptime_s:29,qdisc_status:'observed',qdiscs,unrelated:'not selected'})]);
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,2,$3,35,$4)',[id,boot,new Date(now-5000),JSON.stringify({cpu:{cores:{cpu0:1}}})]);
+  const projected=()=>q("select detail->'qdiscs' as qdiscs,detail->>'qdisc_status' as qdisc_status,detail->'qdisc_uptime_s' as qdisc_uptime_s from public.metric_samples where device_id=$1 and effective_at >= $2 and effective_at < $3 and detail->>'qdisc_uptime_s' is not null order by effective_at desc limit 481",[id,new Date(now-3600000),new Date(now)]);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  assert.deepEqual(await projected(),[{qdiscs,qdisc_status:'observed',qdisc_uptime_s:29}]);
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  assert.deepEqual(await projected(),[]);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('service resource history uses existing owner-scoped raw samples without schema changes',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'SERVICE HISTORY TEST') returning id",[owner]))[0].id;
+ const service_resources={rows:[{name:'nicx-telemetry',cpu_pct:0,memory_bytes:4096,memory_state:'active'}]};
+ const now=Date.now();
+ try{
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,1,$3,30,$4)',[id,boot,new Date(now-10000),JSON.stringify({service_resources_uptime_s:29,service_resources,unrelated:'not selected'})]);
+  await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,2,$3,35,$4)',[id,boot,new Date(now-5000),JSON.stringify({cpu:{cores:{cpu0:1}}})]);
+  const projected=()=>q("select detail->'service_resources' as service_resources,detail->'service_resources_uptime_s' as service_resources_uptime_s from public.metric_samples where device_id=$1 and effective_at >= $2 and effective_at < $3 and detail->>'service_resources_uptime_s' is not null order by effective_at desc limit 481",[id,new Date(now-7200000),new Date(now)]);
+  await db.exec("set role authenticated; set request.jwt.claim.sub='"+owner+"'");
+  assert.deepEqual(await projected(),[{service_resources,service_resources_uptime_s:29}]);
+  await db.exec("set request.jwt.claim.sub='"+other+"'");
+  assert.deepEqual(await projected(),[]);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });

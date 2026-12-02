@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import type { Session } from '@supabase/supabase-js';
 import { db } from './client';
 import { actionError, withTimeout } from './async';
-import { nowRange, summaryRefreshBucket, historyResolution, mergeHistoryTail, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
+import { nowRange, summaryRefreshBucket, historyResolution, mergeHistoryTail, freshnessCadence, readPreference, timeRangeKey, writePreference, routerTimezone, resolveTimezone, type AlertRecord, type Device, type Sample, type TimeRange } from './model';
 
 interface Store {
   session: Session;
@@ -110,7 +110,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
   const retryDeviceRead = useRef(false);
   const retryHistoryRead = useRef(false);
   const lastAutomaticRefresh = useRef<number | null>(null);
-  const historyCache = useRef<{key:string;rows:Sample[];to:number;fullAt:number;manualEpoch:number}|null>(null);
+  const historyCache = useRef<{key:string;rows:Sample[];to:number;readTo:number;fullAt:number;manualEpoch:number;resolution:number;snapshot:Sample|null;checkedLatest:Sample|null}|null>(null);
   const lastLatest=useRef<{deviceId:string;sample:Sample}|null>(null);
   const realtimeLatest=useRef<{deviceId:string;sample:Sample}|null>(null);
 
@@ -257,11 +257,12 @@ export function MonitorProvider({ session, children }: { session: Session; child
         const fromMs=Date.parse(current.from),toMs=Date.parse(current.to);
         const cache=historyCache.current;
         const resolution=historyResolution(fromMs,toMs,Date.now());
-        const tailStart=cache?Math.max(fromMs,Math.floor((cache.to-2*resolution*1000)/(resolution*1000))*resolution*1000):fromMs;
+        const tailStart=cache?Math.max(fromMs,Math.floor((cache.readTo-2*resolution*1000)/(resolution*1000))*resolution*1000):fromMs;
         // Reconcile the whole window every five minutes, on explicit refresh,
         // or on a device/window switch, to recover delayed observations.
-        const incremental=range.live&&range.hours>3&&range.hours<=720&&cache?.key===windowKey&&cache.manualEpoch===manualEpoch&&
-          toMs>=cache.to&&Date.now()-cache.fullAt<300000&&tailStart>fromMs&&tailStart<toMs&&
+        const frozen=!range.live&&cache?.key===windowKey&&cache.manualEpoch===manualEpoch;
+        const incremental=range.live&&range.hours>3&&range.hours<=720&&cache?.key===windowKey&&cache.manualEpoch===manualEpoch&&cache.resolution===resolution&&
+          toMs>=cache.to&&Date.now()>=cache.fullAt&&Date.now()-cache.fullAt<300000&&tailStart>fromMs&&tailStart<toMs&&
           cache.rows.length>0&&cache.rows.every(row=>Number.isFinite(Date.parse(String(row.bucket))));
         const historyArgs={p_device_id:device.id,p_from:current.from,p_to:current.to};
         const readHistory=async()=>{
@@ -283,12 +284,37 @@ export function MonitorProvider({ session, children }: { session: Session; child
           }
           throw new Error("History exceeds the supported observation limit. Select a shorter window.");
         };
-        const historyRequest=readHistory();
+        // Only serialize reads for a previously stale router with a rolling
+        // rollup window. A healthy router keeps the parallel request path.
+        const previous=lastLatest.current?.deviceId===device.id?lastLatest.current.sample:null;
+        const previousAt=Date.parse(previous?.received_at??'');
+        const checkStale=range.live&&range.hours>3&&range.hours<=720&&
+          Number.isFinite(previousAt)&&Date.now()-previousAt>freshnessCadence(device.config,previous).deadlineMs;
         const event=realtimeLatest.current;
         realtimeLatest.current=null;
-        const latestRequest=range.live&&pendingManual.current===0&&event?.deviceId===device.id&&currentEvent(event.sample,lastLatest.current?.deviceId===device.id?lastLatest.current.sample:null)
+        const latestRequest=Promise.resolve(range.live&&!checkStale&&pendingManual.current===0&&event?.deviceId===device.id&&currentEvent(event.sample,lastLatest.current?.deviceId===device.id?lastLatest.current.sample:null)
           ?Promise.resolve({data:event.sample,error:null})
-          :cancellable(db!.from('device_latest').select('*').eq('device_id',device.id).maybeSingle());
+          :cancellable(db!.from('device_latest').select('*').eq('device_id',device.id).maybeSingle()));
+        const canReuse=checkStale&&cache?.key===windowKey&&cache.manualEpoch===manualEpoch&&cache.resolution===resolution&&
+          toMs>=cache.to&&Date.now()>=cache.fullAt&&Date.now()-cache.fullAt<300000&&
+          cache.rows.every(row=>Number.isFinite(Date.parse(String(row.bucket))));
+        let reusedLive=false;
+        let checkedLatest:Sample|null=null;
+        const historyRequest=frozen&&cache?Promise.resolve({data:cache.rows,error:null}):
+          checkStale?latestRequest.then(result=>{
+            controller.signal.throwIfAborted();
+            if(result.error)return {data:null,error:result.error};
+            checkedLatest=result.data as Sample|null;
+            // The marker comes only from an actual history read started after
+            // this latest-state check, not from an earlier parallel request.
+            if(canReuse&&cache?.checkedLatest&&checkedLatest&&sameSnapshot(cache.checkedLatest,checkedLatest)){
+              reusedLive=true;
+              return {data:cache.rows.filter(row=>{
+                const at=Date.parse(String(row.bucket));return at>=fromMs&&at<toMs;
+              }),error:null};
+            }
+            return readHistory();
+          }):readHistory();
         const cachedAlerts=alertCache.current;
         const reuseAlerts=cachedAlerts?.key===windowKey&&cachedAlerts.epoch===alertEpoch&&cachedAlerts.manual===manualEpoch&&Date.now()>=cachedAlerts.at&&Date.now()-cachedAlerts.at<60000;
         const alertsRequest=reuseAlerts?Promise.resolve({data:cachedAlerts.rows,error:null}):cancellable(db!
@@ -301,7 +327,7 @@ export function MonitorProvider({ session, children }: { session: Session; child
             historyRequest,
             range.live
               ? Promise.resolve({ data: null, error: null })
-              : cancellable(db!.rpc('historical_snapshot',{p_device_id:device.id,p_from:range.from,p_to:range.to})),
+              : frozen&&cache?Promise.resolve({data:cache.snapshot,error:null}):cancellable(db!.rpc('historical_snapshot',{p_device_id:device.id,p_from:range.from,p_to:range.to})),
             alertsRequest,
           ]),
         );
@@ -319,10 +345,10 @@ export function MonitorProvider({ session, children }: { session: Session; child
         lastLatest.current=nextLatest?{deviceId:device.id,sample:nextLatest}:null;
         setLatest((prev) => (sameSnapshot(prev, nextLatest) ? prev : nextLatest));
         const receivedHistory=(historyResult.data||[]) as Sample[];
-        const nextHistory=incremental&&cache
+        const nextHistory=incremental&&!reusedLive&&cache
           ?mergeHistoryTail(cache.rows,receivedHistory,fromMs,tailStart)
           :receivedHistory;
-        historyCache.current={key:windowKey,rows:nextHistory,to:toMs,fullAt:incremental&&cache?cache.fullAt:Date.now(),manualEpoch};
+        historyCache.current={key:windowKey,rows:nextHistory,to:toMs,readTo:reusedLive&&cache?cache.readTo:toMs,fullAt:(incremental||frozen||reusedLive)&&cache?cache.fullAt:Date.now(),manualEpoch,resolution,snapshot:nextSnapshot,checkedLatest};
         setHistory((prev) => (sameSnapshot(prev, nextHistory) ? prev : nextHistory));
         if(alertsResult.error){
           setAlertsDevice('');alertCache.current=null;

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { batchSchema, configSchema, defaultConfig, jsonStorageBytes, MAX_BODY_BYTES, redact, sanitizeJson, SCHEMA_VERSION } from '@nicx/shared';
 import { applySupabaseAuth, Database, type Env, type Fetcher } from './db';
 import { ApiError, bearer, deviceToken, issueToken, readJson, sha256 } from './security';
+import { packDatabaseBatch } from './storage-wire';
 
 const nameSchema=z.string().trim().min(1).max(80);
 const idSchema=z.uuid();
@@ -35,18 +36,19 @@ export function createApp(fetcher:Fetcher=fetch){
   });
   const ingest=async(c:Context<{Bindings:Env}>)=>{
     const token=deviceToken(c.req.header('Authorization'));
-    const body=parse(batchSchema,await readJson(c.req.raw,MAX_BODY_BYTES));
+    const body=parse(batchSchema,await readJson(c.req.raw,MAX_BODY_BYTES,true));
     // Server defense in depth: agent already redacts; never persist credential-like fields.
     for(const log of body.logs){log.message=redact(log.message);log.service=redact(log.service);}
     for(const sample of body.samples){if(sample.detail)sample.detail=sanitizeJson(sample.detail) as Record<string,unknown>;}
     if(body.inventory)body.inventory=sanitizeJson(body.inventory) as Record<string,unknown>;
     if(body.diagnostics)body.diagnostics=sanitizeJson(body.diagnostics) as Record<string,unknown>;
     if(jsonStorageBytes(body)>MAX_BODY_BYTES)throw new ApiError(413,'body_too_large');
-    const result=await new Database(c.env,fetcher).rpc<{accepted:boolean;duplicate:boolean;config:unknown;reason?:string;diagnostics_accepted?:boolean|null;diagnostics_reason?:string;diagnostics_request_id?:string|null}>('ingest_batch',{p_token_hash:await sha256(token),p_batch:body});
+    const packed=packDatabaseBatch(body);
+    const result=await new Database(c.env,fetcher).rpc<{accepted:boolean;duplicate:boolean;config:unknown;reason?:string;diagnostics_accepted?:boolean|null;diagnostics_reason?:string;diagnostics_request_id?:string|null}>(packed.rpc,{p_token_hash:await sha256(token),p_batch:packed.batch});
     if(typeof result?.accepted!=='boolean')throw new ApiError(503,'invalid_backend_response');
     if(!result.accepted)throw new ApiError(503,result.reason==='storage_budget'?'storage_budget_exceeded':'batch_not_accepted');
     const config=configSchema.safeParse(result.config);
-    return c.json({accepted:result.accepted,duplicate:result.duplicate??false,diagnostics_accepted:typeof result.diagnostics_accepted==='boolean'?result.diagnostics_accepted:null,diagnostics_reason:['storage_budget','cloud_diagnostics_disabled','stored','no_diagnostics','historical_unknown'].includes(result.diagnostics_reason??'')?result.diagnostics_reason:undefined,diagnostics_request_id:typeof result.diagnostics_request_id==='string'&&idSchema.safeParse(result.diagnostics_request_id).success?result.diagnostics_request_id:null,config:config.success?config.data:{},server_time:new Date().toISOString()});
+    return c.json({accepted:result.accepted,telemetry_encoding:'gzip',duplicate:result.duplicate??false,diagnostics_accepted:typeof result.diagnostics_accepted==='boolean'?result.diagnostics_accepted:null,diagnostics_reason:['storage_budget','cloud_diagnostics_disabled','stored','no_diagnostics','historical_unknown'].includes(result.diagnostics_reason??'')?result.diagnostics_reason:undefined,diagnostics_request_id:typeof result.diagnostics_request_id==='string'&&idSchema.safeParse(result.diagnostics_request_id).success?result.diagnostics_request_id:null,config:config.success?config.data:{},server_time:new Date().toISOString()});
   };
   app.post('/api/v1/telemetry',ingest);
   app.get('/api/v1/device/config',async c=>{

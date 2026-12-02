@@ -19,3 +19,278 @@ python3 benchmarks/analyze-router.py baseline.csv telemetry.csv
 Repeat under idle, active Ethernet forwarding and active Wi-Fi forwarding using the same clients, transfers, offload configuration, channel and temperature range. Measure throughput and latency from clients separately; this harness does not simulate forwarding tests. Add an outage observation with the Worker endpoint unreachable to measure bounded queue growth and background retry behavior. Avoid interrupting internet access if it is needed for other work.
 
 The agent RSS column sums currently alive descendants using VmRSS from proc status, counts shared pages more than once and can miss short-lived processes. Optional PSS is reported only when every captured process has a readable smaps_rollup value. Missing or raced reads stay blank, not zero. The CPU tree estimate includes the observed processes and their reaped children, and is suppressed for restarts or nonmonotonic counters. Whole-system CPU and available-memory differences are the useful comparison. Interface byte counters are exact decimal captures but include all router traffic, so they do not isolate telemetry traffic. Measure actual HTTPS traffic with an external capture or existing read-only accounting; do not label the WAN total as upload overhead. Clock-tick metadata is reported only if available; CPU percentages use the ratio of tick deltas and do not require a guessed frequency.
+
+## Host batch-sealing comparison
+
+Run `python3 benchmarks/benchmark-batch.py 7fdecff` with the same native
+jshn/BusyBox environment used by router tests. This compares the previous
+agent with the working tree on six sample records, with and without 100
+critical logs, ten paired runs by default, alternating order. It checks
+selected records for equality. It includes shell startup and batch staging,
+not transport. Baseline must be a trusted local commit compatible with the
+current test libraries; it executes that revision's shell code. On WSL2,
+the initial paired run measured 20.74 vs 9.81 ms without logs and 141.66 vs
+31.96 ms with 100 logs. These are fixture elapsed times, not target hardware
+CPU or RAM measurements.
+
+## Host queue-trimming comparison
+
+Run `python3 benchmarks/benchmark-queue.py c46e0db` with the same
+BusyBox test shell. The script builds a fresh 240-file fixture for each
+run (80 routine logs, 80 samples, 80 critical logs; 4 KiB each), forces
+one, 60 or 120 file evictions, and checks both retained filenames and
+drop counts for equality. Ten paired runs alternate baseline and new
+order. Fixture creation is excluded; shell startup and final allocation
+verification are included. Baseline source must be trusted.
+
+The WSL2 fixture measured old/new medians of 4.76/4.60 ms for one
+eviction, 53.93/8.71 ms for 60 and 97.60/10.37 ms for 120. These are local
+elapsed times, not physical router CPU or memory measurements.
+
+## Host collector comparison
+
+Run `python3 benchmarks/benchmark-collectors.py ecd0ced` with the native
+BusyBox/jshn test environment. Ten alternating paired runs compare the
+64-process synthetic PSS fixture that exceeds the full report budget, and
+12 core samples with no dirty sparse reports (network and slow collectors
+stubbed, host /proc counters read). Fixture creation is excluded. The
+memory summaries must match the previous implementation exactly; core
+samples check that both copies of the memory counters agree. Initial WSL2
+medians were 9.33/5.69 ms for the process fallback and 105.11/59.83 ms for
+12 core samples, baseline/optimized. These are fixture elapsed times, not
+router CPU, memory or forwarding benchmarks.
+
+
+## Host log import comparison
+
+Run `python3 benchmarks/benchmark-logs.py 3a5c42d` with the same native
+BusyBox/jshn test environment. Ten alternating paired runs import one, 12
+or 48 redacted JSON records, using at most 12 records per spool file.
+The benchmark checks identical record content, priority and order, ignoring
+the intentionally changed sequence spacing (now one allocation per log).
+Initial WSL2 medians were 9.69/7.13 ms, 48.55/42.68 ms and
+180.23/163.03 ms respectively, baseline/optimized. Fixture preparation is
+excluded; shell startup, import and queue checks are included.
+These are host elapsed times, not router CPU or RAM measurements.
+
+## Local database retention accounting benchmark
+
+Run `node benchmarks/benchmark-storage-deletes.mjs 5 5000` from the repo
+root. It applies the actual migration chain in a disposable in-memory
+PGlite database (excluding hosted cron), then alternates baseline and
+statement-level delete accounting inside rolled-back transactions. Each run
+inserts 5,000 synthetic raw samples with varying JSON detail sizes, then
+measures only the DELETE statement. The script checks that all samples are
+removed and the logical storage budget returns exactly to its original value.
+The original aggregate-only measurement lacked retained raw timings. The
+replacement five-pair run uses the corrected reporting harness and exact SQL
+inputs from `48cc402bfbe039014c005ac4cb0eea5ffb7fa761`. The harness SHA-256 is
+`1e5d9d43441487737af378603a3444b45a3fbaea6c4a21f29bb188d5b96149e4`. Local WSL2
+(kernel 6.18.58.1-microsoft-standard-WSL2, 13th Gen Intel(R) Core(TM) i7-13700HX,
+x64, Node v24.13.1). No hostname or device data
+is included. Fixture: 5,000 synthetic rows; original migration bytes,
+disposable in-memory PGlite; timings in milliseconds, rounded for this table.
+
+| Pair | Execution order | Per-row old | Statement-level new |
+|---:|---|---:|---:|
+| 1 | old → new | 883.30 | 52.77 |
+| 2 | new → old | 806.75 | 52.22 |
+| 3 | old → new | 833.97 | 50.20 |
+| 4 | new → old | 878.66 | 48.54 |
+| 5 | old → new | 857.82 | 47.82 |
+| Median | — | 857.82 | 50.20 |
+
+The fresh median reduction is 94.1%.
+These are local WASM PostgreSQL elapsed times, not hosted Supabase timings,
+WAL measurements or physical disk savings. The harness prints full raw
+samples, order, script and migration hashes, source commit (when available)
+and host software/CPU details. Integration tests independently count
+singleton budget updates and exercise rollback, empty deletes and foreign-key
+cascades.
+
+## Local database bulk-ingestion comparison
+
+Run `node benchmarks/benchmark-ingest.mjs 10`. It loads the migration
+chain preceding bulk ingestion into a disposable PGlite instance, alternates
+baseline and optimized SQL inside rolled-back transactions, and measures the
+complete ingestion RPC for a six-sample upload and a 12-sample/100-log burst.
+Raw observations, logs, rollups, billing buckets and receipts must agree;
+the logical budget must match the recomputed fixture row sizes. Budget-row
+writes are counted in a separate untimed run. Initial medians were
+7.55/6.98 ms for the ordinary batch and 18.17/11.18 ms for the burst.
+The corresponding budget updates were 16/10 and 123/12. These are local
+PGlite timings, not hosted latency, WAL or physical storage measurements.
+
+## Raw storage layout comparison
+
+`node benchmarks/benchmark-storage-layout.mjs 25920` populates two fresh
+local PGlite relations with identical schema and indexes, using synthetic
+four-core, two-interface telemetry with periodic larger detail objects. It
+compares the duplicate memory representation against lossless compaction.
+For 25,920 rows the measured total allocation was 56,598,528 versus
+45,989,888 bytes (18.7% smaller); index bytes remained 3,473,408. The logical
+budget estimate was 48,283,014 versus 44,861,574 bytes. Fresh relation
+packing, TOAST and data distribution affect results; this is not a hosted
+storage forecast. Repeated runs reproduced the relation sizes.
+
+`node benchmarks/benchmark-ingest.mjs 20 --compact-memory` compares the
+previous and compact ingestion paths with exact matching memory gauges,
+warming each function before timing. Initial medians were 5.30/5.52 ms
+(six samples) and 10.15/10.55 ms (12 samples plus 100 logs). It verifies
+retained observations after expanding the marker, latest memory, billing,
+rollups, receipts and exact logical accounting. The small extra processing
+cost is a deliberate space/time trade-off. Neither test contacts Supabase.
+
+## Raw retention cap selection
+
+`node benchmarks/benchmark-retention-scan.mjs 10` compares the existing
+window-rank cap query with count-first per-device selection using the actual
+schema and indexes. The fixture starts with 25,920 synthetic rows, then
+increases to 32,000. Each stage measures before and after VACUUM ANALYZE;
+the second pre-vacuum stage includes previously vacuumed pages. Ten paired
+runs alternate query order and verify identical selected identities. The
+benchmark also prints EXPLAIN ANALYZE BUFFERS plans. Final medians (old/new):
+20.21/5.09 ms and 23.66/3.06 ms below cap, 33.45/18.56 ms and 34.41/17.18 ms
+above cap, before/after vacuum respectively. The vacuumed below-cap plan
+used 189 shared buffer hits rather than 5,184, with zero heap fetches. In the
+above-cap pre-vacuum case buffer hits increased from 6,400 to 7,848 despite
+lower elapsed time. These are selection-query timings, not total maintenance
+or hosted resource measurements. No hosted resources are contacted.
+
+## Historical snapshot key-first reconstruction
+
+`node benchmarks/benchmark-historical-snapshot.mjs 20` loads 25,920 synthetic
+four-core samples with sparse Wi-Fi, process and memory reports in a disposable
+PGlite database. It compares the previous and new actual snapshot functions
+under the authenticated owner role, checks identical complete results and
+alternates query order. The final medians were 1.86/1.76 ms for a 15-minute
+range and 7.16/4.62 ms for a two-hour range. The previous function expands
+key/value pairs; the replacement ranks keys and source identities before
+fetching only winning values. Results depend on JSON payload size, sparsity
+and database plans; these are local timings, not hosted measurements.
+
+## APK dependency projection cache
+
+Run `python3 benchmarks/benchmark-package-dependencies.py --runs 20` with
+NICX_BUSYBOX set to the native test shell. The baseline and new collector
+both source the same shell libraries, parse synthetic APK records with file
+lists, and compare complete dependency projections. Fixture creation is
+excluded. Final host medians (direct baseline / repeat / cache miss) were
+5.65/5.90/5.91 ms for 64 packages (50,353 bytes), 16.11/5.60/19.58 ms for
+512 (415,844 bytes), and 27.75/6.38/31.31 ms for 1,024 (835,307 bytes).
+The small fixture intentionally bypasses the cache. Larger stable databases
+save parsing work but still require a full streaming digest; changed inputs
+cost more. These are not router measurements.
+
+## Bounded process CPU scan
+
+Run `python3 benchmarks/benchmark-process-cpu.py 91c0432 --runs 20` with
+NICX_BUSYBOX set to the native test shell. Synthetic proc stat files and
+identical preceding tick baselines are created outside the timed region.
+The benchmark compares the previous cat/head/awk/sort/head pipeline with
+the direct AWK reader and verifies identical ranked output and next
+baseline bytes. Twenty paired host runs measured old/new medians of
+4.23/4.13 ms (64 tasks), 8.27/7.58 ms (256), and 13.43/11.90 ms (512).
+Results exclude actual kernel procfs costs and are not router measurements.
+
+## Chart series preparation
+
+Run `node --import tsx benchmarks/benchmark-chart-series.mjs a7ac055 100`
+from the repository root. The benchmark extracts the previous pure series
+function from the trusted local baseline revision and compares three CPU
+series against the shared timeline implementation. It checks identical output,
+including duplicate timestamps, shuffled rows, nulls and gaps, and warms
+both implementations before 100 alternating pairs. Initial medians
+(old / new / reused timeline) in milliseconds: 360 rows 0.220/0.089/0.028;
+2,160 rows 1.184/0.507/0.168; 2,880-row stress fixture 1.604/0.684/0.224.
+These measure JavaScript transformation only, not ECharts painting or
+end-to-end browser performance.
+
+## Raw CPU duration extraction cost
+
+`node benchmarks/benchmark-cpu-history.mjs 20` compares the previous and
+new actual history RPCs using a disposable PGlite database with 25,920
+synthetic samples and sparse diagnostic detail. The original returned
+fields match exactly; the added duration is checked on every result.
+Median local elapsed time across 20 alternating pairs was 3.31/3.71 ms for
+90 rows and 15.40/19.75 ms for 1,080 rows. Extracting JSON metadata incurs
+read-side work; there is no extra stored column or ingestion write. These
+are not hosted timings or a claimed query-speed improvement.
+
+## CPU interval rollup accumulation
+
+Run node benchmarks/benchmark-ingest.mjs 20 --cpu-intervals. This compares
+actual ingestion before/after the duration-rollup migration, preserves all
+original fields, verifies the new sums, exact logical budget and write counts,
+and tests the migration against four existing legacy buckets (200 additional
+logical bytes, all new fields null). Warmed paired medians: 6 samples 3.58 to
+3.93 ms; 12 samples plus 100 logs 7.88 to 8.12 ms. Budget update counts remain
+10 and 12 respectively. Two doubles add at most 16 bytes of value payload per
+complete bucket before tuple alignment/page overhead; JSON logical accounting
+has more overhead. No additional write statements. Local PGlite, not hosted
+throughput. The extra read/write work is accepted for measurement accuracy.
+
+## Upload compression and package graph storage
+
+Run python3 benchmarks/benchmark-upload-gzip.py <exported-agent-sample.json>
+with a synthetic native fixture; optional --router <authorized-ssh-host> sends
+only that fixture to gzip over SSH, without modifying the installed agent.
+Five runs each on the JIDU6111 verified exact decompression: base 6600/683 B,
+mixed 17814/3474 B, rich 40242/3736 B. The rich fixture repeats a large sparse
+report and may overestimate achievable savings; SSH wall times include
+connection overhead and are not compressor CPU timings.
+
+Run node benchmarks/benchmark-package-storage.mjs 25920 to compare a stable
+synthetic 12-service graph every six versus 30 ten-second samples. Graph
+reports fell 4320 to 864; logical bytes 55,458,534 to 46,980,966. Allocated
+relation sizes were identical (45,981,696 bytes) under PGlite. Do not claim
+physical disk savings from this result.
+
+Run node benchmarks/benchmark-toast-layout.mjs 25920 to compare explicit
+PGLZ/LZ4 and 2040/1280/1024-byte tuple targets against an already compact
+fixture. All six variants allocated 45,989,888 bytes and compressed 864
+rows, with identical decoded JSONB and indexes. No storage setting was
+changed: this fixture demonstrates no size benefit, and does not establish
+algorithm performance on hosted data.
+
+## Greenfield storage and bandwidth comparisons
+
+- node benchmarks/benchmark-compact-raw.mjs 25920 <exported-native-sample.json>:
+  real versioned SQL codec functions, synthetic changing counters and native
+  host collector shapes, exact decoded equivalence. Allocated bytes baseline
+  67,674,112, interfaces-only 60,588,032, combined 53,321,728. Logical bytes
+  110,450,419 to 104,022,259. These are fresh isolated PGlite allocations,
+  not a prediction for hosted storage or unique historical observations.
+- node benchmarks/benchmark-rollup-receipt-layout.mjs: 69,640 fully timed
+  rollup rows (full four-resolution retention fixture) allocated 21,659,648
+  vs 20,488,192 bytes using six narrow counters. 11,520 ordinary receipts
+  allocated 2,220,032 vs 2,105,344 bytes without repeated reason text.
+- node benchmarks/benchmark-ingest.mjs 20 --packed-raw: actual prior RPC
+  versus new packed RPC, decoded raw rows, rollups, billing, receipt response
+  and exact logical accounting checked. Six samples: 10,508/9,596 bytes,
+  4.22/5.41 ms; twelve plus 100 logs: 51,215/49,391 bytes, 8.47/10.63 ms.
+  Write counts unchanged at 10/12. The second fixture forces packing to
+  test overhead; the real Worker skips it because savings are below 5%.
+- TMPDIR=/dev/shm python3 benchmarks/benchmark-batch.py 06cb0ff --runs 10
+  --measure-staging: six 1,600-byte sample fixtures with 0/100 critical logs,
+  identical selected records; staging allocation at pending rename
+  28,672/16,384 and 114,688/102,400 bytes. Excludes queue originals and
+  process heap; instrumented timings include du overhead.
+- python3 benchmarks/benchmark-diagnostic-download.py <exported-native-sample.json>:
+  21 synthetic diagnostic records wrapping native collector detail, full
+  JSON 254,164 bytes, metadata 5,671 bytes, metadata plus one detail 17,620.
+  These are uncompressed JSON body sizes, not measured provider egress.
+
+## V2 hot observations and detail-block layout
+
+Run node benchmarks/benchmark-v2-layout.mjs 25920 <native-agent-fixture.json>
+--batch-only (one argument per word, see docs/v2-architecture-review.md).
+The benchmark compares fresh allocations of current compact rows, split
+numeric rows and bounded JSONB or gzip detail blocks. It verifies every
+stored block observation and gzip round trip. With 25,920 synthetic
+native-shaped observations: current 60,588,032 bytes; six-sample readable
+CPU/interface JSONB blocks 30,998,528 bytes; thirty-sample readable blocks
+19,693,568 bytes; sixty-sample readable blocks 18,235,392 bytes. The existing
+memory marker is unchanged. Gzip variants are smaller but need decode
+machinery. Local projection and point timings are not complete RPC/ingest
+or hosted performance. No live mutations, migrations or new dependencies.

@@ -48,9 +48,27 @@ export interface Sample {
   detail?: Row;
   interfaces?: Row[];
   sample_count?: number;
+  cpu_count?: number | null;
+  cpu_window_s?: number | null;
+  cpu_interval_avg?: number | null;
+  mem_available_count?: number | null;
+  temp_count?: number | null;
+  mem_available_min?: number | null;
+  mem_available_max?: number | null;
+  temp_min?: number | null;
+  temp_max?: number | null;
   rx_delta_count?: number | null;
   tx_delta_count?: number | null;
   traffic_window_exact?: boolean;
+  shaper_rate_mbps?: number | null;
+  qdisc_throughput_mbps?: number | null;
+  qdisc_avg_delay_ms?: number | null;
+  qdisc_peak_delay_ms?: number | null;
+  ipv4_rtt_ms?: number | null;
+  ipv6_rtt_ms?: number | null;
+  gateway_rtt_ms?: number | null;
+  service_cpu_pct?: number | null;
+  service_memory_mib?: number | null;
 }
 export interface TimeRange { from: string; to: string; live: boolean; hours: number }
 
@@ -89,6 +107,49 @@ export const num = (v: unknown): number | null =>
     : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))
       ? Number(v)
       : null;
+
+/** Combine bucket means by the number of valid observations, not by
+ * bucket count or elapsed network-counter time. Legacy responses without
+ * per-metric counts fall back explicitly to equal plotted-point weighting. */
+export function summarizeGauge(history: Sample[], metric: 'cpu_pct' | 'mem_available_kb' | 'temp_c') {
+  const fields = metric === 'cpu_pct' ? ['cpu_count','cpu_min','cpu_max'] as const :
+    metric === 'mem_available_kb' ? ['mem_available_count','mem_available_min','mem_available_max'] as const :
+    ['temp_count','temp_min','temp_max'] as const;
+  let sum=0,weighted=0,weight=0,points=0,min=Infinity,max=-Infinity,latest=0,exact=true,extremaExact=true;
+  for (const row of history) {
+    const value=num(row[metric]);
+    if(value===null)continue;
+    const total=num(row.sample_count);
+    const count=num(row[fields[0]]);
+    const validCount=count!==null&&Number.isSafeInteger(count)&&count>0&&(total===null||count<=total);
+    const single=total===1;
+    if(!validCount&&!single)exact=false;
+    const n=validCount?count:1;
+    weighted+=value*n;weight+=n;sum+=value;points++;latest=value;
+    const lo=num(row[fields[1]]),hi=num(row[fields[2]]);
+    const validExtrema=lo!==null&&hi!==null&&lo<=value&&hi>=value;
+    if(!validExtrema&&!single)extremaExact=false;
+    min=Math.min(min,validExtrema?lo:value);max=Math.max(max,validExtrema?hi:value);
+  }
+  return points?{min,max,avg:exact?weighted/weight:sum/points,latest,points,observationCount:exact?weight:null,extremaExact}:null;
+}
+
+/** A duration-weighted mean of reported CPU intervals, not wall-clock coverage.
+ * Never substitute network elapsed time or mix timed and untimed observations.
+ * Complete rollup buckets carry an additive duration and interval mean. */
+export function summarizeCpuIntervals(history: Sample[]) {
+  let weighted=0,duration=0;
+  for(const row of history){
+    const cpu=num(row.cpu_pct);
+    if(cpu===null)continue;
+    const seconds=num(row.cpu_window_s);
+    const count=num(row.cpu_count)??(num(row.sample_count)===1?1:null);
+    const mean=num(row.cpu_interval_avg)??(num(row.sample_count)===1?cpu:null);
+    if(count===null||!Number.isSafeInteger(count)||count<1||mean===null||mean<0||mean>100||seconds===null||seconds<0.001||seconds>3600*count)return null;
+    weighted+=mean*seconds;duration+=seconds;
+  }
+  return duration>0?{avg:weighted/duration,duration}:null;
+}
 
 /** Freshness must allow a full adaptive sample interval as well as upload cadence.
  * Missing reports fall back conservatively to configured upload and worst adaptive sampling.

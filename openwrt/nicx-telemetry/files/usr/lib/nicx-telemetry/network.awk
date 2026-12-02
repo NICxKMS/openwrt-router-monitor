@@ -11,16 +11,19 @@ function subtract(a,b, i,j,carry,n,r) {
 BEGIN { while((getline line < state)>0){split(line,p," "); oldrole[p[1]]=p[2];oldindex[p[1]]=p[3];oldtime[p[1]]=p[4];rx[p[1]]=p[5];tx[p[1]]=p[6]} close(state) }
 $1 ~ /^[a-zA-Z0-9_.:-]+$/ && $5 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/ {
     dr="null";dt="null";elapsed="null";reset=1
-    if(($1 in rx) && oldindex[$1]==$3 && $4>oldtime[$1]) {
+    if(($1 in rx) && oldrole[$1]==$2 && oldindex[$1]==$3 && $4>oldtime[$1]) {
         dr=subtract($5,rx[$1]);dt=subtract($6,tx[$1]);elapsed=sprintf("%.3f",$4-oldtime[$1]);reset=(dr=="null" || dt=="null")
     }
     if(reset){dr="null";dt="null";elapsed="null"}
     row=sprintf("{\"name\":\"%s\",\"role\":\"%s\",\"rx_bytes\":\"%s\",\"tx_bytes\":\"%s\",\"rx_delta\":%s,\"tx_delta\":%s,\"elapsed_s\":%s,\"reset\":%s}",$1,$2,$5,$6,dr,dt,elapsed,reset?"true":"false")
     list=list sep row;sep=","; nextstate=nextstate $0 "\n"
-    if($2=="wan" || $2=="usbwan") { uplinks++; if(reset || oldrole[$1]!=$2)bad=1;else {sr+=dr;st+=dt;if(e!="" && e!=elapsed)bad=1;e=elapsed} }
+    if($2=="wan" || $2=="usbwan") { current_uplink[$1]=1;uplinks++; if(reset || oldrole[$1]!=$2)bad=1;else {sr+=dr;st+=dt;if(e!="" && e!=elapsed)bad=1;e=elapsed} }
 }
 END {
-    if(!uplinks || bad || sr>9007199254740991 || st>9007199254740991){r="null";t="null";e="null"}else {r=sprintf("%.0f",sr);t=sprintf("%.0f",st)}
+    # An uplink lost since the previous sample leaves the whole-router
+    # interval incomplete, even if the remaining interface is continuous.
+    for(name in oldrole)if((oldrole[name]=="wan" || oldrole[name]=="usbwan") && !(name in current_uplink))bad=1
+    if(!uplinks || discovery_failed || bad || sr>9007199254740991 || st>9007199254740991){r="null";t="null";e="null"}else {r=sprintf("%.0f",sr);t=sprintf("%.0f",st)}
     printf "{\"interfaces\":[%s],\"rx_bytes_delta\":%s,\"tx_bytes_delta\":%s,\"elapsed_s\":%s}\n",list,r,t,e
-    printf "%s",nextstate > state;close(state)
+    printf "%s",nextstate > (state ".new");if(close(state ".new")!=0)exit 1
 }
