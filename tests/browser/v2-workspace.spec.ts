@@ -55,7 +55,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const archiveBinding={archive_id:archiveId,v2_device_id:device,manifest_sha256:archiveManifest.sha256,manifest_bytes:archiveManifest.bytes};
  let archiveReads=0,archiveMode:'ok'|'corrupt'|'forbidden'|'changed'='ok';
 
- const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;let releaseRotation:()=>void=()=>{};const rotationHeld=new Promise<void>(r=>{releaseRotation=r;});const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -221,7 +221,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    expect(body.expected_revision).toBe('1');
    expect(body.credential_hash).toMatch(/^[0-9a-f]{64}$/);
    expect(Object.keys(body).sort()).toEqual(['credential_hash','expected_revision']);
-   if(rotationBodies.length===1){credentialRevision=2;await route.abort();return;}
+   if(rotationBodies.length===1){credentialRevision=2;await rotationHeld;await route.abort();return;}
    expect(body).toEqual(rotationBodies[0]);data={ok:true,revision:'2'};
   }
   else if(path.endsWith('/prepare-history-erase'))data={device_id:device,scope:'history',challenge:eraseChallenge,revision:String(credentialRevision),expires_at:new Date(Date.now()+300000).toISOString()};
@@ -751,8 +751,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.keyboard.press('Enter');
  await page.keyboard.press('Tab');
  await page.keyboard.press('Enter');
+ await expect.poll(()=>rotationBodies.length).toBe(1);
+ await page.getByRole('button',{name:'Overview',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'A credential action is still in progress'})).toBeVisible();
+ await page.getByRole('button',{name:'Sign out',exact:true}).click();
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(true);
+ releaseRotation();
  await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
  await expect(page.getByRole('region',{name:'Credential change status'})).toBeFocused();
+ const confirmDismiss=async(action:()=>Promise<unknown>)=>{
+  const prompt=page.waitForEvent('dialog');const pending=action();const dialog=await prompt;
+  expect(dialog.type()).toBe('confirm');await dialog.dismiss();await pending;
+ };
+ await confirmDismiss(()=>page.getByRole('button',{name:'Overview',exact:true}).click());
+ await confirmDismiss(()=>page.getByRole('button',{name:'Sign out',exact:true}).click());
+ await confirmDismiss(()=>page.getByRole('button',{name:'Discard unconfirmed attempt'}).click());
+ await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
  await expect(page.getByLabel('Replacement device token')).toHaveCount(0);
  await audit(page,'Unconfirmed credential change');
  await page.getByRole('button',{name:'Retry credential change'}).click();
@@ -761,13 +775,19 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const replacement=await page.getByLabel('Replacement device token').inputValue();
  const hash=await page.evaluate(async t=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t))),x=>x.toString(16).padStart(2,'0')).join(''),replacement);
  expect(rotationBodies).toEqual([{expected_revision:'1',credential_hash:hash},{expected_revision:'1',credential_hash:hash}]);
+ await confirmDismiss(()=>page.getByRole('button',{name:'Overview',exact:true}).click());
+ await expect(page.getByLabel('Replacement device token')).toHaveValue(replacement);
  await page.getByRole('button',{name:'Hide credential'}).click();
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
  capacityAvailable=true;
  await page.getByRole('button',{name:'Check registration capacity'}).click();
  await page.getByRole('button',{name:'Retire exhausted device and create successor'}).click();
  await expect(page.getByRole('region',{name:'Confirm permanent retirement'})).toBeFocused();
  await page.getByRole('button',{name:'Confirm permanent retirement'}).click();
  await expect(page.getByRole('button',{name:'Retry successor creation'})).toBeEnabled();
+ await confirmDismiss(()=>page.getByRole('button',{name:'Overview',exact:true}).click());
+ await confirmDismiss(()=>page.getByRole('button',{name:'Discard unconfirmed successor attempt'}).click());
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(true);
  await expect(page.getByRole('button',{name:'Check registration capacity'})).toBeDisabled();
  await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  await page.getByRole('button',{name:'Retry successor creation'}).click();
@@ -779,6 +799,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(successorBodies[0].successor_id,{exact:true})).toBeVisible();
  await audit(page,'Successor recovery');
  await page.getByRole('button',{name:'Hide successor credential'}).click();
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
  await expect(page.getByRole('button',{name:'Rotate device token',exact:true})).toBeDisabled();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  // Reflow: 320 CSS px approximates a 1280px desktop at 400% zoom.
@@ -848,6 +869,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:+now/1000+86400,iat:+now/1000})).toString('base64url'),'fixture-signature'].join('.');
  const secondId='10000000-0000-4000-8000-000000000002';
  let inventory:'empty'|'error'|'one'|'two'='empty',deviceReads=0,liveReads=0;
+ let logoutReads=0,failLogout=true,releaseLogout:()=>void=()=>{};const logoutHeld=new Promise<void>(r=>{releaseLogout=r;});
  let liveMode:'normal'|'error'|'disconnected'|'unregistered'|'awaiting'|'wrong-device'='normal';
  let holdLive:Promise<void>|null=null,releaseLive:()=>void=()=>{};
  function holdNext(){holdLive=new Promise<void>(resolve=>{releaseLive=resolve;});}
@@ -875,11 +897,12 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   const reply=(data:unknown,status=200)=>route.fulfill({status,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
   if(p.endsWith('/token'))return reply({access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
   if(p.endsWith('/user'))return reply(user);
+  if(p.endsWith('/logout')){logoutReads++;if(failLogout){await logoutHeld;return reply({message:'Fixture sign-out refused',error_code:'validation_failed'},400);}return reply({});}
   if(p.endsWith('/devices')){
    deviceReads++;
    return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='two'?[{id,name:'Polling fixture'},{id:secondId,name:'Second fixture'}]:inventory==='one'?[{id,name:'Polling fixture'}]:[]);
   }
-  if(p.endsWith('/alert_rules')||p.endsWith('/alert_incidents'))return reply([]);
+  if(p.endsWith('/alert_rules')||p.endsWith('/alert_incidents')||p.endsWith('/client_names'))return reply([]);
   if(p.endsWith('/rpc/owner_overview')){
    const requested=route.request().postDataJSON().p_device;expect([id,secondId]).toContain(requested);
    const n=++liveReads;
@@ -892,7 +915,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   }
   throw new Error('Unexpected fixture read '+p);
  });
- await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
+ await page.route('**/api/v2/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(new URL(route.request().url()).pathname.endsWith('/enrollment')?{token:'nxe_'+'a'.repeat(64),expires_at:now.toISOString()}:{daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now.toISOString(),storage_status:'available',revoked:false,revision:'1'})}));
  await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
  await page.clock.install({time:now});
  await page.goto('/');
@@ -1054,5 +1077,40 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:'Use reported router timezone'}).click();
  await expect(zoneSummary).toContainText('UTC (reported router timezone)');
  expect(liveReads).toBe(seeded+1);
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await page.getByLabel('New router name').fill('Fixture enrollment');
+ await page.getByRole('button',{name:'Create V2 enrollment code'}).click();
+ const code=page.getByLabel('Enrollment code');
+ await expect(code).toBeVisible();
+ const picker=page.getByRole('combobox',{name:/^Router/});
+ const ask=async(action:()=>Promise<unknown>,accept=false)=>{
+  const prompted=page.waitForEvent('dialog');const pending=action();const dialog=await prompted;
+  expect(dialog.type()).toBe('confirm');if(accept)await dialog.accept();else await dialog.dismiss();await pending;
+ };
+ await ask(()=>picker.selectOption(secondId));await expect(picker).toHaveValue(id);await expect(code).toBeVisible();
+ await ask(()=>picker.selectOption(secondId),true);await expect(picker).toHaveValue(secondId);await expect(code).toHaveCount(0);
+ expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
+ const signout=page.getByRole('button',{name:'Sign out',exact:true});
+ await signout.evaluate(el=>{(el as HTMLButtonElement).click();(el as HTMLButtonElement).click();});
+ await expect.poll(()=>logoutReads).toBe(1);
+ await expect(page.getByRole('button',{name:'Signing out…',exact:true})).toBeDisabled();
+ await expect(picker).toBeDisabled();
+ releaseLogout();
+ await expect(page.getByRole('alert').filter({hasText:'Fixture sign-out refused'})).toBeVisible();
+ await expect(signout).toBeEnabled();
+ await page.evaluate(async()=>{const url='/src/lib/client.ts';const {db}=await import(url);const original=db.auth.signOut.bind(db.auth);db.auth.signOut=async()=>{db.auth.signOut=original;throw Error('Fixture rejected sign-out');};});
+ await signout.click();await expect(page.getByRole('alert').filter({hasText:'Fixture rejected sign-out'})).toBeVisible();
+ await page.getByLabel('New router name').fill('Fixture enrollment');
+ await page.getByRole('button',{name:'Create V2 enrollment code'}).click();await expect(code).toBeVisible();
+ failLogout=false;
+ await page.evaluate(async()=>{const url='/src/lib/client.ts';const {db}=await import(url);await db.auth.signOut({scope:'local'});});
+ await expect(page.getByRole('button',{name:/sign in/i})).toBeVisible();
+ await expect(code).toHaveCount(0);expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
+ await page.getByLabel('Email address').fill('fixture@example.test');
+ await page.getByLabel('Password',{exact:true}).fill('fixture-password');
+ await page.getByRole('button',{name:/sign in/i}).click();
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await expect(code).toHaveCount(0);
+ await signout.click();await expect(page.getByRole('button',{name:/sign in/i})).toBeVisible();
  expect(errors).toEqual([]);
 });
