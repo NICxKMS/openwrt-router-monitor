@@ -167,9 +167,7 @@ static bool read_file(int dir,size_t page,const char *file,void *data,size_t len
 }
 /* Reconciliation never needs a second resident payload or pending envelope.
  * Verify length, allocation and CRC on the same open descriptor. */
-static bool verify_file(int dir,const char *file,size_t len,uint32_t expected,size_t limit){
-    int fd=openat(dir,file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
-    if(fd<0)return false;
+static bool verify_fd(int fd,size_t len,uint32_t expected,size_t limit){
     struct stat st;
     bool ok=private_file(fd,&st)&&st.st_size>=0&&(uint64_t)st.st_size==len&&
         st.st_blocks>=0&&(uint64_t)st.st_blocks<=limit/512u;
@@ -179,8 +177,12 @@ static bool verify_file(int dir,const char *file,size_t len,uint32_t expected,si
         ok=all(fd,scratch,n,false);
         if(ok){crc=checksum_update(crc,scratch,n);len-=n;}
     }
-    close(fd);
     return ok&&~crc==expected;
+}
+static bool verify_file(int dir,const char *file,size_t len,uint32_t expected,size_t limit){
+    int fd=openat(dir,file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return false;
+    bool ok=verify_fd(fd,len,expected,limit);close(fd);return ok;
 }
 static bool write_new(int dir,size_t page,const char *file,const void *data,size_t len){
     int fd=openat(dir,file,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
@@ -536,6 +538,14 @@ enum nv_spool_result nv_spool_seal(struct nv_spool *q,const char *batch,uint64_t
     s.batch_length=(uint32_t)len;s.batch_check=~crc;
     if(!commit(q,&s)){if(unlinkat(q->dirfd,BODY,0))q->poisoned=true;return NV_SPOOL_ERROR;}
     return NV_SPOOL_STORED;
+}
+int nv_spool_open_pending(struct nv_spool *q){
+    if(!ready(q)||!q->state.pending)return -1;
+    int fd=openat(q->dirfd,BODY,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return -1;
+    if(!verify_fd(fd,q->state.batch_length,q->state.batch_check,allocated(q->page,q->state.batch_length))||
+       lseek(fd,0,SEEK_SET)!=0){close(fd);return -1;}
+    return fd;
 }
 bool nv_spool_read_pending(struct nv_spool *q,char *out,size_t cap,size_t *len){
     if(!ready(q)||!q->state.pending||!out||!len||cap<q->state.batch_length)return false;

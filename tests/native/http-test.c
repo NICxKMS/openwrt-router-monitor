@@ -42,6 +42,24 @@ static void request(const char *body,size_t len,bool gzip,bool cancelled){
     assert(uloop_run()>=0&&completions==previous+1);
     assert(!uloop_timeout_cancel(&watchdog));
 }
+static uint32_t crc(const char *body,size_t len){
+    uint32_t v=UINT32_MAX;
+    for(size_t i=0;i<len;i++){
+        v^=(unsigned char)body[i];for(unsigned j=0;j<8;j++)v=(v>>1)^((v&1)?UINT32_C(0xedb88320):0);
+    }
+    return ~v;
+}
+static void request_file(const char *body,size_t len,bool gzip,bool bad_crc){
+    char path[]="/dev/shm/nicx-http-body.XXXXXX";
+    int fd=mkstemp(path);assert(fd>=0&&!fchmod(fd,0600));
+    assert(write(fd,body,len)==(ssize_t)len&&!close(fd));
+    fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);assert(fd>=0);
+    unsigned previous=completions;
+    assert(nv_sender_submit_file(&sender,&cred,fd,len,crc(body,len)^(bad_crc?1u:0u),gzip,false,done,NULL));
+    assert(!close(fd)&&!uloop_timeout_set(&watchdog,10000));
+    assert(uloop_run()>=0&&completions==previous+1);
+    assert(!uloop_timeout_cancel(&watchdog)&&!unlink(path));
+}
 static void file(int d,const char *name,const char *data,mode_t mode){
     int fd=openat(d,name,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,mode);
     assert(fd>=0&&!fchmod(fd,mode));
@@ -88,14 +106,17 @@ int main(int argc,char **argv){
         request("ok",2,false,false);assert(last.error==NV_HTTP_OK&&last.status==200&&last.connections==1&&!strcmp(reply,"ok"));
         int cap=0;socklen_t caplen=sizeof cap;
         assert(!getsockopt(sender.io.fd,SOL_SOCKET,SO_SNDBUF,&cap,&caplen));
-        assert(cap>=(int)(NV_BATCH_BYTES+sizeof(struct nv_http_request)+4096u)&&
-               cap<=(int)(NV_BATCH_BYTES+sizeof(struct nv_http_request)+8193u));
+        assert(cap>=(int)(NV_HTTP_INLINE_BYTES+sizeof(struct nv_http_request)+4096u)&&
+               cap<=(int)(NV_HTTP_INLINE_BYTES+sizeof(struct nv_http_request)+8193u));
         memset(max_body,'m',sizeof max_body);
-        request(max_body,sizeof max_body,false,false);
+        assert(!nv_sender_submit(&sender,&cred,NV_ROUTE_TELEMETRY,max_body,sizeof max_body,false,done,NULL));
+        request_file(max_body,sizeof max_body,false,true);
+        assert(last.error==NV_HTTP_LOCAL&&!last.status&&!last.length);
+        request_file(max_body,sizeof max_body,false,false);
         assert(last.status==200&&last.length==NV_RECEIPT_BYTES&&last.connections==0);
         for(size_t i=0;i<NV_RECEIPT_BYTES;i++)assert(reply[i]=='r');
         memset(big,'a',sizeof big);memcpy(big,"gzip",4);
-        request(big,sizeof big,true,false);assert(last.status==200&&last.gzip==1&&last.connections==0&&!strcmp(reply,"ok"));
+        request_file(big,sizeof big,true,false);assert(last.status==200&&last.gzip==1&&last.connections==0&&!strcmp(reply,"ok"));
         request("retry",5,false,false);assert(last.status==429&&last.retry_after==900);
         request("duplicate",9,false,false);assert(last.status==429&&last.retry_after==0);
         request("redirect",8,false,false);assert(last.status==302);

@@ -13,7 +13,9 @@ const char *nv_route_path(unsigned route){
 }
 bool nv_http_request_valid(const struct nv_http_request *r){
     return r&&r->id&&nv_route_path(r->route)&&r->length&&r->length<=NV_BATCH_BYTES&&r->gzip<=1&&r->want_hint<=1&&(!r->want_hint||r->route==NV_ROUTE_TELEMETRY)&&
-        (r->route==NV_ROUTE_TELEMETRY||(!r->gzip&&r->length<=4096))&&
+        r->file_body<=1&&
+        (r->file_body?r->route==NV_ROUTE_TELEMETRY:(!r->body_crc&&r->length<=NV_HTTP_INLINE_BYTES))&&
+        (r->route==NV_ROUTE_TELEMETRY||!r->gzip)&&
         memchr(r->credential.origin,0,sizeof r->credential.origin)&&
         memchr(r->credential.device,0,sizeof r->credential.device)&&
         memchr(r->credential.token,0,sizeof r->credential.token)&&

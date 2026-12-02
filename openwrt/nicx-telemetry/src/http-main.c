@@ -3,6 +3,9 @@
 #include <curl/curl.h>
 #include <zlib.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +165,46 @@ static bool send_reply(int fd){
     do{n=sendmsg(fd,&msg,MSG_NOSIGNAL);}while(n<0&&errno==EINTR);
     return n==(ssize_t)(sizeof response.head+response.head.length);
 }
+/* Receive exactly one descriptor when requested, closing every extra
+ * descriptor even on malformed or truncated ancillary data. The peer
+ * cannot turn an inline control request into an arbitrary file read. */
+static int body_descriptor(struct msghdr *msg,bool *valid){
+    int fd=-1;*valid=!(msg->msg_flags&(MSG_TRUNC|MSG_CTRUNC));
+    if(!msg->msg_controllen)return fd;
+    // The fixed CMSG_SPACE(sizeof(int)) receive buffer cannot hold two
+    // headers. It may fit two descriptors because of alignment padding.
+    struct cmsghdr *c=CMSG_FIRSTHDR(msg);
+    if(!c||msg->msg_controllen>CMSG_SPACE(sizeof(int))||
+       c->cmsg_len<CMSG_LEN(0)||c->cmsg_len>msg->msg_controllen||
+       c->cmsg_level!=SOL_SOCKET||c->cmsg_type!=SCM_RIGHTS){
+        *valid=false;return -1;
+    }
+    size_t bytes=c->cmsg_len-CMSG_LEN(0);
+    if(bytes!=sizeof(int))*valid=false;
+    for(size_t i=0;i<bytes/sizeof(int);i++){
+        int received;memcpy(&received,CMSG_DATA(c)+i*sizeof(int),sizeof received);
+        if(!i)fd=received;else close(received);
+    }
+    if(!*valid&&fd>=0){close(fd);fd=-1;}
+    return fd;
+}
+static bool read_body(int fd,const struct nv_http_request *r){
+    struct stat st;struct statfs fs;long page=sysconf(_SC_PAGESIZE);
+    int flags=fcntl(fd,F_GETFL);
+    if(flags<0||(flags&O_ACCMODE)!=O_RDONLY||page<4096||page>65536||
+       fstatfs(fd,&fs)||fs.f_type!=0x01021994L||fstat(fd,&st)||!S_ISREG(st.st_mode)||
+       st.st_uid!=geteuid()||(st.st_mode&0777)!=0600||st.st_nlink!=1||
+       st.st_size!=(off_t)r->length||st.st_blocks<0||
+       (uint64_t)st.st_blocks>((r->length+(size_t)page-1)/(size_t)page*(size_t)page)/512u)return false;
+    size_t used=0;
+    while(used<r->length){
+        ssize_t n=pread(fd,body+used,r->length-used,(off_t)used);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return false;
+        used+=(size_t)n;
+    }
+    return (uint32_t)crc32(0,(const Bytef *)body,r->length)==r->body_crc;
+}
 int main(int argc,char **argv){
     const char *ca=NULL;struct curl_slist *fixture=NULL;
 #ifdef NV_HTTP_FIXTURE
@@ -176,15 +219,24 @@ int main(int argc,char **argv){
     int result=0;
     for(;;){
         struct nv_http_request r={0};
-        struct iovec iov[]={{&r,sizeof r},{body,sizeof body}};
-        struct msghdr msg={.msg_iov=iov,.msg_iovlen=2};
-        ssize_t n;do{n=recvmsg(3,&msg,0);}while(n<0&&errno==EINTR);
-        if(!n)break;
-        if(n<0||(msg.msg_flags&(MSG_TRUNC|MSG_CTRUNC))||!nv_http_request_valid(&r)||
-           n!=(ssize_t)(sizeof r+r.length)){
+        struct iovec iov[]={{&r,sizeof r},{body,NV_HTTP_INLINE_BYTES}};
+        union {struct cmsghdr align;unsigned char bytes[CMSG_SPACE(sizeof(int))];} control={0};
+        struct msghdr msg={.msg_iov=iov,.msg_iovlen=2,.msg_control=control.bytes,.msg_controllen=sizeof control.bytes};
+        ssize_t n;do{n=recvmsg(3,&msg,MSG_CMSG_CLOEXEC);}while(n<0&&errno==EINTR);
+        if(n<0){result=2;break;}
+        bool valid;int fd=body_descriptor(&msg,&valid);
+        if(!n){if(fd>=0)close(fd);break;}
+        if(!valid||!nv_http_request_valid(&r)||(fd>=0)!=(r.file_body!=0)||
+           n!=(ssize_t)(sizeof r+(r.file_body?0:r.length))){
+            if(fd>=0)close(fd);
             nv_secret_clear(&r,sizeof r);result=2;break;
         }
-        transfer(e,&r,ca,fixture);
+        if(fd>=0){
+            bool ok=read_body(fd,&r);close(fd);
+            if(!ok){
+                memset(&response,0,sizeof response);response.head.id=r.id;response.head.error=NV_HTTP_LOCAL;
+            }else transfer(e,&r,ca,fixture);
+        }else transfer(e,&r,ca,fixture);
         nv_secret_clear(&r,sizeof r);nv_secret_clear(body,sizeof body);nv_secret_clear(compressed,sizeof compressed);
         bool sent=send_reply(3);nv_secret_clear(&response,sizeof response);
         if(!sent){result=2;break;}

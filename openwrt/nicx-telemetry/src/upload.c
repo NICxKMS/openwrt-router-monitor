@@ -2,7 +2,7 @@
 #include "upload.h"
 #include "clock.h"
 #include <stddef.h>
-#include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 #include <sys/random.h>
 
@@ -150,7 +150,7 @@ static void completed(void *arg,const struct nv_http_reply *r,const char *body){
     (void)nv_upload_kick(u);
 }
 static bool start_request(struct nv_upload *u,uint64_t now){
-    enum nv_route route;size_t len=0;char small[512],*body=small;
+    enum nv_route route;size_t len=0;char small[512];int fd=-1;
     bool gzip=false;
     if(!u->registered){
         route=u->challenge[0]?NV_ROUTE_REGISTER:NV_ROUTE_CHALLENGE;
@@ -183,18 +183,21 @@ static bool start_request(struct nv_upload *u,uint64_t now){
         if(!consent(u))return false;
         if(!u->permitted||u->q->state.withdraw_mask){(void)nv_upload_kick(u);return true;}
         route=NV_ROUTE_TELEMETRY;
-        body=malloc(u->q->state.batch_length);
-        if(!body)return false;
-        if(!nv_spool_read_pending(u->q,body,u->q->state.batch_length,&len)){free(body);return false;}
+        fd=nv_spool_open_pending(u->q);
+        if(fd<0)return false;
+        len=u->q->state.batch_length;
         gzip=!u->plain_only;u->status=NV_UPLOAD_SENDING;
     }
 submit:
     u->route=route;
     if(route==NV_ROUTE_TELEMETRY||route==NV_ROUTE_RECOVER)memcpy(u->request_batch,u->q->state.batch,37);
     // The current binding was read on this same event-loop dispatch.
-    bool ok=nv_sender_submit_hint(&u->sender,&u->cred,route,body,len,gzip,
-        route==NV_ROUTE_TELEMETRY&&(u->allowed&(1u<<20)),completed,u);
-    if(body!=small){nv_secret_clear(body,len);free(body);}
+    bool ok;
+    if(fd>=0){
+        ok=nv_sender_submit_file(&u->sender,&u->cred,fd,len,u->q->state.batch_check,gzip,
+            (u->allowed&(1u<<20))!=0,completed,u);
+        close(fd);
+    }else ok=nv_sender_submit_hint(&u->sender,&u->cred,route,small,len,gzip,false,completed,u);
     if(!ok&&route!=NV_ROUTE_DIAGNOSTIC_POLL)fail(u,now,NV_RETRY_TRANSIENT,0);
     return true;
 }

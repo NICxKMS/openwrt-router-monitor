@@ -57,6 +57,9 @@ int main(void){
     assert(nv_spool_seal(&q,batch1,60000,false,128)==NV_SPOOL_STORED);
     char body[NV_BATCH_BYTES],again[NV_BATCH_BYTES];size_t len,alen;
     assert(nv_spool_read_pending(&q,body,sizeof body,&len));
+    int bodyfd=nv_spool_open_pending(&q);
+    assert(bodyfd>=0&&(fcntl(bodyfd,F_GETFL)&O_ACCMODE)==O_RDONLY);
+    assert(read(bodyfd,again,len)==(ssize_t)len&&!memcmp(body,again,len)&&!close(bodyfd));
     assert(nv_spool_seal(&q,batch2,200000,true,1)==NV_SPOOL_STORED);
     assert(nv_spool_read_pending(&q,again,sizeof again,&alen)&&len==alen&&!memcmp(body,again,len));
     // Real spool envelope will be validated by the shared TS batch schema.
