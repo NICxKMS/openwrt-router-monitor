@@ -574,6 +574,9 @@ begin
  insert into monitor_v2.credentials(device_id,token_hash) values(p_successor,p_hash);
  insert into monitor_v2.device_successors values(p_device,p_successor,p_expected,ts);
  -- Copy current explicit calendars only; never copy predecessor ledgers.
+ insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at)
+ select p_successor,sc.scope,ts from monitor_v2.traffic_scope_catalog sc
+ where sc.device_id=p_device and exists(select 1 from monitor_v2.billing_policies b where b.device_id=p_device and b.scope=sc.scope);
  insert into monitor_v2.billing_policies(device_id,revision,start_day,timezone,effective_at,quota_gb,scope)
  select p_successor,row_number() over(order by scope),start_day,timezone,ts,quota_gb,scope
  from (select distinct on(scope) scope,start_day,timezone,quota_gb
@@ -689,8 +692,9 @@ begin
  when 'latest_structures' then source:='monitor_v2.structural_latest t';columns:='t.device_id,t.kind,t.structural_id,t.producer_key,t.seq,t.source_ms,t.effective_at,t.commit_revision';keys:=array['kind'];types:=array['text'];
  when 'rollups' then source:='monitor_v2.metric_rollups t';columns:='t.device_id,t.stream_id,t.resolution,t.bucket,t.commit_revision,t.sample_count,t.valid_status_count,t.gauge_min,t.gauge_max,t.gauge_sum,t.gauge_count,t.secondary_min,t.secondary_max,t.secondary_sum,t.secondary_count,t.cpu_duration_ms,t.cpu_weighted_sum,t.rx_sum,t.tx_sum,t.rx_count,t.tx_count,t.rx_interval_ms,t.tx_interval_ms';keys:=array['stream_id','resolution','bucket'];types:=array['smallint','text','timestamptz'];
  when 'billing_buckets' then source:='monitor_v2.traffic_buckets t';columns:='t.device_id,t.bucket,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms,t.rx_wall,t.tx_wall,t.rx_wall_limited,t.tx_wall_limited';keys:=array['scope','bucket'];types:=array['text','timestamptz'];
- when 'billing_boundaries' then source:='monitor_v2.traffic_boundary t';columns:='t.device_id,t.boot_id,t.boot_key,t.start_ms,t.start_at,t.end_at,t.duration_ms,t.rx_bytes,t.tx_bytes,t.wan_rx_bytes,t.wan_tx_bytes,t.usbwan_rx_bytes,t.usbwan_tx_bytes';keys:=array['boot_key','start_ms','duration_ms','start_at','end_at'];types:=array['bigint','bigint','bigint','timestamptz','timestamptz'];
+ when 'billing_boundaries' then source:='monitor_v2.traffic_boundary t';columns:='t.device_id,t.boot_id,t.boot_key,t.start_ms,t.start_at,t.end_at,t.duration_ms,t.rx_bytes,t.tx_bytes,t.wan_rx_bytes,t.wan_tx_bytes,t.usbwan_rx_bytes,t.usbwan_tx_bytes,(select jsonb_object_agg(c.scope,jsonb_build_object(''rx_bytes'',v.rx_bytes::text,''tx_bytes'',v.tx_bytes::text)) from unnest(t.dynamic_scopes) v join monitor_v2.traffic_scope_catalog c on c.device_id=t.device_id and c.scope_key=v.scope_key) as dynamic_scopes';keys:=array['boot_key','start_ms','duration_ms','start_at','end_at'];types:=array['bigint','bigint','bigint','timestamptz','timestamptz'];
  when 'billing_unallocated' then source:='monitor_v2.traffic_unallocated t';columns:='t.device_id,t.received_day,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms';keys:=array['scope','received_day'];types:=array['text','date'];
+ when 'billing_scopes' then source:='monitor_v2.traffic_scope_catalog t';columns:='t.device_id,t.scope,t.first_received_at';keys:=array['scope'];types:=array['text'];
  when 'billing_policies' then source:='monitor_v2.billing_policies t';columns:='t.device_id,t.revision,t.start_day,t.timezone,t.effective_at,t.quota_gb,t.scope';keys:=array['revision'];types:=array['bigint'];
  when 'alert_rules' then source:='monitor_v2.alert_rules t';columns:='t.device_id,t.metric,t.enabled,t.threshold,t.hysteresis,t.duration_s,t.max_gap_s';keys:=array['metric'];types:=array['text'];
  when 'alert_incidents' then source:='monitor_v2.alert_incidents t';columns:='t.device_id,t.id,t.metric,t.opened_at,t.resolved_at,t.acknowledged_at,t.value';keys:=array['id'];types:=array['uuid'];

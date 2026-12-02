@@ -5,7 +5,7 @@ import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '
 import type {BatchV2} from '@nicx/shared/v2/wire';
 import {canonicalizeV2Batch} from './v2-canonical';
 import {clientIdSchema as clientId,displayNameSchema as label} from '@nicx/shared/v2/labels';
-import {trafficScopeSchema,monthlyUsageSchema,dailyUsageQuerySchema,dailyUsageHistorySchema} from '@nicx/shared/v2/billing';
+import {trafficScopeSchema,monthlyUsageSchema,dailyUsageQuerySchema,dailyUsageHistorySchema,billingScopeCatalogQuerySchema,billingScopeCatalogSchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import type { NotificationTransport } from './v2-notifications';
 import {createV2TelegramTransport} from './v2-telegram';
@@ -295,6 +295,18 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   return c.json({result});
  });
  // Read under the owner's actual JWT and RLS, not the service role.
+ app.get('/devices/:id/billing-scopes',async c=>{
+  const token=bearer(c.req.header('Authorization'));
+  if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');
+  const device=parsed(z.uuid(),c.req.param('id')),query=parsed(billingScopeCatalogQuerySchema,c.req.query());
+  const result=backendReply(billingScopeCatalogSchema,await new Database(c.env,fetcher).v2Rpc('billing_scope_catalog',{
+   p_device:device,...(query.after?{p_after:query.after}:{}),...(query.limit!==undefined?{p_limit:query.limit}:{}),
+  },token));
+  if(result.device_id!==device||result.scopes.length>(query.limit??100)||
+    (query.after!==undefined&&result.scopes.some(s=>s.scope<=query.after!)))
+   throw new ApiError(503,'invalid_backend_response');
+  return c.json(result);
+ });
  app.get('/devices/:id/monthly-usage',async c=>{
   const token=bearer(c.req.header('Authorization'));
   if(token.startsWith('nxd_')||token.startsWith('nxe_'))throw new ApiError(401,'unauthorized');

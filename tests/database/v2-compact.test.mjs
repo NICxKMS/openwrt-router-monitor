@@ -1530,17 +1530,31 @@ test('owner overview reports bounded current-producer policy and cloud maintenan
  const batch=envelope([item('structural',1,10000,{detail:{kind:'cadence',revision:1,streams:{cpu:{publish_ms:240000,sample_ms:10000,points:24}}}}),cpu()],{device_id:d,boot_id:b,producer_id:p});
  // Structural wire records wrap the projection in payload.
  batch.items[0].detail={kind:'cadence',payload:{revision:1,streams:{cpu:{publish_ms:240000,sample_ms:10000,points:24}}}};
+ batch.items.push(item('structural',2,10000,{detail:{kind:'timezone',payload:{zone:'Asia/Kolkata'}}}),
+  item('pressure',1,10000,{status:'partial',detail:pressure(0,2.5)}),
+  item('connectivity',1,10000,{detail:probe(true,true,0)}),
+  item('sqm',1,10000,{status:'partial',detail:sqm([queue('wan','1:',8,2)])}),
+  item('agent_health',1,10000,{status:'partial',detail:{queue_allocated_kb:16,queue_record_count:2,queue_oldest_age_ms:1000,adaptive_active:0,local_loss_count:0,skipped_slots:0,server_rejected_count:0}}));
  await register(batch,hash);assert.ok((await ingest(batch,hash)).items.every(i=>i.status==='stored'));
  await q("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '6 minutes',gap_started_at=null,gap_detected_at=null");
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
  const read=async()=>(await q('select monitor_v2.owner_overview($1) result',[d]))[0].result;
  const o=await read();assert.equal(o.maintenance.status,'delayed');assert.equal(o.heartbeat_ms,60000);
  assert.equal(o.cadence.streams.cpu.publish_ms,240000);assert.equal(o.live.summary.cpu.producer_key,o.live.active_producer_key);
+ assert.equal(o.router_timezone.zone,'Asia/Kolkata');
+ assert.equal(o.router_timezone.producer_key,o.live.active_producer_key);
+ assert.equal(o.router_timezone.source_ms,10000);
+ assert.equal(o.live.summary.cpu.interval_start_ms,0);
+ assert.equal(o.live.summary.cpu.policy_revision,1);
+ assert.deepEqual(o.live.summary.pressure.selective,{psi_some_avg10:0,psi_full_avg10:2.5});
+ assert.deepEqual(o.live.summary.connectivity.selective,{ipv4_latency_ms:0,ipv4_reachable:true});
+ assert.deepEqual(o.live.summary.sqm.selective,{cake_peak_delay_ms:8,cake_avg_delay_ms:2});
+ assert.deepEqual(o.live.summary.agent_health.selective,{queue_allocated_kb:16,queue_record_count:2,queue_oldest_age_ms:1000,adaptive_active:false,local_loss_count:0,skipped_slots:0,server_rejected_count:0});
  await db.exec("set request.jwt.claim.sub='"+other+"'");await assert.rejects(read(),/device not owned/);
  await db.exec('reset role;set role anon');await assert.rejects(read(),/permission denied/);
  await db.exec('reset role;set role service_role');await register(envelope([],{device_id:d,boot_id:b,producer_id:uuid()}),hash);
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
- const next=await read();assert.equal(next.cadence,null);assert.equal(next.live.last_active_receipt_at,null);
+ const next=await read();assert.equal(next.cadence,null);assert.equal(next.router_timezone,null);assert.equal(next.live.last_active_receipt_at,null);assert.equal(next.live.summary.agent_health.selective,null);
  assert.notEqual(next.live.active_producer_key,o.live.active_producer_key);
 });
 

@@ -519,3 +519,50 @@ it('rejects substituted or stale billing policy replies while allowing exact ide
   reply=bad;expect((await put()).status).toBe(503);
  }
 });
+
+
+it('validates dynamic uplink bytes and preserves opaque identities through redaction',async()=>{
+ const ids=['a','b','c','d'].map(x=>'uplink:'+x.repeat(32));
+ const row=(ifindex:number,rx_bytes_delta:string,tx_bytes_delta:string)=>({ifindex,rx_bytes_delta,tx_bytes_delta});
+ const item={...batch.items[0],values:{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'},
+  detail:{uplink_scope_ids:ids,uplinks:Object.fromEntries(ids.map((k,i)=>[k,row(i+1,i===0?'18446744073709551615':'0','0')]))}};
+ const expected={...receipt,items:[receipt.items[0]]};
+ const f=vi.fn<Fetcher>(async(_url,init)=>{
+  expect(JSON.parse(String(init?.body)).p_batch.items).toEqual([item]);
+  return Response.json(expected);
+ });
+ const app=createApp(f);
+ expect((await app.fetch(request('telemetry',{...batch,items:[item]},token,true),env)).status).toBe(200);
+ expect(f).toHaveBeenCalledTimes(1);
+ const missing={...item,detail:{...item.detail,uplinks:{[ids[0]]:row(1,'18446744073709551615','0')}}};
+ expect((await app.fetch(request('telemetry',{...batch,items:[missing]}),env)).status).toBe(400);
+ expect(f).toHaveBeenCalledTimes(1);
+});
+
+it('serves bounded owner-only dynamic billing scope discovery with explicit membership and revision',async()=>{
+ const jwt='fixture.owner.session.jwt',a='uplink:'+'a'.repeat(32),b='uplink:'+'b'.repeat(32);
+ const valid={device_id:device,observed_at:'2026-12-02T00:00:00Z',
+  reported_membership:{producer_key:'2',source_ms:20000,effective_at:'2026-12-02T00:00:00Z',scope_ids:[a]},
+  scopes:[{scope:b,first_received_at:'2026-12-01T00:00:00Z',configured:false,policy_revision:'3',
+   policy_scope:b,start_day:25,timezone:'America/New_York',quota_gb:75,policy_effective_at:'2026-12-01T00:00:00Z'}],
+  next:null,has_more:false};
+ let reply:unknown=valid;
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  expect(String(url)).toMatch(/billing_scope_catalog$/);
+  expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+jwt);
+  expect(JSON.parse(String(init?.body))).toEqual({p_device:device,p_after:a,p_limit:1});
+  return Response.json(reply);
+ });
+ const app=createApp(f),base='https://router.nicx.me/api/v2/devices/'+device+'/billing-scopes?';
+ const get=(query='after='+a+'&limit=1',auth=jwt)=>app.fetch(new Request(base+query,{headers:{Authorization:'Bearer '+auth}}),env);
+ expect((await get(undefined,token)).status).toBe(401);
+ expect((await get('after=wan&limit=1')).status).toBe(400);
+ expect((await get('after='+a+'&limit=101')).status).toBe(400);
+ expect(f).not.toHaveBeenCalled();
+ const r=await get();expect(r.status).toBe(200);expect(await r.json()).toEqual(valid);
+ for(const bad of [{...valid,device_id:boot},{...valid,scopes:[{...valid.scopes[0],scope:a,configured:true,policy_scope:a}]},
+  {...valid,scopes:[{...valid.scopes[0],configured:true}]},
+  {...valid,scopes:[{...valid.scopes[0],policy_scope:'combined'}]},{...valid,has_more:true}]){
+  reply=bad;expect((await get()).status).toBe(503);
+ }
+});

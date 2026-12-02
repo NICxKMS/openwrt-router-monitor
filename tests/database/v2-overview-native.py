@@ -35,6 +35,38 @@ class Overview(base.PostgreSQLRaces):
         self.sql('set role anon;'+read,role=False,error='permission denied')
         self.sql(read,error='permission denied')
         self.sql(f'set role authenticated;set request.jwt.claim.sub={o};select * from monitor_v2.maintenance_cursor',role=False,error='permission denied')
+    def test_overview_typed_current_observations(self):
+        d=base.literal(self.device);o=base.literal(self.owner)
+        batch=self.batch()
+        def item(stream,seq,detail,status='partial'):
+            return dict(stream=stream,seq=seq,source_ms=20000,interval_start_ms=None,
+                        policy_revision=7,observed_at=None,status=status,detail=detail)
+        batch['items']+=[
+            item('structural',1,dict(kind='timezone',payload=dict(zone='Asia/Kolkata')),'valid'),
+            item('pressure',1,dict(memory_activity=dict(psi=[dict(resource='memory',scope='some',avg10=0),dict(resource='memory',scope='full',avg10=2.5)]))),
+            item('connectivity',1,dict(connectivity=dict(ipv4=dict(available=True,reachable=True,latency_ms=0)))),
+            item('sqm',1,dict(qdisc_status='observed',qdiscs=[dict(kind='cake',max_tin_peak_delay_ms=8,max_tin_avg_delay_ms=2)])),
+            item('agent_health',1,dict(queue_record_count=2,queue_oldest_age_ms=1000,queue_allocated_kb=16,adaptive_active=0,local_loss_count=0,skipped_slots=0,server_rejected_count=0)),
+        ]
+        ack=json.loads(self.sql(self.ingest(batch)))
+        self.assertTrue(all(i['status']=='stored' for i in ack['items']),ack)
+        read=lambda:json.loads(self.sql(f'set role authenticated;set request.jwt.claim.sub={o};select monitor_v2.owner_overview({d})',role=False))
+        result=read();pk=result['live']['active_producer_key'];summ=result['live']['summary']
+        self.assertEqual(result['router_timezone']['zone'],'Asia/Kolkata')
+        self.assertEqual(result['router_timezone']['producer_key'],pk)
+        self.assertEqual(summ['traffic']['interval_start_ms'],0)
+        self.assertEqual(summ['traffic']['values']['rx_bytes_delta'],'123')
+        self.assertEqual(summ['pressure']['policy_revision'],7)
+        self.assertEqual(summ['pressure']['selective'],dict(psi_some_avg10=0,psi_full_avg10=2.5))
+        self.assertEqual(summ['connectivity']['selective'],dict(ipv4_latency_ms=0,ipv4_reachable=True))
+        self.assertEqual(summ['sqm']['selective'],dict(cake_peak_delay_ms=8,cake_avg_delay_ms=2))
+        self.assertEqual(summ['agent_health']['selective'],dict(queue_record_count=2,queue_oldest_age_ms=1000,queue_allocated_kb=16,adaptive_active=False,local_loss_count=0,skipped_slots=0,server_rejected_count=0))
+        new=base.uid();self.confirm(self.prepare(producer=new),producer=new)
+        after=read()
+        self.assertIsNone(after['router_timezone'])
+        self.assertIsNone(after['live']['summary']['agent_health']['selective'])
+        self.assertEqual(after['live']['summary']['agent_health']['producer_key'],pk)
+
 if __name__=='__main__':
-    suite=unittest.TestSuite([Overview('test_overview_owner_and_gap')])
+    suite=unittest.TestSuite(Overview(n) for n in dir(Overview) if n.startswith('test_overview_'))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

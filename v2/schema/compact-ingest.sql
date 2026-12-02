@@ -29,7 +29,7 @@ declare
  fingerprint bytea; item_hash bytea; previous_hash bytea;
  item jsonb; v jsonb; accepted jsonb:='[]'; details jsonb:='[]'; outcomes jsonb:='[]';
  stream_id text; n bigint; src bigint; start_at bigint; revision bigint; status_value text;
- rx numeric; tx numeric; scopes jsonb; role_rows jsonb; role_name text; role_row jsonb; role_rx numeric; role_tx numeric; sum_rx numeric; sum_tx numeric; left_start bigint; left_end bigint; right_end bigint; idx integer; batch_bytes integer; ordinary_cost integer; traffic_cost integer; overhead integer; charged_bytes integer; charged_ordinary integer; charged_accounting integer; charged_control integer; shed_ordinary boolean; allocated bigint; measured timestamptz; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
+ rx numeric; tx numeric; scopes jsonb; guard_scopes jsonb; role_rows jsonb; expected_scopes jsonb; expected_count integer; seen_indices bigint[]; role_name text; role_row jsonb; role_rx numeric; role_tx numeric; sum_rx numeric; sum_tx numeric; left_start bigint; left_end bigint; right_end bigint; idx integer; batch_bytes integer; ordinary_cost integer; traffic_cost integer; overhead integer; charged_bytes integer; charged_ordinary integer; charged_accounting integer; charged_control integer; shed_ordinary boolean; allocated bigint; measured timestamptz; today date; sid bigint; structural_payload jsonb; structural_hash bytea; structural_kind text; first_at timestamptz; last_at timestamptz; result jsonb;
 begin
  if p_batch is null or p_batch->'schema_version' is distinct from '2'::jsonb
  or jsonb_typeof(p_batch->'items') is distinct from 'array'
@@ -139,13 +139,30 @@ begin
       or not monitor_v2.traffic_clock_valid(item->'detail'->'clock_proof',start_at,src)) then
     quality:='estimated';effective:=anchor+src*interval '1 millisecond';
    end if;
+   if item->'detail'?'uplink_scope_ids' and
+    (not (v?'rx_bytes_delta' and v?'tx_bytes_delta') or (select count(*) from jsonb_object_keys(v))<>2) then
+    raise exception 'invalid aggregate counters' using errcode='22023';end if;
    rx:=(v->>'rx_bytes_delta')::numeric;tx:=(v->>'tx_bytes_delta')::numeric;
-   role_rows:=item->'detail'->'uplinks';
-   scopes:='{}';sum_rx:=0;sum_tx:=0;
+   role_rows:=item->'detail'->'uplinks';expected_scopes:=item->'detail'->'uplink_scope_ids';
+   scopes:='{}';sum_rx:=0;sum_tx:=0;seen_indices:='{}';
+   if expected_scopes is not null then
+    if jsonb_typeof(expected_scopes) is distinct from 'array' or jsonb_typeof(role_rows) is distinct from 'object' then
+     raise exception 'invalid configured uplink membership' using errcode='22023';end if;
+    expected_count:=jsonb_array_length(expected_scopes);
+    if expected_count not between 0 and 4 or exists(select 1 from jsonb_array_elements(expected_scopes) j
+       where jsonb_typeof(j)<>'string' or j#>>'{}' !~ '^uplink:[0-9a-f]{32}$')
+       or (select count(distinct j) from jsonb_array_elements(expected_scopes) j)<>expected_count then
+     raise exception 'invalid configured uplink membership' using errcode='22023';end if;
+    -- Dynamic combined values must have canonical decimal encodings.
+    if exists(select 1 from jsonb_each(v) j where j.key in ('rx_bytes_delta','tx_bytes_delta') and j.value<>'null'::jsonb
+       and (jsonb_typeof(j.value)<>'string' or j.value#>>'{}' !~ '^(0|[1-9][0-9]{0,19})$')) then
+     raise exception 'invalid aggregate counters' using errcode='22023';end if;
+   end if;
    if role_rows is not null then
     if jsonb_typeof(role_rows) is distinct from 'object' then raise exception 'invalid uplink counters' using errcode='22023';end if;
     for role_name,role_row in select key,value from jsonb_each(role_rows) loop
-     if role_name not in ('wan','usbwan') or jsonb_typeof(role_row) is distinct from 'object'
+     if (case when expected_scopes is null then role_name not in ('wan','usbwan') else not (expected_scopes ? role_name) end)
+      or jsonb_typeof(role_row) is distinct from 'object'
       or (select count(*) from jsonb_object_keys(role_row))<>3
       or jsonb_typeof(role_row->'ifindex') is distinct from 'number'
       or role_row->>'ifindex' !~ '^[1-9][0-9]{0,9}$'
@@ -156,24 +173,44 @@ begin
       then raise exception 'invalid uplink counters' using errcode='22023';end if;
      role_rx:=(role_row->>'rx_bytes_delta')::numeric;role_tx:=(role_row->>'tx_bytes_delta')::numeric;
      if (role_row->>'ifindex')::bigint>2147483647 or role_rx>18446744073709551615 or role_tx>18446744073709551615 then raise exception 'invalid uplink counters' using errcode='22023';end if;
+     if (role_row->>'ifindex')::bigint=any(seen_indices) then raise exception 'shared uplink device' using errcode='22023';end if;
+     seen_indices:=array_append(seen_indices,(role_row->>'ifindex')::bigint);
      sum_rx:=sum_rx+role_rx;sum_tx:=sum_tx+role_tx;
      scopes:=scopes||jsonb_build_object(role_name,role_row);
     end loop;
-    if role_rows->'wan'->'ifindex'=role_rows->'usbwan'->'ifindex' then raise exception 'shared uplink device' using errcode='22023';end if;
-    if (rx is not null and (scopes='{}' or rx<>sum_rx)) or (tx is not null and (scopes='{}' or tx<>sum_tx)) then raise exception 'aggregate differs from uplink counters' using errcode='22023';end if;
+    if expected_scopes is not null then
+     if rx is distinct from (case when expected_count>0 and cardinality(seen_indices)=expected_count and sum_rx<=18446744073709551615 then sum_rx end)
+       or tx is distinct from (case when expected_count>0 and cardinality(seen_indices)=expected_count and sum_tx<=18446744073709551615 then sum_tx end)
+       or (status_value='valid' and (rx is null or tx is null)) then
+      raise exception 'aggregate differs from configured membership' using errcode='22023';end if;
+    elsif (rx is not null and (scopes='{}' or rx<>sum_rx)) or (tx is not null and (scopes='{}' or tx<>sum_tx)) then raise exception 'aggregate differs from uplink counters' using errcode='22023';end if;
    end if;
    if rx is not null or tx is not null then scopes:=scopes||jsonb_build_object('combined',v);end if;
+   guard_scopes:=scopes;
+   if expected_scopes is not null then
+    -- Reject reuse of the same kernel interface across overlapping
+    -- accounting identities in a boot, even for partial observations.
+    guard_scopes:=guard_scopes||coalesce((select jsonb_object_agg('ifindex:'||i::text,'{}'::jsonb) from unnest(seen_indices) i),'{}'::jsonb);
+   end if;
    if scopes<>'{}' then
     if status_value not in ('valid','partial') or start_at is null or src-start_at>3600000 then raise exception 'invalid traffic interval' using errcode='22023';end if;
     -- Test every affected scope before mutating any. Reject the entire
     -- observation on overlap, never leave one scope partially committed.
-    if exists(select 1 from jsonb_object_keys(scopes) k(scope)
+    if exists(select 1 from jsonb_object_keys(guard_scopes) k(scope)
       cross join lateral (select t.end_ms from monitor_v2.traffic_intervals t
        where device_id=d and boot_id=b and t.scope=k.scope and t.start_ms<src order by t.start_ms desc limit 1) guard
       where guard.end_ms>start_at) then
      outcomes:=outcomes||jsonb_build_array(jsonb_build_object('stream',stream_id,'seq',n,'status','rejected','reason','traffic_overlap'));continue;
     end if;
-    for role_name,role_row in select key,value from jsonb_each(scopes) loop
+   end if;
+   if expected_scopes is not null then
+    insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at)
+     select d,j,ts from jsonb_array_elements_text(expected_scopes) j
+     where not exists(select 1 from monitor_v2.traffic_scope_catalog c where c.device_id=d and c.scope=j)
+     on conflict(device_id,scope) do nothing;
+   end if;
+   if scopes<>'{}' then
+    for role_name,role_row in select key,value from jsonb_each(guard_scopes) loop
      -- All writers hold the same credential lock; merge touching ranges
      -- independently per scope. Never add role totals to combined.
      select t.start_ms,t.end_ms into left_start,left_end from monitor_v2.traffic_intervals t
