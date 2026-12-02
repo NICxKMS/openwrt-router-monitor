@@ -1,0 +1,132 @@
+import {useState} from 'react';
+import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
+import {ownerApi} from '../lib/client';
+import {useQuery} from '../lib/data';
+import {actionError} from '../lib/async';
+import {Button,Card,QueryState} from './ui/primitives';
+
+type Mode='calendar_month'|'billing_cycle';
+type Totals=UsageTotals;
+
+import {decimalGB} from '../lib/v2-format';
+export {decimalGB} from '../lib/v2-format';
+function combined(rx:string|null,tx:string|null){
+ return rx===null||tx===null?null:String(BigInt(rx)+BigInt(tx));
+}
+export function reportedHours(value:string|undefined){
+ if(value===undefined)return 'Not reported';
+ const ms=BigInt(value);
+ if(ms>0n&&ms<360000n)return '<0.1 h';
+ const tenths=(ms+180000n)/360000n;
+ return (tenths/10n).toLocaleString('en-IN')+'.'+String(tenths%10n)+' h';
+}
+function WallCoverage({value}:{value:Totals['wall_coverage']}){
+ if(!value)return <p className="small muted">Unique reported wall-time coverage unavailable.</p>;
+ const elapsed=BigInt(value.elapsed_ms);
+ function share(covered:string){
+  // Floor instead of rounding up: never turn near-complete into 100%.
+  return elapsed===0n?0:Number(BigInt(covered)*10000n/elapsed)/100;
+ }
+ return <section className="stack" aria-label="Reported wall-time coverage">
+  <strong>Reported wall-time coverage (lower bound)</strong>
+  {elapsed===0n?<p>No elapsed time in this period.</p>:<>
+   <p className="small muted">Elapsed period: {reportedHours(value.elapsed_ms)}. Future time is excluded.</p>
+   {(['rx','tx'] as const).map(direction=>{
+    const label=direction==='rx'?'Download':'Upload',known=direction==='rx'?value.rx_observed_wall_ms:value.tx_observed_wall_ms,unknown=direction==='rx'?value.rx_unconfirmed_ms:value.tx_unconfirmed_ms;
+    const percent=share(known);
+    return <div className="stack" key={direction}><span>{label}: {percent.toFixed(2)}% of elapsed wall time reported</span>
+     <progress max={100} value={percent} aria-label={label+' reported wall-time coverage'}/>
+     <span className="small muted">{reportedHours(known)} recorded · {reportedHours(unknown)} unconfirmed</span>
+    </div>;
+   })}
+  </>}
+  {(value.rx_fragment_limit||value.tx_fragment_limit)&&<p className="notice warn">Some fragmented coverage exceeded the storage limit. Recorded coverage is a conservative lower bound; measured byte totals are unaffected.</p>}
+  {value.retention_limited&&<p className="notice warn">This period extends beyond the billing retention window. Older observations may have expired.</p>}
+  <p className="small muted">Overlapping reported wall intervals count once. Unconfirmed time may include time before enrollment, offline or unavailable measurements, uncertain clocks and retention gaps. This is not verified uptime or proof of billing completeness.</p>
+ </section>;
+}
+function Usage({value}:{value:Totals}){
+ return <>
+  <div className="billing-total"><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
+  <div className="billing-breakdown">
+   <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong></div>
+   <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong></div>
+  </div>
+  <div className="stack">
+   <strong>Reported interval duration</strong>
+   <div className="billing-breakdown"><div><span>Download</span><strong>{reportedHours(value.rx_reported_interval_ms)}</strong><span className="small muted">{value.rx_count==null?'Interval count unavailable':value.rx_count.toLocaleString()+' intervals'}</span></div><div><span>Upload</span><strong>{reportedHours(value.tx_reported_interval_ms)}</strong><span className="small muted">{value.tx_count==null?'Interval count unavailable':value.tx_count.toLocaleString()+' intervals'}</span></div></div>
+   <p className="small muted">Sum of exactly attributed reported intervals only. Gaps, uncertain clocks and overlapping wall time can affect this number; it is not verified uptime or a completeness percentage.</p>
+  </div>
+  <WallCoverage value={value.wall_coverage}/>
+  {(value.rx_possible_additional!==null||value.tx_possible_additional!==null)&&<p className="notice warn">Possible additional boundary usage: download {decimalGB(value.rx_possible_additional)}, upload {decimalGB(value.tx_possible_additional)}. Exact attribution is unavailable.</p>}
+ </>;
+}
+function initialMode(device:string):Mode{
+ try{return localStorage.getItem('nicx-v2-usage:'+device)==='billing_cycle'?'billing_cycle':'calendar_month';}catch{return 'calendar_month';}
+}
+export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
+ const [mode,setMode]=useState<Mode>(()=>initialMode(deviceId));
+ const [scope,setScope]=useState<TrafficScope>('combined');
+ const [reference,setReference]=useState<string|null>(null);
+ const [revision,setRevision]=useState<string|null>(null);
+ const [refresh,setRefresh]=useState(0);
+ const [edit,setEdit]=useState<{day:number;zone:string;revision:string;quota:string}|null>(null);
+ const [saving,setSaving]=useState(false);
+ const [error,setError]=useState('');
+ const query=useQuery(async signal=>{
+  const params=new URLSearchParams({mode,scope});
+  if(reference)params.set('reference',reference);
+  if(revision!==null)params.set('revision',revision);
+  const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
+  if(data.scope!==scope)throw new Error('Unexpected traffic ledger scope');
+  return {data,error:null};
+ },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0]);
+ const summary=query.data?.scope===scope?query.data:null;
+ function choose(next:Mode){
+  setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');
+  try{localStorage.setItem('nicx-v2-usage:'+deviceId,next);}catch{}
+ }
+ async function save(){
+  if(!edit||saving)return;
+  setSaving(true);setError('');
+  try{
+   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:summary?.quota_gb!=null?{quota_gb:null}:{})},'PUT');
+   setEdit(null);setReference(null);setRevision(null);setRefresh(v=>v+1);
+  }catch(e){setError(actionError(e));setRefresh(v=>v+1);setEdit(null);}
+  finally{setSaving(false);}
+ }
+ return <Card anchor="Billing cycle" title="Monthly internet usage" className="billing-card" description="Calendar month or custom ISP billing cycle. Both views use the same traffic ledger.">
+  <div role="group" aria-label="Usage period">
+   <Button aria-pressed={mode==='calendar_month'} disabled={saving} onClick={()=>choose('calendar_month')}>Calendar month</Button>
+   <Button aria-pressed={mode==='billing_cycle'} disabled={saving} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
+  </div>
+  <label>Traffic scope <select value={scope} disabled={saving} onChange={e=>setScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option></select></label>
+  <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. All use the router's saved billing calendar.</p>
+  <QueryState loading={query.loading} error={query.error} refreshError={query.refreshError}>
+   {summary&&<>
+    <p>{summary.start_date} → {summary.end_date} (end exclusive) · {summary.timezone}</p>
+    <div role="group" aria-label="Period navigation">
+     <Button disabled={saving||!!edit} onClick={()=>{setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
+     <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
+     <Button disabled={saving||!!edit||reference===null} onClick={()=>{setReference(null);setRevision(null);}}>Current period</Button>
+    </div>
+    {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
+    <Usage value={summary.current}/>
+    {scope==='combined'&&mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
+    <div className="previous-billing"><span>Previous period ({summary.previous_start_date} → {summary.start_date})</span><strong>{decimalGB(combined(summary.previous.rx_bytes_exact,summary.previous.tx_bytes_exact))}</strong></div>
+    {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
+    {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
+    <p className="small muted">Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
+    {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.quota_gb?.toString()??""});}}>Edit billing settings</Button>}
+   </>}
+  </QueryState>
+  {edit&&<form onSubmit={e=>{e.preventDefault();void save();}}>
+   <label>Billing start day <input type="number" min={1} max={31} step={1} required value={edit.day} disabled={saving} onChange={e=>setEdit({...edit,day:e.currentTarget.valueAsNumber})}/></label>
+   <label>Billing timezone <input required maxLength={128} value={edit.zone} disabled={saving} onChange={e=>setEdit({...edit,zone:e.currentTarget.value})}/></label>
+   <label>ISP billing quota (GB, optional) <input type="number" min={1} max={100000} step={1} value={edit.quota} disabled={saving} onChange={e=>setEdit({...edit,quota:e.currentTarget.value})}/></label>
+   <Button type="submit" disabled={saving||!Number.isInteger(edit.day)||edit.day<1||edit.day>31||!edit.zone.trim()}>Save billing settings</Button>
+   <Button type="button" disabled={saving} onClick={()=>setEdit(null)}>Cancel</Button>
+  </form>}
+  {error&&<p role="alert" className="notice danger">{error}</p>}
+ </Card>;
+}

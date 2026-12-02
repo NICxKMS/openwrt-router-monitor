@@ -70,6 +70,21 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(scan(),[])
         self.assertFalse((self.state/'process-cpu.previous').exists())
 
+    def test_process_cpu_coverage_distinguishes_baseline_zero_and_activity(self):
+        proc=self.state/'proc';proc.mkdir();task=proc/'101';task.mkdir()
+        def sample(idle,ticks,start=10):
+            (proc/'stat').write_text(f'cpu 100 0 50 {idle} 0 0 0 0\n')
+            fields=['S']+['0']*19
+            fields[11]=str(ticks);fields[19]=str(start)
+            (task/'stat').write_text('101 (fixture) '+' '.join(fields)+'\n')
+            return json.loads(self.shell('process_cpu_coverage_file="$STATE/cpu-coverage";collect_process_cpu "$STATE/proc";cat "$STATE/cpu-coverage"'))
+        self.assertEqual(sample(800,100)['status'],'baseline_unavailable')
+        zero=sample(900,100)
+        self.assertEqual((zero['status'],zero['matched'],zero['active'],zero['reported']),('observed',1,0,0))
+        active=sample(1000,110)
+        self.assertEqual((active['matched'],active['active'],active['reported']),(1,1,1))
+        self.assertEqual(sample(1100,2,20)['status'],'no_comparable_tasks')
+
     def test_package_graph_cache_matches_content_and_running_owners(self):
         db=self.state/'installed'
         roots=self.state/'service-roots'
@@ -248,7 +263,7 @@ collect_connectivity;cat "$STATE/connectivity.json"
 uget(){ case "$1" in probes_enabled)echo 1;;esac; }
 uptime_now(){ uptime=20; }
 timeout(){
-    case "$2" in
+    case "$4" in
         ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
         *)return 2;;
     esac
@@ -1295,6 +1310,113 @@ exec sleep 60
         self.assertEqual((config/'token').read_text().splitlines(),['d'*64,payload['endpoint'],result['device_id']])
         self.assertNotIn('d'*64,str(rotated))
 
+    def test_rpc_v2_enrollment_commits_protocol_with_credential(self):
+        import hashlib
+        config,prior,payload=self.setup_enrollment()
+        self.write_tool('curl', """#!/usr/bin/env python3
+import sys,json,os
+from pathlib import Path
+args=sys.argv[1:]
+assert args[-1].endswith('/api/v2/devices/enroll')
+root=Path(os.environ['NICX_STATE'])
+body=json.loads(Path(args[args.index('--data-binary')+1][1:]).read_text())
+assert 'token' not in body
+expected=root/'enrollment-request.json'
+if expected.exists():assert json.loads(expected.read_text())==body
+else:expected.write_text(json.dumps(body))
+if os.environ.get('NICX_LOST_ENROLLMENT')=='1':sys.exit(28)
+Path(args[args.index('--output')+1]).write_text(json.dumps({
+    'device_id':body['device_id'],'protocol_version':2
+}))
+print('201',end='')
+""")
+        payload.update(protocol_version=2,enrollment_token='nxe_'+'e'*64)
+        self.env['NICX_LOST_ENROLLMENT']='1'
+        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'enrollment_failed'})
+        attempt=self.state/'enrollment-attempt'
+        self.assertEqual(attempt.stat().st_mode & 0o777,0o600)
+        _,_,candidate_id,candidate_token=attempt.read_text().split()
+        self.assertRegex(candidate_token,r'^nxd_[a-f0-9]{64}$')
+        body=json.loads((self.state/'enrollment-request.json').read_text())
+        self.assertEqual(body['device_id'],candidate_id)
+        self.assertEqual(body['credential_hash'],hashlib.sha256(candidate_token.encode()).hexdigest())
+        self.assertNotIn(candidate_token,json.dumps(body))
+        self.assertNotIn(payload['enrollment_token'],attempt.read_text())
+        self.env.pop('NICX_LOST_ENROLLMENT')
+        self.env['NICX_UCI_FAULT']='protocol_version'
+        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'enrollment_config_write_failed'})
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertEqual((config/'token').read_text().strip(),'a'*64)
+        self.assertEqual(attempt.read_text().split()[-1],candidate_token)
+        self.env.pop('NICX_UCI_FAULT')
+        result=self.rpc('enroll',payload)
+        self.assertTrue(result['ok'],result)
+        self.assertEqual(result['device_id'],candidate_id)
+        self.assertEqual((config/'token').read_text().splitlines(),[candidate_token,payload['endpoint'],candidate_id])
+        self.assertFalse(attempt.exists())
+        self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
+
+    def test_v2_existing_binding_verifies_before_write_and_recovers_failed_commit(self):
+        config,prior,payload=self.setup_enrollment()
+        device='11111111-1111-4111-8111-111111111111'
+        candidate='nxd_'+'d'*64
+        self.write_tool('curl', """#!/usr/bin/env python3
+import os,sys,json
+from pathlib import Path
+a=sys.argv[1:]
+assert a[-1]=='https://fixture.workers.dev/api/v2/credential-check'
+assert json.loads(Path(a[a.index('--data-binary')+1][1:]).read_text())=={'device_id':'11111111-1111-4111-8111-111111111111'}
+assert 'nxd_'+'d'*64 in Path(a[a.index('--config')+1]).read_text()
+assert 'nxd_'+'d'*64 not in ' '.join(a)
+Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':os.getenv('NICX_DENY_BIND')!='1','protocol_version':2}))
+print('200',end='')
+""")
+        bind={'endpoint':payload['endpoint'],'device_id':device,'token':candidate}
+        # A previous interrupted credential operation may leave private RAM
+        # files. Only its reserved directory can be reclaimed under the lock.
+        abandoned=self.state/'credential-work'
+        abandoned.mkdir(mode=0o700)
+        (abandoned/'auth').write_text('fixture')
+        unrelated=self.state/'rpc.unrelated'
+        unrelated.mkdir()
+        (unrelated/'sentinel').write_text('keep')
+        (config/'salt.next').write_text('incomplete fixture')
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('bind_v2',bind),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertEqual((config/'token').read_text(),'a'*64+'\n')
+        self.env.pop('NICX_DENY_BIND')
+        self.env['NICX_UCI_FAULT']='commit'
+        self.assertEqual(self.rpc('bind_v2',bind),{'ok':False,'error':'v2_binding_recovery_required'})
+        self.assertEqual((config/'token').read_text().splitlines(),[candidate,payload['endpoint'],device])
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        self.assertFalse((self.state/'service-calls').exists())
+        self.env.pop('NICX_UCI_FAULT')
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('recover_v2',{}),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.env.pop('NICX_DENY_BIND')
+        result=self.rpc('recover_v2',{})
+        self.assertTrue(result['ok'],result)
+        self.assertEqual(result['device_id'],device)
+        self.assertEqual(result['endpoint'],payload['endpoint'])
+        self.assertNotIn(candidate,str(result))
+        self.assertEqual(json.loads((self.state/'uci.json').read_text())['protocol_version'],'2')
+        self.assertEqual(list(config.glob('token.*')),[])
+        self.assertFalse(abandoned.exists())
+        self.assertFalse((config/'salt.next').exists())
+        self.assertEqual((unrelated/'sentinel').read_text(),'keep')
+        abandoned.symlink_to(unrelated,target_is_directory=True)
+        self.assertEqual(self.rpc('recover_v2',{}),{'ok':False,'error':'local_state_unavailable'})
+        self.assertEqual((unrelated/'sentinel').read_text(),'keep')
+        abandoned.unlink()
+        self.assertTrue(self.rpc('recover_v2',{})['ok'])
+        self.env['NICX_DENY_BIND']='1'
+        self.assertEqual(self.rpc('set_token',{'token':candidate}),{'ok':False,'error':'v2_binding_verification_failed'})
+        self.assertEqual((config/'token').read_text().splitlines(),[candidate,payload['endpoint'],device])
+        self.env.pop('NICX_DENY_BIND')
+        self.assertTrue(self.rpc('set_token',{'token':candidate})['ok'])
+
+
     def test_rpc_enroll_restores_old_enrollment_after_local_failure(self):
         config,prior,payload=self.setup_enrollment()
         for error in ('device_id','commit'):
@@ -1715,6 +1837,19 @@ kill -0 "$child" 2>/dev/null && exit 1
         rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
         self.assertEqual(len(rows),12)
         self.assertTrue(any('OOM' in row['message'] for row in rows))
+
+    def test_log_reader_counts_failed_publication_without_reusing_stale_chunk(self):
+        (self.state/'logs').mkdir()
+        self.write_tool('mv', '#!/bin/sh\ncase "$1" in */current.tmp) if [ ! -e "'+str(self.state)+'/failed-once" ];then : > "'+str(self.state)+'/failed-once";exit 1;fi;;esac\nexec /bin/mv "$@"\n')
+        data=('Wed Nov 25 10:00:00 2026 daemon.err test: first\n'*3+'__NICX_TICK__\n'+
+              'Wed Nov 25 10:00:05 2026 daemon.err test: second\n'*2+'__NICX_TICK__\n')
+        args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
+        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(LIB/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual((self.state/'log-dropped').read_text().strip(),'3')
+        self.assertFalse((self.state/'logs/current.tmp').exists())
+        rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
+        self.assertEqual([(r['message'],r['count']) for r in rows],[('second',2)])
 
     def test_log_stream_spool_is_bounded_and_redacted(self):
         data='Wed Nov 25 10:00:00 2026 daemon.err hostapd: peer 10.1.2.3 aa:bb:cc:dd:ee:ff failed\n'*1000+'__NICX_TICK__\n'

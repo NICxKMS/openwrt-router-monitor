@@ -13,7 +13,7 @@ collect_network() {
     for logical in wan usbwan lan;do
         # Retain the ubus exit status instead of treating a failed pipe as
         # an absent interface. A missing ubus object returns status 4.
-        if status=$(set -o pipefail; timeout 2 ubus call "network.interface.$logical" status 2>/dev/null | head -c 8193);then
+        if status=$(set -o pipefail; timeout -k 1 2 ubus call "network.interface.$logical" status 2>/dev/null | head -c 8193);then
             if [ "${#status}" -le 8192 ] &&
                device=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null);then
                 case "$device" in ''|.|..|*[!a-zA-Z0-9_.:-]*)device='';;esac
@@ -49,7 +49,7 @@ collect_network() {
         printf '%s %s %s %s %s %s\n' "$device" "$logical" "$index" "$uptime" "$rx" "$tx" >> "$STATE/network.input"
     done
     # RPC snapshots may read this cache while the next sample refreshes it.
-    if awk -v discovery_failed="$discovery_failed" -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
+    if awk -v v2="${network_v2:-0}" -v discovery_failed="$discovery_failed" -v state="$STATE/network.previous" -f "$LIB/network.awk" "$STATE/network.input" > "$STATE/network.new" &&
        mv "$STATE/network.previous.new" "$STATE/network.previous" &&
        mv "$STATE/network.new" "$STATE/network.json";then
         return 0
@@ -63,7 +63,7 @@ collect_service_roots() (
     # procd output contains command arguments: keep it local, private and bounded.
     # Only validated service names, PIDs and package ownership leave this collector.
     : > "$STATE/service-roots"
-    if ! (ulimit -f 128; timeout 3 ubus call service list '{}') > "$STATE/service-roots.raw" 2>/dev/null;then
+    if ! (ulimit -f 128; timeout -k 1 3 ubus call service list '{}') > "$STATE/service-roots.raw" 2>/dev/null;then
         rm -f "$STATE/service-roots.raw";exit 0
     fi
     trap 'rm -f "$STATE/service-roots.raw"' EXIT
@@ -94,7 +94,7 @@ collect_service_roots() (
             [ ! -f "/etc/init.d/$service" ] || set -- "$@" "/etc/init.d/$service"
         done
         if [ "$#" -gt 0 ];then
-            timeout 3 apk info -W "$@" 2>/dev/null | head -c 16384 > "$STATE/service-owners"
+            timeout -k 1 3 apk info -W "$@" 2>/dev/null | head -c 16384 > "$STATE/service-owners"
             awk 'FILENAME==ARGV[1] {if($2=="is"&&$3=="owned"&&$4=="by"&&$5~/^[A-Za-z0-9_.:+@~-]+$/){name=$1;sub(/^.*\//,"",name);pkg[name]=$5}next} {if($2 in pkg)$3=pkg[$2];print}' "$STATE/service-owners" "$STATE/service-roots" > "$STATE/service-roots.new"
             mv "$STATE/service-roots.new" "$STATE/service-roots";rm -f "$STATE/service-owners"
         fi
@@ -104,7 +104,7 @@ collect_native_services() (
     local proc="${1:-/proc}" root="${2:-/sys/fs/cgroup}" fragment
     : > "$STATE/agent-usage.new"
     if [ -r "$root/cgroup.controllers" ] &&
-       timeout 4 awk -v proc="$proc" -v root="$root" -v self_pid="$$" -v self_file="$STATE/agent-usage.new" -v state="$STATE/service-resources.previous" -f "$LIB/service-resources.awk" "$STATE/service-roots" > "$STATE/service-resources.raw" 2>/dev/null &&
+       timeout -k 1 4 awk -v proc="$proc" -v root="$root" -v self_pid="$$" -v self_file="$STATE/agent-usage.new" -v state="$STATE/service-resources.previous" -f "$LIB/service-resources.awk" "$STATE/service-roots" > "$STATE/service-resources.raw" 2>/dev/null &&
        [ -s "$STATE/service-resources.raw" ] && [ "$(wc -c < "$STATE/service-resources.raw")" -le 11000 ];then
         mv "$STATE/service-resources.previous.new" "$STATE/service-resources.previous"
         read -r fragment < "$STATE/service-resources.raw"
@@ -133,7 +133,7 @@ collect_package_dependencies() (
             digest=''
             # Small databases are cheaper to parse directly.
             if [ "$size" -ge 131072 ];then
-                digest=$(timeout 3 sha256sum "$db" 2>/dev/null) || digest=''
+                digest=$(timeout -k 1 3 sha256sum "$db" 2>/dev/null) || digest=''
                 digest=${digest%% *}
                 [ "${#digest}" -eq 64 ] || digest=''
                 case "$digest" in *[!0-9a-f]*)digest='';;esac
@@ -141,16 +141,16 @@ collect_package_dependencies() (
             fi
             if [ -n "$digest" ] && [ -s "$cache" ] &&
                { IFS= read -r cached_digest && IFS= read -r cached_owners && IFS= read -r fragment; } < "$cache" &&
-               [ "v1:$digest" = "$cached_digest" ] && [ "$owners" = "$cached_owners" ] && [ -n "$fragment" ];then
+               [ "v2:$digest" = "$cached_digest" ] && [ "$owners" = "$cached_owners" ] && [ -n "$fragment" ];then
                 printf '%s\n' "$fragment" > "$STATE/packages.new" || exit 1
-            elif timeout 3 awk -f "$LIB/package-dependencies.awk" "$db" "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
+            elif timeout -k 1 3 awk -f "$LIB/package-dependencies.awk" "$db" "$STATE/service-roots" > "$STATE/packages.new" 2>/dev/null &&
                  [ -s "$STATE/packages.new" ] && [ "$(wc -c < "$STATE/packages.new")" -le 11000 ];then
                 [ ! -e "$cache" ] || rm -f "$cache"
                 if [ -n "$digest" ];then
-                    after=$(timeout 3 sha256sum "$db" 2>/dev/null) || after=''
+                    after=$(timeout -k 1 3 sha256sum "$db" 2>/dev/null) || after=''
                     if [ "${after%% *}" = "$digest" ];then
                         IFS= read -r fragment < "$STATE/packages.new"
-                        if printf '%s\n%s\n%s\n' "v1:$digest" "$owners" "$fragment" > "$cache.new";then
+                        if printf '%s\n%s\n%s\n' "v2:$digest" "$owners" "$fragment" > "$cache.new";then
                             mv "$cache.new" "$cache"
                         fi
                     else
@@ -192,7 +192,7 @@ collect_package_dependencies() (
 collect_process_cpu() {
     local proc="${1:-/proc}" previous="$STATE/process-cpu.previous"
     [ ! -e "$previous.new" ] || rm -f "$previous.new"
-    if LC_ALL=C timeout 3 awk -v direct=1 -v state="$previous" -f "$LIB/process-cpu.awk" "$proc/stat" "$proc/"[0-9]*/stat > "$STATE/process-cpu.input" 2>/dev/null &&
+    if LC_ALL=C timeout -k 1 3 awk -v direct=1 -v state="$previous" -v coverage_file="${process_cpu_coverage_file:-}" -f "$LIB/process-cpu.awk" "$proc/stat" "$proc/"[0-9]*/stat > "$STATE/process-cpu.input" 2>/dev/null &&
        [ -s "$previous.new" ] && mv "$previous.new" "$previous";then
         return 0
     fi
@@ -209,9 +209,17 @@ collect_processes() {
     collect_service_roots
     collect_native_services
     collect_package_dependencies
-    if ! timeout 6 awk -v read_pss="$read_pss" -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
-       ! timeout 2 awk -v read_pss=0 -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
+    if ! timeout -k 1 6 awk -v read_pss="$read_pss" -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null &&
+       ! timeout -k 1 2 awk -v read_pss=0 -v max_bytes=10500 -f "$LIB/process-memory.awk" "$STATE/service-roots" /proc/[0-9]*/status > "$STATE/process-memory.json" 2>/dev/null;then
         printf '{"process_accounting":{"reason":"scan timed out or unavailable"},"process_groups":[],"processes":[]}\n' > "$STATE/process-memory.json"
+    fi
+    if [ "$1" = memory_only ];then
+        uptime_now
+        read -r fragment < "$STATE/process-memory.json"
+        printf '%s,"processes_uptime_s":%s}\n' "${fragment%\}}" "$uptime" > "$STATE/process.new"
+        mv "$STATE/process.new" "$STATE/process.json";: > "$STATE/process.dirty"
+        rm -f "$STATE/service-roots" "$STATE/process-memory.json"
+        return
     fi
     collect_process_cpu
     json_init;json_add_array processes_cpu
@@ -232,7 +240,7 @@ detect_policy_services() {
     if command -v nft >/dev/null;then
         # firewall4 applies rules then exits; daemon process existence is not its health.
         # Discard the ruleset entirely; bound only the diagnostic error and runtime.
-        (ulimit -f 4;LC_ALL=C timeout 2 nft list table inet fw4 >/dev/null 2> "$STATE/firewall.error")
+        (ulimit -f 4;LC_ALL=C timeout -k 1 2 nft list table inet fw4 >/dev/null 2> "$STATE/firewall.error")
         nft_result=$?
         if [ "$nft_result" -eq 0 ];then firewall_active=1;firewall_check=nft_table_present
         else
@@ -247,7 +255,7 @@ detect_policy_services() {
     fi
     # Verified AdBlock Fast procd data API. No configuration, domain, error-message
     # or resolver data is retained. An absent/unrecognized API never means down.
-    adblock_status=$(timeout 2 ubus call service list '{"name":"adblock-fast"}' 2>/dev/null | head -c 8192 | jsonfilter -e '@["adblock-fast"].data.status' 2>/dev/null)
+    adblock_status=$(timeout -k 1 2 ubus call service list '{"name":"adblock-fast"}' 2>/dev/null | head -c 8192 | jsonfilter -e '@["adblock-fast"].data.status' 2>/dev/null)
     adblock_active=unknown;adblock_check=procd_status_unavailable
     case "$adblock_status" in
         statusSuccess)adblock_active=1;adblock_check=procd_status_success;;
@@ -259,7 +267,7 @@ detect_policy_services() {
 }
 procd_service_status() {
     local service="$1" status running
-    if ! (ulimit -f 16;timeout 2 ubus call service list "{\"name\":\"$service\"}") > "$STATE/service-status" 2>/dev/null;then
+    if ! (ulimit -f 16;timeout -k 1 2 ubus call service list "{\"name\":\"$service\"}") > "$STATE/service-status" 2>/dev/null;then
         rm -f "$STATE/service-status"
         return 1
     fi
@@ -321,7 +329,7 @@ collect_steering() (
 collect_link_errors() (
     local proc="${1:-/proc}" sys="${2:-/sys}" status=query_failed total name re rd rf te td tf col tc kind carrier speed duplex
     json_init;json_add_object link_errors
-    if [ -r "$proc/net/dev" ] && timeout 2 awk -f "$LIB/link-errors.awk" "$proc/net/dev" > "$STATE/link-errors.input";then
+    if [ -r "$proc/net/dev" ] && timeout -k 1 2 awk -f "$LIB/link-errors.awk" "$proc/net/dev" > "$STATE/link-errors.input";then
         status=observed
         total=$(wc -l < "$STATE/link-errors.input");json_add_int total_interfaces "$total"
         json_add_array rows
@@ -356,12 +364,12 @@ collect_hardware_detail() {
     local fragment irq_time conntrack
     uptime_now;irq_time=$uptime
     : > "$STATE/irq.previous.new"
-    if [ -r /proc/interrupts ] && timeout 2 awk -v state="$STATE/irq.previous" -v now="$irq_time" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
+    if [ -r /proc/interrupts ] && timeout -k 1 2 awk -v state="$STATE/irq.previous" -v now="$irq_time" -f "$LIB/irq-detail.awk" /proc/interrupts > "$STATE/irq.json";then
         [ ! -f "$STATE/irq.previous.new" ] || mv "$STATE/irq.previous.new" "$STATE/irq.previous"
     else rm -f "$STATE/irq.previous" "$STATE/irq.previous.new";printf '{"irq_rows":[]}\n' > "$STATE/irq.json";fi
     conntrack=null
     if [ -r /proc/net/stat/nf_conntrack ];then
-        conntrack=$(timeout 2 awk -f "$LIB/conntrack.awk" /proc/net/stat/nf_conntrack) || conntrack=null
+        conntrack=$(timeout -k 1 2 awk -f "$LIB/conntrack.awk" /proc/net/stat/nf_conntrack) || conntrack=null
         [ -n "$conntrack" ] || conntrack=null
     fi
     read -r fragment < "$STATE/irq.json";uptime_now
@@ -412,7 +420,7 @@ collect_qdiscs() (
     tc_path=$(which tc 2>/dev/null)
     if [ -n "$tc_path" ] && [ -x "$tc_path" ];then
         reason=query_failed
-        if (ulimit -f 64;LC_ALL=C timeout 3 "$tc_path" -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
+        if (ulimit -f 64;LC_ALL=C timeout -k 1 3 "$tc_path" -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
             : > "$STATE/qdisc.backlogs"
             if grep -Eq '(^|[[:space:]])backlog[[:space:]]+[0-9]+(\.[0-9]+)?[KMGTP]b[[:space:]]+[0-9]+p' "$STATE/qdisc.raw";then
                 collect_exact_qdisc_backlogs "$tc_path" > "$STATE/qdisc.backlogs" || : > "$STATE/qdisc.backlogs"
@@ -456,7 +464,7 @@ collect_sqm_config() (
     local config=null status=query_failed
     if ! command -v uci >/dev/null;then
         status=unavailable
-    elif (ulimit -f 16;LC_ALL=C timeout 2 uci -q show sqm) > "$STATE/sqm-config.raw" 2>/dev/null;then
+    elif (ulimit -f 16;LC_ALL=C timeout -k 1 2 uci -q show sqm) > "$STATE/sqm-config.raw" 2>/dev/null;then
         config=$(awk -f "$LIB/sqm-config.awk" "$STATE/sqm-config.raw") || config=null
         [ -n "$config" ] || config=null
         [ "$config" = null ] || status=observed
@@ -537,7 +545,7 @@ collect_router_timezone() {
 collect_kernel_flags() {
     : > "$STATE/kernel-flags"
     [ -r /proc/config.gz ] || return 0
-    timeout 2 zcat /proc/config.gz 2>/dev/null | head -c 524288 | awk '
+    timeout -k 1 2 zcat /proc/config.gz 2>/dev/null | head -c 524288 | awk '
         function wanted(k){return k~/^(PROC_PAGE_MONITOR|PSI|MEMCG|SLUB_DEBUG|CPU_FREQ_STAT|TASKSTATS|TASK_DELAY_ACCT|SCHEDSTATS|MEM_ALLOC_PROFILING|IRQ_TIME_ACCOUNTING|NET_FLOW_LIMIT)$/}
         /^CONFIG_[A-Z0-9_]+=[ymn]$/{split($0,a,"=");k=substr(a[1],8);if(wanted(k))print k,a[2]}
         /^# CONFIG_[A-Z0-9_]+ is not set$/{k=substr($2,8);if(wanted(k))print k,"n"}
@@ -570,9 +578,9 @@ collect_kernel_capabilities() (
             allocation_profiling:interface_exposed)
                 state=$(runtime_switch_state "$proc/sys/vm/mem_profiling" "$flag");;
             pss:interface_exposed)
-                if timeout 2 awk '/^Pss:[[:space:]]+[0-9]+[[:space:]]+kB/{ok=1}END{exit !ok}' "$proc/$path" 2>/dev/null;then state=active;else state=temporarily_unavailable;fi;;
+                if timeout -k 1 2 awk '/^Pss:[[:space:]]+[0-9]+[[:space:]]+kB/{ok=1}END{exit !ok}' "$proc/$path" 2>/dev/null;then state=active;else state=temporarily_unavailable;fi;;
             psi:interface_exposed)
-                if timeout 2 awk '/^some avg10=[0-9.]+ avg60=[0-9.]+ avg300=[0-9.]+ total=[0-9]+$/{ok=1}END{exit !ok}' "$proc/$path" 2>/dev/null;then state=active;else state=temporarily_unavailable;fi;;
+                if timeout -k 1 2 awk '/^some avg10=[0-9.]+ avg60=[0-9.]+ avg300=[0-9.]+ total=[0-9]+$/{ok=1}END{exit !ok}' "$proc/$path" 2>/dev/null;then state=active;else state=temporarily_unavailable;fi;;
             allocation_profiling:interface_unavailable)
                 # In normal never mode allocinfo is absent despite the compiled capability.
                 if [ "$flag" = y ] && [ -r "$proc/sys/vm/mem_profiling" ] && [ "$(cat "$proc/sys/vm/mem_profiling" 2>/dev/null)" = 0 ];then state=inactive;fi;;
@@ -708,7 +716,7 @@ collect_inventory() {
     collect_kernel_flags
     rm -f "$STATE/kernel-capabilities.last" "$STATE/kernel-capabilities.sent-at" "$STATE/sqm-config.last" "$STATE/sqm-config.sent-at"
     collect_router_timezone
-    board=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192)
+    board=$(timeout -k 1 2 ubus call system board 2>/dev/null | head -c 8192)
     json_init;json_add_string agent_version "$(agent_version)"
     for key in model kernel release.version release.revision release.target release.description;do
         value=$(jsonfilter -s "$board" -e "@.$key" 2>/dev/null | head -c 256)
@@ -737,7 +745,7 @@ wifi_capture() {
     local limit="$1" status size
     shift
     rm -f "$STATE/iw.status"
-    ( timeout 2 iw "$@" 2>/dev/null; echo "$?" > "$STATE/iw.status" ) | head -c "$((limit+1))" > "$STATE/iw.raw"
+    ( timeout -k 1 2 iw "$@" 2>/dev/null; echo "$?" > "$STATE/iw.status" ) | head -c "$((limit+1))" > "$STATE/iw.raw"
     read -r status < "$STATE/iw.status" || return 1
     size=$(wc -c < "$STATE/iw.raw")
     [ "$status" = 0 ] && [ "$size" -le "$limit" ]
@@ -759,7 +767,7 @@ collect_wifi() (
     mv "$STATE/wifi.interfaces.new" "$STATE/wifi.interfaces"
     json_init;json_add_object wifi;json_add_boolean available 1
     json_add_boolean interfaces_complete "$([ "$interface_count" -le 4 ] && echo 1 || echo 0)"
-    country=$(timeout 2 iw reg get 2>/dev/null | awk '/^country [A-Z][A-Z]:/{sub(":","",$2);print $2;exit}')
+    country=$(timeout -k 1 2 iw reg get 2>/dev/null | awk '/^country [A-Z][A-Z]:/{sub(":","",$2);print $2;exit}')
     [ -z "$country" ] || json_add_string country "$country"
     json_add_array radios
     client_budget=24;phy_budget=8
@@ -781,7 +789,7 @@ collect_wifi() (
         [ "$station_ok" = 0 ] || json_add_int stations "$stations"
         signal_samples=$(awk '$2!="-" {n++} END{print n+0}' "$STATE/stations.input")
         [ "$station_ok" = 0 ] || json_add_int signal_samples "$signal_samples"
-        timeout 2 iw dev "$interface" info 2>/dev/null | awk '/channel [0-9]+ /{gsub(/[(),]/," ");for(i=1;i<=NF;i++){if($i=="MHz" && i>1 && !seen++){print "frequency",$(i-1)}if($i=="width:")print "width_mhz",$(i+1)}}' > "$STATE/radio.input"
+        timeout -k 1 2 iw dev "$interface" info 2>/dev/null | awk '/channel [0-9]+ /{gsub(/[(),]/," ");for(i=1;i<=NF;i++){if($i=="MHz" && i>1 && !seen++){print "frequency",$(i-1)}if($i=="width:")print "width_mhz",$(i+1)}}' > "$STATE/radio.input"
         while read -r key value;do case "$value" in ''|*[!0-9]*)continue;;esac;json_add_int "$key" "$value";done < "$STATE/radio.input"
         [ "$signal" = null ] || json_add_double signal_avg_dbm "$signal"
         : > "$STATE/stations.anonymized"
@@ -868,7 +876,7 @@ collect_connectivity() (
                 gateway)target=$(ip -4 route show default 2>/dev/null | awk 'NR==1{print $3}');case "$target" in *[!0-9.]*|'')continue;;esac;tool=ping;;
             esac
             command -v "$tool" >/dev/null || continue
-            LC_ALL=C timeout 5 "$tool" -n -c 2 -W 1 "$target" > "$STATE/probe.input" 2>/dev/null;rc=$?
+            LC_ALL=C timeout -k 1 5 "$tool" -n -c 2 -W 1 "$target" > "$STATE/probe.input" 2>/dev/null;rc=$?
             uptime_now
             json_add_object "$family";json_add_double observation_uptime_s "$uptime"
             set -- $(awk -f "$LIB/ping-summary.awk" "$STATE/probe.input")
@@ -887,7 +895,7 @@ collect_connectivity() (
         # No user/domain queries: fixed public health name only.
         if command -v nslookup >/dev/null;then
             uptime_now;start=$uptime
-            timeout 3 nslookup example.com >/dev/null 2>&1;rc=$?
+            timeout -k 1 3 nslookup example.com >/dev/null 2>&1;rc=$?
             uptime_now;elapsed=$(awk -v a="$start" -v b="$uptime" 'BEGIN{print (b-a)*1000}')
             json_add_object dns;json_add_double observation_uptime_s "$uptime"
             case "$rc" in
@@ -907,7 +915,7 @@ collect_connectivity() (
 collect_memory_activity() (
     local proc="${1:-/proc}" sys="${2:-/sys}" now
     uptime_now;now=${uptime%%.*}
-    if timeout 2 awk -v proc="$proc" -v state="$STATE/memory-activity.previous" -v uptime="$uptime" -f "$LIB/memory-activity.awk" "$sys"/block/zram[0-9]*/mm_stat > "$STATE/memory-activity.new" 2>/dev/null &&
+    if timeout -k 1 2 awk -v proc="$proc" -v state="$STATE/memory-activity.previous" -v uptime="$uptime" -f "$LIB/memory-activity.awk" "$sys"/block/zram[0-9]*/mm_stat > "$STATE/memory-activity.new" 2>/dev/null &&
        [ -s "$STATE/memory-activity.new" ] && [ "$(wc -c < "$STATE/memory-activity.new")" -le 7000 ];then
         mv "$STATE/memory-activity.previous.new" "$STATE/memory-activity.previous"
     else
@@ -925,7 +933,7 @@ collect_softnet() (
     irq_path="$proc/softirqs"
     [ -r "$irq_path" ] || irq_path=/dev/null
     if [ -r "$proc/net/softnet_stat" ] &&
-       timeout 2 awk -v state="$STATE/softnet.previous" -v now="$uptime" -v softirq_path="$irq_path" -v flow_limit_supported="$flow_limit_supported" -f "$LIB/softnet.awk" "$proc/net/softnet_stat" "$irq_path" > "$STATE/softnet.new" 2>/dev/null &&
+       timeout -k 1 2 awk -v state="$STATE/softnet.previous" -v now="$uptime" -v softirq_path="$irq_path" -v flow_limit_supported="$flow_limit_supported" -f "$LIB/softnet.awk" "$proc/net/softnet_stat" "$irq_path" > "$STATE/softnet.new" 2>/dev/null &&
        [ -s "$STATE/softnet.new" ] && [ "$(wc -c < "$STATE/softnet.new")" -le 5000 ];then
         mv "$STATE/softnet.previous.new" "$STATE/softnet.previous"
     else

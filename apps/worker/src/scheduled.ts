@@ -7,6 +7,10 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
   // Hosted production runs this independently via pg_cron. Other environments
   // retain the existing fallback unless their own scheduler is verified.
   if(env.DATABASE_CRON_OWNS_MAINTENANCE!=='1')await db.rpc('maintenance');
+  let v2Error:unknown;
+  if(env.EXPERIMENTAL_V2==='1'){
+    try{await db.v2Rpc('maintenance',{});}catch(error){v2Error=error;}
+  }
   let notificationError:unknown;
   // Do not lease messages when no delivery destination is configured.
   if(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID && env.TELEGRAM_OWNER_ID){
@@ -52,4 +56,5 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
     if(cleanupError)throw cleanupError;
   }
   if(notificationError)throw notificationError;
+  if(v2Error)throw v2Error;
 }

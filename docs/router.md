@@ -80,7 +80,7 @@ make package/feeds/packages/coreutils/compile CONFIG_PACKAGE_coreutils-stat=m
 make package/index package/merge-index
 ```
 
-From the monitoring project, run `python3 scripts/verify-openwrt-feed.py --source /path/to/openwrt` to check the signed feed and install the selected dependency archives into an isolated temporary APK root with package scripts disabled before offering the feed to a router.
+From the monitoring project, run `python3 scripts/verify-openwrt-feed.py --apk-bin /path/to/apk --feed /path/to/packages.adb --firmware-key /path/to/public-key.pem /path/to/nicx-telemetry.apk /path/to/luci-app-nicx-telemetry.apk` to check the signed feed and install the selected dependency archives into an isolated temporary APK root with package scripts disabled before offering the feed to a router.
 
 
 ### Endpoint-bound transient state

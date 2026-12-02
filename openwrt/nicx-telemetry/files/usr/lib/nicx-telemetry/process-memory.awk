@@ -88,16 +88,24 @@ END {
         pid=ids[i];g=group(pid);groups[pid]=g;gc[g]++;gr[g]+=r[pid]
         if(pid in p && p[pid]!=""){gp[g]+=p[pid];gm[g]++}
     }
-    render(summary_only)
-    if (max_bytes>0 && length(output)+1>max_bytes && !summary_only) render(1)
+    render(summary_only,32,8)
+    if (max_bytes>0 && length(output)+1>max_bytes && !summary_only) render(1,32,8)
+    # Long service/package names can exceed even the group-only budget.
+    # Progressively reduce the ranked subset using the SAME sampled data.
+    if(max_bytes>0 && length(output)+1>max_bytes) {
+        render(1,16,8)
+        if(length(output)+1>max_bytes)render(1,8,4)
+        if(length(output)+1>max_bytes)render(1,0,0)
+        if(length(output)+1>max_bytes)exit 1
+    }
     print output
 }
-function render(summary,    i,j,k,g,pid,best,label,members,shown_count,shown_rss,shown_pss,shown,top) {
+function render(summary,group_limit,task_limit,    i,j,k,g,pid,best,label,members,shown_count,shown_rss,shown_pss,shown,top) {
     output=""
     output=output sprintf("{\"process_accounting\":{\"observed\":%d,\"scanned\":%d,\"pss_measured\":%d,\"omitted\":%d,\"rss_kb\":%.0f,\"measured_pss_kb\":%s},\"process_groups\":[",observed,count,measured,omitted,total_rss,(measured?val(total_pss):"null"))
     # Largest groups first. Bound displayed groups/members independently of totals.
     # Group rows remain complete even where child display is truncated.
-    for(j=1;j<=32;j++) {
+    for(j=1;j<=group_limit;j++) {
         best=""
         for(g in gc) if(!(g in shown) && (best==""||gr[g]>gr[best]||(gr[g]==gr[best]&&g<best))) best=g
         if(best=="") break
@@ -113,7 +121,7 @@ function render(summary,    i,j,k,g,pid,best,label,members,shown_count,shown_rss
     }
     output=output sprintf("],\"process_group_omitted_count\":%d,\"process_group_omitted_rss_kb\":%.0f,\"process_group_omitted_pss_kb\":%s,\"processes\":[",count-shown_count,total_rss-shown_rss,(measured?val(total_pss-shown_pss):"null"))
     # Keep a concise largest-process list without a second smaps walk.
-    for(j=1;j<=8;j++) {
+    for(j=1;j<=task_limit;j++) {
         best=""
         for(i=1;i<=count;i++) { pid=ids[i];if(!(pid in top)&&(best==""||r[pid]>r[best]))best=pid }
         if(best=="")break

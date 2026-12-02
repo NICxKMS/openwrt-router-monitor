@@ -78,3 +78,89 @@ security and retention model, and readable APIs rather than replace them
 with a bespoke compressed-block or multi-store system. New storage-only
 tags are reserved; replay hashing remains canonical. Migrations and
 candidate deployment remain separate from live environments.
+
+### V2 transaction and RAM recovery checkpoint — 2026-12-01
+
+Use a disposable, socket-only native PostgreSQL cluster to verify actual
+credential-row lock contention, in addition to PGlite and Worker fixtures.
+Do not add Docker or an always-on local service for this purpose. Reserve a
+registration admission slot at challenge preparation, not a second time at
+confirmation; evaluate challenge expiry after acquiring the lock. Credential
+changes remove outstanding challenges atomically. Privacy opt-out unpublishes
+an affected sealed body before deleting only the revoked stream's records.
+Rebatch unaffected records with unchanged identities; SQL deduplicates them
+even if the earlier body was committed. A prior private upload cannot be
+recalled. One bounded RAM journal records singleton fence isolation identity,
+streak and independent cumulative quarantine loss. It is not persistent
+flash storage and cannot prove exact coverage across reboots. A partially
+published identity or batch must never permit sequence reuse or a cross-scope
+upload.
+
+### V2 per-stream coverage reporting — 2026-12-01
+
+Reuse existing agent_health observations rather than add a separate
+loss stream, table, request, or persistent router write. Keep a sparse,
+bounded producer-local cumulative counter ledger with exact pending-batch
+replay markers for receipt/fence losses. Missing slots, failed collection,
+eviction, consent discard, server rejection and fenced discard are
+distinct categories. Report current-reader log occurrences separately
+from grouped records. Require a strict typed health payload and use
+existing read/retention paths; never sum cumulative snapshots across
+time. Show reported attributed WAN interval durations, not a completeness
+percentage, until independent clock/coverage provenance can establish
+unique coverage. Accept the measured modest host bulk-eviction overhead
+in exchange for explicit attribution; verify on actual hardware later.
+
+### V2 fixed-role accounting — 2026-12-01
+
+Use the existing network sweep and traffic observation. Keep the combined
+ledger conservative; preserve surviving WAN and USB WAN intervals in
+separate fixed-role scopes rather than invent complete aggregate data or
+add a new stream. One numeric ifindex per role and exact decimal bytes
+form a bounded projection. Use existing tables with scoped keys and
+shared atomic receipt admission; any overlapping scope rejects the whole
+item. No extra request or router collector. All views use the saved
+billing calendar; combined quota is not reused for individual uplinks.
+The accepted trade-off is up to three ledger scopes for fully observed
+dual-uplink intervals, with explicit storage benchmarking still required.
+Do not reconstruct role totals from aggregate-only history or sum
+combined and per-role totals.
+
+### V2 clock evidence — 2026-12-01
+
+Require a fresh boot-bound NTP event and consistent clock epoch for
+traffic calendar attribution, without requiring an externally hosted
+clock service. Use one atomic RAM evidence record, 30-minute freshness,
+two-second consistency and a conservative two-minute server boot
+timeline tolerance. Do not move the immutable registration anchor or
+erase exact monotonic bytes when wall attribution fails. Reuse existing
+unallocated ledger durations, expose them separately from the selected
+billing period and avoid claiming unique coverage. Keep V1 log marker
+behavior separate. Clock attestation, concurrent event ordering, delayed
+registration tolerance and actual-router cadence are still open gates.
+
+### V2 unique reported wall-time coverage — 2026-12-01
+
+Store directional, bucket-relative millisecond multiranges in existing
+billing buckets rather than retain an unbounded per-observation wall
+history. Union overlapping intervals across boots; split only coverage
+at quarter-hour boundaries. Cap at 16 disjoint ranges per direction,
+preserve previous coverage when a merge exceeds the cap and disclose
+the limitation. Do not reduce exact byte totals or invent missing data.
+Clip the denominator to elapsed calendar time and distinguish
+unconfirmed time from verified downtime. Accept the measured static
+allocation trade-off provisionally; worst-case fragmentation and
+steady-state write/WAL costs remain storage-budget gates.
+
+### V2 collector contracts and source quality — 2026-12-01
+
+Validate the actual bounded router projections instead of accepting
+arbitrary rich objects for Wi-Fi, connectivity, process CPU, conntrack
+and filesystem. Drop recognized sensitive dictionary keys rather than
+rename and collide them. Preserve validated timestamps and traffic
+metadata. Use conservative partial status when source completeness is
+not established; explicit unavailable markers describe failed attempts
+rather than fabricated zeros. Reuse the existing stream, loss ledger
+and storage path. Render structured views for the typed families while
+preserving access to retained raw detail. Broader privacy enforcement
+and hardware validation remain release gates.

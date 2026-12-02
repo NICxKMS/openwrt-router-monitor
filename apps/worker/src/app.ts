@@ -4,6 +4,7 @@ import { batchSchema, configSchema, defaultConfig, jsonStorageBytes, MAX_BODY_BY
 import { applySupabaseAuth, Database, type Env, type Fetcher } from './db';
 import { ApiError, bearer, deviceToken, issueToken, readJson, sha256 } from './security';
 import { packDatabaseBatch } from './storage-wire';
+import { v2Routes } from './v2';
 
 const nameSchema=z.string().trim().min(1).max(80);
 const idSchema=z.uuid();
@@ -151,6 +152,7 @@ export function createApp(fetcher:Fetcher=fetch){
     return c.json({object_path});
   });
 
+  app.route('/api/v2',v2Routes(fetcher));
   app.all('/api/*',()=>{throw new ApiError(404,'not_found');});
   app.onError((error,c)=>{
     const known=error instanceof ApiError?error:new ApiError(500,'internal_error');

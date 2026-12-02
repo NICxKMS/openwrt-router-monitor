@@ -97,3 +97,16 @@ it('keeps a fully populated scheduled invocation below the Free external subrequ
   expect({claims,sends,finished,deletions,requests}).toEqual({claims:2,sends:10,finished:10,deletions:15,requests:40});
  }finally{vi.useRealTimers();}
 });
+
+it('runs V2 maintenance only when enabled and keeps legacy cleanup even if it fails',async()=>{
+ const calls:string[]=[];
+ const fetcher=async(input:RequestInfo|URL,options?:RequestInit)=>{
+  const path=new URL(String(input)).pathname;
+  const profile=new Headers(options?.headers).get('Content-Profile');
+  calls.push(path+':'+(profile??'public'));
+  if(profile==='monitor_v2')return Response.json({code:'PGRST202'},{status:404});
+  return Response.json([]);
+ };
+ await expect(runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1',EXPERIMENTAL_V2:'1'},fetcher)).rejects.toThrow();
+ expect(calls).toEqual(['/rest/v1/rpc/maintenance:monitor_v2','/rest/v1/rpc/claim_storage_deletions:public']);
+});

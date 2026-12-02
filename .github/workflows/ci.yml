@@ -11,7 +11,7 @@ permissions:
 jobs:
   verify:
     name: Required repository checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -39,7 +39,31 @@ jobs:
           NICX_AGENT_SAMPLE: ${{ runner.temp }}/nicx-agent-fixture.json
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:browser
+      - name: V2 embedded database and targeted tests
+        run: pnpm test:v2
+      - name: Install native PostgreSQL test binaries
+        run: sudo apt-get install -y postgresql-16
+      - name: V2 native transaction races (private socket-only fixture)
+        run: |
+          set -eu
+          "$NICX_PG_BIN/postgres" --version
+          pnpm test:v2:postgres
+        env:
+          NICX_PG_BIN: /usr/lib/postgresql/16/bin
+          NICX_PG_SHARE: /usr/share/postgresql/16
+      - name: V2 browser and accessibility fixture
+        run: pnpm test:browser:v2
       - run: pnpm build
+        env:
+          VITE_SUPABASE_URL: http://127.0.0.1:54321
+          VITE_SUPABASE_ANON_KEY: local-test-public-key
+      - name: Check flag-enabled V2 dashboard
+        run: VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard build
+        env:
+          VITE_SUPABASE_URL: http://127.0.0.1:54321
+          VITE_SUPABASE_ANON_KEY: local-test-public-key
+      # Restore the default build before verifying the release-shaped bundle.
+      - run: pnpm --filter @nicx/dashboard build
         env:
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_SUPABASE_ANON_KEY: local-test-public-key

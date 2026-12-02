@@ -1,5 +1,7 @@
 config telemetry 'main'
     option enabled '0'
+    option protocol_version '1'
+    option v2_remote_diagnostics '0'
     option endpoint ''
     option device_id ''
     option adaptive_sampling '1'

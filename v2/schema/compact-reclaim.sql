@@ -1,0 +1,172 @@
+-- Selected compact prototype reclamation. Run only against compact-runtime.sql.
+create function monitor_v2.reclaim(p_device uuid,p_limit integer default 1000) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare ts timestamptz:=statement_timestamp(); observations integer; blocks integer; compacted_blocks integer; receipts integer; guards integer; buckets integer; boundary_rows integer; unallocated_days integer; rollups integer; versions integer; requests integer; fences integer;
+begin
+ if p_limit is null or p_limit not between 1 and 5000 then raise exception 'invalid reclaim limit';end if;
+ perform 1 from monitor_v2.credentials where device_id=p_device for update;
+ if not found then raise exception 'unknown device';end if;
+ -- Advance per-stream floors in the same statement that removes rows.
+ -- Exact batch receipts remain for 8d; rebatched pruned items are rejected.
+ with aged as materialized (
+  select o.producer_key,o.stream_id,o.seq,r.received_at,r.id
+  from monitor_v2.receipts r join monitor_v2.observations o on o.receipt_key=r.id
+  where r.device_id=p_device and r.received_at<ts-interval '3 days'
+  and r.received_at<ts-(case when o.stream_id in (19,20,21) then interval '7 days' else interval '3 days' end)
+  order by r.received_at,r.id,o.stream_id,o.seq limit p_limit
+ ), over_cap as materialized (
+  select o.stream_id,count(*)-case o.stream_id when 19 then 8000 when 20 then 2000 else 50 end as excess_count
+  from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
+  where p.device_id=p_device and o.stream_id in (19,20,21)
+  group by o.stream_id having count(*)>case o.stream_id when 19 then 8000 when 20 then 2000 else 50 end
+ ), excess as (
+  select x.* from over_cap c cross join lateral (
+   select o.producer_key,o.stream_id,o.seq,r.received_at,r.id
+   from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
+   join monitor_v2.receipts r on r.id=o.receipt_key
+   where p.device_id=p_device and o.stream_id=c.stream_id
+   order by r.received_at,r.id,o.seq limit least(c.excess_count,p_limit)
+  ) x
+ ), victims as materialized (
+  select * from (select * from aged union select * from excess) candidates
+  order by received_at,id,stream_id,seq limit p_limit
+ ), floors as (
+  insert into monitor_v2.stream_watermarks(producer_key,stream_id,pruned_seq)
+  select producer_key,stream_id,max(seq) from victims group by 1,2
+  on conflict(producer_key,stream_id) do update set pruned_seq=greatest(stream_watermarks.pruned_seq,excluded.pruned_seq)
+  returning producer_key,stream_id
+ ), deleted as (
+  delete from monitor_v2.observations o using victims v,floors f
+  where (o.producer_key,o.stream_id,o.seq)=(v.producer_key,v.stream_id,v.seq)
+  and (f.producer_key,f.stream_id)=(v.producer_key,v.stream_id)
+  returning o.producer_key,o.stream_id,o.seq,o.block_key
+ ), affected as materialized (
+  select distinct block_key from deleted where block_key is not null
+ ), survivors as materialized (
+  -- All data-changing CTEs share the original snapshot. Exclude exactly
+  -- the rows returned by DELETE rather than assuming its writes are visible.
+  select a.block_key,array_agg(distinct o.detail_offset) as offsets,
+   min(o.effective_at) as first_at,max(o.effective_at) as last_at
+  from affected a join monitor_v2.observations o on o.block_key=a.block_key
+  where not exists(select 1 from deleted d where (d.producer_key,d.stream_id,d.seq)=(o.producer_key,o.stream_id,o.seq))
+  group by a.block_key
+ ), projections as (
+  select b.id,s.first_at,s.last_at,
+   (select jsonb_agg(case when (e.ordinal-1)::smallint=any(s.offsets) then e.item else 'null'::jsonb end order by e.ordinal)
+    from jsonb_array_elements(b.items) with ordinality e(item,ordinal)) as items
+  from survivors s join monitor_v2.observation_blocks b on b.id=s.block_key
+ ), compacted as (
+  -- Preserve offsets for surviving observations and immutable receipts.
+  -- Entirely unreferenced blocks are deleted below instead of rewritten.
+  update monitor_v2.observation_blocks b set items=p.items,first_effective_at=p.first_at,last_effective_at=p.last_at
+  from projections p where b.id=p.id
+  and (b.items,b.first_effective_at,b.last_effective_at) is distinct from (p.items,p.first_at,p.last_at)
+  returning b.id
+ )
+ select (select count(*) from deleted),(select count(*) from compacted) into observations,compacted_blocks;
+ with victims as (
+  select b.id from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id)
+  where r.device_id=p_device
+  and not exists(select 1 from monitor_v2.observations o where o.block_key=b.id)
+  order by r.received_at,r.id limit p_limit
+ )
+ delete from monitor_v2.observation_blocks b using victims v where b.id=v.id;
+ get diagnostics blocks=row_count;
+ with victims as (
+  select sv.id from monitor_v2.structural_versions sv where sv.device_id=p_device
+  and not exists(select 1 from monitor_v2.observations o where o.structural_id=sv.id)
+  and not exists(select 1 from monitor_v2.structural_latest l where l.structural_id=sv.id)
+  order by sv.id limit p_limit
+ )
+ delete from monitor_v2.structural_versions sv using victims v where sv.id=v.id;
+ get diagnostics versions=row_count;
+ with victims as (
+  select id from monitor_v2.diagnostic_requests where device_id=p_device and expires_at<ts-interval '9 days'
+  order by expires_at limit p_limit
+ ) delete from monitor_v2.diagnostic_requests r using victims v where r.device_id=p_device and r.id=v.id;
+ get diagnostics requests=row_count;
+ with victims as (
+  select r.id from monitor_v2.receipts r
+  where r.device_id=p_device and r.received_at<ts-interval '8 days'
+  and not exists(select 1 from monitor_v2.observation_blocks b where b.id=r.id)
+  and not exists(select 1 from monitor_v2.observations o where o.receipt_key=r.id)
+  order by r.received_at,r.id limit p_limit
+ )
+ delete from monitor_v2.receipts r using victims v where r.id=v.id;
+ get diagnostics receipts=row_count;
+ -- Retain recovery fences longer than the normal receipt/admission window.
+ with victims as (
+  select batch_id from monitor_v2.batch_fences where device_id=p_device and fenced_at<ts-interval '9 days'
+  order by fenced_at,batch_id limit p_limit
+ ) delete from monitor_v2.batch_fences f using victims v where f.device_id=p_device and f.batch_id=v.batch_id;
+ get diagnostics fences=row_count;
+ -- An admitted interval ends no earlier than the immutable anchor + now-8d
+ -- cutoff and is at most one hour. Earlier guard rows cannot overlap any
+ -- newly admissible interval; exact totals already live in the ledger.
+ with victims as (
+  select t.device_id,t.boot_id,t.start_ms,t.scope
+  from monitor_v2.traffic_intervals t join monitor_v2.boot_anchors a using(device_id,boot_id)
+  where t.device_id=p_device and a.estimated_boot_at+t.end_ms*interval '1 millisecond'<ts-interval '8 days 1 hour'
+  order by t.boot_id,t.start_ms,t.scope limit p_limit
+ )
+ delete from monitor_v2.traffic_intervals t using victims v
+ where (t.device_id,t.boot_id,t.start_ms,t.scope)=(v.device_id,v.boot_id,v.start_ms,v.scope);
+ get diagnostics guards=row_count;
+ with victims as (
+  select bucket,scope from monitor_v2.traffic_buckets where device_id=p_device and bucket+interval '15 minutes'<ts-interval '400 days'
+  order by bucket,scope limit p_limit
+ ) delete from monitor_v2.traffic_buckets t using victims v where t.device_id=p_device and t.bucket=v.bucket and t.scope=v.scope;
+ get diagnostics buckets=row_count;
+ with victims as (
+  select boot_id,start_ms,scope from monitor_v2.traffic_boundary where device_id=p_device and end_at<ts-interval '400 days'
+  order by end_at,scope,boot_id,start_ms limit p_limit
+ ) delete from monitor_v2.traffic_boundary t using victims v where t.device_id=p_device and (t.boot_id,t.start_ms,t.scope)=(v.boot_id,v.start_ms,v.scope);
+ get diagnostics boundary_rows=row_count;
+ with victims as (
+  select received_day,scope from monitor_v2.traffic_unallocated where device_id=p_device and received_day<(ts at time zone 'UTC')::date-400
+  order by received_day,scope limit p_limit
+ ) delete from monitor_v2.traffic_unallocated t using victims v where t.device_id=p_device and t.received_day=v.received_day and t.scope=v.scope;
+ get diagnostics unallocated_days=row_count;
+ with victims as (
+  select stream_id,resolution,bucket from monitor_v2.metric_rollups
+  where device_id=p_device and monitor_v2.tier_bucket_end(resolution,bucket)<=monitor_v2.tier_cutoff(resolution,ts)
+  order by bucket limit p_limit
+ )
+ delete from monitor_v2.metric_rollups r using victims v where r.device_id=p_device and (r.stream_id,r.resolution,r.bucket)=(v.stream_id,v.resolution,v.bucket);
+ get diagnostics rollups=row_count;
+ if observations+blocks+rollups+buckets+boundary_rows+unallocated_days>0 then update monitor_v2.device_live set retention_epoch=retention_epoch+1,state_revision=state_revision+1 where device_id=p_device;end if;
+ return jsonb_build_object('observations',observations,'blocks',blocks,'compacted_blocks',compacted_blocks,'receipts',receipts,'traffic_guards',guards,'billing_buckets',buckets,'billing_boundaries',boundary_rows,'unallocated_days',unallocated_days,'rollups',rollups,'structural_versions',versions,'diagnostic_requests',requests,'batch_fences',fences);
+end $$;
+revoke execute on function monitor_v2.reclaim(uuid,integer) from public,anon,authenticated;
+grant execute on function monitor_v2.reclaim(uuid,integer) to service_role;
+
+create table monitor_v2.maintenance_cursor(
+ singleton boolean primary key default true check(singleton),
+ last_device uuid,
+ last_run_at timestamptz
+);
+alter table monitor_v2.maintenance_cursor enable row level security;
+revoke all on monitor_v2.maintenance_cursor from public,anon,authenticated,service_role;
+grant select,update on monitor_v2.maintenance_cursor to service_role;
+insert into monitor_v2.maintenance_cursor values(true,null,null);
+
+-- Service-only, one bounded device per call. Refresh allocation even if
+-- no device exists. Never block on the scheduler's own concurrent run.
+create function monitor_v2.maintenance() returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare d uuid; previous uuid; allocation bigint; result jsonb:='{}';
+begin
+ select last_device into previous from monitor_v2.maintenance_cursor where singleton for update skip locked;
+ if not found then return jsonb_build_object('busy',true);end if;
+ select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1;
+ if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1;end if;
+ delete from monitor_v2.enrollment_codes where expires_at<statement_timestamp() and owner_id in (select owner_id from monitor_v2.enrollment_codes where expires_at<statement_timestamp() order by expires_at limit 500);
+ if d is not null then result:=monitor_v2.reclaim(d,5000);perform monitor_v2.maintain_alerts(d,statement_timestamp());end if;
+ select coalesce(sum(pg_total_relation_size(c.oid)),0)::bigint into allocation
+ from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='monitor_v2' and c.relkind='r';
+ update monitor_v2.storage_health set allocated_bytes=allocation,measured_at=statement_timestamp() where singleton;
+ update monitor_v2.maintenance_cursor set last_device=d,last_run_at=statement_timestamp() where singleton;
+ return jsonb_build_object('busy',false,'device_id',d,'allocated_bytes',allocation::text,'reclaim',result);
+end $$;
+revoke execute on function monitor_v2.maintenance() from public,anon,authenticated;
+grant execute on function monitor_v2.maintenance() to service_role;

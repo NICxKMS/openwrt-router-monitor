@@ -10,6 +10,21 @@ private_work() {
     trap 'rm -rf "$STATE";flock -u 8' EXIT
     trap 'exit 1' INT TERM
 }
+credential_private_work() {
+    # Caller already owns credential.lock. Never remove another RPC's
+    # temporary work or follow a directory symlink.
+    init_state_dirs || return 1
+    local work="$STATE/credential-work"
+    [ ! -L "$work" ] || return 1
+    if [ -e "$work" ];then
+        [ -d "$work" ] && [ "$(stat -c '%a:%u' "$work")" = "700:$(id -u)" ] || return 1
+        rm -rf "$work" || return 1
+    fi
+    mkdir -m 700 "$work" || return 1
+    STATE=$work
+    trap 'rm -rf "$STATE";flock -u 8' EXIT
+    trap 'exit 1' INT TERM
+}
 read_input() {
     init_state_dirs || return 1
     IFS= read -r input
@@ -39,13 +54,54 @@ enroll_cleanup() {
     flock -u 8
 }
 ensure_privacy_salt() {
-    [ ! -e "$CONFIG_DIR/privacy-salt" ] || return 0
-    salt_tmp=$(mktemp "$CONFIG_DIR/salt.XXXXXX") || return 1
+    if [ -e "$CONFIG_DIR/privacy-salt" ] || [ -L "$CONFIG_DIR/privacy-salt" ];then
+        load_privacy_salt >/dev/null;return $?
+    fi
+    salt_tmp="$CONFIG_DIR/salt.next"
+    rm -f "$salt_tmp" || return 1
     dd if=/dev/urandom of="$STATE/salt-source" bs=32 count=1 2>/dev/null &&
         [ "$(wc -c < "$STATE/salt-source")" -eq 32 ] || return 1
     salt_hash=$(sha256sum < "$STATE/salt-source") || return 1
     printf '%s\n' "${salt_hash%% *}" > "$salt_tmp" && chmod 600 "$salt_tmp" &&
         mv "$salt_tmp" "$CONFIG_DIR/privacy-salt"
+}
+# V2 retry identity is prepared before the request. One private RAM file
+# retains the candidate across lost HTTP replies and local commit errors.
+# No plaintext enrollment code is retained; only its endpoint-bound hash.
+prepare_v2_enrollment() {
+    local binding now deadline prior_binding prior_device prior_token extra
+    enrollment_attempt="$root_state/enrollment-attempt"
+    binding=$(printf '%s\n%s\n' "$endpoint" "$enrollment_token" | sha256sum) || return 1
+    binding=${binding%% *}
+    read -r now extra < /proc/uptime || return 1
+    now=${now%%.*};number "$now" || return 1
+    if [ -e "$enrollment_attempt" ];then
+        [ -f "$enrollment_attempt" ] && [ ! -L "$enrollment_attempt" ] &&
+          [ "$(stat -c '%a:%u' "$enrollment_attempt")" = "600:$(id -u)" ] || return 1
+        read -r prior_binding deadline prior_device prior_token extra < "$enrollment_attempt" || return 1
+        if [ "$binding" = "$prior_binding" ] && number "$deadline" && [ "$now" -lt "$deadline" ] &&
+            valid_uuid "$prior_device" && [ "${#prior_token}" -eq 68 ] && [ -z "$extra" ];then
+            case "$prior_token" in nxd_*)case "${prior_token#nxd_}" in *[!a-f0-9]*)return 1;;esac;;*)return 1;;esac
+            candidate_device=$prior_device;candidate_token=$prior_token
+        else
+            rm -f "$enrollment_attempt" || return 1
+        fi
+    fi
+    if [ -z "$candidate_device" ];then
+        read -r candidate_device < /proc/sys/kernel/random/uuid || return 1
+        valid_uuid "$candidate_device" || return 1
+        dd if=/dev/urandom of="$STATE/candidate-random" bs=32 count=1 2>/dev/null &&
+          [ "$(wc -c < "$STATE/candidate-random")" -eq 32 ] || return 1
+        candidate_token=$(sha256sum < "$STATE/candidate-random") || return 1
+        candidate_token=${candidate_token%% *}
+        rm -f "$STATE/candidate-random" || return 1
+        [ "${#candidate_token}" -eq 64 ] || return 1
+        candidate_token=nxd_$candidate_token
+        printf '%s %s %s %s\n' "$binding" "$((now+600))" "$candidate_device" "$candidate_token" > "$STATE/attempt" &&
+          mv "$STATE/attempt" "$enrollment_attempt" || return 1
+    fi
+    candidate_hash=$(printf '%s' "$candidate_token" | sha256sum) || return 1
+    candidate_hash=${candidate_hash%% *}
 }
 lock_agent_for_enrollment() {
     exec 9>> "$root_state/agent.lock"
@@ -61,9 +117,71 @@ start_after_enrollment() {
     exec 9>&-
     [ "$telemetry_enabled" != 1 ] || timeout 8 "$service_script" start 8>&- >/dev/null 2>&1
 }
+# V2 can recover an existing cloud identity with an owner-rotated token.
+# The bound token file is the durable roll-forward record: no second
+# persistent plaintext journal. Never adopt a binding without a positive
+# credential check (except the already-confirmed enrollment response).
+v2_token_valid() {
+    [ "${#token}" -eq 68 ] || return 1
+    case "$token" in nxd_*)case "${token#nxd_}" in *[!a-f0-9]*)return 1;;esac;;*)return 1;;esac
+}
+v2_read_binding() {
+    [ -f "$credential" ] && [ ! -L "$credential" ] &&
+      [ "$(stat -c '%a:%u' "$credential")" = "600:$(id -u)" ] || return 1
+    { IFS= read -r token && IFS= read -r endpoint && IFS= read -r device_id; } < "$credential" || return 1
+    v2_token_valid && valid_endpoint "$endpoint" && valid_uuid "$device_id"
+}
+v2_verify_binding() {
+    v2_token_valid && valid_endpoint "$endpoint" && valid_uuid "$device_id" || return 1
+    printf 'header = "Authorization: Bearer %s"\n' "$token" > "$STATE/auth" || return 1
+    printf '{"device_id":"%s"}\n' "$device_id" > "$STATE/request" || return 1
+    local code ok version
+    code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v2/credential-check") || return 1
+    rm -f "$STATE/auth" "$STATE/request" || return 1
+    [ "$code" = 200 ] && parse_json_file "$STATE/response" || return 1
+    json_get_var ok ok;json_get_var version protocol_version;json_cleanup
+    [ "$ok" = 1 ] && [ "$version" = 2 ]
+}
+v2_commit_binding() {
+    # Stage UCI before touching the token. A failure at commit leaves the
+    # verified bound token intact for explicit recovery, rather than
+    # restoring a possibly revoked credential. The agent remains stopped.
+    [ ! -L "$CONFIG_DIR" ] && mkdir -p "$CONFIG_DIR" && [ "$(stat -c %u "$CONFIG_DIR")" = "$(id -u)" ] && chmod 700 "$CONFIG_DIR" || { reply_error enrollment_credential_write_failed;return; }
+    [ ! -L "$credential" ] && { [ ! -e "$credential" ] || [ -f "$credential" ]; } || { reply_error enrollment_credential_write_failed;return; }
+    # A single fixed staging path bounds abandoned copies after SIGKILL.
+    credential_tmp="$CONFIG_DIR/token.v2-next"
+    rm -f "$credential_tmp" && printf '%s\n%s\n%s\n' "$token" "$endpoint" "$device_id" > "$credential_tmp" &&
+      chmod 600 "$credential_tmp" && ensure_privacy_salt || { reply_error enrollment_credential_write_failed;return; }
+    if ! mkdir "$STATE/uci" ||
+        ! uci -t "$STATE/uci" set "nicx-telemetry.main.endpoint=$endpoint" ||
+        ! uci -t "$STATE/uci" set "nicx-telemetry.main.device_id=$device_id" ||
+        ! uci -t "$STATE/uci" set "nicx-telemetry.main.protocol_version=2";then
+        reply_error enrollment_config_write_failed;return
+    fi
+    telemetry_enabled=$(uget enabled)
+    if ! lock_agent_for_enrollment;then
+        start_after_enrollment
+        reply_error enrollment_stop_failed;return
+    fi
+    if ! publish_token;then
+        start_after_enrollment
+        reply_error enrollment_credential_write_failed;return
+    fi
+    unset token candidate_token input
+    if ! uci -t "$STATE/uci" commit nicx-telemetry;then
+        reply_error v2_binding_recovery_required;return
+    fi
+    [ -z "$enrollment_attempt" ] || rm -f "$enrollment_attempt"
+    local restarted=0 restart_required=0
+    if start_after_enrollment;then
+        [ "$telemetry_enabled" != 1 ] || restarted=1
+    else restart_required=1;fi
+    json_init;json_add_boolean ok 1;json_add_string device_id "$device_id";json_add_string endpoint "$endpoint"
+    json_add_boolean restarted "$restarted";json_add_boolean restart_required "$restart_required";json_dump
+}
 case "$1" in
     list)
-        echo '{"status":{},"test":{},"restart":{},"set_token":{"token":""},"snapshot":{"kind":""},"enroll":{"endpoint":"","enrollment_token":"","name":""}}'
+        echo '{"status":{},"test":{},"restart":{},"set_token":{"token":""},"bind_v2":{"endpoint":"","device_id":"","token":""},"recover_v2":{},"snapshot":{"kind":""},"enroll":{"endpoint":"","enrollment_token":"","name":"","protocol_version":0}}'
         ;;
     call)
         case "$2" in
@@ -90,9 +208,14 @@ case "$1" in
                 credential_lock "$STATE" || { reply_error credential_operation_in_progress;exit 0; }
                 load_config
                 valid_endpoint "$endpoint" || { reply_error invalid_https_origin;exit 0; }
-                private_work || { reply_error local_state_unavailable;exit 0; }
+                credential_private_work || { reply_error local_state_unavailable;exit 0; }
                 make_curl_config "$STATE/auth" || { reply_error credential_missing_or_unsafe_permissions;exit 0; }
-                code=$(https --request GET "$endpoint/api/v1/device/config")
+                if [ "$(uget protocol_version)" = 2 ];then
+                    printf '{"device_id":"%s"}\n' "$device_id" > "$STATE/request"
+                    code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v2/credential-check")
+                else
+                    code=$(https --request GET "$endpoint/api/v1/device/config")
+                fi
                 result=$?
                 if [ "$result" -eq 0 ] && [ "$code" = 200 ];then reply_ok;else reply_error "connection_or_authentication_failed_$code";fi
                 ;;
@@ -106,35 +229,83 @@ case "$1" in
                 credential_lock "$STATE" || { reply_error credential_operation_in_progress;exit 0; }
                 trap '[ -z "$credential_tmp" ] || rm -f "$credential_tmp";flock -u 8' EXIT
                 load_config
+                if [ "$(uget protocol_version)" = 2 ];then
+                    root_state=$STATE
+                    credential_private_work || { reply_error local_state_unavailable;exit 0; }
+                    credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt=''
+                    trap enroll_cleanup EXIT
+                    v2_token_valid || { reply_error invalid_device_credential;exit 0; }
+                    v2_verify_binding || { reply_error v2_binding_verification_failed;exit 0; }
+                    v2_commit_binding
+                    exit 0
+                fi
                 if ! stage_token "$endpoint" "$device_id" || ! publish_token;then
                     reply_error credential_write_failed;exit 0
                 fi
                 unset token input;json_cleanup
                 reply_ok
                 ;;
+            bind_v2|recover_v2)
+                if [ "$2" = bind_v2 ];then
+                    read_input || { reply_error invalid_input;exit 0; }
+                    json_get_vars endpoint device_id token
+                    export -n token;json_cleanup
+                else
+                    init_state_dirs || { reply_error local_state_unavailable;exit 0; }
+                fi
+                root_state=$STATE
+                credential_lock "$root_state" || { reply_error credential_operation_in_progress;exit 0; }
+                credential_private_work || { reply_error local_state_unavailable;exit 0; }
+                credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt="$root_state/enrollment-attempt"
+                trap enroll_cleanup EXIT
+                if [ "$2" = recover_v2 ];then
+                    v2_read_binding || { reply_error v2_binding_unavailable;exit 0; }
+                fi
+                v2_token_valid && valid_endpoint "$endpoint" && valid_uuid "$device_id" || { reply_error invalid_input;exit 0; }
+                v2_verify_binding || { reply_error v2_binding_verification_failed;exit 0; }
+                v2_commit_binding
+                ;;
             enroll)
                 read_input || { reply_error invalid_input;exit 0; }
-                json_get_vars endpoint enrollment_token name
+                json_get_vars endpoint enrollment_token name protocol_version
+                protocol_version=${protocol_version:-1}
+                case "$protocol_version" in 1|2);;*)reply_error invalid_input;exit 0;;esac
                 valid_endpoint "$endpoint" || { reply_error invalid_https_origin;exit 0; }
                 case "$enrollment_token" in ''|*[!a-zA-Z0-9_-]*)reply_error invalid_enrollment_token;exit 0;;esac
                 [ "${#enrollment_token}" -ge 32 ] && [ "${#enrollment_token}" -le 128 ] && [ "${#name}" -ge 1 ] && [ "${#name}" -le 64 ] || { reply_error invalid_input;exit 0; }
+                if [ "$protocol_version" = 2 ];then
+                    [ "${#enrollment_token}" -eq 68 ] || { reply_error invalid_enrollment_token;exit 0; }
+                    case "$enrollment_token" in nxe_*)case "${enrollment_token#nxe_}" in *[!a-f0-9]*)reply_error invalid_enrollment_token;exit 0;;esac;;*)reply_error invalid_enrollment_token;exit 0;;esac
+                fi
                 root_state=$STATE
                 credential_lock "$root_state" || { reply_error credential_operation_in_progress;exit 0; }
-                private_work || { reply_error local_state_unavailable;exit 0; }
-                credential_tmp='';previous_token='';salt_tmp=''
+                credential_private_work || { reply_error local_state_unavailable;exit 0; }
+                credential_tmp='';previous_token='';salt_tmp='';candidate_device='';candidate_token='';candidate_hash='';enrollment_attempt=''
                 trap enroll_cleanup EXIT
+                if [ "$protocol_version" = 2 ];then
+                    prepare_v2_enrollment || { reply_error local_state_unavailable;exit 0; }
+                fi
                 model=$(timeout 2 ubus call system board 2>/dev/null | head -c 8192 | jsonfilter -e '@.model' 2>/dev/null)
                 json_init;json_add_string enrollment_token "$enrollment_token";json_add_string name "$name"
                 if [ -n "$model" ] && [ "${#model}" -le 128 ];then json_add_string model "$model";fi
+                if [ "$protocol_version" = 2 ];then json_add_string device_id "$candidate_device";json_add_string credential_hash "$candidate_hash";fi
                 json_dump > "$STATE/request" || { reply_error local_state_unavailable;exit 0; }
                 json_cleanup;unset enrollment_token input
                 : > "$STATE/auth" || { reply_error local_state_unavailable;exit 0; }
-                code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v1/devices/enroll")
+                code=$(https --request POST --data-binary "@$STATE/request" "$endpoint/api/v$protocol_version/devices/enroll")
                 result=$?;rm -f "$STATE/request"
                 [ "$result" -eq 0 ] && { [ "$code" = 200 ] || [ "$code" = 201 ]; } || { reply_error enrollment_failed;exit 0; }
                 parse_json "$(cat "$STATE/response")" || { reply_error invalid_enrollment_response;exit 0; }
-                json_get_vars token device_id
+                json_get_vars token device_id returned_protocol
+                json_get_var returned_protocol protocol_version
                 export -n token;json_cleanup
+                if [ "$protocol_version" = 2 ];then
+                    [ "$returned_protocol" = 2 ] && [ "$device_id" = "$candidate_device" ] &&
+                      [ -z "$token" ] || { reply_error invalid_enrollment_response;exit 0; }
+                    token=$candidate_token
+                    v2_commit_binding
+                    exit 0
+                fi
                 valid_uuid "$device_id" || { reply_error invalid_device_id;exit 0; }
                 case "$token" in ''|*[!a-zA-Z0-9_-]*)reply_error invalid_device_credential;exit 0;;esac
                 [ "${#token}" -ge 43 ] && [ "${#token}" -le 128 ] || { reply_error invalid_device_credential;exit 0; }
@@ -154,7 +325,8 @@ case "$1" in
                 # Use a private UCI delta directory so failed sets are never visible to other readers.
                 if ! mkdir "$STATE/uci" ||
                     ! uci -t "$STATE/uci" set "nicx-telemetry.main.endpoint=$endpoint" ||
-                    ! uci -t "$STATE/uci" set "nicx-telemetry.main.device_id=$device_id";then
+                    ! uci -t "$STATE/uci" set "nicx-telemetry.main.device_id=$device_id" ||
+                    ! uci -t "$STATE/uci" set "nicx-telemetry.main.protocol_version=$protocol_version";then
                     reply_error enrollment_config_write_failed;exit 0
                 fi
                 telemetry_enabled=$(uget enabled)
@@ -181,6 +353,7 @@ case "$1" in
                     start_after_enrollment
                     reply_error enrollment_config_write_failed;exit 0
                 fi
+                [ -z "$enrollment_attempt" ] || rm -f "$enrollment_attempt"
                 restarted=0;restart_required=0
                 if start_after_enrollment;then
                     [ "$telemetry_enabled" != 1 ] || restarted=1
@@ -189,6 +362,7 @@ case "$1" in
                 json_add_boolean restarted "$restarted";json_add_boolean restart_required "$restart_required";json_dump
                 ;;
             snapshot)
+                [ "$(uget protocol_version)" != 2 ] || { reply_error v2_use_dashboard_diagnostics;exit 0; }
                 read_input || { reply_error invalid_input;exit 0; }
                 json_get_var kind kind
                 [ "$(uget diagnostics_enabled)" = 1 ] || { reply_error diagnostics_disabled;exit 0; }

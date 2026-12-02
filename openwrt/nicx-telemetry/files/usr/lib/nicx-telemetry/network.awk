@@ -17,13 +17,31 @@ $1 ~ /^[a-zA-Z0-9_.:-]+$/ && $5 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/ {
     if(reset){dr="null";dt="null";elapsed="null"}
     row=sprintf("{\"name\":\"%s\",\"role\":\"%s\",\"rx_bytes\":\"%s\",\"tx_bytes\":\"%s\",\"rx_delta\":%s,\"tx_delta\":%s,\"elapsed_s\":%s,\"reset\":%s}",$1,$2,$5,$6,dr,dt,elapsed,reset?"true":"false")
     list=list sep row;sep=","; nextstate=nextstate $0 "\n"
-    if($2=="wan" || $2=="usbwan") { current_uplink[$1]=1;uplinks++; if(reset || oldrole[$1]!=$2)bad=1;else {sr+=dr;st+=dt;if(e!="" && e!=elapsed)bad=1;e=elapsed} }
+    if($2=="wan" || $2=="usbwan") {
+        current_uplink[$1]=1;uplinks++
+        if(reset || oldrole[$1]!=$2)bad=1
+        else {
+            sr+=dr;st+=dt;if(e!="" && e!=elapsed)bad=1;e=elapsed
+            # V2 uses the same counter sweep and baseline as the aggregate.
+            # A surviving role remains usable when its peer disappears.
+            if(v2 && elapsed+0>0 && elapsed+0<=3600){
+                split($3,identity,":");ifindex=identity[1]
+                if(ifindex !~ /^[1-9][0-9]*$/ || ifindex+0>2147483647 || (role_seen[$2]++) || (device_seen[ifindex]++) || (role_elapsed!="" && role_elapsed!=elapsed))role_bad=1
+                role_elapsed=elapsed
+                role_rows=role_rows role_sep sprintf("\"%s\":{\"ifindex\":%.0f,\"rx_bytes_delta\":\"%s\",\"tx_bytes_delta\":\"%s\"}",$2,ifindex+0,dr,dt)
+                role_sep=","
+            }
+        }
+    }
 }
 END {
     # An uplink lost since the previous sample leaves the whole-router
     # interval incomplete, even if the remaining interface is continuous.
     for(name in oldrole)if((oldrole[name]=="wan" || oldrole[name]=="usbwan") && !(name in current_uplink))bad=1
     if(!uplinks || discovery_failed || bad || sr>9007199254740991 || st>9007199254740991){r="null";t="null";e="null"}else {r=sprintf("%.0f",sr);t=sprintf("%.0f",st)}
-    printf "{\"interfaces\":[%s],\"rx_bytes_delta\":%s,\"tx_bytes_delta\":%s,\"elapsed_s\":%s}\n",list,r,t,e
+    if(v2){
+        if(role_bad || role_elapsed==""){role_rows="";role_elapsed="null";r="null";t="null";e="null"}
+        printf "{\"interfaces\":[%s],\"rx_bytes_delta\":%s,\"tx_bytes_delta\":%s,\"elapsed_s\":%s,\"uplinks\":{%s},\"uplink_elapsed_s\":%s}\n",list,r,t,e,role_rows,role_elapsed
+    }else printf "{\"interfaces\":[%s],\"rx_bytes_delta\":%s,\"tx_bytes_delta\":%s,\"elapsed_s\":%s}\n",list,r,t,e
     printf "%s",nextstate > (state ".new");if(close(state ".new")!=0)exit 1
 }

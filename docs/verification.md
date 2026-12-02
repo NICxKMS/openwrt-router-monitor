@@ -87,3 +87,87 @@ A short real transport-failure experiment on the router used an unreachable loop
 ### Historical follow-up deployment — 2026-11-29
 
 Production dashboard built from ee0ebffcf1fae1784331187dae27133f794b11ee; Worker version 84988aa8-5144-4de6-97a2-e75cb37c8ff5. Router package, Worker source, shared protocol and 20 database migrations unchanged. The verified frozen overlap CSV was imported in a rollback-only production rehearsal: zero rows inserted, all five original totals and overlap amounts unchanged. Hosted read-only permission checks passed. Missing calendar dates are blank, coverage is observed hours rather than an assumed 24-hour percentage, and incomplete allowance is labeled estimated. All 147 application tests, 43 Python tooling tests, 16 browser checks, TypeScript and preflight passed. Exact live dashboard asset returned HTTP 200 and cloud smoke checks passed. Production receipt age was 2.95 seconds with 362 samples in the preceding hour. No additional production data mutation, router restart or network changes were made.
+
+### Experimental V2 native reliability — 2026-12-01
+
+Implementation commit 60e68ef: 174 native/host router tests, 247 application,
+55 embedded V2 SQL tests, 11 real PostgreSQL 18.6 tests and two mocked V2
+browser walkthroughs passed. The native PostgreSQL harness asserts actual
+credential-row lock waits, and BusyBox tests terminate processes with
+SIGKILL during selected/pending publication, initialization, receipt cleanup,
+privacy purge and quarantine. Both transaction orders of a resealed subset
+preserved exact WAN totals without duplicate byte accounting. Typecheck,
+default and V2 builds, Worker dry-run, preflight and diff checks passed.
+See docs/v2-progress.md for results and the reproducible command in
+v2/README.md. No V2 live deployment, hosted Data API test or physical
+router validation occurred in this pass.
+
+### Experimental V2 data coverage — 2026-12-01
+
+Implementation 1323999: 179 native/host router, 253 application, 56
+embedded V2 database, 11 native PostgreSQL 18.6 and two mocked V2
+browser tests passed. Targeted suites overlap and are not counted twice.
+Actual SIGKILL tests verify rejected-receipt and fenced-discard counter
+replay. Strict wire tests cover maximum saturated health payload and
+unknown/inconsistent fields; owner and non-owner SQL reads exercise
+retained health detail. The host spool benchmark over 20 paired runs
+measured 7.001/7.087 ms sealing and 32.487/35.914 ms bulk trim before/after.
+This is not physical router performance evidence. Typecheck, both
+dashboard builds, Worker dry run, preflight and diff check passed.
+No V2 live deployment or router modification.
+
+### V2 independent uplink accounting — 2026-12-01
+
+Implementation ebca0b4: 181 router, 256 application, 58 embedded database,
+12 native PostgreSQL 18.6 and two V2 browser tests passed (509 distinct
+executions; targeted subsets excluded). Typecheck, both builds, Worker
+dry run, preflight and diff checks passed. Fixtures cover disappearing,
+failed-discovery, resetting and shared-index uplinks; exact strings and
+aggregate consistency; retained boundary and clock-uncertain bytes;
+atomic overlap rejection under real lock contention; scoped RLS and
+bounded reclamation. Synthetic 120-minute workload used 4668 observations
+and 120 uploads for each 0/1/2-role configuration. Serialized bytes
+3484629/3543845/3595626; relation allocation 3637248/3686400/3719168
+bytes. Short-run host results are not long-term capacity or router
+performance guarantees. No live migration or router change occurred.
+
+### V2 clock provenance — 2026-12-01
+
+Implementation 5290fbc: 185 router, 258 application, 59 embedded SQL,
+13 native PostgreSQL 18.6 and two mocked browser tests passed, excluding
+overlapping targeted suites (517 executions). Typecheck, both builds,
+Worker dry run, preflight and diff checks passed. Host fixtures verify
+periodic epoch retention, step/staleness/wrong-boot invalidation,
+capture timing, marker changes and exact traffic preservation.
+Embedded and native PostgreSQL verify clock downgrade and byte
+conservation; native tests include lock contention and helper grants.
+Two-hour synthetic dual-uplink workload used 4668 observations,
+120 requests, 3714146 serialized bytes, 3694592 allocated relation
+bytes and no unallocated rows for valid synthetic evidence. No
+production migration, physical NTP validation or hosted acceptance.
+
+### V2 unique wall-time coverage — 2026-12-01
+
+Implementation 0149ea5: 185 router, 261 application, 62 embedded SQL,
+14 native PostgreSQL 18.6 and two mocked browser tests passed (524
+distinct executions). Typecheck, both builds, Worker dry run, preflight
+and diff checks passed. Tests cover overlapping reported intervals,
+clock epochs and boots, directional scope, cap/bridge behavior,
+boundary clipping, fractional endpoint rounding and elapsed denominator.
+The native lock race preserves exact byte totals while unioning time.
+Static 400-day three-scope benchmark: 115200 rows, empty coverage
+21872640 bytes, contiguous 24559616 bytes, maximum 16 fragments
+70615040 bytes. Not hosted, router, WAL or steady-state evidence.
+
+### V2 collector quality — 2026-12-01
+
+Implementation dcf22c7: 187 router, 268 application, 62 embedded SQL,
+14 native PostgreSQL 18.6 and two mocked browser tests passed (533
+distinct executions). Typecheck, both builds, Worker dry run, preflight
+and diff checks passed. Native collector tests validate five actual
+host projections before and after redaction; source availability,
+failure markers, typed privacy constraints, and structured UI tests
+exercise missing-versus-zero handling. Ten-minute synthetic dual-uplink
+smoke benchmark: 389 observations, 10 requests, 321677 serialized bytes,
+1310720 allocated relation bytes. Changed fixture payloads preclude
+like-for-like comparisons. No hosted or physical-router acceptance.

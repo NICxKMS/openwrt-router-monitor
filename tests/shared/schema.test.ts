@@ -37,11 +37,27 @@ describe('telemetry wire validation', () => {
     expect(configSchema.safeParse({process_interval:1801}).success).toBe(false);
   });
   it('redacts API credentials from diagnostic keys',()=>expect(sanitizeJson({api_key:'secret',apiKey:'secret',API_KEY:'secret'})).toEqual({api_key:'[redacted]',apiKey:'[redacted]',API_KEY:'[redacted]'}));
+  it('protects structured cookie/PSK values and secrets or addresses used as keys',()=>{
+    const key='nxd_'+'b'.repeat(64),jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature';
+    const input={nested:{wifiPsk:'fixture password',cookie:'sid=fixture',set_cookie:['fixture'],[key]:1,[jwt]:2,'192.0.2.3':'private',safe:0}};
+    expect(sanitizeJson(input)).toEqual({nested:{wifiPsk:'[redacted]',cookie:'[redacted]',set_cookie:'[redacted]',safe:0}});
+    expect(sanitizeJson(input,false)).toEqual({nested:{wifiPsk:'[redacted]',cookie:'[redacted]',set_cookie:'[redacted]','192.0.2.3':'private',safe:0}});
+  });
   it('rejects integer-precision losing network counters', () => expect(batchSchema.safeParse({...batch,samples:[{...sample,interfaces:[{name:'wan',role:'wan',rx_bytes:123,tx_bytes:'1',rx_delta:null,tx_delta:null,elapsed_s:null,reset:true}]}]}).success).toBe(false));
 });
 describe('telemetry semantics', () => {
   it('calculates exact deltas beyond JS safe integer absolute counters', () => expect(counterDelta('9007199254741001','9007199254740993',10,false)).toEqual({delta:8,perSecond:0.8,reset:false}));
   it('never interprets reboots, unknown wraparound or missing time as traffic', () => {expect(counterDelta('2','90',10,false).delta).toBeNull();expect(counterDelta('100','90',0,false).delta).toBeNull();expect(counterDelta('100','90',10,true).delta).toBeNull();});
+  it('redacts bare JWTs, cookie headers and PSKs even with address export enabled',()=>{
+    const jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature';
+    const raw=redact('jwt '+jwt+' psk="private wifi" 192.0.2.25\nCookie: sid=private-cookie; refresh=other-secret',false);
+    expect(raw).not.toContain(jwt);
+    expect(raw).not.toContain('private wifi');
+    expect(raw).not.toContain('private-cookie');
+    expect(raw).not.toContain('other-secret');
+    expect(raw).toContain('192.0.2.25');
+    expect(JSON.parse(redact('{"cookie":"secret value","psk":"private wifi","action":"keep"}'))).toEqual({cookie:'[redacted]',psk:'[redacted]',action:'keep'});
+  });
   it('redacts keys, auth headers, MACs and IP addresses', () => {const text = redact('Authorization: Bearer abcdef password=secret private_key=qwerty 192.168.1.10 aa:bb:cc:dd:ee:ff 2001:db8::1'); expect(text).not.toMatch(/abcdef|secret|qwerty|192\.168|aa:bb|2001:db8/);});
   it('redacts quoted credential assignments while preserving the rest of the log', () => {
     const log=JSON.stringify({password:'prefix"suffix\\end',authorization:'Basic base64value',action:'wifi update'});

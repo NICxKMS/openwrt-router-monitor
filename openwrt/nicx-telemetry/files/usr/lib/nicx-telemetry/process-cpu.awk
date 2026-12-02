@@ -35,7 +35,7 @@ function task(line,    pid,name,fields,start,current,key,delta) {
     count++
     if (previous_total<=0 || elapsed<=0 || !(key in ticks))return
     delta=current-ticks[key]
-    if (delta>0 && delta<=elapsed)retain(100*delta/elapsed,pid,name)
+    if(delta>=0 && delta<=elapsed){matched++;if(delta>0){active++;retain(100*delta/elapsed,pid,name)}}
 }
 BEGIN {
     while ((getline line < state) > 0) {
@@ -60,6 +60,7 @@ BEGIN {
             if(bytes>262144)break
             task(line)
         }
+        if(arg<ARGC)scan_limited=1
         exit
     }
 }
@@ -70,6 +71,11 @@ END {
     if (total>0) {
         printf "%s",next_snapshot > (state ".new")
         if(close(state ".new")!=0)exit 1
+    }
+    if(coverage_file!=""){
+        status=previous_total<=0||elapsed<=0?"baseline_unavailable":matched==0?"no_comparable_tasks":"observed"
+        printf "{\"status\":\"%s\",\"scanned\":%d,\"matched\":%d,\"active\":%d,\"reported\":%d,\"limited\":%s}\n",status,count,matched,active,used,scan_limited?"true":"false" > coverage_file
+        if(close(coverage_file)!=0)exit 1
     }
     for(i=1;i<=used;i++)print top[i]
 }
