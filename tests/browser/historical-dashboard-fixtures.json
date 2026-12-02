@@ -1,0 +1,434 @@
+{
+  "commit": "3306378ffad9216893416a26db781dadcd847f5f",
+  "lockfile_sha256": "09529d105d0e2e8905f0f5047285853b5302740866a7bee10976c9c30322e4da",
+  "files": [
+    {
+      "path": "apps/dashboard/build-env.ts",
+      "sha256": "79c721d307dc2cceda5c9a9a9cb7711315881ef94577fb5028d042e9f592ed5d"
+    },
+    {
+      "path": "apps/dashboard/headers.template",
+      "sha256": "6af70267d528670044d6b68446d411d568c42f3002dbbb2e922ed011efb0fc67"
+    },
+    {
+      "path": "apps/dashboard/index.html",
+      "sha256": "60827113592361bb4efdcddb960c5b48a859582fd869086f2acf2d7a556ae990"
+    },
+    {
+      "path": "apps/dashboard/package.json",
+      "sha256": "5976461481affdda65b350a282569abe28d57ed7cfcd3a999c7c14931b859300"
+    },
+    {
+      "path": "apps/dashboard/src/App.test.tsx",
+      "sha256": "ccdc915984d8fc8aac652f2ddfd9da25462157771274a20e1fb297ee9b73819f"
+    },
+    {
+      "path": "apps/dashboard/src/App.tsx",
+      "sha256": "550f31d05b576edc530595c9371280151262400913a374e52a93d736988426e2"
+    },
+    {
+      "path": "apps/dashboard/src/AuthenticatedWorkspace.tsx",
+      "sha256": "3dec39219ac6d8680c292a95c38f673f9aa94381cc2e4ffe43970140e77b32ef"
+    },
+    {
+      "path": "apps/dashboard/src/V2Workspace.tsx",
+      "sha256": "dd172122d952b8087d49309d5e2c7d6782dc86b153d6eb5f9ddba961e5b02d28"
+    },
+    {
+      "path": "apps/dashboard/src/components/Actions.tsx",
+      "sha256": "aed0e96be1116bc40a65e6026af64cd53e778b3c0334dc826e7f5f5c1fe8c9e8"
+    },
+    {
+      "path": "apps/dashboard/src/components/Brand.tsx",
+      "sha256": "f74d280bd9bbf757134cf6bad67b4cac4c9a00d4df483483eeaa3af3a99a70f0"
+    },
+    {
+      "path": "apps/dashboard/src/components/Chart.test.tsx",
+      "sha256": "be7e714655b9ecdd6db6e978aa07914297c04fb1723a415a0ff82dcb3bccdaac"
+    },
+    {
+      "path": "apps/dashboard/src/components/Chart.tsx",
+      "sha256": "d07fc48c52026fdaee6a17fc8f639ff1d2f5c315b6cbab2c5ed34d34c85a1fce"
+    },
+    {
+      "path": "apps/dashboard/src/components/ChartBars.tsx",
+      "sha256": "ef2b8530faddd2527698737aac474c844fff76a8c6998e856565a0b6a358d9e9"
+    },
+    {
+      "path": "apps/dashboard/src/components/Enrollment.tsx",
+      "sha256": "c32b56aedb6f673be0ad7cefda371a70c05fabb3e0d8a9eb46bcd709348a02ac"
+    },
+    {
+      "path": "apps/dashboard/src/components/IncidentEvidence.tsx",
+      "sha256": "7d1c2951ee458300cc05a0471b84eaa3d63663806f199f140d44e70f310aa184"
+    },
+    {
+      "path": "apps/dashboard/src/components/LeaveGuard.tsx",
+      "sha256": "bed0cb8442a16af0703e0110407caec7340fbefce2623ca9d2898117314bebd9"
+    },
+    {
+      "path": "apps/dashboard/src/components/MemoryActivity.tsx",
+      "sha256": "8cb1c87637bf1831722cecf8ba3bc7678215d50cdf6829f6b28f1c43a2c5f568"
+    },
+    {
+      "path": "apps/dashboard/src/components/PageBoundary.tsx",
+      "sha256": "1c19a0143224271397dcabe9f58a5a508d24a09e2fa59ceafa72fec2f4fa7c4c"
+    },
+    {
+      "path": "apps/dashboard/src/components/ProcessGroups.tsx",
+      "sha256": "640fb977a0e76a36a0334b456cad9f74b724f5f9b7cc03a62e3ba821ece0c2e9"
+    },
+    {
+      "path": "apps/dashboard/src/components/ServiceHistory.test.ts",
+      "sha256": "b98aa970d6377f3d2f721b80427f98e703eb5f2a15dca8c3c9c317a0c9e75684"
+    },
+    {
+      "path": "apps/dashboard/src/components/ServiceHistory.tsx",
+      "sha256": "6a7058b135a3adae8342b13c2f6af3b0b699f7c247dcb35615421246854c623d"
+    },
+    {
+      "path": "apps/dashboard/src/components/ServiceResources.tsx",
+      "sha256": "01dd5d2b4414e4d6b3cf6ebcc6c3c4faa48efc71cd984716966dd9c3ee876dd8"
+    },
+    {
+      "path": "apps/dashboard/src/components/Shared.tsx",
+      "sha256": "491326abea35e39d3c89fa73d9094d53dda81151dfad2a8ebc2378f46e45dcdd"
+    },
+    {
+      "path": "apps/dashboard/src/components/SqmHistory.test.ts",
+      "sha256": "ad82317ad1402abf040d3c467adddac2ae2844f5236f5c00c91311af9adecca2"
+    },
+    {
+      "path": "apps/dashboard/src/components/SqmHistory.tsx",
+      "sha256": "1a97c7d052dfbc8aff4e3bd3ac2937082b063260f763310c30739e21fc31b371"
+    },
+    {
+      "path": "apps/dashboard/src/components/SystemDetail.tsx",
+      "sha256": "9df6bc9f3ba0386068c2f22951e6f7c4f3c8eb66fcfd1542734d35334dcc7a17"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2Alerts.tsx",
+      "sha256": "440ba9f6d910f84ec937331f8c3052fd76986323ee2095fd34b430cc83afc328"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2ClientNames.tsx",
+      "sha256": "1bed85a68344ca1ca320d880324e382490e89a2d35834ae7ea0f319c7ad253b1"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2CollectorDetail.tsx",
+      "sha256": "cb2bd15e6c71a22c7e51c9723be90c2b69b996bf5260d645b9ac25165517d3e6"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2Coverage.tsx",
+      "sha256": "52560c26c2e4142fa70e0240ac06ea43ee618d7bb62a73db4e5428b85e592ede"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2DailyUsage.tsx",
+      "sha256": "b6264e180aafed0631ba3627a85db275c6a72a5b36e8c2ab36d2dc6cc5c57af3"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2DeviceErase.tsx",
+      "sha256": "a6796d869754ce6f5a1b18bdf8d828605204d901115aef6489878de4cdbe0921"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2DeviceExport.tsx",
+      "sha256": "5e2898ff0d73c2e1c52a625aea310bcad3a5bd78d360eb27cdf54aea3f691752"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2Diagnostics.tsx",
+      "sha256": "e250cf3e4ec3884e5085c16b90c306dd01c07f3f4d8cf19aec50429022fde038"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2FirmwareCompare.tsx",
+      "sha256": "b0e65995828ff4e83b5ac8dc5b69a9b1825c765e99b0c724b708188d9e8984f9"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2History.tsx",
+      "sha256": "2ba87a2c069f9e9e77212aab0b228338629c3eb1395cb7b5a2230901a0fe81b2"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2HistoryErase.tsx",
+      "sha256": "d24000789f95bad1824696dda217b41ec03ff9198e4cec33ba93e642832ae81e"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2LegacyArchive.tsx",
+      "sha256": "8c5e92546a54cdfb8b996fd9fe1cd83e21f497ae0a52efd266faf98b237772e5"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2LogMessage.tsx",
+      "sha256": "a185ec38273d27cb07113fe4f143f4e02daef6df4c06769b6a85d776af07924f"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2LogSearch.tsx",
+      "sha256": "706c9c430f9b6c822bac75d3e628543b70b3c002e1537f38126b13968f9f938e"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2MonthlyUsage.tsx",
+      "sha256": "b9516d0094ce58a91eebf4b2ad404affd3bc0b1a31033f8ef31a785d3634dec3"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2NotificationSettings.tsx",
+      "sha256": "4678f8b1e0a106650d419210948696207e11e84c9c66ecf2c9013dc45f06d277"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2PackageInventory.tsx",
+      "sha256": "9ff480dc0444f7e6feccaf4f7356bc681253112682a1c4a9076f16294cbf5ff4"
+    },
+    {
+      "path": "apps/dashboard/src/components/V2SelectedHistory.tsx",
+      "sha256": "f10c130535dcfe8886799926e39a382c6b9156a9843a4cc2b56bda3e6105a4a6"
+    },
+    {
+      "path": "apps/dashboard/src/components/Workspace.tsx",
+      "sha256": "778435a45109b3b72d046f55be067353630611041a4ee789f6612d60919a4492"
+    },
+    {
+      "path": "apps/dashboard/src/components/empty.test.tsx",
+      "sha256": "e59610a0dfc2848135744eac46af9abbb52295bed8f914c5b9c9da9b2e0f3a72"
+    },
+    {
+      "path": "apps/dashboard/src/components/ui/primitives.tsx",
+      "sha256": "7d4f9e5a186420b7a0a7f9e335ab7815214a373fa1006f6b59962002f6273fec"
+    },
+    {
+      "path": "apps/dashboard/src/lib/async.ts",
+      "sha256": "33f6577756367e6603141ecc98ea4984b60ff41bb0d4f0b9f8e173bb398ad450"
+    },
+    {
+      "path": "apps/dashboard/src/lib/billing.ts",
+      "sha256": "2c2b4a7784b620dbea4e3a32871a0814a651e456488278a6b93cb39e19ac13b9"
+    },
+    {
+      "path": "apps/dashboard/src/lib/chartSeries.test.ts",
+      "sha256": "1f9284abc9b381a7c536815f492f5b2c3036ba737bb19a52ab4b444d90406fc2"
+    },
+    {
+      "path": "apps/dashboard/src/lib/chartSeries.ts",
+      "sha256": "771cc03be555b583c52fcaebc9d8077b65327589baa5dc79762ce5f8c3a91269"
+    },
+    {
+      "path": "apps/dashboard/src/lib/chartZoom.ts",
+      "sha256": "c97f9d7e79347eebfd9b273b3c6295e9ac76bcf72a3443e640da17dcf210de46"
+    },
+    {
+      "path": "apps/dashboard/src/lib/client.ts",
+      "sha256": "0d8d01e1725b98850f0b9db87310145edd30e814d9ba22f67d80752b51307b42"
+    },
+    {
+      "path": "apps/dashboard/src/lib/data.test.tsx",
+      "sha256": "5f0e2f4ffa9c2365730ae5dc2baa72f925155a62ce04c660c5cad046adc10d70"
+    },
+    {
+      "path": "apps/dashboard/src/lib/data.tsx",
+      "sha256": "1c9a796ea23a316f84d200222187790cdd7e266753cd7944cdca223ac3814861"
+    },
+    {
+      "path": "apps/dashboard/src/lib/model.test.ts",
+      "sha256": "53784cc25cee1c33bb6a3ba8bea789e6efed00265de420d9fac575d058551ec1"
+    },
+    {
+      "path": "apps/dashboard/src/lib/model.ts",
+      "sha256": "d5fb15171fd64e07e9f26b4da1ca74485f873a7b3814ac9bae2485dac4833bb7"
+    },
+    {
+      "path": "apps/dashboard/src/lib/query.ts",
+      "sha256": "50a433673791c3cd4d27a1abb8d5e8fda696f02a594d019f2388c659cb8997c3"
+    },
+    {
+      "path": "apps/dashboard/src/lib/sectionId.ts",
+      "sha256": "1d60f05bd09b3c9d1cb23a61e85920c753eeeccc68c15bb360e3d9df4b9c9459"
+    },
+    {
+      "path": "apps/dashboard/src/lib/sparse-history.ts",
+      "sha256": "be0cfbec8038431ca75b1be5e927eb69d48b10bf6d2d19b805d9e6da977d8a04"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-archive.ts",
+      "sha256": "07dedef757140a7ed8d8248d314593b90c9977d97d378049260d3c4ca62d7bf0"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-boot-comparison.ts",
+      "sha256": "afcb8edab2e00f310aaf33d10d879b9f4ebbf39df4a97a058335d406f06ee95d"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-cutover.ts",
+      "sha256": "8aa214edc44f3b616b23c5836e803a13f4bf04591d553a9199a04680b57ca733"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-device-export.ts",
+      "sha256": "e1e283b6bd217045ba85f3a96bc742cf6c32e3a6fce7b303cbafdb43b5c274d5"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-export.ts",
+      "sha256": "606fc64810aa2eae0bad965e8813b6fcfea3b7308b5d42f79b8ebaecc9b7357e"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-format.ts",
+      "sha256": "d726f4612b1426de22c0ca039a2254920aa07767e6aae6aba5ec15b8b0ca7987"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-history-cache.ts",
+      "sha256": "1dd4cda54bbc5005264746932a1178d941b427a5fbb070c869efe1dfc398c0cc"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-history-range.ts",
+      "sha256": "982e1a8b199a93b90edb28b5d4ec17ba5049ff298aea69d866c1f0b52312dc44"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-live.ts",
+      "sha256": "2723ec13f4aaf82fa614ad3113a945671b9675799c21d1f607a404c6606462e4"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-log-search.ts",
+      "sha256": "3cf41cb3d12d157097677651c25cb275b24600d43abde6b149665e37a215f617"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-timezone.tsx",
+      "sha256": "227c81aacc92fb35c8dc84d461f2474103429fc61ff3143dd0a07330daf50a90"
+    },
+    {
+      "path": "apps/dashboard/src/lib/v2-view-intent.ts",
+      "sha256": "45960f8b99fe43cd7add3c5aa8b77dd60a4df8186265d77c2012cba1335ce925"
+    },
+    {
+      "path": "apps/dashboard/src/main.tsx",
+      "sha256": "021982aade8d3f8bf37e85971320958a699c3bbf1856aab8fafe809ad1883b04"
+    },
+    {
+      "path": "apps/dashboard/src/pages/Overview.tsx",
+      "sha256": "564bc8f77602c0561ad69be4b80654d1918dbb08a6d68c087f0a4fd1e10c2062"
+    },
+    {
+      "path": "apps/dashboard/src/pages/Records.test.tsx",
+      "sha256": "1f3f971d24e476c10b4114a2b25f34722ef7a05393530e44455b9f6db48f7f1e"
+    },
+    {
+      "path": "apps/dashboard/src/pages/Records.tsx",
+      "sha256": "3f9ed80c43dc91c254beb2b39cbdfa30c4fbba9b919d79549e02d613bd1ea3a4"
+    },
+    {
+      "path": "apps/dashboard/src/pages/Settings.test.tsx",
+      "sha256": "9033414175b0e9612e3bf3337bca9b014c01f268f141229e5ee78d9192453a6c"
+    },
+    {
+      "path": "apps/dashboard/src/pages/Settings.tsx",
+      "sha256": "6fb783515880f1445af5ba7b67c35f8fb6b7e03c1f5c3c91bd236b0083d4a1c0"
+    },
+    {
+      "path": "apps/dashboard/src/pages/Telemetry.test.tsx",
+      "sha256": "55480bc12b0915ba7062bc048a7d7cf3a7a02e3306a288045f008990a3637a9e"
+    },
+    {
+      "path": "apps/dashboard/src/pages/Telemetry.tsx",
+      "sha256": "8317c9163f8d302c0d1b4a694795b5610379dc1079c4c8b739f2e7eb491996f2"
+    },
+    {
+      "path": "apps/dashboard/src/styles.css",
+      "sha256": "cc948fb7cec2bb4879c45421fcf833dddd5207825882712b86b199a37110cb41"
+    },
+    {
+      "path": "apps/dashboard/src/test-setup.ts",
+      "sha256": "32b61fe08ce68763f78643efdc7d45f5f977153632890896a63948c373a2002f"
+    },
+    {
+      "path": "apps/dashboard/src/v2-accessibility.css",
+      "sha256": "ec17c38eaf96bffabdd0b5939da00834536c1abd0fa8473baa77c0289346b2a8"
+    },
+    {
+      "path": "apps/dashboard/tsconfig.json",
+      "sha256": "1ec3d615599f7eabe2719fec50f5bdab523fc9f848dc12f9287bb040a8b9d09f"
+    },
+    {
+      "path": "apps/dashboard/vite.config.ts",
+      "sha256": "6c0d8e56e759180d01e1707a122a1c60e4fa5e6a0b15572ecdedc37b511cc02d"
+    },
+    {
+      "path": "apps/dashboard/vitest.config.ts",
+      "sha256": "1798c68839a9088da7928181275de7f09af7244dbeea8f7c8b709c7dd77d3f73"
+    },
+    {
+      "path": "package.json",
+      "sha256": "367fd8a157573cfc6c10cf1c0df943e33427a1e9fe5bf78956772e9c87cb0893"
+    },
+    {
+      "path": "packages/shared/package.json",
+      "sha256": "2a7336bfd011b5b542597ff850dafcb964ffded8a472973cf24cd2fc5d96eae9"
+    },
+    {
+      "path": "packages/shared/src/index.ts",
+      "sha256": "f9d58cba0221c654bf2d1d5371d1674d773410698512a088461d61245458e1ea"
+    },
+    {
+      "path": "packages/shared/src/v2/alerts.ts",
+      "sha256": "003ca89a735ed966203bd5236d810361d888cd9ab6fc9dd2f83fe85f518cd54c"
+    },
+    {
+      "path": "packages/shared/src/v2/archive.ts",
+      "sha256": "d4faa0beea686dd739d46aa511083b9a21dcba64a20cfd63440d93440af54bee"
+    },
+    {
+      "path": "packages/shared/src/v2/billing.ts",
+      "sha256": "2420fdfc6af2128bf9551bcdf965bc2fa8676c786fd938362a366c64f354656d"
+    },
+    {
+      "path": "packages/shared/src/v2/collector-detail.ts",
+      "sha256": "4bf85c159131446aa81c85d0d321522c87407322401a92c1e9c09730cc515dfd"
+    },
+    {
+      "path": "packages/shared/src/v2/coverage.ts",
+      "sha256": "bb233151eda341da740049b666c0811beef015ce7cc897221140e23c3e6f70b7"
+    },
+    {
+      "path": "packages/shared/src/v2/diagnostics.ts",
+      "sha256": "30a3c3f39ed0b284314fde66e191a068c91085c167708ab84a12b0aeb6aa92d4"
+    },
+    {
+      "path": "packages/shared/src/v2/labels.ts",
+      "sha256": "4035c00b919fc3e8c19f504ea31803727badb2a2c35455714ebd21660da4a7c8"
+    },
+    {
+      "path": "packages/shared/src/v2/overview.ts",
+      "sha256": "b98b9dfce58dd0755a22847949185909d09555fa984661460fad6b7e4dc782cd"
+    },
+    {
+      "path": "packages/shared/src/v2/scheduler.ts",
+      "sha256": "950d6cc8278795f14930076a1e48dc6091f196d872534371b138fc4ae35f7a53"
+    },
+    {
+      "path": "packages/shared/src/v2/selected-history.ts",
+      "sha256": "10da66548acb4adbc633252335cb456f1058367a93cc880e91276cff7b65b9a8"
+    },
+    {
+      "path": "packages/shared/src/v2/streams.ts",
+      "sha256": "d6d276b464046200229a5837b30963fcac0f9cf5629885675c830ad199428a95"
+    },
+    {
+      "path": "packages/shared/src/v2/wire.ts",
+      "sha256": "92ff59c7d964d4409dfce4f133af94dd60c0166b89d19f62626ed6a7c402caa5"
+    },
+    {
+      "path": "packages/shared/tsconfig.json",
+      "sha256": "2d6c75647ab0afdea4a8ffe4b24662a852347500729b43fa7a910e4ee4a3f706"
+    },
+    {
+      "path": "pnpm-workspace.yaml",
+      "sha256": "01fd2331798259a0a4d843f1a8e239530bf7b2774d8610d89eee695bd7c5c696"
+    },
+    {
+      "path": "tests/browser/action-feedback.spec.ts",
+      "sha256": "83ec65a46bfa54baaf31bc015df9bb9a3e0bf0be4e25de7f3f7577639e9f6eae"
+    },
+    {
+      "path": "tests/browser/dashboard.spec.ts",
+      "sha256": "0a81f86a52e3c550f2f6ba8a3bd88fcf6f34b4266244946e475086216d762132"
+    },
+    {
+      "path": "tests/browser/playwright.config.ts",
+      "sha256": "4145de6883593c764aff1069e235edecd7598df258e243b9cfede72bace30fec"
+    },
+    {
+      "path": "tsconfig.base.json",
+      "sha256": "ad82df59fd91518ff18bbe96785d3a00eb9b3a0341df1a256ae42b04f10aef24"
+    }
+  ]
+}
