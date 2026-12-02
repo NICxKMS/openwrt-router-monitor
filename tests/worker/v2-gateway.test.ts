@@ -226,6 +226,19 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
  }finally{await db.close();}
 });
 
+// Match the complete actual SQL result, not a success-shaped placeholder.
+const billingTotals={rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0',
+ rx_possible_additional:null,tx_possible_additional:null,
+ unallocated_all_retained:{rx_bytes:null,tx_bytes:null}};
+function monthlyReply(overrides:Record<string,unknown>={}){
+ return {mode:'billing_cycle',scope:'combined',policy_scope:'combined',
+  start_date:'2026-11-08',end_date:'2026-12-08',previous_start_date:'2026-10-08',
+  start_at:'2026-11-07T18:30:00Z',end_at:'2026-12-07T18:30:00Z',
+  previous_start_at:'2026-10-07T18:30:00Z',timezone:'Asia/Kolkata',
+  billing_start_day:8,policy_revision:'1',policy_effective_at:'2026-11-01T00:00:00Z',
+  reference:'2026-12-02T00:00:00Z',computed_at:'2026-12-02T00:00:00Z',
+  quota_gb:null,current:billingTotals,previous:billingTotals,...overrides};
+}
 it('reads monthly views with the owner JWT and writes policy only after authenticating owner',async()=>{
  const jwt='fixture.owner.session.jwt';
  const owner='00000000-0000-4000-8000-000000000099';
@@ -240,11 +253,12 @@ it('reads monthly views with the owner JWT and writes policy only after authenti
   if(String(url).endsWith('/monthly_usage_summary')){
    expect(h.get('Authorization')).toBe('Bearer '+jwt);
    expect(args).toEqual({p_device:device,p_mode:'billing_cycle',p_revision:'1'});
+   return Response.json(monthlyReply());
   }else{
    expect(h.get('Authorization')).toBeNull();
    expect(args).toEqual({p_owner:owner,p_device:device,p_expected:'1',p_day:8,p_zone:'Asia/Kolkata'});
+   return Response.json({revision:'2',scope:'combined',start_day:8,timezone:'Asia/Kolkata',effective_at:'2026-12-02T00:00:00Z'});
   }
-  return Response.json({ok:true});
  });
  const app=createApp(f);
  const path='https://router.nicx.me/api/v2/devices/'+device;
@@ -365,7 +379,7 @@ it('restricts uplink billing scope to known roles and forwards it under the owne
   expect(String(url)).toMatch(/monthly_usage_summary$/);
   expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+jwt);
   expect(JSON.parse(String(init?.body))).toEqual({p_device:device,p_mode:'calendar_month',p_scope:'usbwan'});
-  return Response.json({scope:'usbwan'});
+  return Response.json(monthlyReply({mode:'calendar_month',scope:'usbwan'}));
  });
  const app=createApp(f);
  const get=(scope:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/devices/'+device+'/monthly-usage?mode=calendar_month&scope='+scope,{headers:{Authorization:'Bearer '+jwt}}),env);
@@ -413,7 +427,7 @@ it('authenticates and routes independent uplink policy edits without accepting a
   if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
   expect(new Headers(init?.headers).get('Authorization')).toBeNull();
   expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_expected:'3',p_day:25,p_zone:'UTC',p_quota_gb:75,p_scope:'usbwan'});
-  return Response.json({revision:'4',scope:'usbwan'});
+  return Response.json({revision:'4',scope:'usbwan',start_day:25,timezone:'UTC',effective_at:'2026-12-02T00:00:00Z'});
  });
  const app=createApp(f),path='https://router.nicx.me/api/v2/devices/'+device+'/billing-policy';
  const put=(scope:string)=>app.fetch(new Request(path,{method:'PUT',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},body:JSON.stringify({scope,expected_revision:'3',start_day:25,timezone:'UTC',quota_gb:75})}),env);
@@ -469,4 +483,39 @@ it('owner-only label changes use exact scoped CAS and reject raw MACs, device to
  expect(await (await send('/name','PATCH',{expected:'Old',name:' New '})).json()).toEqual({device_id:device,name:'New'});
  expect(await (await send('/client-names/'+client,'PUT',{expected:'Laptop',name:null})).json()).toEqual({device_id:device,client_id:client,name:null});
  invalid=true;expect((await send('/name','PATCH',{expected:'Old',name:'New'})).status).toBe(503);
+});
+
+
+it('rejects mismatched monthly billing scope, mode, revision, reference and inherited quota',async()=>{
+ const jwt='fixture.owner.session.jwt',path='https://router.nicx.me/api/v2/devices/'+device;
+ const query='?mode=billing_cycle&scope=usbwan&revision=1&reference=2026-12-02T05%3A30%3A00%2B05%3A30';
+ const valid=monthlyReply({scope:'usbwan'});
+ let reply:unknown=valid;
+ const app=createApp(async()=>Response.json(reply));
+ const get=()=>app.fetch(new Request(path+'/monthly-usage'+query,{headers:{Authorization:'Bearer '+jwt}}),env);
+ const r=await get();expect(r.status).toBe(200);
+ expect(await r.json()).toEqual(valid); // preserve exact bytes and SQL provenance
+ for(const bad of [
+  {...valid,scope:'combined'},{...valid,mode:'calendar_month'},
+  {...valid,policy_revision:'2'},{...valid,reference:'2026-12-02T00:00:01Z'},
+  {...valid,policy_effective_at:null},{...valid,quota_gb:100},
+  {...valid,current:{...billingTotals,rx_bytes_exact:9007199254740992}},
+  {ok:true},
+ ]){reply=bad;expect((await get()).status).toBe(503);}
+});
+
+it('rejects substituted or stale billing policy replies while allowing exact idempotent CAS',async()=>{
+ const jwt='fixture.owner.session.jwt',owner='00000000-0000-4000-8000-000000000099';
+ const valid={revision:'3',scope:'usbwan',start_day:25,timezone:'UTC',effective_at:'2026-12-02T00:00:00Z'};
+ let reply:unknown=valid;
+ const app=createApp(async url=>Response.json(String(url).endsWith('/auth/v1/user')?{id:owner}:reply));
+ const put=()=>app.fetch(new Request('https://router.nicx.me/api/v2/devices/'+device+'/billing-policy',{
+  method:'PUT',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},
+  body:JSON.stringify({scope:'usbwan',expected_revision:'3',start_day:25,timezone:'UTC'}),
+ }),env);
+ expect((await put()).status).toBe(200);
+ for(const bad of [{...valid,scope:'combined'},{...valid,revision:'2'},{...valid,start_day:24},
+  {...valid,timezone:'Asia/Kolkata'},{...valid,effective_at:null},{ok:true}]){
+  reply=bad;expect((await put()).status).toBe(503);
+ }
 });
