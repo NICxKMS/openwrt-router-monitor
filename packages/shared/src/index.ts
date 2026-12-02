@@ -77,7 +77,15 @@ export const sampleSchema = z.object({
   temp_c:z.number().finite().min(-50).max(200).nullable(),
   rx_bytes_delta:safeInt.nullable(),tx_bytes_delta:safeInt.nullable(),elapsed_s:duration,
   interfaces:z.array(interfaceSchema).max(32).optional(),detail:jsonObject.optional(),
-}).strict();
+}).strict().superRefine((sample,ctx)=>{
+  const info=sample.detail?.meminfo;
+  if(!info||typeof info!=='object'||Array.isArray(info)||!Object.hasOwn(info,'_from_sample_columns'))return;
+  const marker=info as Record<string,unknown>;
+  const gauges=[sample.mem_total_kb,sample.mem_available_kb,sample.mem_free_kb,sample.cached_kb,sample.slab_kb,sample.sreclaimable_kb,sample.sunreclaim_kb];
+  if(Object.keys(marker).length!==1||marker._from_sample_columns!==true||gauges.some(v=>v===null||v===undefined)){
+    ctx.addIssue({code:'custom',path:['detail','meminfo'],message:'Compact memory observation requires all seven numeric gauges'});
+  }
+});
 export const logSchema = z.object({seq:safeInt,uptime_s:z.number().finite().nonnegative().max(1e10),observed_at:timestamp,severity:z.number().int().min(0).max(7),service:z.string().min(1).max(64),message:z.string().max(1024),count:z.number().int().min(1).max(100000),first_at:timestamp.optional(),last_at:timestamp.optional()}).strict();
 export const batchSchema = z.object({schema_version:z.literal(1),device_id:uuid,boot_id:uuid,batch_id:uuid,sent_at:timestamp,clock_synced:z.boolean(),samples:z.array(sampleSchema).max(12),logs:z.array(logSchema).max(100),inventory:jsonObject.optional(),diagnostics:jsonObject.optional(),dropped_samples:safeInt.optional()}).strict().superRefine((value,ctx)=>{
   for (const key of ['samples','logs'] as const) {
@@ -131,5 +139,11 @@ export function selectResolution(seconds:number,ageSeconds=seconds,rawDays=3):nu
 export function estimateUsage(input:{routers:number;sampleInterval:number;uploadInterval:number;rawDays:number;rowBytes:number;viewers:number}) {
   const effectiveUploadInterval=Math.min(input.uploadInterval,input.sampleInterval*10);
   const requestsPerDay=Math.ceil(86400/effectiveUploadInterval)*input.routers;
-  return {estimated:true,effectiveUploadInterval,requestsPerDay,requestsPerMonth:requestsPerDay*30,rawDatabaseBytes:Math.ceil(86400/input.sampleInterval)*input.routers*input.rawDays*input.rowBytes,realtimeMessagesPerMonth:requestsPerDay*30*input.viewers,workerDailyLimit:100000,databaseLimitBytes:500_000_000,storageLimitBytes:1_000_000_000};
+  const samplesPerDay=Math.ceil(86400/input.sampleInterval);
+  const retainedRowsPerRouter=Math.min(30000,Math.ceil(86400*input.rawDays/input.sampleInterval));
+  return {estimated:true,effectiveUploadInterval,requestsPerDay,requestsPerMonth:requestsPerDay*30,
+    samplesPerDayPerRouter:samplesPerDay,retainedRowsPerRouter,rawCoverageDays:retainedRowsPerRouter*input.sampleInterval/86400,
+    rawDatabaseBytes:retainedRowsPerRouter*input.routers*input.rowBytes,
+    monthlyRawRowBytes:samplesPerDay*input.routers*30*input.rowBytes,
+    realtimeMessagesPerMonth:requestsPerDay*30*input.viewers,workerDailyLimit:100000,databaseLimitBytes:500_000_000,storageLimitBytes:1_000_000_000};
 }

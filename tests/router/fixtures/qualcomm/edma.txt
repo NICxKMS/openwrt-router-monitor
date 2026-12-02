@@ -1,0 +1,319 @@
+--- rx_ring_stats ---
+________________________________________________________________________________
+
+<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< EDMA_RX >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+________________________________________________________________________________
+
+
+#EDMA RX descriptor rings stats:
+
+		EDMA RX descriptor 20 ring stats:
+		 rxdesc[20]:src_port_inval = 0
+		 rxdesc[20]:src_port_inval_type = 0
+		 rxdesc[20]:src_port_inval_netdev = 0
+
+		EDMA RX descriptor 21 ring stats:
+		 rxdesc[21]:src_port_inval = 0
+		 rxdesc[21]:src_port_inval_type = 0
+		 rxdesc[21]:src_port_inval_netdev = 0
+
+		EDMA RX descriptor 22 ring stats:
+		 rxdesc[22]:src_port_inval = 0
+		 rxdesc[22]:src_port_inval_type = 0
+		 rxdesc[22]:src_port_inval_netdev = 0
+
+		EDMA RX descriptor 23 ring stats:
+		 rxdesc[23]:src_port_inval = 0
+		 rxdesc[23]:src_port_inval_type = 0
+		 rxdesc[23]:src_port_inval_netdev = 0
+
+
+#EDMA RX fill rings stats:
+
+		EDMA RX fill 4 ring stats:
+		 rxfill[4]:alloc_failed = 0
+		 rxfill[4]:page_alloc_failed = 0
+
+		EDMA RX fill 5 ring stats:
+		 rxfill[5]:alloc_failed = 0
+		 rxfill[5]:page_alloc_failed = 0
+
+		EDMA RX fill 6 ring stats:
+		 rxfill[6]:alloc_failed = 0
+		 rxfill[6]:page_alloc_failed = 0
+
+		EDMA RX fill 7 ring stats:
+		 rxfill[7]:alloc_failed = 0
+		 rxfill[7]:page_alloc_failed = 0
+
+
+--- tx_ring_stats ---
+________________________________________________________________________________
+
+<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< EDMA_TX >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+________________________________________________________________________________
+
+
+#EDMA TX complete rings stats:
+
+		EDMA TX complete 8 ring stats:
+		 txcmpl[8]:invalid_buffer = 0
+		 txcmpl[8]:errors = 0
+		 txcmpl[8]:desc_with_more_bit = 68508
+		 txcmpl[8]:no_pending_desc = 0
+
+		EDMA TX complete 9 ring stats:
+		 txcmpl[9]:invalid_buffer = 0
+		 txcmpl[9]:errors = 0
+		 txcmpl[9]:desc_with_more_bit = 26852
+		 txcmpl[9]:no_pending_desc = 0
+
+		EDMA TX complete 10 ring stats:
+		 txcmpl[10]:invalid_buffer = 0
+		 txcmpl[10]:errors = 0
+		 txcmpl[10]:desc_with_more_bit = 28925
+		 txcmpl[10]:no_pending_desc = 0
+
+		EDMA TX complete 11 ring stats:
+		 txcmpl[11]:invalid_buffer = 0
+		 txcmpl[11]:errors = 0
+		 txcmpl[11]:desc_with_more_bit = 26879
+		 txcmpl[11]:no_pending_desc = 0
+
+		EDMA TX complete 12 ring stats:
+		 txcmpl[12]:invalid_buffer = 0
+		 txcmpl[12]:errors = 0
+		 txcmpl[12]:desc_with_more_bit = 2254
+		 txcmpl[12]:no_pending_desc = 0
+
+		EDMA TX complete 13 ring stats:
+		 txcmpl[13]:invalid_buffer = 0
+		 txcmpl[13]:errors = 0
+		 txcmpl[13]:desc_with_more_bit = 665
+		 txcmpl[13]:no_pending_desc = 0
+
+		EDMA TX complete 14 ring stats:
+		 txcmpl[14]:invalid_buffer = 0
+		 txcmpl[14]:errors = 0
+		 txcmpl[14]:desc_with_more_bit = 436
+		 txcmpl[14]:no_pending_desc = 0
+
+		EDMA TX complete 15 ring stats:
+		 txcmpl[15]:invalid_buffer = 0
+		 txcmpl[15]:errors = 0
+		 txcmpl[15]:desc_with_more_bit = 536
+		 txcmpl[15]:no_pending_desc = 0
+
+		EDMA TX complete 16 ring stats:
+		 txcmpl[16]:invalid_buffer = 0
+		 txcmpl[16]:errors = 0
+		 txcmpl[16]:desc_with_more_bit = 0
+		 txcmpl[16]:no_pending_desc = 0
+
+		EDMA TX complete 17 ring stats:
+		 txcmpl[17]:invalid_buffer = 0
+		 txcmpl[17]:errors = 0
+		 txcmpl[17]:desc_with_more_bit = 0
+		 txcmpl[17]:no_pending_desc = 0
+
+		EDMA TX complete 18 ring stats:
+		 txcmpl[18]:invalid_buffer = 0
+		 txcmpl[18]:errors = 0
+		 txcmpl[18]:desc_with_more_bit = 0
+		 txcmpl[18]:no_pending_desc = 0
+
+		EDMA TX complete 19 ring stats:
+		 txcmpl[19]:invalid_buffer = 0
+		 txcmpl[19]:errors = 0
+		 txcmpl[19]:desc_with_more_bit = 0
+		 txcmpl[19]:no_pending_desc = 0
+
+		EDMA TX complete 20 ring stats:
+		 txcmpl[20]:invalid_buffer = 0
+		 txcmpl[20]:errors = 0
+		 txcmpl[20]:desc_with_more_bit = 0
+		 txcmpl[20]:no_pending_desc = 0
+
+		EDMA TX complete 21 ring stats:
+		 txcmpl[21]:invalid_buffer = 0
+		 txcmpl[21]:errors = 0
+		 txcmpl[21]:desc_with_more_bit = 0
+		 txcmpl[21]:no_pending_desc = 0
+
+		EDMA TX complete 22 ring stats:
+		 txcmpl[22]:invalid_buffer = 0
+		 txcmpl[22]:errors = 0
+		 txcmpl[22]:desc_with_more_bit = 0
+		 txcmpl[22]:no_pending_desc = 0
+
+		EDMA TX complete 23 ring stats:
+		 txcmpl[23]:invalid_buffer = 0
+		 txcmpl[23]:errors = 0
+		 txcmpl[23]:desc_with_more_bit = 0
+		 txcmpl[23]:no_pending_desc = 0
+
+		EDMA TX complete 24 ring stats:
+		 txcmpl[24]:invalid_buffer = 0
+		 txcmpl[24]:errors = 0
+		 txcmpl[24]:desc_with_more_bit = 0
+		 txcmpl[24]:no_pending_desc = 0
+
+		EDMA TX complete 25 ring stats:
+		 txcmpl[25]:invalid_buffer = 0
+		 txcmpl[25]:errors = 0
+		 txcmpl[25]:desc_with_more_bit = 0
+		 txcmpl[25]:no_pending_desc = 0
+
+		EDMA TX complete 26 ring stats:
+		 txcmpl[26]:invalid_buffer = 0
+		 txcmpl[26]:errors = 0
+		 txcmpl[26]:desc_with_more_bit = 0
+		 txcmpl[26]:no_pending_desc = 0
+
+		EDMA TX complete 27 ring stats:
+		 txcmpl[27]:invalid_buffer = 0
+		 txcmpl[27]:errors = 0
+		 txcmpl[27]:desc_with_more_bit = 0
+		 txcmpl[27]:no_pending_desc = 0
+
+		EDMA TX complete 28 ring stats:
+		 txcmpl[28]:invalid_buffer = 0
+		 txcmpl[28]:errors = 0
+		 txcmpl[28]:desc_with_more_bit = 0
+		 txcmpl[28]:no_pending_desc = 0
+
+		EDMA TX complete 29 ring stats:
+		 txcmpl[29]:invalid_buffer = 0
+		 txcmpl[29]:errors = 0
+		 txcmpl[29]:desc_with_more_bit = 0
+		 txcmpl[29]:no_pending_desc = 0
+
+		EDMA TX complete 30 ring stats:
+		 txcmpl[30]:invalid_buffer = 0
+		 txcmpl[30]:errors = 0
+		 txcmpl[30]:desc_with_more_bit = 0
+		 txcmpl[30]:no_pending_desc = 0
+
+		EDMA TX complete 31 ring stats:
+		 txcmpl[31]:invalid_buffer = 0
+		 txcmpl[31]:errors = 0
+		 txcmpl[31]:desc_with_more_bit = 0
+		 txcmpl[31]:no_pending_desc = 0
+
+
+#EDMA TX descriptor rings stats:
+
+		EDMA TX descriptor 8 ring stats:
+		 txdesc[8]:no_desc_avail = 0
+		 txdesc[8]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 9 ring stats:
+		 txdesc[9]:no_desc_avail = 0
+		 txdesc[9]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 10 ring stats:
+		 txdesc[10]:no_desc_avail = 0
+		 txdesc[10]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 11 ring stats:
+		 txdesc[11]:no_desc_avail = 0
+		 txdesc[11]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 12 ring stats:
+		 txdesc[12]:no_desc_avail = 0
+		 txdesc[12]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 13 ring stats:
+		 txdesc[13]:no_desc_avail = 0
+		 txdesc[13]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 14 ring stats:
+		 txdesc[14]:no_desc_avail = 0
+		 txdesc[14]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 15 ring stats:
+		 txdesc[15]:no_desc_avail = 0
+		 txdesc[15]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 16 ring stats:
+		 txdesc[16]:no_desc_avail = 0
+		 txdesc[16]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 17 ring stats:
+		 txdesc[17]:no_desc_avail = 0
+		 txdesc[17]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 18 ring stats:
+		 txdesc[18]:no_desc_avail = 0
+		 txdesc[18]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 19 ring stats:
+		 txdesc[19]:no_desc_avail = 0
+		 txdesc[19]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 20 ring stats:
+		 txdesc[20]:no_desc_avail = 0
+		 txdesc[20]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 21 ring stats:
+		 txdesc[21]:no_desc_avail = 0
+		 txdesc[21]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 22 ring stats:
+		 txdesc[22]:no_desc_avail = 0
+		 txdesc[22]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 23 ring stats:
+		 txdesc[23]:no_desc_avail = 0
+		 txdesc[23]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 24 ring stats:
+		 txdesc[24]:no_desc_avail = 0
+		 txdesc[24]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 25 ring stats:
+		 txdesc[25]:no_desc_avail = 0
+		 txdesc[25]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 26 ring stats:
+		 txdesc[26]:no_desc_avail = 0
+		 txdesc[26]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 27 ring stats:
+		 txdesc[27]:no_desc_avail = 0
+		 txdesc[27]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 28 ring stats:
+		 txdesc[28]:no_desc_avail = 0
+		 txdesc[28]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 29 ring stats:
+		 txdesc[29]:no_desc_avail = 0
+		 txdesc[29]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 30 ring stats:
+		 txdesc[30]:no_desc_avail = 0
+		 txdesc[30]:tso_max_seg_exceed = 0
+
+		EDMA TX descriptor 31 ring stats:
+		 txdesc[31]:no_desc_avail = 0
+		 txdesc[31]:tso_max_seg_exceed = 0
+
+
+--- err_stats ---
+________________________________________________________________________________
+
+<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< EDMA_ERR >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+________________________________________________________________________________
+
+
+#EDMA error stats:
+
+		 axi read error = 0
+		 axi write error = 0
+		 Rx descriptor fifo full = 0
+		 Rx buffer size error = 0
+		 Tx SRAM full = 0
+		 Tx data length error = 0
+		 Tx timeout = 0
+		 Tx completion buffer full = 0

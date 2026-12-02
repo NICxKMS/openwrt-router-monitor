@@ -4,6 +4,17 @@ import { batchSchema, configSchema, counterDelta, jsonStorageBytes, redact, sani
 const sample = { seq:1,uptime_s:10,observed_at:null,cpu_pct:null,load1:0.2,mem_total_kb:400000,mem_available_kb:200000,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null };
 const batch = {schema_version:1,device_id:'00000000-0000-4000-8000-000000000001',boot_id:'00000000-0000-4000-8000-000000000002',batch_id:'00000000-0000-4000-8000-000000000003',sent_at:null,clock_synced:false,samples:[sample],logs:[]};
 describe('telemetry wire validation', () => {
+  it('validates complete compact memory observations without changing legacy objects',()=>{
+    const full={...sample,mem_free_kb:0,cached_kb:200,slab_kb:300,sreclaimable_kb:100,sunreclaim_kb:200};
+    const marker={_from_sample_columns:true};
+    const check=(row:unknown)=>batchSchema.safeParse({...batch,samples:[row]}).success;
+    expect(check({...full,detail:{meminfo:marker}})).toBe(true);
+    expect(check({...sample,detail:{meminfo:marker}})).toBe(false);
+    expect(check({...full,mem_available_kb:null,detail:{meminfo:marker}})).toBe(false);
+    expect(check({...full,detail:{meminfo:{...marker,cached_kb:7}}})).toBe(false);
+    expect(check({...full,detail:{meminfo:{_from_sample_columns:false}}})).toBe(false);
+    expect(check({...sample,detail:{meminfo:{mem_available_kb:null}}})).toBe(true);
+  });
   it('preserves unavailable values and accepts unsynchronized clock', () => expect(batchSchema.parse(batch).samples[0].cpu_pct).toBeNull());
   it('rejects expensive and unknown remote controls', () => {expect(configSchema.safeParse({sample_interval:0}).success).toBe(false);expect(configSchema.safeParse({command:'reboot'}).success).toBe(false);});
   it('rejects invalid ranges and unbounded detail', () => {expect(batchSchema.safeParse({...batch,samples:[{...sample,cpu_pct:101}]}).success).toBe(false);expect(batchSchema.safeParse({...batch,diagnostics:{value:'x'.repeat(20000)}}).success).toBe(false);});
@@ -38,6 +49,13 @@ describe('telemetry semantics', () => {
     expect(redact('detail password=plain api_key="two words" action=keep')).toBe('detail password=[redacted] api_key=[redacted] action=keep');
   });
   it('escapes spreadsheet formulas and quotes', () => expect(csv([['=1+1','a"b']])).toBe('"\'=1+1","a""b"\r\n'));
+  it('caps retained raw rows per router and distinguishes monthly writes from storage',()=>{
+    const result=estimateUsage({routers:2,sampleInterval:10,uploadInterval:60,rawDays:7,rowBytes:2000,viewers:1});
+    expect(result.retainedRowsPerRouter).toBe(30000);
+    expect(result.rawDatabaseBytes).toBe(120000000);
+    expect(result.monthlyRawRowBytes).toBe(1036800000);
+    expect(result.rawCoverageDays).toBeCloseTo(3.4722);
+  });
   it('chooses age-aware bounded history like the database and labels cost estimates', () => {expect(selectResolution(30*86400)).toBe(3600);expect(selectResolution(1800,60*86400)).toBe(900);expect(selectResolution(3600)).toBe(10);expect(estimateUsage({routers:1,sampleInterval:10,uploadInterval:30,rawDays:3,rowBytes:600,viewers:1}).requestsPerDay).toBe(2880);});
 });
 

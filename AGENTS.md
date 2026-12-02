@@ -19,7 +19,7 @@ Scope: this repository. It owns the router monitoring packages and web applicati
 - Keep common gauges typed and extended diagnostics sparse JSON. Publish only device_latest through Realtime.
 - All privileged database functions are service_role-only, fixed search_path, and use atomic transactions. Every user-visible relation has RLS.
 - Credentials: random 256-bit bearer tokens, SHA-256 hashes in PostgreSQL, short-lived one-use enrollment, explicit revocation/rotation. Never log tokens.
-- Runtime state and bounded queues are /tmp only. Reading diagnostic files must use allowlists, size limits and timeouts; never write debugfs settings.
+- Follow the pinned [firmware observability contract](docs/collectors.md#jidu6111-observability-integration); never activate firmware memory-accounting markers, controllers, diagnostic sysctls or counter resets. Runtime state and bounded queues are /tmp only. Reading diagnostic files must use allowlists, size limits and timeouts; never write debugfs settings.
 - Tests must distinguish fixture simulation, host measurements and actual-router evidence. Do not claim deployment or device benchmarks without evidence.
 - Use docs/implementation-checklist.md and docs/decisions.md for progress and design decisions. Update actual limitations as features are implemented.
 - Validation: pnpm test, pnpm typecheck, pnpm build, Python unittest for shell fixtures, PostgreSQL integration harness, and router benchmark on hardware when available.

@@ -24,3 +24,57 @@ Compact industrial instrument panel: slate/navy, cyan data accents, amber warnin
 ## Deep system telemetry
 
 The agent uses existing sparse detail records for the RAM ledger, allocator reports and CPU breakdown. Its sysfs and procfs readers are bounded. Keeping firmware-reserved RAM and overlapping diagnostic views separate from Linux-managed accounting makes both discrepancies visible. Cloud schemas and router enrollment stay compatible.
+
+## Historical observation statistics
+
+History and incremental history expose the per-gauge valid counts and extrema
+already retained by the rollups. The dashboard combines means by valid sample
+count and uses original extrema rather than extrema of bucket averages. Missing
+counts in older API responses produce an explicitly labeled equal-point mean,
+not estimated sample weights. These are observation-weighted summaries, not
+wall-clock-weighted averages. Instantaneous memory and temperature readings do
+not measure a time interval; legacy CPU rollups lack verified CPU measurement
+durations. Newly timed rollups retain interval statistics when all valid CPU
+observations have validated durations (see below). Do not substitute network
+counter elapsed time for CPU coverage or infer missing periods.
+
+### Initial raw-only CPU interval design (superseded below)
+
+The initial design exposed `cpu_window_s` through history, extracted from
+the existing CPU detail only when the aggregate gauge exists and both duration
+and observation uptime are JSON numbers, duration is 0.001–3600 seconds and
+CPU uptime is between that duration and the sample uptime. In that initial
+design, rollups and tail reads returned null and the UI required valid raw
+durations. The long-term design below supersedes that limitation: both history
+and incremental history can return a duration and interval mean for fully
+timed rollups; legacy or incompletely timed buckets remain unknown. Neither
+design substitutes network elapsed time or backfills missing intervals. This is an average of measured
+interval values, not a wall-clock-coverage estimate or exact tick-weighted
+reconstruction. Intervals may overlap or cross the window boundary, and
+unobserved periods are not imputed. The one-hour limit is a conservative
+validation bound, not an assumed collection cadence.
+
+### Long-term CPU interval statistic
+
+The earlier raw-only design is extended by two nullable doubles in existing
+minute/15-minute/hour/day rollups: duration sum and CPU-percent-seconds sum.
+The existing batched ingestion upsert populates these once for accepted raw
+samples; raw JSON duration is validated once per sample before fan-out. A
+bucket with any valid CPU reading missing its duration permanently has unknown
+duration statistics. Buckets with no valid CPU reading do not poison future
+valid values. Legacy valid buckets remain unknown without a backfill; storage
+pressure that strips detail likewise prevents a complete weighted statistic.
+The migration adjusts the logical byte budget for existing rows' new null
+fields. Both history RPCs keep the existing owner check and invoker privileges.
+Summaries describe returned observations/buckets, not exact wall-clock coverage.
+No extra index, row, request, write statement, or raw data rewrite.
+
+### Greenfield storage architecture
+
+Adopt the measured compact raw layout, bounded rollup counters, selective
+diagnostic downloads, and direct queue staging described in
+[storage architecture](storage-architecture.md). Keep PostgreSQL, existing
+security and retention model, and readable APIs rather than replace them
+with a bespoke compressed-block or multi-store system. New storage-only
+tags are reserved; replay hashing remains canonical. Migrations and
+candidate deployment remain separate from live environments.

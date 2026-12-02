@@ -33,7 +33,7 @@ Enrollment, config, device/client names, rotation, revocation, deletion, archive
 
 ## Budgets and limits
 
-The budget view labels its request/sample arithmetic and illustrative 1 KiB payload assumption as estimates. It does not claim accurate Supabase or Cloudflare invoices. Project resource usage is fetched on demand from the admin-only Worker endpoint; a non-admin sees an explicit authorization error. Daily bandwidth is observed coverage, not ISP billing usage. Tables are bounded; daily bandwidth currently displays at most 90 rows and client names at most 200. Firmware raw reads request at most 3,601 observations per group and detect lower database result caps using exact counts. Shorten the comparison window when limits apply.
+The budget view labels its request/sample arithmetic and illustrative 2 KiB per stored row assumption as estimates. It separates retained raw-row storage (including the retention cap) from cumulative logical row writes over 30 days; the latter is neither retained storage nor network traffic. It does not claim accurate Supabase or Cloudflare invoices. Project resource usage is fetched on demand from the admin-only Worker endpoint; a non-admin sees an explicit authorization error. Daily bandwidth is observed coverage, not ISP billing usage. Tables are bounded; daily bandwidth currently displays at most 90 rows and client names at most 200. Firmware raw reads request at most 3,601 observations per group and detect lower database result caps using exact counts. Shorten the comparison window when limits apply.
 
 Extended sparse detail currently uses structured expandable fields and tables rather than a historical chart for every kernel counter. Long-term historical detail is subject to raw retention; aggregated history contains common gauges only. Wi-Fi and DNS/adblock unsupported values are not fabricated. Client naming edits and additions require a known local anonymized identifier. The UI does not enable optional probes or diagnostics beyond the validated cloud collection flags, schedule remote commands, expose a terminal, or perform an active speed test.
 
@@ -52,3 +52,68 @@ Manual Refresh waits for actual router-list, latest/history/snapshot and mounted
 HTTP operations and action waits are bounded to 20 seconds. A timeout or interrupted mutation is described as **unconfirmed completion**, because the service may already have committed the action. The UI directs the user to refresh before retrying. Cancellable owner requests receive an abort signal; credential/enrollment results are also guarded against late completion, changed router selection, closed/reopened dialogs and expired action attempts. Secrets are never included in feedback messages or persisted by this system.
 
 Regression tests use deferred promises to exercise genuine pending states, duplicate prevention, confirmed success, rejected requests, clipboard rejection, timeout uncertainty, refresh completion across core/page reads and late secret responses. Browser tests use synthetic responses only and check feedback visibility on desktop/mobile while scrolled. These checks do not establish production or hardware acceptance.
+
+
+Service CPU and verified cgroup RAM history is available on demand from the CPU and Memory pages. The query projects only the service report and its observation timestamp, limits the selected window to two hours and caps it at 480 reports; it runs only while the panel is open, refreshing about every two minutes in live mode. Repeated observation timestamps within a boot are deduplicated; unavailable or incomplete memory coverage is not converted to zero. No extra router sampling, migration, database table or retention policy is introduced. These charts use raw retention rather than long-term rollups.
+
+The existing one-hour CAKE history query also provides queue-accounted throughput (exact decimal byte-counter differences over monotonic intervals) and per-tin delay estimates on synchronized charts. Counter decreases, missing/ambiguous observations, reboots and gaps above 120 seconds break the throughput series. This is not WAN goodput or Internet RTT; a recreated queue with indistinguishable counters cannot be detected reliably. No additional router command, database request or stored metric is required.
+
+The one-hour SQM history query includes sparse connectivity reports (combined cap 720) and displays independent IPv4, IPv6 and gateway RTT on synchronized axes, with no forward-fill or inferred causal link. Only probes with their own valid monotonic timestamps contribute values; disabled or missing observations remain gaps.
+
+The login entry loads authentication and its shared UI only. The authenticated workspace (including the monitor provider) is a lazy boundary keyed by user identity, with a loading and error state. Route groups and ECharts remain independently lazy. Compared with commit 8a6a5ab, the initial build's gzip JavaScript fell from approximately 174.86 kB to 152.31 kB; this is deferred code, not an equal reduction in total authenticated download. CSS was unchanged. The large ECharts chunk is not preloaded before login, and the size warning is retained rather than hidden by arbitrary chunk splitting. Service history derivation is memoized, and charts compare actual range endpoints rather than range-object identity when deciding whether to rebuild options.
+
+### Stale-router history reuse
+
+For rolling history windows longer than three hours and at most 30 days,
+when the last latest-state observation is beyond its cadence-derived
+freshness deadline, check the latest row before requesting historical data.
+Reuse only a same-device/window/resolution cache associated with a successful
+history read started after the matching latest-state check. Keep pruning
+expired buckets and preserve the cursor of the last actual history request,
+so skipping reads cannot advance the incremental reconciliation boundary.
+Manual refresh, range/device changes, clock rollback and five-minute full
+reconciliation invalidate reuse. Fresh routers retain parallel reads, and
+short raw-history windows are unchanged. Older-boot or delayed observations
+that do not change the latest row may appear on the next successful full
+reconciliation, or immediately following explicit manual refresh. A stale
+router that resumes reporting may incur one serial latest/history request.
+
+### Diagnostic record refresh and rendering
+
+The received diagnostics list automatically checks on two-minute refresh
+buckets while showing the rolling first page (or less often if the global
+refresh interval is longer). Manual refresh and successful archive actions
+still request the records immediately. The last-check time is displayed.
+Paging freezes the bounds of the actual successful first-page request, not
+the newer rolling chart window. Device or window changes reset page-local
+state immediately and cancel superseded reads. Snapshot bodies mount on
+first expansion and remain mounted if subsequently collapsed so actions
+retain their state; large package-list text mounts only while expanded.
+Complete payloads are still fetched and available for page exports. No
+changes to logs/alerts cadence, server storage or diagnostic retention.
+
+### Process group rendering
+
+Process-memory groups display their count, RSS and PSS summaries immediately.
+Member tables and dependency-inclusive calculations are mounted only while the
+native disclosure is expanded. Collapsing a group unmounts its member table
+and disconnects its resize observer. Expanded groups update from the current
+snapshot; local search still matches members of collapsed groups. No additional
+network reads or telemetry changes are required.
+
+### Shared chart timeline preparation
+
+Within each chart, series sharing an identical input array prepare timestamp ordering and gap
+geometry once per array identity. Series projection keeps metric-specific
+nulls, isolated symbols and per-point metadata. Filtered latency-probe series
+and boot comparisons prepare their own timelines so the original cadence
+and uptime semantics are unchanged. No downsampling or data omission.
+
+### Diagnostic bandwidth
+
+The initial diagnostics query now selects metadata only. Visited records
+load their full payload individually, retaining expansion state and supporting
+manual refresh. Export fetches the exact displayed IDs with device scope and
+fails if any record has expired. This supersedes the earlier full-payload
+list optimization; opening or exporting every record can transfer all
+payloads plus list metadata. Archive operations remain separate.

@@ -1,3 +1,4 @@
+import { ServiceHistory } from '../components/ServiceHistory';
 import { useState } from 'react';
 import { Info } from 'lucide-react';
 import { useMonitor, useQuery } from '../lib/data';
@@ -41,6 +42,9 @@ import {
 } from '../components/Shared';
 import { CpuBreakdown, MemoryBreakdown } from '../components/SystemDetail';
 import { ProcessGroups } from '../components/ProcessGroups';
+import { CollectorHealth, KernelCapabilityDetails, MonitorResources, ServiceResources } from '../components/ServiceResources';
+import { MemoryActivity } from '../components/MemoryActivity';
+import { SqmHistory } from '../components/SqmHistory';
 import { LocalSearch, SectionHeading } from '../components/Workspace';
 
 function cpuTone(v: number | null): 'accent' | 'warn' | 'bad' {
@@ -105,7 +109,11 @@ export function CPU() {
       <SectionHeading title="Core activity & scheduling" description="Inspect processor balance, interrupts and task activity."/>
       <PerCore />
       <CpuBreakdown detail={detail} />
-      <SectionHeading title="Processes" description="Inspect service groups and resident memory."/>
+      <SectionHeading title="Processes" description="Inspect service CPU, charged memory and individual processes."/>
+      <MonitorResources detail={detail} />
+      <CollectorHealth detail={detail} />
+      <ServiceResources detail={detail} focus="cpu" />
+      <ServiceHistory focus="cpu" />
       <Processes />
       <SectionHeading title="Hardware & system health" description="Temperature, storage, connection tracking and capabilities."/>
 
@@ -234,7 +242,7 @@ export function CPU() {
                   <div className="tile-row" key={key}>
                     <div className="tile-row-top">
                       <strong>{capabilityLabel(key)}</strong>
-                      <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : 'Unavailable / Disabled'}</span>
+                      <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : text.startsWith('on demand:')?'On demand':'Unavailable / Disabled'}</span>
                     </div>
                     {!ok && <span className="small muted">{text}</span>}
                   </div>
@@ -244,6 +252,7 @@ export function CPU() {
           ) : (
             <Empty title="No capability manifest reported" />
           )}
+          <KernelCapabilityDetails detail={detail} />
         </Card>
       </div>
     </>
@@ -259,12 +268,9 @@ export function Memory() {
   const totalKb = num(latest?.mem_total_kb);
   const availKb = num(latest?.mem_available_kb);
   const usedPct = totalKb && availKb !== null ? ((totalKb - availKb) / totalKb) * 100 : null;
-  const memInfo = object(detail.meminfo);
-  const cachedKb = num(memInfo.cached_kb) ?? num(latest?.cached_kb);
-  const sreclaimKb = num(memInfo.sreclaimable_kb) ?? num(latest?.sreclaimable_kb);
-  const reclaimableTotal =
-    cachedKb !== null || sreclaimKb !== null ? ((cachedKb ?? 0) + (sreclaimKb ?? 0)) * 1024 : null;
-  const oomKills = num(vmstat.oom_kill);
+  const activity = object(detail.memory_activity);
+  const activityOom = num(rows(activity.vm).find(r=>r.name==='oom_kill')?.total);
+  const oomKills = activityOom ?? num(vmstat.oom_kill);
 
   const categories = memoryCategories(latest);
 
@@ -275,9 +281,9 @@ export function Memory() {
         <Stat label="Memory in use" value={fmt(usedPct, '%')} sub={totalKb && availKb !== null ? mib(totalKb - availKb) : 'Unavailable'} tone={memTone(usedPct)} />
         <Stat label="Available RAM" value={mib(availKb)} sub="Includes memory kernel can reclaim" />
         <Stat
-          label="OOM & cache"
-          value={oomKills !== null ? `${oomKills} OOM` : bytes(reclaimableTotal)}
-          sub={reclaimableTotal !== null ? `${bytes(reclaimableTotal)} cache + reclaimable slab` : 'VM counters at 5m cadence'}
+          label="OOM kills since boot"
+          value={oomKills !== null ? String(oomKills) : '—'}
+          sub={activityOom!==null ? 'Latest VM activity report' : oomKills!==null ? 'Slow VM diagnostic snapshot' : 'Not reported'}
           tone={oomKills !== null && oomKills > 0 ? 'bad' : 'default'}
         />
       </div>
@@ -286,9 +292,13 @@ export function Memory() {
 
       <HistoryChart metric="mem_available_mib" title="Available memory" unit=" MiB" allowMemoryToggle />
 
+      <MemoryActivity detail={detail} />
+
       <MemoryBreakdown memory={memDetail} />
 
-      <SectionHeading title="Service and package usage" description="Expand a group to inspect its subprocesses and measured shared-memory relationships."/>
+      <SectionHeading title="Service and package usage" description="Compare native service charges and proportional process memory without adding them together."/>
+      <ServiceResources detail={detail} focus="memory" />
+      <ServiceHistory focus="memory" />
       <Processes />
 
       <div className="two-col">
@@ -315,8 +325,9 @@ export function Memory() {
         </Card>
 
         <Card
-          title="Memory pressure & VM counters"
-          description="Pressure-stall counters and virtual-memory totals sampled at detail cadence."
+          title="Slow pressure & VM snapshot"
+          anchor="Memory pressure & VM counters"
+          description="Legacy diagnostic snapshot sampled at the detail cadence, separate from recent memory activity."
           action={<CollectorLag uptimeKey="detail_uptime_s" label="Memory detail" />}
         >
           {Object.keys(vmstat).length || Object.keys(psi).length ? (
@@ -532,12 +543,26 @@ export function Network() {
         <HistoryChart metric="network_mib" title="Data consumed per interval" unit=" MiB" />
       </div>
 
-      <Card title="SQM and queue disciplines" description="Read-only CAKE/fq_codel counters since qdisc creation. These include non-WAN queues if present." action={<CollectorLag uptimeKey="hardware_uptime_s" label="SQM" />}>
+      <LinkErrors />
+      <SoftwarePacketProcessing />
+      <PacketSteering />
+      <ConntrackEvents />
+      <SqmBaseline />
+      <Card title="SQM and queue disciplines" description="Actual CAKE shaping settings, independent of the SQM autorate controller. Totals accumulate since qdisc creation; backlog and rates are sampled. Queue delay is not Internet RTT." action={<CollectorLag uptimeKey={object(latest?.detail).qdisc_uptime_s!==undefined?"qdisc_uptime_s":"hardware_uptime_s"} label="SQM" />}>
         {rows(object(latest?.detail).qdiscs).length ? <DataTable data={rows(object(latest?.detail).qdiscs).map(r=>({...r,id:String(r.interface)+':'+String(r.handle)}))} columns={[
-          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},{key:'bytes',label:'Bytes',render:bytes},
+          {key:'interface',label:'Interface'},{key:'kind',label:'Qdisc'},
+          {key:'bandwidth_bps',label:'Applied shaper setting',render:(v,r)=>num(v)!==null?fmt(num(v)!/1e6,' Mbps',2):r.rate_mode==='unlimited'?'Unlimited':'—'},
+          {key:'rate_mode',label:'Mode',render:v=>v==='kernel_autorate_ingress'?'Kernel autorate':v==='limited'?'Rate limited':v==='unlimited'?'Unlimited':'—'},
+          {key:'capacity_estimate_bps',label:'CAKE capacity estimate',render:v=>num(v)!==null?fmt(num(v)!/1e6,' Mbps',2):'—'},
+          {key:'max_tin_avg_delay_ms',label:'Highest tin avg delay',render:v=>fmt(v,' ms',2)},
+          {key:'max_tin_peak_delay_ms',label:'Highest tin peak delay',render:v=>fmt(v,' ms',2)},
+          {key:'bytes',label:'Bytes',render:bytes},
           {key:'packets',label:'Packets'},{key:'drops',label:'Drops'},{key:'overlimits',label:'Overlimits'},{key:'requeues',label:'Requeues'},
-        ]}/> : <Empty title="No supported queue counters" >tc may be unavailable, or no CAKE/fq_codel queue was observed.</Empty>}
+          {key:'backlog_bytes',label:'Queued bytes',render:bytes},{key:'backlog_packets',label:'Queued packets'},{key:'ecn_marks',label:'ECN marks (fq_codel)'},
+        ]}/> : <Empty title="No supported queue counters" >{object(latest?.detail).qdisc_status==='query_failed'?'The kernel query failed; no current shaper reading.':object(latest?.detail).qdisc_status==='observed'?'No CAKE/fq_codel queue was observed.':'tc or a supported queue may be unavailable.'}</Empty>}
       </Card>
+      <CakeTinDetail />
+      {device && object(latest?.detail).qdisc_uptime_s!==undefined && <SqmHistory />}
       <Card
         title="Daily internet usage"
         description={`Local calendar days in ${billingTimezone}. Independent of the short live chart range; only observed quarter-hour data is included. Missing coverage can understate totals.`}
@@ -639,11 +664,15 @@ export function WiFi() {
   const filteredStations=allStations.filter(r=>[stationName(r),r.client_id,r.radio,r.band].some(v=>String(v??'').toLowerCase().includes(stationSearch.trim().toLowerCase())))
     .sort((a,b)=>stationSort==='name'?stationName(a).localeCompare(stationName(b)):(num(b.signal_dbm)??-Infinity)-(num(a.signal_dbm)??-Infinity));
   const stationCounts = radios.map((radio) => num(radio.stations));
-  const totalStations = stationCounts.length && stationCounts.every((count): count is number => count !== null && Number.isSafeInteger(count) && count >= 0)
+  const totalStations = wifi.interfaces_complete !== false && stationCounts.length && stationCounts.every((count): count is number => count !== null && Number.isSafeInteger(count) && count >= 0)
     ? stationCounts.reduce((total, count) => total + count, 0)
     : null;
-  const signals = radios.map((r) => num(r.signal_avg_dbm)).filter((v): v is number => v !== null);
-  const avgSignal = signals.length ? signals.reduce((a, b) => a + b, 0) / signals.length : null;
+  const measured = radios.flatMap(r => {
+    const signal = num(r.signal_avg_dbm), count = num(r.signal_samples);
+    return signal !== null && count !== null && count > 0 ? [{ signal, count }] : [];
+  });
+  const signalCount = measured.reduce((sum, r) => sum + r.count, 0);
+  const avgSignal = signalCount ? measured.reduce((sum, r) => sum + r.signal * r.count, 0) / signalCount : null;
 
   return (
     <>
@@ -652,13 +681,13 @@ export function WiFi() {
       </Notice>
 
       <div className="stats">
-        <Stat label="Active radios" value={radios.length || '—'} sub={wifi.available === false ? 'iw unavailable' : 'Monitored wireless interfaces'} />
+        <Stat label="Active radios" value={radios.length || '—'} sub={wifi.available === false ? 'Wireless enumeration unavailable' : 'Monitored wireless interfaces'} />
         <Stat
           label="Associated stations"
           value={totalStations ?? '—'}
           sub={totalStations === null ? 'Requires a count from every radio' : 'Total across radios'}
         />
-        <Stat label="Average signal" value={fmt(avgSignal, ' dBm', 0)} sub="Measured station mean" />
+        <Stat label="Average signal" value={fmt(avgSignal, ' dBm', 0)} sub="Weighted by measured stations" />
         <Stat label="Regulatory domain" value={typeof wifi.country === 'string' ? wifi.country : '—'} sub="Reported by iw reg get" />
       </div>
 
@@ -666,7 +695,7 @@ export function WiFi() {
 
       <Card
         title="Associated stations"
-        description="Anonymized per-client snapshot (capped at 24 stations). Assign friendly names in Settings."
+        description="Anonymized per-client snapshot (capped at 24 stations). Recent activity requires a continuous observed association. PHY metadata is driver-reported for the last observed rate, not a fixed negotiated capability. GI0–2 are driver guard-interval codes. Detailed PHY metadata is bounded to eight stations; basic rates and activity retain the 24-station limit. Assign friendly names in Settings."
         action={
           <div className="chart-actions">
             <CollectorLag uptimeKey="wifi_uptime_s" label="Stations" />
@@ -727,23 +756,35 @@ export function WiFi() {
                 key: 'rates',
                 label: 'PHY Rate (Rx / Tx)',
                 render: (_v, row) => (
-                  <span className="mono small" style={{ whiteSpace: 'nowrap' }}>
-                    {fmt(row.rx_rate_mbps, ' Mbps', 0)} / {fmt(row.tx_rate_mbps, ' Mbps', 0)}
-                  </span>
+                  <div className="mono small">
+                    <span style={{whiteSpace:'nowrap'}}>{fmt(row.rx_rate_mbps, ' Mbps', 0)} / {fmt(row.tx_rate_mbps, ' Mbps', 0)}</span>
+                    {(typeof row.rx_phy==='string'||typeof row.tx_phy==='string')&&<div className="muted">
+                      {typeof row.rx_phy==='string'&&<div>Rx {row.rx_phy.split('/').join(' · ')}</div>}
+                      {typeof row.tx_phy==='string'&&<div>Tx {row.tx_phy.split('/').join(' · ')}</div>}
+                    </div>}
+                  </div>
                 ),
               },
               {
                 key: 'retries',
-                label: 'Tx retries / failed',
+                label: 'Tx retries / failed (association total)',
                 render: (_v, row) => {
                   const retries = num(row.tx_retries);
                   const failed = num(row.tx_failed);
                   return (
-                    <span className={`mono small ${failed && failed > 0 ? 'error-text' : ''}`} style={{ whiteSpace: 'nowrap' }}>
+                    <span className="mono small" style={{ whiteSpace: 'nowrap' }}>
                       {retries !== null ? retries.toLocaleString() : '—'} / {failed !== null ? failed.toLocaleString() : '—'}
                     </span>
                   );
                 },
+              },
+              {
+                key:'interval',label:'Recent Rx / Tx',
+                render:(_v,row)=><div><span>{fmt(rate(num(row.rx_bytes_delta),num(row.interval_s)),' Mbps',2)} / {fmt(rate(num(row.tx_bytes_delta),num(row.interval_s)),' Mbps',2)}</span>{num(row.interval_s)!==null&&<div className="muted small">Over {fmt(row.interval_s,' s',1)}</div>}</div>
+              },
+              {
+                key:'recent_retries',label:'Recent retries / failed',
+                render:(_v,row)=><span>{fmt(num(row.tx_retries_delta),'',0)} / {fmt(num(row.tx_failed_delta),'',0)}</span>
               },
               { key: 'rx_bytes', label: 'Rx', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },
               { key: 'tx_bytes', label: 'Tx', render: (v) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{bytes(v)}</span> },
@@ -752,8 +793,8 @@ export function WiFi() {
         ) : (
           <Empty title={allStations.length?"No matching clients":"No associated stations reported"}>
             {allStations.length?"Try a different client search.":wifi.available === false
-              ? 'Wireless counters unavailable (install iw on the router).'
-              : 'No wireless clients were associated or the local privacy salt is absent.'}
+              ? 'Wireless enumeration failed or iw is unavailable.'
+              : totalStations === null ? 'Station counts are incomplete or unavailable.' : 'No wireless clients were associated or anonymized client details are unavailable.'}
           </Empty>
         )}
       </Card>
@@ -765,11 +806,12 @@ export function WiFi() {
             .map((k) => {
               const val = String(capabilities[k]);
               const ok = val === 'available';
+              const onDemand=val.startsWith('on demand:');
               return (
                 <div className="tile-row" key={k}>
                   <div className="tile-row-top">
                     <strong>{capabilityLabel(k)}</strong>
-                    <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : 'Unavailable'}</span>
+                    <span className={`badge ${ok ? 'good' : ''}`}>{ok ? 'Available' : onDemand?'On demand':'Unavailable'}</span>
                   </div>
                   {!ok && <span className="small muted">{val}</span>}
                 </div>
@@ -784,13 +826,38 @@ export function WiFi() {
   );
 }
 
+function RoutingStatus(){
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail),report=object(detail.routing_status),data=rows(report.rows);
+  if(detail.routing_status_uptime_s===undefined)return null;
+  const status=(r:Row)=>r.pending===true?'Connecting':r.up===true?'Up':r.up===false?'Down':'Unknown';
+  return <Card title="WAN and VPN interface state" description="Netifd runtime status, not a reachability test or evidence of the selected policy route." action={<CollectorLag uptimeKey="routing_status_uptime_s" label="WAN and VPN"/>}>
+    {data.length?<DataTable mobileCards data={data} columns={[
+      {key:'interface',label:'Logical interface'},{key:'device',label:'Device'},{key:'protocol',label:'Protocol'},
+      {key:'up',label:'State',render:(_v,r)=>status(r)},
+      {key:'available',label:'Available',render:v=>v===true?'Yes':v===false?'No':'—'},
+      {key:'uptime_s',label:'Up time',render:v=>fmt(v,' s',0)},
+      {key:'default_ipv4',label:'Reported default routes',render:(_v,r)=>['IPv4','IPv6'].map((family,i)=>family+': '+((i?r.default_ipv6:r.default_ipv4)===true?'Yes':(i?r.default_ipv6:r.default_ipv4)===false?'No':'—')).join(' · ')},
+      {key:'handshake_status',label:'WireGuard handshakes',render:(_v,r)=>r.protocol!=='wireguard'?'—':r.handshake_status!=='observed'?'Unavailable':<div>
+        <div>{fmt(r.peers_ever_handshaken,'',0)} / {fmt(r.peers,'',0)} peers ever</div>
+        <div>{fmt(r.peers_recent_handshake,'',0)} within 180 s</div>
+        <div className="small muted">Youngest: {fmt(r.youngest_handshake_age_s,' s',0)}</div>
+      </div>}
+    ]}/>:<Empty title={report.status==='observed'?'No matching WAN, default-route or WireGuard interfaces':'Interface state unavailable'}/>}
+    {num(report.total_interfaces)!==null&&num(report.total_interfaces)!>data.length&&<p className="small muted">Showing {data.length} of {String(report.total_interfaces)} matching interfaces.</p>}
+    <p className="small muted">WireGuard idle peers may legitimately have old handshakes. Recent counts require a synchronized router clock. WAN and WAN6 can share one physical link. No peer identities, keys or addresses are collected into telemetry.</p>
+  </Card>;
+}
+
 export function Internet() {
   const { latest } = useMonitor();
   const connectivity = object(object(latest?.detail).connectivity);
   const probeEntries = (['ipv4', 'ipv6', 'gateway', 'dns'] as const)
     .map((k) => [k, object(connectivity[k])] as const)
     .filter(([, p]) => Object.keys(p).length > 0);
-  const reachableCount = probeEntries.filter(([, p]) => p.reachable === true).length;
+  const measuredProbes=probeEntries.filter(([,p])=>p.available!==false&&typeof p.reachable==="boolean");
+  const reachableCount = measuredProbes.filter(([, p]) => p.reachable === true).length;
+  const unknownCount=probeEntries.length-measuredProbes.length;
   const rxMbps = rate(latest?.rx_bytes_delta, latest?.elapsed_s);
   const txMbps = rate(latest?.tx_bytes_delta, latest?.elapsed_s);
   const uplinks = rows(latest?.interfaces).filter((i) => i.role === 'wan' || i.role === 'usbwan');
@@ -800,9 +867,9 @@ export function Internet() {
       <div className="stats">
         <Stat
           label="Probe health"
-          value={probeEntries.length ? `${reachableCount} / ${probeEntries.length}` : '—'}
-          sub={probeEntries.length ? 'Probes reachable' : connectivity.reason === 'optional probes disabled' ? 'Optional probes disabled' : 'No probe results reported'}
-          tone={probeEntries.length && reachableCount < probeEntries.length ? 'warn' : probeEntries.length ? 'good' : 'default'}
+          value={measuredProbes.length ? `${reachableCount} / ${measuredProbes.length}` : '—'}
+          sub={probeEntries.length ? `Measured probes reachable${unknownCount?` · ${unknownCount} unknown`:''}` : connectivity.reason === 'optional probes disabled' ? 'Optional probes disabled' : 'No probe results reported'}
+          tone={measuredProbes.length && reachableCount < measuredProbes.length ? 'warn' : measuredProbes.length&&!unknownCount ? 'good' : 'default'}
         />
         <Stat
           label="WAN Download (Rx)"
@@ -815,7 +882,7 @@ export function Internet() {
           sub={latest?.elapsed_s ? `Over ${fmt(latest.elapsed_s, ' s', 1)} interval` : 'Designated WAN uplinks'}
         />
         <Stat
-          label="Active WAN uplinks"
+          label="Observed WAN traffic interfaces"
           value={uplinks.length || '—'}
           sub={uplinks.map((u) => String(u.name)).join(', ') || 'No WAN uplink detected'}
         />
@@ -826,6 +893,7 @@ export function Internet() {
         <a href="#Network" style={{ color: 'var(--accent)', fontWeight: 600 }}>Network</a> page. No active speed test runs from this dashboard.
       </Notice>
 
+      <RoutingStatus />
       <Connectivity />
       <HistoryChart metric="network_mbps" title="WAN link speed (Rx & Tx)" unit=" Mbps" />
       <Interfaces wanOnly />
@@ -841,6 +909,7 @@ export function DNS() {
   const dnsProbe = object(object(detail.connectivity).dns);
   const capabilities = object(detail.capabilities);
 
+  const adguard=object(detail.adguard_stats);
   const adblockRunning = services['adblock-fast'];
   const adblockCheck = serviceChecks['adblock-fast'];
 
@@ -849,7 +918,7 @@ export function DNS() {
       <div className="stats">
         <Stat label="DNS probe latency" value={fmt(num(dnsProbe.latency_ms),' ms')} sub={dnsProbe.reachable===true?'Reachable':dnsProbe.reachable===false?'Unreachable':'Not reported'} tone={dnsProbe.reachable===false?'bad':'default'}/>
         <Stat label="DNS resolver" value={services.dnsmasq===true?'Running':services.dnsmasq===false?'Stopped':'—'} sub="dnsmasq service" tone={services.dnsmasq===false?'warn':'default'}/>
-        <Stat label="Ad blocking" value={adblockRunning===true?'Running':adblockRunning===false?'Stopped':'—'} sub="Adblock Fast service" tone={adblockRunning===false?'warn':'default'}/>
+        <Stat label="Ad blocking" value={adblockRunning===true?'Running':adblockRunning===false?'Stopped':'—'} sub="Adblock Fast service only" tone={adblockRunning===false?'warn':'default'}/>
         <Stat label="Reported services" value={Object.keys(services).length||'—'} sub="Service checks available"/>
       </div>
       <div className="two-col">
@@ -927,6 +996,18 @@ export function DNS() {
         </Card>
       </div>
 
+      <Card title="AdGuard Home statistics" description="Optional aggregate statistics for the requested one-hour lookback; counts are not lifetime totals or interval deltas." action={<CollectorLag uptimeKey="adguard_stats_uptime_s" label="AdGuard Home"/>}>
+        {adguard.status==='observed'?<>
+          <dl className="fields">
+            <div><dt>DNS queries</dt><dd>{fmt(adguard.queries,'',0)}</dd></div>
+            <div><dt>Blocked by filtering rules</dt><dd>{fmt(adguard.blocked_filtering,'',0)}</dd></div>
+            <div><dt>Filtering block percentage</dt><dd>{fmt(adguard.blocked_pct,'%',2)}</dd></div>
+            <div><dt>Average DNS processing time</dt><dd>{fmt(adguard.average_processing_ms,' ms',2)}</dd></div>
+          </dl>
+          <p className="small muted">These are the API's reported counts, subject to statistics retention and exclusions. Zero queries do not establish that logging or DNS service is enabled. Processing time is not Internet RTT.</p>
+        </>:<Empty title={adguard.status==='authentication_required'?'Local authentication required':adguard.status==='invalid_configuration'?'Invalid local configuration':adguard.status==='disabled'||!adguard.status?'Aggregate collection not enabled':'AdGuard Home statistics unavailable'}>Enable the optional collector locally, with the correct loopback port and a private credential file if needed. Service state and probe results remain separate.</Empty>}
+      </Card>
+
       <Card title="All monitored router services" description="Init script and policy checks reported by the agent.">
         {Object.keys(services).length ? (
           <div className="service-grid">
@@ -945,7 +1026,7 @@ export function DNS() {
       </Card>
 
       <Notice>
-        Blocked-query counts and domain logs are intentionally omitted for privacy and ABI stability. This dashboard never infers DNS queries from traffic.
+        Only explicitly enabled AdGuard Home aggregate counts are collected. Domain names, client addresses, query logs and authentication credentials are not uploaded by this integration.
       </Notice>
     </>
   );
@@ -958,8 +1039,8 @@ function PerCore() {
   return (
     <Card
       title="CPU cores"
-      description="Utilization between detail snapshots, normally collected every 5 minutes."
-      action={<CollectorLag uptimeKey="detail_uptime_s" label="Per-core CPU" />}
+      description={num(cpu.window_s)!==null?`Utilization over the last ${fmt(cpu.window_s,' s',1)} measurement window.`:'Utilization between reported CPU observations; the interval is unknown.'}
+      action={<CollectorLag uptimeKey={Object.prototype.hasOwnProperty.call(object(latest?.detail),'cpu_uptime_s')?'cpu_uptime_s':'detail_uptime_s'} label="Per-core CPU" />}
     >
       {cores.length ? (
         <div className="core-list">
@@ -1001,6 +1082,7 @@ function Processes() {
             { key: 'pid', label: 'PID', render: (v) => <span className="mono muted">{String(v ?? '—')}</span> },
             { key: 'rss_kb', label: 'Resident RAM', render: (v) => <span className="mono">{mib(num(v))}</span> },
             { key: 'pss_kb', label: 'Proportional RAM', render: (v) => mib(num(v)) },
+            { key: 'uss_kb', label: 'Private (USS est.)', render: (v) => mib(num(v)) },
             { key: 'pss_anon_kb', label: 'Anonymous PSS', render: (v) => mib(num(v)) },
             { key: 'pss_file_kb', label: 'File PSS', render: (v) => mib(num(v)) },
             { key: 'pss_shmem_kb', label: 'Shared memory PSS', render: (v) => mib(num(v)) },
@@ -1023,6 +1105,119 @@ function Processes() {
   </>);
 }
 
+function LinkErrors(){
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail),report=object(detail.link_errors),data=rows(report.rows);
+  if(detail.link_errors_uptime_s===undefined)return null;
+  return <Card title="Interface errors and Ethernet link" description="Standard Linux netdev lifetime counters, not raw MAC CRC counters. Interfaces can overlap; do not add their errors together." action={<CollectorLag uptimeKey="link_errors_uptime_s" label="Interface errors"/>}>
+    {data.length?<DataTable mobileCards data={data} columns={[
+      {key:'interface',label:'Interface'},
+      {key:'carrier',label:'Ethernet carrier',render:v=>v===true?'Up':v===false?'Down':'—'},
+      {key:'speed_mbps',label:'Link speed',render:v=>fmt(v,' Mbps',0)},
+      {key:'duplex',label:'Duplex'},
+      {key:'rx_errors',label:'RX errors'},{key:'rx_dropped',label:'RX dropped'},{key:'rx_fifo',label:'RX FIFO'},
+      {key:'tx_errors',label:'TX errors'},{key:'tx_dropped',label:'TX dropped'},{key:'tx_fifo',label:'TX FIFO'},
+      {key:'collisions',label:'Collisions'},{key:'tx_carrier_errors',label:'TX carrier errors'}
+    ]}/>:<Empty title={report.status==='observed'?'No non-loopback interfaces reported':'Interface error statistics unavailable'}/>}
+    {num(report.total_interfaces)!==null&&num(report.total_interfaces)!>data.length&&<p className="small muted">Showing {data.length} of {String(report.total_interfaces)} interfaces.</p>}
+    <p className="small muted">Link speed and duplex are driver-reported for device-backed Ethernet interfaces with carrier. Unreported fields do not establish a fault. Error totals can reset on interface recreation.</p>
+  </Card>;
+}
+
+function CakeTinDetail(){
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail),report=object(detail.cake_tins);
+  if(detail.cake_tins_uptime_s===undefined)return null;
+  const data:Row[]=rows(report.queues).flatMap(q=>rows(q.tins).map(t=>({...t,id:JSON.stringify([q.interface,q.handle,t.name]),queue:`${q.interface} · ${q.handle}`})));
+  return <Card title="CAKE traffic classes" description="Per-tin cumulative packet, byte, drop and ECN totals; delay is CAKE's queue estimate, not Internet RTT. Tin names are those printed by tc." action={<CollectorLag uptimeKey="cake_tins_uptime_s" label="CAKE traffic classes"/>}>
+    {data.length?<DataTable mobileCards data={data} columns={[
+      {key:'queue',label:'Queue'},{key:'name',label:'Traffic class'},
+      {key:'packets',label:'Packets'},{key:'bytes',label:'Bytes',render:bytes},{key:'drops',label:'Drops'},
+      {key:'ecn_marks',label:'ECN marks'},{key:'avg_delay_ms',label:'Avg delay',render:v=>fmt(v,' ms',2)},
+      {key:'peak_delay_ms',label:'Peak delay',render:v=>fmt(v,' ms',2)}
+    ]}/>:<Empty title="CAKE traffic-class data unavailable">No supported tin statistics were observed.</Empty>}
+    {Number(report.queue_count)>Number(report.reported_count)&&<p className="small muted">Showing {String(report.reported_count)} of {String(report.queue_count)} queues with tin statistics.</p>}
+  </Card>;
+}
+
+function SqmBaseline() {
+  const {latest}=useMonitor();
+  const detail=object(latest?.detail);
+  const config=object(detail.sqm_config);
+  const queues=rows(config.queues);
+  const observed=rows(detail.qdiscs);
+  const configuredRate=(v:unknown)=>num(v)===0?'Disabled':num(v)!==null&&num(v)!>0?fmt(num(v)!/1000,' Mbps',2):'—';
+  if(detail.sqm_config_status===undefined)return null;
+  return <Card title="SQM configuration baseline" description="Observed UCI SQM settings, not autorate minimum/maximum bounds or current shaper bandwidth. Ingress and egress refer to the configured interface, not necessarily Internet download and upload." action={<CollectorLag uptimeKey="sqm_config_uptime_s" label="SQM configuration"/>}>
+    {queues.length ? <>
+      <DataTable mobileCards data={queues.map((q,i)=>{
+        const matches=observed.filter(r=>r.interface===q.interface&&r.kind==='cake'&&q.qdisc==='cake'&&r.attachment==='root');
+        return {...q,id:String(q.section??i),applied_egress:matches.length===1?matches[0].bandwidth_bps:null};
+      })} columns={[
+        {key:'interface',label:'Configured interface'},{key:'enabled',label:'Configured state',render:v=>v===true?'Enabled':v===false?'Disabled':'Unknown'},
+        {key:'ingress_kbps',label:'Configured ingress',render:configuredRate},
+        {key:'egress_kbps',label:'Configured egress',render:configuredRate},
+        {key:'applied_egress',label:'Observed root CAKE rate',render:v=>num(v)!==null?fmt(num(v)!/1e6,' Mbps',2):'—'},
+        {key:'qdisc',label:'Queue discipline'},{key:'script',label:'SQM script'}
+      ]}/>
+      <p className="small muted">Only a unique root CAKE queue on the exact configured interface is matched. Ingress IFB mapping is not guessed. A difference may be normal with autorate or a configuration change; it does not prove a fault or that an external controller is running.</p>
+      {num(config.queue_count)!==null&&num(config.queue_count)!>queues.length&&<p className="small muted">Showing {queues.length} of {String(config.queue_count)} configured queues.</p>}
+    </>:<Empty title={detail.sqm_config_status==='observed'?'No configured SQM queues':'SQM configuration unavailable'}>No queue settings were observed. Kernel queue statistics remain independent.</Empty>}
+  </Card>;
+}
+
+function ConntrackEvents() {
+  const {latest}=useMonitor();
+  const report=object(object(latest?.detail).conntrack_events);
+  const counters=object(report.counters);
+  const labels: Record<string,string>={insert_failed:'Insert failures',drop:'Drops',early_drop:'Early drops',invalid:'Invalid packets',error:'Errors',icmp_error:'ICMP errors',search_restart:'Search restarts',clashres:'Resolved clashes',chainlength:'Chain length events'};
+  return <Card title="Connection tracking events" description="Cumulative kernel software conntrack counters summed across reported CPU rows, not current connection count or hardware flows." action={<CollectorLag uptimeKey="hardware_uptime_s" label="Conntrack"/>}>
+    {report.complete===true && Object.keys(counters).length ? <DataTable data={Object.entries(counters).map(([key,value])=>({key:labels[key]??key,value}))} columns={[{key:'key',label:'Event'},{key:'value',label:'Total'}]}/> : <Empty title="Conntrack events unavailable">Requires readable, complete kernel statistics.</Empty>}
+  </Card>;
+}
+
+function PacketSteering() {
+  const {latest}=useMonitor();
+  const steering=object(object(latest?.detail).steering);
+  const irqs=rows(steering.irqs), queues=rows(steering.queues);
+  return <Card title="Packet steering configuration" description="Read-only kernel configuration. CPU masks describe eligible CPUs, not observed traffic distribution." action={<CollectorLag uptimeKey="steering_uptime_s" label="Steering"/>}>
+    {irqs.length || queues.length ? <>
+      {irqs.length>0 && <DataTable mobileCards data={irqs.map(r=>({...r,id:String(r.irq)}))} columns={[
+        {key:'irq',label:'IRQ'},{key:'smp_affinity_list',label:'Requested CPU list'},{key:'effective_affinity_list',label:'Effective CPU list'}
+      ]}/>}
+      {queues.length>0 && <DataTable mobileCards data={queues.map(r=>({...r,id:String(r.interface)+':'+String(r.queue)}))} columns={[
+        {key:'interface',label:'Interface'},{key:'queue',label:'Queue'},{key:'rps_cpus',label:'RPS mask (hex)'},{key:'xps_cpus',label:'XPS mask (hex)'}
+      ]}/>}
+      <p className="small muted">A zero mask means no CPUs are configured for that steering mechanism, not zero traffic. Missing masks are unavailable. {fmt(steering.queue_files_reported,'',0)} of {fmt(steering.queue_files_seen,'',0)} readable queue files reported.</p>
+    </> : <Empty title="Steering configuration unavailable">Requires readable kernel IRQ and queue attributes.</Empty>}
+  </Card>;
+}
+
+function SoftwarePacketProcessing() {
+  const {latest} = useMonitor();
+  const detail = object(latest?.detail);
+  const softnet = object(detail.softnet);
+  const irqByCpu = new Map(rows(softnet.softirq).map(r=>[String(r.cpu),r]));
+  const cores: Row[] = rows(softnet.cores).map(r=>({...r,net_rx_irq:irqByCpu.get(String(r.cpu))?.rx_delta,net_tx_irq:irqByCpu.get(String(r.cpu))?.tx_delta}));
+  const window = num(softnet.window_s);
+  return <Card title="Software packet processing" description="Per-core Linux network backlog. Hardware-offloaded traffic may bypass these counters; budget exhaustion is not packet loss.">
+    {cores.length ? <>
+      <p className="small muted">{window !== null ? `Changes over ${fmt(window, ' s', 1)}` : 'Waiting for a valid second observation'} · queue depth is instantaneous.{Number(softnet.invalid_rows)>0 || Number(softnet.omitted_rows)>0 ? ' Some CPU rows were unavailable or omitted.' : ''}</p>
+      <DataTable mobileCards data={cores.map(r=>({...r,id:String(r.cpu)}))} columns={[
+        {key:'cpu',label:'CPU',render:v=>`CPU ${String(v)}`},
+        {key:'processed_delta',label:'Processed',render:v=>fmt(v,'',0)},
+        {key:'dropped_delta',label:'Backlog drops',render:v=>fmt(v,'',0)},
+        {key:'time_squeeze_delta',label:'Budget exhaustion',render:v=>fmt(v,'',0)},
+        {key:'received_rps_delta',label:'RPS wakeups',render:v=>fmt(v,'',0)},
+        {key:'flow_limit_delta',label:'Flow limit events',render:v=>fmt(v,'',0)},
+        {key:'backlog',label:'Queued now',render:v=>fmt(v,'',0)},
+        {key:'net_rx_irq',label:'NET_RX softirqs',render:v=>fmt(v,'',0)},
+        {key:'net_tx_irq',label:'NET_TX softirqs',render:v=>fmt(v,'',0)},
+      ]}/>
+    </> : <Empty title="Software backlog unavailable">Requires a supported kernel counter layout and a recent observation.</Empty>}
+  </Card>;
+}
+
 function Radios() {
   const { latest } = useMonitor();
   const wifi = object(object(latest?.detail).wifi);
@@ -1042,7 +1237,9 @@ function Radios() {
             const noise = num(survey.noise_dbm);
             const signal = num(radio.signal_avg_dbm);
             const snr = signal !== null && noise !== null ? signal - noise : null;
-            const busy = num(survey.busy_ms) !== null && Number(survey.active_ms) > 0 ? (Number(survey.busy_ms) / Number(survey.active_ms)) * 100 : null;
+            const interval = num(survey.window_s);
+            const measuredBusy = num(survey.interval_busy_pct);
+            const busy = interval !== null && interval > 0 && measuredBusy !== null && measuredBusy >= 0 && measuredBusy <= 100 ? measuredBusy : null;
             const band = wifiBand(freq);
             return (
               <div className="radio-tile" key={String(radio.name || index)}>
@@ -1066,8 +1263,9 @@ function Radios() {
                     <strong>{fmt(signal, ' dBm', 0)}</strong>
                   </div>
                   <div>
-                    <span className="muted small">Channel busy</span>
+                    <span className="muted small">Recent channel busy</span>
                     <strong>{fmt(busy, '%')}</strong>
+                    {busy !== null && <span className="muted small">Over {fmt(interval, ' s', 0)}</span>}
                   </div>
                 </div>
                 <div className="small muted">
@@ -1114,10 +1312,10 @@ function Connectivity() {
                     <strong>{label}</strong>
                     <span
                       className={`badge ${
-                        !present ? '' : probe.reachable === true ? 'good' : probe.reachable === false ? 'bad' : ''
+                        !present || probe.available===false ? '' : probe.reachable === true ? 'good' : probe.reachable === false ? 'bad' : ''
                       }`}
                     >
-                      {!present ? 'Not reported' : probe.reachable === true ? 'Reachable' : probe.reachable === false ? 'Unreachable' : 'Unknown'}
+                      {!present ? 'Not reported' : probe.available===false?'Unavailable':probe.reachable === true ? 'Reachable' : probe.reachable === false ? 'Unreachable' : 'Unknown'}
                     </span>
                   </div>
                   <strong className="probe-latency">{fmt(probe.latency_ms, ' ms')}</strong>

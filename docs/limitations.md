@@ -15,9 +15,9 @@
 The core monitoring pipeline is implemented, but the full original specification is not a claim that every optional diagnostic is supported. The following are explicit limits, not placeholder collectors:
 
 - No firmware-specific PPE/offloaded-connection counter integration was established. Hardware-offloaded Linux counters may be incomplete; offload is never disabled by monitoring.
-- No ath11k WCSS/QMI/DMA/ring allocation attribution or debugfs driver snapshots are implemented. Unsafe/expensive driver controls are not touched. Firmware failures can be observed through delivered logs, not guaranteed crash dumps.
+- No ath11k WCSS/QMI/DMA/ring allocation attribution or ath11k debugfs snapshots are implemented. Qualcomm PPE/EDMA counters are available as explicitly requested, bounded snapshots when exposed by the driver; candidate hardware validation is pending. Unsafe/expensive driver controls are not touched. Firmware failures can be observed through delivered logs, not guaranteed crash dumps.
 - The dashboard shows bounded slab, allocation-site, page-zone, device tree reservation and per-process PSS/CPU snapshots. All-memory and exact per-driver ownership remain outside what Linux and Wi-Fi firmware expose. The RAM counter difference is visible and can change with snapshot timing. Beta 4 parent RSS and CPU are observed; full process-tree profiling and forwarding measurements remain pending.
-- Wi-Fi client counters/signals/rates are bounded snapshots with salted identifiers, not complete roaming/association history, all MCS/NSS/GI details or every radio's firmware counters. Unknown/missing fields stay unknown.
+- Wi-Fi client counters/signals/rates are bounded snapshots with salted identifiers, not complete roaming/association history, complete per-client MCS/NSS/GI coverage (up to eight detailed PHY observations per report) or every radio's firmware counters. Unknown/missing fields stay unknown.
 - DNS/adblock integrations currently report available service/probe status; no package-specific query/cache/block-count API is claimed without a verified implementation. DNS browsing logs remain disabled. Adblock reload memory timelines are not implemented.
 - VPN/SQM/PBR/multi-WAN package presence/status and bounded qdisc snapshots are narrower than a dedicated collector of every handshake, transfer and qdisc statistic. No private key/configuration dump is uploaded.
 - Per-client-by-uplink Internet accounting is not implemented. Ethernet WAN and USB WAN interface totals are separate. WAN/USB deltas use a quarter-hour ledger with router-following or explicit IANA billing timezone; incomplete historical coverage and prorated boundary intervals are labeled uncertain.
@@ -37,3 +37,19 @@ No automatic cloud-to-router commands or snapshot triggers exist. All local acti
 RAM buffering cannot survive an unexpected reboot. A kernel panic/OOM/power cut may prevent final logs from reaching userspace/cloud. Clock-unsynchronized timelines and the chronology of never-seen old boot IDs can be inferred from receipt/uptime and must be interpreted as estimates. Host fixture data is isolated from production; the hosted project has no fabricated telemetry or enrolled sample routers.
 
 Do not mark the physical-router and end-to-end acceptance checklist complete until these checks are performed with the actual router, owner account and delivery destination.
+
+Historical sample averages are weighted by valid observation counts, not by
+elapsed wall time. CPU duration statistics are available only for fully timed
+raw observations or fully timed new rollup buckets; older rollups lack this
+provenance. RAM and temperature are instantaneous gauges. Rollup
+summaries describe returned buckets, whose edge coverage can extend outside
+the requested range. Used-RAM percentage history uses the displayed total RAM
+and is an estimate if managed memory changed over that window. No missing
+intervals are imputed.
+
+The dashboard can also show a separate duration-weighted CPU average
+using raw observation durations or additive aggregates in new rollup buckets.
+It is unavailable when any included valid reading lacks duration provenance,
+including older rollups or detail stripped under storage pressure. The summed duration is not unique coverage:
+interval overlaps, clock alignment and range-edge clipping are not resolved.
+The sample average remains available independently.

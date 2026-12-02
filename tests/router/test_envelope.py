@@ -41,6 +41,226 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_process_cpu_direct_scan_rank_and_failure_reset(self):
+        proc=self.state/'proc';proc.mkdir()
+        def write(idle,delta,replace_pid=False):
+            (proc/'stat').write_text(f'cpu 100 0 50 {idle} 0 0 0 0\n'+'cpu0 1 2 3 4 5 6 7 8\n')
+            for pid in range(100,116):
+                folder=proc/str(pid);folder.mkdir(exist_ok=True)
+                fields=['S']+['0']*19
+                fields[11]=str(100+(pid-99)*delta)
+                fields[19]='2' if replace_pid and pid==115 else '1'
+                (folder/'stat').write_text(f'{pid} (task{pid}) '+ ' '.join(fields)+'\n')
+        def scan(extra=''):
+            return self.shell(extra+'\ncollect_process_cpu "$STATE/proc";cat "$STATE/process-cpu.input"').splitlines()
+        write(800,0)
+        vanished=proc/'116';vanished.mkdir();(vanished/'stat').symlink_to(vanished/'missing')
+        self.assertEqual(scan(),[])
+        write(900,1,True)
+        self.assertEqual(scan(),[f'{pid-99:.3f} {pid} task{pid}' for pid in range(114,106,-1)])
+        # A failed scan may have created both partial output and state.
+        self.assertEqual(scan('timeout(){ echo partial > "$STATE/process-cpu.previous.new";echo partial;return 124; }'),[])
+        self.assertFalse((self.state/'process-cpu.previous').exists())
+        self.assertFalse((self.state/'process-cpu.previous.new').exists())
+        write(1000,2)
+        self.assertEqual(scan(),[])
+        write(1100,3)
+        self.assertEqual(scan(),[f'{pid-99:.3f} {pid} task{pid}' for pid in range(115,107,-1)])
+        (proc/'stat').write_text('malformed aggregate\n')
+        self.assertEqual(scan(),[])
+        self.assertFalse((self.state/'process-cpu.previous').exists())
+
+    def test_package_graph_cache_matches_content_and_running_owners(self):
+        db=self.state/'installed'
+        roots=self.state/'service-roots'
+        cache=self.state/'package-dependencies.cache'
+        text='P:pkg-a\nV:1.0-r1\nD:pkg-b\n\nP:pkg-b\nV:1.0-r1\n\nP:pkg-c\nV:1.0-r1\n'+'R:fixture\n'*14000+'\n'
+        db.write_text(text)
+        roots.write_text('100 a pkg-a-1.0-r1\n101 b pkg-b-1.0-r1\n102 c pkg-c-1.0-r1\n')
+        def collect(extra=''):
+            return json.loads(self.shell(extra+'\ncollect_package_dependencies "$STATE/installed"; cat "$STATE/packages.json"'))
+        initial=collect()
+        self.assertTrue(cache.is_file())
+        self.assertTrue((self.state/'packages.dirty').is_file())
+        a=lambda data:next(x for x in data['package_dependencies'] if x['package']=='pkg-a-1.0-r1')
+        self.assertEqual(a(initial)['running_dependencies'],['pkg-b-1.0-r1'])
+        fail_parser='timeout(){ case "$*" in *package-dependencies.awk*) return 1;; esac;command timeout "$@"; }'
+        roots.write_text('200 a pkg-a-1.0-r1\n201 b pkg-b-1.0-r1\n202 c pkg-c-1.0-r1\n')
+        self.assertEqual(collect(fail_parser),initial)
+        # Same byte length and preserved mtime do not allow a stale graph.
+        before=db.stat()
+        db.write_text(text.replace('D:pkg-b','D:pkg-c'))
+        os.utime(db,ns=(before.st_atime_ns,before.st_mtime_ns))
+        self.assertEqual(db.stat().st_size,before.st_size)
+        updated=collect()
+        self.assertEqual(a(updated)['running_dependencies'],['pkg-c-1.0-r1'])
+        roots.write_text('200 a pkg-a-1.0-r1\n201 b pkg-b-1.0-r1\n')
+        self.assertEqual(a(collect())['running_dependencies'],[])
+        roots.write_text('200 a pkg-a-1.0-r1\n202 c pkg-c-1.0-r1\n')
+        self.assertEqual(collect(fail_parser),{'package_dependencies':[],'package_dependency_omitted':None})
+        self.assertFalse(cache.exists())
+        self.assertEqual(a(collect())['running_dependencies'],['pkg-c-1.0-r1'])
+        db.unlink()
+        self.assertEqual(collect(),{'package_dependencies':[],'package_dependency_omitted':None})
+        self.assertFalse(cache.exists())
+
+    def test_package_graph_unchanged_reports_are_throttled_but_changes_are_immediate(self):
+        (self.state/'installed').write_text('P:pkg-a\nV:1.0-r1\nD:pkg-b\n\nP:pkg-b\nV:1.0-r1\n\n')
+        (self.state/'service-roots').write_text('100 a pkg-a-1.0-r1\n200 b pkg-b-1.0-r1\n')
+        result=self.shell(r"""
+uptime_now(){ uptime="$now"; }
+check(){ collect_package_dependencies "$STATE/installed"; if [ -f "$STATE/packages.dirty" ];then echo published;else echo skipped;fi; }
+now=100;check
+# Suppression must not remove an unsent report.
+now=160;check
+rm -f "$STATE/packages.dirty"
+now=220;check
+now=399;check
+now=400;check
+rm -f "$STATE/packages.dirty"
+# A changed running package set bypasses the heartbeat.
+printf '100 a pkg-a-1.0-r1\n' > "$STATE/service-roots"
+now=460;check
+rm -f "$STATE/packages.dirty"
+# A failed source replaces an existing valid graph immediately.
+rm "$STATE/installed"
+now=470;check
+rm -f "$STATE/packages.dirty"
+now=480;check
+# Reset/restart or monotonic rollback forces publication.
+now=10;check
+""")
+        self.assertEqual(result.splitlines(),['published','published','skipped','skipped','published','published','published','skipped','published'])
+
+    def test_package_graph_small_database_is_not_cached(self):
+        (self.state/'installed').write_text('P:pkg-a\nV:1.0-r1\n\n')
+        (self.state/'service-roots').write_text('100 a pkg-a-1.0-r1\n')
+        data=json.loads(self.shell('collect_package_dependencies "$STATE/installed"; cat "$STATE/packages.json"'))
+        self.assertEqual(data['package_dependencies'][0]['package'],'pkg-a-1.0-r1')
+        self.assertFalse((self.state/'package-dependencies.cache').exists())
+
+    def test_routing_status_distinguishes_interface_state_and_private_wg_handshakes(self):
+        key='A'*43+'='
+        fixture={'interface':[
+            {'interface':'wan','proto':'dhcp','up':True,'pending':False,'available':True,'uptime':123,'l3_device':'eth0','route':[{'target':'0.0.0.0','mask':0,'nexthop':'192.0.2.1'}]},
+            {'interface':'wan6','proto':'dhcpv6','up':False,'pending':True,'available':True,'l3_device':'eth0'},
+            {'interface':'wg0','proto':'wireguard','up':True,'pending':False,'available':True,'uptime':55,'l3_device':'wg0','data':{'private_key':'secret-never-upload'}},
+            {'interface':'backup','proto':'dhcp','up':True,'route':[{'target':'::','mask':0,'nexthop':'2001:db8::1'}]},
+            {'interface':'lan','proto':'static','up':True,'l3_device':'br-lan','ipv4-address':[{'address':'192.0.2.5'}]}
+        ]}
+        self.write_tool('ubus',"#!/bin/sh\ncat <<'EOF'\n"+json.dumps(fixture)+"\nEOF\n")
+        self.write_tool('wg',"#!/bin/sh\n[ \"$*\" = 'show wg0 latest-handshakes' ] || exit 1\nprintf '%s\\n' '"+key+" 1700000000' '"+'B'*43+"= 0'\n")
+        def collect():
+            output=self.shell('clock_now(){ clock_synced=false; };collect_routing_status;cat "$STATE/routing-status.json"')
+            for private in (key,'secret-never-upload','192.0.2.1','192.0.2.5','2001:db8::1'):
+                self.assertNotIn(private,output)
+            self.assertFalse(list(self.state.glob('routing.*')))
+            return json.loads(output)['routing_status']
+        report=collect()
+        self.assertEqual(report['status'],'observed')
+        self.assertEqual(report['total_interfaces'],4)
+        by={row['interface']:row for row in report['rows']}
+        self.assertTrue(by['wan']['default_ipv4'])
+        self.assertFalse(by['wan']['default_ipv6'])
+        self.assertTrue(by['wan6']['pending'])
+        self.assertFalse(by['wan6']['up'])
+        self.assertNotIn('default_ipv4',by['wan6'])
+        self.assertTrue(by['backup']['default_ipv6'])
+        self.assertEqual(by['wg0']['handshake_status'],'observed')
+        self.assertEqual((by['wg0']['peers'],by['wg0']['peers_ever_handshaken'],by['wg0']['peers_never_handshaken']),(2,1,1))
+        self.assertNotIn('youngest_handshake_age_s',by['wg0'])
+        self.write_tool('wg','#!/bin/sh\nexit 1\n')
+        self.assertEqual(next(r for r in collect()['rows'] if r['interface']=='wg0')['handshake_status'],'query_failed')
+        self.write_tool('ubus','#!/bin/sh\nexit 1\n')
+        self.assertEqual(collect(),{'status':'query_failed','total_interfaces':0,'rows':[]})
+
+    def test_adguard_aggregate_loopback_auth_privacy_and_failure(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+        import base64
+        requests=[]
+        fixture={'status':200,'body':{'num_dns_queries':100,'num_blocked_filtering':25,'avg_processing_time':0.0125,'top_clients':[{'192.0.2.1':100}],'top_queried_domains':[{'private.example':100}]}}
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                requests.append((self.path,self.headers.get('Authorization')))
+                self.send_response(fixture['status'])
+                if fixture['status']==302:self.send_header('Location','http://127.0.0.1:'+str(self.server.server_port)+'/redirect')
+                self.end_headers()
+                self.wfile.write(json.dumps(fixture['body']).encode())
+        server=HTTPServer(('127.0.0.1',0),Handler)
+        thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        self.env['FIXTURE_AGH_PORT']=str(server.server_port)
+        config=self.state/'config';config.mkdir()
+        auth=config/'adguard.netrc';auth.write_text('machine 127.0.0.1 login fixture password local-secret\n');auth.chmod(0o600)
+        def collect(enabled=1):
+            output=self.shell(f"""uget(){{ case "$1" in adguard_stats_enabled)echo {enabled};;adguard_stats_port)echo "$FIXTURE_AGH_PORT";;esac; }}
+collect_adguard_stats;cat "$STATE/adguard-stats.json" """)
+            for private in ('private.example','192.0.2.1','local-secret','top_clients','top_queried_domains'):
+                self.assertNotIn(private,output)
+            self.assertFalse((self.state/'adguard-private.new').exists())
+            return json.loads(output)['adguard_stats']
+        self.assertEqual(collect(0),{'status':'disabled'})
+        self.assertEqual(requests,[])
+        report=collect()
+        self.assertEqual(report,{'queries':100,'blocked_filtering':25,'requested_window_s':3600,'blocked_pct':25,'average_processing_ms':12.5,'status':'observed'})
+        self.assertEqual(requests,[('/control/stats?recent=3600000','Basic '+base64.b64encode(b'fixture:local-secret').decode())])
+        auth.chmod(0o644)
+        self.assertEqual(collect(),{'status':'invalid_configuration'})
+        self.assertEqual(len(requests),1)
+        auth.chmod(0o600)
+        fixture['status']=302
+        self.assertEqual(collect(),{'status':'query_failed'})
+        self.assertEqual(len(requests),2)
+        fixture['status']=401
+        self.assertEqual(collect(),{'status':'authentication_required'})
+        fixture['status']=200
+        fixture['body']={'num_dns_queries':0,'num_blocked_filtering':0,'avg_processing_time':0}
+        self.assertEqual(collect(),{'queries':0,'blocked_filtering':0,'requested_window_s':3600,'status':'observed'})
+        fixture['body']['num_blocked_filtering']=1
+        self.assertEqual(collect(),{'status':'invalid_response'})
+        fixture['body']={'num_dns_queries':1,'num_blocked_filtering':0,'top_clients':['x'*40000]}
+        self.assertEqual(collect(),{'status':'query_failed'})
+
+    def test_connectivity_disabled_is_timestamped_and_failed_probe_is_unknown(self):
+        self.write_tool('ping','#!/bin/sh\nexit 2\n')
+        output=self.shell(r"""
+uptime_now(){ uptime=20; }
+collect_connectivity;cat "$STATE/connectivity.json"
+uget(){ case "$1" in probes_enabled)echo 1;;esac; }
+# Use the fixture explicitly instead of a BusyBox applet; do not contact network.
+timeout(){ printf '%s\n' 'ping: permission denied';return 2; }
+collect_connectivity;cat "$STATE/connectivity.json"
+""")
+        first,end=json.JSONDecoder().raw_decode(output);second=json.loads(output[end:])
+        self.assertEqual(first['connectivity_uptime_s'],20)
+        self.assertEqual(first['connectivity']['reason'],'optional probes disabled')
+        ipv4=second['connectivity']['ipv4']
+        self.assertFalse(ipv4['available'])
+        self.assertNotIn('reachable',ipv4)
+        self.assertNotIn('loss_pct',ipv4)
+        self.assertEqual(ipv4['observation_uptime_s'],20)
+
+    def test_connectivity_records_measured_loss_and_rtt_without_running_network(self):
+        self.write_tool('ping','#!/bin/sh\nexit 2\n')
+        output=self.shell(r"""
+uget(){ case "$1" in probes_enabled)echo 1;;esac; }
+uptime_now(){ uptime=20; }
+timeout(){
+    case "$2" in
+        ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
+        *)return 2;;
+    esac
+}
+collect_connectivity;cat "$STATE/connectivity.json"
+""")
+        probe=json.loads(output)['connectivity']['ipv4']
+        self.assertTrue(probe['available'])
+        self.assertTrue(probe['reachable'])
+        self.assertEqual((probe['packets_sent'],probe['packets_received'],probe['loss_pct'],probe['latency_ms']),(2,1,50,20))
+        self.assertNotIn('jitter_ms',probe)
+
     def test_sealed_replay_is_identical_and_contains_wire_fields(self):
         output=self.shell('''device_id=11111111-1111-4111-8111-111111111111;boot_id=22222222-2222-4222-8222-222222222222
 printf '%s\\n' '{"seq":1,"uptime_s":10,"observed_at":null,"cpu_pct":null,"load1":0,"mem_total_kb":100,"mem_available_kb":50,"temp_c":null,"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/item"
@@ -55,8 +275,118 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(first['logs'],[])
         self.assertEqual(list((self.state/'queue').glob('*')),[])
 
+    def test_batch_selection_keeps_limits_order_and_multiline_records(self):
+        queue=self.state/'queue';queue.mkdir()
+        for i in range(1,15):
+            (queue/f'{i:010}.s').write_text(json.dumps({'seq':i},indent=1)+'\n')
+        for i in range(15,125):
+            (queue/f'{i:010}.l').write_text(json.dumps({'seq':i})+'\n')
+        for i in range(125,130):
+            (queue/f'{i:010}.c').write_text(json.dumps({'seq':i})+'\n')
+        body=json.loads(self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"'))
+        self.assertEqual([s['seq'] for s in body['samples']],list(range(1,13)))
+        self.assertEqual([s['seq'] for s in body['logs']],list(range(125,130))+list(range(15,110)))
+        self.assertEqual(len(list(queue.iterdir())),17)
+
+    def test_empty_queue_record_does_not_block_later_uploads(self):
+        queue=self.state/'queue';queue.mkdir()
+        (queue/'0000000001.s').touch()
+        (queue/'0000000002.s').write_text('{"seq":2}\n')
+        (queue/'0000000003.c').touch()
+        (queue/'0000000004.c').write_text('{"seq":4}\n')
+        output=self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"')
+        data=json.loads(output)
+        self.assertEqual([r['seq'] for r in data['samples']],[2])
+        self.assertEqual([r['seq'] for r in data['logs']],[4])
+        self.assertEqual((self.state/'dropped').read_text().strip(),'2')
+        self.assertEqual((self.state/'pending.drops').read_text().strip(),'2')
+        self.assertEqual(list(queue.iterdir()),[])
+
+    def test_batch_budget_includes_inventory_snapshot_and_preserves_health_sample(self):
+        # Realistic large nested objects plus a sustained critical-log burst.
+        payload={'rows':[{'name':f'field{i}','value':'x'*50} for i in range(150)]}
+        (self.state/'inventory.json').write_text(json.dumps(payload,separators=(',',':'))+'\n')
+        (self.state/'snapshot').write_text(json.dumps({'kind':'memory','data':payload},separators=(',',':'))+'\n')
+        queue=self.state/'queue';queue.mkdir()
+        for i in range(1,5):
+            (queue/f'{i:010}.s').write_text(json.dumps({'seq':i,'detail':payload},separators=(',',':'))+'\n')
+        for i in range(5,105):
+            (queue/f'{i:010}.c').write_text(json.dumps({'seq':i,'message':'x'*950},separators=(',',':'))+'\n')
+        output=self.shell('boot_id=22222222-2222-4222-8222-222222222222;diagnostics_enabled=1;remote_diagnostics_enabled=1;seal_batch;cat "$STATE/pending"')
+        body=json.loads(output)
+        self.assertEqual(body['samples'][0]['seq'],1)
+        self.assertTrue(body['logs'])
+        self.assertIn('inventory',body);self.assertIn('diagnostics',body)
+        self.assertLess(len(output.encode("utf-8")),96*1024)
+        self.assertLessEqual(len(body['logs']),100)
+        self.assertEqual(len(list(queue.iterdir()))+len(body['samples'])+len(body['logs']),104)
+        self.assertEqual(len({r['seq'] for r in body['samples']}),len(body['samples']))
+
+    def test_state_scope_is_endpoint_and_device_bound_and_preserves_sequence(self):
+        output=self.shell(r"""
+endpoint=https://stable.example.com
+bind_state_scope || exit 41
+echo 42 > "$STATE/sequence"
+echo '{}' > "$STATE/queue/0000000042.s"
+echo '{}' > "$STATE/pending"
+echo '{}' > "$STATE/logs/fixture.ready"
+echo '{}' > "$STATE/qdisc.json";: > "$STATE/qdisc.dirty"
+echo '{}' > "$STATE/snapshot-status.json"
+bind_state_scope || exit 42
+test -s "$STATE/pending" && test -s "$STATE/queue/0000000042.s" || exit 43
+endpoint=https://beta.example.com
+bind_state_scope || exit 44
+test ! -e "$STATE/pending" && test ! -e "$STATE/qdisc.json" && test ! -e "$STATE/qdisc.dirty" && test ! -e "$STATE/snapshot-status.json" || exit 45
+test ! -e "$STATE/queue/0000000042.s" || exit 46
+cat "$STATE/sequence";cat "$STATE/scope";cat "$STATE/scope-discard";cat "$STATE/dropped"
+""")
+        self.assertEqual(output.splitlines(),['42','https://beta.example.com','11111111-1111-4111-8111-111111111111','1 1 1 1','0'])
+
+    def test_snapshot_guard_is_exclusive_and_releases_on_exit(self):
+        self.shell(r"""
+(
+    snapshot_guard || exit 41
+    if (snapshot_guard);then exit 42;fi
+) || exit 43
+(snapshot_guard) || exit 44
+test -f "$STATE/snapshot.guard" || exit 45
+""")
+
+    def test_device_only_scope_change_clears_previous_observations(self):
+        output=self.shell(r"""
+endpoint=https://stable.example.com
+bind_state_scope || exit 41
+echo 42 > "$STATE/sequence"
+echo '{}' > "$STATE/queue/0000000042.s"
+echo '{}' > "$STATE/pending"
+echo '{}' > "$STATE/qdisc.json";: > "$STATE/qdisc.dirty"
+echo '{}' > "$STATE/snapshot-status.json"
+device_id=22222222-2222-4222-8222-222222222222
+bind_state_scope || exit 42
+test ! -e "$STATE/pending" && test ! -e "$STATE/qdisc.json" && test ! -e "$STATE/qdisc.dirty" && test ! -e "$STATE/snapshot-status.json" || exit 43
+test ! -e "$STATE/queue/0000000042.s" || exit 44
+cat "$STATE/sequence";cat "$STATE/scope"
+""")
+        self.assertEqual(output.splitlines(),['42','https://stable.example.com','22222222-2222-4222-8222-222222222222'])
+
+    def test_unverified_legacy_scope_is_discarded_but_active_snapshot_blocks_switch(self):
+        output=self.shell(r"""
+endpoint=https://stable.example.com
+echo 10 > "$STATE/sequence"
+echo "$device_id" > "$STATE/device_id"
+echo '{}' > "$STATE/pending"
+mkdir "$STATE/snapshot.lock"
+if bind_state_scope;then exit 41;fi
+test -s "$STATE/pending" || exit 42
+rmdir "$STATE/snapshot.lock"
+bind_state_scope || exit 43
+test ! -e "$STATE/pending" || exit 44
+cat "$STATE/sequence"
+""")
+        self.assertEqual(output.strip(),'10')
+
     def test_failed_seal_keeps_queue_and_snapshot_for_retry(self):
-        for fault in ('part_write', 'body_write', 'rename'):
+        for fault in ('part_write', 'selector_timeout', 'body_write', 'rename'):
             with self.subTest(fault=fault):
                 self.env['NICX_SEAL_FAULT']=fault
                 output=self.shell('''device_id=11111111-1111-4111-8111-111111111111;boot_id=22222222-2222-4222-8222-222222222222
@@ -70,9 +400,16 @@ mv() {
 }
 cat() {
     case "$NICX_SEAL_FAULT:$1" in
-        part_write:*/queue/*|body_write:*/samples.part)printf '{';return 1;;
+        body_write:*/logs.part)printf '{';return 1;;
     esac
     command cat "$@"
+}
+timeout() {
+    case "$NICX_SEAL_FAULT:$*" in
+        part_write:*batch-select.awk*)printf '{' >> "$STATE/pending.new";return 1;;
+        selector_timeout:*batch-select.awk*)printf '{' >> "$STATE/pending.new";return 124;;
+    esac
+    command timeout "$@"
 }
 if seal_batch;then exit 41;fi
 test -s "$STATE/queue/0000000001.s" && test -s "$STATE/snapshot" && test ! -e "$STATE/pending" || exit 42
@@ -90,6 +427,48 @@ collect_network
 printf '%s\n' "$ud"
 ''')
         self.assertEqual(output.strip(),'1')
+
+    def test_network_discovery_failure_is_not_an_absent_uplink(self):
+        self.write_tool('ubus',"""#!/bin/sh
+case "$2" in
+ network.interface.wan)echo '{"l3_device":"lo","up":true}';;
+ network.interface.usbwan)case "$FIXTURE_USB" in missing)exit 4;;down)echo '{"up":false}';;broken)echo '{"up":true}';;*)exit 7;;esac;;
+ *)exit 4;;
+esac
+""")
+        result=self.shell(r"""
+uptime_now(){ uptime=${now:-10}; }
+for scenario in missing down timeout timeout broken missing;do
+ export FIXTURE_USB="$scenario"
+ now=$((${now:-0}+10))
+ collect_network
+ cat "$STATE/network.json"
+done
+""")
+        readings=[json.loads(line) for line in result.splitlines()]
+        self.assertEqual(len(readings),6)
+        self.assertIsNone(readings[0]['rx_bytes_delta'])
+        self.assertIsNotNone(readings[1]['rx_bytes_delta'])
+        for reading in readings[2:5]:
+            self.assertIsNone(reading['rx_bytes_delta'])
+            self.assertIsNotNone(reading['interfaces'][0]['rx_delta'])
+        self.assertIsNotNone(readings[5]['rx_bytes_delta'])
+
+    def test_network_failed_scan_clears_stale_deltas_and_partial_baseline(self):
+        previous={'interfaces':[], 'rx_bytes_delta':42, 'tx_bytes_delta':7, 'elapsed_s':10}
+        (self.state/'network.json').write_text(json.dumps(previous))
+        (self.state/'network.previous').write_text('lo wan 1 10 100 200\n')
+        output=self.shell(r"""
+awk(){
+    case "$*" in *network.awk*)printf 'partial' > "$STATE/network.previous.new";printf 'partial';return 1;;esac
+    command awk "$@"
+}
+collect_network
+cat "$STATE/network.json"
+""")
+        self.assertEqual(json.loads(output),{'interfaces':[], 'rx_bytes_delta':None, 'tx_bytes_delta':None, 'elapsed_s':None})
+        self.assertFalse((self.state/'network.previous').exists())
+        self.assertFalse((self.state/'network.previous.new').exists())
 
     def test_live_host_collectors_produce_bounded_sample(self):
         output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity; for i in 1 2 3 4 5; do collect_sample;cat "$STATE/sample";done')
@@ -182,6 +561,24 @@ printf '%s\n' "$ud"
         detail = json.loads(self.shell('json_init; collect_memory_diagnostics "$STATE/fixture-proc" "$STATE/fixture-sys"; json_dump'))
         self.assertEqual(detail['sockets'], {'used': 6, 'UDPLITE': {'inuse': 2, 'mem': 5}})
 
+    def test_memory_wire_marker_requires_complete_numeric_gauges(self):
+        # Replace only the memory parser input with a deterministic proc fixture.
+        keys={'mem_total_kb':444272,'mem_available_kb':0,'mem_free_kb':100,'cached_kb':200,'slab_kb':300,'sreclaimable_kb':100,'sunreclaim_kb':200}
+        def collect(info):
+            (self.state/'memory-fixture').write_text(json.dumps(info,separators=(',',':'))+'\n')
+            return json.loads(self.shell(r"""
+awk(){ case "$*" in *memory.awk*/proc/meminfo)cat "$STATE/memory-fixture";;*)command awk "$@";;esac; }
+collect_network(){ uptime_now; printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+collect_sample;cat "$STATE/sample"
+"""))
+        full=collect(keys)
+        self.assertEqual(full['detail']['meminfo'],{'_from_sample_columns':True})
+        self.assertEqual({key:full[key] for key in keys},keys)
+        for partial in ({**keys,'mem_available_kb':None},{k:v for k,v in keys.items() if k!='cached_kb'}):
+            sample=collect(partial)
+            self.assertEqual(sample['detail']['meminfo'],partial)
+            self.assertEqual({key:sample[key] for key in partial},partial)
+
     def test_slow_detail_is_sparse_on_subsequent_samples(self):
         output=self.shell('collect_detail;collect_processes;collect_wifi;collect_connectivity;for i in 1 2 3 4 5;do collect_sample;cat "$STATE/sample";done')
         decoder=json.JSONDecoder();samples=[]
@@ -190,8 +587,78 @@ printf '%s\n' "$ud"
         first=samples[0];sample=samples[-1]
         self.assertEqual(sum('processes' in row['detail'] for row in samples),1)
         self.assertIn('scheduler', first['detail']['cpu'])
-        self.assertEqual(set(sample['detail']),{'meminfo','cadence','router_timezone'})
-        self.assertLess(len(json.dumps(sample).encode()),1800)
+        self.assertEqual(set(sample['detail']),{'cpu','cpu_uptime_s','meminfo','cadence','router_timezone'})
+        self.assertLess(len(json.dumps(sample).encode()),4500)
+        self.assertIn('scheduler',sample['detail']['cpu'])
+        self.assertIn('window_s',sample['detail']['cpu'])
+        self.assertLessEqual(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
+
+    def test_cpu_timestamp_precedes_slow_network_and_oversize_detail_is_not_retried_forever(self):
+        output=self.shell(r"""collect_network() {
+    sleep 0.1;uptime_now
+    awk 'BEGIN{printf "{\"interfaces\":[";for(i=0;i<12;i++)printf "%s{\"name\":\"fixture%d\",\"role\":\"other\",\"rx_bytes\":\"100000000000\",\"tx_bytes\":\"100000000000\",\"rx_delta\":null,\"tx_delta\":null,\"elapsed_s\":null,\"reset\":true}",i?",":"",i;print "],\"rx_bytes_delta\":null,\"tx_bytes_delta\":null,\"elapsed_s\":null}"}' > "$STATE/network.json"
+}
+awk 'BEGIN{printf "{\"oversize\":\"";for(i=0;i<12400;i++)printf "x";print "\"}"}' > "$STATE/detail.json"
+test "$(wc -c < "$STATE/detail.json")" -le 12500 || exit 42
+: > "$STATE/detail.dirty"
+collect_sample;cat "$STATE/sample"
+test ! -e "$STATE/detail.dirty" && printf 'not-retried\n'
+""")
+        sample,end=json.JSONDecoder().raw_decode(output)
+        self.assertLess(sample['detail']['cpu_uptime_s'],sample['uptime_s'])
+        self.assertNotIn('oversize',sample['detail'])
+        self.assertIn('not-retried',output[end:])
+
+    def test_memory_activity_is_sparse_and_adaptive(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+for fixture_uptime in 10 20 40 50 70 100;do
+    adaptive_active=0;[ "$fixture_uptime" -lt 50 ] || adaptive_active=1
+    collect_sample;cat "$STATE/sample"
+done
+""")
+        decoder=json.JSONDecoder();reports=[]
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip());output=output.lstrip()[end:]
+            if 'memory_activity' in sample['detail']:reports.append(sample['detail']['memory_activity'])
+        self.assertEqual([r['uptime_s'] for r in reports],[10,40,100])
+        self.assertEqual([r['window_s'] for r in reports],[None,30,60])
+
+    def test_capabilities_distinguish_compiled_inactive_and_unknown(self):
+        proc=self.state/'fixture-proc';cg=self.state/'fixture-cg'
+        for directory in (proc/'self',proc/'pressure',proc/'sys'/'kernel',proc/'sys'/'vm',cg/'services'):
+            directory.mkdir(parents=True)
+        (self.state/'kernel-flags').write_text('PROC_PAGE_MONITOR y\nPSI n\nMEMCG y\nTASK_DELAY_ACCT y\nMEM_ALLOC_PROFILING y\n')
+        (proc/'self'/'smaps_rollup').write_text('Pss: 10 kB\n')
+        (proc/'sys'/'kernel'/'task_delayacct').write_text('0\n')
+        (proc/'sys'/'vm'/'mem_profiling').write_text('0\n')
+        (cg/'cgroup.controllers').write_text('cpu memory\n')
+        (cg/'services'/'cgroup.subtree_control').write_text('\n')
+        command='collect_kernel_capabilities "$STATE/fixture-proc" "$STATE/fixture-cg"'
+        result=json.loads(self.shell(command+';cat "$STATE/kernel-capabilities.json"'))
+        caps=result['kernel_capabilities']
+        self.assertEqual(caps['pss'],{'compiled':'y','state':'active'})
+        self.assertEqual(caps['psi']['state'],'not_compiled')
+        self.assertEqual(caps['task_delay']['state'],'inactive')
+        self.assertEqual(caps['scheduler_stats']['state'],'unknown')
+        self.assertEqual(caps['allocation_profiling']['state'],'inactive')
+        self.assertEqual(caps['service_memory']['state'],'inactive')
+        self.shell('rm -f "$STATE/kernel-capabilities.dirty";'+command)
+        self.assertFalse((self.state/'kernel-capabilities.dirty').exists())
+        (proc/'sys'/'kernel'/'task_delayacct').write_text('1\n')
+        changed=json.loads(self.shell(command+';cat "$STATE/kernel-capabilities.json"'))
+        self.assertEqual(changed['kernel_capabilities']['task_delay']['state'],'active')
+        self.assertTrue((self.state/'kernel-capabilities.dirty').exists())
+
+    def test_pressure_reuses_same_memory_values_as_sample(self):
+        output=self.shell(r"""
+pressure_update(){ printf '%s %s\n' "$2" "$3"; }
+collect_sample;cat "$STATE/sample"
+""")
+        observed,body=output.split('\n',1)
+        sample=json.loads(body)
+        self.assertEqual(list(map(int,observed.split())),[sample['mem_available_kb'],sample['mem_total_kb']])
 
     def test_each_sample_reports_local_and_adaptive_collection_cadence(self):
         output=self.shell('''sample_interval=120;effective_sample_interval=120;detail_interval=300;adaptive_active=0
@@ -246,11 +713,86 @@ echo '{}' > "$STATE/pending";echo 0 > "$STATE/pending.drops"
 echo '{"accepted":false}' > "$STATE/reply";upload_batch
 echo '{"accepted":true}' > "$STATE/reply";upload_batch
 write_status;cat "$STATE/status.json"
+collect_worker_health;cat "$STATE/monitor-health.json"
 ''')
-        status=json.loads(output)
+        status,end=json.JSONDecoder().raw_decode(output)
+        health=json.loads(output[end:])['monitor_health']
+        self.assertEqual(health['attempted_body_bytes'],6)
+        self.assertEqual(health['acknowledged_body_bytes'],3)
         self.assertEqual(status['failed_uploads'],1);self.assertEqual(status['successful_uploads'],1)
         self.assertGreater(status['parent_rss_kb'],0);self.assertGreaterEqual(status['parent_peak_rss_kb'],status['parent_rss_kb'])
         self.assertIsNone(status['parent_cpu_pct']);self.assertIn('parent only',status['usage_scope'])
+
+    def test_status_exposes_service_accounting_separately_from_parent(self):
+        output=self.shell(r"""
+sample_interval=10;upload_interval=30;retry_delay=0;logs_enabled=0;privacy_addresses=0
+uptime_now(){ uptime=100; }
+printf '80 0.5 2 4096 partial\n' > "$STATE/agent-usage"
+write_status;cat "$STATE/status.json"
+: > "$STATE/agent-usage"
+write_status;cat "$STATE/status.json"
+""")
+        first,end=json.JSONDecoder().raw_decode(output)
+        second=json.loads(output[end:])
+        self.assertEqual(first['service_cpu_pct'],0.5)
+        self.assertEqual(first['service_memory_bytes'],4096)
+        self.assertEqual(first['service_memory_state'],'partial')
+        self.assertEqual(first['service_usage_age_s'],20)
+        self.assertNotIn('service_cpu_pct',second)
+        self.assertIn('parent_rss_kb',second)
+
+    def test_worker_health_counts_completed_runs_and_nonzero_exits(self):
+        output=self.shell(r"""
+fixture_time=10
+uptime_now(){ uptime=$fixture_time; }
+fixture_ok(){ fixture_time=12;return 0; }
+fixture_bad(){ fixture_time=17;return 7; }
+observe_worker wifi fixture_ok
+observe_worker wifi fixture_bad
+attempted_body_bytes=200;acknowledged_body_bytes=100
+collect_worker_health;cat "$STATE/monitor-health.json"
+""")
+        report=json.loads(output)['monitor_health']
+        self.assertEqual(report['workers'],[{'name':'wifi','completed':2,'exit_failures':1,'exit_code':7,'started_uptime_s':10,'finished_uptime_s':17}])
+        self.assertEqual(report['attempted_body_bytes'],200)
+        self.assertEqual(report['acknowledged_body_bytes'],100)
+
+    def test_qdisc_worker_retains_agent_lock_until_completion(self):
+        self.shell(r"""
+exec 9>> "$STATE/agent.lock"
+flock -n 9 || exit 41
+fixture_qdisc(){
+    : > "$STATE/worker-started"
+    for attempt in $(seq 1 100);do
+        [ ! -f "$STATE/worker-release" ] || return 0
+        sleep 0.02
+    done
+    return 1
+}
+observe_worker qdisc fixture_qdisc & worker=$!
+for attempt in $(seq 1 100);do
+    [ ! -f "$STATE/worker-started" ] || break
+    sleep 0.02
+done
+[ -f "$STATE/worker-started" ] || exit 42
+# The parent releases its descriptor while the worker is still active.
+exec 9>&-
+exec 8>> "$STATE/agent.lock"
+if flock -n 8;then : > "$STATE/worker-release";wait "$worker";exit 43;fi
+: > "$STATE/worker-release"
+wait "$worker" || exit 44
+flock -n 8 || exit 45
+""")
+
+    def test_atomic_enqueue_copy_failure_does_not_publish_partial_record(self):
+        output=self.shell(r"""
+printf 'complete' > "$STATE/item"
+cp(){ printf 'partial' > "$2";return 1; }
+enqueue s "$STATE/item" && exit 42
+cat "$STATE/dropped"
+""")
+        self.assertEqual(output.strip(),'1')
+        self.assertEqual(list((self.state/'queue').iterdir()),[])
 
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"
@@ -263,6 +805,48 @@ rm -f "$STATE/pending";upload_pid=123;critical_upload_due 120 && echo yes || ech
 upload_pid='';rm -f "$STATE/queue/000000001.c";critical_upload_due 120 && echo yes || echo no
 ''')
         self.assertEqual(output.splitlines(),['no','yes','no','no','no','no'])
+
+    def test_gzip_negotiation_and_plain_retry_preserve_pending_body(self):
+        self.write_tool('curl',"""#!/usr/bin/env python3
+import os,sys,gzip
+from pathlib import Path
+a=sys.argv[1:];s=Path(os.environ['NICX_STATE'])
+body=Path(a[a.index('--data-binary')+1][1:]).read_bytes()
+ctype=a[a.index('--header')+1]
+if ctype.endswith('application/gzip'): body=gzip.decompress(body)
+assert body==(s/'expected').read_bytes()
+with (s/'encodings').open('a') as f:f.write(ctype+'\\n')
+Path(a[a.index('--output')+1]).write_text((s/'reply').read_text())
+print((s/'code').read_text().strip(),end='')
+""")
+        cred=self.state/'credential';cred.write_text('a'*64+'\nhttps://fixture.workers.dev\n11111111-1111-4111-8111-111111111111\n');cred.chmod(0o600)
+        payload=json.dumps({'fixture':'repetitive telemetry '*200})+'\n'
+        (self.state/'expected').write_text(payload)
+        output=self.shell(r"""
+credential="$STATE/credential";endpoint=https://fixture.workers.dev
+prepare(){ cp "$STATE/expected" "$STATE/pending";echo 0 > "$STATE/pending.drops"; }
+prepare;echo '{"accepted":true,"telemetry_encoding":"gzip"}' > "$STATE/reply";echo 200 > "$STATE/code";upload_batch
+test "$telemetry_gzip" = 1 || exit 10
+prepare;echo '{}' > "$STATE/reply";echo 415 > "$STATE/code";upload_batch
+cmp "$STATE/pending" "$STATE/expected" || exit 11
+test "$telemetry_gzip" = 0 || exit 12
+test ! -e "$STATE/pending.gz" || exit 13
+echo '{"accepted":true}' > "$STATE/reply";echo 200 > "$STATE/code";upload_batch
+test ! -e "$STATE/pending" || exit 14
+# A later successful compressed upload contributes only acknowledged savings.
+prepare;echo '{"accepted":true,"telemetry_encoding":"gzip"}' > "$STATE/reply";upload_batch
+prepare;upload_batch
+test ! -e "$STATE/pending.gz" || exit 15
+cat "$STATE/encodings"
+echo "$attempted_body_bytes:$acknowledged_body_bytes:$acknowledged_body_bytes_saved"
+""")
+        lines=output.splitlines()
+        self.assertEqual(lines[:5],['Content-Type: application/json','Content-Type: application/gzip','Content-Type: application/json','Content-Type: application/json','Content-Type: application/gzip'])
+        attempted,accepted,saved=map(int,lines[5].split(':'))
+        self.assertEqual(accepted+saved,4*len(payload))
+        self.assertGreater(saved,0)
+        self.assertGreater(attempted,accepted)
+        self.assertLess(attempted,5*len(payload))
 
     def test_background_upload_does_not_block_collection_and_acknowledges(self):
         self.write_tool('curl', '''#!/usr/bin/env python3
@@ -316,6 +900,284 @@ esac
                 radio=json.loads(output)['wifi']['radios'][0]
                 self.assertEqual(radio['stations'],1)
                 self.assertEqual(radio['clients'],[])
+
+    def test_sqm_config_worker_does_not_retain_old_configuration_on_failure(self):
+        self.write_tool('uci',"""#!/bin/sh
+case "$*" in
+ '-q show sqm') printf "sqm.wan=queue\\nsqm.wan.interface='wan'\\nsqm.wan.upload='27000'\\n";;
+ *) exit 1;;
+esac
+""")
+        a=json.loads(self.shell('collect_sqm_config;cat "$STATE/sqm-config.json"'))
+        self.assertEqual(a['sqm_config_status'],'observed')
+        self.assertEqual(a['sqm_config']['queues'][0]['egress_kbps'],27000)
+        self.write_tool('uci','#!/bin/sh\nexit 1\n')
+        b=json.loads(self.shell('collect_sqm_config;cat "$STATE/sqm-config.json"'))
+        self.assertIsNone(b['sqm_config'])
+        self.assertEqual(b['sqm_config_status'],'query_failed')
+        self.assertFalse((self.state/'sqm-config.raw').exists())
+
+    def test_sqm_config_metadata_repeats_only_on_change_or_heartbeat(self):
+        self.write_tool('uci',"""#!/bin/sh
+case "$*" in
+ '-q show sqm') printf "sqm.wan=queue\\nsqm.wan.interface='wan'\\nsqm.wan.upload='27000'\\n";;
+ *) exit 1;;
+esac
+""")
+        result=self.shell(r"""
+uptime_now(){ uptime="$now"; }
+check(){ collect_sqm_config; if [ -f "$STATE/sqm-config.dirty" ];then echo published;else echo skipped;fi; }
+now=100;check
+now=400;check
+rm -f "$STATE/sqm-config.dirty"
+now=700;check
+now=1899;check
+now=1900;check
+rm -f "$STATE/sqm-config.dirty"
+printf '#!/bin/sh\nexit 1\n' > "$STATE/bin/uci"
+now=1910;check
+rm -f "$STATE/sqm-config.dirty"
+now=1920;check
+now=10;check
+""")
+        self.assertEqual(result.splitlines(),['published','published','skipped','skipped','published','published','skipped','published'])
+
+    def test_service_resource_observation_after_sample_is_deferred(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+printf '%s\n' '{"service_resources":{"rows":[]},"service_resources_uptime_s":11}' > "$STATE/service-resources.json"
+: > "$STATE/service-resources.dirty"
+fixture_uptime=10;collect_sample;cat "$STATE/sample"
+test -e "$STATE/service-resources.dirty" || exit 42
+fixture_uptime=20;collect_sample;cat "$STATE/sample"
+test ! -e "$STATE/service-resources.dirty" || exit 43
+""")
+        first,end=json.JSONDecoder().raw_decode(output)
+        self.assertNotIn('service_resources',first['detail'])
+        self.assertEqual(json.loads(output[end:])['detail']['service_resources_uptime_s'],11)
+
+    def test_dense_sparse_detail_respects_expanded_storage_budget(self):
+        dense={"dense":[[0]*28 for _ in range(200)]}
+        raw=json.dumps(dense,separators=(',',':'))
+        self.assertLess(len(raw),12500)
+        self.assertGreater(len(json.dumps(dense)),16384)
+        (self.state/'packages.json').write_text(raw+'\n')
+        (self.state/'packages.dirty').touch()
+        output=self.shell(r"""
+awk(){
+    case "$*" in
+        *cpu.awk*) printf '%s\n' '{"cpu_pct":null,"cores":{}}';;
+        *memory.awk*) printf '%s\n' '{"mem_total_kb":409600,"mem_free_kb":100000,"mem_available_kb":200000,"cached_kb":50000,"slab_kb":30000,"sreclaimable_kb":10000,"sunreclaim_kb":20000}';;
+        *) command awk "$@";;
+    esac
+}
+collect_memory_activity(){ :; }
+collect_softnet(){ :; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+collect_sample;cat "$STATE/sample"
+""")
+        data=json.loads(output)
+        self.assertLessEqual(len(output.encode('utf-8'))-3+len(raw[1:-1])+4,13500)
+        self.assertGreater(len(json.dumps(dense).encode('utf-8')),16384)
+        self.assertNotIn('dense',data['detail'])
+        self.assertLess(len(json.dumps(data['detail']).encode()),16384)
+
+    def test_failed_sample_publication_retains_sparse_observations(self):
+        self.shell(r"""
+printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":1}' > "$STATE/qdisc.json"
+: > "$STATE/qdisc.dirty"
+enqueue(){ return 1; }
+collect_sample
+test -e "$STATE/qdisc.dirty" && test ! -e "$STATE/qdisc.consuming" || exit 42
+""")
+
+    def test_qdisc_snapshot_after_header_is_deferred(self):
+        output=self.shell(r"""
+uptime_now(){ uptime=$fixture_uptime; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+printf '%s\n' '{"qdiscs":[],"qdisc_status":"observed","qdisc_uptime_s":11}' > "$STATE/qdisc.json"
+: > "$STATE/qdisc.dirty"
+fixture_uptime=10;collect_sample;cat "$STATE/sample"
+test -e "$STATE/qdisc.dirty" || exit 42
+fixture_uptime=20;collect_sample;cat "$STATE/sample"
+test ! -e "$STATE/qdisc.dirty" || exit 43
+""")
+        decoder=json.JSONDecoder();first,end=decoder.raw_decode(output)
+        second=json.loads(output[end:])
+        self.assertNotIn('qdisc_uptime_s',first['detail'])
+        self.assertEqual(second['detail']['qdisc_uptime_s'],11)
+
+    def test_cake_tins_worker_reuses_capture_and_observes_slow_cadence(self):
+        self.write_tool('tc',"""#!/bin/sh
+printf 'qdisc cake 1: dev wan root bandwidth 25Mbit\\n Sent 12 bytes 1 pkt\\n Tin 0\\n pkts 1\\n marks 0\\n'
+printf 'x\\n' >> "$NICX_STATE/tc-calls"
+""")
+        def observe(t):
+            return json.loads(self.shell(f'uptime_now(){{ uptime={t}; }};collect_qdiscs;cat "$STATE/cake-tins.json"'))
+        first=observe(10)
+        self.assertEqual(first['cake_tins']['queues'][0]['tins'][0]['ecn_marks'],'0')
+        self.assertEqual(observe(25),first)
+        self.assertEqual(observe(70)['cake_tins_uptime_s'],70)
+        self.assertEqual((self.state/'tc-calls').read_text().splitlines(),['x']*3)
+        self.write_tool('tc','#!/bin/sh\nexit 1\n')
+        self.assertIsNone(observe(130)['cake_tins'])
+
+    def test_qdisc_rounded_backlog_uses_matching_structured_counter(self):
+        self.write_tool('tc',r"""#!/bin/sh
+case "$*" in
+ '-s qdisc show') printf 'qdisc fq_codel 1: dev wan root\n Sent 123 bytes 4 pkt\n backlog 1Kb 2p\n';;
+ '-j -s qdisc show') cat "$NICX_STATE/structured-fixture";;
+ *) exit 1;;
+esac
+""")
+        row={'kind':'fq_codel','dev':'wan','handle':'1:','root':True,'bytes':123,'packets':4,'backlog':1025,'qlen':2}
+        def observe(value):
+            (self.state/'structured-fixture').write_text(json.dumps(value))
+            return json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))['qdiscs'][0]
+        observed=observe([row])
+        self.assertEqual((observed['backlog_bytes'],observed['backlog_packets']),('1025','2'))
+        for value in ([{**row,'packets':5}],[{**row,'backlog':'1025'}],[row,row],[]):
+            self.assertIsNone(observe(value)['backlog_bytes'])
+
+    def test_qdisc_worker_reports_current_rate_and_failure_without_stale_data(self):
+        self.write_tool('tc', """#!/bin/sh
+case "$*" in
+ '-s qdisc show') printf 'qdisc cake 1: dev wan root bandwidth 25Mbit\\n Sent 12 bytes 1 pkt\\n';;
+ *) exit 99;;
+esac
+""")
+        observed=json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))
+        self.assertEqual(observed['qdisc_status'],'observed')
+        self.assertEqual(observed['qdiscs'][0]['bandwidth_bps'],25000000)
+        self.assertEqual((self.state/'qdisc.interval').read_text().strip(),'15')
+        self.write_tool('tc','#!/bin/sh\nexit 1\n')
+        failed=json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))
+        self.assertIsNone(failed['qdiscs'])
+        self.assertEqual(failed['qdisc_status'],'query_failed')
+        self.assertEqual((self.state/'qdisc.interval').read_text().strip(),'60')
+        self.write_tool('tc','#!/bin/sh\nexit 0\n')
+        empty=json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))
+        self.assertEqual(empty['qdiscs'],[])
+        self.assertEqual(empty['qdisc_status'],'observed')
+
+    def test_steering_reads_masks_and_only_allowlisted_irq_rows(self):
+        proc=self.state/'proc';sys=self.state/'sys'
+        for irq in ('101','55'):
+            folder=proc/'irq'/irq;folder.mkdir(parents=True)
+            (folder/'smp_affinity_list').write_text('0-3\n')
+            (folder/'effective_affinity_list').write_text('2\n')
+        queue=sys/'class/net/br-lan/queues/rx-0';queue.mkdir(parents=True)
+        (queue/'rps_cpus').write_text('0\n')
+        queue=sys/'class/net/eth0/queues/tx-0';queue.mkdir(parents=True)
+        (queue/'xps_cpus').write_text('f\n')
+        queue=sys/'class/net/eth0/queues/rx-0';queue.mkdir(parents=True)
+        (queue/'rps_cpus').write_text('invalid\n')
+        (self.state/'irq.json').write_text('{"irq_rows":[{"irq":101,"action":"DP_EXT_IRQ"}]}\n')
+        output=json.loads(self.shell('collect_steering "$STATE/proc" "$STATE/sys"'))['steering']
+        self.assertEqual(output['irqs'],[{'irq':101,'smp_affinity_list':'0-3','effective_affinity_list':'2'}])
+        self.assertEqual(output['queue_files_seen'],3)
+        self.assertEqual(output['queue_files_reported'],2)
+        self.assertEqual(output['queues'][0]['rps_cpus'],'0')
+        self.assertEqual(output['queues'][1]['xps_cpus'],'f')
+
+    def test_wifi_client_intervals_are_anonymous_and_reset_after_failed_dump(self):
+        config=self.state/'config';config.mkdir();salt=config/'privacy-salt'
+        salt.write_text('e'*64+'\n');salt.chmod(0o600)
+        sys=self.state/'sys';iface=sys/'class/net/wlan0';iface.mkdir(parents=True)
+        (iface/'ifindex').write_text('5\n')
+        self.write_tool('iw', """#!/bin/sh
+case "$*" in
+ dev) printf 'phy#0\\n\\tInterface wlan0\\n';;
+ 'dev wlan0 station dump') cat "$NICX_STATE/fixture-station";[ ! -e "$NICX_STATE/fail" ];;
+esac
+""")
+        def station(age,rx,tx,retries,failed):
+            (self.state/'fixture-station').write_text(f'Station aa:bb:cc:dd:ee:ff (on wlan0)\n\tconnected time: {age} seconds\n\trx bytes: {rx}\n\ttx bytes: {tx}\n\ttx retries: {retries}\n\ttx failed: {failed}\n')
+        def sample(t):
+            output=self.shell(f'uptime_now(){{ uptime={t}; }};collect_wifi "$STATE/sys";cat "$STATE/wifi.json"')
+            self.assertNotIn('aa:bb:cc:dd:ee:ff',output)
+            self.assertNotIn('aa:bb:cc:dd:ee:ff',(self.state/'stations.previous').read_text())
+            return json.loads(output)['wifi']['radios'][0]
+        station(100,9007199254740993,100,5,1)
+        first=sample(10)['clients'][0];self.assertNotIn('interval_s',first)
+        station(130,9007199254741000,120,7,1)
+        second=sample(40)['clients'][0]
+        self.assertEqual(second['interval_s'],30)
+        self.assertEqual([second[k] for k in ('rx_bytes_delta','tx_bytes_delta','tx_retries_delta','tx_failed_delta')],['7','20','2','0'])
+        (self.state/'fail').touch()
+        self.assertFalse(sample(70)['stations_available'])
+        (self.state/'fail').unlink()
+        station(190,9007199254741010,130,9,2)
+        self.assertNotIn('interval_s',sample(100)['clients'][0])
+
+    def test_link_errors_read_standard_counters_without_guessing_ethernet_speed(self):
+        proc=self.state/'proc/net';proc.mkdir(parents=True)
+        sys=self.state/'sys/class/net'
+        for name in ('wan','br-lan','wlan0'):
+            base=sys/name;base.mkdir(parents=True)
+            (base/'type').write_text('1\n')
+            (base/'carrier').write_text('1\n')
+            (base/'speed').write_text('1000\n')
+            (base/'duplex').write_text('full\n')
+        (sys/'wan/device').mkdir();(sys/'wlan0/device').mkdir();(sys/'wlan0/phy80211').mkdir()
+        header='Inter-| Receive | Transmit\n face | bytes packets errs drop fifo frame compressed multicast | bytes packets errs drop fifo colls carrier compressed\n'
+        line=': 100 2 3 4 5 6 7 8 900 10 11 12 13 14 15 16\n'
+        (proc/'dev').write_text(header+''.join(name+line for name in ('lo','wan','br-lan','wlan0')))
+        def report():
+            return json.loads(self.shell('collect_link_errors "$STATE/proc" "$STATE/sys";cat "$STATE/link-errors.json"'))['link_errors']
+        observed=report()
+        self.assertEqual(observed['total_interfaces'],3)
+        wan,bridge,wifi=observed['rows']
+        self.assertEqual((wan['speed_mbps'],wan['duplex'],wan['rx_errors'],wan['tx_carrier_errors']),(1000,'full','3','15'))
+        self.assertNotIn('speed_mbps',bridge);self.assertNotIn('speed_mbps',wifi)
+        (sys/'wan/carrier').write_text('0\n')
+        down=report()['rows'][0];self.assertFalse(down['carrier']);self.assertNotIn('speed_mbps',down)
+        (proc/'dev').write_text(header+'wan: 1 2 broken\n')
+        self.assertEqual(report(),{'status':'query_failed'})
+
+    def test_wifi_interval_report_remains_bounded_with_24_clients(self):
+        config=self.state/'config';config.mkdir();salt=config/'privacy-salt'
+        salt.write_text('e'*64+'\n');salt.chmod(0o600)
+        iface=self.state/'sys/class/net/wlan0';iface.mkdir(parents=True)
+        (iface/'ifindex').write_text('5\n')
+        self.write_tool('iw',"""#!/bin/sh
+case "$*" in
+ dev) printf 'phy#0\\n\\tInterface wlan0\\n';;
+ 'dev wlan0 station dump') cat "$NICX_STATE/fixture-stations";;
+esac
+""")
+        def collect(t,age,delta):
+            (self.state/'fixture-stations').write_text(''.join(
+                f'Station 02:00:00:00:00:{i:02x} (on wlan0)\n\tconnected time: {age} seconds\n\tsignal: -55 dBm\n\trx bytes: {9007199254740993+delta}\n\ttx bytes: {9007199254740993+delta}\n\ttx retries: {3000000000+delta}\n\ttx failed: {1000000000+delta}\n\trx bitrate: 866.7 MBit/s 80MHz VHT-MCS 9 VHT-NSS 2 short GI\n\ttx bitrate: 1200.9 MBit/s 80MHz HE-MCS 11 HE-NSS 2 HE-GI 0\n' for i in range(25)))
+            return self.shell(f'uptime_now(){{ uptime={t}; }};collect_wifi "$STATE/sys";cat "$STATE/wifi.json"')
+        collect(10,100,0)
+        output=collect(40,130,10)
+        radio=json.loads(output)['wifi']['radios'][0]
+        self.assertEqual(radio['stations'],25)
+        self.assertEqual(len(radio['clients']),24)
+        self.assertTrue(all(c['rx_bytes_delta']=='10' and c['tx_retries_delta']=='10' for c in radio['clients']))
+        self.assertEqual(sum(c.get('rx_phy')=='VHT/MCS9/NSS2/80MHz/short-GI' and c.get('tx_phy')=='HE/MCS11/NSS2/80MHz/GI0' for c in radio['clients']),8)
+        self.assertEqual(json.loads(output)['wifi']['phy_detail_reported'],8)
+        self.assertLess(len(output.encode()),12500)
+        output=self.shell('for i in 1 2 3;do collect_sample;cat "$STATE/sample";done')
+        decoder=json.JSONDecoder();samples=[]
+        while output.strip():
+            sample,end=decoder.raw_decode(output.lstrip());samples.append(sample);output=output.lstrip()[end:]
+        self.assertTrue(any('wifi' in sample['detail'] for sample in samples))
+        for sample in samples:self.assertLess(len(json.dumps(sample['detail']).encode()),16384)
+
+    def test_wifi_failed_station_dump_is_not_zero(self):
+        self.write_tool('iw', """#!/bin/sh
+case "$*" in
+ dev) printf 'phy#0\\n\\tInterface wlan0\\n';;
+ 'dev wlan0 station dump') printf 'Station aa:bb:cc:dd:ee:ff\\n'; exit 1;;
+esac
+""")
+        radio=json.loads(self.shell('collect_wifi;cat "$STATE/wifi.json"'))['wifi']['radios'][0]
+        self.assertFalse(radio['stations_available'])
+        self.assertNotIn('stations',radio)
+        self.assertEqual(radio['clients'],[])
 
     def test_http_success_requires_positive_acceptance(self):
         self.write_tool('curl', '''#!/usr/bin/env python3
@@ -609,6 +1471,54 @@ if [ -s "$STATE/pending" ];then echo retained;else echo removed;fi
             if expected_state=='failed':self.assertEqual(meta['reason'],'diagnostic_storage_budget')
             if expected_state=='retrying':self.assertEqual(meta['reason'],'diagnostic_receipt_unconfirmed')
 
+    def test_qualcomm_local_snapshot_uses_fixed_sources_and_permissions(self):
+        import re
+        fixture_root=self.state/'hardware-fixture'
+        fixture_root.mkdir()
+        stats=fixture_root/'edma/stats';stats.mkdir(parents=True)
+        for kind,target in [('edma',stats),('ppe',fixture_root)]:
+            parts=re.split(r'^--- (\w+) ---\s*$',(ROOT/'tests/router/fixtures/qualcomm'/f'{kind}.txt').read_text(),flags=re.M)
+            for name,body in zip(parts[1::2],parts[2::2]):
+                (target/name).write_text(body)
+        # Inject only the test library path, never a request-selected path.
+        fixture_lib=self.state/'fixture-lib';fixture_lib.mkdir()
+        for path in LIB.iterdir():
+            if path.name!='qualcomm-snapshot.sh':(fixture_lib/path.name).symlink_to(path)
+        original=(LIB/'qualcomm-snapshot.sh').read_text()
+        (fixture_lib/'qualcomm-snapshot.sh').write_text(original.replace('/sys/kernel/debug/ppe',str(fixture_root)))
+        self.env['NICX_LIB']=str(fixture_lib)
+        self.write_tool('uci','#!/bin/sh\necho 1\n')
+        (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":false}')
+        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
+        def request(kind):
+            result=subprocess.run(shell+[str(rpc),'call','snapshot'],input=json.dumps({'kind':kind})+'\n',env=self.env,text=True,capture_output=True,timeout=25)
+            self.assertEqual(result.returncode,0,result.stderr)
+            return json.loads(result.stdout)
+        self.assertEqual(request('ppe')['error'],'cloud_diagnostics_disabled')
+        self.assertFalse((self.state/'snapshot').exists())
+        (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":true}')
+        self.assertEqual(request('../ppe')['error'],'unsupported_snapshot')
+        reply=request('edma');self.assertTrue(reply['ok'],reply)
+        payload=json.loads((self.state/'snapshot').read_text())
+        self.assertEqual(payload['kind'],'edma')
+        self.assertEqual(payload['request_id'],reply['request_id'])
+        self.assertEqual(len(payload['snapshot']['sources']['tx_ring_stats']['rows']),48)
+        self.assertLess(len(json.dumps(payload).encode()),16384)
+        self.assertEqual(request('ppe')['error'],'snapshot_in_progress')
+        (self.state/'snapshot').unlink();(self.state/'snapshot-status.json').unlink()
+        (fixture_root/'parse').unlink()
+        (fixture_root/'vlan_rx').write_text('X'*40000)
+        reply=request('ppe');self.assertTrue(reply['ok'],reply)
+        payload=json.loads((self.state/'snapshot').read_text())
+        self.assertEqual(payload['kind'],'ppe')
+        sources=payload['snapshot']['sources']
+        self.assertEqual(sources['parse']['status'],'unavailable')
+        self.assertEqual(sources['vlan_rx']['status'],'read_failed_or_oversize')
+        self.assertEqual(sources['qm']['rows'][0]['index'],0)
+        self.assertFalse(list(self.state.glob('qualcomm.*')))
+        self.assertFalse(list(self.state.glob('qualcomm-source.*')))
+
     def test_rpc_snapshot_uuid_and_second_request_rejection(self):
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         self.shell('echo \'{"cloud_diagnostics_enabled":true}\' > "$STATE/status.json";echo \'{"memory":{}}\' > "$STATE/detail.json"')
@@ -689,6 +1599,30 @@ echo '{"running":true}' > "$STATE/base";attach_snapshot_status "$STATE/base"
         self.assertTrue(status['running']);self.assertEqual(status['snapshot']['state'],'failed')
         self.assertEqual(status['snapshot']['reason'],'invalid_payload_discarded')
         self.assertFalse((self.state/'pending').exists())
+
+    def test_log_import_uses_one_sequence_and_atomic_publication(self):
+        self.shell(r"""
+printf '%s\n' '{"severity":2,"service":"kernel","message":"critical"}' '{"severity":5,"service":"daemon","message":"notice"}' '{"severity":9}' 'not json' > "$STATE/logs/1.ready"
+echo 100 > "$STATE/sequence"
+import_logs
+test ! -e "$STATE/logitem" && test ! -e "$STATE/logs/1.ready" || exit 41
+""")
+        queue=self.state/'queue'
+        self.assertEqual(sorted(p.name for p in queue.iterdir()),['0000000101.c','0000000102.l'])
+        self.assertEqual(json.loads((queue/'0000000101.c').read_text())['seq'],101)
+        self.assertEqual(json.loads((queue/'0000000102.l').read_text())['seq'],102)
+        self.assertEqual((self.state/'sequence').read_text().strip(),'102')
+        self.assertEqual((self.state/'dropped').read_text().strip(),'2')
+
+    def test_failed_log_publication_counts_drop_and_preserves_other_records(self):
+        self.shell(r"""
+printf '%s\n' '{"severity":2,"message":"failed"}' '{"severity":5,"message":"retained"}' > "$STATE/logs/1.ready"
+mv(){ case "$1" in *.c.new)return 1;;esac;command mv "$@"; }
+import_logs
+test ! -e "$STATE/queue/0000000001.c.new" || exit 41
+""")
+        self.assertEqual([p.name for p in (self.state/'queue').iterdir()],['0000000002.l'])
+        self.assertEqual((self.state/'dropped').read_text().strip(),'1')
 
     def test_critical_log_survives_notice_storm(self):
         (self.state/'logs').mkdir()

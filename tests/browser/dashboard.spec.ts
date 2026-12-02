@@ -277,7 +277,10 @@ test('rich telemetry walkthrough across charts, wifi, logs, alerts, and light th
     else if (path.endsWith('/bandwidth_history_days')) body = [{device_id:device,day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:18_000_000_000,tx_bytes:2_000_000_000,coverage_s:50000}];
     else if (path.endsWith('/rpc/billing_daily')) body = [{ device_id: device, day: now.slice(0, 10), interface_name: 'eth0', role: 'wan', rx_bytes: 58_000_000_000, tx_bytes: 12_000_000_000, coverage_s: 82800 }];
     else if (path.endsWith('/system_logs')) body = [{ id: 'l1', device_id: device, boot_id: boot, seq: 10, received_at: iso(5), uptime_s: 86100, severity: 4, service: 'dnsmasq', message: 'nameserver 1.1.1.1 resumed normal response', count: 3, first_at: iso(8), last_at: iso(5) }];
-    else if (path.endsWith('/diagnostics')) body = [{ id: 'd1', device_id: device, boot_id: boot, created_at: iso(30), object_path: null, payload: { request_id: 'req-1234', memory: { mem_available_kb: 176400 }, packages: diagnosticsRefreshed ? 'refreshed-package - 2' : 'base-files - 1.0\ndnsmasq - 2.90\nnicx-telemetry - 1.0.0-r3' } }];
+    else if (path.endsWith('/diagnostics')) {
+      const records = [{ id: 'd1', device_id: device, boot_id: boot, created_at: iso(30), object_path: null, payload: { request_id: 'req-1234', memory: { mem_available_kb: 176400 }, packages: diagnosticsRefreshed ? 'refreshed-package - 2' : 'base-files - 1.0\ndnsmasq - 2.90\nnicx-telemetry - 1.0.0-r3' } }];
+      body = url.searchParams.get('select')?.includes('kind:payload') ? records.map(({payload,...row})=>({...row,kind:null,request_id:payload.request_id})) : records;
+    }
     await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*', 'Content-Range': '0-0/1' }, body: JSON.stringify(body) });
   });
   await page.routeWebSocket('wss://fixture.supabase.co/**', (socket) => socket.close());
