@@ -41,12 +41,32 @@ write_pending_tail() {
     fi
     printf '}\n'
 }
+# The selection belongs to pending only after the immutable body is published.
+# No new queue records reuse a sequence within a boot. Cleanup can be replayed.
+recover_sealed_selection() {
+    [ -s "$STATE/pending" ] && [ -f "$STATE/selected" ] || return 0
+    while IFS= read -r selected_path;do
+        case "$selected_path" in "$STATE/queue/"*) rm -f "$selected_path" || return 1;; *) return 1;; esac
+    done < "$STATE/selected"
+    rm -f "$STATE/selected" "$STATE/samples.part" "$STATE/logs.part"
+}
+# Acknowledgment journal records the absolute post-ack count before changing it.
+# Only the main agent writes dropped. Recover before collection or another seal.
+recover_ack() {
+    [ -f "$STATE/ack.target" ] || return 0
+    local target
+    read -r target < "$STATE/ack.target" && number "$target" || return 1
+    printf '%s\n' "$target" > "$STATE/dropped.new" && mv "$STATE/dropped.new" "$STATE/dropped" || return 1
+    rm -f "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot.pending" "$STATE/transport-error" || return 1
+    rm -f "$STATE/ack.target"
+}
 seal_batch() {
+    recover_sealed_selection || return 1
     [ ! -s "$STATE/pending" ] || return 0
     if [ -s "$STATE/snapshot.pending" ];then
         mv "$STATE/snapshot.pending" "$STATE/snapshot" || return 1
     fi
-    : > "$STATE/selected" && : > "$STATE/logs.part" || return 1
+    : > "$STATE/selected" && : > "$STATE/logs.part" && : > "$STATE/rejected.part" || return 1
     local first_sample='' cost limit=80000
     sample_count=0;log_count=0;body_size=2048
     include_snapshot=0
@@ -75,7 +95,7 @@ seal_batch() {
         done
     done
     # With no records, awk would otherwise read the agent's stdin.
-    [ "$#" -gt 0 ] || return 1
+    [ "$#" -gt 0 ] || [ "$include_snapshot" = 1 ] || return 1
     # Stage sample JSON directly into the eventual immutable body rather than
     # holding a duplicate samples.part file. All selected queue records remain
     # untouched until the final atomic rename has succeeded.
@@ -85,15 +105,23 @@ seal_batch() {
         rm -f "$STATE/pending.new";return 1
     fi
     local selection
-    if ! selection=$(LC_ALL=C timeout 3 awk -v used="$body_size" -v limit="$limit" \
+    if [ "$#" -eq 0 ];then selection="0 0"
+    elif ! selection=$(LC_ALL=C timeout 3 awk -v used="$body_size" -v limit="$limit" \
         -v sample_file="$STATE/pending.new" -v log_file="$STATE/logs.part" \
-        -v selected_file="$STATE/selected" -f "$LIB/batch-select.awk" "$@");then
+        -v selected_file="$STATE/selected" -v rejected_file="$STATE/rejected.part" -v record_limit=45000 -f "$LIB/batch-select.awk" "$@");then
         rm -f "$STATE/pending.new";return 1
     fi
     set -- $selection
     if [ "$#" -ne 2 ];then rm -f "$STATE/pending.new";return 1;fi
     sample_count=$1;log_count=$2
-    if [ $((sample_count+log_count)) -le 0 ];then rm -f "$STATE/pending.new";return 1;fi
+    local rejected_path rejected_count=0
+    while IFS= read -r rejected_path;do
+        case "$rejected_path" in "$STATE/queue/"*)rm -f "$rejected_path" || return 1;rejected_count=$((rejected_count+1));;*)return 1;;esac
+    done < "$STATE/rejected.part"
+    rm -f "$STATE/rejected.part" || return 1
+    [ "$rejected_count" -eq 0 ] || add_drop "$rejected_count"
+    read -r pending_drops < "$STATE/dropped" || return 1
+    if [ $((sample_count+log_count)) -le 0 ] && [ "$include_snapshot" != 1 ];then rm -f "$STATE/pending.new";return 1;fi
     if ! write_pending_tail >> "$STATE/pending.new" ||
         ! printf '%s\n' "$pending_drops" > "$STATE/pending.drops";then
         rm -f "$STATE/pending.new" "$STATE/pending.drops"
@@ -111,8 +139,7 @@ seal_batch() {
     fi
     sealed_inventory=0
     if [ "${inventory_sent:-0}" = 0 ] && [ -s "$STATE/inventory.json" ];then sealed_inventory=1;fi
-    while IFS= read -r file;do rm -f "$file";done < "$STATE/selected"
-    rm -f "$STATE/selected" "$STATE/samples.part" "$STATE/logs.part"
+    recover_sealed_selection
 }
 apply_remote_config() {
     # Server may adjust safe intervals and reduce/restore locally permitted logging. Local limits and privacy stay authoritative.
@@ -217,9 +244,12 @@ finish_upload() {
             acknowledged_body_bytes_saved=$((${acknowledged_body_bytes_saved:-0}+original_bytes-body_bytes))
         fi
         failed_uploads=$((failed_uploads-1));successful_uploads=$(( ${successful_uploads:-0} + 1 ))
-        read -r acknowledged < "$STATE/pending.drops";read -r current < "$STATE/dropped"
-        echo $((current-acknowledged)) > "$STATE/dropped"
-        rm -f "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot.pending" "$STATE/transport-error"
+        read -r acknowledged < "$STATE/pending.drops" && number "$acknowledged" || { upload_failure invalid_ack_state;return 1; }
+        read -r current < "$STATE/dropped" && number "$current" || { upload_failure invalid_ack_state;return 1; }
+        # A legacy interrupted acknowledgment may already have reduced the count.
+        [ "$current" -ge "$acknowledged" ] || acknowledged=$current
+        printf '%s\n' "$((current-acknowledged))" > "$STATE/ack.target.new" && mv "$STATE/ack.target.new" "$STATE/ack.target" || exit 1
+        recover_ack || exit 1
         json_get_var supported_encoding telemetry_encoding
         telemetry_gzip=0;[ "$supported_encoding" != gzip ] || telemetry_gzip=1
         apply_remote_config;rm -f "$STATE/response"
@@ -241,7 +271,7 @@ finish_upload() {
             printf '{"http_status":%s,"discarded_items":%s}\n' "$status" "$pending_items" > "$STATE/last-rejection.json"
             rm -f "$STATE/pending" "$STATE/pending.drops" "$STATE/snapshot.pending"
             last_error=invalid_payload_discarded;;
-        credentials)last_error=credentials_unavailable;;401|403)last_error=authentication_rejected;;413)last_error=payload_rejected;;429)last_error=server_rate_limited;;*)last_error=upload_failed;;esac
+        credentials)last_error=credentials_unavailable;;401|403)last_error=authentication_rejected;;429)last_error=server_rate_limited;;*)last_error=upload_failed;;esac
     snapshot_mark retrying "$last_error" "$(pending_snapshot_id)"
     rm -f "$STATE/response" "$STATE/transport-error"
     return 1
@@ -304,7 +334,9 @@ critical_upload_due() {
     }'
 }
 write_status() {
-    json_init;json_add_boolean running 1;json_add_string version "$(agent_version)"
+    local status_uptime status_rest
+    read -r status_uptime status_rest < /proc/uptime
+    json_init;json_add_string status_uptime_s "$status_uptime";json_add_boolean running 1;json_add_string version "$(agent_version)"
     json_add_string boot_id "$boot_id"
     json_add_int failed_uploads "${failed_uploads:-0}";json_add_int successful_uploads "${successful_uploads:-0}"
     set -- $(awk -v state="$STATE/parent-usage.previous" -f "$LIB/parent-usage.awk" "/proc/$$/stat" /proc/stat "/proc/$$/status" 2>/dev/null)
@@ -344,6 +376,8 @@ write_status() {
     json_add_boolean adaptive_sampling "${adaptive_active:-0}"
     json_add_string pressure_reason "${pressure_reason:-}"
     json_add_int effective_sample_interval "${effective_sample_interval:-$sample_interval}"
+    json_add_boolean local_diagnostics_enabled "$([ "$diagnostics_enabled" = 1 ] && echo 1 || echo 0)"
+    json_add_int local_sample_interval "${local_sample_interval:-$sample_interval}";json_add_int local_upload_interval "${local_upload_interval:-$upload_interval}"
     json_add_boolean cloud_diagnostics_enabled "${remote_diagnostics_enabled:-0}"
     json_add_int retry_s "$retry_delay";json_add_int sample_interval "$sample_interval";json_add_int upload_interval "$upload_interval";upload_wait;json_add_int effective_upload_interval "$scheduled_upload_interval"
     json_add_boolean logs_enabled "$logs_enabled";json_add_boolean privacy_addresses "$privacy_addresses"
@@ -355,7 +389,7 @@ child_alive() {
     [ -r "/proc/$1/stat" ] || return 1
     IFS= read -r proc_line < "/proc/$1/stat" || return 1
     proc_fields=${proc_line##*) };set -- $proc_fields
-    [ "$2" = "$$" ] && kill -0 "${proc_line%% *}" 2>/dev/null
+    [ "$2" = "$$" ] && [ "$1" != Z ] && [ "$1" != X ] && kill -0 "${proc_line%% *}" 2>/dev/null
 }
 terminate_roots() {
     child_roots="$*"
@@ -422,16 +456,57 @@ observe_worker() (
         mv "$STATE/worker-$name.new" "$STATE/worker-$name"
     return "$rc"
 )
+worker_uptime_valid() {
+    case "$1" in ''|*[!0-9.]*|.*|*.|*.*.*)return 1;;esac
+    number "${1%%.*}"
+}
 collect_worker_health() (
-    local name runs failures started finished rc
+    local name runs failures started finished rc pid launches due active unrecorded state
+    uptime_now;local observed_seconds="${uptime%%.*}"
     json_init;json_add_object monitor_health;json_add_array workers
     for name in detail process wifi probe qdisc;do
-        [ -r "$STATE/worker-$name" ] || continue
-        read -r runs failures started finished rc < "$STATE/worker-$name" || continue
-        number "$runs" && number "$failures" && number "$rc" || continue
-        json_add_object '';json_add_string name "$name";json_add_int completed "$runs"
-        json_add_int exit_failures "$failures";json_add_int exit_code "$rc"
-        json_add_double started_uptime_s "$started";json_add_double finished_uptime_s "$finished"
+        case "$name" in
+            detail)pid=${detail_pid:-};launches=${detail_launches:-};due=${next_detail:-};;
+            process)pid=${process_pid:-};launches=${process_launches:-};due=${next_process:-};;
+            wifi)pid=${wifi_pid:-};launches=${wifi_launches:-};due=${next_wifi:-};;
+            probe)pid=${probe_pid:-};launches=${probe_launches:-};due=${next_probe:-};;
+            qdisc)pid=${qdisc_pid:-};launches=${qdisc_launches:-};due=${next_qdisc:-};;
+        esac
+        # Check liveness before reading the completion record. A run finishing
+        # during this observation can only reduce the estimated missing count.
+        active=0;state=unknown
+        if child_alive "$pid";then active=1;state=running
+        elif number "$due";then
+            if [ "$due" -le "$observed_seconds" ];then state=due;else state=waiting;fi
+        fi
+        runs=;failures=;started=;finished=;rc=
+        if [ -r "$STATE/worker-$name" ];then
+            read -r runs failures started finished rc < "$STATE/worker-$name" || runs=
+            if ! number "$runs" || ! number "$failures" || ! number "$rc" ||
+               [ "$failures" -gt "$runs" ] || [ "$rc" -gt 255 ] ||
+               ! worker_uptime_valid "$started" || ! worker_uptime_valid "$finished";then
+                runs=;failures=;started=;finished=;rc=
+            fi
+        elif number "$launches";then
+            runs=0;failures=0
+        else
+            # No scheduled state or completion observation available.
+            continue
+        fi
+        json_add_object '';json_add_string name "$name";json_add_string state "$state"
+        if number "$runs";then json_add_int completed "$runs";json_add_int exit_failures "$failures"
+        else json_add_null completed;json_add_null exit_failures;fi
+        if number "$rc";then json_add_int exit_code "$rc";json_add_double started_uptime_s "$started";json_add_double finished_uptime_s "$finished"
+        else json_add_null exit_code;json_add_null started_uptime_s;json_add_null finished_uptime_s;fi
+        if number "$due";then json_add_int next_due_uptime_s "$due";else json_add_null next_due_uptime_s;fi
+        if number "$launches";then
+            json_add_int launched "$launches"
+            if number "$runs" && [ "$launches" -ge "$runs" ];then
+                unrecorded=$((launches-runs-active))
+                [ "$unrecorded" -ge 0 ] || unrecorded=0
+                json_add_int unrecorded_runs "$unrecorded"
+            else json_add_null unrecorded_runs;fi
+        else json_add_null launched;json_add_null unrecorded_runs;fi
         json_close_object
     done
     json_close_array
@@ -468,7 +543,7 @@ bind_state_scope() (
         "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/pending.gz" "$STATE/selected" \
         "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
         "$STATE/auth" "$STATE/transport-error" "$STATE/http.code" "$STATE/upload.done" \
-        "$STATE/log-dropped" "$STATE/device_id" "$STATE/package-dependencies.cache" "$STATE/packages.last" "$STATE/sqm-config.last" "$STATE/sqm-config.sent-at" || return 1
+        "$STATE/ack.target" "$STATE/log-dropped" "$STATE/device_id" "$STATE/package-dependencies.cache" "$STATE/packages.last" "$STATE/sqm-config.last" "$STATE/sqm-config.sent-at" || return 1
     # Preserve monotonic sequence across a same-boot endpoint change or switch
     # back to a previous identity; resetting it can collide with accepted rows.
     printf '0\n' > "$STATE/dropped" || return 1
@@ -487,6 +562,42 @@ wait_for_state_scope() {
         sleep 1
     done
 }
+# A busy worker keeps its outstanding deadline. Schedule a new deadline
+# only after actually launching a collection. The two expensive scans are
+# mutually exclusive; when both are overdue, serve the older deadline first.
+schedule_workers() {
+    if ! child_alive "$detail_pid" && ! child_alive "$process_pid";then
+        if [ "$now" -ge "$next_detail" ] &&
+           { [ "$now" -lt "$next_process" ] || [ "$next_detail" -le "$next_process" ]; };then
+            wait "$detail_pid" 2>/dev/null
+            observe_worker detail collect_detail & detail_pid=$!;detail_launches=$((${detail_launches:-0}+1))
+            set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval))
+        elif [ "$now" -ge "$next_process" ];then
+            wait "$process_pid" 2>/dev/null
+            observe_worker process collect_processes & process_pid=$!;process_launches=$((${process_launches:-0}+1))
+            set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval))
+        fi
+    fi
+    if [ "$now" -ge "$next_wifi" ] && ! child_alive "$wifi_pid";then
+        wait "$wifi_pid" 2>/dev/null
+        observe_worker wifi collect_wifi & wifi_pid=$!;wifi_launches=$((${wifi_launches:-0}+1))
+        set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval))
+    fi
+    if [ "$now" -ge "$next_probe" ] && ! child_alive "$probe_pid";then
+        wait "$probe_pid" 2>/dev/null
+        observe_worker probe collect_connectivity & probe_pid=$!;probe_launches=$((${probe_launches:-0}+1))
+        set_cadence 30 120;next_probe=$((now+scheduled_interval))
+    fi
+    if [ "$now" -ge "$next_qdisc" ] && ! child_alive "$qdisc_pid";then
+        wait "$qdisc_pid" 2>/dev/null
+        qdisc_interval=15
+        [ ! -r "$STATE/qdisc.interval" ] || read -r qdisc_interval < "$STATE/qdisc.interval"
+        case "$qdisc_interval" in 15|60);;*)qdisc_interval=15;;esac
+        observe_worker qdisc collect_qdiscs & qdisc_pid=$!;qdisc_launches=$((${qdisc_launches:-0}+1))
+        set_cadence "$qdisc_interval" 120;next_qdisc=$((now+scheduled_interval))
+    fi
+}
+
 main() {
     init_state_dirs || exit 1
     # The kernel owns the lock even before the PID is published, and releases
@@ -519,6 +630,7 @@ main() {
         exit 1
     fi
     scope_bound=1
+    recover_sealed_selection && recover_ack || exit 1
     # Recovery must use the same lock as a local snapshot publisher.
     (
         if snapshot_guard;then
@@ -548,8 +660,9 @@ main() {
     rm -f "$STATE"/worker-* "$STATE/monitor-health.json" "$STATE/monitor-health.dirty"
     finish_queue_maintenance || :
     attempted_body_bytes=0;acknowledged_body_bytes=0;acknowledged_body_bytes_saved=0;telemetry_gzip=0
+    detail_launches=0;process_launches=0;wifi_launches=0;probe_launches=0;qdisc_launches=0
     collect_inventory
-    observe_worker detail collect_detail & detail_pid=$!
+    observe_worker detail collect_detail & detail_pid=$!;detail_launches=$((${detail_launches:-0}+1))
     process_pid=;wifi_pid=;probe_pid=;qdisc_pid=
     start_logs
     uptime_now;now=${uptime%%.*}
@@ -557,18 +670,7 @@ main() {
     backoff=5;last_error='';last_success=''
     while :;do
         uptime_now;now=${uptime%%.*}
-        if [ "$now" -ge "$next_detail" ] && ! child_alive "$detail_pid" && ! child_alive "$process_pid";then wait "$detail_pid" 2>/dev/null;observe_worker detail collect_detail & detail_pid=$!;set_cadence "$detail_interval" 3600;next_detail=$((now+scheduled_interval));fi
-        if [ "$now" -ge "$next_process" ] && ! child_alive "$process_pid" && ! child_alive "$detail_pid";then wait "$process_pid" 2>/dev/null;observe_worker process collect_processes & process_pid=$!;set_cadence "$process_interval" 1800;next_process=$((now+scheduled_interval));fi
-        [ "$now" -lt "$next_wifi" ] || { if ! child_alive "$wifi_pid";then wait "$wifi_pid" 2>/dev/null;observe_worker wifi collect_wifi & wifi_pid=$!;fi;set_cadence "$wifi_interval" 900;next_wifi=$((now+scheduled_interval)); }
-        [ "$now" -lt "$next_probe" ] || { if ! child_alive "$probe_pid";then wait "$probe_pid" 2>/dev/null;observe_worker probe collect_connectivity & probe_pid=$!;fi;set_cadence 30 120;next_probe=$((now+scheduled_interval)); }
-        if [ "$now" -ge "$next_qdisc" ] && ! child_alive "$qdisc_pid";then
-            wait "$qdisc_pid" 2>/dev/null
-            qdisc_interval=15
-            [ ! -r "$STATE/qdisc.interval" ] || read -r qdisc_interval < "$STATE/qdisc.interval"
-            case "$qdisc_interval" in 15|60);;*)qdisc_interval=15;;esac
-            observe_worker qdisc collect_qdiscs & qdisc_pid=$!
-            set_cadence "$qdisc_interval" 120;next_qdisc=$((now+scheduled_interval))
-        fi
+        schedule_workers
         if [ "$now" -ge "$next_health" ];then
             collect_worker_health
             set_cadence 60 240;next_health=$((now+scheduled_interval))

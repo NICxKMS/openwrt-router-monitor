@@ -18,14 +18,14 @@ const fixture = vi.hoisted(() => ({
 vi.mock('../lib/client', () => ({
   ownerApi: vi.fn(),
   db: {
-    rpc: (name:string,args:{p_device_id:string;p_from?:string;p_through?:string}) => {
+    rpc: (name:string,args:{p_device_id:string;p_from?:string;p_through?:string;p_as_of?:string}) => {
       if(name==='billing_daily'){
         let data=fixture.bandwidthDaily.filter(r=>r.device_id===args.p_device_id&&String(r.day)>=String(args.p_from)&&String(r.day)<=String(args.p_through));
         const builder={order:()=>builder,range:(from:number,to:number)=>{data=data.slice(from,to+1);return builder;},then:(resolve:(v:unknown)=>unknown)=>Promise.resolve({data,error:null}).then(resolve)};
         return builder;
       }
       if(name!=='billing_usage')return Promise.resolve({data:null,error:null});
-      const now=new Date(),config=(fixture.monitor.device as {config?:Row})?.config??{};
+      const now=args.p_as_of?new Date(args.p_as_of):new Date(),config=(fixture.monitor.device as {config?:Row})?.config??{};
       const day=Number(config.billing_day??1);
       const start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCDate()>=day?now.getUTCMonth():now.getUTCMonth()-1,day)).toISOString().slice(0,10);
       const end=now.toISOString().slice(0,10);
@@ -86,7 +86,8 @@ vi.mock('../lib/data', async (importOriginal) => ({
 // Page tests verify telemetry around the chart. Canvas rendering runs in Playwright.
 vi.mock('../components/Chart', () => ({ default: () => null }));
 
-import { CPU, DNS, Internet, Memory, Network, Overview, WiFi } from './Telemetry';
+import { CPU, DNS, Internet, Memory, Network, WiFi } from './Telemetry';
+import { Overview } from './Overview';
 import { ActionProvider } from '../components/Actions';
 import { Interfaces, HistoryChart } from '../components/Shared';
 import { ProcessGroups } from '../components/ProcessGroups';
@@ -325,10 +326,10 @@ describe('structured telemetry views', () => {
     fixture.monitor.latest={...sample,detail:{...sample.detail,connectivity:{ipv4:{available:true,reachable:true,latency_ms:20},ipv6:{available:false,reason:'probe_failed_or_incomplete'},gateway:{available:true,reachable:false,loss_pct:100}}}};
     render(<Internet/>);
     expect(screen.getByText('1 / 2')).toBeInTheDocument();
-    expect(screen.getByText('Measured probes reachable · 1 unknown')).toBeInTheDocument();
+    expect(screen.getByText('1 failed · 2 unavailable')).toBeInTheDocument();
     const panel=within(screen.getByRole('heading',{name:'Internet reachability'}).closest('section')!);
-    expect(panel.getByText('Unavailable')).toBeInTheDocument();
-    expect(panel.getByText('Unreachable')).toBeInTheDocument();
+    expect(panel.getAllByText('Unavailable').length).toBeGreaterThan(0);
+    expect(panel.getByText('Failed')).toBeInTheDocument();
   });
 
   it('shows applied CAKE rate and selected queue history, not capacity as bandwidth',async()=>{
@@ -344,15 +345,15 @@ describe('structured telemetry views', () => {
     expect(within(card).getByText('25 Mbps')).toBeInTheDocument();
     expect(within(card).getByText('90 Mbps')).toBeInTheDocument();
     expect(fixture.sparseReads).toBe(0);
-    fireEvent.click(screen.getByRole('button',{name:'Load CAKE history'}));
+    fireEvent.click(screen.getByRole('button',{name:'Load SQM history'}));
     await waitFor(()=>expect(screen.getByLabelText('CAKE queue history')).toBeInTheDocument());
     expect(fixture.sparseReads).toBe(1);
-    const history=screen.getByRole('heading',{name:'Recent CAKE rate changes'}).closest('section')!;
-    expect(within(history).getByText('20 Mbps')).toBeInTheDocument();
-    expect(within(history).getByText('25 Mbps')).toBeInTheDocument();
+    const summary=screen.getByText('Observed minimum').closest('.chart-summary')! as HTMLElement;
+    expect(within(summary).getByText('20 Mbps')).toBeInTheDocument();
+    expect(within(summary).getByText('25 Mbps')).toBeInTheDocument();
     expect(fixture.orFilters).toEqual(['detail->>qdisc_uptime_s.not.is.null,detail->>connectivity_uptime_s.not.is.null']);
-    fireEvent.click(within(history).getByRole('button',{name:'Close CAKE history'}));
-    expect(within(history).queryByLabelText('CAKE queue history')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'Close SQM history'}));
+    expect(screen.queryByLabelText('CAKE queue history')).not.toBeInTheDocument();
   });
 
   it('shows last observed PHY metadata without presenting it as fixed capability',()=>{
@@ -443,7 +444,8 @@ describe('structured telemetry views', () => {
     expect(screen.getByText('/overlay')).toBeInTheDocument();
     expect(screen.getAllByText('320 / 65,536').length).toBeGreaterThan(0);
     expect(screen.getByText('fw4 table active')).toBeInTheDocument();
-    expect(screen.getAllByText('58.2 °C').length).toBe(3);
+    expect(screen.getAllByText('58.2 °C').length).toBe(2);
+    expect(within(document.getElementById('section-thermal-zones')!).queryByRole('progressbar')).toBeNull();
     expect(screen.queryByText('58.2%')).not.toBeInTheDocument();
   });
 
@@ -490,14 +492,15 @@ describe('structured telemetry views', () => {
 
     const { rerender } = render(<Network />);
     expect(await screen.findByText('124 GB used of 200 GB')).toBeInTheDocument();
-    expect(await screen.findAllByText('2026-01-31')).toHaveLength(4);
-    expect(screen.getAllByText('2026-01-30')).toHaveLength(4);
+    fireEvent.change(await screen.findByLabelText('Daily table view'),{target:{value:'interfaces'}});
+    expect(await within(screen.getByRole('table',{name:'Daily internet usage'})).findAllByText('2026-01-31')).toHaveLength(4);
+    expect(within(screen.getByRole('table',{name:'Daily internet usage'})).getAllByText('2026-01-30')).toHaveLength(4);
     fireEvent.change(screen.getByLabelText('Daily usage range'),{target:{value:'selected'}});
-    await waitFor(()=>expect(screen.queryByText('2026-01-30')).toBeNull());
+    await waitFor(()=>expect(within(screen.getByRole('table',{name:'Daily internet usage'})).queryByText('2026-01-30')).toBeNull());
 
     fixture.monitor.range = { ...range, from: '2026-01-30T12:00:00Z', hours: 24 };
     rerender(<Network />);
-    await waitFor(() => expect(screen.getAllByText('2026-01-30')).toHaveLength(4));
+    await waitFor(() => expect(within(screen.getByRole('table',{name:'Daily internet usage'})).getAllByText('2026-01-30')).toHaveLength(4));
     expect(screen.getByText('124 GB used of 200 GB')).toBeInTheDocument();
 
     fixture.bandwidthDaily[0].rx_bytes = 1_900_000_000;
@@ -558,7 +561,14 @@ describe('structured telemetry views', () => {
       device_id: 'dev-1', day: '2026-11-25', interface_name: 'fixture-last', role: 'wan', rx_bytes: 1024, tx_bytes: null,
     });
     render(<Network />);
+    fireEvent.change(await screen.findByLabelText('Daily table view'),{target:{value:'interfaces'}});
     expect(await screen.findByText('fixture-last')).toBeInTheDocument();
+    expect(screen.getByText('Rows 1–14 of 1001')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'Next page: Daily internet usage'}));
+    expect(screen.getByText('Rows 15–28 of 1001')).toBeInTheDocument();
+    expect(screen.queryByText('fixture-last')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Previous page: Daily internet usage'}));
+    expect(screen.getByText('fixture-last')).toBeInTheDocument();
     expect(screen.getByText('↓ 1 KiB · ↑ — · incomplete data')).toBeInTheDocument();
   });
 
@@ -652,13 +662,17 @@ describe('deep system telemetry', () => {
   });
 
   it('shows worker elapsed time and distinguishes body totals from wire traffic',()=>{
-    fixture.monitor.latest={...sample,detail:{...sample.detail,monitor_health:{
-      workers:[{name:'wifi',completed:3,exit_failures:1,exit_code:7,started_uptime_s:12,finished_uptime_s:14.5}],
-      attempted_body_bytes:4096,acknowledged_body_bytes:2048,acknowledged_body_bytes_saved:1024,successful_uploads:1,failed_uploads:2
+    fixture.monitor.latest={...sample,detail:{...sample.detail,monitor_health_uptime_s:20,monitor_health:{
+      workers:[{name:'wifi',state:'waiting',launched:4,completed:3,unrecorded_runs:1,exit_failures:1,exit_code:7,started_uptime_s:12,finished_uptime_s:14.5},{name:'process',state:'running',launched:1,completed:0,unrecorded_runs:0,exit_code:null}],
+      attempted_body_bytes:4096,acknowledged_body_bytes_saved:1024,acknowledged_body_bytes:2048,successful_uploads:1,failed_uploads:2
     }}};
     render(<CPU/>);
     const panel=within(screen.getByRole('heading',{name:'Collector health'}).closest('section')!);
     expect(panel.getByText('2.5 s')).toBeInTheDocument();
+    expect(panel.getByText('5.5 s')).toBeInTheDocument();
+    expect(panel.getByText('Running')).toBeInTheDocument();
+    expect(panel.getByText('Waiting')).toBeInTheDocument();
+    expect(panel.getByText('Unrecorded completions')).toBeInTheDocument();
     expect(panel.getByText('4 KiB')).toBeInTheDocument();
     expect(panel.getByText('2 KiB')).toBeInTheDocument();
     expect(panel.getByText('Acknowledged compression savings')).toBeInTheDocument();
@@ -760,7 +774,7 @@ it('shows original UTC imports separately from the rolling local calendar and ne
   fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-28',interface_name:'wan',role:'wan',rx_bytes:200,tx_bytes:100}];
   fixture.importedDays=[{device_id:'dev-1',day:'2026-11-25',interface_name:'wan',role:'wan',rx_bytes:400,tx_bytes:80,coverage_s:600}];
   render(<Network/>);
-  expect(await screen.findByText('2026-11-28')).toBeInTheDocument();
+  expect(await within(await screen.findByRole('table',{name:'Combined daily usage'})).findByText('2026-11-28')).toBeInTheDocument();
   expect(await screen.findByText('2026-11-25')).toBeInTheDocument();
   expect(screen.getByRole('heading',{name:'Imported daily usage (UTC)'})).toBeInTheDocument();
   expect(screen.getByText(/must not be added to it/)).toBeInTheDocument();
@@ -778,9 +792,113 @@ it('distinguishes missing calendar dates from zero traffic and labels the select
  expect(screen.getByText('2026-11-27 · ↓ 2 KiB · ↑ 1 KiB')).toBeInTheDocument();
 });
 
-it('keeps the pressure shortcut available without a fast memory report',()=>{
+it('shows the same current-cycle billing summary from Overview even while inspecting historical data',async()=>{
+ vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.range={from:'2026-11-25T00:00:00Z',to:'2026-11-26T00:00:00Z',live:false,hours:24};
+ fixture.monitor.device={id:'dev-1',name:'Router',config:{billing_day:1,monthly_quota_gb:200,billing_timezone:'UTC'}};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-28',role:'wan',rx_bytes:60e9,tx_bytes:10e9}];
+ render(<ActionProvider><Overview/></ActionProvider>);
+ expect(screen.getByRole('heading',{name:'Historical vitals'})).toBeInTheDocument();
+ const card=screen.getByRole('heading',{name:'Internet usage this cycle'}).closest('section')!;
+ expect(await within(card).findByText('70 GB')).toBeInTheDocument();
+ expect(within(card).getByText('of 200 GB')).toBeInTheDocument();
+ expect(within(card).getByText(/independent of the selected history window/)).toBeInTheDocument();
+ expect(within(card).getByRole('link',{name:/View quota and billing breakdown/})).toHaveAttribute('href','#Network/Billing%20cycle');
+});
+
+it('clears the previous billing cycle immediately on the next billing day',async()=>{
+ vi.setSystemTime(new Date('2026-11-30T23:59:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.device={id:'dev-1',name:'Router',config:{billing_day:1,billing_timezone:'UTC',monthly_quota_gb:200}};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-30',rx_bytes:70e9,tx_bytes:10e9}];
+ const view=render(<Network/>);
+ expect(await screen.findByText('80 GB used of 200 GB')).toBeInTheDocument();
+ vi.setSystemTime(new Date('2026-12-01T00:01:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-12-01',rx_bytes:1e9,tx_bytes:0}];
+ view.rerender(<Network/>);
+ expect(screen.queryByText('80 GB used of 200 GB')).toBeNull();
+ expect(await screen.findByText('1 GB used of 200 GB')).toBeInTheDocument();
+});
+
+
+it('keeps resource investigation focused on RAM headroom and preserves advanced counters',()=>{
+ fixture.monitor.latest={...sample,detail:{...sample.detail,processes:[{name:'fixture-task',pid:123,rss_kb:4096,pss_kb:2048}]}};
+ render(<Memory/>);
+ expect(screen.getByText('Available memory is the useful headroom.')).toBeVisible();
+ expect(screen.getByText('OOM kills since boot')).toBeVisible();
+ const advanced=screen.getByText('Kernel counters and pressure details').closest('details')!;
+ expect(advanced.open).toBe(false);
+ expect(advanced.querySelector('#section-kernel-memory-categories')).toBeTruthy();
+ expect(screen.getByRole('checkbox',{name:'Show detailed PSS and swap columns'})).toBeVisible();
+ expect(screen.queryByRole('columnheader',{name:'Swap PSS'})).toBeNull();
+ fireEvent.click(screen.getByRole('checkbox',{name:'Show detailed PSS and swap columns'}));
+ expect(screen.getByRole('columnheader',{name:'Swap PSS'})).toBeVisible();
+});
+
+
+it('ranks services by comparable PSS and switches to RSS if any group is only partially measured',()=>{
+ const groups=[
+  {name:'large-rss',kind:'service',count:2,pss_count:2,rss_kb:20000,pss_kb:4000,members:[{name:'fixture-member',pid:1}]},
+  {name:'large-pss',kind:'service',count:1,pss_count:1,rss_kb:10000,pss_kb:8000,members:[]},
+ ];
+ fixture.monitor.latest={...sample,detail:{...sample.detail,process_accounting:{scanned:3,pss_measured:3,omitted:0},process_groups:groups}};
+ const view=render(<Memory/>);
+ expect(document.querySelector('.process-group .process-name strong')?.textContent).toBe('large-pss');
+ expect(screen.getByRole('combobox',{name:'Sort by'})).toHaveValue('auto');
+ expect(document.querySelectorAll('.process-group .table-wrap')).toHaveLength(0);
+ fixture.monitor.latest={...sample,detail:{...sample.detail,process_accounting:{scanned:3,pss_measured:2,omitted:0},process_groups:[{...groups[0],pss_count:1},groups[1]]}};
+ view.rerender(<Memory/>);
+ expect(document.querySelector('.process-group .process-name strong')?.textContent).toBe('large-rss');
+ expect(screen.getByText(/Ranked by resident RAM/)).toBeVisible();
+});
+
+
+it('combines WAN interface records by day without treating missing byte directions as zero',async()=>{
+ vi.setSystemTime(new Date('2026-11-29T16:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.bandwidthDaily=[
+  {device_id:'dev-1',day:'2026-11-28',interface_name:'wan',role:'wan',rx_bytes:1024,tx_bytes:1024},
+  {device_id:'dev-1',day:'2026-11-28',interface_name:'usb',role:'usbwan',rx_bytes:2048,tx_bytes:1024},
+  {device_id:'dev-1',day:'2026-11-27',interface_name:'wan',role:'wan',rx_bytes:1024,tx_bytes:null},
+ ];
+ render(<Network/>);
+ const table=await screen.findByRole('table',{name:'Combined daily usage'});
+ const day=within(table).getByText('2026-11-28').closest('tr')!;
+ expect(within(day).getByText('5 KiB')).toBeVisible();
+ const incomplete=within(table).getByText('2026-11-27').closest('tr')!;
+ expect(within(incomplete).getAllByText('—')).toHaveLength(2);
+ fireEvent.change(screen.getByLabelText('Daily table view'),{target:{value:'interfaces'}});
+ expect(within(screen.getByRole('table',{name:'Daily internet usage'})).getAllByText('2026-11-28')).toHaveLength(2);
+});
+
+it('shows unknown Wi-Fi signals last and filters by reported radio band',async()=>{
+ fixture.monitor.latest={...sample,detail:{...sample.detail,wifi:{radios:[
+  {name:'phy0',frequency:2412,stations:2,clients:[{client_id:'unknown-client'},{client_id:'weak-client',signal_dbm:-85}]},
+  {name:'phy1',frequency:5180,stations:1,clients:[{client_id:'strong-client',signal_dbm:-50}]},
+ ]}}};
+ render(<WiFi/>);
+ const table=screen.getByRole('table',{name:'Associated stations'});
+ expect(within(table).getAllByRole('row')[1]).toHaveTextContent('weak-client');
+ expect(within(table).getAllByRole('row').at(-1)).toHaveTextContent('unknown-client');
+ fireEvent.change(screen.getByLabelText('Filter wireless band'),{target:{value:'5 GHz'}});
+ expect(within(table).getAllByRole('row')).toHaveLength(2);
+ expect(within(table).getByText('strong-client')).toBeVisible();
+});
+
+it('distinguishes unavailable probes from failures and excludes failed lookup duration from latency',()=>{
+ fixture.monitor.latest={...sample,detail:{...sample.detail,connectivity:{gateway:{reachable:true,latency_ms:1},ipv4:{available:false,reachable:false,latency_ms:999},dns:{reachable:false,latency_ms:3000}}}};
+ render(<Internet/>);
+ expect(screen.getByText('1 failed · 2 unavailable')).toBeVisible();
+ expect(screen.queryByText('999 ms')).toBeNull();
+ expect(screen.queryByText('3,000 ms')).toBeNull();
+ expect(screen.getByText(/cause is not established/)).toBeVisible();
+});
+
+it('keeps the pressure shortcut available without a fast memory report',async()=>{
  render(<><SectionIndex sections={[[ 'Pressure','Memory pressure & VM counters' ]]}/><Memory/></>);
- expect(screen.getByRole('button',{name:'Pressure'})).toBeEnabled();
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Pressure'})).toBeEnabled());
  expect(screen.getByRole('heading',{name:'Slow pressure & VM snapshot'}).closest('section')?.id).toBe('section-memory-pressure-vm-counters');
 });
 it('falls back to slow OOM only if fast count is absent; zero is authoritative',()=>{
@@ -828,9 +946,9 @@ it('includes a late-emitted queue observation and excludes a source at the histo
  {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(end+1000).toISOString(),uptime_s:1002,qdisc_uptime_s:1000,qdisc_status:'observed',qdiscs:[q]},
  {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(end+2000).toISOString(),uptime_s:1003,qdisc_uptime_s:1001,qdisc_status:'observed',qdiscs:[{...q,bandwidth_bps:90000000}]}];
  fixture.monitor.latest={...sample,detail:{...sample.detail,qdiscs:[q],qdisc_status:'observed',qdisc_uptime_s:3600}};
- render(<Network/>);fireEvent.click(screen.getByRole('button',{name:'Load CAKE history'}));
+ render(<Network/>);fireEvent.click(screen.getByRole('button',{name:'Load SQM history'}));
  await waitFor(()=>expect(screen.getByLabelText('CAKE queue history')).toBeInTheDocument());
- const history=within(screen.getByRole('heading',{name:'Recent CAKE rate changes'}).closest('section')!);
+ const history=within(screen.getByText('Observed minimum').closest('.chart-summary')! as HTMLElement);
  expect(history.getAllByText('20 Mbps')).toHaveLength(2);
  expect(history.queryByText('90 Mbps')).toBeNull();
  expect(fixture.sparseReads).toBe(2);
@@ -858,3 +976,14 @@ it('includes a late-emitted queue observation and excludes a source at the histo
   view.rerender(<HistoryChart metric="mem_used_pct" title="Used memory"/>);
   expect(screen.queryByLabelText('Window summary')).toBeNull();
  });
+
+
+it('uses the inclusive frozen contact instant at a billing month boundary',async()=>{
+ vi.setSystemTime(new Date('2026-12-05T00:00:00Z'));
+ fixture.monitor.refreshAt=Date.now();
+ fixture.monitor.snapshotAnchor=Date.parse('2026-12-01T00:00:00Z');
+ fixture.monitor.device={id:'dev-1',name:'Router',config:{billing_day:1,billing_timezone:'UTC',monthly_quota_gb:200}};
+ fixture.bandwidthDaily=[{device_id:'dev-1',day:'2026-11-30',rx_bytes:70e9,tx_bytes:10e9},{device_id:'dev-1',day:'2026-12-01',rx_bytes:1e9,tx_bytes:0}];
+ render(<Network/>);
+ expect(await screen.findByText('80 GB used of 200 GB')).toBeInTheDocument();
+});

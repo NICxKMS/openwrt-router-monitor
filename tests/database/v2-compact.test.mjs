@@ -45,7 +45,7 @@ test('atomic mixed stream ingestion, accepted-only blocks, exact replay',async()
  assert.equal(await count('observations'),4);
  assert.equal(await count('observation_blocks'),1);
  const block=(await q('select items from monitor_v2.observation_blocks'))[0].items;
- assert.deepEqual(block.map(x=>x.stream),['cpu','wifi']);
+ assert.deepEqual(block,[cpu().detail,{stations:[]}]);
  assert.equal((await q('select rx_bytes_delta::text n from monitor_v2.observations where stream_id=3'))[0].n,'18446744073709551615');
  await assert.rejects(ingest({...batch,sent_uptime_ms:61000}),/changed batch replay/);
  const partial=await ingest(envelope([cpu(),item('wifi',2,60000,{detail:{stations:[]}})]));
@@ -124,7 +124,7 @@ test('reclaim removes expired mixed-block detail without shifting retained offse
  const rk=(await q('select id from monitor_v2.receipts where batch_id=$1',[mixed.batch_id]))[0].id;
  const pk=(await q('select id from monitor_v2.producers where boot_id=$1 and producer_id=$2',[b,g]))[0].id;
  const original=(await q('select items from monitor_v2.observation_blocks where id=$1',[rk]))[0].items;
- const survivor=original.find(x=>x.stream==='logs');
+ const survivor=original.find(x=>x.message===log.detail.message);
  const offset=original.indexOf(survivor);
  await db.exec('reset role');
  await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where id=$1",[rk]);
@@ -314,7 +314,7 @@ test('monthly and billing-cycle views share one ledger, independent of selection
   ['2026-12-07T18:30:00Z','700','70'], // Dec 8 local
  ];
  for(const [at,rx,tx] of entries)await q(
-  'insert into monitor_v2.traffic_buckets(device_id,bucket,rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms) values($1,$2,$3,$4,1,1,10000,10000)',
+  "insert into monitor_v2.traffic_bucket_sets(device_id,bucket,combined) values($1,$2,row($3::numeric,$4::numeric,1,1,10000::bigint,10000::bigint,'{}'::int4multirange,'{}'::int4multirange,false,false)::monitor_v2.bucket_value)",
   [separate,at,rx,tx]);
  const summary=async(mode,ref='2026-11-30T12:00:00Z',rev=null)=>(await q(
   'select monitor_v2.monthly_usage_summary($1,$2,$3,$4) result',[separate,mode,ref,rev]))[0].result;
@@ -413,10 +413,10 @@ test('structural heartbeats share immutable boot-scoped versions; logs stay out 
  await ingest(next);
  assert.equal((await q('select count(id)::int n from monitor_v2.structural_versions where boot_id=$1',[b]))[0].n,2);
  const key=(await q('select id from monitor_v2.producers where boot_id=$1',[b]))[0].id;
- const refs=await q('select seq,structural_id,block_key from monitor_v2.observations where producer_key=$1 and stream_id=18 order by seq',[key]);
+ const refs=await q('select seq,structural_id,detail_offset from monitor_v2.observations where producer_key=$1 and stream_id=18 order by seq',[key]);
  assert.equal(refs[0].structural_id,refs[1].structural_id);
  assert.notEqual(refs[1].structural_id,refs[2].structural_id);
- assert.ok(refs.every(r=>r.block_key===null));
+ assert.ok(refs.every(r=>r.detail_offset===null));
  assert.equal((await q('select summary from monitor_v2.device_live where device_id=$1',[device]))[0].summary.logs,undefined);
  const detail=async seq=>(await q("select monitor_v2.observation_detail($1,$2,'structural',$3) result",[device,key,seq]))[0].result;
  assert.deepEqual(await detail(1),{kind:'package_dependencies',payload:{packages:['fixture']}});
@@ -519,9 +519,9 @@ test('bounded diagnostic count cap preserves newest records and exact receipts',
  assert.deepEqual(await rows(),Array.from({length:53},(_,i)=>i+3));
  await q('select monitor_v2.reclaim($1,5000)',[device]);
  assert.deepEqual(await rows(),Array.from({length:50},(_,i)=>i+6));
- const retained=(await q('select b.items,o.detail_offset from monitor_v2.observations o join monitor_v2.observation_blocks b on b.id=o.block_key where o.producer_key=$1 and o.stream_id=21 and o.seq=6',[key]))[0];
+ const retained=(await q('select b.items,o.detail_offset from monitor_v2.observations o join monitor_v2.observation_blocks b on b.id=o.receipt_key and o.detail_offset is not null where o.producer_key=$1 and o.stream_id=21 and o.seq=6',[key]))[0];
  assert.equal(retained.items[0],null);
- assert.equal(retained.items[retained.detail_offset].detail.snapshot.fixture,6);
+ assert.equal(retained.items[retained.detail_offset].snapshot.fixture,6);
  assert.deepEqual(await ingest(first),ack);
  const rebatch=await ingest(envelope([first.items[0]],{boot_id:b,producer_id:g}));
  assert.equal(rebatch.items[0].reason,'pruned_identity');
@@ -1055,14 +1055,65 @@ test('scoped ledger maintenance respects per-table limits even when keys share a
  await q("update monitor_v2.boot_anchors set estimated_boot_at=now()-interval '500 days' where device_id=$1",[d]);
  for(const scope of ['combined','wan','usbwan']){
   await q("insert into monitor_v2.traffic_intervals values($1,$2,0,10000,$3)",[d,b,scope]);
-  await q("insert into monitor_v2.traffic_buckets(device_id,bucket,scope) values($1,'2024-01-01 UTC'::timestamptz,$2)",[d,scope]);
+  await q("select monitor_v2.account_traffic($1,$2,0,10000,1,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',now(),$3)",[d,b,scope]);
   await q("insert into monitor_v2.traffic_unallocated(device_id,received_day,scope) values($1,current_date-500,$2)",[d,scope]);
-  await q("insert into monitor_v2.traffic_boundary(device_id,boot_id,start_ms,start_at,end_at,duration_ms,rx_bytes,scope) values($1,$2,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',10000,1,$3)",[d,b,scope]);
+  await q("select monitor_v2.store_boundary($1,$2,0,'2024-01-01 UTC'::timestamptz,'2024-01-01 UTC'::timestamptz+interval '10 seconds',10000,1,null,$3)",[d,b,scope]);
  }
  await db.exec('set role service_role');
  const result=(await q('select monitor_v2.reclaim($1,1) result',[d]))[0].result;
  for(const k of ['traffic_guards','billing_buckets','billing_boundaries','unallocated_days'])assert.equal(result[k],1,k);
- for(const table of ['traffic_intervals','traffic_buckets','traffic_boundary','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
+ for(const table of ['traffic_intervals','traffic_unallocated'])assert.equal((await q('select count(*)::int n from monitor_v2.'+table+' where device_id=$1',[d]))[0].n,2,table);
+ assert.equal((await q("select count(*)::int n from monitor_v2.traffic_buckets where device_id=$1",[d]))[0].n,0);
+ // Physical packed bucket and boundary rows have one expiry time for all scopes.
+ assert.equal((await q('select count(*)::int n from monitor_v2.traffic_boundary where device_id=$1',[d]))[0].n,0);
+});
+
+test('boundary packing preserves separate scopes, zero/null, distinct endpoints and uniqueness',async()=>{
+ const d=uuid(),b=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'boundary packing fixture')",[d,owner]);
+ const epoch=Math.floor((Date.now()-86400000)/900000)*900000;
+ const at=ms=>new Date(epoch+ms).toISOString();
+ const store=(scope,rx,tx,start=0,end=10000,wallStart=-5000,wallEnd=5000)=>q('select monitor_v2.store_boundary($1,$2,$3,$4,$5,$6,$7,$8,$9)',[d,b,start,at(wallStart),at(wallEnd),end-start,rx,tx,scope]);
+ await assert.rejects(store('combined','1','0'),/unknown boundary boot/);
+ await q('insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) values($1,$2,$3)',[d,b,at(0)]);
+ await store('combined','18446744073709551615','0');
+ await store('wan','0',null);
+ await store('usbwan',null,'5');
+ let rows=await q('select * from monitor_v2.traffic_boundary where device_id=$1',[d]);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].rx_bytes.toString(),'18446744073709551615');
+ assert.equal(rows[0].tx_bytes.toString(),'0');
+ assert.equal(rows[0].wan_rx_bytes.toString(),'0');
+ assert.equal(rows[0].wan_tx_bytes,null);
+ assert.equal(rows[0].usbwan_rx_bytes,null);
+ assert.equal(rows[0].usbwan_tx_bytes.toString(),'5');
+ await assert.rejects(store('wan','1',null),/duplicate boundary scope identity/);
+ await assert.rejects(store('wan','1',null,0,20000,-5000,15000),/unique|duplicate/i);
+ // Different scopes may report different endpoints for the same start.
+ await store('wan','9','2',20000,30000,895000,905000);
+ await store('usbwan','7','3',20000,40000,895000,915000);
+ rows=await q('select * from monitor_v2.traffic_boundary where device_id=$1',[d]);
+ assert.equal(rows.length,3);
+ // A second device can legally reuse the exact same boot UUID and scope
+ // identity. It must receive an independent key, not collide or merge.
+ const d2=uuid();
+ await q("insert into monitor_v2.devices values($1,$2,'same boot UUID fixture')",[d2,owner]);
+ await q('insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) values($1,$2,$3)',[d2,b,at(0)]);
+ await q("select monitor_v2.store_boundary($1,$2,0,$3,$4,10000,6,0,'combined')",[d2,b,at(-5000),at(5000)]);
+ const otherRow=(await q('select boot_key from monitor_v2.traffic_boundary where device_id=$1',[d2]))[0];
+ assert.notEqual(String(otherRow.boot_key),String(rows[0].boot_key));
+ await assert.rejects(q('insert into monitor_v2.traffic_boundary(device_id,boot_id,boot_key,start_ms,start_at,end_at,duration_ms,rx_bytes) values($1,$2,$3,90000,$4,$5,10000,1)',[d2,b,rows[0].boot_key,at(0),at(10000)]),/foreign key/i);
+ const summary=async(scope,from=at(-10000),to=at(920000))=>(await q('select monitor_v2.traffic_summary($1,$2,$3,$4) result',[d,from,to,scope]))[0].result;
+ assert.equal((await summary('combined')).rx_bytes_exact,'18446744073709551615');
+ assert.equal((await summary('wan')).rx_bytes_exact,'9');
+ assert.equal((await summary('usbwan')).tx_bytes_exact,'8');
+ const sliced=await summary('usbwan',at(900000),at(910000));
+ assert.equal(sliced.rx_bytes_exact,null);
+ assert.equal(sliced.rx_possible_additional,'7');
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+other+"'");
+ await assert.rejects(summary('wan'),/device not owned/);
+ await assert.rejects(store('wan','1',null,40000,50000),/permission denied/);
+ assert.equal((await q('select count(*)::int n from monitor_v2.traffic_boundary where device_id=$1',[d]))[0].n,0);
 });
 
 test('fresh boot-consistent clock evidence is required for calendar attribution; exact bytes survive downgrade',async()=>{
@@ -1247,4 +1298,35 @@ test('notification queue caps retained transitions and prevents early resolution
  await q('select monitor_v2.set_notification_enabled($1,$2,false)',[owner,d]);
  assert.deepEqual(await claim(),[]);
  assert.equal((await q('select count(*)::int n from monitor_v2.notification_outbox where device_id=$1',[d]))[0].n,0);
+});
+
+test('shared receipt/block index retains detail-free observations and hides expired details',async()=>{
+ const d=uuid(),b=uuid(),g=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'shared block index fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ const make=items=>envelope(items,{device_id:d,boot_id:b,producer_id:g});
+ await register(make([]),key);
+ const send=async batch=>(await q('select monitor_v2.ingest($1,$2::jsonb) result',[key,JSON.stringify(batch)]))[0].result;
+ const heartbeat=make([]);await send(heartbeat);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id) where r.batch_id=$1',[heartbeat.batch_id]))[0].n,0);
+ const plain=make([item('temperature',1,10000,{values:{temp_c:42}})]);const plainAck=await send(plain);
+ const plainId=(await q('select id from monitor_v2.receipts where batch_id=$1',[plain.batch_id]))[0].id;
+ assert.deepEqual((await q('select items from monitor_v2.observation_blocks where id=$1',[plainId]))[0].items,[]);
+ const mixed=make([cpu(),item('memory',1,10000,{values:{mem_total_kb:444272,mem_available_kb:120000}})]);
+ const ack=await send(mixed);
+ const rk=(await q('select id from monitor_v2.receipts where batch_id=$1',[mixed.batch_id]))[0].id;
+ await db.exec('reset role');
+ await q("update monitor_v2.receipts set received_at=now()-interval '4 days' where id=$1",[rk]);
+ await db.exec('set role service_role');
+ await q('select monitor_v2.reclaim($1,1)',[d]);
+ assert.deepEqual((await q('select items from monitor_v2.observation_blocks where id=$1',[rk]))[0].items,[null]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observations where receipt_key=$1 and detail_offset is null',[rk]))[0].n,1);
+ await assert.rejects(q('delete from monitor_v2.observation_blocks where id=$1',[rk]),/foreign key constraint/);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ assert.equal((await q('select items from monitor_v2.observation_blocks where id in ($1,$2)',[rk,plainId])).length,0);
+ await db.exec('reset role;set role service_role');
+ await q('select monitor_v2.reclaim($1,1)',[d]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.observation_blocks where id=$1',[rk]))[0].n,0);
+ assert.deepEqual(await send(mixed),ack);
+ assert.deepEqual(await send(plain),plainAck);
 });

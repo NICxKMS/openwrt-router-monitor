@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Matched V2 overview static JS closure, not network/hosted egress.
+"""Matched V2 overview and history static JS closure, optional local viewer workload.
 
 Use a clean comparison commit with identical lockfile, shared package and
 root tsconfig. The candidate is the current dashboard source. Build both
@@ -10,6 +10,7 @@ import argparse
 import gzip
 import io
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -41,17 +42,67 @@ def measure(src, output, env):
 
     visit(next(k for k, v in manifest.items() if v.get('isEntry')))
     for name in ('AuthenticatedWorkspace', 'V2Workspace'):
-        visit(next(k for k in manifest if k.endswith('/' + name + '.tsx')))
-    files = sorted({manifest[k]['file'] for k in seen if manifest[k]['file'].endswith('.js')})
-    data = [(output / f).read_bytes() for f in files]
-    return {'files': files, 'raw_bytes': sum(map(len, data)),
-            'gzip_bytes': sum(len(gzip.compress(b, compresslevel=6, mtime=0)) for b in data)}
+        matches = [k for k in manifest if k.endswith('/' + name + '.tsx')]
+        if name == 'V2Workspace' and not matches:
+            raise RuntimeError('V2 workspace missing from enabled build')
+        for k in matches:
+            visit(k)
+
+    def sizes(files):
+        files = sorted(files)
+        data = [(output / f).read_bytes() for f in files]
+        return {'files': files, 'raw_bytes': sum(map(len, data)),
+                'gzip_bytes': sum(len(gzip.compress(b, compresslevel=6, mtime=0)) for b in data)}
+
+    overview = sizes({manifest[k]['file'] for k in seen if manifest[k]['file'].endswith('.js')})
+    for key in [k for k in manifest if k.endswith('/V2History.tsx')]:
+        visit(key)
+    history = sizes({manifest[k]['file'] for k in seen if manifest[k]['file'].endswith('.js')})
+    all_js = sizes({v['file'] for v in manifest.values() if v['file'].endswith('.js')})
+    return {**overview, 'overview_plus_history': history, 'all_js': all_js,
+            'largest_js_bytes': max((output / f).stat().st_size for f in all_js['files'])}
+
+
+def project_native_viewer(log, before, after, viewer):
+    """Re-use measured full native body sizes; apply measured browser poll ratio.
+    Extra traffic assumptions are explicit, not measured hosted egress."""
+    entries = [json.loads(line) for line in log.read_text().splitlines() if line.startswith('{')]
+    measurements = [x for x in entries if x.get('type') == 'viewer-egress']
+    if not measurements:
+        raise ValueError('No native viewer measurement')
+    native = measurements[-1]
+    counts = native['daily_requests_by_projection']
+    sizes = native['responses']
+    baseline_poll = viewer['baseline']['ten_visible_minutes']['devices']
+    candidate_poll = viewer['candidate']['ten_visible_minutes']['devices']
+    if baseline_poll <= 0 or candidate_poll < 0:
+        raise ValueError('Invalid measured poll counts')
+    updated = dict(counts)
+    # One extra manual inventory refresh per visible hour, beyond periodic polls.
+    updated['devices'] = math.ceil(counts['devices'] * candidate_poll / baseline_poll) + native['visible_hours_per_day']
+    def totals(requests, assets):
+        body = {mode: 30 * sum(n * sizes[k][mode] for k, n in requests.items())
+                for mode in ('json_response_bytes', 'gzip_response_bytes')}
+        # Conservative sensitivity: full uncached JS artifact every day,
+        # 2 KiB overhead per API response and 20 KiB/day extra auth responses.
+        # Excludes CSS/fonts/images (separate allowance), provider accounting.
+        static = assets['all_js']['raw_bytes'] * 30
+        overhead = (sum(requests.values()) * 2048 + 20480 + 262144) * 30
+        return {'requests_per_day': requests, 'monthly_body': body,
+                'monthly_full_uncached_js': static, 'monthly_assumed_extra': overhead,
+                'monthly_uncompressed_sensitivity': body['json_response_bytes'] + static + overhead}
+    return {'scope': '8 visible hours/day native mixed workload, measured local response bodies plus explicit static/auth/transport allowances; not hosted proof',
+            'source': str(log), 'baseline': totals(counts, before), 'candidate': totals(updated, after)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', help='Trusted local Git commit with matching shared dependencies')
+    parser.add_argument('--viewer', action='store_true', help='Run matched production browser fixture; requires browser lock and local Chrome')
+    parser.add_argument('--native-viewer-log', type=Path, help='Synthetic native benchmark JSONL containing viewer-egress measurements; requires --viewer')
     args = parser.parse_args()
+    if args.native_viewer_log and not args.viewer:
+        parser.error('--native-viewer-log requires --viewer')
     baseline = git('rev-parse', '--verify', '--end-of-options', args.baseline + '^{commit}').decode().strip()
     if git('diff', '--name-only', baseline, '--', *UNCHANGED).strip():
         parser.error('Shared dependencies/root configuration differ; use a matched baseline.')
@@ -73,7 +124,13 @@ def main():
         (root / 'node_modules').symlink_to(ROOT / 'node_modules', target_is_directory=True)
         before = measure(old, root / 'baseline', env)
         after = measure(DASHBOARD, root / 'candidate', env)
-    print(json.dumps({'baseline': baseline, 'scope': 'entry + authenticated workspace + initial V2 overview static JS imports',
+        viewer = None
+        if args.viewer:
+            result = subprocess.check_output(['node', str(ROOT / 'benchmarks/benchmark-v2-viewer.cjs'), str(root/'baseline'), str(root/'candidate')], cwd=ROOT, env=env, text=True, timeout=180)
+            viewer = json.loads(result)
+    projection = project_native_viewer(args.native_viewer_log, before, after, viewer) if args.native_viewer_log else None
+    print(json.dumps({'baseline': baseline, 'native_viewer_projection': projection, 'scope': 'entry + initial V2 overview/history static JS imports',
+                      'viewer': viewer,
                       'baseline_assets': before, 'candidate_assets': after,
                       'raw_bytes_saved': before['raw_bytes'] - after['raw_bytes'],
                       'gzip_bytes_saved': before['gzip_bytes'] - after['gzip_bytes']}, indent=2))

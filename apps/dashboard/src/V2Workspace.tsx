@@ -1,16 +1,20 @@
-import {lazy,Suspense,useEffect,useState} from 'react';
+import {lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from 'react';
+import './v2-accessibility.css';
+import {readPreference,writePreference} from './lib/model';
 import type {Session} from '@supabase/supabase-js';
 import {db,ownerApi} from './lib/client';
-import {useQuery} from './lib/data';
+import {useV2Query as useQuery,pauseV2Polling} from './lib/query';
 import {actionError,copyText} from './lib/async';
 import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
 import {PageBoundary} from './components/PageBoundary';
 import {decimalGB} from './lib/v2-format';
+import {streams} from '@nicx/shared/v2/streams';
 const V2MonthlyUsage=lazy(()=>import('./components/V2MonthlyUsage').then(m=>({default:m.V2MonthlyUsage})));
 const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({default:m.V2Diagnostics})));
 const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 const V2StructuralDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2StructuralDetail})));
+const V2DeviceErase=lazy(()=>import('./components/V2DeviceErase'));
 const History=lazy(()=>import('./components/V2History'));
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
@@ -21,12 +25,19 @@ type Live={structure_revision:number;last_active_receipt_at:string|null;summary:
 type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
 type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
 const when=(v:string|null)=>v?new Date(v).toLocaleString():'—';
+function observationAge(stream:string,at:string){
+ const age=(Date.now()-Date.parse(at))/1000;
+ if(!Number.isFinite(age)||age<0)return 'Observation clock uncertain';
+ const definition=streams[stream as keyof typeof streams];
+ const label=age<60?Math.floor(age)+' s ago':Math.floor(age/60)+' min ago';
+ return label+(definition&&age>2*definition.publishS?' · older than two default publication intervals (configured cadence may differ)':'');
+}
 function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
  const q=useQuery<{detail:unknown}>(async signal=>{const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></Suspense></QueryState>;
 }
 function LivePanel({id,refresh}:{id:string;refresh:number}){
- const q=useQuery<Live>(async signal=>{const r=await db2().from('device_live').select('structure_revision,last_active_receipt_at,summary').eq('device_id',id).abortSignal(signal).maybeSingle();return {data:r.data as Live|null,error:r.error};},[id],[refresh]);
+ const q=useQuery<Live>(async signal=>{const r=await db2().from('device_live').select('structure_revision,last_active_receipt_at,summary').eq('device_id',id).abortSignal(signal).maybeSingle();return {data:r.data as Live|null,error:r.error};},[id],[refresh],true);
  const [opened,setOpened]=useState('');
  const [structure,setStructure]=useState(false);
  const l=q.data;
@@ -36,8 +47,8 @@ function LivePanel({id,refresh}:{id:string;refresh:number}){
  return <Card title="Router live state" description="Last accepted observations, independently timed. Details load only when expanded.">
   <QueryState {...q}>{!l?<p>Waiting for the router's first registration.</p>:<>
    <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {l.last_active_receipt_at&&Date.now()-Date.parse(l.last_active_receipt_at)<180000?'Recently connected':'No recent upload'}</p>
-   <div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof current('traffic')?.rx_bytes_delta==='string'?String(current('traffic')?.rx_bytes_delta):null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
-   {Object.entries(labels).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'}</span>} {c&&<Button aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
+   <p className="small muted">Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p><div className="two-col">{[['CPU',cpu==null?'—':cpu+'%'],['Memory used',used==null?'—':used.toFixed(1)+'%'],['Temperature',temp==null?'—':temp+' °C'],['Last interval download',decimalGB(typeof current('traffic')?.rx_bytes_delta==='string'?String(current('traffic')?.rx_bytes_delta):null)]].map(([name,value])=><div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2></div>)}</div>
+   {Object.entries(labels).map(([stream,label])=>{const c=l.summary[stream];return <div key={stream} className="stack"><div><strong>{label}</strong> · {c?statuses[c.status]??'Unknown status':'Not received'} {c&&<span className="muted small">· {when(c.effective_at)} · {c.clock_quality===2?'reported clock':'estimated time'} · {observationAge(stream,c.effective_at)}</span>} {c&&<Button aria-label={(opened===stream?'Hide details: ':'View details: ')+label} aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision}/>}</div>;})}
    <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
    {structure&&<Structure id={id} revision={String(l.structure_revision)}/>}
   </>}</QueryState>
@@ -65,31 +76,74 @@ function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'
 function Alerts({id,refresh}:{id:string;refresh:number}){
  const [rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
  const rules=useQuery<Rule[]>(async signal=>{const r=await db2().from('alert_rules').select('metric,enabled,threshold,hysteresis,duration_s,max_gap_s').eq('device_id',id).abortSignal(signal);return {data:r.data as Rule[]|null,error:r.error};},[id],[rev]);
- const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select('id,metric,opened_at,resolved_at,acknowledged_at,value').eq('device_id',id).order('resolved_at',{ascending:true,nullsFirst:true}).order('opened_at',{ascending:false}).limit(100).abortSignal(signal);return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev]);
+ const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select('id,metric,opened_at,resolved_at,acknowledged_at,value').eq('device_id',id).order('resolved_at',{ascending:true,nullsFirst:true}).order('opened_at',{ascending:false}).limit(100).abortSignal(signal);return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev],true);
  async function ack(incident:string){setBusy(incident);setError('');try{await ownerApi('/api/v2/devices/'+id+'/alerts/'+incident+'/ack');setRev(v=>v+1);}catch(e){setError(actionError(e));}finally{setBusy('');}}
  return <div className="stack"><Card title="Incidents" description="Offline detection is automatic; threshold alerts use valid observations and configured duration."><QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><div key={a.id}><strong>{labels[a.metric]??a.metric}</strong> · {a.resolved_at?'Resolved':'Open'} · {when(a.opened_at)} {a.value!==null&&'· '+a.value.toFixed(1)} {a.acknowledged_at?' · Acknowledged':<Button disabled={!!busy} onClick={()=>void ack(a.id)}>Acknowledge</Button>}</div>)}</QueryState>{error&&<p role="alert">{error}</p>}</Card><Card title="Threshold rules" description="Memory means used percentage; temperature is °C. Unknown measurements do not resolve an incident."><QueryState {...rules}>{(['cpu','memory','temperature'] as const).map(metric=>{const r=rules.data?.find(x=>x.metric===metric);return <RuleEditor key={metric+JSON.stringify(r)} id={id} metric={metric} existing={r} onSaved={()=>setRev(v=>v+1)}/>;})}</QueryState></Card></div>;
 }
-type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean};
-function RegistrationCapacity({id}:{id:string}){
+type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean;predecessor_id?:string|null;successor_id?:string|null;permanently_retired?:true};
+type SuccessorAttempt={revision:string;id:string;token:string;hash:string};
+function SuccessorRecovery({id,onRefresh,onLock,onRetired}:{id:string;onRefresh:()=>void;onLock:(v:boolean)=>void;onRetired:()=>void}){
+ const [confirm,setConfirm]=useState(false),[pending,setPending]=useState<SuccessorAttempt|null>(null);
+ const [done,setDone]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const completed=useRef<HTMLParagraphElement>(null),start=useRef<HTMLButtonElement>(null),confirmation=useRef<HTMLElement>(null),retry=useRef<HTMLElement>(null),revealed=useRef<HTMLTextAreaElement>(null);
+ const restoreFocus=useRef(false);
+ useLayoutEffect(()=>{if(restoreFocus.current){restoreFocus.current=false;start.current?.focus();}else if(confirm&&!pending&&!busy)confirmation.current?.focus();else if(pending&&!done&&!busy)retry.current?.focus();else if(done&&pending)revealed.current?.focus();else if(done&&!pending)completed.current?.focus();},[confirm,!!pending,done,busy]);
+
+ async function create(){
+  setBusy(true);setError('');onLock(true);
+  try{
+   let a=pending;
+   if(!a){
+    const status=await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET');
+    if(typeof status.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(status.revision))throw new Error('Credential revision unavailable');
+    const token='nxd_'+Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,'0')).join('');
+    a={revision:status.revision,id:crypto.randomUUID(),token,hash};setPending(a);
+   }
+   const reply=await ownerApi('/api/v2/devices/'+id+'/successor',{expected_revision:a.revision,successor_id:a.id,credential_hash:a.hash});
+   if(reply.ok!==true||reply.predecessor_id!==id||reply.successor_id!==a.id)throw new Error('Successor creation was not confirmed');
+   setDone(true);onRetired();onRefresh();
+  }catch(e){setError(actionError(e));}finally{setBusy(false);}
+ }
+ return <div className="stack">
+ {!confirm&&!pending&&!done&&<button ref={start} type="button" className="button destructive" onClick={()=>setConfirm(true)}>Retire exhausted device and create successor</button>}
+ {confirm&&!pending&&<section ref={confirmation} tabIndex={-1} aria-label="Confirm permanent retirement" className="notice warn"><p>Stop telemetry on the router first. Confirming permanently retires this device credential and creates a new linked device. Old history remains subject to normal retention. The successor starts with a separate empty ledger, not a combined billing total. Both identities count toward the five-device limit.</p><Button variant="destructive" disabled={busy} onClick={()=>void create()}>Confirm permanent retirement</Button><Button disabled={busy} onClick={()=>{restoreFocus.current=true;setConfirm(false);onLock(false);}}>Cancel</Button></section>}
+ {pending&&!done&&<section ref={retry} tabIndex={-1} aria-label="Successor creation status" className="notice warn"><p role="status">{busy?'Confirming successor…':'Successor not confirmed. Keep this page open and retry the same request.'}</p><Button disabled={busy} onClick={()=>void create()}>Retry successor creation</Button><Button disabled={busy} onClick={()=>{restoreFocus.current=true;setPending(null);setConfirm(false);onLock(false);setError('Previous creation may have committed. Check registration capacity before another attempt; rotate the linked successor if its token was lost.');}}>Discard unconfirmed successor attempt</Button></section>}
+ {pending&&done&&<div className="stack"><p>Successor created. Bind the replacement credential and this new device ID in LuCI; do not reuse the retired binding.</p><p>Successor device ID: <code>{pending.id}</code></p><Button onClick={()=>void copyText(pending.id).catch(e=>setError(actionError(e)))}>Copy successor ID</Button><label>Successor replacement token<textarea ref={revealed} readOnly value={pending.token}/></label><Button onClick={()=>void copyText(pending.token).catch(e=>setError(actionError(e)))}>Copy successor token</Button><Button onClick={()=>{setPending(null);setConfirm(false);onLock(false);onRefresh();}}>Hide successor credential</Button></div>}
+ {done&&!pending&&<p ref={completed} tabIndex={-1}>Successor created. Select it in the router list to manage its credential.</p>}
+ {error&&<p role="alert" className="notice danger">{error}</p>}
+ </div>;
+}
+function RegistrationCapacity({id,onRefresh,onLock,onRetired,locked,disabled}:{id:string;onRefresh:()=>void;onLock:(v:boolean)=>void;onRetired:()=>void;locked:boolean;disabled:boolean}){
  const [result,setResult]=useState<RegistrationStatus|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  async function read(){
   setBusy(true);setError('');setResult(null);
-  try{setResult(await ownerApi('/api/v2/devices/'+id+'/registration-status',undefined,'GET') as RegistrationStatus);}
+  try{const status=await ownerApi('/api/v2/devices/'+id+'/registration-status',undefined,'GET') as RegistrationStatus;setResult(status);if(status.successor_id||status.permanently_retired)onRetired();}
   catch(e){setError(actionError(e));}finally{setBusy(false);}
  }
- return <div className="stack"><Button disabled={busy} onClick={()=>void read()}>{busy?'Checking registration capacity…':'Check registration capacity'}</Button>
+ return <div className="stack"><Button disabled={busy||locked||disabled} onClick={()=>void read()}>{busy?'Checking registration capacity…':'Check registration capacity'}</Button>
  {error&&<p role="alert" className="notice danger">{error}</p>}
  {result&&<div className="notice" role="status"><strong>New registration capacity (snapshot)</strong>
  <p>Today: {result.daily_used} / {result.daily_limit}. Daily allowance resets {when(result.next_day_at)}.</p>
  <p>Lifetime: {result.lifetime_used} / {result.lifetime_limit}.</p>
  <p>Storage admission: {result.storage_status==='available'?'Available':result.storage_status==='unavailable'?'Waiting for fresh storage measurement':'Hard storage limit reached'}. {result.revoked?'Device access revoked.':''}</p>
- {result.lifetime_used>=result.lifetime_limit&&<p>Existing identities remain protected. Rotating the token does not reset this limit. Preserve this device history; enroll a separate device only if needed and capacity permits.</p>}
+ {result.predecessor_id&&<p>Previous device: <code>{result.predecessor_id}</code>. Its retained history is separate.</p>}
+ {result.successor_id&&<p>This device is permanently retired. Linked successor: <code>{result.successor_id}</code>.</p>}
+ {result.permanently_retired&&<p>This device is permanently retired. Its former successor was erased.</p>}
+ {result.lifetime_used>=result.lifetime_limit&&<p>Existing identities remain protected. Rotating the token does not reset this limit. A linked successor starts a separate accounting history.</p>}
+ {result.lifetime_used>=result.lifetime_limit&&!result.successor_id&&!result.permanently_retired&&result.storage_status==='available'&&!disabled&&<SuccessorRecovery key={id} id={id} onRefresh={onRefresh} onLock={onLock} onRetired={onRetired}/>}
  </div>}</div>;
 }
 type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
-function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
+function Credentials({id,deviceName,onRefresh,onRemoved}:{id:string;deviceName:string;onRefresh:()=>void;onRemoved:(message:string)=>void}){
  const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
  const [pending,setPending]=useState<CredentialChange|null>(null);
+ const [successorLocked,setSuccessorLocked]=useState(false),[retired,setRetired]=useState(false),[eraseLocked,setEraseLocked]=useState(false);
+ const enrollmentName=useRef<HTMLInputElement>(null),rotate=useRef<HTMLButtonElement>(null),revoke=useRef<HTMLButtonElement>(null),confirmPanel=useRef<HTMLElement>(null),retryPanel=useRef<HTMLElement>(null),secretField=useRef<HTMLTextAreaElement>(null);
+ const restoreFocus=useRef<{current:HTMLElement|null}|null>(null);
+ useLayoutEffect(()=>{if(restoreFocus.current){const target=restoreFocus.current;restoreFocus.current=null;target.current?.focus();}else if(confirm&&!pending&&!busy)confirmPanel.current?.focus();else if(pending&&!busy)retryPanel.current?.focus();else if(secret)secretField.current?.focus();},[confirm,!!pending,busy,secret]);
+ function cancelConfirmation(){restoreFocus.current=confirm==='rotate'?rotate:revoke;setConfirm(null);}
+
  async function act(kind:'enrollment'|'rotate'|'revoke'){
   setBusy(true);setError('');
   try{
@@ -120,26 +174,63 @@ function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
   }catch(e){setError(actionError(e));}finally{setBusy(false);}
  }
  return <Card title="Router credentials" description="One-use enrollment codes expire after ten minutes. Choose V2 in the router's LuCI enrollment dialog.">
-  <form onSubmit={e=>{e.preventDefault();void act('enrollment');}}><label>New router name <Input required maxLength={128} value={name} onChange={e=>setName(e.target.value)}/></label><Button type="submit" disabled={busy||!!pending}>Create V2 enrollment code</Button></form>
-  {id&&<div className="stack"><p>Existing device ID: <code>{id}</code></p><RegistrationCapacity key={id} id={id}/><p>To recover this device on a router without its saved credential, rotate the token below, then use Bind existing V2 device in LuCI with this ID and the replacement token. History remains attached to this device.</p><Button disabled={busy||!!pending} onClick={()=>setConfirm('rotate')}>Rotate device token</Button><Button variant="destructive" disabled={busy||!!pending} onClick={()=>setConfirm('revoke')}>Revoke device access</Button>{confirm&&!pending&&<div className="notice warn"><p>{confirm==='rotate'?'This immediately invalidates the current token. Copy the replacement into LuCI.':'This stops all uploads until a new token is installed.'}</p><Button disabled={busy} onClick={()=>void act(confirm)}>Confirm {confirm}</Button><Button disabled={busy} onClick={()=>setConfirm(null)}>Cancel</Button></div>}</div>}
-  {pending&&<div className="notice warn" role="status"><p>{busy?'Confirming credential change…':'Credential change not confirmed. Retry the same operation; it cannot overwrite a newer credential revision.'} Keep this page open until confirmed. Leaving this page loses the in-memory replacement.</p><Button disabled={busy} onClick={()=>void act(pending.kind)}>Retry credential change</Button><Button disabled={busy} onClick={()=>{setPending(null);setConfirm(null);setError('Previous change may have committed. Read the latest revision before making another change.');}}>Discard unconfirmed attempt</Button></div>}
-  {secret&&<div className="secret"><label>{secret.kind==='enrollment'?'Enrollment code':'Replacement device token'}<textarea readOnly value={secret.token}/></label>{secret.expires_at&&<p>Expires {when(secret.expires_at)}</p>}<Button onClick={()=>void copyText(secret.token).catch(e=>setError(actionError(e)))}>Copy</Button><Button onClick={()=>setSecret(null)}>Hide credential</Button></div>}
+  <form onSubmit={e=>{e.preventDefault();void act('enrollment');}}><label>New router name <input ref={enrollmentName} className="input" required maxLength={128} value={name} onChange={e=>setName(e.target.value)}/></label><Button type="submit" disabled={busy||!!pending||successorLocked||eraseLocked}>Create V2 enrollment code</Button></form>
+  {id&&<div className="stack"><p>Existing device ID: <code>{id}</code></p><RegistrationCapacity key={id} id={id} onRefresh={onRefresh} onLock={setSuccessorLocked} onRetired={()=>setRetired(true)} locked={successorLocked} disabled={busy||!!pending||!!confirm||eraseLocked}/><p>To recover this device on a router without its saved credential, rotate the token below, then use Bind existing V2 device in LuCI with this ID and the replacement token. History remains attached to this device.</p><button ref={rotate} className="button btn-outline" type="button" disabled={busy||!!pending||successorLocked||retired||eraseLocked} onClick={()=>setConfirm('rotate')}>Rotate device token</button><button ref={revoke} className="button destructive" type="button" disabled={busy||!!pending||successorLocked||retired||eraseLocked} onClick={()=>setConfirm('revoke')}>Revoke device access</button>{confirm&&!pending&&<section ref={confirmPanel} tabIndex={-1} aria-label={'Confirm '+confirm+' device credential'} className="notice warn"><p>{confirm==='rotate'?'This immediately invalidates the current token. Copy the replacement into LuCI.':'This stops all uploads until a new token is installed.'}</p><Button disabled={busy} onClick={()=>void act(confirm)}>Confirm {confirm}</Button><Button disabled={busy} onClick={cancelConfirmation}>Cancel</Button></section>}</div>}
+  {pending&&<section ref={retryPanel} tabIndex={-1} aria-label="Credential change status" className="notice warn"><p role="status">{busy?'Confirming credential change…':'Credential change not confirmed. Retry the same operation; it cannot overwrite a newer credential revision.'} Keep this page open until confirmed. Leaving this page loses the in-memory replacement.</p><Button disabled={busy} onClick={()=>void act(pending.kind)}>Retry credential change</Button><Button disabled={busy} onClick={()=>{restoreFocus.current=pending.kind==='rotate'?rotate:revoke;setPending(null);setConfirm(null);setError('Previous change may have committed. Read the latest revision before making another change.');}}>Discard unconfirmed attempt</Button></section>}
+  {secret&&<div className="secret"><label>{secret.kind==='enrollment'?'Enrollment code':'Replacement device token'}<textarea ref={secretField} readOnly value={secret.token}/></label>{secret.expires_at&&<p>Expires {when(secret.expires_at)}</p>}<Button onClick={()=>void copyText(secret.token).catch(e=>setError(actionError(e)))}>Copy</Button><Button onClick={()=>{restoreFocus.current=secret.kind==='enrollment'?enrollmentName:rotate;setSecret(null);}}>Hide credential</Button></div>}
+  {id&&<Suspense fallback={<p role="status">Loading router deletion controls…</p>}><V2DeviceErase key={id} id={id} name={deviceName} disabled={busy||!!pending||!!confirm||successorLocked||!!secret} onLock={setEraseLocked} onRemoved={onRemoved}/></Suspense>}
   {error&&<p role="alert" className="notice danger">{error}</p>}
  </Card>;
 }
 
 export default function V2Workspace({session}:{session:Session}){
- const [refresh,setRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
- useEffect(()=>{if(paused)return;const id=setInterval(()=>{if(document.visibilityState==='visible')setRefresh(v=>v+1);},60000);return()=>clearInterval(id);},[paused]);
- const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id],[refresh]);
+ const [removedNotice,setRemovedNotice]=useState(''),[inventoryScope,setInventoryScope]=useState(0);
+ const [refresh,setRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
+ const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id,inventoryScope],[inventoryRefresh],true);
+ // Device discovery is independent of page telemetry. Keep minute retries
+ // for empty/error inventories, and revalidate on resume/manual/mutations.
+ const needsDiscovery=!devices.data?.length||!!devices.error||!!devices.refreshError;
+ const lastInventoryAt=useRef(0),lastPageAt=useRef(0);
+ const refreshAll=()=>{lastInventoryAt.current=lastPageAt.current=Date.now();setInventoryRefresh(v=>v+1);setRefresh(v=>v+1);};
+ useEffect(()=>{
+  if(paused)return;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const inventoryPeriod=needsDiscovery?60000:600000;
+  function tick(){
+   if(timer!==undefined)clearTimeout(timer);
+   timer=undefined;
+   if(document.visibilityState!=='visible')return;
+   const now=Date.now(),elapsed=(at:number)=>now<at?Infinity:now-at;
+   if(elapsed(lastPageAt.current)>=60000){lastPageAt.current=now;setRefresh(v=>v+1);}
+   if(elapsed(lastInventoryAt.current)>=inventoryPeriod){lastInventoryAt.current=now;setInventoryRefresh(v=>v+1);}
+   // Schedule the actual next deadline rather than rounding a manual refresh
+   // to an unrelated interval tick. Hidden tabs have no polling timer.
+   timer=setTimeout(tick,Math.max(1,Math.min(60000-elapsed(lastPageAt.current),inventoryPeriod-elapsed(lastInventoryAt.current))));
+  }
+  if(!lastPageAt.current)lastPageAt.current=Date.now();
+  if(!lastInventoryAt.current)lastInventoryAt.current=Date.now();
+  tick();
+  document.addEventListener('visibilitychange',tick);
+  return()=>{if(timer!==undefined)clearTimeout(timer);document.removeEventListener('visibilitychange',tick);};
+ },[paused,needsDiscovery]);
+ const removed=(message:string)=>{setRemovedNotice(message);setSelection('');setPage('Settings');setInventoryScope(v=>v+1);refreshAll();};
  const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=selected?.id??'';
  const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];
- return <main className="stack" style={{maxWidth:'100rem',margin:'auto',padding:'1rem'}}>
-  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
+ const activePage=id?page:'Settings';
+ const [theme,setTheme]=useState<'light'|'dark'>(()=>readPreference<string>('theme','dark')==='light'?'light':'dark');
+ useEffect(()=>{document.documentElement.dataset.theme=theme;writePreference('theme',theme);},[theme]);
+ const content=useRef<HTMLElement>(null),focusSection=useRef(false);
+ useEffect(()=>{if(focusSection.current){focusSection.current=false;content.current?.focus();}},[activePage]);
+ function navigate(next:string){if(next===activePage){content.current?.focus();return;}focusSection.current=true;setPage(next);}
+
+ return <main className="stack v2-workspace">
+  <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
+  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
-  <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===page} disabled={!id&&p!=='Settings'} onClick={()=>setPage(p)}>{p}</Button>)}</nav>
+  <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={!id&&p!=='Settings'} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
+  <section id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'}>
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
-   {(!id||page==='Settings')?<Credentials key={id} id={id} onRefresh={()=>setRefresh(v=>v+1)}/>:<div key={id+page}>
+   {(!id||page==='Settings')?<Credentials key={id} id={id} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed}/>:<div key={id+page}>
     {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
     {page==='History'&&<History id={id} refreshBucket={refresh}/>}
     {page==='Logs'&&<History id={id} events refreshBucket={refresh}/>}
@@ -148,5 +239,6 @@ export default function V2Workspace({session}:{session:Session}){
     {page==='Alerts'&&<Alerts id={id} refresh={refresh}/>}
    </div>}
   </Suspense></PageBoundary>
+  </section>
  </main>;
 }

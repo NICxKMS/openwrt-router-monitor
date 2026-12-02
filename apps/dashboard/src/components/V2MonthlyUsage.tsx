@@ -1,7 +1,8 @@
 import {useState} from 'react';
 import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
-import {useQuery} from '../lib/data';
+import {useV2Query as useQuery} from '../lib/query';
+import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
 import {Button,Card,QueryState} from './ui/primitives';
 
@@ -73,17 +74,18 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
  const [edit,setEdit]=useState<{day:number;zone:string;revision:string;quota:string}|null>(null);
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
+ const [exportError,setExportError]=useState('');
  const query=useQuery(async signal=>{
   const params=new URLSearchParams({mode,scope});
   if(reference)params.set('reference',reference);
   if(revision!==null)params.set('revision',revision);
   const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
-  if(data.scope!==scope)throw new Error('Unexpected traffic ledger scope');
+  if(data.scope!==scope||data.mode!==mode)throw new Error('Unexpected usage mode or traffic ledger scope');
   return {data,error:null};
- },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0]);
+ },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope?query.data:null;
  function choose(next:Mode){
-  setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');
+  setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
   try{localStorage.setItem('nicx-v2-usage:'+deviceId,next);}catch{}
  }
  async function save(){
@@ -102,7 +104,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
   </div>
   <label>Traffic scope <select value={scope} disabled={saving} onChange={e=>setScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option></select></label>
   <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. All use the router's saved billing calendar.</p>
-  <QueryState loading={query.loading} error={query.error} refreshError={query.refreshError}>
+  <QueryState {...query}>
    {summary&&<>
     <p>{summary.start_date} → {summary.end_date} (end exclusive) · {summary.timezone}</p>
     <div role="group" aria-label="Period navigation">
@@ -117,6 +119,12 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
     <p className="small muted">Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
+    <div role="group" aria-label="Export selected usage summary">{(['json','csv'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.refreshing||!!query.refreshError||saving||!!edit} onClick={()=>{try{
+      const {current,previous,...metadata}=summary;
+      downloadV2Export({device:deviceId,kind:'usage-'+scope+'-'+mode,timezone:'UTC',metadata:{...metadata,calendar_timezone:summary.timezone,export_scope:'selected ledger only; current and previous summary, not individual observations',units:{bytes:'exact decimal strings',durations:'milliseconds',quota_gb:'decimal GB'},interval_semantics:'reported intervals are not unique wall time; coverage is a conservative lower bound; unallocated totals cover all retained periods'}},[{period:'selected',start_date:summary.start_date,end_date:summary.end_date,start_at:summary.start_at,end_at:summary.end_at,...current},{period:'previous',start_date:summary.previous_start_date,end_date:summary.start_date,...previous}],format);setExportError('');
+    }catch(e){setExportError(actionError(e));}}}>Export usage {format.toUpperCase()}</Button>)}</div>
+    <p className="small muted">Export includes the selected ledger and comparison period, exact byte strings, calendar policy, coverage and uncertainty; no other ledger is added and no additional query is made.</p>
+    {exportError&&<p role="alert">{exportError}</p>}
     {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.quota_gb?.toString()??""});}}>Edit billing settings</Button>}
    </>}
   </QueryState>

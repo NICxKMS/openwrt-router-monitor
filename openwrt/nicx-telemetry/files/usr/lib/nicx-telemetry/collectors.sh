@@ -137,7 +137,7 @@ collect_package_dependencies() (
                 digest=${digest%% *}
                 [ "${#digest}" -eq 64 ] || digest=''
                 case "$digest" in *[!0-9a-f]*)digest='';;esac
-                owners=$(LC_ALL=C timeout 3 awk '$3!="-" && !seen[$3]++ {printf "%s ",$3}' "$STATE/service-roots") || digest=''
+                owners=$(set -o pipefail; LC_ALL=C awk '$3!="-" {print $3}' "$STATE/service-roots" | LC_ALL=C sort -u | tr '\n' ' ') || digest=''
             fi
             if [ -n "$digest" ] && [ -s "$cache" ] &&
                { IFS= read -r cached_digest && IFS= read -r cached_owners && IFS= read -r fragment; } < "$cache" &&
@@ -751,7 +751,7 @@ wifi_capture() {
     [ "$status" = 0 ] && [ "$size" -le "$limit" ]
 }
 collect_wifi() (
-    local privacy_salt station_ok ifindex station_time sys="${1:-/sys}"
+    local privacy_salt station_ok ifindex survey_index station_time sys="${1:-/sys}"
     trap 'rm -f "$STATE/iw.raw" "$STATE/iw.status" "$STATE/stations.input" "$STATE/stations.anonymized" "$STATE/stations.interval" "$STATE/stations.previous.new" "$STATE/survey.previous.new"' EXIT
     : > "$STATE/survey.previous.new"
     : > "$STATE/stations.previous.new"
@@ -831,14 +831,22 @@ collect_wifi() (
             json_close_object
         done < "$STATE/stations.interval"
         json_close_array
+        survey_index=
+        [ ! -r "$sys/class/net/$interface/ifindex" ] || read -r survey_index < "$sys/class/net/$interface/ifindex"
         if wifi_capture 8192 dev "$interface" survey dump; then
         awk '
+        function decimal(v){if(v!~/^[0-9]+$/)return "";sub(/^0+/,"",v);if(v=="")v="0";return length(v)<20||(length(v)==20&&("x" v)<="x18446744073709551615")?v:""}
         /frequency:/{active=($0~/in use/);if(active)print "frequency",$2}
-        active && /channel active time:/{print "active_ms",$4}
-        active && /channel busy time:/{print "busy_ms",$4}
+        active && /channel active time:/{v=decimal($4);if(v!="")print "active_ms",v}
+        active && /channel busy time:/{v=decimal($4);if(v!="")print "busy_ms",v}
         active && /noise:/{print "noise_dbm",$2}' "$STATE/iw.raw" > "$STATE/survey.input"
         else
             : > "$STATE/survey.input"
+        fi
+        ifindex=
+        [ ! -r "$sys/class/net/$interface/ifindex" ] || read -r ifindex < "$sys/class/net/$interface/ifindex"
+        if [ -z "$survey_index" ] || [ "$survey_index" != "$ifindex" ];then
+            ifindex=;: > "$STATE/survey.input"
         fi
         json_add_object survey
         while read -r key value;do
@@ -1001,9 +1009,22 @@ collect_sample() {
     sample_size=$(wc -c < "$STATE/sample");base_sample_size=$sample_size
     # Bound both compact bytes and the estimated expanded JSONB text size.
     # The database limit applies to detail, not unrelated top-level fields.
-    storage_size=$(json_budget_bytes "$STATE/sample" 1) || { add_drop 1;return 1; }
+        storage_size=$(json_budget_bytes "$STATE/sample" 1) || { add_drop 1;return 1; }
     base_storage_size=$storage_size
-    for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
+    # Rotate the first eligible collector once per core sample. A continuous
+    # stream of earlier groups must not indefinitely crowd out a larger group.
+    # The cursor is parent-local, independent of log/queue sequence increments.
+    local sparse_groups sparse_offset
+    sparse_groups='monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages'
+    set -- $sparse_groups
+    sparse_offset=${sparse_cursor:-0}
+    [ "$sparse_offset" -lt "$#" ] || sparse_offset=0
+    sparse_cursor=$(( (sparse_offset+1) % $# ))
+    while [ "$sparse_offset" -gt 0 ];do
+        set -- "$@" "$1";shift
+        sparse_offset=$((sparse_offset-1))
+    done
+    for part in "$@";do
         [ -f "$STATE/$part.dirty" ] && [ -s "$STATE/$part.json" ] && mv "$STATE/$part.dirty" "$STATE/$part.consuming" 2>/dev/null || continue
         read -r fragment < "$STATE/$part.json";fragment=${fragment#\{};fragment=${fragment%\}}
         # Background observations may finish after the core sample timestamp.
@@ -1050,7 +1071,7 @@ collect_sample() {
     printf '}}\n' >> "$STATE/sample"
     if ! enqueue s "$STATE/sample";then
         # Keep sparse observations eligible when the queue publication fails.
-        for part in monitor-health qdisc kernel-capabilities memory-activity softnet detail process service-resources wifi connectivity sqm-config adguard-stats cake-tins link-errors routing-status hardware steering packages;do
+        for part in $sparse_groups;do
             [ ! -e "$STATE/$part.consuming" ] || : > "$STATE/$part.dirty"
         done
     fi

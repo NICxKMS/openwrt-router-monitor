@@ -1,5 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 // Synthetic browser fixtures only. Never bundled or uploaded.
+const telemetryModule=/\/(?:src\/pages\/Telemetry\.tsx|assets\/Telemetry-[^/]+\.js)(?:\?.*)?$/;
 async function signInFixture(page:Page){
   const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',boot='20000000-0000-4000-8000-000000000001';
   const now=new Date().toISOString();
@@ -41,9 +42,9 @@ test('real pending and completed feedback remains visible on screen',async({page
  await page.getByLabel('Friendly name',{exact:true}).first().fill('RENAMED SYNTHETIC FIXTURE');await page.getByRole('button',{name:'Save router name'}).click();
  const pending=page.getByRole('button',{name:'Saving name…'});await expect(pending).toBeDisabled();await pending.dispatchEvent('click');await expect.poll(()=>writes).toBe(1);
  let panel=await visibleActivity(page);await expect(panel.getByText('Saving the router name…',{exact:true})).toBeVisible();
- release();await expect(panel.getByText('Router name saved in the cloud.',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Save router name'})).toBeEnabled();
+ release();await expect(panel.getByText('Router name saved in the cloud.',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Save router name'})).toBeDisabled();
  await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));panel=await visibleActivity(page);await expect(panel.getByText('Router name saved in the cloud.',{exact:true})).toBeVisible();
- fail=true;await page.getByRole('button',{name:'Save router name'}).click();await expect(panel.getByRole('alert')).toContainText('Refresh to check whether the action completed before retrying.');await visibleActivity(page);expect(writes).toBe(2);
+ fail=true;await page.getByLabel('Friendly name',{exact:true}).first().fill('SECOND SYNTHETIC NAME');await page.getByRole('button',{name:'Save router name'}).click();await expect(panel.getByRole('alert')).toContainText('Refresh to check whether the action completed before retrying.');await visibleActivity(page);expect(writes).toBe(2);
  await page.screenshot({path:`test-results/${info.project.name}-action-feedback-fixture.png`,fullPage:true});
 });
 test('enrollment shows creation and clipboard rejection honestly',async({page})=>{
@@ -56,14 +57,14 @@ test('enrollment shows creation and clipboard rejection honestly',async({page})=
 
 test('a rejected lazy page keeps the workspace available',async({page},info)=>{
  await signInFixture(page);
- await page.route('**/src/pages/Telemetry.tsx*',route=>route.abort('failed'));
+ await page.route(telemetryModule,route=>route.abort('failed'));
  if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
  await page.getByRole('link',{name:'Memory',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Section could not load'})).toBeVisible();
  await expect(page.getByRole('button',{name:'Reload application'})).toBeVisible();
  if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
  await page.getByRole('link',{name:'Overview',exact:true}).click();
- await expect(page.getByRole('heading',{name:'At a glance',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Router vitals',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Section could not load'})).toHaveCount(0);
 });
 
@@ -92,7 +93,7 @@ test('section shortcuts mount only after the deferred page is available',async({
  await signInFixture(page);
  let release!:()=>void;
  const barrier=new Promise<void>(resolve=>{release=resolve;});
- await page.route('**/src/pages/Telemetry.tsx*',async route=>{await barrier;await route.continue();});
+ await page.route(telemetryModule,async route=>{await barrier;await route.continue();});
  try {
    if(info.project.name==='mobile')await page.getByRole('button',{name:'Open navigation'}).click();
    await page.getByRole('link',{name:'Network',exact:true}).click();

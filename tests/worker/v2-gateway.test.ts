@@ -60,6 +60,22 @@ describe('experimental V2 gateway',()=>{
   const r=await app.fetch(new Request(url,{headers:{Authorization:'Bearer fixture.owner.session.jwt'}}),env);
   expect(r.status).toBe(200);expect(await r.json()).toEqual(status);
  });
+ it('requires an owner session and confirms the exact successor identity',async()=>{
+  const owner=crypto.randomUUID(),body={expected_revision:'2',successor_id:boot,credential_hash:'b'.repeat(64)},auth='fixture.owner.session.jwt';
+  let wrong=false;
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
+   expect(String(url)).toMatch(/create_successor$/);
+   expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_expected:'2',p_successor:boot,p_hash:body.credential_hash});
+   return Response.json({ok:true,predecessor_id:device,successor_id:wrong?producer:boot});
+  });
+  const app=createApp(f),path='devices/'+device+'/successor';
+  expect((await app.fetch(request(path,body),env)).status).toBe(401);expect(f).not.toHaveBeenCalled();
+  expect((await app.fetch(request(path,{...body,successor_id:device},auth),env)).status).toBe(400);
+  const r=await app.fetch(request(path,body,auth),env);expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({ok:true,predecessor_id:device,successor_id:boot});
+  wrong=true;expect((await app.fetch(request(path,body,auth),env)).status).toBe(503);
+ });
  it('uses identical sanitized RPC input for JSON and gzip, preserving exact counter strings',async()=>{
   const inputs:unknown[]=[];
   const f=vi.fn<Fetcher>(async(url,init)=>{
@@ -156,8 +172,8 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
   expect((await q('select count(*)::int n from monitor_v2.observations'))[0].n).toBe(2);
   expect((await q('select sum(rx_bytes)::text bytes from monitor_v2.traffic_unallocated'))[0].bytes).toBe('18446744073709551615');
-  const blocks=(await q('select items from monitor_v2.observation_blocks'))[0].items as {detail:unknown}[];
-  expect(blocks[0].detail).toEqual({severity:5,service:'kernel',message:'client [mac] password=[redacted]'});
+  const blocks=(await q('select items from monitor_v2.observation_blocks'))[0].items as unknown[];
+  expect(blocks).toEqual([{severity:5,service:'kernel',message:'client [mac] password=[redacted]'}]);
   const altered={...batch,sent_uptime_ms:61000};
   expect((await app.fetch(request('telemetry',altered),env)).status).toBe(400);
   expect((await q('select count(*)::int n from monitor_v2.receipts'))[0].n).toBe(1);
@@ -168,6 +184,25 @@ it('runs the actual gateway against the isolated SQL transaction, including lost
   const replacement=await app.fetch(request('telemetry',{...neverCommitted,batch_id:crypto.randomUUID()}),env);
   expect(replacement.status).toBe(200);
   expect((await q('select count(*)::int n from monitor_v2.observations'))[0].n).toBe(3);
+  // Store quality outcomes through the real sanitized gateway and database,
+  // including true zero, missing data and disabled sources.
+  const common={source_ms:50000,interval_start_ms:null,policy_revision:1,observed_at:null};
+  const qualityBatch={...batch,batch_id:crypto.randomUUID(),items:[
+   {...common,stream:'memory',seq:1,status:'valid',values:{mem_total_kb:1000,mem_available_kb:0}},
+   {...common,stream:'memory',seq:2,status:'partial',values:{mem_total_kb:1000,mem_available_kb:null}},
+   {...common,stream:'temperature',seq:1,status:'unavailable',values:{temp_c:null}},
+   {...common,stream:'connectivity',seq:1,status:'skipped',detail:{connectivity:{reason:'optional probes disabled'},connectivity_uptime_s:50}},
+   {...common,stream:'routing',seq:1,status:'unavailable',detail:{routing_status:{status:'query_failed',total_interfaces:0,rows:[]},routing_status_uptime_s:50}},
+  ]};
+  const quality=await app.fetch(request('telemetry',qualityBatch),env);
+  expect(quality.status).toBe(200);
+  expect((await quality.json()).items.map((i:{status:string})=>i.status)).toEqual(Array(5).fill('stored'));
+  const rows=await q('select status,mem_available_kb from monitor_v2.observations where stream_id=2 order by seq');
+  expect(rows.map(x=>({status:x.status,available:x.mem_available_kb===null?null:Number(x.mem_available_kb)}))).toEqual([{status:1,available:0},{status:2,available:null}]);
+  expect((await q('select status,count(*)::int n from monitor_v2.observations group by status order by status')).map(x=>[x.status,x.n])).toEqual([[1,4],[2,1],[3,2],[5,1]]);
+  expect((await app.fetch(request('telemetry',qualityBatch),env)).status).toBe(200);
+  expect((await q('select count(*)::int n from monitor_v2.observations'))[0].n).toBe(8);
+
  }finally{await db.close();}
 });
 

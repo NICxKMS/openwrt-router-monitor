@@ -2,6 +2,7 @@ import { num, type Sample } from './model';
 
 export interface SeriesPointMeta {
   value: [number, number | null];
+  cpuMeanMethod?: Sample["cpu_mean_method"];
   sampleCount?: number;
   elapsedS?: number | null;
   symbolSize?: number;
@@ -42,7 +43,7 @@ export function projectSeries(timeline: ReturnType<typeof prepareTimeline>, extr
     if(p.gapBefore!==null)out.push([p.gapBefore,null]);
     const prevValid=i>0&&values[i-1]!==null&&p.gapBefore===null;
     const nextValid=i+1<timeline.length&&values[i+1]!==null&&timeline[i+1].gapBefore===null;
-    out.push({value:[p.x,y],sampleCount:p.sampleCount,elapsedS:p.elapsedS,...(y!==null&&!prevValid&&!nextValid?{showSymbol:true,symbolSize:5}:{})});
+    out.push({value:[p.x,y],sampleCount:p.sampleCount,elapsedS:p.elapsedS,...(p.sample.cpu_mean_method?{cpuMeanMethod:p.sample.cpu_mean_method}:{}),...(y!==null&&!prevValid&&!nextValid?{showSymbol:true,symbolSize:5}:{})});
   }
   return out;
 }

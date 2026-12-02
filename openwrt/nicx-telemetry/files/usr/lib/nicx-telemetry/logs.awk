@@ -13,6 +13,7 @@ function redact(s, lower) {
     lower=tolower(s)
     # Secret-bearing lines are entirely suppressed; token spellings vary by service.
     if(lower ~ /(authorization|bearer|password|passwd|psk|secret|token|api.key|private.key|cookie|nxd_[[:xdigit:]]|nxe_[[:xdigit:]]|eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+)/) return "[credential-bearing log redacted]"
+    if(private_v2 && lower ~ /(sb_secret_|sb_publishable_|refresh[ _-]*token|access[ _-]*key|client[ _-]*secret|passphrase|ssid[=: ]|wpa[ _-]*key|private[ _-]*key|begin [a-z ]*private key|gh[pousr]_[a-z0-9]|github_pat_|xox[baprs]-|akia[a-z0-9]{16}|asia[a-z0-9]{16}|aiza[a-z0-9_-]{35}|sk_(live|test)_[a-z0-9]+|npm_[a-z0-9]+|ssh-(rsa|ed25519)[[:space:]]+|[a-z][a-z0-9+.-]*:\/\/|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/) return "[credential-bearing log redacted]"
     if(!addresses) {
         gsub(/[[:xdigit:]][[:xdigit:]](:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])(:[[:xdigit:]][[:xdigit:]])/,"[MAC]",s)
         gsub(/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/,"[IP]",s)
@@ -23,6 +24,7 @@ function redact(s, lower) {
     return substr(s,1,1024)
 }
 function clock_is_synced( line,readable) {
+    if(no_wall)return 0
     if(!stream)return synced
     readable=((getline line < clock_marker)>=0)
     close(clock_marker)
@@ -31,6 +33,7 @@ function clock_is_synced( line,readable) {
 function fail_reader() { fatal=1;exit 1 }
 function publish_drops( tmp) {
     if(dropfile=="" || (drops_published && last_drops==dropped))return
+    if(dropped>999999999)dropped=999999999
     tmp=dropfile ".new"
     print dropped+0 > tmp
     if(close(tmp)!=0 || system("mv " tmp " " dropfile)!=0)fail_reader()
@@ -76,7 +79,8 @@ sev["emerg"]=0;sev["alert"]=1;sev["crit"]=2;sev["err"]=3;sev["warn"]=4;sev["warn
     message=$0;for(i=1;i<=7;i++) sub(/^[^ \t]+[ \t]+/,"",message)
     # DNS backends may log queried names under many reply prefixes. Retain only
     # known operational formats which carry no hostnames or query data.
-    if(service ~ /(^|\/)dnsmasq([.-]|$)/ && !(message ~ /^started, version [0-9.]+ (cachesize [0-9]+|cache disabled)$/ ||
+    if(private_v2 && tolower(service) ~ /(^|\/)(adguardhome|unbound|smartdns|dnscrypt-proxy|stubby|https-dns-proxy|named)([.-]|$)/)next
+    if(tolower(service) ~ /(^|\/)dnsmasq([.-]|$)/ && !(message ~ /^started, version [0-9.]+ (cachesize [0-9]+|cache disabled)$/ ||
         message ~ /^exiting on receipt of SIG(TERM|INT)$/ ||
         message ~ /^compile time options: ([a-zA-Z0-9_-]+ ?)+$/))next
     if(stream){

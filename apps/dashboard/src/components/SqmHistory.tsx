@@ -86,12 +86,8 @@ export function probeSeries(raw:Row[],from:number,to:number):Sample[]{
 }
 export function SqmHistory(){
   const [open,setOpen]=useState(false);
-  return <Card title="Recent CAKE rate changes" description="Compare sampled shaping bandwidth, queue throughput and independent probe RTT over the last hour of the selected range.">
-    <button className="btn" type="button" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{open?'Close CAKE history':'Load CAKE history'}</button>
-    {open&&<History/>}
-  </Card>;
+  return <div><button type="button" className="btn" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{open?'Close SQM history':'Load SQM history'}</button>{open&&<History/>}</div>;
 }
-
 function History(){
   const {device,range,refreshAt}=useMonitor();
   const [selection,setSelection]=useState('');

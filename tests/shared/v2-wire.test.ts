@@ -225,6 +225,14 @@ it('accepts only source-matched bounded Qualcomm diagnostic projections',()=>{
   Object.assign(v.detail.snapshot.sources.rx_ring_stats.rows[0],change);
   expect(observationSchema.safeParse(v).success).toBe(false);
  }
+ for(const status of ['deadline_exceeded','report_budget_exceeded']){
+  const limited=structuredClone(good) as any;
+  limited.detail.snapshot.sources.rx_ring_stats={status,rows:[]};
+  expect(observationSchema.safeParse(limited).success).toBe(true);
+  expect(observationSchema.safeParse({...limited,detail:sanitizeCollectorDetail('diagnostics',limited.detail)}).success).toBe(true);
+  limited.detail.snapshot.sources.rx_ring_stats.rows=good.detail.snapshot.sources.rx_ring_stats.rows;
+  expect(observationSchema.safeParse(limited).success).toBe(false);
+ }
  expect(observationSchema.safeParse({...good,detail:{...good.detail,kind:'system'}}).success).toBe(false);
  expect(observationSchema.safeParse({...good,detail:{...good.detail,snapshot:{raw:'private config'}}}).success).toBe(false);
  const system={...good,detail:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10}}};
@@ -259,4 +267,130 @@ it('retains typed inventory metadata while bounding descriptive redaction expans
  const cleaned=sanitizeCollectorDetail('structural',item.detail);
  expect(observationSchema.safeParse({...item,detail:cleaned}).success).toBe(true);
  expect(cleaned.payload).toMatchObject({description:'[description omitted after redaction]',source_commit:payload.source_commit,kernel_config:{PSI:'y'}});
+});
+
+it('accepts only actual iw PHY projection and matches log class to severity',()=>{
+ const item={...base,stream:'wifi',status:'partial',interval_start_ms:null,detail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),rx_phy:'EHT/MCS13/NSS16/320MHz/GI2'}],survey:{}}]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const rx_phy of ['private.example','HE/MCS77','HE/MCS1/NSS0','HE/MCS1/80MHz/secret']){
+  const copy=structuredClone(item);copy.detail.wifi.radios[0].clients[0].rx_phy=rx_phy;
+  expect(observationSchema.safeParse(copy).success).toBe(false);
+ }
+ const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:3,service:'kernel',message:'hello'}};
+ expect(observationSchema.safeParse(log).success).toBe(false);
+ expect(observationSchema.safeParse({...log,detail:{...log.detail,severity:4}}).success).toBe(true);
+ expect(observationSchema.safeParse({...log,detail:{...log.detail,severity:4,first_at:'2026-12-01T00:00:01Z',last_at:'2026-12-01T00:00:00Z'}}).success).toBe(false);
+});
+it('redacts alternate log credential forms and keeps session uncertainty separate',()=>{
+ for(const message of ['refresh_token=fixture','SSID=private-network','ghp_fixture','sb_secret_fixture','BEGIN RSA PRIVATE KEY','AKIA'+'A'.repeat(16),'AIza'+'A'.repeat(35),'sk_live_fixture','npm_fixture','ssh-ed25519 AAAAfixture','ftp://private.example/path','admin@private.example','password is fixture']){
+  const cleaned=sanitizeCollectorDetail('logs',{severity:5,service:'kernel',message});
+  expect(cleaned.message).toBe('[credential-bearing log redacted]');
+ }
+ expect(agentCoverageSchema.safeParse({...coverageDetail,session_epoch:id,session_gap_uncertain:true}).success).toBe(true);
+ expect(agentCoverageSchema.safeParse({...coverageDetail,session_epoch:'bad',session_gap_uncertain:true}).success).toBe(false);
+});
+
+it('withholds DNS backend free text at ingress without changing grouped event identity',()=>{
+ const item={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'AdGuardHome',message:'query private.example',count:7}};
+ const cleaned=sanitizeCollectorDetail('logs',item.detail);
+ expect(cleaned.message).toBe('[DNS log content withheld]');
+ expect(cleaned.count).toBe(7);
+ expect(observationSchema.safeParse({...item,detail:cleaned}).success).toBe(true);
+ expect(sanitizeCollectorDetail('logs',{...item.detail,service:'dnsmasq',message:'started, version 2.90 cachesize 1000'}).message).toBe('started, version 2.90 cachesize 1000');
+ expect(sanitizeCollectorDetail('logs',{...item.detail,service:'dnsmasq',message:'unknown format private.example'}).message).toBe('[DNS log content withheld]');
+});
+
+it('rejects contradictory populated Wi-Fi counter intervals without throwing on malformed decimal strings',()=>{
+ const client={client_id:'a'.repeat(32),rx_bytes:'18446744073709551615',rx_bytes_delta:'1',interval_s:30,connected_s:'4294967295',rx_rate_mbps:2402};
+ const radio={name:'wlan0',stations_available:true,stations:1,signal_samples:1,signal_avg_dbm:-42,clients:[client],survey:{window_s:30,interval_busy_pct:0}};
+ const item={...base,stream:'wifi',status:'partial',interval_start_ms:null,detail:{wifi:{available:true,radios:[radio]},wifi_uptime_s:10}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const patch of [{interval_s:undefined},{rx_bytes:undefined},{rx_bytes:'0'},{rx_bytes:'invalid'},{rx_bytes_delta:'invalid'},{connected_s:'4294967296'},{rx_rate_mbps:100001},{interval_s:1801}]){
+  const copy=structuredClone(item);Object.assign(copy.detail.wifi.radios[0].clients[0],patch);
+  expect(observationSchema.safeParse(copy).success).toBe(false);
+ }
+ for(const patch of [{signal_samples:2},{stations_available:false},{survey:{window_s:30}},{clients:[client,client],stations:2}]){
+  const copy=structuredClone(item);Object.assign(copy.detail.wifi.radios[0],patch);
+  expect(observationSchema.safeParse(copy).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...item,detail:{...item.detail,wifi:{...item.detail.wifi,radios:[radio,radio]}}}).success).toBe(false);
+});
+
+it('rejects contradictory populated PSS counts and duplicate CAKE tin labels',()=>{
+ const detail={process_accounting:{observed:2,scanned:2,pss_measured:1,omitted:0,rss_kb:100,measured_pss_kb:20},
+ process_groups:[{name:'dnsmasq',kind:'service',package:'dnsmasq',count:2,pss_count:1,rss_kb:100,pss_kb:20,members:[]}],
+ processes:[],processes_uptime_s:10};
+ const item={...base,stream:'process_memory',interval_start_ms:null,status:'partial',detail};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ for(const patch of [{observed:3},{pss_measured:0},{measured_pss_kb:null}]){
+  expect(observationSchema.safeParse({...item,detail:{...detail,process_accounting:{...detail.process_accounting,...patch}}}).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...item,detail:{...detail,process_groups:[{...detail.process_groups[0],pss_count:0}]}}).success).toBe(false);
+ const cake={...base,stream:'cake_tins',interval_start_ms:null,status:'partial',detail:{cake_tins:{queue_count:1,reported_count:1,queues:[{interface:'wan',handle:'1:',tins:[{name:'Voice',bytes:'0'},{name:'Voice',bytes:'1'}]}]},cake_tins_uptime_s:10}};
+ expect(observationSchema.safeParse(cake).success).toBe(false);
+});
+
+it('accepts only coherent WireGuard handshake aggregates and no peer identifiers',()=>{
+ const row={interface:'wg0',protocol:'wireguard',handshake_status:'observed',peers:2,peers_ever_handshaken:1,peers_never_handshaken:1,peers_recent_handshake:1,youngest_handshake_age_s:30};
+ const item=(r:unknown)=>({...base,stream:'routing',status:'partial',interval_start_ms:null,detail:{routing_status:{status:'observed',total_interfaces:1,rows:[r]},routing_status_uptime_s:10}});
+ expect(observationSchema.safeParse(item(row)).success).toBe(true);
+ for(const patch of [{protocol:'dhcp'},{handshake_status:'query_failed'},{peers:3},{peers_recent_handshake:2},{peer_key:'private'}])
+  expect(observationSchema.safeParse(item({...row,...patch})).success).toBe(false);
+});
+
+it('keeps task names in the source grammar after privacy projection and rejects duplicate PIDs',()=>{
+ const detail={processes_cpu:[{name:'kworker/0:1',pid:1,cpu_pct:10},{name:'sb_secret_fixture',pid:2,cpu_pct:5}],processes_uptime_s:10};
+ const item={...base,stream:'process_cpu',status:'partial',interval_start_ms:null,detail};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ const clean=sanitizeCollectorDetail('process_cpu',detail);
+ expect(clean.processes_cpu).toEqual([{name:'kworker/0:1',pid:1,cpu_pct:10},{name:'task',pid:2,cpu_pct:5}]);
+ expect(observationSchema.safeParse({...item,detail:clean}).success).toBe(true);
+ for(const row of [{...detail.processes_cpu[0],name:'arbitrary command argument'},{...detail.processes_cpu[0],pid:2}]){
+  expect(observationSchema.safeParse({...item,detail:{...detail,processes_cpu:[row,detail.processes_cpu[1]]}}).success).toBe(false);
+ }
+});
+
+
+it('retains explicit failed routing and service provenance without implying observations',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null};
+ const failed={routing_status:{status:'query_failed',total_interfaces:0,rows:[]},routing_status_uptime_s:10};
+ const service={services:{dnsmasq:null,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats:{status:'disabled'}};
+ for(const [stream,detail] of [['routing',failed],['services',service]] as const){
+  const item={...base,stream,detail,status:'unavailable'};
+  expect(observationSchema.safeParse(item).success).toBe(true);
+  expect(observationSchema.safeParse({...item,status:'partial'}).success).toBe(false);
+ }
+ expect(observationSchema.safeParse({...base,stream:'routing',status:'partial',detail:{...failed,routing_status:{...failed.routing_status,status:'observed'}}}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,stream:'services',status:'partial',detail:{...service,services:{dnsmasq:false}}}).success).toBe(true);
+});
+
+
+it('distinguishes empty hardware placeholders from observed zero counters',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'hardware'};
+ const missing={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,
+  memory:{accounting_kb:{},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{TCP:{}}},
+  cpu_frequency:[{policy:'policy0'}]};
+ expect(observationSchema.safeParse({...base,status:'unavailable',detail:missing}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,status:'partial',detail:missing}).success).toBe(false);
+ for(const detail of [
+  {...missing,conntrack_events:{cpu_rows:1,complete:true,counters:{drop:'0'}}},
+  {...missing,memory:{...missing.memory,accounting_kb:{free:0}}},
+  {...missing,steering:{irqs:[],queues:[],queue_files_seen:0,queue_files_reported:0}},
+  {...missing,cpu_frequency:[{policy:'policy0',scaling_cur_freq:800000}]},
+  {...missing,cpu_softirq:{NET_RX:'0'}},
+ ]){
+  expect(observationSchema.safeParse({...base,status:'partial',detail}).success).toBe(true);
+  expect(observationSchema.safeParse({...base,status:'unavailable',detail}).success).toBe(false);
+ }
+});
+
+
+it('does not count pressure timestamps or invalid rows as measured data',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'pressure'};
+ const missing={memory_activity:{uptime_s:10,window_s:null,vm:[],psi:[],zram:[],slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:null,free_kb:null}},softnet:{uptime_s:10,window_s:null,cores:[],softirq:[],invalid_rows:1,omitted_rows:0},source_uptime_s:10};
+ expect(observationSchema.safeParse({...base,status:'unavailable',detail:missing}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,status:'partial',detail:missing}).success).toBe(false);
+ const zero={...missing,memory_activity:{...missing.memory_activity,swap:{total_kb:0,free_kb:0}}};
+ expect(observationSchema.safeParse({...base,status:'partial',detail:zero}).success).toBe(true);
+ expect(observationSchema.safeParse({...base,status:'unavailable',detail:zero}).success).toBe(false);
 });

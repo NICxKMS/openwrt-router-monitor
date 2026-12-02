@@ -39,7 +39,10 @@ insert into monitor_v2.storage_health values(true,0,statement_timestamp());
 create table monitor_v2.boot_anchors(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  boot_id uuid not null,estimated_boot_at timestamptz not null,
- primary key(device_id,boot_id)
+ -- Exact global surrogate for narrow billing boundary indexes. UUID
+ -- identity stays device-scoped and immutable; never hash or truncate it.
+ boot_key bigint generated always as identity unique,
+ primary key(device_id,boot_id),unique(device_id,boot_id,boot_key)
 );
 create table monitor_v2.producers(
  id bigint generated always as identity primary key,
@@ -51,11 +54,13 @@ create table monitor_v2.receipts(
  id bigint generated always as identity primary key,
  device_id uuid not null,producer_key bigint not null,
  batch_id uuid not null,fingerprint bytea not null check(octet_length(fingerprint)=32),
- disposition jsonb not null check(jsonb_typeof(disposition)='object'),
+ -- Canonical JSON text compresses repeated receipt keys more efficiently
+ -- than the binary JSONB tree; replay parses exactly the same JSON.
+ disposition text not null check(jsonb_typeof(disposition::jsonb)='object'),
  received_at timestamptz not null,
  unique(device_id,batch_id),unique(producer_key,id),
  foreign key(device_id,producer_key) references monitor_v2.producers(device_id,id) on delete cascade
-);
+) with (toast_tuple_target=768,autovacuum_vacuum_threshold=200,autovacuum_vacuum_scale_factor=0.05);
 create index receipt_time on monitor_v2.receipts(device_id,received_at,id);
 -- Explicit recovery fences. These are separate from accepted receipts;
 -- a fence cannot be confused with a successful observation commit.
@@ -73,9 +78,10 @@ create table monitor_v2.observation_blocks(
  first_effective_at timestamptz not null,last_effective_at timestamptz not null,
  items jsonb not null,
  check(first_effective_at<=last_effective_at),
- check(case when jsonb_typeof(items)='array' then jsonb_array_length(items) between 1 and 128 else false end),
+ check(case when jsonb_typeof(items)='array' then jsonb_array_length(items) between 0 and 128 else false end),
  check(octet_length(items::text)<=131072)
-);
+) with (autovacuum_vacuum_threshold=100,autovacuum_vacuum_scale_factor=0.02,
+ toast.autovacuum_vacuum_threshold=200,toast.autovacuum_vacuum_scale_factor=0.02);
 -- Stable codes are wire-independent storage identifiers. Keep registry
 -- parity tested; never reorder or reuse a code for a new stream.
 create function monitor_v2.stream_code(p text) returns smallint
@@ -100,23 +106,26 @@ create table monitor_v2.structural_versions(
 );
 create table monitor_v2.observations(
  producer_key bigint not null references monitor_v2.producers(id) on delete cascade,
- stream_id smallint not null check(stream_id between 1 and 21),
  seq bigint not null check(seq between 0 and 9007199254740991),
  source_ms bigint not null check(source_ms between 0 and 10000000000000),
- interval_start_ms bigint check(interval_start_ms>=0 and interval_start_ms<source_ms),
  policy_revision bigint not null check(policy_revision between 0 and 9007199254740991),
- interval_start_at timestamptz,observed_at timestamptz,effective_at timestamptz not null,
- clock_quality smallint not null check(clock_quality in (1,2)),
- status smallint not null check(status between 1 and 5),
- receipt_key bigint not null,detail_offset smallint check(detail_offset between 0 and 127),
- block_key bigint generated always as (case when detail_offset is not null then receipt_key end) stored references monitor_v2.observation_blocks(id),
+ effective_at timestamptz not null,
+ -- All accepted observations have a matching block (possibly empty).
+ -- Reuse the receipt index for both FK checks and block lookups.
+ receipt_key bigint not null references monitor_v2.observation_blocks(id),
+ interval_start_ms bigint check(interval_start_ms>=0 and interval_start_ms<source_ms),
+ interval_start_at timestamptz,observed_at timestamptz,
  structural_id bigint references monitor_v2.structural_versions(id),
- fingerprint bytea not null check(octet_length(fingerprint)=32),
  cpu_pct double precision check(cpu_pct between 0 and 100),
  load1 double precision check(load1>=0 and load1<'Infinity'::float8),
  mem_total_kb bigint check(mem_total_kb>0),
  mem_available_kb bigint check(mem_available_kb is null or (mem_total_kb is not null and mem_available_kb between 0 and mem_total_kb)),
  temp_c double precision check(temp_c between -100 and 200),
+ stream_id smallint not null check(stream_id between 1 and 21),
+ clock_quality smallint not null check(clock_quality in (1,2)),
+ status smallint not null check(status between 1 and 5),
+ detail_offset smallint check(detail_offset between 0 and 127),
+ fingerprint bytea not null check(octet_length(fingerprint)=32),
  rx_bytes_delta numeric check(rx_bytes_delta>=0 and rx_bytes_delta<=18446744073709551615 and rx_bytes_delta=trunc(rx_bytes_delta)),
  tx_bytes_delta numeric check(tx_bytes_delta>=0 and tx_bytes_delta<=18446744073709551615 and tx_bytes_delta=trunc(tx_bytes_delta)),
  primary key(producer_key,stream_id,seq),
@@ -132,10 +141,13 @@ create table monitor_v2.observations(
  check(stream_id in (1,2,3,5,18) or detail_offset is not null),
  check((stream_id=18)=(structural_id is not null)),
  check(structural_id is null or detail_offset is null)
-);
+) with (autovacuum_vacuum_threshold=500,autovacuum_vacuum_scale_factor=0.02,
+ autovacuum_analyze_threshold=500,autovacuum_analyze_scale_factor=0.05);
+-- The retention job deletes a few minutes of records at a time. Allow
+-- native vacuum to recycle dead tuple/index pages before a full day of
+-- deletes accumulates. No table rewrite or scheduler-driven VACUUM.
 create index observation_time on monitor_v2.observations(producer_key,stream_id,effective_at,seq);
 create index observation_receipt on monitor_v2.observations(receipt_key);
-create index observation_block on monitor_v2.observations(block_key) where block_key is not null;
 create index observation_structural on monitor_v2.observations(structural_id) where structural_id is not null;
 create table monitor_v2.stream_watermarks(
  producer_key bigint not null references monitor_v2.producers(id) on delete cascade,
@@ -188,10 +200,10 @@ create policy observation_owner on monitor_v2.observations for select to authent
 -- Never expose its stale payload through direct owner table reads.
 create policy block_owner on monitor_v2.observation_blocks for select to authenticated using(
  exists(select 1 from monitor_v2.receipts r where r.id=observation_blocks.id)
- and exists(select 1 from monitor_v2.observations o where o.block_key=observation_blocks.id));
+ and exists(select 1 from monitor_v2.observations o where o.receipt_key=observation_blocks.id and o.detail_offset is not null));
 create policy structural_owner on monitor_v2.structural_versions for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=structural_versions.device_id));
 create policy traffic_owner on monitor_v2.traffic_intervals for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_intervals.device_id));
 -- Fingerprints are internal. Grant only the columns needed for readable
 -- history; owners cannot inspect hashes through direct table access.
 revoke select on monitor_v2.observations from authenticated;
-grant select(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,interval_start_at,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,block_key,structural_id,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta) on monitor_v2.observations to authenticated;
+grant select(producer_key,stream_id,seq,source_ms,interval_start_ms,policy_revision,interval_start_at,observed_at,effective_at,clock_quality,status,receipt_key,detail_offset,structural_id,cpu_pct,load1,mem_total_kb,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta) on monitor_v2.observations to authenticated;

@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { balanced,streams,windowSlots,dueSlot,publicationPreview,validatePolicy } from '../../packages/shared/src/v2/streams';
+import { balanced,streams,windowSlots,dueSlot,publicationPreview,validatePolicy,type StreamId,type SchedulePolicy } from '../../packages/shared/src/v2/streams';
 describe('V2 independent stream policy',()=>{
   it('validates all balanced defaults and coalesces their daily publication windows',()=>{
     for(const [id,p] of Object.entries(balanced))validatePolicy(id as keyof typeof streams,p);
@@ -50,4 +50,39 @@ describe('V2 independent stream policy',()=>{
     const expected=Object.entries(streams).map(([name,d])=>[name,d.sampleS,d.publishS,d.minSampleS,d.maxSampleS,d.maxPoints,d.maxItemBytes,priorities[d.priority]].join(' '));
     expect(file.trim().split('\n')).toEqual(expected);
   });
+});
+
+describe('LuCI cadence resource estimator parity',()=>{
+ it('matches registry, exact day slots and closed windows for interval/count policies',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const source=readFileSync(new URL('../../openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources/view/nicx-telemetry.js',import.meta.url),'utf8');
+  const {rows,preview}=new Function('rpc','ui','E','_',source.slice(0,source.indexOf('return view.extend('))+';return {rows:v2ScheduleRows,preview:previewV2Cadence};')({declare:()=>()=>{}},{},()=>{},(s:string)=>s) as {rows:unknown[][];preview:(r:unknown[][],get:(k:string)=>string|undefined)=>{attempts:number;published:number;deadlines:number;charge:number;invalid:string[];perStream:{name:StreamId;attempts:number;published:number;maxWindow:number;splitWindows:number;charge:number}[]}};
+  expect(rows).toEqual(Object.entries(streams).map(([name,d])=>[name,d.sampleS,d.publishS,d.minSampleS,d.maxSampleS,d.maxPoints,d.maxItemBytes]));
+  const cases:Partial<Record<StreamId,SchedulePolicy>>[]=[balanced,{
+   cpu:{enabled:true,mode:'count',publishS:61,points:7},
+   memory:{enabled:true,mode:'interval',publishS:71,sampleS:17},
+   traffic:{enabled:true,mode:'interval',publishS:3600,sampleS:5},
+   wifi:{enabled:false,mode:'interval',publishS:120,sampleS:30}
+  },{cpu:{enabled:false,mode:'interval',publishS:60,sampleS:10}}];
+  for(const policies of cases){
+   const values:Record<string,string>={};
+   for(const id of Object.keys(streams) as StreamId[]){
+    const p=policies[id];values['v2_'+id+'_enabled']=p?.enabled?'1':'0';
+    if(p){values['v2_'+id+'_publish']=String(p.publishS);if(p.mode==='count')values['v2_'+id+'_points']=String(p.points);else values['v2_'+id+'_sample']=String(p.sampleS);}
+   }
+   const x=preview(rows,k=>values[k]),expected=publicationPreview(policies);
+   const deadlines=new Set(Array.from({length:1440},(_,i)=>(i+1)*60));
+   expect(x.invalid).toEqual([]);
+   let total=0,published=0,charge=0;
+   for(const [id,p] of Object.entries(policies) as [StreamId,SchedulePolicy][]){
+    if(!p.enabled)continue;
+    const complete=Math.floor(86400/p.publishS),tail=windowSlots(id,p,complete).filter(t=>t<86400000).length;
+    const count=expected.perStream[id]!.points,all=count+tail;
+    expect(x.perStream.find(r=>r.name===id)).toMatchObject({attempts:all,published:count,splitWindows:expected.perStream[id]!.splitWindows,maxWindow:expected.perStream[id]!.maxWindowBytes/streams[id].maxItemBytes,charge:all*streams[id].maxItemBytes});
+    for(let w=1;w<=complete;w++)deadlines.add(w*p.publishS);
+    total+=all;published+=count;charge+=all*streams[id].maxItemBytes;
+   }
+   expect(x).toMatchObject({attempts:total,published,charge,deadlines:deadlines.size});
+  }
+ });
 });
