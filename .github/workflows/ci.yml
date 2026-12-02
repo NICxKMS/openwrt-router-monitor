@@ -27,13 +27,21 @@ jobs:
       - run: node --version && pnpm --version
       - run: pnpm install --frozen-lockfile
       - run: python3 -B -m unittest discover -s scripts/tests -v
-      - run: pnpm preflight && pnpm test && pnpm typecheck
+      - name: Check project configuration
+        run: pnpm preflight
+      - name: Check native Preview configuration
+        run: python3 -B scripts/preview-config.py --check
+      - name: Run application unit tests
+        run: pnpm test
+      - name: Check TypeScript
+        run: pnpm typecheck
       - name: Pinned historical Worker and shared regression oracles
         run: pnpm test:historical:worker
+      - name: V2 embedded database tests
+        run: pnpm test:database
       - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev libcurl4-openssl-dev zlib1g-dev openssl
       - run: sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
       - run: echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
-      - run: pnpm test:native
       - run: pnpm test:router
         env:
           NICX_BUSYBOX: /usr/bin/busybox
@@ -44,16 +52,7 @@ jobs:
         run: pnpm test:historical:database
         env:
           NICX_AGENT_SAMPLE: ${{ runner.temp }}/nicx-agent-fixture.json
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:browser
-      - name: LuCI control center browser fixtures
-        run: node tests/router/luci-browser.cjs
-      - name: Native LuCI offline health and accessibility fixtures
-        run: node tests/browser/luci-native-health.cjs
-      - name: Native LuCI cadence, binding and recovery fixtures
-        run: node tests/browser/luci-presets.cjs
-      - name: V2 embedded database and targeted tests
-        run: pnpm test:v2
+      - run: pnpm test:native
       - name: Install native PostgreSQL 17 test binaries
         run: |
           set -euo pipefail
@@ -78,29 +77,29 @@ jobs:
         env:
           NICX_PG_BIN: /usr/lib/postgresql/17/bin
           NICX_PG_SHARE: /usr/share/postgresql/17
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - run: pnpm test:browser
+      - name: LuCI control center browser fixtures
+        run: node tests/router/luci-browser.cjs
+      - name: Native LuCI offline health and accessibility fixtures
+        run: node tests/browser/luci-native-health.cjs
+      - name: Native LuCI cadence, binding and recovery fixtures
+        run: node tests/browser/luci-presets.cjs
       - name: V2 browser and accessibility fixture
         run: pnpm test:browser:v2
-      - run: pnpm build
-        env:
-          VITE_SUPABASE_URL: http://127.0.0.1:54321
-          VITE_SUPABASE_ANON_KEY: local-test-public-key
-      - name: Check flag-enabled V2 dashboard
-        run: VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard build
-        env:
-          VITE_SUPABASE_URL: http://127.0.0.1:54321
-          VITE_SUPABASE_ANON_KEY: local-test-public-key
-      # Restore the default build before verifying the release-shaped bundle.
-      - run: pnpm --filter @nicx/dashboard build
+      - name: Build V2 and default release artifacts
+        run: |
+          set -euo pipefail
+          VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard build
+          pnpm build
         env:
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_SUPABASE_ANON_KEY: local-test-public-key
       - name: Check native Preview isolation
         run: |
           set -euo pipefail
-          python3 -B scripts/preview-config.py --check
-          pnpm --filter @nicx/worker exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/preview-source"
           mkdir "$RUNNER_TEMP/preview-bundle"
-          cp "$RUNNER_TEMP/preview-source/index.js" "$RUNNER_TEMP/preview-bundle/worker.js"
+          cp apps/worker/dist/index.js "$RUNNER_TEMP/preview-bundle/worker.js"
           cp -a apps/dashboard/dist "$RUNNER_TEMP/preview-bundle/dashboard"
           python3 -B scripts/preview-config.py --bundle "$RUNNER_TEMP/preview-bundle" --output "$RUNNER_TEMP/preview-wrangler.json"
           pnpm --filter @nicx/worker exec wrangler deploy --config "$RUNNER_TEMP/preview-wrangler.json" --dry-run --outdir "$RUNNER_TEMP/preview-worker"
