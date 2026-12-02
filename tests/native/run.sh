@@ -128,6 +128,7 @@ node --import tsx "$tests/diagnostic-validate.mts" < "$out/qualcomm.jsonl"
 loop_sources=("$src/pressure.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/readers.c" "$src/loop.c" "$tests/loop-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
 timeout 10 "$out/loop"
+timeout 10 "$out/loop" emergency
 child_sources=("$src/child.c" "$src/schedule.c" "$tests/child-test.c")
 "$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
 timeout 10 "$out/child"
@@ -275,6 +276,7 @@ if [[ ${1:-} == --target ]]; then
   fi
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${loop_sources[@]}" -ljson-c -lubox -lm -o "$out/loop-target"
   timeout 10 "${em[@]}" "$out/loop-target"
+  timeout 10 "${em[@]}" "$out/loop-target" emergency
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${child_sources[@]}" -lubox -o "$out/child-target"
   timeout 10 "${em[@]}" "$out/child-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${reader_sources[@]}" -lubox -ljson-c -lm -o "$out/reader-target"

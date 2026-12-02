@@ -29,6 +29,7 @@ struct nv_upload {
     uint32_t allowed,last_http,diagnostic_hint;
     uint64_t heartbeat_due,last_receipt_ms,diagnostic_due,diagnostic_hint_until;
     char challenge[37],request_batch[37];
+    bool receipt_encoding_known,receipt_gzip;
     bool running,permitted,registered,plain_only,have_credential,have_receipt,discard_reply,diagnostic_after_receipt;
 };
 /* Borrow stable paths, fd and spool until stop+reap. No network request

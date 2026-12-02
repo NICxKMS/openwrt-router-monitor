@@ -83,6 +83,7 @@ static void poll(struct uloop_timeout *t){
     }else if(stage==6&&u.plain_only&&u.status==NV_UPLOAD_BACKOFF){
         assert(q.state.pending&&!q.state.recover_poison);stage=7;expedite();
     }else if(stage==7&&!q.state.pending&&!q.state.count){
+        assert(u.receipt_encoding_known&&!u.receipt_gzip);
         memory(13);stage=8;expedite();
     }else if(stage==8&&u.status==NV_UPLOAD_AUTH){
         assert(u.retry.paused&&q.state.pending&&!q.state.recover_poison);

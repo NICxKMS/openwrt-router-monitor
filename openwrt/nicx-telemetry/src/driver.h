@@ -20,6 +20,8 @@ struct nv_driver_sources {
     bool adaptive_sampling,adguard_enabled;
     unsigned adguard_port;
     struct nv_probe_config probes;
+    bool (*pressure_enter)(void *arg);
+    void *pressure_arg;
 };
 struct nv_driver {
     struct nv_runtime *r;
@@ -40,11 +42,11 @@ struct nv_driver {
     bool have_wifi;
     bool have_hardware;
     bool have_tasks;
-    bool have_cpu,have_traffic,have_clock,have_pressure,cpu_valid;
+    bool have_cpu,have_traffic,have_clock,have_pressure;
     struct nv_governor governor;
+    struct nv_cpu_snapshot guard_cpu;
+    bool guard_cpu_valid;
     struct nv_reader_health reader;
-    double cpu_busy;
-    uint64_t cpu_ms;
     char session[37];
     uint32_t traffic_publish,slow_publish;
     char scratch[NV_PROC_SCRATCH_MAX],wire[16385];
@@ -54,6 +56,7 @@ struct nv_driver {
 bool nv_driver_policies_supported(const struct nv_policy p[NV_PERIODIC_COUNT]);
 bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     const struct nv_driver_sources *sources);
+bool nv_driver_guard(struct nv_driver *d,uint64_t now);
 bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_COUNT],struct nv_offload offload);
 /* Caller can invoke for heartbeat/send pacing; leaves an existing body
  * unchanged. Does not send network requests. */

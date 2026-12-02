@@ -3,6 +3,8 @@
 #include "structural.h"
 #include <string.h>
 #include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 bool nv_driver_policies_supported(const struct nv_policy p[NV_PERIODIC_COUNT]){
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)
@@ -31,7 +33,7 @@ static enum nv_start_result publish(struct nv_driver *d,const struct nv_job *job
     return NV_START_FATAL;
 }
 static void reset_baseline(struct nv_driver *d,unsigned code){
-    if(code==1){d->have_cpu=false;d->cpu_valid=false;}
+    if(code==1)d->have_cpu=false;
     if(code==3){d->have_traffic=false;d->have_clock=false;}
     if(code==4)d->have_pressure=false;
     if(code==7)d->have_wifi=false;
@@ -142,8 +144,6 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         bool measured=c.stat_valid&&nv_cpu_measure(d->have_cpu?&d->cpu:NULL,&c.stat,&m);
         ok=nv_wire_cpu(&md,measured?&c.stat:NULL,measured?&m:NULL,c.load_valid,c.load1,d->wire,sizeof d->wire,&len);
         d->have_cpu=c.stat_valid;if(c.stat_valid)d->cpu=c.stat;
-        d->cpu_valid=measured&&m.aggregate.valid;
-        if(d->cpu_valid){d->cpu_busy=m.aggregate.busy;d->cpu_ms=source;}
         break;
       }
       case 2:{
@@ -151,18 +151,6 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         if(!nv_capture_memory(d->src.proc,d->scratch,sizeof d->scratch,&source,&m,&valid))break;
         struct nv_meta md=meta(d,job,source,&proof);
         ok=nv_wire_memory(&md,valid?&m:NULL,d->wire,sizeof d->wire,&len);
-        // Only count a distinct observation. CPU evidence older than two
-        // effective sample periods is unknown, not healthy.
-        const struct nv_policy *cp=&d->r->state.row[0].policy;
-        uint64_t period_ms=cp->mode==NV_COUNT?((uint64_t)cp->publish_s*1000+cp->points-1)/cp->points:(uint64_t)cp->sample_s*1000;
-        uint64_t freshness=period_ms*2;
-        struct nv_pressure_input in={.source_ms=source,
-            .cpu_known=d->cpu_valid&&d->r->state.row[0].policy.enabled&&source>=d->cpu_ms&&source-d->cpu_ms<=freshness,
-            .cpu=d->cpu_busy,
-            .memory_known=valid&&m.present[NV_MEM_TOTAL]&&m.present[NV_MEM_AVAILABLE],
-            .available=valid?m.value[NV_MEM_AVAILABLE]:0,.total=valid?m.value[NV_MEM_TOTAL]:0,
-            .queue_known=!d->q->poisoned,.queued=nv_spool_allocated(d->q),.limit=NV_SPOOL_BYTES};
-        (void)nv_governor_update(&d->governor,d->src.adaptive_sampling,&in);
         break;
       }
       case 3:{
@@ -299,6 +287,45 @@ bool nv_driver_seal(struct nv_driver *d,bool heartbeat,unsigned limit){
 }
 static bool publish_due(void *arg,uint32_t pending){(void)pending;return nv_driver_seal(arg,false,128);}
 static bool external_slow_busy(void *arg){return ((struct nv_driver *)arg)->external_slow_busy;}
+/* Independent safety clock: disabling/lengthening a telemetry policy must
+ * not disable protection. One bounded direct read sweep per ten seconds,
+ * no process launches, no writes, no impact on collector baselines. */
+bool nv_driver_guard(struct nv_driver *d,uint64_t now){
+    if(!d||!d->loop.running)return false;
+    if(!d->src.adaptive_sampling){
+        d->governor=(struct nv_governor){0};d->guard_cpu_valid=false;return true;
+    }
+    if(d->governor.seen&&now>=d->governor.last_ms&&now-d->governor.last_ms<10000)return true;
+    struct nv_memory m;bool mem=false;uint64_t source;
+    struct nv_cpu_capture c;struct nv_cpu_measurement delta;
+    struct nv_pressure_input in={.source_ms=now,.queue_known=!d->q->poisoned,.queued=nv_spool_allocated(d->q),.limit=NV_SPOOL_BYTES};
+    if(nv_capture_memory(d->src.proc,d->scratch,sizeof d->scratch,&source,&m,&mem)&&mem){
+        in.memory_known=m.present[NV_MEM_TOTAL]&&m.present[NV_MEM_AVAILABLE];
+        in.total=m.value[NV_MEM_TOTAL];in.available=m.value[NV_MEM_AVAILABLE];
+    }
+    if(nv_capture_cpu(d->src.proc,d->scratch,sizeof d->scratch,&c)&&c.stat_valid){
+        if(d->guard_cpu_valid&&c.source_ms>=d->guard_cpu.source_ms&&c.source_ms-d->guard_cpu.source_ms<=30000&&
+           nv_cpu_measure(&d->guard_cpu,&c.stat,&delta)&&delta.aggregate.valid){
+            in.cpu_known=true;in.cpu=delta.aggregate.busy;
+        }
+        d->guard_cpu=c.stat;d->guard_cpu_valid=true;
+    }else d->guard_cpu_valid=false;
+    int psi=d->src.proc<0?-1:openat(d->src.proc,"pressure",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(psi>=0){
+        char text[512];size_t n;struct nv_pressure p={0};
+        if(nv_read_at(psi,"memory",text,sizeof text,&n)&&nv_pressure_psi(1,text,n,&p)&&p.psi[2].avg_present[0]){
+            in.psi_known=true;in.psi_full_avg10=p.psi[2].avg[0];
+        }
+        close(psi);
+    }
+    bool active=d->governor.active,emergency=d->governor.emergency;
+    if(!nv_governor_update(&d->governor,true,&in))return false;
+    if(!active&&d->governor.active&&d->src.pressure_enter&&!d->src.pressure_enter(d->src.pressure_arg))return false;
+    if(!emergency&&d->governor.emergency&&!nv_loop_shed_optional(&d->loop,now))return false;
+    return (active==d->governor.active&&emergency==d->governor.emergency)||nv_loop_kick(&d->loop);
+}
+static bool prepare(void *arg,uint64_t now){return nv_driver_guard(arg,now);}
+static bool emergency_active(void *arg){return ((struct nv_driver *)arg)->governor.emergency;}
 static bool pressure_active(void *arg){return ((struct nv_driver *)arg)->governor.active;}
 bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,const struct nv_driver_sources *src){
     if(!d||!r||!q||!src||!src->helper||src->helper[0]!='/'||!src->ubus_socket||!src->net_class)return false;
@@ -309,7 +336,7 @@ bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     memset(d,0,sizeof *d);d->r=r;d->q=q;d->src=*src;
     nv_child_init(&d->traffic_child);nv_child_init(&d->slow_child);
     if(!nv_random_uuid(d->session))return false;
-    struct nv_loop_ops ops={.start=start,.cancel=cancel,.publish=publish_due,.pressure=pressure_active,.slow_busy=external_slow_busy};
+    struct nv_loop_ops ops={.start=start,.cancel=cancel,.publish=publish_due,.prepare=prepare,.pressure=pressure_active,.emergency=emergency_active,.slow_busy=external_slow_busy};
     return nv_loop_init(&d->loop,r,&ops,d,5000,1000);
 }
 bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_COUNT],struct nv_offload offload){

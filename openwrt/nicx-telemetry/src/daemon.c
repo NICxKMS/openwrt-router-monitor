@@ -12,6 +12,7 @@
 #include <inttypes.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -106,17 +107,25 @@ static const char *status_name(const struct daemon_state *d){
         default:return "";
     }
 }
+static bool status_append(char *text,size_t cap,size_t *used,const char *fmt,...) __attribute__((format(printf,4,5)));
+static bool status_append(char *text,size_t cap,size_t *used,const char *fmt,...){
+    if(*used>=cap)return false;
+    va_list ap;va_start(ap,fmt);int n=vsnprintf(text+*used,cap-*used,fmt,ap);va_end(ap);
+    if(n<0||(size_t)n>=cap-*used)return false;
+    *used+=(size_t)n;return true;
+}
 static bool status_write(struct daemon_state *d,bool running){
     uint64_t bytes,now;
     struct nv_health h;
     if(!nv_boot_ms(&now)||!nv_scope_allocated(&d->scope,&bytes)||
        !nv_health_snapshot(&d->scope.runtime,&d->scope.spool,d->driver.governor.active,&h))return false;
-    // Include a conservative two-page status replacement and PID page
-    // reserve. This reports native tmpfs allocation, not process PSS.
-    uint64_t extra=(uint64_t)d->scope.spool.page*3;
-    if(bytes>STATE_LIMIT-extra)return false;
+    // Reserve two complete 8 KiB status files (old and atomic replacement)
+    // and one PID page. This is tmpfs allocation, not process PSS.
+    uint64_t page=d->scope.spool.page;
+    uint64_t extra=page*(2*((8192+page-1)/page)+1);
+    if(extra>STATE_LIMIT||bytes>STATE_LIMIT-extra)return false;
     bytes+=extra;
-    char text[1536];
+    char text[8192];
     int n=snprintf(text,sizeof text,
         "{\"running\":%s,\"status_uptime_s\":%" PRIu64 ".%03" PRIu64
         ",\"protocol_version\":2,\"native\":true,\"boot_id\":\"%s\",\"device_id\":\"%s\",\"producer_id\":\"%s\""
@@ -124,15 +133,44 @@ static bool status_write(struct daemon_state *d,bool running){
         ",\"state_limit_bytes\":%u,\"dropped_samples\":%" PRIu32 ",\"skipped_slots\":%" PRIu32
         ",\"server_rejected_count\":%" PRIu32 ",\"last_ack_uptime_ms\":%" PRIu64
         ",\"last_http\":%" PRIu32 ",\"policy_revision\":%" PRIu64 ",\"adaptive_sampling\":%s"
-        ",\"session_gap_uncertain\":%s,\"cloud_diagnostics_enabled\":%s,\"last_error\":\"%s\"}\n",
+        ",\"session_gap_uncertain\":%s,\"cloud_diagnostics_enabled\":%s,\"last_error\":\"%s\"",
         running?"true":"false",now/1000,now%1000,d->scope.spool.boot,d->scope.spool.device,d->scope.spool.producer,
         nv_spool_allocated(&d->scope.spool),NV_SPOOL_BYTES,bytes,STATE_LIMIT,h.local_loss,h.skipped,h.rejected,
         d->upload.have_receipt?d->upload.last_receipt_ms:0,d->upload.last_http,d->scope.runtime.state.revision,
         h.adaptive?"true":"false",h.session_gap?"true":"false",(d->upload.allowed&NV_DIAG_MASK)?"true":"false",status_name(d));
-    return n>0&&(size_t)n<sizeof text&&atomic_text(d->root,"status.json","status.new",text,(size_t)n);
+    if(n<=0||(size_t)n>=sizeof text)return false;
+    size_t used=(size_t)n;
+    if(!status_append(text,sizeof text,&used,",\"pressure_reason\":\"%s\",\"emergency_protection\":%s,\"last_receipt_encoding\":%s,\"applied_policies\":{",
+        nv_pressure_reason_name(d->driver.governor.reason),d->driver.governor.emergency?"true":"false",
+        !d->upload.receipt_encoding_known?"null":d->upload.receipt_gzip?"\"gzip\"":"\"plain\""))return false;
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){
+        const struct nv_policy *p=&d->scope.runtime.state.row[i].policy;
+        if(!status_append(text,sizeof text,&used,"%s\"%s\":{\"enabled\":%s,\"mode\":\"%s\",\"sample_s\":%" PRIu32 ",\"publish_s\":%" PRIu32 ",\"points\":%" PRIu32 "}",
+            i?",":"",nv_stream(i+1)->name,p->enabled?"true":"false",p->mode==NV_INTERVAL?"interval":"count",p->sample_s,p->publish_s,p->points))return false;
+    }
+    if(!status_append(text,sizeof text,&used,"},\"uncertain_streams\":["))return false;
+    bool comma=false;
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)if(h.uncertain&(1u<<i)){
+        if(!status_append(text,sizeof text,&used,"%s\"%s\"",comma?",":"",nv_stream(i+1)->name))return false;
+        comma=true;
+    }
+    if(!status_append(text,sizeof text,&used,"],\"reader_backlog_discard_uncertain\":%s,\"collector_attempts\":{",
+        (!d->driver.reader.known||d->driver.reader.uncertain)?"true":"false"))return false;
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){
+        const struct nv_attempt_health *a=&d->driver.loop.attempt[i];
+        if(!status_append(text,sizeof text,&used,"%s\"%s\":",i?",":"",nv_stream(i+1)->name))return false;
+        if(a->known){
+            if(!status_append(text,sizeof text,&used,"{\"finished_ms\":%" PRIu64 ",\"lag_ms\":%" PRIu64 ",\"duration_ms\":%" PRIu64 ",\"published\":%s}",
+                a->finished_ms,a->lag_ms,a->duration_ms,a->published?"true":"false"))return false;
+        }else if(!status_append(text,sizeof text,&used,"null"))return false;
+    }
+    return status_append(text,sizeof text,&used,"}}\n")&&atomic_text(d->root,"status.json","status.new",text,used);
 }
 static void stop(struct daemon_state *d,bool failed){
     d->failed|=failed;(void)nv_diagnostic_cancel(&d->diagnostic,false);nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
+}
+static bool pressure_enter(void *arg){
+    struct daemon_state *d=arg;return nv_diagnostic_cancel(&d->diagnostic,false);
 }
 static bool diagnostic_authorized(void *arg){
     struct daemon_state *d=arg;uint32_t current=0;
@@ -196,7 +234,8 @@ static void status_tick(struct uloop_timeout *t){
         d->status_ticks=0;
         if(!nv_spool_audit(&d->scope.spool)||!cadence(d)){stop(d,true);return;}
     }
-    if(!d->upload.running||!status_write(d,true)||uloop_timeout_set(t,10000))stop(d,true);
+    uint64_t now;
+    if(!d->upload.running||!nv_boot_ms(&now)||!nv_driver_guard(&d->driver,now)||!status_write(d,true)||uloop_timeout_set(t,10000))stop(d,true);
 }
 static void reload(struct uloop_signal *sig){
     struct daemon_state *d=(struct daemon_state *)((char *)sig - offsetof(struct daemon_state,reload_signal));
@@ -234,14 +273,14 @@ static void reload(struct uloop_signal *sig){
     d->driver.src.adguard_port=next.local.adguard_port;
     d->driver.src.probes=next.local.probes;
     d->driver.src.adaptive_sampling=next.local.adaptive_sampling;
-    if(!next.local.adaptive_sampling)d->driver.governor=(struct nv_governor){0};
+    if(!next.local.adaptive_sampling){d->driver.governor=(struct nv_governor){0};d->driver.guard_cpu_valid=false;}
     // Enrollment can create or replace the credential directory while
     // the service is running. Drop the old descriptor even on failure.
     int credentials=open(d->paths->credentials,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if(d->credentials>=0)close(d->credentials);
     d->credentials=credentials;d->upload.credential_dir=credentials;
     d->cfg=next;d->config_error=false;
-    if(!cadence(d)||!nv_upload_reload(&d->upload,next.local.private_allowed)||!logs_tick(d)||!status_write(d,true))stop(d,true);
+    if(!nv_boot_ms(&now)||!nv_driver_guard(&d->driver,now)||!cadence(d)||!nv_upload_reload(&d->upload,next.local.private_allowed)||!logs_tick(d)||!status_write(d,true))stop(d,true);
 }
 static bool read_boot(const char *path,char boot[37]){
     int fd=dir(path);if(fd<0)return false;
@@ -281,7 +320,8 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
         .proc_path=p->proc,.helper=p->capture_helper,.credentials=p->credentials,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
         .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes,
-        .adguard_enabled=d.cfg.local.adguard_enabled,.adguard_port=d.cfg.local.adguard_port};
+        .adguard_enabled=d.cfg.local.adguard_enabled,.adguard_port=d.cfg.local.adguard_port,
+        .pressure_enter=pressure_enter,.pressure_arg=&d};
     (void)nv_load_offload(p->config,&src.offload);
     bool loop_ready=!uloop_init(),driver_ready=false,upload_ready=false,signal_ready=false;
     if(!loop_ready)goto done;
@@ -296,7 +336,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     d.reload_signal=(struct uloop_signal){.signo=SIGHUP,.cb=reload};
     signal_ready=!uloop_signal_add(&d.reload_signal);
     d.status_timer.cb=status_tick;d.log_timer.cb=log_tick;
-    if(!signal_ready||!pidfile(&d)||!logs_tick(&d)||!status_write(&d,true)||uloop_timeout_set(&d.status_timer,10000)||uloop_timeout_set(&d.log_timer,5000)){d.failed=true;goto done;}
+    if(!signal_ready||!pidfile(&d)||!nv_boot_ms(&now)||!nv_driver_guard(&d.driver,now)||!logs_tick(&d)||!status_write(&d,true)||uloop_timeout_set(&d.status_timer,10000)||uloop_timeout_set(&d.log_timer,5000)){d.failed=true;goto done;}
     if(uloop_run()<0||d.driver.loop.failed)d.failed=true;
 done:
     if(d.log_timer.pending)(void)uloop_timeout_cancel(&d.log_timer);

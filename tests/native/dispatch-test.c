@@ -54,6 +54,20 @@ int main(void) {
     memcpy(before,next,sizeof before);
     assert(!nv_plan_dispatch(s,239999,false,false,next,&d));
     assert(!memcmp(before,next,sizeof before)&&!memcmp(&prior,&d,sizeof d));
+    // Emergency leaves core/accounting work eligible and accounts
+    // withheld optional slots only after they actually close.
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){
+        struct nv_policy p=nv_default(i+1);p.enabled=i==0||i==2||i==3||i==10;
+        assert(nv_init_open(&s[i],i+1,&p,0));
+    }
+    assert(nv_plan_dispatch_guard(s,0,0,false,true,true,next,&d));
+    assert(d.slow_code==4&&d.stream[0].collect_at==0&&d.stream[2].collect_at==0&&d.stream[10].collect_at==NV_NONE);
+    memcpy(s,next,sizeof s);
+    assert(nv_plan_dispatch_guard(s,120000,0,false,true,true,next,&d));
+    assert(d.slow_code==4&&d.stream[10].skipped==1&&d.stream[10].collect_at==NV_NONE&&d.stream[2].collect_at==120000);
+    memcpy(s,next,sizeof s);
+    assert(nv_plan_dispatch_guard(s,120000,0,false,false,false,next,&d));
+    assert(d.slow_code==11&&d.stream[10].collect_at==120000&&!d.stream[10].skipped);
     puts("PASS fast/slow fairness, busy/pressure retention, independent publication and no-spin deadlines");
     return 0;
 }

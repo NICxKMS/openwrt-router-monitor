@@ -117,6 +117,7 @@ static void completed(void *arg,const struct nv_http_reply *r,const char *body){
             if(nv_spool_receipt(u->q,body,r->length)){
                 u->diagnostic_hint=u->route==NV_ROUTE_TELEMETRY&&(u->allowed&(1u<<20))?r->diagnostic_hint:NV_HINT_UNKNOWN;
                 u->diagnostic_hint_until=later(now,90000);
+                u->receipt_encoding_known=u->route==NV_ROUTE_TELEMETRY;u->receipt_gzip=r->gzip!=0;
                 ok=true;settled(u,now,true);
             }
             else if(u->q->poisoned){fatal(u);return;}

@@ -6,8 +6,11 @@ static bool fast(unsigned code) {
 }
 static uint64_t earlier(uint64_t a,uint64_t b){return a<b?a:b;}
 
+static bool withheld(const struct nv_schedule *s,uint64_t now,bool pressure,bool emergency){
+    return nv_stream(s->code)->priority==NV_OPTIONAL&&(emergency||(pressure&&nv_last_slot_recent(s,now)));
+}
 static bool dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
-    uint64_t now,uint32_t active,bool slow_busy,bool pressure,
+    uint64_t now,uint32_t active,bool slow_busy,bool pressure,bool emergency,
     struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out) {
     if(!current||!next||!out||now>NV_MAX_TIME)return false;
     struct nv_schedule work[NV_PERIODIC_COUNT];
@@ -28,8 +31,7 @@ static bool dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
         // an open slow slot merely because another child is active.
         if(!nv_closed(s,now,&t->skipped)||!nv_publish(s,now,t))return false;
         if(slow_busy||!s->policy.enabled||!nv_due(s,now))continue;
-        if(pressure&&nv_stream(s->code)->priority==NV_OPTIONAL&&
-           nv_last_slot_recent(s,now))continue;
+        if(withheld(s,now,pressure,emergency))continue;
         // Never attempted first, then oldest actual attempt; stable
         // numeric IDs break ties without dependence on label order.
         if(!d.slow_code){d.slow_code=s->code;continue;}
@@ -56,7 +58,7 @@ static bool dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
         // on the retained open slot. With no child, an eligible open
         // slot is immediate only when no job is already being launched.
         bool blocked=(active&(UINT32_C(1)<<i))||(!fast(s->code)&&(slow_busy||d.slow_code||
-            (pressure&&nv_stream(s->code)->priority==NV_OPTIONAL&&nv_last_slot_recent(s,now))));
+            withheld(s,now,pressure,emergency)));
         uint64_t when=blocked?nv_next_future_deadline(s,now):nv_next_deadline(s);
         d.next_at=earlier(d.next_at,when);
     }
@@ -67,7 +69,7 @@ static bool dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
 
 bool nv_plan_dispatch(const struct nv_schedule current[NV_PERIODIC_COUNT],
     uint64_t now,bool slow_busy,bool pressure,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
-    return dispatch(current,now,0,slow_busy,pressure,next,out);
+    return dispatch(current,now,0,slow_busy,pressure,false,next,out);
 }
 bool nv_plan_dispatch_active(const struct nv_schedule current[NV_PERIODIC_COUNT],
     uint64_t now,uint32_t active,bool pressure,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
@@ -75,7 +77,11 @@ bool nv_plan_dispatch_active(const struct nv_schedule current[NV_PERIODIC_COUNT]
 }
 bool nv_plan_dispatch_external(const struct nv_schedule current[NV_PERIODIC_COUNT],
     uint64_t now,uint32_t active,bool slow_busy,bool pressure,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
+    return nv_plan_dispatch_guard(current,now,active,slow_busy,pressure,false,next,out);
+}
+bool nv_plan_dispatch_guard(const struct nv_schedule current[NV_PERIODIC_COUNT],
+    uint64_t now,uint32_t active,bool slow_busy,bool pressure,bool emergency,struct nv_schedule next[NV_PERIODIC_COUNT],struct nv_dispatch *out){
     const uint32_t fast_mask=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<4);
     if(active&~((1u<<NV_PERIODIC_COUNT)-1))return false;
-    return dispatch(current,now,active,slow_busy||(active&~fast_mask)!=0,pressure,next,out);
+    return dispatch(current,now,active,slow_busy||(active&~fast_mask)!=0,pressure,emergency,next,out);
 }

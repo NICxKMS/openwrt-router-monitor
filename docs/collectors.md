@@ -324,3 +324,21 @@ Native V2 rich-source implementation:
 - Optional AdGuard Home collection reads only bounded aggregate statistics from the configured loopback port. Private netrc credentials must be mode 0600, regular, singly linked and owned by the daemon. Redirects and proxies are disabled.
 - Hardware memory accounts for non-overlapping measured meminfo buckets, with a signed reconciliation difference, bounded slab/allocinfo rankings, zones, buddy orders, sockets, zram and device-tree reservations. Reservation IDs are salted; raw unit addresses are not transmitted. Byte-budget truncation is explicit.
 - Native privacy salt provisioning runs only through explicit enrollment; a valid existing salt is preserved, malformed or symlinked files are refused.
+
+Native V2 local resource protection is independent of telemetry selection. A bounded
+read-only memory/CPU/PSI and queue sweep runs at most once per ten seconds, without
+a child process or network request. Three consecutive high evaluations (available
+RAM below 5%, CPU at least 90%, queue above 80%, or measured memory PSI full avg10
+at least 5%) reduce optional capture frequency and switch process memory to RSS.
+Available RAM below 2% or memory PSI full avg10 at least 20% immediately withholds
+optional streams, cancels optional in-flight work and cancels cloud diagnostics.
+Core/accounting schedules and immutable receipt handling remain unchanged; missed
+closed slots and confirmed cancelled attempts are recorded distinctly. Six healthy
+evaluations (available RAM above 10%, CPU below 70%, queue below 50%, and PSI full
+avg10 below 1% when previously available) release protection. Missing evidence does
+not clear known pressure. Explicit adaptive opt-out resets both tiers. These are
+provisional conservative thresholds pending physical acceptance, not tuned JIDU
+performance results. Offline status reports effective policy, per-stream latest
+attempt lag/duration/publication, reason/emergency, queue allocation, loss and
+uncertainty, and actual last verified direct telemetry receipt encoding (null for
+unknown/recovery). It reports allocation, not process-tree PSS or wire bytes.
