@@ -13,7 +13,12 @@ import type { NotificationTransport } from './v2-notifications';
 import {createV2TelegramTransport} from './v2-telegram';
 import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
 
-const credentialRevision=z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v=>BigInt(v)<=9223372036854775807n);
+// Zod refinements can run after a regex fails. Compare canonical decimal
+// strings without throwing on malformed input or rounding large integers.
+const bigintMax='9223372036854775807';
+const withinBigintMax=(v:string)=>v.length<bigintMax.length||(v.length===bigintMax.length&&v<=bigintMax);
+const credentialRevision=z.string().regex(/^[1-9][0-9]{0,18}$/).refine(withinBigintMax);
+const nonnegativeBigint=z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(withinBigintMax);
 const credentialHash=z.string().regex(/^[a-f0-9]{64}$/);
 const registration=z.object({
  schema_version:z.literal(2),device_id:z.uuid(),boot_id:z.uuid(),producer_id:z.uuid(),
@@ -65,7 +70,7 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  app.get('/usage',async c=>{
   const db=new Database(c.env,fetcher),user=await db.user(bearer(c.req.header('Authorization')));
   if(!c.env.ADMIN_USER_ID||user.id!==c.env.ADMIN_USER_ID)throw new ApiError(403,'admin_required');
-  const bytes=z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v=>BigInt(v)<=9223372036854775807n);
+  const bytes=nonnegativeBigint;
   const timestamp=z.iso.datetime({offset:true});
   const result=backendReply(z.object({database_bytes:bytes,v2_allocated_bytes:bytes.nullable(),
    allocation_measured_at:timestamp.nullable(),observed_at:timestamp,last_maintenance_at:timestamp.nullable(),
@@ -186,7 +191,7 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  const retainedCount=z.number().int().min(0).max(256);
  const notificationStatus=z.object({
   device_id:z.uuid(),enabled:z.boolean(),revoked:z.boolean(),
-  suppressed_count:z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v=>BigInt(v)<=9223372036854775807n),
+  suppressed_count:nonnegativeBigint,
   observed_at:z.iso.datetime({offset:true}),retained_limit:z.literal(256),
   retained:retainedCount,pending:retainedCount,leased:retainedCount,
   provider_accepted:retainedCount,failed_or_unconfirmed:retainedCount,

@@ -72,6 +72,56 @@ describe('experimental V2 gateway',()=>{
    result=invalid;expect((await app.fetch(get(),admin)).status).toBe(503);
   }
  });
+ it('rejects malformed exact decimal revisions and backend counters without throwing',async()=>{
+  const owner=crypto.randomUUID(),auth='fixture.owner.session.jwt',ts='2026-12-02T00:00:00Z';
+  const invalid=['abc','1.5','1e2','', '00','01','-1','+1',' 1','1 ','9223372036854775808','9'.repeat(3000)];
+  let value:unknown='1';
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   const path=new URL(String(url)).pathname;
+   if(path.endsWith('/auth/v1/user'))return Response.json({id:owner});
+   if(path.endsWith('/credential_status'))return Response.json({revision:value,revoked:false});
+   if(path.endsWith('/change_credential_cas')){
+    const body=JSON.parse(String(init?.body));
+    expect(body.p_expected).toBe('9007199254740993');
+    return Response.json({ok:true,revision:value});
+   }
+   if(path.endsWith('/resource_usage'))return Response.json({database_bytes:value,v2_allocated_bytes:value,
+    allocation_measured_at:ts,observed_at:ts,last_maintenance_at:ts,provider_usage_available:false});
+   if(path.endsWith('/notification_status'))return Response.json({device_id:device,enabled:false,revoked:false,suppressed_count:value,
+    observed_at:ts,retained_limit:256,retained:0,pending:0,leased:0,provider_accepted:0,failed_or_unconfirmed:0});
+   throw new Error('unexpected fixture RPC');
+  });
+  const app=createApp(f),admin={...env,ADMIN_USER_ID:owner};
+  const get=(path:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/'+path,{headers:{Authorization:'Bearer '+auth}}),admin);
+  const prefix='devices/'+device+'/';
+  const rotate=(expected_revision:unknown)=>app.fetch(request(prefix+'rotate',{expected_revision,credential_hash:'b'.repeat(64)},auth),admin);
+  for(const bad of [...invalid,'0',123,null]){
+   f.mockClear();
+   const response=await rotate(bad);
+   expect(response.status).toBe(400);expect(await response.json()).toEqual({error:'validation_failed'});
+   expect(f).toHaveBeenCalledTimes(1);expect(String(f.mock.calls[0][0])).toMatch(/auth\/v1\/user$/);
+  }
+  for(const bad of [...invalid,123,null]){
+   value=bad;
+   for(const path of [prefix+'credential-status','usage',prefix+'notifications']){
+    f.mockClear();const response=await get(path);
+    expect(response.status).toBe(503);expect(await response.json()).toEqual({error:'invalid_backend_response'});
+    expect(f).toHaveBeenCalledTimes(2);
+   }
+  }
+  value='0';expect((await get(prefix+'credential-status')).status).toBe(503);
+  for(const path of ['usage',prefix+'notifications'])expect((await get(path)).status).toBe(200);
+  for(const valid of ['9007199254740993','9223372036854775807']){
+   value=valid;
+   for(const [path,field] of [[prefix+'credential-status','revision'],['usage','database_bytes'],[prefix+'notifications','suppressed_count']]){
+    const response=await get(path);expect(response.status).toBe(200);expect((await response.json())[field]).toBe(valid);
+   }
+  }
+  value='9007199254740994';const good=await rotate('9007199254740993');
+  expect(good.status).toBe(200);expect(await good.json()).toEqual({ok:true,revision:value});
+  value='abc';const malformed=await rotate('9007199254740993');
+  expect(malformed.status).toBe(503);expect(await malformed.json()).toEqual({error:'invalid_backend_response'});
+ });
  it('exposes registration capacity only through an authenticated owner RPC',async()=>{
   const owner=crypto.randomUUID(),status={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:'2026-12-02T00:00:00Z',storage_status:'hard_limit',revoked:false};
   const f:Fetcher=async(url,init)=>{
