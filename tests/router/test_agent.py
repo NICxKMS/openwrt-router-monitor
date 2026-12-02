@@ -118,7 +118,7 @@ cat "$STATE/dropped"
         with tempfile.TemporaryDirectory() as d:
             r=self.shell(r"""
 init_state;echo '{}' > "$STATE/queue/0000000001.s"
-du(){ return 1; }
+timeout(){ case "$2" in du)return 124;;esac;command timeout "$@"; }
 if queue_bytes;then exit 41;fi
 if trim_queue;then exit 42;fi
 test "$bytes" = "$queue_limit" || exit 43
@@ -128,17 +128,54 @@ cat "$STATE/dropped"
             self.assertEqual(r.returncode,0,r.stderr)
             self.assertEqual(r.stdout.strip(),'0')
 
+    def test_bulk_queue_maintenance_fails_closed_on_timeout_or_output_limit(self):
+        for fault in ('du_timeout','planner_timeout','du_oversize','planner_oversize'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as d:
+                queue=pathlib.Path(d,'queue');queue.mkdir()
+                for i in range(1,12):
+                    (queue/f'{i:010}.s').write_bytes(b'x'*4096)
+                r=self.shell(r"""
+init_state
+initial=$(queue_bytes);queue_limit=$((initial-5*4096))
+fault="""+fault+r"""
+timeout() {
+    case "$fault:$2:$3" in
+        du_timeout:du:-ak|planner_timeout:awk:*)return 124;;
+        du_oversize:du:-ak|planner_oversize:awk:*)command dd if=/dev/zero bs=1024 count=256 2>/dev/null;return $?;;
+    esac
+    command timeout "$@"
+}
+if finish_queue_maintenance;then exit 41;fi
+test "$queue_maintenance_failed" = 1 || exit 42
+test ! -e "$STATE/queue-sizes" && test ! -e "$STATE/queue-evict" || exit 43
+cat "$STATE/dropped"
+""",d)
+                self.assertEqual(r.returncode,0,r.stderr)
+                self.assertEqual(r.stdout.strip(),'1')
+                self.assertEqual(len(list(queue.iterdir())),10)
+
+    def test_empty_queue_returns_without_starting_selector(self):
+        with tempfile.TemporaryDirectory() as d:
+            r=self.shell(r"""
+: > "$STATE/jshn.sh";export NICX_JSHN="$STATE/jshn.sh" NICX_AGENT_LIBRARY_ONLY=1
+. "$NICX_LIB/agent.sh";init_state
+timeout(){ case "$*" in *batch-select.awk*)echo invoked > "$STATE/selector-invoked";;esac;command timeout "$@"; }
+if seal_batch;then exit 41;fi
+test ! -e "$STATE/selector-invoked" && test ! -e "$STATE/pending.new" && test ! -e "$STATE/pending" || exit 42
+""",d)
+            self.assertEqual(r.returncode,0,r.stderr)
+
     def test_queue_retention_is_distinct_from_maintenance(self):
         with tempfile.TemporaryDirectory() as d:
             r=self.shell(r"""
 init_state; echo '{}' > "$STATE/item"
-du(){ return 1; }
+timeout(){ case "$2" in du)return 124;;esac;command timeout "$@"; }
 enqueue s "$STATE/item" || exit 41
 test "$queue_maintenance_failed" = 1 || exit 42
 test -s "$STATE/queue/0000000001.s" || exit 43
 if enqueue s "$STATE/item";then exit 44;fi
 test ! -e "$STATE/queue/0000000002.s" || exit 45
-unset -f du
+unset -f timeout
 enqueue s "$STATE/item" || exit 46
 test "$queue_maintenance_failed" = 0 || exit 47
 test -s "$STATE/queue/0000000002.s" || exit 48

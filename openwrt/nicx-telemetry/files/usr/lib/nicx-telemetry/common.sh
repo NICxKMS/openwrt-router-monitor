@@ -92,7 +92,7 @@ json_budget_bytes() {
 }
 queue_bytes() {
     local usage
-    usage=$(du -sk "$STATE/queue") || return 1
+    usage=$(timeout 3 du -sk "$STATE/queue") || return 1
     usage=${usage%%[[:space:]]*}
     number "$usage" || return 1
     printf '%s\n' "$((usage*1024))"
@@ -117,8 +117,12 @@ trim_queue() {
     bytes=$(queue_bytes) || { bytes=$queue_limit;return 1; }
     while [ "$bytes" -gt "$queue_limit" ];do
         before=$bytes
-        if ! du -ak "$STATE/queue" > "$STATE/queue-sizes";then
-            rm -f "$STATE/queue-sizes";return 1
+        # Limit both elapsed time and staged output. A truncated allocation
+        # snapshot or plan must never drive eviction. The limit is at most
+        # 128 KiB (ash uses 512- or 1024-byte units across hosts).
+        if ! (ulimit -f 128 && timeout 3 du -ak "$STATE/queue") > "$STATE/queue-sizes" ||
+           [ "$(wc -c < "$STATE/queue-sizes")" -ge 131072 ];then
+            rm -f "$STATE/queue-sizes" "$STATE/queue-evict";return 1
         fi
         # Globs give the existing priority and filename order. The planner
         # uses measured allocated blocks, not logical JSON lengths.
@@ -128,7 +132,8 @@ trim_queue() {
                     [ ! -f "$file" ] || printf '%s\n' "$file"
                 done
             done
-        ) | LC_ALL=C awk -v root="$STATE/queue" -v limit="$queue_limit" -f "$LIB/queue-evict.awk" "$STATE/queue-sizes" - > "$STATE/queue-evict";then
+        ) | (ulimit -f 128 && LC_ALL=C timeout 3 awk -v root="$STATE/queue" -v limit="$queue_limit" -f "$LIB/queue-evict.awk" "$STATE/queue-sizes" -) > "$STATE/queue-evict" ||
+           [ "$(wc -c < "$STATE/queue-evict")" -ge 131072 ];then
             rm -f "$STATE/queue-sizes" "$STATE/queue-evict";return 1
         fi
         set --

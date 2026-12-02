@@ -74,6 +74,8 @@ seal_batch() {
             set -- "$@" "$file"
         done
     done
+    # With no records, awk would otherwise read the agent's stdin.
+    [ "$#" -gt 0 ] || return 1
     # Stage sample JSON directly into the eventual immutable body rather than
     # holding a duplicate samples.part file. All selected queue records remain
     # untouched until the final atomic rename has succeeded.

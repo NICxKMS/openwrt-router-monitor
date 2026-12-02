@@ -72,7 +72,7 @@ function History({focus}:{focus:'cpu'|'memory'}){
   const values=data.map(d=>d[metric]).filter((v):v is number=>typeof v==='number');
   const chartRange=result.data&&Number.isFinite(result.data.start)&&Number.isFinite(result.data.end)?{from:new Date(result.data.start).toISOString(),to:new Date(result.data.end).toISOString(),live:range.live,hours:Math.min(range.hours,2)}:range;
   return <QueryState {...result} empty={!observations.length} emptyTitle="No retained service observations" emptyMessage="History is limited to the last two hours within the selected window and the raw retention period.">
-    {names.length?<><label className="small">Service <select aria-label="Service resource history" value={name} onChange={e=>setSelection(e.target.value)}>{names.map(n=><option key={n}>{n}</option>)}</select></label>
+    {names.length?<><label className="small">Service <select aria-label="Service resource history" value={name} onChange={e=>setSelection(e.target.value)}>{names.map(n=><option key={n} value={n}>{n}</option>)}</select></label>
       {values.length?<><p className="small muted">Observed minimum {fmt(Math.min(...values),unit,2)} · maximum {fmt(Math.max(...values),unit,2)} · {values.length} measurements.</p>
       <Suspense fallback={<div role="status">Loading chart…</div>}><Chart data={data} metric={metric} label={focus==='cpu'?'Whole-router service CPU':'Verified charged service RAM'} unit={unit} height={220} group="service-resource" rangeOverride={chartRange}/></Suspense></>:<Empty title="No verified values for this service">Missing, partial and unavailable accounting is not zero.</Empty>}
     </>:<Empty title="No services in these observations"/>}
