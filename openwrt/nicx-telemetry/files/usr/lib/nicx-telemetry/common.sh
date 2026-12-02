@@ -45,6 +45,14 @@ agent_owner_alive() {
 }
 clamp() { if number "$1" && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$1";else echo "$4";fi; }
 uget() { uci -q get "nicx-telemetry.main.$1" 2>/dev/null; }
+saved_log_consent() {
+    local value section rc
+    if value=$(uget logs_enabled);then [ "$value" = 1 ];return;fi
+    section=$(uci -q show nicx-telemetry.main 2>/dev/null) || return 1
+    printf '%s\n' "$section" | grep -qx 'nicx-telemetry.main=telemetry' || return 1
+    printf '%s\n' "$section" | grep -q '^nicx-telemetry\.main\.logs_enabled='
+    rc=$?;[ "$rc" = 1 ]
+}
 load_config() {
     adaptive_sampling=$(uget adaptive_sampling);[ "$adaptive_sampling" = 0 ] || adaptive_sampling=1
     enabled=$(uget enabled); endpoint=$(uget endpoint); device_id=$(uget device_id)

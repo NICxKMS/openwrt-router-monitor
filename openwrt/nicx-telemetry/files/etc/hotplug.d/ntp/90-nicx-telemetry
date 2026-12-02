@@ -2,6 +2,12 @@
 # Legacy marker is retained for V1. V2 requires boot-bound, fresh evidence.
 marker=/tmp/nicx-telemetry-clock-synced
 proof="$marker.v2"
+umask 077
+exec 8>> "$proof.lock" || exit 1
+flock -x 8 || exit 1
+tmp=
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 invalidate() { rm -f "$marker" "$proof"; }
 case "$ACTION" in
     stratum|step|periodic)
@@ -14,6 +20,10 @@ case "$ACTION" in
         read -r boot < /proc/sys/kernel/random/boot_id || { rm -f "$proof";exit 1; }
         mono=$(awk '{printf "%.0f",$1*1000}' /proc/uptime) || { rm -f "$proof";exit 1; }
         wall=$(date +%s) || { rm -f "$proof";exit 1; }
+        after=$(awk '{printf "%.0f",$1*1000}' /proc/uptime) || { rm -f "$proof";exit 1; }
+        case "$mono:$after" in *[!0-9:]*|:*|*:)rm -f "$proof";exit 1;;esac
+        [ "$after" -ge "$mono" ] && [ "$((after-mono))" -le 500 ] || { rm -f "$proof";exit 1; }
+        mono=$(((mono+after)/2))
         case "$mono:$wall" in *[!0-9:]*|:*|*:)rm -f "$proof";exit 1;;esac
         [ "$wall" -gt 1735689600 ] || { rm -f "$proof";exit 0; }
         epoch=''

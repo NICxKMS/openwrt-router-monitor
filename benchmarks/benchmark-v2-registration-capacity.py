@@ -36,8 +36,8 @@ def timed(query, repeat=9):
 
 
 def main():
-    H.setUpClass()
     try:
+        H.setUpClass()
         owner,device,boot,producer=map(lambda _:uid(),range(4))
         token='f'*64
         d,b=lit(device),lit(boot)

@@ -48,6 +48,7 @@ test('same-boot producer restarts and delayed stream observations',async()=>{
  assert.equal(late.items[0].status,'stored');
 });
 test('changed item identity or malformed core row aborts all writes',async()=>{
+ await ingest(envelope([cpu()]));
  const before=[await count('receipts'),await count('item_receipts'),await count('sample_core'),await count('traffic_intervals')];
  await assert.rejects(ingest(envelope([traffic(30,20000,30000),{...cpu(),values:{cpu_pct:60,load1:0.1}}])),/changed item replay/);
  await assert.rejects(ingest(envelope([traffic(31,20000,30000),item('memory',55,20000,{values:{mem_total_kb:10,mem_available_kb:20}})])),/check constraint/);

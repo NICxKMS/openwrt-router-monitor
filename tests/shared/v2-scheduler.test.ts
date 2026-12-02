@@ -35,3 +35,8 @@ describe('V2 reference monotonic scheduler',()=>{
   expect(()=>s.tick(59999)).toThrow(/backwards/);
  });
 });
+
+it('never re-attempts a busy boundary after a policy update',()=>{
+ const s=new StreamSchedule('cpu',p,0);expect(s.tick(0,true).skipped).toBe(1);
+ s.update({...p,points:6},0);expect(s.tick(0).collectAt).toBeNull();
+});

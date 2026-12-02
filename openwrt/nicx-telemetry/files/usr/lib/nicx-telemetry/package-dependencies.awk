@@ -53,7 +53,6 @@ END{
  used=length(header)
  for(i=1;i<=nroots;i++){
   root=roots[i]
-  if(budget_full){omitted++;continue}
   delete visited;delete related;delete sorted
   visitedCount=0;unresolved=0;limited=0;visited[root]=1
   walk(root,0)
@@ -62,7 +61,7 @@ END{
   for(j=1;j<=n&&j<=12;j++)row=row sprintf("%s\"%s\"",j>1?",":"",full[sorted[j]])
   row=row sprintf("],\"resolved_package_count\":%d,\"unresolved_references\":%d,\"limited\":%s}",visitedCount,unresolved,(limited||n>12?"true":"false"))
   # Reserve ample room for the closing object and omission count.
-  if(used+length(row)+1+64>max_bytes){omitted++;budget_full=1;continue}
+  if(used+length(row)+1+64>max_bytes){omitted++;continue}
   printf "%s%s",out++?",":"",row
   used+=length(row)+1
  }

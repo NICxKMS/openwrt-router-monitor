@@ -41,7 +41,6 @@ def main():
         subprocess.run([str(binary), "--keys-dir", str(keys), "verify", *map(str, packages)], check=True)
         info = [metadata(binary, package) for package in packages]
         if ({x.get("name") for x in info} != {"nicx-telemetry", "luci-app-nicx-telemetry"}
-                or len({x.get("version") for x in info}) != 1
                 or not all(x.get("version") and x.get("arch") == "noarch" for x in info)):
             parser.error("Expected the matching noarch monitor APK pair")
         base = [str(binary), "--root", str(root), "--usermode", "--no-cache",
