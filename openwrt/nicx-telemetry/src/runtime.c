@@ -184,8 +184,12 @@ bool nv_runtime_open(struct nv_runtime *r,int dirfd,const char *boot,const char 
         // repeat the open slot that may already have been attempted.
         uint64_t start=now;
         if(exists){if(now==NV_WIRE_TIME_MAX)goto bad;start=now+1;}
-        if(exists){if(!nv_init(&r->schedule[i],i+1,&a->policy,start))goto bad;}
-        else if(!nv_init_open(&r->schedule[i],i+1,&a->policy,start))goto bad;
+        if(exists){
+            if(!nv_init(&r->schedule[i],i+1,&a->policy,start))goto bad;
+            // Only collection skips the potentially attempted open slot.
+            // Publication tracks actual now, including boundary-1 recovery.
+            r->schedule[i].last_publication_window=now/((uint64_t)a->policy.publish_s*1000);
+        }else if(!nv_init_open(&r->schedule[i],i+1,&a->policy,start))goto bad;
         r->schedule[i].last_now=now;
     }
     if(changed){if(s.revision>=REV_MAX)goto bad;s.revision++;}
