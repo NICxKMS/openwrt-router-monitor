@@ -595,8 +595,8 @@ def run(args,cohorts,label):
     device,owner,token=(cohorts[0][0][x] for x in ('device','owner','token'))
     expected={s:[0,0] for s in (['combined',*cohorts[0][0]['scopeIds']] if args.dynamic_uplinks else ('combined','wan','usbwan')[:args.uplinks+1])}
     rich_expected=Counter();rich_values={name:[[],[]] for name in ('pressure','connectivity','wifi','sqm','conntrack')}
-    H.setUpClass()
     try:
+        H.setUpClass()
         if args.fast_autovac:
             # Native background workers do not use the substituted SQL
             # clock. Shorten only the private cluster launcher's sleep;
@@ -613,7 +613,7 @@ def run(args,cohorts,label):
             from pg_class c join pg_namespace n on n.oid=c.relnamespace
             where n.nspname='monitor_v2' and relname in ('observations','receipts','observation_blocks')""",role=False))}),flush=True)
         rich=H.sql("select to_regprocedure('monitor_v2.rich_history_gauges(integer,integer,jsonb)') is not null",role=False)=='t'
-        set_clock(cohorts[0][0]['epoch'])
+        if args.clocked:set_clock(cohorts[0][0]['epoch'])
         H.sql(f"insert into auth.users values({lit(owner)});insert into monitor_v2.devices values({lit(device)},{lit(owner)},'mixed benchmark');"
               f"insert into monitor_v2.credentials(device_id,token_hash) values({lit(device)},{lit(token)})",role=False)
         if args.clocked:reclaim(device)

@@ -1036,8 +1036,10 @@ uptime_now(){ uptime=200; }
 timeout(){
  case "$4" in
  ping)printf '%s\n' '2 packets transmitted, 1 packets received, 50% packet loss' 'round-trip min/avg/max = 20.0/20.0/20.0 ms';return 1;;
- *)return 2;;
+ ping6|nslookup)return 2;;
  esac
+ # The parent layer bounds the actual JSON budget and queue utilities too.
+ case "$2" in awk|du)command timeout "$@";;*)return 2;;esac
 }
 v2_capture_slow connectivity && v2_finish_slow connectivity || exit 205
 """)
@@ -1220,6 +1222,25 @@ v2_emit cpu 20000 null partial ',"values":{"cpu_pct":null,"load1":1}' || exit 22
 ''')
         self.assertEqual((self.state/'producer').read_text(),producer)
         self.assertEqual(sorted(json.loads(p.read_text())['seq'] for p in (self.state/'spool').glob('*')),[1,2])
+
+    def test_core_collectors_reject_timed_out_and_oversized_reads(self):
+        self.shell(r"""
+timeout(){
+    case "$*" in *'cpu.awk'*|*'memory.awk'*) return 124;; esac
+    command timeout "$@"
+}
+printf 'old baseline\n' > "$STATE/cpu.previous"
+if v2_capture cpu;then exit 51;fi
+if v2_capture memory;then exit 52;fi
+test ! -e "$STATE/cpu.previous" && test ! -e "$STATE/cpu.json" && test ! -e "$STATE/memory.json" || exit 53
+timeout(){
+    case "$*" in *'cpu.awk'*|*'memory.awk'*) dd if=/dev/zero bs=1024 count=128 2>/dev/null;return $?;; esac
+    command timeout "$@"
+}
+if v2_capture cpu;then exit 54;fi
+if v2_capture memory;then exit 55;fi
+test -z "$(ls -A "$STATE/spool")" || exit 56
+""")
 
     def test_native_core_collectors_produce_v2_envelope(self):
         self.shell(r'''
@@ -1792,6 +1813,34 @@ now_ms=60000;v2_seal || exit 92
         self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
         self.assertEqual((self.state/'last_rejected').read_text().strip(),'1')
 
+    def test_saved_log_consent_distinguishes_missing_from_failed_configuration(self):
+        self.shell(r"""
+logs_enabled=1
+uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') return 1;;*'show nicx-telemetry.main') printf 'nicx-telemetry.main=telemetry\n';;*)return 1;;esac; }
+v2_log_consent || exit 41
+uci(){ return 1; }
+if v2_log_consent;then exit 42;fi
+uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') printf '0\n';;*)return 1;;esac; }
+if v2_log_consent;then exit 43;fi
+""")
+
+    def test_pressure_check_operates_without_published_core_streams(self):
+        self.shell(r"""
+adaptive_sampling=1
+sample_interval=10
+queue_limit=524288
+: > "$STATE/policies"
+v2_now
+# Mock bounded observations, not the protection state machine.
+v2_scalar(){ case "$2" in '@.cpu_pct') echo 99;;'@.mem_total_kb') echo 1000;;'@.mem_available_kb') echo 800;;esac; }
+for i in 1 2 3;do v2_pressure_check;done
+test "$adaptive_active" = 1 || exit 44
+v2_scalar(){ case "$2" in '@.cpu_pct') echo 10;;'@.mem_total_kb') echo 1000;;'@.mem_available_kb') echo 800;;esac; }
+for i in 1 2 3 4 5 6;do v2_pressure_check;done
+test "$adaptive_active" = 0 || exit 45
+test -z "$(ls -A "$STATE/spool")" || exit 46
+""")
+
     def test_diagnostic_poll_preserves_receipt_and_consent(self):
         result=self.shell(r"""
 remote_v2_diagnostics=0
@@ -1803,6 +1852,7 @@ remote_v2_diagnostics=1
 v2_now(){ now_ms=120000; }
 v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system","expires_at":"2026-12-01T11:00:00Z"}}\n' > "$STATE/response"; }
 v2_after_upload || exit 97
+v2_accept_diagnostic_offer || exit 97
 cat "$STATE/response"
 cat "$STATE/diagnostic-job"
 v2_now(){ now_ms=180000; }
@@ -1828,6 +1878,8 @@ rm -f "$STATE/diagnostic-poll-at"
 v2_now(){ now_ms=120000; }
 v2_send(){ cp "$STATE/fixture-poll" "$STATE/response"; }
 v2_after_upload || exit 1
+test ! -e "$STATE/diagnostic-offer" || exit 2
+v2_accept_diagnostic_offer || exit 2
 test ! -e "$STATE/diagnostic-job" || exit 2
 grep -q '"fixture":"ack"' "$STATE/response" || exit 3
 """)
@@ -1837,6 +1889,8 @@ remote_v2_diagnostics=1
 v2_now(){ now_ms=180000; }
 v2_send(){ cp "$STATE/fixture-poll" "$STATE/response"; }
 v2_after_upload || exit 1
+test -s "$STATE/diagnostic-offer" || exit 2
+v2_accept_diagnostic_offer || exit 2
 test -s "$STATE/diagnostic-job" || exit 2
 """)
 
@@ -1871,11 +1925,13 @@ printf '{"fixture":"ack"}\n' > "$STATE/response"
 v2_now(){ now_ms=120000; }
 v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system","expires_at":"2026-12-01T11:00:00Z"}}\n' > "$STATE/response"; }
 v2_after_upload || exit 241
+v2_accept_diagnostic_offer || exit 241
 test ! -e "$STATE/diagnostic-job" || exit 242
 # Missing witness after privacy/eviction does not pretend delivery.
 v2_purge_diagnostics || exit 243
 v2_now(){ now_ms=180000; }
 v2_after_upload || exit 244
+v2_accept_diagnostic_offer || exit 244
 test -s "$STATE/diagnostic-job" || exit 245
 """)
 

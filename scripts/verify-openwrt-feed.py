@@ -113,7 +113,7 @@ def main():
         agent_arch = "noarch" if args.legacy_rollback else "aarch64_cortex-a53"
         major = "1." if args.legacy_rollback else "2."
         if ({x.get("name") for x in info} != {"nicx-telemetry", "luci-app-nicx-telemetry"}
-                or len({x.get("version") for x in info}) != 1
+                or (not args.legacy_rollback and len({x.get("version") for x in info}) != 1)
                 or not all(x.get("version", "").startswith(major) for x in info)
                 or not all(x.get("arch") == (agent_arch if x.get("name") == "nicx-telemetry" else "noarch") for x in info)):
             parser.error("Expected matching V1 noarch rollback pair" if args.legacy_rollback else

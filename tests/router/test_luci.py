@@ -23,6 +23,15 @@ values.v2_cpu_publish='61';x=preview(rows,k=>values[k]);
 if(x.deadlines<=1440)throw Error('unaligned deadlines not counted');
 values.v2_cpu_points='999';x=preview(rows,k=>values[k]);
 if(x.invalid.join()!=='cpu')throw Error('invalid schedule not detected');
+for(const bad of ['08','8.5','+8',' 8']){
+ values.v2_cpu_points=bad;x=preview(rows,k=>values[k]);
+ if(x.invalid.join()!=='cpu')throw Error('noncanonical point count accepted: '+bad);
+}
+values.v2_cpu_points='0';values.v2_cpu_sample='10.5';x=preview(rows,k=>values[k]);
+if(x.invalid.join()!=='cpu')throw Error('fractional sample accepted');
+values.v2_cpu_sample='10';values.v2_cpu_publish='060';x=preview(rows,k=>values[k]);
+if(x.invalid.join()!=='cpu')throw Error('noncanonical publication accepted');
+
 values={v2_cpu_sample:'5',v2_cpu_publish:'120',v2_memory_enabled:'0',v2_wifi_enabled:'0'};
 x=preview(rows,k=>values[k]);
 if(x.attempts!==17280||x.published!==17280||x.perStream[0].splitWindows!==720||x.capBatches<=x.deadlines||x.peakAllocation!==24*4096)throw Error(JSON.stringify(x));
@@ -105,7 +114,7 @@ const source=require('fs').readFileSync(process.argv[1],'utf8');
 String.prototype.format=function(...values){return this.replace(/%s/g,()=>values.shift());};
 const elements=[], saved={}, displayed={};
 function element(tag,attrs,contents){
-  const node={tag,attrs,contents,textContent:contents,value:attrs.value,disabled:false,dataset:{},
+  const node={tag,attrs,contents,textContent:contents,value:attrs.value,disabled:false,dataset:{},style:{},
     classList:new Set(),setAttribute(){},removeAttribute(){}};
   node.classList.remove=node.classList.delete;
   elements.push(node);
