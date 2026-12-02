@@ -1208,6 +1208,33 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(active(),{})
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota' and quota_lower_bound_bytes='9007200354740993'"),'1')
 
+    def test_legacy_archive_owner_binding_and_erasure(self):
+        d,owner,archive,source=map(literal,(self.device,self.owner,uid(),uid()))
+        self.sql(f"insert into monitor_v2.legacy_archives values({d},{archive},{owner},{source},now(),123,repeat('a',64))")
+        read=f"select monitor_v2.legacy_archive_access({owner},{d},{archive})"
+        binding=json.loads(self.sql(read))
+        self.assertEqual(binding['v2_device_id'],self.device)
+        self.assertEqual(binding['manifest_bytes'],123)
+        self.sql(f"select monitor_v2.legacy_archive_access({literal(uid())},{d},{archive})",error='device not owned')
+        self.assertEqual(self.sql(f"select monitor_v2.legacy_archive_access({owner},{d},{literal(uid())})"),'')
+        self.sql(f"update monitor_v2.legacy_archives set manifest_bytes=124 where v2_device_id={d}",error='permission denied')
+        self.sql(f"set role authenticated;{read}",role=False,error='permission denied')
+        self.sql("set role anon;select * from monitor_v2.legacy_archives",role=False,error='permission denied')
+        # Changing the owner cannot transfer access to an archive of the
+        # original owner. Restore fixture ownership before erase tests.
+        foreign=literal(uid())
+        self.sql(f"insert into auth.users values({foreign});update monitor_v2.devices set owner_id={foreign} where id={d}",role=False)
+        self.sql(read,error='device not owned')
+        self.assertEqual(self.sql(f"select monitor_v2.legacy_archive_access({foreign},{d},{archive})"),'')
+        self.sql(f"update monitor_v2.devices set owner_id={owner} where id={d}",role=False)
+        i=json.loads(self.sql(rpc('prepare_history_erase',self.owner,self.device)))
+        self.sql(rpc('confirm_history_erase',self.owner,self.device,i['challenge'],i['revision']))
+        self.assertEqual(json.loads(self.sql(read)),binding)
+        i=json.loads(self.sql(rpc('prepare_device_erase',self.owner,self.device)))
+        self.sql(rpc('confirm_device_erase',self.owner,self.device,i['challenge'],i['revision']))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.legacy_archives where v2_device_id={d}"),'0')
+        self.sql(read,error='device not owned')
+
     def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
         # Audit the actual catalog, not SQL text or a few representative RPCs.
         tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(

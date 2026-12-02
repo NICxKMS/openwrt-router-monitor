@@ -996,3 +996,37 @@ begin
 end $$;
 revoke execute on function monitor_v2.rename_device(uuid,uuid,text,text),monitor_v2.set_client_name(uuid,uuid,text,text,text) from public,anon,authenticated;
 grant execute on function monitor_v2.rename_device(uuid,uuid,text,text),monitor_v2.set_client_name(uuid,uuid,text,text,text) to service_role;
+
+-- Read-only owner projection of a verified frozen V1 archive. Registration
+-- is an offline migration operation (service only), never a browser mutation.
+-- No path, raw backup, payload, credentials or numeric history in this table.
+create table monitor_v2.legacy_archives(
+ v2_device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
+ archive_id uuid not null unique,
+ owner_id uuid not null references auth.users(id),
+ source_device_id uuid not null,
+ frozen_at timestamptz not null check(isfinite(frozen_at)),
+ manifest_bytes integer not null check(manifest_bytes between 1 and 262144),
+ manifest_sha256 text not null check(manifest_sha256~'^[a-f0-9]{64}$'),
+ unique(owner_id,source_device_id)
+);
+alter table monitor_v2.legacy_archives enable row level security;
+revoke all on monitor_v2.legacy_archives from public,anon,authenticated,service_role;
+grant select,insert on monitor_v2.legacy_archives to service_role;
+create function monitor_v2.legacy_archive_access(p_owner uuid,p_device uuid,p_archive uuid default null)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare a monitor_v2.legacy_archives%rowtype;
+begin
+ if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then
+  raise exception 'device not owned' using errcode='42501';
+ end if;
+ select * into a from monitor_v2.legacy_archives
+ where v2_device_id=p_device and owner_id=p_owner and (p_archive is null or archive_id=p_archive);
+ if not found then return null;end if;
+ return jsonb_build_object('archive_id',a.archive_id,'v2_device_id',a.v2_device_id,
+ 'owner_id',a.owner_id,'source_device_id',a.source_device_id,
+ 'frozen_at',to_char(a.frozen_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+ 'manifest_bytes',a.manifest_bytes,'manifest_sha256',a.manifest_sha256);
+end $$;
+revoke execute on function monitor_v2.legacy_archive_access(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.legacy_archive_access(uuid,uuid,uuid) to service_role;

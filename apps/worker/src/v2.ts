@@ -1,3 +1,4 @@
+import {legacyArchiveRoutes} from './v2-archive';
 import {Hono} from 'hono';
 import {z} from 'zod';
 import {MAX_BODY_BYTES} from '@nicx/shared';
@@ -59,6 +60,7 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
   await next();
  });
+ app.route('/',legacyArchiveRoutes(fetcher));
  // Project-level allocation is not an ordinary device-owner read.
  app.get('/usage',async c=>{
   const db=new Database(c.env,fetcher),user=await db.user(bearer(c.req.header('Authorization')));
