@@ -34,9 +34,16 @@ jobs:
         run: pnpm typecheck
       - name: V2 embedded database tests
         run: pnpm test:v2:database
-      - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev
-      - run: sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
-      - run: echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
+      - name: Prepare router test tools
+        run: |
+          set -euo pipefail
+          packages=(busybox-static libjson-c-dev)
+          if ! cmake --help | grep -F -- '--install' >/dev/null; then
+            packages+=(cmake)
+          fi
+          bash scripts/install-ci-test-packages.sh "${packages[@]}"
+          sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
+          echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
       - run: pnpm test:router
         env:
           NICX_BUSYBOX: /usr/bin/busybox
@@ -47,7 +54,15 @@ jobs:
         env:
           NICX_AGENT_SAMPLE: ${{ runner.temp }}/nicx-agent-fixture.json
       - name: Install native PostgreSQL test binaries
-        run: sudo apt-get install -y postgresql-16
+        run: |
+          set -euo pipefail
+          pg_bin=/usr/lib/postgresql/16/bin
+          if [[ -x $pg_bin/initdb && -x $pg_bin/pg_ctl && -x $pg_bin/psql &&
+                -r /usr/share/postgresql/16/postgres.bki ]] &&
+             "$pg_bin/postgres" --version | grep -E '^postgres \(PostgreSQL\) 16\.'; then
+            exit 0
+          fi
+          bash scripts/install-ci-test-packages.sh postgresql-16 postgresql-client-16
       - name: V2 native transaction races (private socket-only fixture)
         run: |
           set -eu
@@ -63,8 +78,10 @@ jobs:
       - name: Build V2 and default release artifacts
         run: |
           set -euo pipefail
-          VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard build
-          pnpm build
+          # The workspace typecheck already checked both applications.
+          VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard exec vite build
+          pnpm --filter @nicx/dashboard exec vite build
+          pnpm --filter @nicx/worker build
         env:
           VITE_SUPABASE_URL: http://127.0.0.1:54321
           VITE_SUPABASE_ANON_KEY: local-test-public-key
