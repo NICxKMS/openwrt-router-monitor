@@ -19,14 +19,29 @@ function maxdelay(    i,v,m) {
     for(i=2;i<=NF;i++){v=delay($i);if(v<0)return "null";if(v>m)m=v}
     return sprintf("%.3f",m)
 }
-function flush() {
+function flush(    key) {
  if(kind==""||dev==""||sent=="")return
+ if(rounded_backlog&&backlog_bytes==""&&backlog_packets!=""){
+    key=kind SUBSEP dev SUBSEP handle SUBSEP attachment SUBSEP sent SUBSEP packets SUBSEP backlog_packets
+    if((key in exact_backlog)&&!duplicate_backlog[key])backlog_bytes=exact_backlog[key]
+ }
  printf "%s{\"kind\":\"%s\",\"interface\":\"%s\",\"handle\":\"%s\",\"attachment\":\"%s\",\"bytes\":\"%s\",\"packets\":\"%s\",\"drops\":%s,\"overlimits\":%s,\"requeues\":%s,\"backlog_bytes\":%s,\"backlog_packets\":%s,\"ecn_marks\":%s,\"bandwidth_bps\":%s,\"rate_mode\":\"%s\",\"capacity_estimate_bps\":%s,\"max_tin_avg_delay_ms\":%s,\"max_tin_peak_delay_ms\":%s}",(out++?",":""),kind,dev,handle,attachment,sent,packets,counter(drops),counter(overlimits),counter(requeues),counter(backlog_bytes),counter(backlog_packets),counter(ecn_marks),bandwidth,mode,capacity,avgdelay,peakdelay
 }
-BEGIN {printf "["}
+BEGIN {
+ if(backlog_path!=""){
+    while((getline line < backlog_path)>0){
+        if(split(line,a," ")!=8||a[8]!~/^[0-9]+$/||length(a[8])>10||a[8]+0>4294967295)continue
+        key=a[1] SUBSEP a[2] SUBSEP a[3] SUBSEP a[4] SUBSEP a[5] SUBSEP a[6] SUBSEP a[7]
+        if(key in exact_backlog)duplicate_backlog[key]=1
+        exact_backlog[key]=a[8]
+    }
+    close(backlog_path)
+ }
+ printf "["
+}
 $1=="qdisc" {
  flush();kind=dev=handle=sent=backlog_bytes=backlog_packets=ecn_marks=""
- bandwidth=capacity=avgdelay=peakdelay="null";mode="unknown";attachment="unknown"
+ rounded_backlog=0;bandwidth=capacity=avgdelay=peakdelay="null";mode="unknown";attachment="unknown"
  if(out>=12)exit
  if($2!="cake"&&$2!="fq_codel")next
  if($3!~/^[0-9a-fA-F]+:$/)next
@@ -59,7 +74,7 @@ $1=="Sent" && kind!="" && $2~/^[0-9]+$/ && $4~/^[0-9]+$/ {
 ($1=="backlog"||$1=="rate") && kind!="" {
     for(i=1;i+2<=NF;i++)if($i=="backlog"){
         if($(i+2)~/^[0-9]+p$/){
-            backlog_bytes=""
+            backlog_bytes="";rounded_backlog=($(i+1)~/^[0-9]+([.][0-9]+)?[KMGTP]b$/)
             if($(i+1)~/^[0-9]+b$/){backlog_bytes=$(i+1);sub(/b$/,"",backlog_bytes)}
             backlog_packets=$(i+2);sub(/p$/,"",backlog_packets)
         }

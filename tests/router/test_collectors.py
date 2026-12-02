@@ -59,6 +59,25 @@ class Collectors(unittest.TestCase):
         self.assertEqual(ppe('unknown format')['rows'],[])
         self.assertEqual(ppe('QUEUE TX/PEND/DROP:')['status'],'observed_sparse')
 
+    def test_ppe_adjacent_fixed_width_records(self):
+        def parse(text):return json.loads(self.run_awk('ppe-snapshot.awk',text,source='vlan_rx'))
+        valid='VLAN RX: 123456789(vsi=0000)1000000000(vsi=0001)'
+        data=parse(valid)
+        self.assertEqual(data['status'],'observed_sparse')
+        self.assertEqual([r['counters']['rx'] for r in data['rows']],['123456789','1000000000'])
+        self.assertEqual(parse(valid+'garbage')['status'],'invalid_response')
+        self.assertEqual(parse(valid+'1(vsi=0001)')['status'],'invalid_response')
+
+    def test_softnet_flow_limit_requires_known_support(self):
+        with tempfile.TemporaryDirectory() as d:
+            for flag in ('','n','y'):
+                state=pathlib.Path(d)/('prior-'+flag)
+                row=' '.join(['0']*15)+'\n'
+                for t in (10,40):
+                    data=json.loads(self.run_awk('softnet.awk',row,state=state,now=t,flow_limit_supported=flag))
+                    pathlib.Path(str(state)+'.new').replace(state)
+                self.assertEqual(data['softnet']['cores'][0]['flow_limit_delta'],0 if flag=='y' else None)
+
     def test_ping_summary_distinguishes_loss_from_missing_and_single_reply(self):
         def parse(summary):return self.run_awk('ping-summary.awk',summary).split()
         self.assertEqual(parse('2 packets transmitted, 2 packets received, 0% packet loss\nround-trip min/avg/max = 1.0/2.0/3.0 ms\n'),['reachable','2','2','0.000','2.000','2.000'])
@@ -320,6 +339,37 @@ class Collectors(unittest.TestCase):
             self.assertEqual(second['discovered_services'],25)
             self.assertEqual(status.read_text(),'')
             self.assertNotIn('nicx-telemetry',[r['name'] for r in second['rows']])
+
+    def test_service_rows_fit_serialized_budget(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);proc=root/'proc';cg=root/'cg'
+            proc.mkdir();(cg/'services').mkdir(parents=True)
+            (cg/'cgroup.controllers').write_text('cpu memory\n')
+            (cg/'services'/'cgroup.subtree_control').write_text('memory\n')
+            (proc/'uptime').write_text('10 0\n')
+            (proc/'stat').write_text('cpu0 1 0 1 10 0 0 0 0 0 0\n')
+            mapping=[]
+            for pid,name in [(100,'nicx-telemetry')]+[(101+i,f'a{i:02d}'+'x'*77) for i in range(23)]:
+                task=proc/str(pid);task.mkdir()
+                (task/'stat').write_text(f'{pid} (task) S '+' '.join(['0']*18+['100'])+'\n')
+                (task/'cgroup').write_text(f'0::/services/{name}/instance1\n')
+                service=cg/'services'/name;leaf=service/'instance1';leaf.mkdir(parents=True)
+                (service/'cpu.stat').write_text('usage_usec 999999999999\nuser_usec 99999999999\nsystem_usec 99999999999\n')
+                for key in ('memory.current','memory.peak','memory.swap.current'):
+                    (service/key).write_text('999999999999\n')
+                (service/'memory.stat').write_text('anon 999999999999\nfile 999999999999\nkernel 999999999999\nslab 999999999999\n')
+                (service/'memory.events').write_text('oom 999999999999\noom_kill 999999999999\n')
+                (service/'cgroup.subtree_control').write_text('memory\n')
+                (leaf/'memory.current').write_text('4096\n')
+                mapping.append(f'{pid} {name} -\n')
+            raw=self.run_awk('service-resources.awk',''.join(mapping),proc=proc,root=cg,state=root/'previous',self_pid=100,self_file=root/'agent')
+            self.assertLessEqual(len(raw.encode('utf-8')),11000)
+            data=json.loads(raw)['service_resources']
+            self.assertEqual(data['rows'][0]['name'],'nicx-telemetry')
+            self.assertGreater(data['reported_services'],1)
+            self.assertLess(data['reported_services'],24)
+            self.assertEqual(data['reported_services'],len(data['rows']))
+            self.assertEqual(data['omitted_or_unverified'],24-len(data['rows']))
 
     def test_process_cpu_uses_machine_ticks_and_ignores_reused_pid(self):
         with tempfile.TemporaryDirectory() as d:

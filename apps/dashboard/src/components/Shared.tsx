@@ -88,9 +88,10 @@ export function HistoryChart({
   const [memMode, setMemMode] = useState<'mem_available_mib' | 'mem_used_pct'>('mem_available_mib');
   const [zoomScope, setZoomScope] = useState<string | null>(null);
   const memTotalKb = num(latest?.mem_total_kb);
+  const hasMemoryTotal = memTotalKb !== null && memTotalKb > 0;
 
   const activeMetric: ChartMode | keyof Sample =
-    allowMemoryToggle && memTotalKb && memTotalKb > 0
+    allowMemoryToggle && hasMemoryTotal
       ? memMode
       : metric === 'mem_available_kb'
         ? 'mem_available_mib'
@@ -109,10 +110,10 @@ export function HistoryChart({
     if (activeMetric === 'cpu_pct' || activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct' || activeMetric === 'temp_c') {
       const gauge = activeMetric === 'cpu_pct' ? 'cpu_pct' : activeMetric === 'temp_c' ? 'temp_c' : 'mem_available_kb';
       const s = summarizeGauge(history,gauge);
-      const used = activeMetric === 'mem_used_pct' && !!memTotalKb;
+      const used = activeMetric === 'mem_used_pct' && hasMemoryTotal;
       const transform = (value:number) => used ? ((memTotalKb! - value) / memTotalKb!) * 100 : activeMetric === 'mem_available_mib' ? value/1024 : value;
       const suffix = activeMetric === 'mem_available_mib' ? ' MiB' : activeMetric === 'temp_c' ? ' °C' : '%';
-      if (s) {
+      if (s && (activeMetric !== 'mem_used_pct' || hasMemoryTotal)) {
         summaryContent = (
           <>
             <span>{s.extremaExact?'Min':'Reported min'} <strong>{fmt(transform(used?s.max:s.min),suffix)}</strong></span>
@@ -164,7 +165,8 @@ export function HistoryChart({
   const hasValues = history.some(d => {
     if (activeMetric === 'network_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null || rate(trafficDelta(d,'tx'),d.elapsed_s)!==null;
     if (activeMetric === 'network_mib') return observedTrafficDelta(d,'rx')!==null || observedTrafficDelta(d,'tx')!==null;
-    if (activeMetric === 'mem_available_mib' || activeMetric === 'mem_used_pct') return num(d.mem_available_kb)!==null;
+    if (activeMetric === 'mem_used_pct') return hasMemoryTotal && num(d.mem_available_kb)!==null;
+    if (activeMetric === 'mem_available_mib') return num(d.mem_available_kb)!==null;
     if (activeMetric==='rx_mbps') return rate(trafficDelta(d,'rx'),d.elapsed_s)!==null;
     return num(d[activeMetric as keyof Sample])!==null;
   });
@@ -175,7 +177,7 @@ export function HistoryChart({
           <RotateCcw size={13} /> Reset zoom
         </Button>
       )}
-      {allowMemoryToggle && memTotalKb && memTotalKb > 0 ? (
+      {allowMemoryToggle && hasMemoryTotal ? (
         <div className="segmented compact-seg" role="group" aria-label="Memory unit">
           <button type="button" aria-pressed={memMode === 'mem_available_mib'} onClick={() => setMemMode('mem_available_mib')}>
             Avail MiB

@@ -88,7 +88,7 @@ vi.mock('../components/Chart', () => ({ default: () => null }));
 
 import { CPU, DNS, Internet, Memory, Network, Overview, WiFi } from './Telemetry';
 import { ActionProvider } from '../components/Actions';
-import { Interfaces } from '../components/Shared';
+import { Interfaces, HistoryChart } from '../components/Shared';
 import { ProcessGroups } from '../components/ProcessGroups';
 import { SectionIndex } from '../components/Workspace';
 
@@ -836,3 +836,14 @@ it('includes a late-emitted queue observation and excludes a source at the histo
  expect(fixture.sparseReads).toBe(2);
  expect(fixture.orFilters).toEqual(Array(2).fill('detail->>qdisc_uptime_s.not.is.null,detail->>connectivity_uptime_s.not.is.null'));
 });
+
+ it.each([null,0,-1])('does not label available memory as a used percentage when total is %s',(total)=>{
+  fixture.monitor.latest={...sample,mem_total_kb:total};
+  render(<HistoryChart metric="mem_used_pct" title="Used memory"/>);
+  expect(screen.queryByLabelText('Window summary')).toBeNull();
+  expect(screen.getByText('No valid measurements in this window')).toBeInTheDocument();
+ });
+ it('shows used percentages with positive total memory',()=>{
+  render(<HistoryChart metric="mem_used_pct" title="Used memory"/>);
+  expect(screen.getByLabelText('Window summary')).toHaveTextContent('Point avg 50%');
+ });

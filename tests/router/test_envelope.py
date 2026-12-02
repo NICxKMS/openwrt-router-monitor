@@ -288,6 +288,20 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual([s['seq'] for s in body['logs']],list(range(125,130))+list(range(15,110)))
         self.assertEqual(len(list(queue.iterdir())),17)
 
+    def test_empty_queue_record_does_not_block_later_uploads(self):
+        queue=self.state/'queue';queue.mkdir()
+        (queue/'0000000001.s').touch()
+        (queue/'0000000002.s').write_text('{"seq":2}\n')
+        (queue/'0000000003.c').touch()
+        (queue/'0000000004.c').write_text('{"seq":4}\n')
+        output=self.shell('boot_id=22222222-2222-4222-8222-222222222222;seal_batch || exit 41;cat "$STATE/pending"')
+        data=json.loads(output)
+        self.assertEqual([r['seq'] for r in data['samples']],[2])
+        self.assertEqual([r['seq'] for r in data['logs']],[4])
+        self.assertEqual((self.state/'dropped').read_text().strip(),'2')
+        self.assertEqual((self.state/'pending.drops').read_text().strip(),'2')
+        self.assertEqual(list(queue.iterdir()),[])
+
     def test_batch_budget_includes_inventory_snapshot_and_preserves_health_sample(self):
         # Realistic large nested objects plus a sustained critical-log burst.
         payload={'rows':[{'name':f'field{i}','value':'x'*50} for i in range(150)]}
@@ -303,7 +317,7 @@ enqueue s "$STATE/item";seal_batch;cat "$STATE/pending";echo;seal_batch;cat "$ST
         self.assertEqual(body['samples'][0]['seq'],1)
         self.assertTrue(body['logs'])
         self.assertIn('inventory',body);self.assertIn('diagnostics',body)
-        self.assertLess(len(json.dumps(body,ensure_ascii=False).encode()),96*1024)
+        self.assertLess(len(output.encode("utf-8")),96*1024)
         self.assertLessEqual(len(body['logs']),100)
         self.assertEqual(len(list(queue.iterdir()))+len(body['samples'])+len(body['logs']),104)
         self.assertEqual(len({r['seq'] for r in body['samples']}),len(body['samples']))
@@ -326,6 +340,33 @@ test ! -e "$STATE/queue/0000000042.s" || exit 46
 cat "$STATE/sequence";cat "$STATE/scope"
 """)
         self.assertEqual(output.splitlines(),['42','https://beta.example.com','11111111-1111-4111-8111-111111111111'])
+
+    def test_snapshot_guard_is_exclusive_and_releases_on_exit(self):
+        self.shell(r"""
+(
+    snapshot_guard || exit 41
+    if (snapshot_guard);then exit 42;fi
+) || exit 43
+(snapshot_guard) || exit 44
+test -f "$STATE/snapshot.guard" || exit 45
+""")
+
+    def test_device_only_scope_change_clears_previous_observations(self):
+        output=self.shell(r"""
+endpoint=https://stable.example.com
+bind_state_scope || exit 41
+echo 42 > "$STATE/sequence"
+echo '{}' > "$STATE/queue/0000000042.s"
+echo '{}' > "$STATE/pending"
+echo '{}' > "$STATE/qdisc.json";: > "$STATE/qdisc.dirty"
+echo '{}' > "$STATE/snapshot-status.json"
+device_id=22222222-2222-4222-8222-222222222222
+bind_state_scope || exit 42
+test ! -e "$STATE/pending" && test ! -e "$STATE/qdisc.json" && test ! -e "$STATE/qdisc.dirty" && test ! -e "$STATE/snapshot-status.json" || exit 43
+test ! -e "$STATE/queue/0000000042.s" || exit 44
+cat "$STATE/sequence";cat "$STATE/scope"
+""")
+        self.assertEqual(output.splitlines(),['42','https://stable.example.com','22222222-2222-4222-8222-222222222222'])
 
     def test_unverified_legacy_scope_is_discarded_but_active_snapshot_blocks_switch(self):
         output=self.shell(r"""
@@ -894,7 +935,22 @@ test ! -e "$STATE/service-resources.dirty" || exit 43
         self.assertGreater(len(json.dumps(dense)),16384)
         (self.state/'packages.json').write_text(raw+'\n')
         (self.state/'packages.dirty').touch()
-        data=json.loads(self.shell('collect_sample;cat "$STATE/sample"'))
+        output=self.shell(r"""
+awk(){
+    case "$*" in
+        *cpu.awk*) printf '%s\n' '{"cpu_pct":null,"cores":{}}';;
+        *memory.awk*) printf '%s\n' '{"mem_total_kb":409600,"mem_free_kb":100000,"mem_available_kb":200000,"cached_kb":50000,"slab_kb":30000,"sreclaimable_kb":10000,"sunreclaim_kb":20000}';;
+        *) command awk "$@";;
+    esac
+}
+collect_memory_activity(){ :; }
+collect_softnet(){ :; }
+collect_network(){ printf '%s\n' '{"interfaces":[],"rx_bytes_delta":null,"tx_bytes_delta":null,"elapsed_s":null}' > "$STATE/network.json"; }
+collect_sample;cat "$STATE/sample"
+""")
+        data=json.loads(output)
+        self.assertLessEqual(len(output.encode('utf-8'))-3+len(raw[1:-1])+4,13500)
+        self.assertGreater(len(json.dumps(dense).encode('utf-8')),16384)
         self.assertNotIn('dense',data['detail'])
         self.assertLess(len(json.dumps(data['detail']).encode()),16384)
 
@@ -937,6 +993,23 @@ printf 'x\\n' >> "$NICX_STATE/tc-calls"
         self.assertEqual((self.state/'tc-calls').read_text().splitlines(),['x']*3)
         self.write_tool('tc','#!/bin/sh\nexit 1\n')
         self.assertIsNone(observe(130)['cake_tins'])
+
+    def test_qdisc_rounded_backlog_uses_matching_structured_counter(self):
+        self.write_tool('tc',r"""#!/bin/sh
+case "$*" in
+ '-s qdisc show') printf 'qdisc fq_codel 1: dev wan root\n Sent 123 bytes 4 pkt\n backlog 1Kb 2p\n';;
+ '-j -s qdisc show') cat "$NICX_STATE/structured-fixture";;
+ *) exit 1;;
+esac
+""")
+        row={'kind':'fq_codel','dev':'wan','handle':'1:','root':True,'bytes':123,'packets':4,'backlog':1025,'qlen':2}
+        def observe(value):
+            (self.state/'structured-fixture').write_text(json.dumps(value))
+            return json.loads(self.shell('collect_qdiscs;cat "$STATE/qdisc.json"'))['qdiscs'][0]
+        observed=observe([row])
+        self.assertEqual((observed['backlog_bytes'],observed['backlog_packets']),('1025','2'))
+        for value in ([{**row,'packets':5}],[{**row,'backlog':'1025'}],[row,row],[]):
+            self.assertIsNone(observe(value)['backlog_bytes'])
 
     def test_qdisc_worker_reports_current_rate_and_failure_without_stale_data(self):
         self.write_tool('tc', """#!/bin/sh

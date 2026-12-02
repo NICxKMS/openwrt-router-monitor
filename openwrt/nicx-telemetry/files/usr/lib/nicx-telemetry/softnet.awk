@@ -62,6 +62,10 @@ FILENAME==softirq_path {
     names[1]="processed";names[2]="dropped";names[3]="time_squeeze";names[10]="received_rps";names[11]="flow_limit"
     for(i=1;i<=11;i++)if(i in names){
         k=cpu ":" names[i]
+        if(i==11&&flow_limit_supported!="y"){
+            printf ",\"flow_limit_delta\":null"
+            continue
+        }
         printf ",\"%s_delta\":%s",names[i],delta(k,v[i])
         printf "%s %.0f\n",k,v[i] > (state ".new")
     }

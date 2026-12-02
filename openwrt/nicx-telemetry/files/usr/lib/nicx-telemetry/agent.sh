@@ -63,11 +63,13 @@ seal_batch() {
     set --
     for file in "$STATE/queue/"*.s;do
         [ -f "$file" ] || continue
+        if [ ! -s "$file" ];then rm -f "$file" || return 1;add_drop 1;continue;fi
         first_sample=$file;set -- "$@" "$file";break
     done
     for priority in c s l;do
         for file in "$STATE/queue/"*."$priority";do
             [ -f "$file" ] && [ "$file" != "$first_sample" ] || continue
+            if [ ! -s "$file" ];then rm -f "$file" || return 1;add_drop 1;continue;fi
             set -- "$@" "$file"
         done
     done
@@ -432,9 +434,8 @@ bind_state_scope() (
     fi
     if [ "$prior_endpoint" = "$endpoint" ] && [ "$prior_device" = "$device_id" ];then return 0;fi
     # Serialize against an in-progress local diagnostic request.
-    mkdir "$STATE/snapshot.lock" || return 1
-    trap 'rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null' EXIT
-    printf '%s\n' "$$" > "$STATE/snapshot.lock/pid" || return 1
+    snapshot_guard || return 1
+    trap 'flock -u 7' EXIT
     rm -f "$STATE/queue/"* "$STATE/logs/"* "$STATE/"*.json "$STATE/"*.dirty "$STATE/"*.consuming \
         "$STATE/"*.new "$STATE/"*.part "$STATE/pending" "$STATE/pending.drops" "$STATE/pending.gz" "$STATE/selected" \
         "$STATE/snapshot" "$STATE/snapshot.pending" "$STATE/snapshot-source."* "$STATE/response" \
@@ -463,14 +464,16 @@ main() {
     [ "$enabled" = 1 ] && valid_endpoint "$endpoint" && valid_uuid "$device_id" || exit 1
     read -r boot_id < /proc/sys/kernel/random/boot_id
     rm -f "$STATE/cpu.previous" "$STATE/process-cpu.previous" "$STATE/process-cpu.previous.new" "$STATE/cpu-detail.previous" "$STATE/service-resources.previous" "$STATE/service-resources.previous.new" "$STATE/memory-activity.previous" "$STATE/memory-activity.previous.new" "$STATE/memory-activity.last" "$STATE/cake-tins.last" "$STATE/irq.previous" "$STATE/irq.previous.new" "$STATE/softnet.previous" "$STATE/softnet.previous.new" "$STATE/survey.previous" "$STATE/survey.previous.new" "$STATE/stations.previous" "$STATE/stations.previous.new" "$STATE/network.previous" "$STATE/network.previous.new" "$STATE/parent-usage.previous" "$STATE/agent-usage" "$STATE/agent-usage.new"
-    if [ -d "$STATE/snapshot.lock" ];then
-        snapshot_owner='';read -r snapshot_owner < "$STATE/snapshot.lock/pid" 2>/dev/null
-        if ! number "$snapshot_owner" || ! kill -0 "$snapshot_owner" 2>/dev/null;then rm -f "$STATE/snapshot.lock/pid";rmdir "$STATE/snapshot.lock" 2>/dev/null;fi
-    fi
     bind_state_scope || exit 1
-    if [ ! -d "$STATE/snapshot.lock" ] && [ ! -s "$STATE/snapshot" ] && [ -z "$(pending_snapshot_id)" ];then
-        snapshot_mark failed snapshot_interrupted "$(jsonfilter -i "$STATE/snapshot-status.json" -e '@.request_id' 2>/dev/null)"
-    fi
+    # Recovery must use the same lock as a local snapshot publisher.
+    (
+        if snapshot_guard;then
+            if [ ! -s "$STATE/snapshot" ] && [ -z "$(pending_snapshot_id)" ];then
+                snapshot_mark failed snapshot_interrupted "$(jsonfilter -i "$STATE/snapshot-status.json" -e '@.request_id' 2>/dev/null)"
+            fi
+            flock -u 7
+        fi
+    )
     # Recover a seal interrupted before its immutable body was committed.
     if [ -s "$STATE/snapshot.pending" ] && [ ! -s "$STATE/pending" ];then mv "$STATE/snapshot.pending" "$STATE/snapshot";fi
     if [ "$diagnostics_enabled" != 1 ];then

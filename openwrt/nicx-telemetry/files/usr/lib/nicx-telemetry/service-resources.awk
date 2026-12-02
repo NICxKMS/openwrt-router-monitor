@@ -47,7 +47,7 @@ function register(pid,name,instance){
     }
     return 1
 }
-function emit(name,    path,id,end,t,elapsed,usage,user,sysuse,pct,whole,memory,peak,swap,memstate,anon,file,kernel,slab,oom,oomkill,k,subtree){
+function emit(name,    path,id,end,t,elapsed,usage,user,sysuse,pct,whole,memory,peak,swap,memstate,anon,file,kernel,slab,oom,oomkill,k,subtree,row){
     path=root "/services/" name
     id=identity(path);if(id=="")return
     t=clock();delete v
@@ -78,8 +78,9 @@ function emit(name,    path,id,end,t,elapsed,usage,user,sysuse,pct,whole,memory,
     end=identity(path)
     if(id!=end||t=="")return
     if(usage=="null"&&memory=="null")return
-    printf "%s{\"name\":\"%s\",\"cpu_pct\":%s,\"core_equivalent_pct\":%s,\"window_s\":%s,\"usage_usec\":%s,\"user_usec\":%s,\"system_usec\":%s,\"memory_state\":\"%s\",\"memory_bytes\":%s,\"peak_bytes\":%s,\"swap_bytes\":%s,\"anon_bytes\":%s,\"file_bytes\":%s,\"kernel_bytes\":%s,\"slab_bytes\":%s,\"oom\":%s,\"oom_kill\":%s,\"verified_instances\":%d,\"memory_instances\":%d}",sep,name,whole,pct,elapsed,usage,user,sysuse,memstate,memory,peak,swap,anon,file,kernel,slab,oom,oomkill,leaves[name],leaf_readable[name]+0
-    sep=",";reported++
+    row=sprintf("%s{\"name\":\"%s\",\"cpu_pct\":%s,\"core_equivalent_pct\":%s,\"window_s\":%s,\"usage_usec\":%s,\"user_usec\":%s,\"system_usec\":%s,\"memory_state\":\"%s\",\"memory_bytes\":%s,\"peak_bytes\":%s,\"swap_bytes\":%s,\"anon_bytes\":%s,\"file_bytes\":%s,\"kernel_bytes\":%s,\"slab_bytes\":%s,\"oom\":%s,\"oom_kill\":%s,\"verified_instances\":%d,\"memory_instances\":%d}",sep,name,whole,pct,elapsed,usage,user,sysuse,memstate,memory,peak,swap,anon,file,kernel,slab,oom,oomkill,leaves[name],leaf_readable[name]+0)
+    # Reserve room for the bounded header/trailer and keep earlier rows.
+    if(bytes+length(row)<=10744){printf "%s",row;bytes+=length(row);sep=",";reported++}
     if(name=="nicx-telemetry"&&self_verified&&membership(self_pid,name)!=self_instance)self_verified=0
     if(name=="nicx-telemetry"&&self_verified&&self_file!=""){
         printf "%s %s %s %s %s\n",t,whole,pct,memory,memstate > self_file

@@ -60,8 +60,17 @@ function emit(token,   a,b,c,n,j,k,idx,code,field,lim,scope,vals,prefix,row){
     sub(/^[ \t]+/,"",line)
     if(line=="")next
     if(section==""){invalid++;next}
-    n=split(line,t,/[ \t]+/)
-    for(i=1;i<=n;i++)emit(t[i])
+    # Hardware table counters use a minimum print width, not a delimiter.
+    # CPU dropcode records have no closing delimiter after the code, so keep
+    # their line/token grammar rather than guessing where a number ends.
+    if(source=="cpu_code"){
+        n=split(line,t,/[ \t]+/)
+        for(i=1;i<=n;i++)emit(t[i])
+    }else while(line!=""){
+        if(!match(line,/^[0-9\/]+\([a-z_]+=[0-9]+\)/)){invalid++;break}
+        emit(substr(line,1,RLENGTH))
+        line=substr(line,RLENGTH+1);sub(/^[ \t]+/,"",line)
+    }
 }
 END{
     for(label in labels)if(!(label in headers))missing++

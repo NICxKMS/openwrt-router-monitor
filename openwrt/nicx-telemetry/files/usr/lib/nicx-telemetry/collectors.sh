@@ -375,6 +375,35 @@ collect_hardware_detail() {
         mv "$STATE/steering.new" "$STATE/steering.json";: > "$STATE/steering.dirty"
     fi
 }
+# The text representation may round backlog bytes. Read structured counters
+# only when needed and use them only for the same identifiable queue reading.
+collect_exact_qdisc_backlogs() (
+    local tc_path="$1" keys key kind dev handle root parent bytes packets backlog qlen attachment field field_type scanned=0 valid
+    (ulimit -f 64;LC_ALL=C timeout 3 "$tc_path" -j -s qdisc show) > "$STATE/qdisc.structured" 2>/dev/null || exit 1
+    [ "$(wc -c < "$STATE/qdisc.structured")" -le 65536 ] || exit 1
+    { printf '{"queues":';cat "$STATE/qdisc.structured";printf '}\n'; } > "$STATE/qdisc.wrapped" || exit 1
+    parse_json_file "$STATE/qdisc.wrapped" || exit 1
+    json_select queues || exit 1
+    json_get_keys keys
+    for key in $keys;do
+        scanned=$((scanned+1));[ "$scanned" -le 256 ] || break
+        json_select "$key" || continue
+        json_get_vars kind dev handle root parent bytes packets backlog qlen
+        valid=1
+        for field in bytes packets backlog qlen;do
+            json_get_type field_type "$field"
+            [ "$field_type" = int ] || valid=0
+        done
+        json_select ..
+        [ "$valid" = 1 ] || continue
+        case "$kind" in cake|fq_codel);;*)continue;;esac
+        case "$dev" in ''|*[!a-zA-Z0-9_.:-]*)continue;;esac
+        case "$handle" in ''|*[!0-9a-fA-F:]*)continue;;esac
+        if [ "$root" = 1 ];then attachment=root;elif [ -n "$parent" ];then attachment=parent;else continue;fi
+        case "$bytes:$packets:$backlog:$qlen" in *[!0-9:]*|:*|*::*|*:)continue;;esac
+        printf '%s %s %s %s %s %s %s %s\n' "$kind" "$dev" "$handle" "$attachment" "$bytes" "$packets" "$qlen" "$backlog"
+    done
+)
 # Sample the actual kernel shaper, regardless of which SQM controller changes it.
 # Independent worker: never blocks the normal sample loop or calls controller commands.
 collect_qdiscs() (
@@ -384,7 +413,12 @@ collect_qdiscs() (
     if [ -n "$tc_path" ] && [ -x "$tc_path" ];then
         reason=query_failed
         if (ulimit -f 64;LC_ALL=C timeout 3 "$tc_path" -s qdisc show) > "$STATE/qdisc.raw" 2>/dev/null;then
-            qdisc=$(awk -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw") || qdisc=null
+            : > "$STATE/qdisc.backlogs"
+            if grep -Eq '(^|[[:space:]])backlog[[:space:]]+[0-9]+(\.[0-9]+)?[KMGTP]b[[:space:]]+[0-9]+p' "$STATE/qdisc.raw";then
+                collect_exact_qdisc_backlogs "$tc_path" > "$STATE/qdisc.backlogs" || : > "$STATE/qdisc.backlogs"
+            fi
+            qdisc=$(awk -v backlog_path="$STATE/qdisc.backlogs" -f "$LIB/qdisc-detail.awk" "$STATE/qdisc.raw") || qdisc=null
+            rm -f "$STATE/qdisc.backlogs" "$STATE/qdisc.structured" "$STATE/qdisc.wrapped"
             [ -n "$qdisc" ] || qdisc=null
             [ "$qdisc" = null ] || reason=observed
         fi
@@ -504,7 +538,7 @@ collect_kernel_flags() {
     : > "$STATE/kernel-flags"
     [ -r /proc/config.gz ] || return 0
     timeout 2 zcat /proc/config.gz 2>/dev/null | head -c 524288 | awk '
-        function wanted(k){return k~/^(PROC_PAGE_MONITOR|PSI|MEMCG|SLUB_DEBUG|CPU_FREQ_STAT|TASKSTATS|TASK_DELAY_ACCT|SCHEDSTATS|MEM_ALLOC_PROFILING|IRQ_TIME_ACCOUNTING)$/}
+        function wanted(k){return k~/^(PROC_PAGE_MONITOR|PSI|MEMCG|SLUB_DEBUG|CPU_FREQ_STAT|TASKSTATS|TASK_DELAY_ACCT|SCHEDSTATS|MEM_ALLOC_PROFILING|IRQ_TIME_ACCOUNTING|NET_FLOW_LIMIT)$/}
         /^CONFIG_[A-Z0-9_]+=[ymn]$/{split($0,a,"=");k=substr(a[1],8);if(wanted(k))print k,a[2]}
         /^# CONFIG_[A-Z0-9_]+ is not set$/{k=substr($2,8);if(wanted(k))print k,"n"}
     ' > "$STATE/kernel-flags"
@@ -885,12 +919,13 @@ collect_memory_activity() (
 )
 # Cheap software backlog observation; no debugfs, ethtool subprocess or tuning.
 collect_softnet() (
-    local proc="${1:-/proc}" irq_path
+    local proc="${1:-/proc}" irq_path flow_limit_supported
     uptime_now
+    flow_limit_supported=$(kernel_flag NET_FLOW_LIMIT)
     irq_path="$proc/softirqs"
     [ -r "$irq_path" ] || irq_path=/dev/null
     if [ -r "$proc/net/softnet_stat" ] &&
-       timeout 2 awk -v state="$STATE/softnet.previous" -v now="$uptime" -v softirq_path="$irq_path" -f "$LIB/softnet.awk" "$proc/net/softnet_stat" "$irq_path" > "$STATE/softnet.new" 2>/dev/null &&
+       timeout 2 awk -v state="$STATE/softnet.previous" -v now="$uptime" -v softirq_path="$irq_path" -v flow_limit_supported="$flow_limit_supported" -f "$LIB/softnet.awk" "$proc/net/softnet_stat" "$irq_path" > "$STATE/softnet.new" 2>/dev/null &&
        [ -s "$STATE/softnet.new" ] && [ "$(wc -c < "$STATE/softnet.new")" -le 5000 ];then
         mv "$STATE/softnet.previous.new" "$STATE/softnet.previous"
     else
