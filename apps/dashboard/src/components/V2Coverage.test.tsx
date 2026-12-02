@@ -23,3 +23,10 @@ it('reports uncertain raw reader loss separately from counted spool losses',()=>
  expect(screen.getByText(/number of affected occurrences is not known/)).toBeTruthy();
  expect(screen.getByText(/reset when the reader restarts/)).toBeTruthy();
 });
+
+it('distinguishes counted closed slots from unknown restart tails and lost health reports',()=>{
+ render(<V2Coverage detail={{...detail,session_gap_uncertain:true}}/>);
+ expect(screen.getByText(/an open slot is not a miss/)).toBeTruthy();
+ expect(screen.getByText(/unobserved remainder of a prior session/)).toBeTruthy();
+ expect(screen.getByText(/including health or failure reports/)).toBeTruthy();
+});

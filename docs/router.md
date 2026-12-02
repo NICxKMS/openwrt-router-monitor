@@ -44,7 +44,7 @@ Logs start at the current log position with `logread -f`; the existing ring is n
 
 UTC log first/last timestamps are only populated once a real BusyBox ntpd synchronization hotplug event has been observed. Otherwise log and sample wall timestamps are null, with boot ID, sequence and monotonic uptime retained. ntpd `unsync` clears this quality marker. Installing after an earlier synchronization can conservatively report unverified until the next event. An incorrect clock may also prevent TLS validation: the agent queues until time is repaired and never bypasses certificate checks.
 
-The maximum buffer setting defaults to2048KiB and is limited to1024–2048KiB.512KiB is reserved for the immutable pending body, bounded log staging and collector/serialization work files; the default disk-block-accounted queue cap is1536KiB. State stays in `/tmp/nicx-telemetry`, mode700. The cap is a telemetry buffer limit, not a promise that total shell/curl/library process RAM is2MiB. RAM is never written to persistent history and disappears on reboot. Only UCI and credential/salt files persist and are included in the sysupgrade keep list.
+The maximum buffer setting defaults to2048KiB and is limited to1024–2048KiB.512KiB is reserved for the immutable pending body, bounded log staging and collector/serialization work files; the default disk-block-accounted queue cap is1536KiB. State stays in `/tmp/nicx-telemetry`, mode700. Queue eviction uses actual allocated 512-byte blocks for removed records, rechecks the complete directory allocation after trimming and counts successful removals. If an incoming sample is immediately evicted by higher-priority data, its cached sparse observations remain eligible for later admission. The cap is a telemetry buffer limit, not a promise that total shell/curl/library process RAM is2MiB. RAM is never written to persistent history and disappears on reboot. Only UCI and credential/salt files persist and are included in the sysupgrade keep list.
 
 Batches contain at most12 samples,100 grouped logs and a conservative 80,000-byte estimated JSON storage budget including inventory, diagnostics, record separators and envelope allowance, leaving headroom below the 96KiB backend limit. A retryable batch keeps its UUID and exact bytes for retries. The queue advances only after HTTP200 with `accepted:true`. A batch with diagnostics additionally requires a matching explicit diagnostic disposition: true confirms storage, false records a terminal rejection, and missing/null/mismatched acknowledgment keeps the batch pending. Deploy the diagnostic-receipt database migration and Worker before installing this agent update; an older backend cannot confirm snapshot storage. The oldest health sample is admitted before critical logs, then remaining samples and routine logs; this prevents a sustained log burst from starving health telemetry. Critical queued logs may advance the next upload once at least15s has elapsed since the last success, only when there is no pending batch, in-flight upload or error backoff. They never bypass a429/authentication/network retry delay. Backoff starts at5s, doubles to900s and adds up to25% random jitter.401/403,429,5xx, malformed responses and failed TLS retain the batch. A permanently rejected HTTP400/413 body is counted and discarded so it cannot block all later health and critical logs; only a tiny rejection reason/count remains in RAM. There is no special insecure recovery path. Queue item drops are reported in `dropped_samples` (historical contract name; includes discarded log groups); burst occurrence drops are shown separately in local status.
 
@@ -71,17 +71,19 @@ Hardware acceptance still includes follow-up service-state/Wi-Fi fixes, firmware
 
 ## This workspace
 
-The package dashboard runs from this repository with `python3 -B scripts/install-packages.py --router ROUTER_IP`. It discovers compatible signed assets from [JIDU6111 firmware releases](https://github.com/NICxKMS/openwrt-jidu6111/releases). Pass `--feed /path/to/signed-feed` for a local feed, including the published legacy `router` feed. The installer verifies the board, full kernel and signing key and simulates the package plan before installation. The observed JIDU6111 installation runs both monitor APKs at 1.0.0-r2 on kernel 6.18.60. New source needs a compatible signed build before installation.
+The package dashboard runs from this repository with `python3 -B scripts/install-packages.py --router ROUTER_IP`. It discovers compatible signed dependency assets from [JIDU6111 firmware releases](https://github.com/NICxKMS/openwrt-jidu6111/releases). The monitor release supplies the independent APK pair; use the exact compatible firmware dependency feed, verify the pair's signatures and review the simulated transaction before installation. The older 6.18.60 Stable feed lacks coreutils-stat and cannot resolve the current pair without a compatible supplemental dependency. Do not substitute packages from a different kernel/firmware feed.
 
-When building through direct make command-line module overrides instead of menuconfig, explicitly build the stat dependency too:
+For an independently built candidate, validate signatures and dependency closure using the matching verified firmware feed extracted locally:
 
 ```sh
-make package/feeds/packages/coreutils/compile CONFIG_PACKAGE_coreutils-stat=m
-make package/index package/merge-index
+python3 scripts/verify-openwrt-feed.py --apk-bin "$SDK/staging_dir/host/bin/apk" \
+  --feed "$FEED/packages.adb" --firmware-key "$TRUSTED_PUBLIC_KEY" \
+  "$MONITOR_APK" "$LUCI_APK"
 ```
 
 From the monitoring project, run `python3 scripts/verify-openwrt-feed.py --apk-bin /path/to/apk --feed /path/to/packages.adb --firmware-key /path/to/public-key.pem /path/to/nicx-telemetry.apk /path/to/luci-app-nicx-telemetry.apk` to check the signed feed and install the selected dependency archives into an isolated temporary APK root with package scripts disabled before offering the feed to a router.
 
+The helper authenticates the canonical index using the firmware key alone, verifies the matching noarch pair, simulates and extracts its complete signed dependency closure in a temporary APK root with scripts disabled. Pass `--installed-root` with an extracted firmware filesystem containing `lib/apk/db/installed` and `etc/apk/world` to additionally simulate installation against its existing package versions and world constraints. Use `--test-monitor-key` only for an SDK test-key smoke check; this is not proof of router trust. For an existing installation whose supplemental packages are already installed but absent from the canonical feed, pass `--installed-base-only` together with `--installed-root`. This deliberately checks only the existing package inventory; it is not a fresh-install acceptance result. An extracted image is not the currently running router: manually installed packages, overlay changes, free space, actual key trust and package hooks still require device verification.
 
 ### Endpoint-bound transient state
 
@@ -105,3 +107,31 @@ filename and payload. There is no intermediate logitem copy. Each publication
 still invokes the existing allocation-based queue bound; malformed records
 or failed publications increment the drop counter and cannot publish partial
 JSON. Sequence numbers remain monotonic, with gaps permitted.
+## Local monitoring control center
+
+The LuCI interface is a small native control center, not a second historical dashboard.
+
+- **Overview:** independent agent state and acknowledged upload health, monotonic last-upload and status ages, queue occupancy, effective sample/upload intervals and expandable runtime counters. A failed status read leaves settings accessible and labels retained readings as non-current. The UI does not assume a running agent is connected. A local status age greater than 35 seconds or an upload age greater than the larger of 90 seconds and three effective upload intervals plus 30 seconds is an attention condition, not proof of an ISP failure. Older agents without monotonic status fields show unknown freshness.
+- **Connection:** saved origin and device identity, first-time setup guidance and separate re-enrollment and credential replacement actions. The origin is read-only in the settings form; an explicit enrollment is required to change the origin/identity. Default enrollment suggestion is the production service at https://router.nicx.me; the operator confirms the actual destination before submitting. Existing identity changes warn about discarded buffered data. Unsubmitted settings edits block enrollment, rotation and restart. The native Save & Apply and Reset controls still apply to the single settings form.
+- **Settings:** native LuCI service, collection, privacy/diagnostics and reachability tabs stay mounted across section switches. Collection descriptions explain resource tradeoffs and the reserved buffer space. Optional values are retained when their controlling option is disabled. Effective intervals can differ from local intervals because of cloud policy and adaptive protection.
+- **Diagnostics:** one latest-request state and selectable request ID, bounded snapshot choices with descriptions, local and cloud permission checks, and disabled requests during an active snapshot or unavailable/stale status. Legacy agents fall back to the locally cached permission setting; server-side checks remain authoritative. An uncertain request waits for status reconciliation. Telemetry restart is separate from snapshot requests and does not restart networking.
+
+The agent includes monotonic status generation time, local sampling/upload floors and local diagnostic permission in its existing status record. The status RPC validates and reads that record and adds router uptime. There are no new background processes, persistent files, cloud requests, RPC methods, dependencies or changes to the uploaded telemetry envelope. Visible idle polling remains every ten seconds and active-snapshot polling every five seconds; manual refresh is coalesced and hidden-tab polling is skipped.
+
+### Control-center validation
+
+The redesign was reviewed in two implementation/critique passes followed by rendered fixture screenshots. The second visual pass removed repeated instructions and snapshot feedback, tightened mobile action groups, and moved snapshots ahead of service recovery. The native form and RPC unit fixtures cover health classification, status failures, snapshot reconciliation and enrollment. A separate browser fixture exercises the actual view JavaScript and scoped CSS with a simulated LuCI form/RPC environment at 1200, 390 and 320 CSS pixels:
+
+```sh
+NICX_CHROMIUM_PATH=/path/to/chromium node tests/router/luci-browser.cjs
+```
+
+All 77 router host tests and all three browser fixture profiles passed on the development host. These are not authenticated tests against the installed Vantage theme or real native LuCI Save & Apply. The candidate must still be built and signed against the matching firmware feed, and tested on the router before release. Form edits survive section switches, not arbitrary page/browser termination. Queue and agent resource figures retain their existing scopes; the additional status serialization has not been benchmarked on hardware.
+
+### Follow-up review and configuration safety
+
+The view estimates elapsed router uptime from the browser's monotonic clock between successful status reads. Returning from a hidden tab invalidates the old reading and requires a fresh status response before snapshot controls are restored. An unrelated previous snapshot result cannot erase a newly failed request's message.
+
+Enrollment reloads the committed UCI configuration and updates the read-only identity fields without staging a duplicate identity change. Native saves cannot overlap a managed action; a failed enrollment configuration reload requires reloading LuCI before another write. Before enrollment, credential replacement or telemetry restart, check pending server-side UCI changes as well as unsubmitted form edits. Saved-but-unapplied telemetry changes block the operation. This protects the current page; independent sessions and direct shell changes remain subject to the authoritative RPC and UCI behavior.
+
+Regression validation: 77 router host tests and three Chromium fixture profiles, including hidden-tab recovery, failed-snapshot feedback retention and saved-but-unapplied settings protection. Native authenticated LuCI Save & Apply and installed-theme acceptance are still required.

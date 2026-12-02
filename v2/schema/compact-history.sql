@@ -105,7 +105,7 @@ begin
  then return jsonb_build_object('reset_required',true,'revision',current_revision::text,'retention_epoch',current_epoch::text);end if;
  with page as materialized (
   select o.producer_key,o.seq,o.source_ms,o.interval_start_ms,o.effective_at,o.observed_at,o.clock_quality,o.status,
-   o.policy_revision,o.receipt_key,o.cpu_pct,o.load1,o.mem_total_kb,o.mem_available_kb,o.temp_c,o.rx_bytes_delta,o.tx_bytes_delta,o.block_key,o.detail_offset
+   o.policy_revision,o.receipt_key,o.cpu_pct,o.load1,o.mem_total_kb,o.mem_available_kb,o.temp_c,o.rx_bytes_delta,o.tx_bytes_delta,o.detail_offset
   from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
   where p.device_id=p_device and o.stream_id=sc and o.effective_at>=p_from and o.effective_at<p_to
    and o.receipt_key<=snap and (p_since is null or o.receipt_key>p_since)
@@ -117,7 +117,7 @@ begin
   'rows',coalesce(jsonb_agg(jsonb_build_object('producer_key',producer_key::text,'seq',seq,'source_ms',source_ms,
     'interval_start_ms',interval_start_ms,'effective_at',effective_at,'observed_at',observed_at,'clock_quality',clock_quality,
     'status',status,'policy_revision',policy_revision,'revision',receipt_key::text,
-    'event',case when sc in (19,20) then (select b.items->visible.detail_offset->'detail' from monitor_v2.observation_blocks b where b.id=visible.block_key) end,
+    'event',case when sc in (19,20) then (select b.items->visible.detail_offset from monitor_v2.observation_blocks b where b.id=visible.receipt_key) end,
     'values',case sc when 1 then jsonb_build_object('cpu_pct',cpu_pct,'load1',load1)
      when 2 then jsonb_build_object('mem_total_kb',mem_total_kb,'mem_available_kb',mem_available_kb)
      when 3 then jsonb_build_object('rx_bytes_delta',rx_bytes_delta::text,'tx_bytes_delta',tx_bytes_delta::text)
@@ -152,15 +152,17 @@ begin
   raise exception 'history range exceeds point limit' using errcode='22023';end if;
  select jsonb_build_object('reset_required',false,'revision',rev::text,'retention_epoch',ep::text,
   'stream',p_stream,'resolution',p_resolution,'from',p_from,'to',p_to,'retention_floor',retained_from,'range_truncated',p_from<retained_from,
-  'rows',coalesce(jsonb_agg(jsonb_build_object('bucket',bucket,'bucket_end',monitor_v2.tier_bucket_end(resolution,bucket),'revision',commit_revision::text,'sample_count',sample_count,
-    'valid_status_count',valid_status_count,'min',gauge_min,'max',gauge_max,'mean',gauge_sum/nullif(gauge_count,0),'count',gauge_count,
-    'secondary_min',secondary_min,'secondary_max',secondary_max,'secondary_mean',secondary_sum/nullif(secondary_count,0),'secondary_count',secondary_count,
-    'cpu_window_ms',cpu_duration_ms,'cpu_interval_mean',cpu_weighted_sum/nullif(cpu_duration_ms,0),
-    'rx_bytes',case when rx_count>0 then rx_sum::text end,'tx_bytes',case when tx_count>0 then tx_sum::text end,
-    'rx_count',rx_count,'tx_count',tx_count,'rx_reported_interval_ms',rx_interval_ms,'tx_reported_interval_ms',tx_interval_ms)
-   order by bucket),'[]'::jsonb)) into result
- from monitor_v2.metric_rollups where device_id=p_device and stream_id=sc and resolution=p_resolution
-  and bucket>=greatest(p_from,retained_from) and bucket<p_to and (p_since is null or commit_revision>p_since);
+  'rows',coalesce(jsonb_agg(r order by r.bucket),'[]'::jsonb)) into result
+ from (
+  select bucket,monitor_v2.tier_bucket_end(resolution,bucket) bucket_end,commit_revision::text revision,sample_count,
+   valid_status_count,gauge_min min,gauge_max max,gauge_sum/nullif(gauge_count,0) mean,gauge_count count,
+   secondary_min,secondary_max,secondary_sum/nullif(secondary_count,0) secondary_mean,secondary_count,
+   cpu_duration_ms cpu_window_ms,cpu_weighted_sum/nullif(cpu_duration_ms,0) cpu_interval_mean,
+   case when rx_count>0 then rx_sum::text end rx_bytes,case when tx_count>0 then tx_sum::text end tx_bytes,
+   rx_count,tx_count,rx_interval_ms rx_reported_interval_ms,tx_interval_ms tx_reported_interval_ms
+  from monitor_v2.metric_rollups where device_id=p_device and stream_id=sc and resolution=p_resolution
+   and bucket>=greatest(p_from,retained_from) and bucket<p_to and (p_since is null or commit_revision>p_since)
+ ) r;
  return result;
 end $$;
 revoke execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,timestamptz,bigint,bigint) from public,anon;
@@ -168,9 +170,9 @@ grant execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,t
 
 create function monitor_v2.observation_detail(p_device uuid,p_producer bigint,p_stream text,p_seq bigint) returns jsonb
 language sql stable security invoker set search_path=pg_catalog as $$
- select case when o.structural_id is not null then jsonb_build_object('kind',sv.kind,'payload',sv.payload) else b.items->o.detail_offset->'detail' end
+ select case when o.structural_id is not null then jsonb_build_object('kind',sv.kind,'payload',sv.payload) else b.items->o.detail_offset end
  from monitor_v2.producers p join monitor_v2.observations o on o.producer_key=p.id
- left join monitor_v2.observation_blocks b on b.id=o.block_key
+ left join monitor_v2.observation_blocks b on b.id=o.receipt_key and o.detail_offset is not null
  left join monitor_v2.structural_versions sv on sv.id=o.structural_id
  where p.device_id=p_device and p.id=p_producer and o.stream_id=monitor_v2.stream_code(p_stream) and o.seq=p_seq
 $$;

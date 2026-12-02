@@ -28,7 +28,7 @@ agent with the working tree on six sample records, with and without 100
 critical logs, ten paired runs by default, alternating order. It checks
 selected records for equality. It includes shell startup and batch staging,
 not transport. Baseline must be a trusted local commit compatible with the
-current test libraries; it executes that revision's shell code. On WSL2,
+current test libraries; it executes that revision's agent.sh with working-tree common.sh, collectors and test helpers, so the baseline isolates batch staging rather than a complete historical checkout. On WSL2,
 the initial paired run measured 20.74 vs 9.81 ms without logs and 141.66 vs
 31.96 ms with 100 logs. These are fixture elapsed times, not target hardware
 CPU or RAM measurements.
@@ -404,3 +404,63 @@ initial/5.868 ms ceiling, cap lookup 5.579 ms, known retry 4.595 ms.
 Guard denies next identity, existing active retry succeeds. Not
 representative long-term churn, other relations, actual hosted
 quota or multi-device headroom.
+
+## Six-day mixed workload and packed boundary retest (2026-12-01)
+
+Native PostgreSQL 18.6, one synthetic device. Use the same sanitized
+host sample and matched baseline b7ae5fa and candidate a648f0c:
+
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/sample.json --minutes 1440 --ages 5,4,3,2,1,0 --full-horizons --baseline b7ae5fa
+
+The harness advances historical receipt/boot ages and resets rate/day
+windows as fixture operations. Full-horizons directly populates older
+quarter-hour billing boundaries and five rollup tiers. It is not
+historical telemetry, actual time passage, or whole-project/hosted
+capacity. Compare identical logical scope values, not physical row counts.
+See docs/v2-progress.md for exact metrics. 345,318 observations and
+8,640 batches each, final V2 allocation 169,074,688 -> 154,304,512 B;
+boundary relation 40,681,472 -> 25,837,568 B and 114,624 -> 38,208 rows.
+WAL incl fixture operations 576,250,224 -> 528,231,976 B. All exact
+mixed-workload scope totals validated; decimal 150 MB gate still fails
+(150 MiB passes, not a substitute). Full project/steady state and
+other capacity gates remain open.
+
+
+## Agent 03 packed receipt, raw detail and quarter-hour scope retest
+
+Reproduce with the same synthetic fixture:
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/sample.json --minutes 1440 --ages 5,4,3,2,1,0 --full-horizons --raw-reference --baseline a648f0c
+
+At 5ec8d74 (clean), PG 18.6, whole database 163,600,063 -> 133,674,687 B;
+V2 relations 154,271,744 -> 124,362,752 B. Equal-info inline row reference:
+175,635 observations, zero mismatches, candidate raw 77,946,880 vs
+128,114,688 B (39.159% reduction). 21-repeat p95 raw 25.667 -> 28.495 ms,
+day rollup 0.545 -> 0.675 ms, full-horizon combined billing
+146.302 -> 176.976 ms. Last two exceed the 20% target. Generated WAL
+671,394,272 -> 672,380,968 B includes fixture aging and reference build.
+One day 35,132,526 JSON B and 4,341,494 selected compressed B.
+This is not yet a full eight-day receipt horizon, rolling sustained
+churn or actual provider quota proof. See progress for fixture checksum
+and exact verification. No retention reduction.
+
+
+## Clocked mixed workload (V2-17)
+
+    python3 benchmarks/benchmark-v2-mixed-native.py /path/to/sample.json --minutes 1440 --ages 9,8,7,6,5,4,3,2,1,0 --rolling --clocked --full-horizons --stress --project-stress --raw-reference --baseline a648f0c
+
+Disposable test schema only: identical SQL clock substitution in both
+variants; fixed observation epochs, native receipt timestamps, actual
+five-minute maintenance calls, no ordinary rate/day counter resets.
+Real SQL transactions and native vacuum; elapsed days accelerated,
+not a physical or hosted soak. Post-workload stress still uses explicitly
+seeded quota counters and synthetic historical metadata. The prior
+eight-cohort mutation-based run allocated 177,338,047 B candidate
+whole DB, with 16.222% raw reduction (fails gates). Ten x ten-minute
+clocked smoke passes exact expiry, replay, scopes, event caps and
+project guard checks; this sparse workload is not the allocation gate.
+
+At exact clean f28607e the full ten-day clocked command above completed: whole DB 209,131,199 -> 181,720,767 B, candidate raw 112,918,528 vs 129,425,408 B equal-info inline (12.754%, 178,293 rows, zero mismatches); both storage gates fail. All matched chart p95 and project/expiry/event checks pass. WAL 1,033,998,144 -> 911,321,432 B. Native autovac only once for observations in each variant; accelerated SQL time does not accelerate native autovacuum scheduling. See progress for exact query metrics and limitations.
+
+Native vacuum tuning 1cc3dcd: add --fast-autovac to the clocked full command above for an identical 1s launcher on both private variants. Ten-day matched whole DB 191,821,503 -> 151,238,335 B; raw reduction 35.747%, all chart p95/stress guards pass; total whole-DB target still fails. No hosted configuration changes.
+
+V2-17 checkpoint 1708b02: full matched 10-day narrow boot-key database 139,679,423 B, raw 35.839%, chart day p95 +26.26% fails; exact/stress/physical guards pass. 41c17db typed rollup JSON and fixed 3x51 reads per chart, pooled p95 with all samples, require full gate. Preserve 150 MB/35%/20% and independent hosted verification.

@@ -14,8 +14,8 @@ class LuciCopy(unittest.TestCase):
         script=r'''
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 const prefix=source.slice(0,source.indexOf('return view.extend('));
-const preview=new Function('rpc','ui','E','_',prefix+';return previewV2Cadence;')({declare:()=>()=>{}},{},()=>{},s=>s);
-const rows=[['cpu',10,60,5,300],['wifi',30,120,30,900],['memory',10,60,5,300]];
+const {preview,rows:all}=new Function('rpc','ui','E','_',prefix+';return {preview:previewV2Cadence,rows:v2ScheduleRows};')({declare:()=>()=>{}},{},()=>{},s=>s);
+const rows=all.filter(r=>['cpu','wifi','memory'].includes(r[0]));
 let values={v2_memory_enabled:'0',v2_cpu_points:'5'};
 let x=preview(rows,k=>values[k]);
 if(x.enabled!==2||x.attempts!==10080||x.deadlines!==1440||x.invalid.length)throw Error(JSON.stringify(x));
@@ -32,6 +32,15 @@ if(x.invalid.join()!=='cpu')throw Error('fractional sample accepted');
 values.v2_cpu_sample='10';values.v2_cpu_publish='060';x=preview(rows,k=>values[k]);
 if(x.invalid.join()!=='cpu')throw Error('noncanonical publication accepted');
 
+values={v2_cpu_sample:'5',v2_cpu_publish:'120',v2_memory_enabled:'0',v2_wifi_enabled:'0'};
+x=preview(rows,k=>values[k]);
+if(x.attempts!==17280||x.published!==17280||x.perStream[0].splitWindows!==720||x.capBatches<=x.deadlines||x.peakAllocation!==24*4096)throw Error(JSON.stringify(x));
+values.v2_cpu_publish='61';values.v2_cpu_points='7';
+x=preview(rows,k=>values[k]);
+if(x.attempts<x.published||x.attempts-x.published>7||x.fixtureCharge>x.charge)throw Error(JSON.stringify(x));
+values.v2_cpu_points='0';values.v2_cpu_sample='17';
+x=preview(rows,k=>values[k]);
+if(x.attempts!==Math.ceil(86400/17)||x.published!==Math.ceil(Math.floor(86400/61)*61/17))throw Error(JSON.stringify(x));
 '''
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
@@ -39,7 +48,7 @@ if(x.invalid.join()!=='cpu')throw Error('noncanonical publication accepted');
         script=r"""
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 const prefix=source.slice(0,source.indexOf('return view.extend('));
-const fields=new Function('rpc','ui','E','_',prefix+';return statusFields;')({declare:()=>()=>{}},{},()=>{},s=>s);
+const fields=new Function('rpc','ui','E','_',prefix+';return serviceStatusFields;')({declare:()=>()=>{}},{},()=>{},s=>s);
 let result=fields({running:true,service_cpu_pct:0,service_memory_bytes:4096,service_memory_state:'partial',service_usage_age_s:20});
 if(result.serviceCpu!=='0.00%'||result.serviceMemory!=='—'||result.serviceCoverage!=='Partial coverage'||result.serviceAge!=='20 s')throw Error('partial accounting misreported');
 result=fields({running:true,service_memory_bytes:4096,service_memory_state:'active'});
@@ -51,11 +60,12 @@ if(result.serviceMemory!=='4 KiB')throw Error('verified charge missing');
         script=r"""
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 const prefix=source.slice(0,source.indexOf('return view.extend('));
-const fields=new Function('rpc','ui','E','_',prefix+';return statusFields;')({declare:()=>()=>{}},{},()=>{},s=>s);
+const fields=new Function('rpc','ui','E','_',prefix+';return scopeStatusFields;')({declare:()=>()=>{}},{},()=>{},s=>s);
 const running=fields({running:true,queue_maintenance_failed:true,scope_discard:{queue_records:3,pending_batch:1,log_spool_files:2,diagnostic_state:0}});
 if(running.scopeDiscard!=='3 / 1 / 2 / 0'||!running.queueMaintenance.includes('paused'))throw Error('local discard/maintenance not visible');
-const stopped=fields({running:false,legacy_snapshot_lock:true,enrolled:true});
-if(!stopped.connection.includes('approved reboot'))throw Error('legacy lock recovery missing');
+const health=new Function('rpc','ui','E','_',prefix+';return healthState;')({declare:()=>()=>{}},{},()=>{},s=>s);
+const stopped=health({running:false,legacy_snapshot_lock:true,enrolled:true},{});
+if(!stopped.detail.includes('approved reboot'))throw Error('legacy lock recovery missing');
 """
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
@@ -120,20 +130,20 @@ const rpc={declare:({method})=>(...args)=>{
   if(method==='enroll'){sent=args;return new Promise(resolve=>respond=resolve);}
   if(method==='status')return Promise.resolve(nextStatus);
 }};
-const uci={get:()=>'',set:(_config,_section,key,value)=>saved[key]=value};
+const uci={get:(_config,_section,key)=>saved[key]||({diagnostics_enabled:'1',enabled:'1'}[key]||''),set:()=>{throw Error('Unexpected staged identity write');},unload(){},load:()=>Promise.resolve(),changes:()=>Promise.resolve({})};
 const ui={showModal(){},hideModal(){}};
 const poll={add:callback=>pollStatus=callback};
-const view=new Function('view','form','rpc','ui','poll','uci','E','_','L',source)(
-  {extend:x=>x},{Map:FormMap},rpc,ui,poll,uci,element,text=>text,{resource:path=>path});
+const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','window',source)(
+  {extend:x=>x},{Map:FormMap},rpc,ui,poll,uci,element,text=>text,{resource:path=>path},{confirm:()=>true});
 (async()=>{
   const old={boot_id:'old',request_id:'a',kind:'memory',state:'retrying',requested_uptime_s:1000};
-  await view.render([null,{boot_id:'old',snapshot:old}]);
+  await view.render([null,{running:true,cloud_diagnostics_enabled:true,boot_id:'old',snapshot:old}]);
   const memory=elements.find(node=>node.contents==='Snapshot: Memory');
   if(!memory.disabled)throw Error('running old snapshot should disable the button');
-  nextStatus={boot_id:'new'};
+  nextStatus={running:true,cloud_diagnostics_enabled:true,boot_id:'new'};
   await pollStatus();
   if(memory.disabled)throw Error('reboot without a new snapshot should re-enable the button');
-  nextStatus={boot_id:'new',snapshot:{boot_id:'new',request_id:'b',kind:'memory',state:'uploaded',requested_uptime_s:2}};
+  nextStatus={running:true,cloud_diagnostics_enabled:true,boot_id:'new',snapshot:{boot_id:'new',request_id:'b',kind:'memory',state:'uploaded',requested_uptime_s:2}};
   await pollStatus(); await pollStatus();
   if(!elements.some(node=>node.title==='b' && node.dataset.state==='uploaded'))
     throw Error('post-reboot snapshot was not displayed');
@@ -144,15 +154,43 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_','L',source
   await submit.attrs.click();
   if(sent||!elements.some(node=>node.textContent==='Enter a device name before enrolling.'))throw Error('empty name submitted or feedback absent');
   elements.find(node=>node.attrs['aria-label']==='Device name').value='Fixture router';
+  elements.find(node=>node.attrs['aria-label']==='One-use enrollment token').value='a'.repeat(40);
   const enrollment=submit.attrs.click();
-  await Promise.resolve();
+  await Promise.resolve();await Promise.resolve();
   origin.value='https://edited.workers.dev';
-  respond({ok:true,device_id:'device'});
+  saved.endpoint=sent[0];saved.device_id='device';respond({ok:true,device_id:'device'});
   await enrollment;
   if(sent[2]!=='Fixture router'||sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
-    throw Error('submitted, staged and displayed origins differ');
+    throw Error('submitted, committed and displayed origins differ');
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''
+        subprocess.check_call(['node','-e',script,str(VIEW)])
+
+    def test_health_uses_monotonic_freshness_and_never_invents_success(self):
+        script=r"""
+const source=require('fs').readFileSync(process.argv[1],'utf8');
+String.prototype.format=function(...values){return this.replace(/%s/g,()=>values.shift());};
+const prefix=source.slice(0,source.indexOf('return view.extend('));
+const {healthState:health,agedStatus}=new Function('rpc','ui','E','_',prefix+';return {healthState,agedStatus};')({declare:()=>()=>{}},{},()=>{},s=>s);
+const good={running:true,router_uptime_s:'1000.5',status_uptime_s:'995',last_success_uptime_s:'980',successful_uploads:4,effective_upload_interval:30,clock_synced:true,queue_bytes:1024,queue_limit_bytes:1048576};
+function check(status,tone,title,config={}){
+ const result=health(status,config);
+ if(result.tone!==tone||result.title!==title)throw Error(JSON.stringify(result));
+}
+check(good,'good','Recent acknowledged upload');
+check(agedStatus(good,1000,121000),'warn','Agent status is stale');
+if(good.router_uptime_s!=='1000.5')throw Error('mutated original status');
+check({...good,status_uptime_s:'900'},'warn','Agent status is stale');
+check({...good,last_success_uptime_s:'800'},'warn','Uploads are overdue');
+check({...good,last_error:'authentication_rejected'},'bad','Credential attention required');
+check({...good,queue_bytes:900000},'warn','Upload buffer under pressure');
+check({...good,adaptive_sampling:true},'warn','Collection reduced');
+check({...good,last_success_uptime_s:'',successful_uploads:0},'unknown','Waiting for first acknowledgment');
+check({...good,router_uptime_s:undefined},'unknown','Agent running · freshness unverified');
+check({running:false,enrolled:true},'unknown','Monitoring disabled',{enabled:'0'});
+check(null,'unknown','Status unavailable');
+if(health(good,{}).age!==20.5)throw Error('wrong monotonic age');
+"""
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
     def test_snapshot_errors_explain_both_permissions_and_collection(self):

@@ -1,6 +1,7 @@
 # iw station dump, allowlisted scalar and rate metadata only.
 function validmac(v){return length(v)==17&&v~/^[a-fA-F0-9][a-fA-F0-9](:[a-fA-F0-9][a-fA-F0-9]){5}$/}
-function uint(v){return v~/^[0-9]+$/&&length(v)<=20&&(length(v)<20||("x" v)<="x18446744073709551615")}
+function norm(v){sub(/^0+/,"",v);return v==""?"0":v}
+function uint(v){if(v!~/^[0-9]+$/)return 0;v=norm(v);return length(v)<20||(length(v)==20&&("x" v)<="x18446744073709551615")}
 function phy(   i,t,mode,mcs,nss,width,gi,seen,result){
     mode=mcs=nss=width=gi=""
     for(i=5;i<=NF;i++){
@@ -35,11 +36,11 @@ function flush(){if(mac!="")print mac,signal,rx,tx,retries,failed,rxrate,txrate,
     signal=rx=tx=retries=failed=rxrate=txrate=connected=rxphy=txphy="-"
 }
  /^[ \t]*signal:/{if($2~/^-?[0-9]+$/&&$2>=-127&&$2<=0)signal=$2}
- /^[ \t]*rx bytes:/{if(uint($3))rx=$3}
- /^[ \t]*tx bytes:/{if(uint($3))tx=$3}
- /^[ \t]*tx retries:/{if(uint($3))retries=$3}
- /^[ \t]*tx failed:/{if(uint($3))failed=$3}
+ /^[ \t]*rx bytes:/{if(uint($3))rx=norm($3)}
+ /^[ \t]*tx bytes:/{if(uint($3))tx=norm($3)}
+ /^[ \t]*tx retries:/{if(uint($3))retries=norm($3)}
+ /^[ \t]*tx failed:/{if(uint($3))failed=norm($3)}
  /^[ \t]*rx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/&&$4=="MBit/s"&&$3+0<=100000){rxrate=$3;rxphy=phy()}}
  /^[ \t]*tx bitrate:/{if($3~/^[0-9]+([.][0-9]+)?$/&&$4=="MBit/s"&&$3+0<=100000){txrate=$3;txphy=phy()}}
- /^[ \t]*connected time:/{if(uint($3)&&$3+0<=4294967295&&$4=="seconds")connected=$3}
+ /^[ \t]*connected time:/{if(uint($3)&&$3+0<=4294967295&&$4=="seconds")connected=norm($3)}
 END{flush();if(bad)exit 1}

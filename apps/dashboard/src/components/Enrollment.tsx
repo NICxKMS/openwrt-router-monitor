@@ -7,7 +7,7 @@ import { date } from '../lib/model';
 import { Button, Dialog, Input } from './ui/primitives';
 import { ActionButton, ActionForm, ActionSubmit } from './Actions';
 
-export function Enrollment() {
+export function Enrollment({secondary=false}:{secondary?:boolean}={}) {
   const { zone } = useMonitor();
   const [name, setName] = useState('');
   const [token, setToken] = useState('');
@@ -36,7 +36,7 @@ export function Enrollment() {
       title="Enroll a router"
       description="Create a short-lived, one-use code and enter it in the router's Nicx Monitor setup. The router initiates every connection."
       trigger={
-        <Button variant="default">
+        <Button variant={secondary?"outline":"default"}>
           <Plus size={15} /> Add router
         </Button>
       }

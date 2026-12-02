@@ -1,0 +1,96 @@
+import {useState} from 'react';
+import {db} from '../lib/client';
+import {useV2Query} from '../lib/query';
+import {bootMetrics,compareBootSamples,validBootWindow,BOOT_ROW_LIMIT,BOOT_PRODUCER_LIMIT,type BootMetric,type BootRow} from '../lib/v2-boot-comparison';
+import {downloadV2Export} from '../lib/v2-export';
+import {actionError} from '../lib/async';
+import {Button,Input,QueryState} from './ui/primitives';
+type Inventory={boot_id:string;version:string|null;revision:string|null;kernel:string|null;agent_version:string|null;source_commit:string|null};
+type Request={a:string;b:string;start:number;end:number;metric:BootMetric;run:number};
+const db2=()=>db!.schema('monitor_v2');
+const key=(v:unknown):v is string=>typeof v==='string'&&/^(0|[1-9]\d{0,18})$/.test(v)&&BigInt(v)<=9223372036854775807n;
+const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+async function snapshot(id:string,signal:AbortSignal){
+ const r=await db2().from('device_live').select('commit_revision::text,retention_epoch::text').eq('device_id',id).abortSignal(signal).single();
+ if(r.error)throw new Error(r.error.message);
+ const data=r.data as unknown as {commit_revision:string;retention_epoch:string};
+ if(!key(data.commit_revision)||!key(data.retention_epoch))throw new Error('Invalid comparison snapshot.');
+ return data;
+}
+async function bootRows(id:string,boot:string,request:Request,revision:string,signal:AbortSignal){
+ if(!uuid(boot))throw new Error('Invalid boot identity.');
+ const p=await db2().from('producers').select('id::text').eq('device_id',id).eq('boot_id',boot).order('id').limit(BOOT_PRODUCER_LIMIT+1).abortSignal(signal);
+ if(p.error)throw new Error(p.error.message);
+ const ids=(p.data as unknown as {id:string}[]).map(x=>x.id);
+ if(ids.length>BOOT_PRODUCER_LIMIT||ids.some(x=>!key(x)||x==='0'))throw new Error('Boot producer list exceeds the safe comparison limit or has invalid identities.');
+ if(!ids.length)return [];
+ const common='producer_key::text,seq,source_ms,interval_start_ms,status';
+ const column=request.metric==='cpu'?'cpu_pct':request.metric==='memory'?'mem_available_kb':request.metric==='temperature'?'temp_c':request.metric==='download'?'rx_bytes_delta::text':'tx_bytes_delta::text';
+ const r=await db2().from('observations').select(common+','+column).in('producer_key',ids).eq('stream_id',bootMetrics[request.metric].stream)
+  .lte('receipt_key',revision).gte('source_ms',request.start*1000).lt('source_ms',request.end*1000)
+  .order('source_ms').order('producer_key').order('seq').limit(BOOT_ROW_LIMIT+1).abortSignal(signal);
+ if(r.error)throw new Error(r.error.message);
+ const rows=r.data as unknown as BootRow[];
+ if(rows.length>BOOT_ROW_LIMIT)throw new Error('Too many retained samples for this comparison. Choose a shorter uptime window.');
+ if(rows.some(x=>!ids.includes(x.producer_key)||!Number.isSafeInteger(x.seq)||!Number.isSafeInteger(x.status)))throw new Error('Invalid comparison observation identity.');
+ return rows;
+}
+const fmt=(v:number|undefined)=>v===undefined?'Not reported':v.toLocaleString(undefined,{maximumFractionDigits:3});
+export default function V2FirmwareCompare({id}:{id:string}){
+ const [a,setA]=useState(''),[b,setB]=useState(''),[start,setStart]=useState('300'),[end,setEnd]=useState('3600'),[metric,setMetric]=useState<BootMetric>('cpu');
+ const [request,setRequest]=useState<Request|null>(null),[error,setError]=useState('');
+ const inventory=useV2Query(async signal=>{
+  const r=await db2().from('structural_versions').select('boot_id,version:payload->>version,revision:payload->>revision,kernel:payload->>kernel,agent_version:payload->>agent_version,source_commit:payload->>source_commit')
+    .eq('device_id',id).eq('kind','inventory').order('id',{ascending:false}).limit(31).abortSignal(signal);
+  if(r.error)return {data:null,error:r.error};
+  const rows=r.data as unknown as Inventory[];
+  if(rows.some(x=>!uuid(x.boot_id)))throw new Error('Invalid retained inventory identity.');
+  return {data:{limited:rows.length>30,boots:[...new Map(rows.slice(0,30).reverse().map(x=>[x.boot_id,x])).values()].reverse()},error:null};
+ },[id]);
+ const boots=inventory.data?.boots??[];
+ const comparison=useV2Query(async signal=>{
+  if(!request)return {data:null,error:null};
+  const before=await snapshot(id,signal);
+  const [left,right]=await Promise.all([bootRows(id,request.a,request,before.commit_revision,signal),bootRows(id,request.b,request,before.commit_revision,signal)]);
+  const after=await snapshot(id,signal);
+  if(before.retention_epoch!==after.retention_epoch)throw new Error('Retention changed while comparing boots. Run a fresh comparison.');
+  return {data:{...compareBootSamples(left,right,request.metric,request.start,request.end),revision:before.commit_revision,epoch:before.retention_epoch},error:null};
+ },[id,request]);
+ const result=comparison.data;
+ const change=(fn:()=>void)=>{fn();setRequest(null);setError('');};
+ const valid=!!a&&!!b&&a!==b&&validBootWindow(Number(start),Number(end));
+ return <section aria-label="Firmware comparison" className="stack">
+  <h3>Firmware comparison</h3>
+  <p className="small muted">Compare two retained boot inventories in the same uptime window. Firmware, workload, clients, radio conditions and configuration can differ; these observations do not establish causation. Only retained raw observations are used.</p>
+  <QueryState {...inventory}>{inventory.data&&<>
+   {inventory.data.limited&&<p className="notice warn">Only the newest 30 retained inventory versions are listed. Older boots may not be shown.</p>}
+   {boots.length<2?<p>Two distinct retained boot inventories are required.</p>:<form className="stack" onSubmit={e=>{e.preventDefault();if(valid){setError('');setRequest({a,b,start:Number(start),end:Number(end),metric,run:(request?.run??0)+1});}}}>
+    <label>Baseline boot <select aria-label="Baseline boot" value={a} onChange={e=>change(()=>setA(e.target.value))}><option value="">Choose a boot</option>{boots.map(x=><option key={x.boot_id} value={x.boot_id}>{x.version??'Unknown firmware'} · {x.revision??'Unknown revision'} · {x.boot_id.slice(0,8)}</option>)}</select></label>
+    <label>Comparison boot <select aria-label="Comparison boot" value={b} onChange={e=>change(()=>setB(e.target.value))}><option value="">Choose a boot</option>{boots.map(x=><option key={x.boot_id} value={x.boot_id}>{x.version??'Unknown firmware'} · {x.revision??'Unknown revision'} · {x.boot_id.slice(0,8)}</option>)}</select></label>
+    <div className="two-col"><label>Start uptime (s)<Input type="number" min={0} max={10000000000} step={1} required value={start} onChange={e=>change(()=>setStart(e.target.value))}/></label><label>End uptime (s), exclusive<Input type="number" min={1} max={10000000000} step={1} required value={end} onChange={e=>change(()=>setEnd(e.target.value))}/></label></div>
+    <label>Comparison metric <select aria-label="Comparison metric" value={metric} onChange={e=>change(()=>setMetric(e.target.value as BootMetric))}>{Object.entries(bootMetrics).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}</select></label>
+    <p className="small muted">One-hour maximum window; up to 500 retained samples per boot, one metric per comparison. Larger results are refused rather than silently truncated.</p>
+    <Button type="submit" disabled={!valid||!!request&&comparison.loading}>Compare boots</Button>
+   </form>}
+  </>}</QueryState>
+  {request&&<QueryState {...comparison}>{result&&<>
+   <p>{result.points.length} of {result.possibleBins} one-minute uptime bins contain numeric observations in both boots. Baseline: {result.aRows} retained samples, {result.aOmitted} missing/invalid, {result.aAmbiguous} ambiguous same-time samples excluded. Comparison: {result.bRows} retained samples, {result.bOmitted} missing/invalid, {result.bAmbiguous} ambiguous samples excluded.</p>
+   {!result.points.length?<p>No overlapping numeric uptime bins; try another retained window.</p>:<>
+    <p className="small muted">Each bin is an arithmetic sample mean; summary gives equal weight to matched bins. {request.metric==='download'||request.metric==='upload'?'Interval rates are approximate numeric conversions of exact byte strings, assigned by interval end; not exact totals.':''} Missing bins are excluded, not zero.</p>
+    <div className="two-col">{(['a','b'] as const).map(k=><div className="card" key={k}><strong>{k==='a'?'Baseline':'Comparison'} mean</strong><h4>{fmt(result[k]?.mean)} {bootMetrics[request.metric].unit}</h4><p>Min {fmt(result[k]?.min)} · max {fmt(result[k]?.max)}</p></div>)}</div>
+    <svg viewBox="0 0 640 180" style={{width:'100%',maxHeight:'15rem'}} role="img" aria-label="Matched uptime bin comparison chart">{result.points.map(p=>{
+      const min=Math.min(0,...result.points.flatMap(x=>[x.a,x.b])),max=Math.max(1,...result.points.flatMap(x=>[x.a,x.b]));
+      const x=12+(p.start_s-request.start)/(request.end-request.start)*616;
+      const y=(n:number)=>168-156*(n-min)/(max-min);
+      return <g key={p.start_s}><line x1={x} x2={x} y1={y(p.a)} y2={y(p.b)} stroke="currentColor" opacity=".3"/><circle cx={x-2} cy={y(p.a)} r="4" fill="var(--chart-primary)"/><rect x={x+1} y={y(p.b)-3} width="6" height="6" fill="var(--chart-secondary,var(--chart-primary))"/></g>;
+    })}</svg>
+    <p className="small muted">Circles: baseline. Squares: comparison. Exact plotted bin means and sample counts below.</p>
+    <div role="region" tabIndex={0} aria-label="Matched uptime bins scroll area" style={{overflowX:'auto'}}><table><caption>Matched uptime bins ({bootMetrics[request.metric].unit})</caption><thead><tr>{['Uptime (s)','Baseline mean','Baseline samples','Comparison mean','Comparison samples'].map(x=><th key={x} scope="col">{x}</th>)}</tr></thead><tbody>{result.points.map(p=><tr key={p.start_s}><td>{p.start_s}–{p.end_s}</td><td>{fmt(p.a)}</td><td>{p.a_count}</td><td>{fmt(p.b)}</td><td>{p.b_count}</td></tr>)}</tbody></table></div>
+    <div role="group" aria-label="Export matched uptime comparison">{(['json','csv'] as const).map(format=><Button key={format} disabled={comparison.refreshing||!!comparison.refreshError} onClick={()=>{try{
+     downloadV2Export({device:id,kind:'firmware-comparison',timezone:'UTC',metadata:{baseline:boots.find(x=>x.boot_id===request.a),comparison:boots.find(x=>x.boot_id===request.b),metric:request.metric,unit:bootMetrics[request.metric].unit,start_uptime_s:request.start,end_uptime_s:request.end,revision:result.revision,retention_epoch:result.epoch,matched_bins:result.points.length,possible_bins:result.possibleBins,scope:'matched retained one-minute bins only; equal-weight sample means; not causal evidence'}},result.points,format);setError('');
+    }catch(e){setError(actionError(e));}}}>Export comparison {format.toUpperCase()}</Button>)}</div>
+   </>}
+  </>}</QueryState>}
+  {error&&<p role="alert">{error}</p>}
+ </section>;
+}

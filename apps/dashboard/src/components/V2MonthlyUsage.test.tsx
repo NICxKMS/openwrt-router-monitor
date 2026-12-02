@@ -4,6 +4,8 @@ import {afterEach,describe,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
 import {V2MonthlyUsage,decimalGB,reportedHours} from './V2MonthlyUsage';
 import {ownerApi} from '../lib/client';
+import {downloadV2Export} from '../lib/v2-export';
+vi.mock('../lib/v2-export',()=>({downloadV2Export:vi.fn()}));
 vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
 const device='00000000-0000-4000-8000-000000000001';
 const usage={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:'10000000',tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null}};
@@ -104,4 +106,30 @@ it('retains rejected billing draft and original revision',async()=>{
  fireEvent.change(screen.getByLabelText('Billing timezone'),{target:{value:'Asia/Kolkata'}});
  fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
  await waitFor(()=>expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/'+device+'/billing-policy',{expected_revision:'1',start_day:15,timezone:'Asia/Kolkata'},'PUT'));
+});
+it('exports only the selected ledger and exact comparison values without another request',async()=>{
+ const exact={...usage,rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0',rx_possible_additional:null,tx_reported_interval_ms:'0',unallocated_all_retained:{rx_bytes:null,tx_bytes:'0'}};
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const scope=new URLSearchParams(path.split('?')[1]).get('scope')??'combined';
+  return {...summary('calendar_month'),scope,policy_revision:'9007199254740993',current:exact};
+ });
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText(/2026-11-01 → 2026-12-01/);
+ fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan'));
+ await waitFor(()=>expect((screen.getByRole('button',{name:'Export usage JSON'}) as HTMLButtonElement).disabled).toBe(false));
+ const reads=vi.mocked(ownerApi).mock.calls.length;
+ fireEvent.click(screen.getByRole('button',{name:'Export usage JSON'}));
+ const [scope,rows,format]=vi.mocked(downloadV2Export).mock.calls[0];
+ expect(scope).toMatchObject({device,timezone:'UTC',kind:'usage-usbwan-calendar_month',metadata:{scope:'usbwan',calendar_timezone:'Asia/Kolkata',policy_revision:'9007199254740993'}});
+ expect(rows).toEqual([{period:'selected',start_date:'2026-11-01',end_date:'2026-12-01',start_at:'2026-10-31T18:30:00Z',end_at:'2026-11-30T18:30:00Z',...exact},{period:'previous',start_date:'2026-10-01',end_date:'2026-11-01',...usage}]);
+ expect(format).toBe('json');expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
+ fireEvent.click(screen.getByRole('button',{name:'Edit billing settings'}));
+ expect((screen.getByRole('button',{name:'Export usage JSON'}) as HTMLButtonElement).disabled).toBe(true);
+});
+it('refuses a mismatched mode rather than displaying or exporting another period',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue(summary('billing_cycle'));
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('Unexpected usage mode or traffic ledger scope');
+ expect(screen.queryByRole('button',{name:'Export usage JSON'})).toBeNull();
 });

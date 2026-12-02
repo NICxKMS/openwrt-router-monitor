@@ -88,7 +88,7 @@ begin
   window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=p_device;
  end if;
  update monitor_v2.credentials set registration_count=case when registration_day=today then registration_count+1 else 1 end,registration_day=today where device_id=p_device;
- insert into monitor_v2.boot_anchors values(p_device,p_boot,ts-p_uptime_ms*interval '1 millisecond') on conflict do nothing;
+ insert into monitor_v2.boot_anchors(device_id,boot_id,estimated_boot_at) values(p_device,p_boot,ts-p_uptime_ms*interval '1 millisecond') on conflict do nothing;
  insert into monitor_v2.producers(device_id,boot_id,producer_id) values(p_device,p_boot,p_producer) returning id into pk;
  if active_boot is distinct from p_boot then
   delete from monitor_v2.collector_latest where device_id=p_device;
@@ -189,8 +189,8 @@ begin
     when 2 then jsonb_build_object('mem_total_kb',o.mem_total_kb,'mem_available_kb',o.mem_available_kb)
     when 3 then jsonb_build_object('rx_bytes_delta',o.rx_bytes_delta::text,'tx_bytes_delta',o.tx_bytes_delta::text)
     when 5 then jsonb_build_object('temp_c',o.temp_c) end,
-   b.items->o.detail_offset->'detail'
-  from monitor_v2.observations o left join monitor_v2.observation_blocks b on b.id=o.block_key
+   b.items->o.detail_offset
+  from monitor_v2.observations o left join monitor_v2.observation_blocks b on b.id=o.receipt_key and o.detail_offset is not null
   where o.receipt_key=p_commit and o.stream_id<=17
   order by o.stream_id,o.source_ms desc,o.seq desc
   on conflict(device_id,stream_id) do update set

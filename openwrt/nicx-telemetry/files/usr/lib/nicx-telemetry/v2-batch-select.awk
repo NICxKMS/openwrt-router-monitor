@@ -2,17 +2,22 @@
 # Inputs: validated registry file and spool paths, ordered by global sequence.
 # Reserve accounting and critical data first, then one oldest eligible point
 # per other stream before filling the remaining budget in priority order.
-function take(i,    path,line,body,cost,rc,copy,s){
+function take(i,    path,line,body,cost,rc,copy,s,oversize){
     s=stream[i];path=paths[i]
-    if(chosen[i]||blocked[s]||used[s]>=caps[s]||n>=item_limit)return
+    if(chosen[i]||discarded[i]||blocked[s]||used[s]>=caps[s]||n>=item_limit)return
     body="";cost=0
     while((rc=getline line < path)>0){
         cost+=length(line)+1;copy=line;cost+=gsub(/[:,]/,"",copy)
-        if(cost>maxbytes[s]||cost+total+4>80000){blocked[s]=1;break}
+        if(cost>maxbytes[s]){oversize=1;break}
+        if(cost+total+4>80000){blocked[s]=1;break}
         body=body line "\n"
     }
     close(path)
-    if(rc<0||(!blocked[s]&&body=="")){bad=1;return}
+    if(rc<0){bad=1;return}
+    # An impossible item must not block every later item of its stream.
+    # Journal the discard in the caller before publishing the new batch.
+    if(oversize){print path >> discardfile;discarded[i]=1;discards++;return}
+    if(!blocked[s]&&body==""){bad=1;return}
     if(blocked[s])return
     printf "%s%s",(n?",":""),body >> bodyfile
     print names[i] >> selected
@@ -41,6 +46,7 @@ BEGIN{
     split("k n o",order," ")
     for(j=1;j<=3&&!bad;j++)for(i=1;i<=size&&!bad;i++)if(priority[i]==order[j])take(i)
     if(n&&(close(bodyfile)!=0||close(selected)!=0))bad=1
+    if(discards&&close(discardfile)!=0)bad=1
     if(bad)exit 1
     print n+0
 }

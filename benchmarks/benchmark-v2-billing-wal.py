@@ -38,19 +38,19 @@ def run(minutes=360):
             lines = []
             for minute in range(minutes):
                 lines.append('begin;')
-                for s in scopes:
-                    for i in range(6):
-                        start=(minute*6+i)*10000
-                        end=start+10000
-                        rx,tx=(3000,900) if s=='combined' else ((2000,600) if s=='wan' else (1000,300))
-                        lines.append("select monitor_v2.account_traffic('%s','%s',%d,%d,%d,%d,'%s'::timestamptz+%d*interval '1 millisecond','%s'::timestamptz+%d*interval '1 millisecond',now(),'%s');" % (device,boot,start,end,rx,tx,anchor,start,anchor,end,s))
+                for i in range(6):
+                    start=(minute*6+i)*10000
+                    end=start+10000
+                    values={s:dict(rx_bytes_delta=3000 if s=='combined' else 2000 if s=='wan' else 1000,
+                                   tx_bytes_delta=900 if s=='combined' else 600 if s=='wan' else 300) for s in scopes}
+                    lines.append("select monitor_v2.account_traffic_scopes('%s','%s',%d,%d,'%s'::jsonb,'%s'::timestamptz+%d*interval '1 millisecond','%s'::timestamptz+%d*interval '1 millisecond',now());" % (device,boot,start,end,json.dumps(values),anchor,start,anchor,end))
                 lines.append('commit;')
             start_time=time.monotonic()
             subprocess.run(h.command,input='set role service_role;\n'+'\n'.join(lines),text=True,env=h.env,stdout=subprocess.DEVNULL,check=True,timeout=180)
             elapsed=time.monotonic()-start_time
             wal=int(h.sql("select pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'%s')::bigint" % before))
             def allocation():
-                return int(h.sql("select pg_total_relation_size('monitor_v2.traffic_buckets')+pg_total_relation_size('monitor_v2.traffic_boundary')+pg_total_relation_size('monitor_v2.traffic_unallocated')"))
+                return int(h.sql("select pg_total_relation_size('monitor_v2.traffic_bucket_sets')+pg_total_relation_size('monitor_v2.traffic_boundary')+pg_total_relation_size('monitor_v2.traffic_unallocated')"))
             pre=allocation()
             rows=json.loads(h.sql("select coalesce(jsonb_object_agg(scope,jsonb_build_object('rows',rows,'rx',rx,'tx',tx,'coverage_ms',coverage_ms)),'{}'::jsonb) from (select scope,count(*) rows,sum(rx_bytes) rx,sum(tx_bytes) tx,sum(rx_covered_ms) coverage_ms from monitor_v2.traffic_buckets where device_id='%s' group by scope) s" % device))
             assert set(rows)==set(scopes),(rows,scopes)
@@ -58,10 +58,10 @@ def run(minutes=360):
                 expected=3000 if scope=='combined' else (2000 if scope=='wan' else 1000)
                 assert int(values['rx'])==minutes*6*expected,rows
                 assert int(values['coverage_ms'])==minutes*60000,rows
-            h.sql("vacuum (analyze) monitor_v2.traffic_buckets",role=False)
+            h.sql("vacuum (analyze) monitor_v2.traffic_bucket_sets",role=False)
             post=allocation()
-            print(json.dumps(dict(scopes=scopes,minutes=minutes,transactions=minutes,interval_calls=minutes*6*len(scopes),elapsed_s=round(elapsed,3),wal_bytes=wal,allocated_before_vacuum=pre,allocated_after_vacuum=post,rows=rows)),flush=True)
-            h.sql("truncate monitor_v2.traffic_buckets,monitor_v2.traffic_boundary,monitor_v2.traffic_unallocated",role=False)
+            print(json.dumps(dict(scopes=scopes,minutes=minutes,transactions=minutes,interval_calls=minutes*6,logical_scope_updates=minutes*6*len(scopes),elapsed_s=round(elapsed,3),wal_bytes=wal,allocated_before_vacuum=pre,allocated_after_vacuum=post,rows=rows)),flush=True)
+            h.sql("truncate monitor_v2.traffic_bucket_sets,monitor_v2.traffic_boundary,monitor_v2.traffic_unallocated",role=False)
     finally:
         Harness.doClassCleanups()
 

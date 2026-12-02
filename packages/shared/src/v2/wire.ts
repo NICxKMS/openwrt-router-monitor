@@ -31,13 +31,14 @@ export const observationSchema=z.union([
  typed({...base,stream:z.literal('temperature'),values:typed({temp_c:z.number().min(-100).max(200).nullable()}),detail}),
  typed({...base,stream:z.enum(extraStreams),detail:jsonObject}),
  typed({...base,stream:z.literal('structural'),detail:typed({kind:z.enum(structuralKinds),payload:jsonObject})}),
- typed({...base,stream:z.literal('logs'),detail:typed(logFields)}),
+ typed({...base,stream:z.literal('logs'),detail:typed({...logFields,severity:z.number().int().min(4).max(7)})}),
  typed({...base,stream:z.literal('critical'),detail:typed({...logFields,severity:z.number().int().min(0).max(3)})}),
  typed({...base,stream:z.literal('diagnostics'),detail:typed({kind:z.enum(['system','ppe','edma']),request_id:z.uuid(),snapshot:jsonObject})}),
 ]).superRefine((item,ctx)=>{
  const fail=(message:string)=>ctx.addIssue({code:'custom',message});
  if(item.interval_start_ms!==null&&item.interval_start_ms>=item.source_ms)fail('Invalid observation interval');
  if(item.stream in allStreams && !(item.stream in streams) && (item.status!=='valid'||item.interval_start_ms!==null))fail('Events require a valid instantaneous observation');
+ if((item.stream==='logs'||item.stream==='critical')&&item.detail.first_at&&item.detail.last_at&&Date.parse(item.detail.first_at)>Date.parse(item.detail.last_at))fail('Invalid log timestamp order');
  if((item.stream==='logs'||item.stream==='critical')&&item.detail.message_omitted&&item.detail.message!=='[message omitted: byte budget]')fail('Invalid log omission marker');
  if(item.stream==='diagnostics'&&!validateDiagnosticSnapshot(item.detail.kind,item.detail.snapshot))fail('Invalid diagnostic snapshot');
  if(!validateCoreDetail(item.stream,item.detail))fail('Invalid core detail');

@@ -2,11 +2,24 @@ import {collectorDetails,coreDetails,structuralDetails} from '@nicx/shared/v2/co
 import {V2Coverage} from './V2Coverage';
 
 const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):typeof v==='boolean'?v?'Yes':'No':String(v);
+function RawText({detail}:{detail:unknown}){
+ return <pre tabIndex={0} role="region" aria-label="Raw retained detail scroll area" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre>;
+}
 function Raw({detail}:{detail:unknown}){
- return <details><summary>Raw retained detail</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre></details>;
+ return <details><summary>Raw retained detail</summary><RawText detail={detail}/></details>;
 }
 function Table({caption,columns,rows}:{caption:string;columns:string[];rows:unknown[][]}){
  return <div role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table><caption>{caption}</caption><thead><tr>{columns.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=>j===0?<th key={j} scope="row">{fmt(v)}</th>:<td key={j}>{fmt(v)}</td>)}</tr>)}</tbody></table></div>;
+}
+// Small snapshot charts reuse already loaded, schema-validated detail.
+function Bars({label,rows,max,unit}:{label:string;rows:{name:string;value:number|null|undefined}[];max?:number;unit:string}){
+ const valid=rows.filter(r=>typeof r.value==='number'&&Number.isFinite(r.value)&&r.value>=0);
+ if(!valid.length)return <p>No numeric measurements reported for {label.toLowerCase()}.</p>;
+ const limit=Math.max(max??0,...valid.map(r=>r.value!),1);
+ return <section aria-label={label} className="stack"><h4>{label}</h4>{rows.map(r=><div key={r.name}>
+  <span>{r.name}: {fmt(r.value)}{r.value!=null?' '+unit:''}</span>
+  {typeof r.value==='number'&&Number.isFinite(r.value)&&r.value>=0&&<div aria-hidden="true" style={{height:8,background:'var(--surface-2)',border:'1px solid var(--muted)',borderRadius:4,overflow:'hidden'}}><div style={{height:'100%',background:'var(--chart-primary)',width:Math.min(100,100*r.value/limit)+'%'}}/></div>}
+ </div>)}</section>;
 }
 export function V2StructuralDetail({kind,payload}:{kind:string;payload:unknown}){
  if(kind==='package_dependencies'){
@@ -30,7 +43,7 @@ export function V2StructuralDetail({kind,payload}:{kind:string;payload:unknown})
  }
  if(kind==='cadence'){
   const r=structuralDetails.cadence.safeParse(payload);
-  if(r.success)return <div className="stack"><p>Router policy revision {r.data.revision}. Zero points means interval scheduling.</p><Table caption="Reported sampling and publication policy" columns={['Stream','Sample (s)','Publish (s)','Points per window']} rows={Object.entries(r.data.streams).map(([k,v])=>[k.replaceAll('_',' '),v.sample_ms/1000,v.publish_ms/1000,v.points])}/><Raw detail={payload}/></div>;
+  if(r.success)return <div className="stack"><p>Router policy revision {r.data.revision}. Reported applied policy, not observed collection frequency. Missing streams are not assumed active or disabled. Count-mode spacing is a nominal average; actual intervals may vary due to missed slots, failure or deferral.</p><Table caption="Reported sampling and publication policy" columns={['Stream','Mode','Nominal spacing (s)','Publish (s)','Points per window']} rows={Object.entries(r.data.streams).map(([k,v])=>[k.replaceAll('_',' '),v.points>0?'Count':'Interval',v.points>0?v.publish_ms/1000/v.points:v.sample_ms/1000,v.publish_ms/1000,v.points>0?v.points:null])}/><Raw detail={payload}/></div>;
  }
  if(kind==='timezone'){
   const r=structuralDetails.timezone.safeParse(payload);
@@ -48,14 +61,14 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
   const r=coreDetails.cpu.safeParse(detail);
   if(r.success&&'cpu' in r.data){const c=r.data.cpu;return <div className="stack">
    <p>{Object.keys(c.cores).length} of {c.observed_cores} cores reported. Sampling window: {fmt(c.window_s)} seconds.</p>
-   <Table caption="CPU utilization by core (%)" columns={['Core','Busy']} rows={Object.entries(c.cores)}/>
+   <Bars label="Core busy snapshot" unit="%" max={100} rows={Object.entries(c.cores).map(([name,value])=>({name,value}))}/><Table caption="CPU utilization by core (%)" columns={['Core','Busy']} rows={Object.entries(c.cores)}/>
    <Table caption="Aggregate CPU time distribution (%)" columns={['Mode','Share']} rows={Object.entries(c.modes)}/>
-   <Table caption="CPU scheduler counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.scheduler)}/>
+   <Table caption="Per-core CPU time modes (%)" columns={['Core','User','Nice','System','Idle','I/O wait','IRQ','Softirq','Steal','Guest','Guest nice']} rows={Object.entries(c.core_modes).map(([name,values])=>[name,...values])}/><Table caption="CPU scheduler counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.scheduler)}/>
    <Raw detail={detail}/></div>;}
  }
  if(stream==='memory'){
   const r=coreDetails.memory.safeParse(detail);
-  if(r.success){const m=r.data;return <div className="stack"><Table caption="Reported memory gauges (KiB)" columns={['Metric','Value']} rows={ [['Total',m.mem_total_kb],['Available',m.mem_available_kb],['Free',m.mem_free_kb],['Cached',m.cached_kb],['Slab',m.slab_kb],['Reclaimable slab',m.sreclaimable_kb],['Unreclaimable slab',m.sunreclaim_kb]]}/><p>These gauges overlap; do not add them to estimate total usage.</p><Raw detail={detail}/></div>;}
+  if(r.success){const m=r.data;return <div className="stack"><Table caption="Reported memory gauges (KiB)" columns={['Metric','Value']} rows={ [['Total',m.mem_total_kb],['Available',m.mem_available_kb],['Free',m.mem_free_kb],['Cached',m.cached_kb],['Slab',m.slab_kb],['Reclaimable slab',m.sreclaimable_kb],['Unreclaimable slab',m.sunreclaim_kb]]}/><p>These gauges overlap; do not add them to estimate total usage.</p>{m.mem_total_kb!=null&&m.mem_available_kb!=null&&m.mem_total_kb>0&&m.mem_available_kb<=m.mem_total_kb&&<Bars label="Memory usage estimate" max={m.mem_total_kb} unit="KiB" rows={[{name:'Available',value:m.mem_available_kb},{name:'Total minus available',value:m.mem_total_kb-m.mem_available_kb}]}/>}<Raw detail={detail}/></div>;}
  }
  if(stream==='traffic'){
   const r=coreDetails.traffic.safeParse(detail);
@@ -70,10 +83,11 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
   if(r.success){
    const w=r.data.wifi;
    return <div className="stack">{!w.available?<p>Wi-Fi source unavailable.</p>:<>
-    <Table caption="Wireless interfaces" columns={['Interface','Stations','Signal (dBm)','Frequency (MHz)','Channel busy (%)']} rows={w.radios.map(x=>[x.name,x.stations_available?x.stations:null,x.signal_avg_dbm,x.frequency,x.survey.interval_busy_pct])}/>
-    {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption="Pseudonymous clients (reported subset)" columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)']} rows={x.clients.map(c=>[c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}</section>)}
+    <Table caption="Wireless interfaces" columns={['Interface','Stations','Signal samples','Signal (dBm)','Frequency (MHz)','Width (MHz)','Channel busy (%)','Survey window (s)','Noise (dBm)']} rows={w.radios.map(x=>[x.name,x.stations_available?x.stations:null,x.signal_samples,x.signal_avg_dbm,x.frequency,x.width_mhz,x.survey.interval_busy_pct,x.survey.window_s,x.survey.noise_dbm])}/>
+    <Bars label="Reported channel utilization" unit="%" max={100} rows={w.radios.map(x=>({name:x.name,value:x.survey.interval_busy_pct}))}/>
+    {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption={x.name+' pseudonymous clients (reported subset)'} columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)','Rx PHY','Tx PHY','Connected (s)','Rx total (B)','Tx total (B)','Retries','Failed','Interval (s)','Rx Δ (B)','Tx Δ (B)','Retries Δ','Failed Δ']} rows={x.clients.map(c=>[c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps,c.rx_phy,c.tx_phy,c.connected_s,c.rx_bytes,c.tx_bytes,c.tx_retries,c.tx_failed,c.interval_s,c.rx_bytes_delta,c.tx_bytes_delta,c.tx_retries_delta,c.tx_failed_delta])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}</section>)}
     {w.client_detail_omitted&&<p className="notice warn">Client detail omitted to fit the observation byte budget. Radio summaries and known station counts are retained.</p>}
-    {w.interfaces_complete===false&&<p>Interface list was truncated.</p>}
+    {w.interfaces_complete===false&&<p>Interface list was truncated.</p>}<p>Country: {fmt(w.country)} · PHY details: {fmt(w.phy_detail_reported)} of limit {fmt(w.phy_detail_limit)}. Client rows are a bounded pseudonymous subset, not complete history.</p>
    </>}<Raw detail={detail}/></div>;
   }
  }
@@ -81,7 +95,7 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
   const r=collectorDetails.connectivity.safeParse(detail);
   if(r.success){
    const c=r.data.connectivity;
-   return <div className="stack">{c.reason?<p>Optional probes disabled.</p>:<Table caption="Connectivity probes (not proof of internet availability)" columns={['Probe','Reachability','Latency (ms)','Loss (%)','Jitter (ms)']} rows={(['ipv4','ipv6','gateway','dns'] as const).map(k=>{const p=c[k];return [k,!p?.available?'Not reported':p.reachable?'Reachable':'Unreachable',p?.latency_ms,p?.loss_pct,p?.jitter_ms];})}/>}<Raw detail={detail}/></div>;
+   return <div className="stack">{c.reason?<p>Optional probes disabled.</p>:<Table caption="Connectivity probes (not proof of internet availability)" columns={['Probe','Reachability','Latency (ms)','Loss (%)','Jitter (ms)']} rows={(['ipv4','ipv6','gateway','dns'] as const).map(k=>{const p=c[k];return [k,!p?.available?'Not reported':p.reachable?'Reachable':'Unreachable',p?.latency_ms,p?.loss_pct,p?.jitter_ms];})}/>}<Table caption="Probe sample quality" columns={['Probe','Sent','Received','Source uptime (s)','Reason']} rows={(['ipv4','ipv6','gateway','dns'] as const).filter(k=>c[k]).map(k=>[k,c[k]?.packets_sent,c[k]?.packets_received,c[k]?.observation_uptime_s,c[k]?.reason])}/><Raw detail={detail}/></div>;
   }
  }
  if(stream==='process_cpu'){
@@ -100,42 +114,43 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
  }
  if(stream==='sqm'){
   const r=collectorDetails.sqm.safeParse(detail);
-  if(r.success)return <div className="stack">{r.data.qdiscs===null?<p>Queue measurements unavailable ({r.data.qdisc_status}).</p>:r.data.qdiscs.length===0?<p>No supported shapers reported.</p>:<Table caption="Kernel queue disciplines" columns={['Interface','Discipline','Rate (bit/s)','Rate mode','Backlog (B)','Drops','Peak tin delay (ms)']} rows={r.data.qdiscs.map(q=>[q.interface,q.kind,q.bandwidth_bps,q.rate_mode,q.backlog_bytes,q.drops,q.max_tin_peak_delay_ms])}/>}<Raw detail={detail}/></div>;
+  if(r.success)return <div className="stack">{r.data.qdiscs===null?<p>Queue measurements unavailable ({r.data.qdisc_status}).</p>:r.data.qdiscs.length===0?<p>No supported shapers reported.</p>:<Table caption="Kernel queue disciplines" columns={['Interface','Discipline','Handle','Attachment','Rate (bit/s)','Rate mode','Capacity estimate (bit/s)','Backlog (B)','Backlog packets','Bytes','Packets','Drops','Overlimits','Requeues','ECN marks','Average tin delay (ms)','Peak tin delay (ms)']} rows={r.data.qdiscs.map(q=>[q.interface,q.kind,q.handle,q.attachment,q.bandwidth_bps,q.rate_mode,q.capacity_estimate_bps,q.backlog_bytes,q.backlog_packets,q.bytes,q.packets,q.drops,q.overlimits,q.requeues,q.ecn_marks,q.max_tin_avg_delay_ms,q.max_tin_peak_delay_ms])}/>}<Raw detail={detail}/></div>;
  }
  if(stream==='cake_tins'){
   const r=collectorDetails.cake_tins.safeParse(detail);
   if(r.success){const t=r.data.cake_tins;return <div className="stack">{!t?<p>CAKE tin detail unavailable.</p>:<>
    <p>{t.reported_count} of {t.queue_count} queues reported.</p>
-   {t.queues.map((q,i)=><Table key={i} caption={q.interface+' CAKE '+q.handle} columns={['Tin','Bytes','Drops','ECN marks','Average delay (ms)','Peak delay (ms)']} rows={q.tins.map(t=>[t.name,t.bytes,t.drops,t.ecn_marks,t.avg_delay_ms,t.peak_delay_ms])}/>)}
+   {t.queues.map((q,i)=><Table key={i} caption={q.interface+' CAKE '+q.handle} columns={['Tin','Bytes','Packets','Drops','ECN marks','Average delay (ms)','Peak delay (ms)']} rows={q.tins.map(t=>[t.name,t.bytes,t.packets,t.drops,t.ecn_marks,t.avg_delay_ms,t.peak_delay_ms])}/>)}
   </>}<Raw detail={detail}/></div>;}
  }
  if(stream==='routing'){
   const r=collectorDetails.routing.safeParse(detail);
   if(r.success){const {routing_status:v,link_errors:l}=r.data;return <div className="stack"><p>{v.status==='observed'?v.rows.length+' of '+v.total_interfaces+' interface candidates reported.':'Routing query unavailable.'} Default route flags are not packet-routing decisions.</p>
-   {v.rows.length>0&&<Table caption="Uplink and tunnel state" columns={['Interface','Protocol','Up','Default IPv4','Default IPv6','Recent peers','Handshake age (s)']} rows={v.rows.map(x=>[x.interface,x.protocol,x.up,x.default_ipv4,x.default_ipv6,x.peers_recent_handshake,x.youngest_handshake_age_s])}/>}
-   {l?.rows?.length?<Table caption="Cumulative link error counters" columns={['Interface','Rx errors','Tx errors','Rx drops','Tx drops','Carrier','Speed (Mbps)']} rows={l.rows.map(x=>[x.interface,x.rx_errors,x.tx_errors,x.rx_dropped,x.tx_dropped,x.carrier,x.speed_mbps])}/>:<p>Link error detail not reported.</p>}<Raw detail={detail}/></div>;}
+   {v.rows.length>0&&<Table caption="Uplink and tunnel state" columns={['Interface','Protocol','Up','Pending','Available','Uptime (s)','Device','Default IPv4','Default IPv6','Handshake status','Peers','Ever handshaken','Never handshaken','Recent peers','Handshake age (s)']} rows={v.rows.map(x=>[x.interface,x.protocol,x.up,x.pending,x.available,x.uptime_s,x.device,x.default_ipv4,x.default_ipv6,x.handshake_status,x.peers,x.peers_ever_handshaken,x.peers_never_handshaken,x.peers_recent_handshake,x.youngest_handshake_age_s])}/>}
+   {l?.rows?.length?<Table caption="Cumulative link error counters" columns={['Interface','Rx errors','Tx errors','Rx drops','Tx drops','Rx FIFO','Tx FIFO','Collisions','Tx carrier errors','Ethernet','Carrier','Speed (Mbps)','Duplex']} rows={l.rows.map(x=>[x.interface,x.rx_errors,x.tx_errors,x.rx_dropped,x.tx_dropped,x.rx_fifo,x.tx_fifo,x.collisions,x.tx_carrier_errors,x.device_backed_ethernet,x.carrier,x.speed_mbps,x.duplex])}/>:<p>{r.data.link_errors_omitted?'Link error detail omitted by payload budget.':'Link error detail not reported.'}</p>}<Raw detail={detail}/></div>;}
  }
  if(stream==='services'){
   const r=collectorDetails.services.safeParse(detail);
   if(r.success){const a=r.data.adguard_stats;return <div className="stack"><Table caption="Service checks" columns={['Service','Reported active']} rows={Object.entries(r.data.services)}/>
    <p>Firewall: {r.data.service_checks.firewall}. Adblock: {r.data.service_checks['adblock-fast']}.</p>
-   {a&&<><p>AdGuard Home statistics: {a.status}</p>{a.status==='observed'&&<Table caption="Aggregate DNS statistics (requested one-hour window)" columns={['Metric','Value']} rows={ [['Queries',a.queries],['Blocked',a.blocked_filtering],['Blocked (%)',a.blocked_pct],['Processing (ms)',a.average_processing_ms]]}/>}</>}
+   {r.data.adguard_stats_omitted&&<p>DNS statistics omitted by payload budget.</p>}{a&&<><p>AdGuard Home statistics: {a.status}</p>{a.status==='observed'&&<Table caption="Aggregate DNS statistics (requested one-hour window)" columns={['Metric','Value']} rows={ [['Queries',a.queries],['Blocked',a.blocked_filtering],['Blocked (%)',a.blocked_pct],['Processing (ms)',a.average_processing_ms]]}/>}</>}
    <Raw detail={detail}/></div>;}
  }
  if(stream==='process_memory'){
   const r=collectorDetails.process_memory.safeParse(detail);
   if(r.success){const a=r.data.process_accounting;return <div className="stack">{'reason' in a?<p>Process memory scan unavailable.</p>:<>
    <p>{a.scanned} of {a.observed} observed tasks scanned; PSS measured for {a.pss_measured}. RSS can double-count shared pages.</p>
-   <Table caption="Reported process and service groups (KiB)" columns={['Group','Package','Tasks','PSS measured','RSS','PSS']} rows={r.data.process_groups.map(g=>[g.name,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
-   <p>Omitted group tasks: {fmt(r.data.process_group_omitted_count)}. Group totals include measured children even when member details are truncated.</p>
+   <Bars label="Measured group PSS (reported subset)" unit="KiB" rows={r.data.process_groups.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:g.pss_kb}))}/><Table caption="Reported process and service groups (KiB)" columns={['Group','Package','Tasks','PSS measured','RSS','PSS']} rows={r.data.process_groups.map(g=>[g.name,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
+   <p>Omitted group tasks: {fmt(r.data.process_group_omitted_count)}; omitted RSS {fmt(r.data.process_group_omitted_rss_kb)} KiB, omitted PSS {fmt(r.data.process_group_omitted_pss_kb)} KiB. Group totals include measured children even when member details are truncated.</p>
    {r.data.process_groups.filter(g=>g.members.length>0).map((g,i)=><details key={i}><summary>{g.name} reported members ({g.members.length}/{g.count})</summary><Table caption={g.name+' member memory (KiB)'} columns={['Task','PID','RSS','PSS','USS']} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])}/></details>)}
-   <Table caption="Largest reported individual tasks (KiB)" columns={['Task','PID','RSS','PSS','USS','Swap']} rows={r.data.processes.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb,m.swap_kb])}/>
+   <Table caption="Largest reported individual tasks (KiB)" columns={['Task','PID','RSS','PSS','USS','Anonymous PSS','File PSS','Shared PSS','Swap PSS','Private huge pages','Swap']} rows={r.data.processes.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb,m.pss_anon_kb,m.pss_file_kb,m.pss_shmem_kb,m.swap_pss_kb,m.private_hugetlb_kb,m.swap_kb])}/>
   </>}<Raw detail={detail}/></div>;}
  }
  if(stream==='pressure'){
   const r=collectorDetails.pressure.safeParse(detail);
   if(r.success){const {memory_activity:m,softnet:t}=r.data;return <div className="stack">
    {'reason' in m?<p>Memory activity source unavailable.</p>:<>
+    {m.detail_omitted&&<p className="notice warn">VM and compressed swap detail omitted to fit the observation byte budget; pressure and slab gauges retained.</p>}
     <p>Memory activity window: {fmt(m.window_s)} seconds. Null deltas indicate missing baselines, not zero activity.</p>
     <Table caption="Memory pressure and swap (KiB)" columns={['Metric','Value']} rows={ [['Slab',m.slab.total_kb],['Reclaimable slab',m.slab.reclaimable_kb],['Unreclaimable slab',m.slab.unreclaimable_kb],['Unreclaimable slab change',m.slab.unreclaimable_delta_kb],['Swap total',m.swap.total_kb],['Swap free',m.swap.free_kb]]}/>
     {m.psi.length>0&&<Table caption="Pressure stall information (%)" columns={['Resource','Scope','10 s','60 s','300 s','Interval']} rows={m.psi.map(x=>[x.resource,x.scope,x.avg10,x.avg60,x.avg300,x.interval_pct])}/>}
@@ -144,7 +159,7 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
    </>}
    {!t||'reason' in t?<p>{r.data.softnet_omitted?'Network CPU detail omitted by payload budget.':'Network CPU source unavailable.'}</p>:<>
     <p>Network CPU window: {fmt(t.window_s)} seconds; {t.invalid_rows} invalid and {t.omitted_rows} omitted rows.</p>
-    <Table caption="Per-CPU network processing" columns={['CPU','Processed Δ','Dropped Δ','Time squeeze Δ','RPS Δ','Backlog']} rows={t.cores.map(x=>[x.cpu,x.processed_delta,x.dropped_delta,x.time_squeeze_delta,x.received_rps_delta,x.backlog])}/>
+    <Table caption="Per-CPU network processing" columns={['CPU','Processed Δ','Dropped Δ','Time squeeze Δ','RPS Δ','Flow limit Δ','Backlog','Input queue','Process queue']} rows={t.cores.map(x=>[x.cpu,x.processed_delta,x.dropped_delta,x.time_squeeze_delta,x.received_rps_delta,x.flow_limit_delta,x.backlog,x.input_queue,x.process_queue])}/>
     {t.softirq.length>0&&<Table caption="Network softirq interval counts" columns={['CPU','Rx Δ','Tx Δ']} rows={t.softirq.map(x=>[x.cpu,x.rx_delta,x.tx_delta])}/>}
    </>}<Raw detail={detail}/></div>;}
  }
@@ -152,18 +167,29 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
   const r=collectorDetails.hardware.safeParse(detail);
   if(r.success){const {hardware:h,steering:s,memory:m,conntrack_events:c,cpu_frequency:f}=r.data;return <div className="stack">
    {'irq_cpu_ids' in h?<><p>IRQ window: {fmt(h.irq_window_s)} seconds; {h.irq_omitted} omitted and {h.irq_invalid} invalid rows.</p>
-    <Table caption="Network interrupt interval counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.delta])}/></>:<p>IRQ source unavailable.</p>}
+    <Table caption="Network interrupt interval counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.delta])}/>
+    <details><summary>Cumulative interrupt counters (exact)</summary><Table caption="Cumulative interrupt counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.counts])}/></details></>:<p>IRQ source unavailable.</p>}
    {s&&!s.reason?<><p>{s.queue_files_reported} of {s.queue_files_seen} queue masks reported.</p>
     <Table caption="IRQ affinity (read-only)" columns={['IRQ','Configured CPUs','Effective CPUs']} rows={s.irqs.map(x=>[x.irq,x.smp_affinity_list,x.effective_affinity_list])}/>
     <Table caption="Packet steering masks" columns={['Interface','Queue','RPS mask','XPS mask']} rows={s.queues.map(x=>[x.interface,x.queue,x.rps_cpus,x.xps_cpus])}/>
-   </>:<p>Steering detail not reported.</p>}
+   </>:<p>{r.data.steering_omitted?'Steering detail omitted by payload budget.':'Steering detail not reported.'}</p>}
    {m&&<><Table caption="Memory accounting categories (KiB)" columns={['Category','Measured value']} rows={Object.entries(m.accounting_kb)}/>
-    <p>Counter difference is an accounting residual, not a measured owner or a leak.</p>
+    <p>Counter difference is an accounting residual, not a measured owner or a leak. Page size: {fmt(m.page_kb)} KiB; device-tree RAM: {fmt(m.dt_ram_bytes)} bytes.</p>
+    <details><summary>Detailed kernel memory and allocation</summary>
+     <Table caption="Kernel memory gauges (KiB)" columns={['Gauge','Value']} rows={Object.entries(m.kernel_kb)}/>
+     <Table caption="Memory zones (pages)" columns={['Zone','Free','Min','Low','High','Spanned','Present','Managed']} rows={m.zones.map(z=>[z.zone,z.free,z.min,z.low,z.high,z.spanned,z.present,z.managed])}/>
+     <Table caption="Free block distribution" columns={['Zone','Largest order','Block counts by order (starting at 0)']} rows={m.free_blocks.map(z=>[z.zone,z.largest_order,z.blocks_by_order.join(', ')])}/>
+     {m.reservations?.length?<Table caption="Device-tree reservations (bytes)" columns={['Reservation','Reported bytes','No map','Reusable']} rows={m.reservations.map(z=>[z.name,z.bytes,z.no_map,z.reusable])}/>:<p>Reservations not reported.</p>}
+     {m.allocinfo?.length?<Table caption="Largest reported allocation sites" columns={['Site','Bytes','Allocations']} rows={m.allocinfo.map(z=>[z.name,z.allocated_bytes,z.allocations])}/>:<p>Allocation sites not reported.</p>}
+     <Table caption="Swap gauges (KiB)" columns={['Gauge','Value']} rows={Object.entries(m.swap)}/>
+     <Table caption="Compressed swap (bytes)" columns={['Device','Original','Compressed','Allocated','Limit','Peak']} rows={m.zram.map(z=>[z.name,z.original_bytes,z.compressed_bytes,z.allocated_bytes,z.limit_bytes,z.peak_bytes])}/>
+     <Table caption="Socket accounting (kernel counters; memory in pages where reported)" columns={['Protocol','Counter','Value']} rows={Object.entries(m.sockets).flatMap(([k,v])=>typeof v==='number'?[[k,'used',v]]:Object.entries(v??{}).map(([field,value])=>[k,field,value]))}/>
+    </details>
     {m.slab?.length?<Table caption="Largest reported slab caches (bytes)" columns={['Cache','Allocated','Active objects']} rows={m.slab.map(x=>[x.name,x.allocated_bytes,x.active_object_bytes])}/>:null}
    </>}
    {f?.length?<Table caption="CPU frequency policies (kHz)" columns={['Policy','Current','Minimum','Maximum']} rows={f.map(x=>[x.policy,x.scaling_cur_freq,x.scaling_min_freq,x.scaling_max_freq])}/>:null}
    {c?.complete?<Table caption="Connection-tracking event counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.counters)}/>:<p>Connection-tracking event counters not reported completely.</p>}
-   {r.data.kernel_detail_omitted&&<p>Kernel detail omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
+   {r.data.cpu_softirq&&<Table caption="Cumulative software interrupt counters" columns={['Type','Count']} rows={Object.entries(r.data.cpu_softirq)}/>} {r.data.kernel_detail_omitted&&<p>Kernel detail omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
  }
- return <div className="stack"><p className="small muted">Structured summary unavailable for this retained payload.</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre></div>;
+ return <div className="stack"><p className="small muted">Structured summary unavailable for this retained payload.</p><RawText detail={detail}/></div>;
 }

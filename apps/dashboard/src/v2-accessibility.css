@@ -1,0 +1,60 @@
+/* Keep V2 reflow and focus improvements scoped away from deployed V1. */
+.v2-workspace {
+  max-width: 100rem;
+  margin: auto;
+  padding: 1rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.v2-workspace :where(section, div, form, label, nav) { min-width: 0; }
+.v2-workspace :where(nav, [role="group"]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.v2-workspace .button {
+  white-space: normal;
+  text-align: center;
+  min-height: 44px;
+  min-width: 44px;
+  max-width: 100%;
+  margin-block: 2px;
+  /* Theme changes must not interpolate a low-contrast intermediate color. */
+  transition: none;
+}
+.v2-workspace :where(input:not([type="checkbox"]), select, textarea) { max-width: 100%; min-height: 44px; }
+.v2-workspace label:has(input[type="checkbox"]) {
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  gap: .5rem;
+}
+.v2-workspace input[type="checkbox"] { width: 24px; height: 24px; }
+.v2-workspace :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.v2-workspace [aria-pressed="true"] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.v2-workspace nav [aria-pressed="true"] { text-decoration: underline; text-underline-offset: 3px; }
+.v2-workspace :where(code, pre, td) { overflow-wrap: anywhere; }
+.v2-workspace :where(button, input, select, textarea):not(:disabled) { border-color: var(--muted); }
+.v2-workspace #v2-section-content { scroll-margin-block-start: 1rem; }
+
+.v2-workspace details > summary {
+  min-height: 44px;
+  padding-block: .75rem;
+  cursor: pointer;
+}
+.v2-workspace input:not([type="checkbox"]) {
+  width: 100%;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 9px 12px;
+}

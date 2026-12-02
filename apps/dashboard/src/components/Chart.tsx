@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { prepareTimeline, projectSeries, type SeriesPointMeta } from '../lib/chartSeries';
+import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Button } from './ui/primitives';
 import * as echarts from 'echarts/core';
-import { BarChart, LineChart } from 'echarts/charts';
+import { LineChart } from 'echarts/charts';
 import { DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import type { ECharts } from 'echarts/core';
 import { useMonitor } from '../lib/data';
-import { getSavedZoom, setSavedZoom, subscribeZoomReset } from '../lib/chartZoom';
+import { getSavedZoom, setSavedZoom, subscribeZoomReset, resetChartZoom } from '../lib/chartZoom';
 import { axisTimeLabel, bytes, compactAxisTime, durationShort, fmt, num, rate, timeRangeKey, trafficDelta, observedTrafficDelta, dailyCalendarDays, type Row, type Sample, type TimeRange } from '../lib/model';
 
-echarts.use([LineChart, BarChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
+echarts.use([LineChart, DataZoomComponent, GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent, CanvasRenderer]);
 
 export type ChartMode =
   | 'sqm_rate_comparison'
@@ -75,16 +77,22 @@ export default function Chart({
   const range=metric==='daily_traffic'?undefined:rangeOverride??monitorRange;
   const rangeFrom=range?.from,rangeTo=range?.to;
   const [error, setError] = useState('');
+  const [retryVersion,setRetryVersion]=useState(0);
+  const [zoomWindow,setZoomWindow]=useState({start:0,end:100});
   const chartGroup = group || (compare ? 'compare' : metric === 'daily_traffic' ? 'daily' : 'telemetry');
   const zoomScopeKey = `${device?.id || 'none'}:${range ? timeRangeKey(range) : 'default'}:${chartGroup}`;
   const fullSpanRef = useRef<number>(6 * 3600000);
   const zoneRef = useRef(zone);
+  const zoomCbRef = useRef(onZoomStateChange);
+  useEffect(() => { zoomCbRef.current = onZoomStateChange; }, [onZoomStateChange]);
   useEffect(() => { zoneRef.current = zone; }, [zone]);
 
   useEffect(() => {
     const host = element.current;
     if (!host) return;
     let observer: ResizeObserver | undefined;
+    let resizeFrame=0;
+    let lastWidth=0,lastHeight=0;
     try {
       const chart = echarts.init(host, undefined, { renderer: 'canvas' });
       instance.current = chart;
@@ -94,9 +102,10 @@ export default function Chart({
         const currentOption = chart.getOption?.() as { dataZoom?: Array<{ start?: number; end?: number }> } | undefined;
         const zoom = currentOption?.dataZoom?.[0];
         if (zoom && typeof zoom.start === 'number' && typeof zoom.end === 'number') {
+          setZoomWindow({start:zoom.start,end:zoom.end});
           const isZoomed = zoom.start > 0.5 || zoom.end < 99.5;
           setSavedZoom(zoomScopeKey, isZoomed ? { start: zoom.start, end: zoom.end } : undefined);
-          onZoomStateChange?.(isZoomed, zoomScopeKey);
+          zoomCbRef.current?.(isZoomed, zoomScopeKey);
           const visibleSpan = Math.max(60000, ((zoom.end - zoom.start) / 100) * fullSpanRef.current);
           chart.setOption({
             xAxis: {
@@ -107,15 +116,25 @@ export default function Chart({
           });
         }
       });
-      observer = new ResizeObserver(() => chart.resize());
+      observer = new ResizeObserver(() => {
+        if(resizeFrame)return;
+        resizeFrame=requestAnimationFrame(()=>{
+          resizeFrame=0;
+          const width=host.clientWidth,height=host.clientHeight;
+          if(width>0&&height>0&&(width!==lastWidth||height!==lastHeight)){
+            lastWidth=width;lastHeight=height;chart.resize();
+          }
+        });
+      });
       observer.observe(host);
     } catch {
-      setError('Chart could not load. Refresh to retry.');
+      setError('Chart could not load. Retry this chart.');
     }
     const unsubscribeReset = subscribeZoomReset(zoomScopeKey, () => {
       const chart = instance.current;
       if (!chart) return;
-      onZoomStateChange?.(false, zoomScopeKey);
+      setZoomWindow({start:0,end:100});
+      zoomCbRef.current?.(false, zoomScopeKey);
       chart.setOption({
         dataZoom: [
           { id: 'x-zoom-inside', start: 0, end: 100 },
@@ -131,32 +150,36 @@ export default function Chart({
     return () => {
       unsubscribeReset();
       observer?.disconnect();
+      if(resizeFrame)cancelAnimationFrame(resizeFrame);
       instance.current?.dispose();
       instance.current = null;
     };
-  }, [chartGroup, zoomScopeKey, !!compare, onZoomStateChange]);
+  }, [chartGroup, zoomScopeKey, !!compare,retryVersion]);
 
   useEffect(() => {
     const chart = instance.current;
     if (!chart) return;
-    const dark = theme === 'dark';
-    const palette = {
-      text: dark ? '#a2afc1' : '#53657c',
-      split: dark ? '#2c394b' : '#dce5f0',
-      axisLine: dark ? '#41536a' : '#bbc9db',
-      tooltipBg: dark ? '#141c29' : '#ffffff',
-      tooltipBorder: dark ? '#2c394b' : '#d5dee9',
-      tooltipText: dark ? '#edf2f9' : '#192638',
-      primary: dark ? '#78b5ff' : '#155db5',
-      secondary: dark ? '#f6c56f' : '#945107',
-      tertiary: dark ? '#5bddae' : '#08694b',
-      mutedLine: dark ? '#6e7681' : '#7b818c',
-      areaFill: dark ? 'rgba(120, 181, 255, 0.12)' : 'rgba(21, 93, 181, 0.10)',
+    const styles=getComputedStyle(document.documentElement);
+    const token=(key:string,fallback:string)=>styles.getPropertyValue(key).trim()||fallback;
+    const dark=theme==='dark';
+    const palette={
+      text:token('--muted',dark?'#adb5c4':'#505b6d'),
+      split:token('--border',dark?'#363d4a':'#cbd1dc'),
+      axisLine:token('--chart-axis',dark?'#778195':'#7b8699'),
+      tooltipBg:token('--surface',dark?'#1a1d24':'#ffffff'),
+      tooltipBorder:token('--border',dark?'#363d4a':'#cbd1dc'),
+      tooltipText:token('--text',dark?'#f1f3f7':'#202530'),
+      primary:token('--chart-primary',dark?'#7cb5ff':'#1d5cb5'),
+      secondary:token('--chart-secondary',dark?'#f6ba78':'#a34d12'),
+      tertiary:token('--chart-tertiary',dark?'#c4a5ff':'#7543b4'),
+      mutedLine:token('--chart-muted',dark?'#a0a9b9':'#626e81'),
+      areaFill:token('--chart-fill',dark?'rgba(124,181,255,.10)':'rgba(29,92,181,.09)'),
     };
 
     try {
       const savedZoom = getSavedZoom(zoomScopeKey);
-      onZoomStateChange?.(Boolean(savedZoom && ((savedZoom.start ?? 0) > 0.5 || (savedZoom.end ?? 100) < 99.5)), zoomScopeKey);
+      setZoomWindow(old=>{const start=savedZoom?.start??0,end=savedZoom?.end??100;return old.start===start&&old.end===end?old:{start,end};});
+      zoomCbRef.current?.(Boolean(savedZoom && ((savedZoom.start ?? 0) > 0.5 || (savedZoom.end ?? 100) < 99.5)), zoomScopeKey);
       const isCompare = Boolean(compare);
       const isDaily = metric === 'daily_traffic';
 
@@ -166,7 +189,7 @@ export default function Chart({
       const hasPointsInsideRange =
         Number.isFinite(rangeFromMs) &&
         Number.isFinite(rangeToMs) &&
-        (!timestamps.length || timestamps.some((ts) => ts >= rangeFromMs - 60000 && ts <= rangeToMs + 60000));
+        (!timestamps.length || timestamps.some(x=>x>=rangeFromMs-60000&&x<=rangeToMs+60000));
       const hasValidRangeBounds = !isCompare && !isDaily && hasPointsInsideRange && rangeToMs > rangeFromMs;
 
       const extent = [timestamps[0]??Infinity,timestamps.at(-1)??-Infinity];
@@ -190,13 +213,13 @@ export default function Chart({
           name,
           type: 'line' as const,
           showSymbol: true,
-          symbol: 'circle',
+          symbol: validCount>12?'none':'circle',
           symbolSize: 5,
           connectNulls: false,
           lineStyle: { width: opts.width ?? (opts.dashed ? 1.25 : 2), type: opts.dashed ? ('dashed' as const) : ('solid' as const) },
           itemStyle: { color },
           ...(opts.area ? { areaStyle: { color: palette.areaFill } } : {}),
-          data: pts.map((point) => !Array.isArray(point) && validCount > 12 && !point.showSymbol ? { ...point, symbolSize: 0 } : point),
+          data: validCount>12?pts.map(point=>!Array.isArray(point)&&point.showSymbol?{...point,symbol:'circle'}:point):pts,
         };
       };
 
@@ -440,6 +463,11 @@ export default function Chart({
               const elapsedS = first.data?.elapsedS;
               const metaParts: string[] = [];
               if (sampleCount && sampleCount > 1) metaParts.push(`${sampleCount} samples in bucket`);
+              if (metric === 'cpu_pct' || (isCompare && compare?.metric === 'cpu_pct')) {
+                const method=first.data?.cpuMeanMethod;
+                if(method==='window_weighted')metaParts.push('CPU window-weighted mean (by interval end)');
+                else if(method==='sample_mean'||(!method && (sampleCount??0)>1))metaParts.push('CPU sample mean; durations unavailable');
+              }
               if (elapsedS && elapsedS > 0 && (metric === 'network_mbps' || metric === 'network_mib')) {
                 metaParts.push(`interval ${durationShort(elapsedS)}`);
               }
@@ -470,7 +498,7 @@ export default function Chart({
             ? {
                 type: 'category',
                 data: categories,
-                axisLabel: { color: palette.text, fontFamily: 'JetBrains Mono, ui-monospace, monospace', fontSize: 11 },
+                axisLabel: { color: palette.text, hideOverlap:true, fontSize: 11, formatter:(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)?value.slice(8)+'/'+value.slice(5,7):value },
                 axisLine: { lineStyle: { color: palette.axisLine } },
               }
             : isCompare
@@ -543,8 +571,8 @@ export default function Chart({
                 {
                   id: 'x-zoom-slider',
                   type: 'slider',
-                  height: 12,
-                  bottom: 6,
+                  height: 16,
+                  bottom: 5,
                   ...(savedZoom?.start !== undefined ? { start: savedZoom.start } : {}),
                   ...(savedZoom?.end !== undefined ? { end: savedZoom.end } : {}),
                   backgroundColor: 'transparent',
@@ -570,20 +598,41 @@ export default function Chart({
       );
       setError('');
     } catch {
-      setError('Chart could not load. Refresh to retry.');
+      setError('Chart could not load. Retry this chart.');
     }
-  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, rangeFrom, rangeTo, chartGroup, zoomScopeKey]);
+  }, [data, dailyRows, dailyFrom, dailyThrough, billingTimezone, metric, label, unit, memTotalKb, compare, zone, theme, rangeFrom, rangeTo, chartGroup, zoomScopeKey,retryVersion]);
+
+  const changeWindow=(action:'in'|'out'|'earlier'|'later')=>{
+    const chart=instance.current;
+    if(!chart||error)return;
+    const zoom=chart.getOption()?.dataZoom as Array<{start?:number;end?:number}>|undefined;
+    const start=zoom?.[0]?.start??zoomWindow.start,end=zoom?.[0]?.end??zoomWindow.end;
+    const span=end-start;
+    const width=action==='in'?Math.max(1,span/2):action==='out'?Math.min(100,span*2):span;
+    const midpoint=(start+end)/2+(action==='earlier'?-span/2:action==='later'?span/2:0);
+    const nextStart=Math.max(0,Math.min(100-width,midpoint-width/2));
+    chart.dispatchAction({type:'dataZoom',dataZoomId:'x-zoom-inside',start:nextStart,end:nextStart+width});
+  };
 
   return (
     <>
       <div
         role="img"
-        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by observed volume. Blank dates have no observations.' : 'Use the range slider to zoom; Control + wheel also zooms.'}`}
+        aria-label={`${label} history. ${metric === 'daily_traffic' ? 'Daily breakdown by observed volume. Blank dates have no observations.' : 'Use the range slider or chart navigation controls to zoom; Control + wheel also zooms.'}`}
         className="chart"
         style={height ? { height } : undefined}
         ref={element}
       />
-      {error && <p role="alert">{error}</p>}
+      {error ? <div className="notice danger chart-recovery" role="alert"><span>{error}</span><Button onClick={()=>setRetryVersion(n=>n+1)}>Retry chart</Button></div> : metric!=='daily_traffic'&&<details className="chart-navigation">
+        <summary>Chart navigation</summary>
+        <div className="chart-navigation-body" role="group" aria-label={label+' chart navigation'}>
+          <Button className="sm" aria-label={label+' zoom in'} disabled={zoomWindow.end-zoomWindow.start<=1} onClick={()=>changeWindow('in')}><Plus size={15} aria-hidden="true"/> Zoom in</Button>
+          <Button className="sm" aria-label={label+' zoom out'} disabled={zoomWindow.end-zoomWindow.start>=99.5} onClick={()=>changeWindow('out')}><Minus size={15} aria-hidden="true"/> Zoom out</Button>
+          <Button className="sm" aria-label={label+' earlier data'} disabled={zoomWindow.start<=1e-7} onClick={()=>changeWindow('earlier')}><ChevronLeft size={15} aria-hidden="true"/> Earlier</Button>
+          <Button className="sm" aria-label={label+' later data'} disabled={zoomWindow.end>=100-1e-7} onClick={()=>changeWindow('later')}><ChevronRight size={15} aria-hidden="true"/> Later</Button>
+          <Button className="sm" aria-label={label+' reset zoom'} disabled={zoomWindow.start<=0.5&&zoomWindow.end>=99.5} onClick={()=>resetChartZoom(zoomScopeKey)}><RotateCcw size={15} aria-hidden="true"/> Reset zoom</Button>
+        </div>
+      </details>}
       <span className="sr-only">
         {metric === 'daily_traffic' ? `${dailyRows?.length || 0} daily rows.` : `${data.length} recorded observations.`} Use CSV export for accessible values.
       </span>
