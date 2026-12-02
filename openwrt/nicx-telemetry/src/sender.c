@@ -77,15 +77,25 @@ static void launch(int fd,int other,pid_t parent,const char *exe){
     char *const env[]={"PATH=/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL=C",NULL};
     execve(exe,argv,env);_exit(127);
 }
+/* Linux doubles SO_SNDBUF; request half of the desired ceiling.
+ * Only one outstanding packet per direction is permitted by the
+ * protocol. Refuse a clamped buffer rather than silently exceed it
+ * or risk EMSGSIZE on a maximum legal frame. */
+static bool bounded_send_buffer(int fd,size_t frame){
+    int requested=(int)((frame+8192u+1u)/2u),actual=0;
+    socklen_t len=sizeof actual;
+    return !setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&requested,sizeof requested)&&
+        !getsockopt(fd,SOL_SOCKET,SO_SNDBUF,&actual,&len)&&
+        len==sizeof actual&&actual>=(int)(frame+4096u)&&actual<=requested*2;
+}
 static bool spawn(struct nv_sender *s){
     int sockets[2];
     if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,sockets))return false;
     if(sockets[0]<3||sockets[1]<3){close(sockets[0]);close(sockets[1]);return false;}
-    // Check that the kernel permits our bounded single frame. Do not
-    // rely on a blocking send to make progress in the main loop.
-    int cap=0;socklen_t len=sizeof cap;
-    if(getsockopt(sockets[0],SOL_SOCKET,SO_SNDBUF,&cap,&len)||
-       cap<(int)(NV_BATCH_BYTES+sizeof(struct nv_http_request)+4096)){
+    // Account IPC separately from userspace copies and cap each
+    // endpoint's queued sends before the helper is started.
+    if(!bounded_send_buffer(sockets[0],NV_BATCH_BYTES+sizeof(struct nv_http_request))||
+       !bounded_send_buffer(sockets[1],NV_RECEIPT_BYTES+sizeof(struct nv_http_reply))){
         close(sockets[0]);close(sockets[1]);return false;
     }
     pid_t parent=getpid(),pid=fork();

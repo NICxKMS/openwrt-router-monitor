@@ -6,13 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static const char origin[]="https://fixture.invalid",device[]="12345678-1234-4123-8123-123456789abc";
 static struct nv_credential cred;
 static struct nv_sender sender;
 static struct nv_http_reply last;
-static char reply[NV_RECEIPT_BYTES+1],big[40000];
+static char reply[NV_RECEIPT_BYTES+1],big[40000],max_body[NV_BATCH_BYTES];
 static struct uloop_timeout watchdog,stop_timer,reap_timer,tick;
 static unsigned ticks,completions;
 static void done(void *arg,const struct nv_http_reply *r,const char *body){
@@ -85,6 +86,14 @@ int main(int argc,char **argv){
     }else{
         assert(!strcmp(argv[2],"good"));
         request("ok",2,false,false);assert(last.error==NV_HTTP_OK&&last.status==200&&last.connections==1&&!strcmp(reply,"ok"));
+        int cap=0;socklen_t caplen=sizeof cap;
+        assert(!getsockopt(sender.io.fd,SOL_SOCKET,SO_SNDBUF,&cap,&caplen));
+        assert(cap>=(int)(NV_BATCH_BYTES+sizeof(struct nv_http_request)+4096u)&&
+               cap<=(int)(NV_BATCH_BYTES+sizeof(struct nv_http_request)+8193u));
+        memset(max_body,'m',sizeof max_body);
+        request(max_body,sizeof max_body,false,false);
+        assert(last.status==200&&last.length==NV_RECEIPT_BYTES&&last.connections==0);
+        for(size_t i=0;i<NV_RECEIPT_BYTES;i++)assert(reply[i]=='r');
         memset(big,'a',sizeof big);memcpy(big,"gzip",4);
         request(big,sizeof big,true,false);assert(last.status==200&&last.gzip==1&&last.connections==0&&!strcmp(reply,"ok"));
         request("retry",5,false,false);assert(last.status==429&&last.retry_after==900);

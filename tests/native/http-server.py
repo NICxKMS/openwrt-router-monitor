@@ -31,6 +31,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status, headers = 429, [("Retry-After", "120"), ("Retry-After", "5")]
         elif body == b"redirect":
             status, headers = 302, [("Location", "https://127.0.0.1:1/never")]
+        elif body == b"m" * 80000:
+            reply = b"r" * 32768
         elif body == b"oversize":
             reply = b"x" * 32769
         elif body == b"slow":
