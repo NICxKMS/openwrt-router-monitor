@@ -31,9 +31,9 @@ python3 -B scripts/monitor-bundle.py build "$output/monitor-bundle.tar.gz" --sou
 (cd "$output"; sha256sum ./*.apk monitor-bundle.tar.gz SOURCE_COMMIT SIGNING_KEY_SHA256 > SHA256SUMS; sha256sum -c SHA256SUMS)
 echo "Release assets ready: $output"
 if [[ $# == 6 ]]; then
-  # Use the authenticated operator, not GITHUB_TOKEN, so later publication triggers the release event.
+  # Use the authenticated operator, not GITHUB_TOKEN, so publication triggers artifact verification.
   flags=()
   if [[ "$channel" == beta ]]; then flags+=(--prerelease); fi
   gh release create "$tag" --repo "$repo" --target "$commit" --draft "${flags[@]}" --title "$tag" --generate-notes "$output"/*.apk "$output"/{monitor-bundle.tar.gz,SOURCE_COMMIT,SIGNING_KEY_SHA256,SHA256SUMS}
-  echo "Review the draft and publish it when ready; publication triggers the deployment."
+  echo "Review the draft before publication. Publication verifies artifacts only; activation is separately authorized."
 fi
