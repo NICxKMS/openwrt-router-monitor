@@ -22,6 +22,29 @@ describe('experimental V2 gateway',()=>{
   expect((await createApp(f).fetch(request('telemetry',batch),{...env,EXPERIMENTAL_V2:undefined})).status).toBe(404);
   expect(f).not.toHaveBeenCalled();
  });
+ it('reports minimal gated V2 health without backend access and rejects anonymous credential check',async()=>{
+  const f=vi.fn<Fetcher>(),app=createApp(f);
+  const base='https://router.nicx.me/api/v2/';
+  const get=(origin?:string,url=base+'health')=>new Request(url,{headers:origin?{Origin:origin}:{}});
+  const disabled=await app.fetch(get(),{...env,EXPERIMENTAL_V2:undefined});
+  expect(disabled.status).toBe(404);
+  const enabled=await app.fetch(get(env.APP_ORIGIN),env);
+  expect(enabled.status).toBe(200);expect(await enabled.json()).toEqual({ok:true,schema_version:2});
+  expect(enabled.headers.get('Cache-Control')).toBe('no-store');
+  expect(enabled.headers.get('Access-Control-Allow-Origin')).toBe(env.APP_ORIGIN);
+  expect((await app.fetch(get('https://foreign.invalid'),env)).status).toBe(403);
+  expect((await app.fetch(get(undefined,'http://router.nicx.me/api/v2/health'),env)).status).toBe(400);
+  const preview={...env,APP_ORIGIN:'https://beta.router.nicx.me',PREVIEW_FALLBACK_ORIGIN:'https://beta-fixture.workers.dev'};
+  for(const origin of [preview.APP_ORIGIN,preview.PREVIEW_FALLBACK_ORIGIN]){
+   const r=await app.fetch(get(origin),preview);
+   expect(r.status).toBe(200);expect(r.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+   expect(await r.json()).toEqual({ok:true,schema_version:2});
+  }
+  expect((await app.fetch(get(env.APP_ORIGIN),preview)).status).toBe(403);
+  const noAuth=await app.fetch(new Request(base+'credential-check',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),env);
+  expect(noAuth.status).toBe(401);expect(noAuth.headers.get('Cache-Control')).toBe('no-store');
+  expect(f).not.toHaveBeenCalled();
+ });
  it('registers with scoped schema headers and never passes the raw token',async()=>{
   const f=vi.fn<Fetcher>(async(url,init)=>{
    expect(String(url)).toBe(env.SUPABASE_URL+'/rest/v1/rpc/confirm_registration');
