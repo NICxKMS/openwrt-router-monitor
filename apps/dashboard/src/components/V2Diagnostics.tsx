@@ -1,14 +1,15 @@
 import {useDisplayTime} from '../lib/v2-timezone';
 import {useState} from 'react';
-import {diagnosticRequests,diagnosticResult,diagnosticJob} from '@nicx/shared/v2/diagnostics';
+import {diagnosticRequests,diagnosticResult,diagnosticJob,diagnosticKind,packageInventorySnapshot} from '@nicx/shared/v2/diagnostics';
 import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {actionError} from '../lib/async';
 import {Button,Card,QueryState} from './ui/primitives';
 import {V2CollectorDetail} from './V2CollectorDetail';
+import {V2PackageInventory} from './V2PackageInventory';
 import {downloadV2Export} from '../lib/v2-export';
-type Kind='system'|'ppe'|'edma';
-const labels={system:'System',ppe:'Qualcomm PPE',edma:'Qualcomm EDMA'};
+type Kind=typeof diagnosticKind.options[number];
+const labels:Record<Kind,string>={system:'System',ppe:'Qualcomm PPE',edma:'Qualcomm EDMA',packages:'Installed packages'};
 function Result({deviceId,id,kind,completedAt,revision}:{deviceId:string;id:string;kind:Kind;completedAt:string|null;revision:number}){
  const [exportError,setExportError]=useState('');
  const q=useQuery(async signal=>{
@@ -18,9 +19,9 @@ function Result({deviceId,id,kind,completedAt,revision}:{deviceId:string;id:stri
  },[deviceId,id,kind],[revision]);
  return <QueryState {...q}>
   {q.data?<div className="stack">
-   {q.data.snapshot.status==='unavailable_or_oversize'?<p>Snapshot unavailable or exceeded the safe capture limit.</p>:kind==='system'?<V2CollectorDetail stream="hardware" detail={q.data.snapshot}/>:<DiagnosticSources snapshot={q.data.snapshot}/>}
-   {(kind!=='system'||q.data.snapshot.status==='unavailable_or_oversize')&&<details><summary>Raw diagnostic snapshot</summary><pre tabIndex={0} role="region" aria-label="Diagnostic result scroll area" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'32rem',overflow:'auto'}}>{JSON.stringify(q.data.snapshot,null,2)}</pre></details>}
-   {(['json','csv'] as const).map(format=><Button key={format} disabled={!!q.refreshError||q.refreshing} onClick={()=>{try{if(!q.data)return;downloadV2Export({device:deviceId,kind:'diagnostic-'+kind,timezone:'UTC',metadata:{request_id:id,completed_at:completedAt,counter_semantics:'cumulative hardware counters; reported subset'}},[q.data],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected snapshot {format.toUpperCase()}</Button>)}
+   {kind==='packages'?<V2PackageInventory snapshot={packageInventorySnapshot.parse(q.data.snapshot)}/>:q.data.snapshot.status==='unavailable_or_oversize'?<p>Snapshot unavailable or exceeded the safe capture limit.</p>:kind==='system'?<V2CollectorDetail stream="hardware" detail={q.data.snapshot}/>:<DiagnosticSources snapshot={q.data.snapshot}/>}
+   {(kind!=='packages'&&(kind!=='system'||q.data.snapshot.status==='unavailable_or_oversize'))&&<details><summary>Raw diagnostic snapshot</summary><pre tabIndex={0} role="region" aria-label="Diagnostic result scroll area" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'32rem',overflow:'auto'}}>{JSON.stringify(q.data.snapshot,null,2)}</pre></details>}
+   {(['json','csv'] as const).map(format=><Button key={format} disabled={!!q.refreshError||q.refreshing} onClick={()=>{try{if(!q.data)return;downloadV2Export({device:deviceId,kind:'diagnostic-'+kind,timezone:'UTC',metadata:{request_id:id,completed_at:completedAt,...(kind==='packages'?{inventory_semantics:'on-demand installed name/version snapshot; reported subset, not live inventory; search does not change export'}:{counter_semantics:'cumulative hardware counters; reported subset'})}},[q.data],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected snapshot {format.toUpperCase()}</Button>)}
    {exportError&&<p role="alert">{exportError}</p>}
   </div>:<p className="small muted">No retained result. The snapshot may have expired.</p>}
  </QueryState>;
@@ -68,19 +69,20 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
    <label>Snapshot type <select value={kind} disabled={busy||!!pending} onChange={e=>setKind(e.currentTarget.value as Kind)}>
     {Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
    </select></label>
+   {kind==='packages'&&<p className="small muted">Requests a bounded installed name/version inventory with existing local and V2 remote diagnostics consent. Capture may be partial; no periodic collection or additional package metadata.</p>}
    <Button type="submit" disabled={busy||(!pending&&(!q.data||!!outstanding))}>{pending?'Retry same request':'Request snapshot'}</Button>
    {pending&&<Button type="button" disabled={busy} onClick={()=>{setPending(null);setError('');}}>Discard local retry</Button>}
    <Button type="button" disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh</Button>
   </form>
   {error&&<p role="alert" className="notice warn">{error}</p>}
   <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
-   {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><div key={r.id} className="stack">
+   {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><section key={r.id} className="stack" aria-label={labels[r.kind]+' diagnostic '+r.id}>
     <div><strong>{labels[r.kind]}</strong> · {r.status} · <time dateTime={r.created_at}>{when(r.created_at)}</time></div>
     {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {when(r.expires_at)} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
     {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}
     {(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'View result'}</Button>}
     {opened===r.id&&(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Result deviceId={deviceId} id={r.id} kind={r.kind} completedAt={r.completed_at} revision={revision}/>}
-   </div>)}
+   </section>)}
   </QueryState>
  </Card>;
 }

@@ -24,7 +24,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  test.setTimeout(120000);
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
- const diagComplete='20000000-0000-4000-8000-000000000002';
+ const diagComplete='20000000-0000-4000-8000-000000000002',diagPackages='20000000-0000-4000-8000-000000000003';
+ const packageSnapshot={status:'observed_partial',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'},{name:'busybox',version:'1:1.37.0-r2'}],total_rows:3};
+ let packageResultReads=0;
  const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
  const producerA='9007199254740993',producerB='9007199254740994';
  let erased=false,eraseAttempts:unknown[]=[];
@@ -205,7 +207,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   }else if(path.endsWith('/client-names/'+clientId)){
    const body=r.postDataJSON();expect(body.expected).toBe(clientName);clientName=body.name;data={device_id:device,client_id:clientId,name:clientName};
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
-  else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null},{id:diagComplete,kind:'system',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:2}]};
+  else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null},{id:diagComplete,kind:'system',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:2},{id:diagPackages,kind:'packages',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:3}]};
+  else if(path.endsWith('/diagnostic-requests/'+diagPackages)){packageResultReads++;data={result:{kind:'packages',request_id:diagPackages,snapshot:packageSnapshot}};}
   else if(path.endsWith('/diagnostic-requests/'+diagComplete))data={result:{kind:'system',request_id:diagComplete,snapshot:hardwareDetail}};
   else if(path.endsWith('/cancel'))cancelled=true;
   else if(path.endsWith('/registration-status'))data={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:now,storage_status:capacityAvailable?'available':'hard_limit',revoked:false};
@@ -663,7 +666,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
  expect(loaded('V2Diagnostics')).toBe(true);
- await page.getByRole('button',{name:'View result',exact:true}).click();
+ await page.getByRole('region',{name:'System diagnostic '+diagComplete}).getByRole('button',{name:'View result',exact:true}).click();
  await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
  await page.getByText('Raw retained detail',{exact:true}).click();
  const diagnosticScroll=page.getByRole('region',{name:'Raw retained detail scroll area'});
@@ -679,6 +682,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(diagExport.records[0].request_id).toBe(diagComplete);
  expect(diagExport.records[0].snapshot).toEqual(hardwareDetail);
  await audit(page,'Diagnostics with populated result');
+ expect(packageResultReads).toBe(0);
+ const packageJob=page.getByRole('region',{name:'Installed packages diagnostic '+diagPackages});
+ await packageJob.getByRole('button',{name:'View result',exact:true}).click();
+ const packageView=packageJob.getByRole('region',{name:'Installed-package inventory'});
+ await expect(packageView.getByText('2 reported of 3 installed packages.')).toBeVisible();
+ await expect(packageView.getByText('1:1.37.0-r2',{exact:true})).toBeVisible();
+ expect(packageResultReads).toBe(1);
+ await packageView.getByLabel('Search installed packages').fill('busybox');
+ await expect(packageView.getByText('apk-tools',{exact:true})).toHaveCount(0);
+ await expect(packageView.getByText('1 of 2 reported rows match.',{exact:false})).toBeVisible();
+ const packageDownload=page.waitForEvent('download');
+ await packageJob.getByRole('button',{name:'Export selected snapshot JSON'}).click();
+ const packageExport=JSON.parse(await readFile((await (await packageDownload).path())!,'utf8'));
+ expect(packageExport.records[0].snapshot).toEqual(packageSnapshot);
+ expect(packageResultReads).toBe(1);
+ await audit(page,'Diagnostics with installed-package inventory');
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
  await expect(page.getByText('2 of 64 rules')).toBeVisible();
