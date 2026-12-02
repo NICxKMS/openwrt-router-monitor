@@ -1016,6 +1016,198 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(removed['reported_membership']['scope_ids'],[])
         self.assertTrue(all(x['configured'] is False for x in removed['scopes']))
 
+    def test_alert_parity_multiple_rules_strict_boundaries_and_cooldown(self):
+        d=literal(self.device)
+        a,b=uid(),uid()
+        def rule(rid,metric,operator,threshold,margin,duration=0,gap=120,cooldown=0,owner=None):
+            return rpc('set_alert_rule',owner or self.owner,self.device,metric,True,threshold,margin,duration,gap,rid,operator,cooldown)
+        self.sql(rule(a,'mem_available_kb','lt',100000,10000,cooldown=30))
+        self.sql(rule(b,'mem_available_kb','gt',200000,10000))
+        self.assertEqual(json.loads(self.sql(rule(a,'mem_available_kb','lt',100000,10000,cooldown=30)))['rule_id'],a)
+        self.sql(rule(a,'temperature','gt',80,5),error='metric is immutable')
+        self.sql(rule(uid(),'cpu','gt',80,5,owner=uid()),error='device not owned')
+        def send(seq,src,avail,status='valid',policy=1):
+            batch=self.batch();batch['sent_uptime_ms']=max(61000,src)
+            batch['items']=[dict(stream='memory',seq=seq,source_ms=src,interval_start_ms=None,policy_revision=policy,observed_at=None,status=status,values=dict(mem_total_kb=444272 if avail is not None else None,mem_available_kb=avail))]
+            self.sql(f"update monitor_v2.credentials set window_count=0 where device_id={d}")
+            ack=json.loads(self.sql(self.ingest(batch)));self.assertEqual(ack['items'][0]['status'],'stored')
+            return batch,ack
+        def count(rid,opened=True):
+            return int(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and rule_id={literal(rid)}"+(" and resolved_at is null" if opened else "")))
+        send(1,10000,100000);self.assertEqual(count(a),0)
+        first,ack=send(2,20000,90000);self.assertEqual(count(a),1)
+        self.assertEqual(json.loads(self.sql(self.ingest(first))),ack)
+        send(3,30000,None,'unavailable');self.assertEqual(count(a),1)
+        send(4,40000,110000);self.assertEqual(count(a),0)
+        send(5,45000,90000);self.assertEqual(count(a),0)
+        send(6,50000,90000);self.assertEqual(count(a),1)
+        send(7,60000,220000);self.assertEqual((count(a),count(b)),(0,1))
+        send(8,61000,190000);self.assertEqual(count(b),0)
+        self.assertEqual((count(a,False),count(b,False)),(2,1))
+        send(9,62000,210000);self.assertEqual(count(b),1)
+        self.sql(rpc('delete_alert_rule',uid(),self.device,b),error='device not owned')
+        self.sql(rpc('delete_alert_rule',self.owner,self.device,b));self.assertEqual(count(b),0)
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_rules where device_id={d}"),'1')
+        # Preserve a full-day sustain and week-long cooldown without converting units.
+        self.sql(rule(uid(),'cpu','gt',80,5,86400,10800,604800))
+        self.sql(rule(uid(),'cpu','gt',80,5,86401,10800,604800),error='check constraint')
+        # Explicit cap, idempotent retries, no implicit overwrites.
+        for _ in range(62):self.sql(rule(uid(),'cpu','gt',80,5))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_rules where device_id={d}"),'64')
+        self.sql(rule(uid(),'cpu','gt',80,5),error='alert rule quota')
+
+    def test_alert_parity_reachability_loss_latency_psi_and_conntrack(self):
+        d=literal(self.device)
+        metrics={'latency_ms':(50,10),'loss_pct':(50,10),'memory_psi_full_avg10':(5,1),'conntrack_pct':(80,5)}
+        for metric,(threshold,margin) in metrics.items():
+            self.sql(rpc('set_alert_rule',self.owner,self.device,metric,True,threshold,margin,0,120,uid(),'gt',0))
+        def point(stream,seq,src,detail,status='partial',policy=1):
+            return dict(stream=stream,seq=seq,source_ms=src,interval_start_ms=None,policy_revision=policy,observed_at=None,status=status,detail=detail)
+        def send(*items,age=0):
+            batch=self.batch();batch['items']=list(items);batch['sent_uptime_ms']=max(61000,max(i['source_ms'] for i in items)+age)
+            self.sql(f"update monitor_v2.credentials set window_count=0 where device_id={d}")
+            ack=json.loads(self.sql(self.ingest(batch)));self.assertTrue(all(i['status']=='stored' for i in ack['items']),ack)
+            return batch,ack
+        def probe(available,reachable=None,loss=None,latency=None):
+            p=dict(available=available,observation_uptime_s=10)
+            if reachable is not None:p['reachable']=reachable
+            if loss is not None:p['loss_pct']=loss
+            if latency is not None:p['latency_ms']=latency
+            return p
+        def connectivity(seq,src,v4,v6,dns,policy=1):
+            return point('connectivity',seq,src,dict(connectivity=dict(ipv4=v4,ipv6=v6,dns=dns),connectivity_uptime_s=src/1000),policy=policy)
+        def state():
+            raw=self.sql(f"select coalesce(jsonb_agg(metric order by metric),'[]') from monitor_v2.alert_incidents where device_id={d} and resolved_at is null")
+            return set(json.loads(raw))
+        fail=probe(True,False,100);ok=probe(True,True,0,0);unknown=probe(False)
+        send(connectivity(1,10000,fail,fail,fail));self.assertEqual(state(),{'loss_pct'})
+        send(connectivity(2,20000,unknown,fail,fail));self.assertEqual(state(),{'loss_pct','reachability_ipv6','reachability_dns'})
+        send(connectivity(3,30000,fail,unknown,ok));self.assertEqual(state(),{'loss_pct','reachability_ipv6'})
+        send(connectivity(4,40000,fail,ok,ok));self.assertEqual(state(),{'loss_pct','reachability_ipv4'})
+        send(connectivity(5,50000,ok,ok,ok));self.assertEqual(state(),set())
+        slow=probe(True,True,0,65)
+        send(connectivity(6,55000,slow,ok,ok));self.assertEqual(state(),{'latency_ms'})
+        send(connectivity(7,60000,fail,ok,ok));self.assertEqual(state(),{'latency_ms','loss_pct'})
+        send(connectivity(8,61000,ok,ok,ok));self.assertEqual(state(),set())
+        send(point('pressure',1,20000,dict(memory_activity=dict(psi=[dict(resource='memory',scope='full',avg10=6)]))),
+             point('conntrack',1,20000,dict(firewall=dict(conntrack_count=90,conntrack_max=100))))
+        self.assertEqual(state(),{'memory_psi_full_avg10','conntrack_pct'})
+        send(point('pressure',2,30000,dict(memory_activity=dict(psi=[dict(resource='memory',scope='full',avg10=None)]))),
+             point('conntrack',2,30000,dict(firewall=dict(conntrack_count=0,conntrack_max=0))))
+        self.assertEqual(state(),{'memory_psi_full_avg10','conntrack_pct'})
+        send(point('pressure',3,40000,dict(memory_activity=dict(psi=[dict(resource='memory',scope='full',avg10=0)]))),
+             point('conntrack',3,40000,dict(firewall=dict(conntrack_count=0,conntrack_max=100))))
+        self.assertEqual(state(),set())
+        # A changed policy resets continuity; unsupported probes are never failures.
+        send(connectivity(9,62000,fail,unknown,unknown))
+        send(connectivity(10,63000,fail,unknown,unknown,2));self.assertEqual(state(),{'loss_pct'})
+        send(connectivity(11,64000,fail,unknown,unknown,2));self.assertEqual(state(),{'loss_pct','reachability_ipv4'})
+        send(connectivity(12,65000,ok,unknown,unknown,2));self.assertEqual(state(),set())
+
+    def test_alert_parity_boot_and_kernel_events_are_durable_and_consent_scoped(self):
+        d,b=map(literal,(self.device,self.boot))
+        self.sql(rpc('set_notification_enabled',self.owner,self.device,True))
+        def count(metric):
+            return int(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric={literal(metric)}"))
+        def point(seq,src,service,message,stream='critical'):
+            return dict(stream=stream,seq=seq,source_ms=src,policy_revision=1,interval_start_ms=None,observed_at=None,status='valid',detail=dict(severity=3 if stream=='critical' else 5,service=service,message=message,count=1))
+        def send(*items,boot=None,producer=None):
+            batch=self.batch();batch['items']=list(items)
+            batch['boot_id']=boot or self.boot;batch['producer_id']=producer or self.producer
+            batch['sent_uptime_ms']=max(61000,max(i['source_ms'] for i in items))
+            self.sql(f"update monitor_v2.credentials set window_count=0 where device_id={d}")
+            ack=json.loads(self.sql(self.ingest(batch)));self.assertTrue(all(i['status']=='stored' for i in ack['items']),ack)
+            return batch,ack
+        self.assertEqual(count('reboot'),0)
+        first,ack=send(point(1,10000,'kernel','Out of memory: Killed process 42'),
+                       point(2,20000,'kernel','page allocation failure: order:2',stream='logs'),
+                       point(3,30000,'daemon','ath11k firmware crashed'),
+                       point(4,40000,'kernel','ath11k [address] firmware crashed'))
+        self.assertEqual([count(x) for x in ('oom','allocation_failure','ath11k')],[1,1,1])
+        self.assertEqual(json.loads(self.sql(self.ingest(first))),ack)
+        self.assertEqual(self.sql(f"select event_flags from monitor_v2.boot_anchors where device_id={d} and boot_id={b}"),'7')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and event_boot_id={b} and event_time_quality='estimated' and opened_at=resolved_at"),'3')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox where device_id={d}"),'3')
+        send(point(5,50000,'kernel','invoked oom-killer'))
+        self.assertEqual(count('oom'),1)
+        # Remove a retained event as the ordinary retention sweep would;
+        # boot flags remain and prevent a recreated/renotified event.
+        self.sql(f"delete from monitor_v2.alert_incidents where device_id={d} and metric='oom'")
+        send(point(6,60000,'kernel','Out of memory: Killed process 43'))
+        self.assertEqual(count('oom'),0)
+        same=uid();self.sql(f"update monitor_v2.credentials set window_count=0 where device_id={d}")
+        self.confirm(self.prepare(producer=same),producer=same)
+        self.assertEqual(count('reboot'),0)
+        newboot,newproducer=uid(),uid()
+        self.sql(f"update monitor_v2.credentials set window_count=0 where device_id={d}")
+        self.confirm(self.prepare(boot=newboot,producer=newproducer),boot=newboot,producer=newproducer)
+        self.assertEqual(count('reboot'),1)
+        self.assertEqual(self.sql(f"select event_time_quality from monitor_v2.alert_incidents where device_id={d} and metric='reboot'"),'receipt_inferred')
+        # New boot has independent event bits. Explicit allocation failure
+        # alone cannot create an OOM event. Consent-off suppresses sends.
+        self.sql(rpc('set_notification_enabled',self.owner,self.device,False))
+        send(point(1,10000,'kernel','page allocation failure: order:0'),boot=newboot,producer=newproducer)
+        self.assertEqual((count('allocation_failure'),count('oom')),(2,0))
+        send(point(2,20000,'kernel','Out of memory: Killed process 2'),boot=newboot,producer=newproducer)
+        self.assertEqual(count('oom'),1)
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox where device_id={d}"),'0')
+        self.sql(rpc('set_notification_enabled',self.owner,self.device,True))
+        # Prior boot's late accepted observation cannot duplicate an event.
+        send(point(7,61000,'kernel','ath11k restart'),boot=self.boot,producer=self.producer)
+        self.assertEqual(count('ath11k'),1)
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox where device_id={d}"),'0')
+
+    def test_alert_parity_quota_exact_lower_bound_and_cycle_changes(self):
+        d,b=map(literal,(self.device,self.boot))
+        scope='uplink:'+'a'*32;other='uplink:'+'b'*32
+        self.sql(f"insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at) values({d},{literal(scope)},now()),({d},{literal(other)},now())")
+        def policy(rev,day,zone,quota,which):
+            return json.loads(self.sql(f"select monitor_v2.set_billing_policy({literal(self.owner)},{d},{rev},{day},{literal(zone)},{quota if quota is not None else 'null'},{literal(which)})"))
+        # Stable UTC calendar and fixed reference time on the 20th of
+        # the current month. Policy effective_at must precede reference.
+        reference="now()+interval '1 second'"
+        bounds=json.loads(self.sql(f"select monitor_v2.billing_bounds({reference},8,'UTC')"))
+        start=literal(bounds['start_at']);end=literal(bounds['end_at'])
+        reference="now()+interval '1 second'"
+        rev1=policy(0,8,'UTC',1,'combined')['revision']
+        rev2=policy(rev1,8,'UTC',1,scope)['revision']
+        def account(which,offset,rx,tx,wall):
+            self.sql(f"select monitor_v2.account_traffic({d},{b},{offset},{offset+10000},{rx},{tx},{wall},{wall}+interval '10 seconds',now(),{literal(which)})")
+        # Use complete wall intervals in the selected current cycle, plus
+        # uncertainty (unallocated) and an ambiguous cycle crossing.
+        wall=f"({start}::timestamptz+interval '2 hours 10 seconds')"
+        account('combined',0,600000000,400000000,wall)
+        account(scope,0,600000000,400000000,wall)
+        account(other,0,900000000,200000000,wall)
+        self.sql(f"select monitor_v2.account_traffic({d},{b},10000,20000,10000000000,0,null,null,now(),{literal(scope)})")
+        self.sql(f"select monitor_v2.store_boundary({d},{b},20000,{start}::timestamptz-interval '5 seconds',{start}::timestamptz+interval '5 seconds',10000,10000000000,0,{literal(scope)})")
+        def evaluate(ref=reference):
+            self.sql(f"select monitor_v2.maintain_quota_alerts({d},{ref})")
+        def active():
+            return json.loads(self.sql(f"select coalesce(jsonb_object_agg(billing_scope,jsonb_build_array(quota_lower_bound_bytes,quota_limit_bytes,quota_policy_revision)),'{{}}') from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota' and resolved_at is null"))
+        evaluate()
+        self.assertEqual(active(),{'combined':['1000000000','1000000000',rev1],scope:['1000000000','1000000000',rev2]})
+        evaluate();self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota'"),'2')
+        # Independent quota is not inherited by another scope. Prove
+        # exact >2^53 byte totals without any JS number conversion.
+        rev3=policy(rev1,8,'UTC',1,other)['revision']
+        account(other,30000,9007199254740993,0,f"({start}::timestamptz+interval '3 hours')")
+        evaluate();self.assertEqual(active()[other],['9007200354740993','1000000000',rev3])
+        # Raising only one limit closes that scoped breach; combined
+        # and other scope remain independent.
+        rev4=policy(rev2,8,'UTC',2,scope)['revision']
+        evaluate();self.assertNotIn(scope,active());self.assertEqual(set(active()),{'combined',other})
+        rev5=policy(rev4,8,'UTC',1,scope)['revision']
+        evaluate();self.assertEqual(active()[scope],['1000000000','1000000000',rev5])
+        # Retained proof survives absent raw data or a missing bucket
+        # without inventing zero/recovery. Simulate an incomplete ledger.
+        self.sql(f"delete from monitor_v2.traffic_bucket_sets where device_id={d}")
+        evaluate();self.assertEqual(active()[scope],['1000000000','1000000000',rev5])
+        # New cycle does not inherit prior evidence.
+        evaluate(f"{end}::timestamptz+interval '1 second'")
+        self.assertEqual(active(),{})
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota' and quota_lower_bound_bytes='9007200354740993'"),'1')
+
     def test_exposed_schema_has_only_reviewed_owner_read_privileges(self):
         # Audit the actual catalog, not SQL text or a few representative RPCs.
         tables=json.loads(self.sql("""select jsonb_agg(jsonb_build_object(

@@ -17,6 +17,8 @@ create table monitor_v2.credentials(
  window_count integer not null default 0 check(window_count between 0 and 10),
  registration_day date not null default (now() at time zone 'UTC')::date,
  registration_count integer not null default 0 check(registration_count between 0 and 64),
+ -- Bounded rotating quota check; private maintenance cursor.
+ quota_scope_cursor text,
  diagnostic_window_start timestamptz not null default now(),
  diagnostic_window_count integer not null default 0 check(diagnostic_window_count between 0 and 10),
  byte_day date not null default (now() at time zone 'UTC')::date,
@@ -42,6 +44,8 @@ create table monitor_v2.boot_anchors(
  -- Exact global surrogate for narrow billing boundary indexes. UUID
  -- identity stays device-scoped and immutable; never hash or truncate it.
  boot_key bigint generated always as identity unique,
+ -- Durable one-shot event classification bits, even after incident retention.
+ event_flags smallint not null default 0 check(event_flags between 0 and 7),
  primary key(device_id,boot_id),unique(device_id,boot_id,boot_key)
 );
 create table monitor_v2.producers(
@@ -186,6 +190,7 @@ grant select(id,device_id,boot_id,kind,payload) on monitor_v2.structural_version
 grant select,insert on monitor_v2.boot_anchors,monitor_v2.producers,monitor_v2.observation_blocks,monitor_v2.observations,monitor_v2.traffic_intervals to service_role;
 grant select,insert,update on monitor_v2.stream_watermarks to service_role;
 grant update on monitor_v2.traffic_intervals to service_role;
+grant update(event_flags) on monitor_v2.boot_anchors to service_role;
 grant delete on monitor_v2.receipts,monitor_v2.observation_blocks,monitor_v2.observations to service_role;
 -- Reclamation may null pruned detail offsets but cannot change block identity.
 grant update(items,first_effective_at,last_effective_at) on monitor_v2.observation_blocks to service_role;

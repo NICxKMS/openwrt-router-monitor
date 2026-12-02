@@ -2,6 +2,7 @@ import {Hono} from 'hono';
 import {z} from 'zod';
 import {MAX_BODY_BYTES} from '@nicx/shared';
 import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
+import {alertRuleSchema} from '@nicx/shared/v2/alerts';
 import type {BatchV2} from '@nicx/shared/v2/wire';
 import {canonicalizeV2Batch} from './v2-canonical';
 import {clientIdSchema as clientId,displayNameSchema as label} from '@nicx/shared/v2/labels';
@@ -198,8 +199,14 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  app.put('/devices/:id/alert-rule',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
   const device=parsed(z.uuid(),c.req.param('id'));
-  const rule=parsed(z.object({metric:z.enum(['cpu','memory','temperature']),enabled:z.boolean(),threshold:z.number().min(0).max(200),hysteresis:z.number().min(0).max(50),duration_s:z.number().int().min(0).max(3600),max_gap_s:z.number().int().min(10).max(600)}).strict().refine(r=>r.hysteresis<=r.threshold&&(r.metric==='temperature'||r.threshold<=100)),await readJson(c.req.raw,4096));
-  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('set_alert_rule',{p_owner:owner.id,p_device:device,p_metric:rule.metric,p_enabled:rule.enabled,p_threshold:rule.threshold,p_hysteresis:rule.hysteresis,p_duration:rule.duration_s,p_gap:rule.max_gap_s})));
+  const rule=parsed(alertRuleSchema,await readJson(c.req.raw,4096));
+  const result=backendReply(z.object({ok:z.literal(true),rule_id:z.uuid()}),await db.v2Rpc('set_alert_rule',{p_owner:owner.id,p_device:device,p_metric:rule.metric,p_enabled:rule.enabled,p_threshold:rule.threshold,p_hysteresis:rule.hysteresis,p_duration:rule.duration_s,p_gap:rule.max_gap_s,p_rule:rule.rule_id??null,p_operator:rule.operator,p_cooldown:rule.cooldown_s}));
+  if(rule.rule_id&&result.rule_id!==rule.rule_id)throw new ApiError(503,'invalid_backend_response');
+  return c.json(result);
+ });
+ app.delete('/devices/:id/alert-rule/:ruleId',async c=>{
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  return c.json(backendReply(z.object({ok:z.literal(true)}),await db.v2Rpc('delete_alert_rule',{p_owner:owner.id,p_device:parsed(z.uuid(),c.req.param('id')),p_rule:parsed(z.uuid(),c.req.param('ruleId'))})));
  });
  app.post('/devices/:id/alerts/:alertId/ack',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));

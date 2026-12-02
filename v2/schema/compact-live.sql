@@ -102,6 +102,12 @@ begin
  structure_revision=device_live.structure_revision+case when active_boot is distinct from p_boot then 1 else 0 end,
  last_active_receipt_at=null,registered_at=ts,
  summary=case when active_boot is distinct from p_boot then '{}'::jsonb else device_live.summary end;
+ -- Registration is credential/challenge-fenced; only a newly accepted
+ -- distinct boot is a reboot event. Receipt time is not exact boot time.
+ if active_boot is not null and active_boot is distinct from p_boot then
+  insert into monitor_v2.alert_incidents(device_id,metric,event_boot_id,event_time_quality,opened_at,resolved_at)
+  values(p_device,'reboot',p_boot,'receipt_inferred',ts,ts);
+ end if;
  return jsonb_build_object('active',true,'producer_key',pk::text);
 end $$;
 revoke execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint,boolean) from public,anon,authenticated;

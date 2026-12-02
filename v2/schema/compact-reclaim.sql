@@ -173,7 +173,7 @@ begin
  if exists(select 1 from monitor_v2.alert_incidents where device_id=p_device and metric='cloud_gap' and opened_at=detected) then return;end if;
  insert into monitor_v2.alert_incidents(device_id,metric,opened_at,value)
  values(p_device,'cloud_gap',detected,extract(epoch from detected-started))
- on conflict(device_id,metric) where resolved_at is null do nothing;
+ on conflict do nothing;
 end $$;
 revoke execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) to service_role;
@@ -197,6 +197,7 @@ begin
  delete from monitor_v2.enrollment_codes where expires_at<statement_timestamp() and owner_id in (select owner_id from monitor_v2.enrollment_codes where expires_at<statement_timestamp() order by expires_at limit 500);
  if d is not null then
   result:=monitor_v2.reclaim(d,5000);
+  perform monitor_v2.maintain_quota_alerts(d,ts);
   -- Index-bounded circular scan. Every supported five-device single-owner
   -- installation is checked each cron; larger projects rotate across runs.
   for candidate in

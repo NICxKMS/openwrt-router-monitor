@@ -457,6 +457,7 @@ create table monitor_v2.billing_policies (
  scope text not null default 'combined' check(scope in ('combined','wan','usbwan') or scope~'^uplink:[0-9a-f]{32}$'),
  primary key(device_id,revision)
 );
+create index billing_policy_scope on monitor_v2.billing_policies(device_id,scope,revision desc);
 alter table monitor_v2.billing_policies enable row level security;
 revoke all on monitor_v2.billing_policies from public,anon,authenticated,service_role;
 grant select on monitor_v2.billing_policies to authenticated,service_role;

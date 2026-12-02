@@ -566,3 +566,31 @@ it('serves bounded owner-only dynamic billing scope discovery with explicit memb
   reply=bad;expect((await get()).status).toBe(503);
  }
 });
+
+
+it('sets and deletes multiple owner-scoped rules without losing the explicit identity or V1 comparison semantics',async()=>{
+ const owner=crypto.randomUUID(),rule_id=crypto.randomUUID(),auth='fixture.owner.session.jwt';
+ const body={rule_id,metric:'mem_available_kb',enabled:true,operator:'lt',threshold:100000,hysteresis:10000,duration_s:86400,max_gap_s:10800,cooldown_s:604800};
+ const path='https://router.nicx.me/api/v2/devices/'+device+'/alert-rule';
+ const calls:string[]=[];let mismatch=false;
+ const f:Fetcher=async(url,init)=>{
+  const route=String(url);calls.push(route);
+  if(route.endsWith('/auth/v1/user'))return Response.json({id:owner});
+  if(route.endsWith('/set_alert_rule')){
+   expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_metric:body.metric,p_enabled:true,p_threshold:100000,p_hysteresis:10000,p_duration:86400,p_gap:10800,p_rule:rule_id,p_operator:'lt',p_cooldown:604800});
+   return Response.json({ok:true,rule_id:mismatch?crypto.randomUUID():rule_id});
+  }
+  expect(route).toMatch(/delete_alert_rule$/);
+  expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_rule:rule_id});
+  return Response.json({ok:true});
+ };
+ const app=createApp(f);
+ const put=(value:unknown,bearer=auth)=>app.fetch(new Request(path,{method:'PUT',headers:{Authorization:'Bearer '+bearer,'Content-Type':'application/json'},body:JSON.stringify(value)}),env);
+ expect((await put(body,token)).status).toBe(401);expect(calls).toHaveLength(0);
+ expect((await put({...body,duration_s:86401})).status).toBe(400);
+ expect((await put({...body,operator:'gte'})).status).toBe(400);
+ expect(await (await put(body)).json()).toEqual({ok:true,rule_id});
+ mismatch=true;expect((await put(body)).status).toBe(503);
+ const del=await app.fetch(new Request(path+'/'+rule_id,{method:'DELETE',headers:{Authorization:'Bearer '+auth}}),env);
+ expect(del.status).toBe(200);expect(await del.json()).toEqual({ok:true});
+});
