@@ -35,7 +35,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -64,14 +64,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/owner_overview')){
     expect(r.postDataJSON()).toEqual({p_device:device});
-    data={device_id:device,observed_at:now,heartbeat_ms:60000,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,values:{mem_total_kb:100,mem_available_kb:100}},
-    traffic:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{rx_bytes_delta:maxCounter,tx_bytes_delta:'0'}},
-    pressure:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:new Date(Date.parse(now)-241000).toISOString(),status:1,clock_quality:2,values:null},
+    data={device_id:device,observed_at:now,heartbeat_ms:60000,router_timezone:structureZone&&structureProducer===producerB?{zone:structureZone,producer_key:producerB,source_ms:10000,effective_at:now}:null,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,policy_revision:2,values:{mem_total_kb:100,mem_available_kb:100}},
+    traffic:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{rx_bytes_delta:maxCounter,tx_bytes_delta:'0'},interval_start_ms:9000,policy_revision:1},
+    pressure:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:new Date(Date.parse(now)-241000).toISOString(),status:1,clock_quality:2,values:null,policy_revision:1,selective:{psi_some_avg10:0,psi_full_avg10:null}},
     wifi:{revision:'2',producer_key:producerA,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null},
     sqm:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:4,clock_quality:2,values:null},
     connectivity:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:3,clock_quality:2,values:null},
     temperature:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:5,clock_quality:2,values:null},
-    agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},memory:{publish_ms:60000,sample_ms:10000,points:0},traffic:{publish_ms:60000,sample_ms:10000,points:6},pressure:{publish_ms:120000,sample_ms:60000,points:0},wifi:{publish_ms:300000,sample_ms:60000,points:0},sqm:{publish_ms:300000,sample_ms:60000,points:0},connectivity:{publish_ms:120000,sample_ms:60000,points:0},temperature:{publish_ms:60000,sample_ms:10000,points:0},filesystem:{publish_ms:300000,sample_ms:60000,points:0},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
+    agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null,selective:{queue_record_count:3,queue_oldest_age_ms:123000,queue_allocated_kb:64,adaptive_active:true,local_loss_count:0,skipped_slots:null,server_rejected_count:0}}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},memory:{publish_ms:60000,sample_ms:10000,points:0},traffic:{publish_ms:60000,sample_ms:10000,points:6},pressure:{publish_ms:120000,sample_ms:60000,points:0},wifi:{publish_ms:300000,sample_ms:60000,points:0},sqm:{publish_ms:300000,sample_ms:60000,points:0},connectivity:{publish_ms:120000,sample_ms:60000,points:0},temperature:{publish_ms:60000,sample_ms:10000,points:0},filesystem:{publish_ms:300000,sample_ms:60000,points:0},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
    }
    else if(path.endsWith('/structural_versions')){
     const p=new URL(r.url()).searchParams;
@@ -103,7 +103,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/current_structure')){
     if(failStructure){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Fixture structure unavailable'})});return;}
-    data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
+    data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now,producer_key:structureProducer},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
     structureBytes+=Buffer.byteLength(JSON.stringify(data));
    }
    else if(path.endsWith('/rpc/raw_history')){
@@ -221,6 +221,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(collector('Routing')).toContainText('Disabled by reported policy');
  await expect(page.getByText(maxCounter+' bytes (exact)',{exact:true})).toBeVisible();
  await expect(page.getByText('0 bytes (exact)',{exact:true})).toBeVisible();
+ await expect(page.getByText('147573952589676.413 Mbps (measured interval)',{exact:true})).toBeVisible();
+ await expect(page.getByText('0.000 Mbps (measured interval)',{exact:true})).toBeVisible();
+ await expect(page.getByText('Some: 0 % · Full: Unknown',{exact:true})).toBeVisible();
+ await expect(page.getByText(/3 queued records \(including pinned\)/)).toBeVisible();
+ await expect(page.getByText(/Oldest queued record at capture: 123 s/)).toBeVisible();
+ await expect(collector('Memory')).toContainText('different policy revision');
+ await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('Asia/Kolkata (reported router timezone)');
+ expect(paths.some(p=>p.endsWith('/rpc/current_structure'))).toBe(false);
+
  // The timezone preference changes rendering only, without another read.
  const beforeZone=paths.length;
  await page.locator('summary').filter({hasText:'Display timezone:'}).click();
@@ -271,6 +280,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText('Router timezone: UTC. Billing calendar is independently configurable.')).toBeVisible();
  await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('UTC (reported router timezone)');
  expect(structureReadCount()).toBe(initialReads+1);
+ // A retained structural record from an earlier producer is visible as history,
+ // but cannot silently become the current router display zone.
+ structureRevision++;structureProducer=producerA;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/not confirmed by active producer/).first()).toBeVisible();
+ await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('fallback; router timezone unavailable');
  structureRevision++;stateRevision++;structureZone='';failStructure=true;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByRole('alert').filter({hasText:'Fixture structure unavailable'})).toBeVisible();
@@ -669,6 +684,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now.toISOString()};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:+now/1000+86400,iat:+now/1000})).toString('base64url'),'fixture-signature'].join('.');
  let inventory:'empty'|'error'|'one'='empty',deviceReads=0,liveReads=0;
+ let liveMode:'normal'|'error'|'disconnected'|'unregistered'|'awaiting'|'wrong-device'='normal';
  let holdLive:Promise<void>|null=null,releaseLive:()=>void=()=>{};
  function holdNext(){holdLive=new Promise<void>(resolve=>{releaseLive=resolve;});}
  function release(){const done=releaseLive;holdLive=null;done();}
@@ -704,7 +720,8 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
    const pending=holdLive;
    if(pending)await pending;
    try{
-    return await reply({device_id:id,observed_at:now.toISOString(),heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:now.toISOString(),last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(n),producer_key:'1',source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}},cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}});
+    if(liveMode==='error')return await reply({message:'Fixture cloud overview unavailable'},503);
+    return await reply({device_id:liveMode==='wrong-device'?'10000000-0000-4000-8000-000000000002':id,observed_at:now.toISOString(),heartbeat_ms:60000,live:liveMode==='unregistered'?null:{structure_revision:'1',active_producer_key:'1',registered_at:now.toISOString(),last_active_receipt_at:liveMode==='awaiting'?null:liveMode==='disconnected'?new Date(+now-181000).toISOString():now.toISOString(),summary:{cpu:{revision:String(n),producer_key:'1',source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}},cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}});
    }catch(error){if(!pending)throw error;/* deliberate client cancellation */}
   }
   throw new Error('Unexpected fixture read '+p);
@@ -801,5 +818,31 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
  expect(liveReads).toBe(afterManual+5);
+ await expect(page.getByText(/Auto-refresh paused. Displayed freshness/)).toBeVisible();
+ // Cloud read failure must not be mistaken for a new disconnected receipt.
+ liveMode='error';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Cached view; refresh failed. Cloud read degraded/)).toBeVisible();
+ await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
+ await expect(page.getByText(/Transport disconnected or delayed/)).toHaveCount(0);
+ liveMode='disconnected';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Transport disconnected or delayed/)).toBeVisible();
+ await expect(page.getByText(/Cached view; refresh failed/)).toHaveCount(0);
+ liveMode='unregistered';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Waiting for the router’s first registration.'.replace('’',"'"))).toBeVisible();
+ await expect(page.getByText(/Transport disconnected or delayed/)).toHaveCount(0);
+ liveMode='awaiting';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Awaiting first active upload/)).toBeVisible();
+ liveMode='wrong-device';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText('Unexpected overview device')).toBeVisible();
+ await expect(page.getByText(/Awaiting first active upload/)).toBeVisible();
+ liveMode='normal';
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(page.getByText(/Recently connected/)).toBeVisible();
+ await expect(page.getByText('Unexpected overview device')).toHaveCount(0);
  expect(errors).toEqual([]);
 });

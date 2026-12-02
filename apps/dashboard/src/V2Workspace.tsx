@@ -9,7 +9,7 @@ import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
 import {PageBoundary} from './components/PageBoundary';
 import {decimalGB} from './lib/v2-format';
-import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes} from './lib/v2-live';
+import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes,intervalMbps,measuredInterval,currentSelective,reportedQueue} from './lib/v2-live';
 import {DisplayZoneContext,defaultDisplayZone,validDisplayZone,useDisplayTime} from './lib/v2-timezone';
 import V2ClientNames,{V2RouterName} from './components/V2ClientNames';
 import {streamCode} from '@nicx/shared/v2/streams';
@@ -32,7 +32,7 @@ function Detail({id,stream,revision,producer}:{id:string;stream:string;revision:
  const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).eq('commit_revision',revision).eq('producer_key',producer).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision,producer]);
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
 }
-function LivePanel({id,refresh,onRouterZone}:{id:string;refresh:number;onRouterZone:(id:string,revision:string,zone:string|null|undefined)=>void}){
+function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;paused:boolean;onRouterZone:(id:string,revision:string,zone:string|null|undefined)=>void}){
  const when=useDisplayTime();
  const q=useQuery<Overview>(async signal=>{
   const r=await db2().rpc('owner_overview',{p_device:id}).abortSignal(signal);
@@ -47,38 +47,57 @@ function LivePanel({id,refresh,onRouterZone}:{id:string;refresh:number;onRouterZ
  const cpu=overview?coreValues(overview,'cpu')?.cpu_pct:null, memory=overview?coreValues(overview,'memory'):null, temp=overview?coreValues(overview,'temperature')?.temp_c:null;
  const traffic=overview?coreValues(overview,'traffic'):null,rx=exactBytes(traffic?.rx_bytes_delta),tx=exactBytes(traffic?.tx_bytes_delta);
  const used=memoryUsed(memory);
- const cards=[{stream:'cpu',name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu+'%':'—'},{stream:'memory',name:'Memory used (total minus available)',value:used===null?'—':used.toFixed(1)+'%'},{stream:'temperature',name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?temp+' °C':'—'},{stream:'traffic',name:'Last interval download',value:decimalGB(rx),exact:rx},{stream:'traffic',name:'Last interval upload',value:decimalGB(tx),exact:tx}];
- // Do not carry a structural seed across a changed structural revision.
- useEffect(()=>{if(overview)onRouterZone(id,l?.structure_revision??'',undefined);},[id,!!overview,l?.structure_revision,onRouterZone]);
+ const interval=measuredInterval(l?.summary.traffic);
+ const pressure=overview?currentSelective(overview,'pressure'):null,connectivity=overview?currentSelective(overview,'connectivity'):null,sqm=overview?currentSelective(overview,'sqm'):null;
+ const health=overview?currentSelective(overview,'agent_health'):null,queue=overview?reportedQueue(overview):null;
+ const reportedZone=overview?.router_timezone?.zone;
+ const zone=validDisplayZone(reportedZone)?reportedZone:null;
+ const rate=(bytes:string|null)=>{const r=intervalMbps(bytes,interval);return r===null?'Rate unknown':r+' Mbps (measured interval)';};
+ const gauge=(value:number|null|undefined,unit:string)=>value==null?'Unknown':value+' '+unit;
+ const cards=[{stream:'cpu',name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu+'%':'—'},{stream:'memory',name:'Memory used (total minus available)',value:used===null?'—':used.toFixed(1)+'%'},{stream:'temperature',name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?temp+' °C':'—'},{stream:'traffic',name:'Last interval download',value:decimalGB(rx),exact:rx,rate:rate(rx)},{stream:'traffic',name:'Last interval upload',value:decimalGB(tx),exact:tx,rate:rate(tx)}];
+ // Same-boot producer changes can retain a structural revision; fence both.
+ const structureScope=l?l.active_producer_key+':'+l.structure_revision:'';
+ useLayoutEffect(()=>{if(overview)onRouterZone(id,structureScope,zone);},[id,!!overview,structureScope,zone,onRouterZone]);
  return <Card title="Router live state" description="Last accepted observations, independently timed. Stale, prior-producer and disabled values are retained snapshots, not live measurements. Details load only when expanded.">
+  {paused&&<p className="notice">Auto-refresh paused. Displayed freshness is relative to the last server snapshot, not the current time.</p>}
+  {q.error&&<p className="notice warn">Cloud read unavailable. Current router receipt and observation state cannot be established.</p>}
   <QueryState {...q}>{overview&&<>
+   <p className="small muted">Server snapshot as of {when(overview.observed_at)}. Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed. Cloud read degraded.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p>
    <p className={overview.maintenance.status==='delayed'?'notice warn':'small muted'}>Cloud maintenance: {overview.maintenance.status==='current'?'Recently completed':overview.maintenance.status==='delayed'?'Delayed (more than five minutes)':overview.maintenance.status==='never_run'?'Not yet observed':'Clock uncertain'} · last completion {when(overview.maintenance.last_run_at)}. This is cloud scheduler health, not a router connectivity test.</p>
    {overview.maintenance.gap_detected_at&&<p className="small muted">Last detected maintenance gap: {when(overview.maintenance.gap_started_at)} to {when(overview.maintenance.gap_detected_at)}.</p>}
   {!l?<p>Waiting for the router's first registration.</p>:<>
    <p>Last active upload: <strong>{when(l.last_active_receipt_at)}</strong> · {receiptFreshness(overview)}. Expected transport heartbeat: {overview.heartbeat_ms/1000}s, independent of collector cadence. Missing receipts indicate an unobserved transport connection, not proof of a WAN outage.</p>
-   <p className="small muted">Server snapshot as of {when(overview.observed_at)}. Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed. Cloud read degraded.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p>
-   <div className="two-col">{cards.map(({stream,name,value,exact})=>{const st=observationState(overview,stream);return <div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2>{exact!=null&&<span className="small">{exact} bytes (exact)</span>}<p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy'+(st.observation?'; retained observation':''):st.freshness}</p></div>;})}</div>
-   <p className="small muted">Throughput requires a measured counter interval; never inferred from configured cadence. Queue occupancy and oldest queued age are not available in this overview. A delayed observation is not proof that it is queued.</p>
+   {receiptFreshness(overview)==='No recent active receipt'&&<p className="notice warn">Transport disconnected or delayed: no recent active receipt. The cause and current local queue are unknown.</p>}
+   <div className="two-col">{cards.map(({stream,name,value,exact,rate})=>{const st=observationState(overview,stream);return <div className="card" key={name}><span className="muted">{name}</span><h2>{value}</h2>{exact!=null&&<span className="small">{exact} bytes (exact)</span>}{rate&&<p className="small">{rate}</p>}<p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy'+(st.observation?'; retained observation':''):st.freshness}</p></div>;})}</div>
+   <p className="small muted">Throughput uses the observed monotonic counter interval ({interval===null?'unknown':interval+' s'}), never configured cadence. A delayed observation is not proof that it is queued.</p>
+   <section className="stack" aria-label="Selective live measurements">
+    <h2>Pressure, connectivity, SQM and agent health</h2>
+    <p className="small muted">Last accepted valid or partial active-producer values only. Source freshness is independent for each collector below; missing values are unknown, not zero.</p>
+    <div className="two-col">
+     <div><strong>Memory pressure (PSI avg10)</strong><p>Some: {gauge(pressure?.psi_some_avg10,'%')} · Full: {gauge(pressure?.psi_full_avg10,'%')}</p><span className="small muted">{observationState(overview,'pressure').freshness}</span></div>
+     <div><strong>IPv4 probe</strong><p>{connectivity?.ipv4_reachable===true?'Reachable':connectivity?.ipv4_reachable===false?'Unreachable in last probe':'Reachability unknown'} · Latency: {gauge(connectivity?.ipv4_latency_ms,'ms')}</p><span className="small muted">{observationState(overview,'connectivity').freshness}. Not a general WAN or DNS availability claim.</span></div>
+     <div><strong>CAKE delay</strong><p>Peak: {gauge(sqm?.cake_peak_delay_ms,'ms')} · Average: {gauge(sqm?.cake_avg_delay_ms,'ms')}</p><span className="small muted">{observationState(overview,'sqm').freshness}</span></div>
+     <div><strong>Last reported local queue</strong><p>{queue?.count==null?'Pending record count unknown':queue.count+' queued records (including pinned)'} · {queue?.oldestMs==null?'Oldest queued age unknown':'Oldest queued record at capture: '+queue.oldestMs/1000+' s'}</p><p>Allocated spool: {gauge(queue?.allocatedKiB,'KiB')} · Adaptive protection: {queue?.adaptive==null?'Unknown':queue.adaptive?'Active':'Inactive'}</p><p>Reported loss: {gauge(health?.local_loss_count,'records')} · Skipped slots: {health?.skipped_slots??'Unknown'} · Rejected records: {health?.server_rejected_count??'Unknown'}</p><span className="small muted">{observationState(overview,'agent_health').freshness} · {when(l.summary.agent_health?.effective_at)}. Last reported snapshot only, never a current queue guarantee.</span></div>
+    </div>
+   </section>
    <section className="stack" aria-label="Collector freshness and applied cadence">
-   <h2>Collectors and applied cadence</h2>
-   {Object.entries(labels).map(([stream,label])=>{const st=observationState(overview,stream),c=st.observation;return <section key={stream} className="stack" aria-label={label+' collector'}><div><strong>{label}</strong> · {st.quality} <span className="muted small">· {st.policy==='disabled'?'Disabled by reported policy'+(c?' · prior observation retained':''):st.policy==='unknown'?'Applied cadence unknown':cadenceLabel(st.applied)} · {st.freshness}{c&&<> · {when(c.effective_at)} · {c.clock_quality===2?'reported clock':c.clock_quality===1?'estimated time':'clock uncertain'}{st.ageMs!==null&&c.clock_quality!==0?' · '+ageLabel(st.ageMs):''}</>}</span> {c&&<Button aria-label={(opened===stream?'Hide details: ':'View details: ')+label} aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision} producer={c.producer_key}/>}</section>;})}
+   <h2>Collectors and applied cadence</h2><p className="small muted">{overview.cadence?'Current reported policy revision '+overview.cadence.revision+'.':'No active producer policy received.'} Publication intervals describe the reported policy, not measured collection spacing or the policy revision that produced a retained observation.</p>
+   {Object.entries(labels).map(([stream,label])=>{const st=observationState(overview,stream),c=st.observation;return <section key={stream} className="stack" aria-label={label+' collector'}><div><strong>{label}</strong> · {st.quality} <span className="muted small">· {st.policy==='disabled'?'Disabled by reported policy'+(c?' · prior observation retained':''):st.policy==='unknown'?'Applied cadence unknown':cadenceLabel(st.applied)} · {st.freshness}{c&&<> · {c.policy_revision==null?'Observation policy unknown':'Observation policy revision '+c.policy_revision} · {when(c.effective_at)} · {c.clock_quality===2?'reported clock':c.clock_quality===1?'estimated time':'clock uncertain'}{st.ageMs!==null&&c.clock_quality!==0?' · '+ageLabel(st.ageMs):''}</>}</span> {c&&<Button aria-label={(opened===stream?'Hide details: ':'View details: ')+label} aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision} producer={c.producer_key}/>}</section>;})}
    </section>
    <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
-   {structure&&<Structure id={id} revision={String(l.structure_revision)} onRouterZone={onRouterZone}/>}
+   {structure&&<Structure id={id} revision={structureScope} producer={l.active_producer_key}/>}
   </>}</>}</QueryState>
  </Card>;
 }
-function Structure({id,revision,onRouterZone}:{id:string;revision:string;onRouterZone:(id:string,revision:string,zone:string|null|undefined)=>void}){
+function Structure({id,revision,producer}:{id:string;revision:string;producer:string}){
  const when=useDisplayTime();
  const [retry,setRetry]=useState(0);
  // Revision belongs to the scope: never show the previous boot's
  // structural state while the new revision is being fetched.
  const q=useQuery(async signal=>await db2().rpc('current_structure',{p_device:id}).abortSignal(signal),[id,revision],[retry]);
- const data=q.data as Record<string,{payload:unknown;effective_at?:string}>|null;
- const zone=(data?.timezone?.payload as {zone?:unknown}|undefined)?.zone;
- useEffect(()=>{if(q.isCurrent&&!q.error&&!q.refreshError)onRouterZone(id,revision,validDisplayZone(zone)?zone:null);},[id,revision,zone,q.isCurrent,q.error,q.refreshError,onRouterZone]);
+ const data=q.data as Record<string,{payload:unknown;effective_at?:string;producer_key?:string}>|null;
  const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
- return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
+ return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}{data[kind].producer_key!==producer?' · not confirmed by active producer':' · active producer'}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
 }
 function RuleEditor({id,metric,existing,onSaved}:{id:string;metric:Rule['metric'];existing?:Rule;onSaved:()=>void}){
  const [draft,setDraft]=useState<Rule>(existing??{metric,enabled:false,threshold:metric==='temperature'?85:90,hysteresis:5,duration_s:60,max_gap_s:120});
@@ -263,12 +282,12 @@ export default function V2Workspace({session}:{session:Session}){
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
-  <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'default; router timezone not loaded'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone is loaded with router configuration.</p></form></details>
+  <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'fallback; router timezone unavailable'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone comes from the last accepted overview for this router; if unavailable, the displayed fallback is not a router setting.</p></form></details>
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={!id&&p!=='Settings'} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
   <section id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'}>
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
    {(!id||page==='Settings')?<Credentials key={id} id={id} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={()=>{setSelection(id);refreshAll();}}/>:<div key={id+page}>
-    {page==='Overview'&&<LivePanel id={id} refresh={refresh} onRouterZone={onRouterZone}/>}
+    {page==='Overview'&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone}/>}
     {page==='History'&&<History id={id} ownerId={session.user.id} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Logs'&&<History id={id} ownerId={session.user.id} events manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh} manualRefreshBucket={manualRefresh}/>}

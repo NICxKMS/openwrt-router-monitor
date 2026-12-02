@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
-import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState} from './v2-live';
+import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState,currentStructuralZone,measuredInterval,currentSelective,reportedQueue} from './v2-live';
 
 const at='2026-12-02T06:30:00Z';
 function fixture():Overview{
@@ -65,5 +65,48 @@ describe('live snapshot semantics',()=>{
   expect(intervalMbps('100',null)).toBeNull();
   expect(intervalMbps('100',0)).toBeNull();
   expect(intervalMbps('100',0.0001)).toBeNull();
+ });
+});
+
+describe('structural timezone provenance',()=>{
+ it('does not use an older producer zone after same-boot registration',()=>{
+  const row={producer_key:'9007199254740993',payload:{zone:'UTC'}};
+  expect(currentStructuralZone(row,'9007199254740993')).toBe('UTC');
+  expect(currentStructuralZone(row,'9007199254740994')).toBeNull();
+  expect(currentStructuralZone({payload:row.payload},'9007199254740993')).toBeNull();
+  expect(currentStructuralZone(null,'1')).toBeNull();
+  expect(currentStructuralZone({producer_key:'1',payload:null},'1')).toBeNull();
+ });
+});
+
+describe('additive overview contract',()=>{
+ it('does not judge a previous policy against the new policy threshold',()=>{
+  const o=fixture();o.live!.summary.cpu={...obs(1,120001),policy_revision:6};
+  expect(observationState(o,'cpu')).toMatchObject({priorPolicy:true,freshness:'different policy revision · freshness threshold unknown'});
+ });
+ it('uses measured monotonic interval and refuses absent or invalid durations',()=>{
+  expect(measuredInterval({...obs(),source_ms:11000,interval_start_ms:1000})).toBe(10);
+  expect(measuredInterval({...obs(),interval_start_ms:null})).toBeNull();
+  expect(measuredInterval({...obs(),interval_start_ms:1000})).toBeNull();
+  expect(measuredInterval({...obs(4),interval_start_ms:0})).toBeNull();
+ });
+ it('retains zero, distinguishes unknown and filters prior producers',()=>{
+  const o=fixture();o.live!.summary.agent_health={...obs(),selective:{queue_record_count:0,queue_allocated_kb:16,adaptive_active:false,queue_oldest_age_ms:null}};
+  expect(reportedQueue(o)).toEqual({count:0,oldestMs:null,allocatedKiB:16,adaptive:false});
+  o.live!.summary.agent_health.selective={queue_record_count:3,queue_oldest_age_ms:123000,queue_allocated_kb:64,adaptive_active:true};
+  expect(reportedQueue(o)).toEqual({count:3,oldestMs:123000,allocatedKiB:64,adaptive:true});
+  o.live!.summary.agent_health.producer_key='1';
+  expect(reportedQueue(o)).toEqual({count:null,oldestMs:null,allocatedKiB:null,adaptive:null});
+  expect(currentSelective(o,'agent_health')).toBeNull();
+ });
+ it('rejects contradictory queue, interval and timezone provenance at shared schema boundary',()=>{
+  const o=fixture();
+  o.live!.summary.agent_health={...obs(),selective:{queue_record_count:0,queue_oldest_age_ms:1}};
+  expect(overviewSchema.safeParse(o).success).toBe(false);
+  o.live!.summary.agent_health={...obs(),interval_start_ms:1000};
+  expect(overviewSchema.safeParse(o).success).toBe(false);
+  o.live!.summary.agent_health=obs();
+  o.router_timezone={producer_key:'1',zone:'UTC',source_ms:1000,effective_at:at};
+  expect(overviewSchema.safeParse(o).success).toBe(false);
  });
 });
