@@ -24,24 +24,25 @@ python3 "$tests/oracle-fixtures.py" "$repo" "$oracle"
 flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
 san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
+source "$tests/host-compile.sh"
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1
 sh "$tests/procd-fixture.sh" "$repo/openwrt/nicx-telemetry/files/etc/init.d/nicx-telemetry"
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
 "$out/foundation"
-"$cc" "${flags[@]}" "${san[@]}" "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
 "$out/governor"
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/dispatch.c" "$tests/dispatch-test.c" -o "$out/dispatch"
 "$out/dispatch"
 runtime_sources=("$src/schedule.c" "$src/dispatch.c" "$src/clock.c" "$src/runtime.c" "$tests/runtime-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${runtime_sources[@]}" -o "$out/runtime"
+host_cc "${flags[@]}" "${san[@]}" -- "${runtime_sources[@]}" -o "$out/runtime"
 "$out/runtime"
-"$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$src/revision.c" "$tests/revision-test.c" -o "$out/revision"
 "$out/revision"
-"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$tests/core-test.c" -lm -o "$out/core"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$tests/core-test.c" -lm -o "$out/core"
 "$out/core"
-"$cc" "${flags[@]}" "${san[@]}" "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers"
 "$out/readers"
 # Host json-c headers are required in CI. A locally extracted matching
 # development package may be supplied without a global installation.
@@ -55,74 +56,74 @@ else
   read -r -a json_libs <<< "$(pkg-config --libs json-c)"
 fi
 wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
 uplink_core_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/uplink-core-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${uplink_core_sources[@]}" "${json_libs[@]}" -lm -o "$out/uplink-core"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${uplink_core_sources[@]}" "${json_libs[@]}" -lm -o "$out/uplink-core"
 "$out/uplink-core" > "$out/uplink-core.jsonl"
 node --import tsx "$tests/uplink-wire-validate.mts" < "$out/uplink-core.jsonl"
 core_oracle_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/core-oracle.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${core_oracle_sources[@]}" "${json_libs[@]}" -lm -o "$out/core-oracle"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${core_oracle_sources[@]}" "${json_libs[@]}" -lm -o "$out/core-oracle"
 python3 "$tests/core-oracle.py" "$oracle" "$out/core-oracle" > "$out/core-oracle.jsonl"
 node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle.jsonl"
 
 pressure_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/pressure-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${pressure_sources[@]}" "${json_libs[@]}" -lm -o "$out/pressure"
 "$out/pressure" > "$out/pressure.jsonl"
 node --import tsx "$tests/pressure-validate.mts" < "$out/pressure.jsonl"
 task_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/process-cpu-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${task_sources[@]}" "${json_libs[@]}" -lm -o "$out/tasks"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${task_sources[@]}" "${json_libs[@]}" -lm -o "$out/tasks"
 "$out/tasks" > "$out/tasks.jsonl"
 node --import tsx "$tests/process-cpu-validate.mts" < "$out/tasks.jsonl"
 memory_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/process-memory-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${memory_sources[@]}" "${json_libs[@]}" -lm -o "$out/task-memory"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${memory_sources[@]}" "${json_libs[@]}" -lm -o "$out/task-memory"
 "$out/task-memory" > "$out/task-memory.jsonl"
 node --import tsx "$tests/process-memory-validate.mts" < "$out/task-memory.jsonl"
 routing_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/routing-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${routing_sources[@]}" "${json_libs[@]}" -lm -o "$out/routing"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${routing_sources[@]}" "${json_libs[@]}" -lm -o "$out/routing"
 "$out/routing" > "$out/routing.jsonl"
 node --import tsx "$tests/routing-validate.mts" < "$out/routing.jsonl"
 services_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/services-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${services_sources[@]}" "${json_libs[@]}" -lm -o "$out/services"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${services_sources[@]}" "${json_libs[@]}" -lm -o "$out/services"
 "$out/services" > "$out/services.jsonl"
 node --import tsx "$tests/services-validate.mts" < "$out/services.jsonl"
 connectivity_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/connectivity-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${connectivity_sources[@]}" "${json_libs[@]}" -lm -o "$out/connectivity"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${connectivity_sources[@]}" "${json_libs[@]}" -lm -o "$out/connectivity"
 "$out/connectivity" > "$out/connectivity.jsonl"
 node --import tsx "$tests/connectivity-validate.mts" < "$out/connectivity.jsonl"
 hardware_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/hardware-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${hardware_sources[@]}" "${json_libs[@]}" -lm -o "$out/hardware"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${hardware_sources[@]}" "${json_libs[@]}" -lm -o "$out/hardware"
 "$out/hardware" > "$out/hardware.jsonl"
 node --import tsx "$tests/hardware-validate.mts" < "$out/hardware.jsonl"
 qdisc_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/qdisc-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${qdisc_sources[@]}" "${json_libs[@]}" -lm -o "$out/qdisc"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${qdisc_sources[@]}" "${json_libs[@]}" -lm -o "$out/qdisc"
 "$out/qdisc" > "$out/qdisc.jsonl"
 node --import tsx "$tests/qdisc-validate.mts" < "$out/qdisc.jsonl"
 wifi_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$src/wifi.c" "$tests/wifi-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${wifi_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/wifi"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${wifi_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/wifi"
 "$out/wifi" > "$out/wifi.jsonl"
 node --import tsx "$tests/wifi-validate.mts" < "$out/wifi.jsonl"
 
 
 cgroup_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/cgroup-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${cgroup_sources[@]}" "${json_libs[@]}" -lm -o "$out/cgroup"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${cgroup_sources[@]}" "${json_libs[@]}" -lm -o "$out/cgroup"
 python3 "$tests/cgroup-fixture.py" "$out/cgroup" > "$out/cgroup.jsonl"
 node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup.jsonl"
 max_rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/max-rich-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${max_rich_sources[@]}" "${json_libs[@]}" -lm -o "$out/max-rich"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${max_rich_sources[@]}" "${json_libs[@]}" -lm -o "$out/max-rich"
 "$out/max-rich" > "$out/max-rich.jsonl"
 node --import tsx "$tests/max-rich-validate.mts" < "$out/max-rich.jsonl"
 kernel_sources=("${wifi_sources[@]:0:${#wifi_sources[@]}-1}" "$tests/kernel-memory-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${kernel_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/kernel-memory"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${kernel_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/kernel-memory"
 python3 "$tests/kernel-memory-fixture.py" "$oracle" "$out/kernel-memory" > "$out/kernel-memory.jsonl"
 node --import tsx "$tests/kernel-memory-validate.mts" < "$out/kernel-memory.jsonl"
 spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
 "$out/spool" > "$out/spool.json"
 node --import tsx "$tests/spool-validate.mts" < "$out/spool.json"
 event_sources=("${spool_sources[@]:0:${#spool_sources[@]}-1}" "$src/event.c" "$tests/event-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${event_sources[@]}" "${json_libs[@]}" -lm -o "$out/events"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${event_sources[@]}" "${json_libs[@]}" -lm -o "$out/events"
 "$out/events" > "$out/events.json"
 node --import tsx "$tests/event-validate.mts" < "$out/events.json"
 
@@ -130,32 +131,32 @@ node --import tsx "$tests/event-validate.mts" < "$out/events.json"
 : "${NICX_HOST_UBOX_PREFIX:=${NICX_TEST_STAGING:-}}"
 : "${NICX_HOST_UBOX_PREFIX:?set host libubox prefix}"
 reader_sources=("$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$src/event.c" "$src/log-reader.c" "$tests/log-reader-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${reader_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/reader"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${reader_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/reader"
 timeout 10 "$out/reader" "$out/reader"
 diagnostic_sources=("${spool_sources[@]:0:${#spool_sources[@]}-1}" "$src/diagnostic.c" "$src/qualcomm.c" "$src/package-inventory.c" "$src/child.c" "$tests/diagnostic-test.c")
 package_sources=("$src/package-inventory.c" "$src/clock.c" "$tests/package-inventory-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${package_sources[@]}" "${json_libs[@]}" -Wl,--wrap=lstat -o "$out/package-inventory"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${package_sources[@]}" "${json_libs[@]}" -Wl,--wrap=lstat -o "$out/package-inventory"
 "$out/package-inventory"
 qualcomm_sources=("$src/qualcomm.c" "$src/readers.c" "$src/core.c" "$src/clock.c" "$tests/qualcomm-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${diagnostic_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/diagnostic"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${diagnostic_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/diagnostic"
 timeout 15 "$out/diagnostic" "$out/diagnostic" > "$out/diagnostic.jsonl"
 node --import tsx "$tests/diagnostic-validate.mts" < "$out/diagnostic.jsonl"
-"$cc" "${flags[@]}" "${san[@]}" "${qualcomm_sources[@]}" -lm -o "$out/qualcomm"
+host_cc "${flags[@]}" "${san[@]}" -- "${qualcomm_sources[@]}" -lm -o "$out/qualcomm"
 python3 "$tests/qualcomm-differential.py" "$oracle" "$out/qualcomm" > "$out/qualcomm.jsonl"
 node --import tsx "$tests/diagnostic-validate.mts" < "$out/qualcomm.jsonl"
 
 
 loop_sources=("$src/pressure.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/readers.c" "$src/loop.c" "$tests/loop-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${loop_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/loop"
 timeout 10 "$out/loop"
 timeout 10 "$out/loop" emergency
 child_sources=("$src/child.c" "$src/schedule.c" "$tests/child-test.c")
-"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
+host_cc "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${child_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/child"
 timeout 10 "$out/child"
 capture_sources=("$src/wireguard.c" "$src/qualcomm.c" "$src/package-inventory.c" "$src/capture-main.c" "$src/wifi.c" "$src/package-graph.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/clock.c")
-"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS -DNV_HOST_CRYPTO "${capture_sources[@]}" -o "$out/capture" -lcrypto -lm
+host_cc "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_CAPTURE_NO_UBUS -DNV_HOST_CRYPTO -- "${capture_sources[@]}" -o "$out/capture" -lcrypto -lm
 driver_sources=("$src/governor.c" "$src/driver.c" "$src/structural.c" "$src/child.c" "$src/health.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/clock.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/loop.c" "$tests/driver-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_HOST_CRYPTO "${driver_sources[@]}" "${json_libs[@]}" -lcrypto "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -DNV_HOST_CRYPTO -- "${driver_sources[@]}" "${json_libs[@]}" -lcrypto "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/driver"
 timeout 15 "$out/driver" "$out/capture" > "$out/driver.json"
 node --import tsx "$tests/driver-validate.mts" < "$out/driver.json"
 # libcurl/zlib transport is isolated from the collector event loop.
@@ -169,11 +170,11 @@ else
   read -r -a curl_libs <<< "$(pkg-config --libs libcurl)"
 fi
 # Test-only fixed executable path; production always uses /usr/bin/wg.
-"$cc" "${flags[@]}" "$tests/wg-command-fixture.c" -o "$out/wg-fixture"
-"$cc" "${flags[@]}" "${san[@]}" "-DNV_WG_TEST_PATH=\"$out/wg-fixture\"" "$src/wireguard.c" "$src/clock.c" "$tests/wg-command-test.c" -o "$out/wg-command"
+host_cc "${flags[@]}" -- "$tests/wg-command-fixture.c" -o "$out/wg-fixture"
+host_cc "${flags[@]}" "${san[@]}" "-DNV_WG_TEST_PATH=\"$out/wg-fixture\"" -- "$src/wireguard.c" "$src/clock.c" "$tests/wg-command-test.c" -o "$out/wg-command"
 "$out/wg-command"
 rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$src/wireguard.c" "$src/adguard.c" "$tests/rich-aggregate-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${curl_flags[@]}" "${rich_sources[@]}" "${json_libs[@]}" "${curl_libs[@]}" -lm -o "$out/rich-aggregate"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${curl_flags[@]}" -- "${rich_sources[@]}" "${json_libs[@]}" "${curl_libs[@]}" -lm -o "$out/rich-aggregate"
 "$out/rich-aggregate" > "$out/rich-aggregate.jsonl"
 node --import tsx "$tests/rich-aggregate-validate.mts" < "$out/rich-aggregate.jsonl"
 python3 "$tests/adguard-fixture.py" "$out/rich-aggregate"
@@ -182,28 +183,28 @@ http_sources=("$src/http-main.c" "${http_common[@]}")
 sender_sources=("$src/sender.c" "${http_common[@]}" "$tests/http-test.c")
 recovery_sources=("$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$src/control-wire.c" "$src/retry.c" "$tests/recovery-test.c")
 upload_sources=("$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/pressure.c" "$src/readers.c" "$src/schedule.c" "$tests/upload-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -DNV_HTTP_FIXTURE "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-helper"
+host_cc "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -DNV_HTTP_FIXTURE -- "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-helper"
 # Compile the actual production helper without fixture-only options too.
-"$cc" "${flags[@]}" "${san[@]}" "${curl_flags[@]}" "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-production"
-"$cc" "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${sender_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/http-test"
+host_cc "${flags[@]}" "${san[@]}" "${curl_flags[@]}" -- "${http_sources[@]}" "${curl_libs[@]}" -lz -o "$out/http-production"
+host_cc "${flags[@]}" "${san[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${sender_sources[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -o "$out/http-test"
 bash "$tests/http-fixture.sh" host "$out/http-test" "$out/http-helper"
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${recovery_sources[@]}" "${json_libs[@]}" -lm -o "$out/recovery"
 "$out/recovery"
 parser_fault_sources=("${recovery_sources[@]:0:${#recovery_sources[@]}-1}" "$src/event.c" "$tests/parser-fault-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${parser_fault_sources[@]}" "${json_libs[@]}" -lm -o "$out/parser-fault"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${parser_fault_sources[@]}" "${json_libs[@]}" -lm -o "$out/parser-fault"
 "$out/parser-fault"
 struct_sources=("$src/structural.c" "$src/package-graph.c" "$src/process-memory.c" "$src/process-cpu.c" "$src/readers.c" "$src/spool.c" "$src/core.c" "$src/clock.c" "$src/schedule.c" "$tests/structural-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${struct_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/structural"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${struct_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/structural"
 "$out/structural" > "$out/structural.jsonl"
 node --import tsx "$tests/structural-validate.mts" < "$out/structural.jsonl"
 inventory_sources=("${struct_sources[@]:0:${#struct_sources[@]}-1}" "$src/inventory.c" "$src/pressure.c" "$tests/inventory-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${inventory_sources[@]}" "${json_libs[@]}" -lcrypto -lz -lm -o "$out/inventory"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${inventory_sources[@]}" "${json_libs[@]}" -lcrypto -lz -lm -o "$out/inventory"
 python3 "$tests/inventory-fixture.py" "$out/inventory" > "$out/inventory.jsonl"
 node --import tsx "$tests/inventory-validate.mts" < "$out/inventory.jsonl"
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
 bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
 scope_sources=("$src/scope.c" "$src/credential.c" "$src/clock.c" "$src/core.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$tests/scope-test.c")
-"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${scope_sources[@]}" "${json_libs[@]}" -lm -o "$out/scope"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${scope_sources[@]}" "${json_libs[@]}" -lm -o "$out/scope"
 "$out/scope"
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
