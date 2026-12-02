@@ -16,7 +16,7 @@ const day=z.iso.date();
 // Validate the calendar and UTC offset without normalizing the value.
 const utcText=z.string().max(40).refine(x=>/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00(?::00)?)$/.test(x)&&
  day.safeParse(x.slice(0,10)).success&&Number(x.slice(11,13))<24&&Number(x.slice(14,16))<60&&Number(x.slice(17,19))<60);
-const lineage=z.enum(['utc_day28','configured_zone_day31','effective_zone_day31','effective_zone_history_imports_day31']);
+const lineage=z.enum(['utc_day28','configured_zone_day31','effective_zone_day31','effective_zone_history_imports_day31','effective_zone_history_asof_day31']);
 const zone=z.string().min(1).max(128).regex(/^[A-Za-z0-9_+./-]+$/);
 const meta=z.object({page:pageIndex,rows:count,bytes:size,sha256:archiveHashSchema}).strict();
 const section=z.discriminatedUnion('state',[
@@ -33,7 +33,7 @@ export const archiveManifestSchema=z.object({
  (x.source_lineage!=='utc_day28'||(x.billing_day<=28&&x.billing_timezone==='UTC'))&&
  x.sections.daily.state==='present'&&x.sections.diagnostics.state==='present'&&
  (x.sections.buckets.state==='present')===(x.source_lineage!=='utc_day28')&&
- (x.sections.historical_imports.state==='present')===(x.source_lineage==='effective_zone_history_imports_day31'));
+ (x.sections.historical_imports.state==='present')===(['effective_zone_history_imports_day31','effective_zone_history_asof_day31'].includes(x.source_lineage)));
 const trafficFields={interface_name:z.string().regex(/^[A-Za-z0-9_.:-]{1,32}$/),role:z.enum(['wan','usbwan']),rx_bytes:decimal,tx_bytes:decimal,coverage_s:decimal};
 const daily=z.object({day,...trafficFields}).strict();
 const bucket=z.object({bucket:utcText,...trafficFields,uncertain_intervals:decimal}).strict();

@@ -7,7 +7,7 @@ import {archiveManifestReplySchema,archivePageReplySchema,archiveManifestSchema,
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const encode=(x:unknown)=>JSON.stringify(x)+'\n';
 const env:Env={SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1'};
-function fixture(){
+function fixture(lineage='effective_zone_history_imports_day31'){
  const owner=randomUUID(),device=randomUUID(),source=randomUUID(),archive=randomUUID();
  const row={day:'2026-11-30',interface_name:'eth0',role:'wan',rx_bytes:'9007199254740993',tx_bytes:'0',coverage_s:null,
   cutover_at:'2026-12-01 08:03:49.967341+00',recovered_rx_bytes:'9007199254741016',recovered_tx_bytes:'123.25',rx_adjustment:'-23',tx_adjustment:'-123.25'};
@@ -15,8 +15,8 @@ function fixture(){
  const page=encode(data);
  const absent={state:'present',rows:0,pages:[]};
  const manifest=encode({version:1,archive_id:archive,owner_id:owner,device_id:source,frozen_at:'2026-12-02T08:03:49.998633+00:00',
-  source_lineage:'effective_zone_history_imports_day31',billing_timezone:'Asia/Kolkata',billing_day:8,
-  billing_source_policy:{lineage:'effective_zone_history_imports_day31',raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},
+  source_lineage:lineage,billing_timezone:'Asia/Kolkata',billing_day:8,
+  billing_source_policy:{lineage,raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},
   precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:absent,buckets:absent,diagnostics:absent,
    historical_imports:{state:'present',rows:1,pages:[{page:0,rows:1,bytes:Buffer.byteLength(page),sha256:hash(page)}]}}});
  const association={archive_id:archive,v2_device_id:device,owner_id:owner,source_device_id:source,frozen_at:'2026-12-02T08:03:49.998633Z',
@@ -74,6 +74,15 @@ describe('immutable legacy archive owner reads',()=>{
   const x=fixture();x.state.eraseAfterRead=true;expect((await x.get()).status).toBe(404);
   const n=x.state.storageCalls;expect((await x.get()).status).toBe(404);expect(x.state.storageCalls).toBe(n);
   x.state.eraseAfterRead=false;x.state.active=true;expect((await x.get(x.suffix)).status).toBe(200);
+ });
+ it('preserves the verified fifth as-of history lineage without merging ledgers',async()=>{
+  const x=fixture('effective_zone_history_asof_day31');
+  const reply=archiveManifestReplySchema.parse(await (await x.get()).json());
+  const root=archiveManifestSchema.parse(await verifyArchiveContent(reply.content,reply.manifest_bytes,reply.manifest_sha256));
+  expect(root.source_lineage).toBe('effective_zone_history_asof_day31');
+  expect(root.sections.historical_imports.state).toBe('present');
+  expect((await x.get(x.suffix)).status).toBe(200);
+  expect(archiveManifestSchema.safeParse({...root,billing_source_policy:{...root.billing_source_policy,lineage:'effective_zone_history_imports_day31'}}).success).toBe(false);
  });
  it('does not mount archive reads on disabled V2 or V1 routes',async()=>{
   const x=fixture(),headers={Authorization:'Bearer fixture.owner.session.jwt'};
