@@ -36,7 +36,12 @@ function publish_drops( tmp) {
     if(dropped>999999999)dropped=999999999
     tmp=dropfile ".new"
     print dropped+0 > tmp
-    if(close(tmp)!=0 || system("mv " tmp " " dropfile)!=0)fail_reader()
+    if(close(tmp)!=0 || system("mv " tmp " " dropfile)!=0){
+        # V2 must mark the interrupted reader epoch uncertain. V1 retries
+        # the counter publication on the next tick without losing log data.
+        if(private_v2)fail_reader()
+        return
+    }
     drops_published=1;last_drops=dropped
 }
 function emit( i,k,path,chunk,sep,allowed,published_count) {

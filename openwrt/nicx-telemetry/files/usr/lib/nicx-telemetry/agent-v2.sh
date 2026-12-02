@@ -189,7 +189,7 @@ v2_init() {
       { read -r old_endpoint && read -r old_device && read -r old_boot; } < "$STATE/scope" || old_boot=''
     fi
     if [ "$old_endpoint" != "$endpoint" ] || [ "$old_device" != "$device_id" ] || [ "$old_boot" != "$boot_id" ];then
-      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/ack-journal" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" || return 1
+      rm -f "$STATE/spool/"* "$STATE/logs/"* "$STATE/pending" "$STATE/selected" "$STATE/sequence" "$STATE/producer" "$STATE/lost" "$STATE/coverage.tsv" "$STATE/slow-attempt" "$STATE/slow-attempt.new" "$STATE/slow-uncertain" "$STATE/slow-uncertain.new" "$STATE/slow-uncertain.input" "$STATE/fast-attempt" "$STATE/fast-attempt.new" "$STATE/fast-uncertain" "$STATE/fast-uncertain.new" "$STATE/fast-uncertain.input" "$STATE/failure-journal" "$STATE/failure-journal.new" "$STATE/skip-journal" "$STATE/skip-journal.new" "$STATE/eviction-journal" "$STATE/eviction-journal.new" "$STATE/privacy-journal" "$STATE/privacy-journal.new" "$STATE/log-dropped" "$STATE/log-import.ready" "$STATE/log-import.cursor" "$STATE/log-import.cursor.new" "$STATE/log-backlog-uncertain" "$STATE/log-reader-epoch" "$STATE/registered" "$STATE/"structural-* "$STATE/last_ack" "$STATE/"*.json "$STATE/"*.cache "$STATE/router-timezone" "$STATE/last_rejected" "$STATE/skipped" "$STATE/diagnostic-seen" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-job" "$STATE/diagnostic-offer" "$STATE/diagnostic-offer.new" "$STATE/diagnostic-poll-at" "$STATE/policy-state" "$STATE/isolation-limit" "$STATE/quarantine-last" "$STATE/plain-transport" "$STATE/quarantine-streak" "$STATE/response" "$STATE/http.code" "$STATE/ack-journal" "$STATE/session-epoch" "$STATE/session-epoch.new" "$STATE/session-gap" || return 1
       printf '%s\n%s\n%s\n' "$endpoint" "$device_id" "$boot_id" > "$STATE/scope.new" && mv "$STATE/scope.new" "$STATE/scope" || return 1
     fi
     if [ ! -s "$STATE/producer" ];then
@@ -204,7 +204,7 @@ v2_init() {
     read -r producer_id < "$STATE/producer";valid_uuid "$producer_id" || return 1
     read -r seq < "$STATE/sequence" || return 1
     v2_uint "$seq" || return 1
-    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/traffic.clock.new" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-job.new" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/sequence.new" "$STATE/producer.new" || return 1
+    rm -f "$STATE/spool/"*.new "$STATE/pending.new" "$STATE/selected.new" "$STATE/registered" "$STATE/schedule/"* "$STATE/"*.previous "$STATE/"*.previous.new "$STATE/traffic.clock" "$STATE/traffic.clock.new" "$STATE/"*.dirty "$STATE/"*.last "$STATE/slow.result" "$STATE/slow.new" "$STATE/diagnostic-job" "$STATE/diagnostic-job.new" "$STATE/diagnostic-offer" "$STATE/diagnostic-offer.new" "$STATE/diagnostic-seen.new" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/sequence.new" "$STATE/producer.new" || return 1
     # Credentials and compressed bodies are transient; a killed uploader
     # may not have executed its EXIT trap. Only the plain pending body is
     # authoritative. It will be compressed anew if retried.
@@ -659,7 +659,7 @@ v2_diagnostic_consent() {
 v2_log_consent() {
     # V1/V2 default is enabled unless explicitly off, but a failed UCI
     # read at the private-send boundary must not authorize new exposure.
-    [ "$logs_enabled" = 1 ] && [ "$(uget logs_enabled)" = 1 ]
+    [ "$logs_enabled" = 1 ] && saved_log_consent
 }
 v2_check_private_send() {
     [ "$1" = telemetry ] || return 0
@@ -820,6 +820,22 @@ v2_emit_core() {
     [ "$quality" != valid ] || quality=partial
     v2_emit "$stream" "$source" "$start" "$quality" "$values,$fallback"
 }
+# Local pressure sampling must not depend on enabled upload streams.
+v2_pressure_check() {
+    [ "$adaptive_sampling" = 1 ] || return 0
+    local value=null total=0 available=null queued
+    if (ulimit -f 32 && timeout -k 1 3 awk -v state="$STATE/pressure-cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat) > "$STATE/pressure-cpu.json" 2>/dev/null;then
+        value=$(v2_scalar "$STATE/pressure-cpu.json" '@.cpu_pct')
+    else rm -f "$STATE/pressure-cpu.json" "$STATE/pressure-cpu.previous";fi
+    if (ulimit -f 32 && timeout -k 1 3 awk -f "$LIB/memory.awk" /proc/meminfo) > "$STATE/pressure-memory.json" 2>/dev/null;then
+        total=$(v2_scalar "$STATE/pressure-memory.json" '@.mem_total_kb')
+        available=$(v2_scalar "$STATE/pressure-memory.json" '@.mem_available_kb')
+    else rm -f "$STATE/pressure-memory.json";fi
+    if [ "$total" = null ] || [ "$available" = null ];then total=0;fi
+    queued=$(timeout 3 du -sk "$STATE/spool") || return 0
+    queued=${queued%%[!0-9]*};v2_uint "$queued" || return 0
+    pressure_update "$value" "$available" "$total" "$((queued*1024))" "$queue_limit"
+}
 v2_reset_failed_baseline() {
     case "$1" in
       cpu)rm -f "$STATE/cpu.previous" "$STATE/cpu.previous.new";;
@@ -838,18 +854,16 @@ v2_capture() {
     [ "$stream" = traffic ] || { v2_clock_at "$source";observation_wall=$observed_at; }
     case "$stream" in
       cpu)
-        awk -v state="$STATE/cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat > "$STATE/cpu.json" ||
-          { v2_reset_failed_baseline cpu || return 3;return 1; }
+        (ulimit -f 32 && timeout -k 1 3 awk -v state="$STATE/cpu.previous" -v uptime="$uptime" -f "$LIB/cpu.awk" /proc/stat) > "$STATE/cpu.json" 2>/dev/null || { rm -f "$STATE/cpu.json";v2_reset_failed_baseline cpu || return 3;return 1; }
         value=$(v2_scalar "$STATE/cpu.json" '@.cpu_pct')
         duration=$(v2_scalar "$STATE/cpu.json" '@.window_s');v2_interval "$source" "$duration"
         [ "$start_ms" != null ] || value=null
         read -r load _ < /proc/loadavg;case "$load" in ''|*[!0-9.]*|*.*.*)load=null;;esac
         [ "$value" != null ] && [ "$load" != null ] || quality=partial
-        v2_cpu_pct=$value
         read -r frag < "$STATE/cpu.json"
         v2_emit_core cpu "$source" "$start_ms" "$quality" ",\"values\":{\"cpu_pct\":$value,\"load1\":$load}" "\"detail\":{\"cpu\":$frag}" '"detail":{"detail_omitted":"byte_budget"}';;
       memory)
-        awk -f "$LIB/memory.awk" /proc/meminfo > "$STATE/memory.json" || return 1
+        (ulimit -f 32 && timeout -k 1 3 awk -f "$LIB/memory.awk" /proc/meminfo) > "$STATE/memory.json" 2>/dev/null || { rm -f "$STATE/memory.json";return 1; }
         total=$(v2_scalar "$STATE/memory.json" '@.mem_total_kb');available=$(v2_scalar "$STATE/memory.json" '@.mem_available_kb')
         if [ "$total" = null ] || [ "$total" = 0 ];then total=null;available=null;fi
         [ "$available" != null ] || quality=partial
@@ -860,17 +874,6 @@ v2_capture() {
           return $?
         fi
         read -r frag < "$STATE/memory.json"
-        # Reuse the existing hysteresis and PSS-protection flag. Core sampling
-        # and traffic accounting remain independent of optional deferral.
-        # Unknown queue allocation must not clear a pressure condition.
-        if queued=$(du -sk "$STATE/spool");then
-          queued=${queued%%[!0-9]*}
-          if v2_uint "$queued";then
-            local pressure_total=$total
-            if [ "$available" = null ];then pressure_total=0;fi
-            pressure_update "${v2_cpu_pct:-null}" "$available" "$pressure_total" "$((queued*1024))" "$queue_limit"
-          fi
-        fi
         v2_emit_core memory "$source" null "$quality" ",\"values\":{\"mem_total_kb\":$total,\"mem_available_kb\":$available}" "\"detail\":$frag" '"detail":{"detail_omitted":"byte_budget"}';;
       traffic)
         local network_v2=1
@@ -1624,16 +1627,29 @@ v2_after_upload() {
       case "$seen_file" in ''|*[!0-9a-z_.-]*|*..*)seen='';;esac
       if v2_diagnostic_consent && valid_uuid "$id" && { [ "$id" != "$seen" ] || [ ! -f "$STATE/spool/$seen_file" ]; };then
         case "$kind" in system|ppe|edma)
-          # One job file. Do not replace a job being collected.
-          if [ ! -s "$STATE/diagnostic-job" ];then
-            printf '%s %s\n' "$id" "$kind" > "$STATE/diagnostic-job.new" &&
-              mv "$STATE/diagnostic-job.new" "$STATE/diagnostic-job"
-          fi;;
+          printf '%s %s\n' "$id" "$kind" > "$STATE/diagnostic-offer.new" &&
+            mv "$STATE/diagnostic-offer.new" "$STATE/diagnostic-offer";;
         esac
       fi
     fi
     mv "$STATE/upload-response" "$STATE/response" || return 1
     printf '200\n' > "$STATE/http.code"
+}
+# The main process alone owns job creation and witness checks.
+v2_accept_diagnostic_offer() {
+    [ -s "$STATE/diagnostic-offer" ] || return 0
+    local id kind seen='' seen_file=''
+    read -r id kind < "$STATE/diagnostic-offer" || return 1
+    rm -f "$STATE/diagnostic-offer" || return 1
+    v2_diagnostic_consent && valid_uuid "$id" || return 0
+    [ ! -r "$STATE/diagnostic-seen" ] || read -r seen seen_file < "$STATE/diagnostic-seen"
+    case "$seen_file" in ''|*[!0-9a-z_.-]*|*..*)seen='';;esac
+    if [ "$id" = "$seen" ] && [ -f "$STATE/spool/$seen_file" ];then return 0;fi
+    [ ! -s "$STATE/diagnostic-job" ] || return 0
+    case "$kind" in system|ppe|edma)
+        printf '%s %s\n' "$id" "$kind" > "$STATE/diagnostic-job.new" &&
+          mv "$STATE/diagnostic-job.new" "$STATE/diagnostic-job";;
+    esac
 }
 # On-demand system diagnostics are cumulative-only: the periodic IRQ
 # baseline and steering/hardware caches belong to the scheduled collector.
@@ -1760,7 +1776,7 @@ v2_purge_streams() {
 }
 v2_purge_diagnostics() {
     v2_purge_streams diagnostics || return 1
-    rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/diagnostic-job.new"
+    rm -f "$STATE/diagnostic-job" "$STATE/diagnostic-capture" "$STATE/diagnostic-capture.new" "$STATE/diagnostic-job.new" "$STATE/diagnostic-offer" "$STATE/diagnostic-offer.new"
 }
 
 # Refresh saved opt-outs even when transport is paused or backlogged. The
@@ -1903,12 +1919,13 @@ v2_main() {
     init_state_dirs || exit 1
     exec 9>> "$root/agent.lock";flock -n 9 || exit 1
     STATE="$root/v2";load_config
+    saved_log_consent || logs_enabled=0
     [ "$enabled" = 1 ] && valid_endpoint "$endpoint" && valid_uuid "$device_id" || exit 1
     read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
     v2_init && v2_session_begin || exit 1
     local whole_state_limit=$((buffer_kb*1024)) spool_ceiling=$queue_limit
     : > "$STATE/limits";: > "$STATE/policies"
-    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior accounted now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 next_consent=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
+    local stream sample publish min max points max_bytes class span step count slot ordinal previous prior accounted now next_send=0 backoff=5 send_pid= slow_pid= slow_stream= next_structural=0 next_status=0 next_pressure=0 next_consent=0 heartbeat_due=0 heartbeat=0 recovery=0 recover_requested=0 transport_paused=0
     while read -r stream sample publish min max points max_bytes class;do
       if v2_policy "$stream" "$sample" "$publish" "$min" "$max" >> "$STATE/policies";then
         read -r _ span step < "$STATE/schedule/$stream.policy"
@@ -1949,6 +1966,10 @@ v2_main() {
     while :;do
       v2_evict_recover || exit 1
       v2_now;now=$now_ms
+      if [ "$now" -ge "$next_pressure" ];then
+        v2_pressure_check
+        next_pressure=$(((now/10000+1)*10000))
+      fi
       if [ "$now" -ge "$next_consent" ];then
         v2_refresh_private_consent || exit 1
         next_consent=$((now+5000))
@@ -1963,6 +1984,7 @@ v2_main() {
         if v2_slow_stream_valid "$slow_stream";then v2_slow_attempt_finish || exit 1;fi
         slow_pid='';slow_stream=''
       fi
+      if [ -z "$send_pid" ];then v2_accept_diagnostic_offer || exit 1;fi
       if [ -z "$slow_pid" ] && [ "$remote_v2_diagnostics" = 1 ] && [ -s "$STATE/diagnostic-job" ];then
         slow_stream=diagnostics
         (v2_capture_diagnostic) </dev/null & slow_pid=$!
@@ -2065,6 +2087,7 @@ v2_main() {
           next_send=$((now_ms+(backoff+jitter)*1000));backoff=$((backoff*2));[ "$backoff" -le 900 ] || backoff=900
         fi
         send_pid=''
+        v2_accept_diagnostic_offer || exit 1
       fi
       heartbeat=0;[ "$now_ms" -lt "$heartbeat_due" ] || heartbeat=1
       if [ "$transport_paused" = 0 ] && [ -z "$send_pid" ] && [ "$now_ms" -ge "$next_send" ] && v2_seal "$heartbeat";then

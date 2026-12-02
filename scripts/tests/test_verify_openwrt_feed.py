@@ -49,13 +49,13 @@ class VerifyFeedTest(unittest.TestCase):
                 self.assertEqual((root / "etc/apk/world").read_text(), "etc/apk/world")
                 self.assertEqual((root / "lib/apk/db/installed").read_text(), "lib/apk/db/installed")
 
-    def invoke(self, *options, run=None):
+    def invoke(self, *options, run=None, versions=None):
         args = ["verify-openwrt-feed.py", "--apk-bin", str(self.binary),
                 "--feed", str(self.feed), "--firmware-key", str(self.key),
                 *options, str(self.agent), str(self.luci)]
         def metadata(binary, package):
             return {"name": package.name.removesuffix("-1.1.0-r1.apk"),
-                    "version": "1.1.0-r1", "arch": "noarch"}
+                    "version": versions[package] if versions else "1.1.0-r1", "arch": "noarch"}
         output = io.StringIO()
         with patch.object(sys, "argv", args), patch.object(verifier, "metadata", metadata), \
              patch.object(verifier.subprocess, "run", side_effect=run or self.run_command), \
@@ -68,6 +68,25 @@ class VerifyFeedTest(unittest.TestCase):
         self.assertEqual(sum("--simulate" in c for c in self.commands), 2)
         self.assertEqual(sum("--scripts=no" in c for c in self.commands), 1)
         self.assertEqual((self.base / "etc/apk/world").read_text(), "etc/apk/world")
+
+    def test_default_recipe_revisions_reach_solver_and_successful_mock_install(self):
+        output = self.invoke(versions={self.agent:"1.0.0-r10",self.luci:"1.0.0-r6"})
+        simulation = [c for c in self.commands if "--simulate" in c]
+        install = [c for c in self.commands if "--scripts=no" in c]
+        self.assertEqual(len(simulation), 1)
+        self.assertEqual(len(install), 1)
+        self.assertEqual(simulation[0][-2:], [str(self.agent),str(self.luci)])
+        self.assertEqual(install[0][-2:], [str(self.agent),str(self.luci)])
+        self.assertIn("Signed dependency closure installed", output)
+        # A real solver rejection must prevent the success path.
+        self.commands.clear()
+        def reject(args, *, check):
+            self.run_command(args, check=check)
+            if "--simulate" in args:
+                raise subprocess.CalledProcessError(1,args)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke(versions={self.agent:"1.0.0-r10",self.luci:"1.0.0-r6"},run=reject)
+        self.assertFalse(any("--scripts=no" in c for c in self.commands))
 
     def test_installed_only_does_not_attempt_fresh_install(self):
         output = self.invoke("--installed-root", str(self.base), "--installed-base-only")

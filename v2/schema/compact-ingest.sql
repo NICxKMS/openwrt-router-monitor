@@ -272,13 +272,14 @@ grant execute on function monitor_v2.ingest(text,jsonb) to service_role;
 -- the old batch ID for the supported retry horizon.
 create function monitor_v2.recover_batch(p_token_hash text,p_device uuid,p_boot uuid,p_producer uuid,p_batch_id uuid) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare ts timestamptz:=statement_timestamp(); c monitor_v2.credentials%rowtype; pk bigint;
+declare ts timestamptz; c monitor_v2.credentials%rowtype; pk bigint;
  prior monitor_v2.receipts%rowtype; fenced bigint;
 begin
  if p_device is null or p_boot is null or p_producer is null or p_batch_id is null then
   raise exception 'invalid recovery identity' using errcode='22023';end if;
  select * into c from monitor_v2.credentials where device_id=p_device and token_hash=p_token_hash and not revoked for update;
  if not found then raise exception 'invalid credential' using errcode='28000';end if;
+ ts:=clock_timestamp();
  select id into pk from monitor_v2.producers where device_id=p_device and boot_id=p_boot and producer_id=p_producer;
  if pk is null then raise exception 'producer not registered' using errcode='22023';end if;
  select * into prior from monitor_v2.receipts where device_id=p_device and batch_id=p_batch_id;
