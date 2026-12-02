@@ -60,10 +60,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
      snapshotReads++;
      data={commit_revision:'9007199254740995',retention_epoch:compareEpoch};
      if(expireComparison){compareEpoch='8';expireComparison=false;}
-    }else{
-     expect(params.get('select')).toBe('structure_revision,last_active_receipt_at,summary');
-     data={structure_revision:structureRevision,last_active_receipt_at:now,summary:{cpu:{revision:'2',source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}};
-    }
+    }else throw new Error('Unexpected device_live read');
+   }
+   else if(path.endsWith('/rpc/owner_overview')){
+    expect(r.postDataJSON()).toEqual({p_device:device});
+    data={device_id:device,observed_at:now,heartbeat_ms:60000,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
    }
    else if(path.endsWith('/structural_versions')){
     const p=new URL(r.url()).searchParams;
@@ -203,6 +204,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:/^View details:/}).first().click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
  expect(loaded('V2CollectorDetail')).toBe(true);
+ await expect(page.getByText(/Cloud maintenance: Delayed/)).toBeVisible();
+ await expect(page.getByText(/Recently connected/)).toBeVisible();
+ await expect(page.getByText(/Disabled by reported policy/).first()).toBeVisible();
  await page.getByRole('button',{name:/^View details:/}).last().click();
  await expect(page.getByRole('heading',{name:'Reported data loss'})).toBeVisible();
  await expect(page.getByText(/Collection interrupted during a prior agent session/)).toBeVisible();
@@ -220,7 +224,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  // response, not an arbitrary sleep or a request that is still pending.
  for(let i=0;i<3;i++){
   stateRevision++;
-  const live=page.waitForResponse(r=>r.url().includes('/device_live')&&r.status()===200);
+  const live=page.waitForResponse(r=>r.url().includes('/rpc/owner_overview')&&r.status()===200);
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
   await live;
   await expect(page.getByText((25+stateRevision-2)+'%',{exact:true})).toBeVisible();
@@ -645,7 +649,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   window.fetch=(input,init)=>{
    const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
    const signal=init?.signal;
-   if(!url.includes('/device_live')||!signal)return nativeFetch(input,init);
+   if(!url.includes('/rpc/owner_overview')||!signal)return nativeFetch(input,init);
    const aborted=()=>{counters.liveAborts++;};
    signal.addEventListener('abort',aborted,{once:true});
    return nativeFetch(input,init).finally(()=>signal.removeEventListener('abort',aborted));
@@ -660,12 +664,12 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
    deviceReads++;
    return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='one'?[{id,name:'Polling fixture'}]:[]);
   }
-  if(p.endsWith('/device_live')){
+  if(p.endsWith('/rpc/owner_overview')){
    const n=++liveReads;
    const pending=holdLive;
    if(pending)await pending;
    try{
-    return await reply({structure_revision:1,last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(n),source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}});
+    return await reply({device_id:id,observed_at:now.toISOString(),heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:now.toISOString(),last_active_receipt_at:now.toISOString(),summary:{cpu:{revision:String(n),producer_key:'1',source_ms:n*1000,effective_at:now.toISOString(),status:1,clock_quality:2,values:{cpu_pct:n,load1:0}}}},cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}});
    }catch(error){if(!pending)throw error;/* deliberate client cancellation */}
   }
   throw new Error('Unexpected fixture read '+p);

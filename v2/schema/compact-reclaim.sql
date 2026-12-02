@@ -145,25 +145,54 @@ grant execute on function monitor_v2.reclaim(uuid,integer) to service_role;
 create table monitor_v2.maintenance_cursor(
  singleton boolean primary key default true check(singleton),
  last_device uuid,
- last_run_at timestamptz
+ last_run_at timestamptz,
+ gap_started_at timestamptz,
+ gap_detected_at timestamptz,
+ check((gap_started_at is null)=(gap_detected_at is null)),
+ check(gap_detected_at is null or gap_detected_at>gap_started_at)
 );
 alter table monitor_v2.maintenance_cursor enable row level security;
 revoke all on monitor_v2.maintenance_cursor from public,anon,authenticated,service_role;
 grant select,update on monitor_v2.maintenance_cursor to service_role;
-insert into monitor_v2.maintenance_cursor values(true,null,null);
+insert into monitor_v2.maintenance_cursor(singleton) values(true);
+
+-- A resumed scheduler reports the most recent measured cloud gap, not
+-- an inferred router/WAN failure. Each selected device gets at most one
+-- incident for that gap; do not create a late storm for old gaps.
+create function monitor_v2.maintain_cloud_gap(p_device uuid,p_now timestamptz) returns void
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare started timestamptz; detected timestamptz;
+begin
+ select gap_started_at,gap_detected_at into started,detected from monitor_v2.maintenance_cursor where singleton;
+ if not exists(select 1 from monitor_v2.credentials where device_id=p_device and not revoked) then return;end if;
+ -- Resolve the warning on the next successful maintenance for this device.
+ update monitor_v2.alert_incidents set resolved_at=p_now
+ where device_id=p_device and metric='cloud_gap' and resolved_at is null and opened_at<p_now;
+ if started is null or detected>p_now or detected<p_now-interval '15 minutes' then return;end if;
+ if not exists(select 1 from monitor_v2.device_live where device_id=p_device and registered_at<=started) then return;end if;
+ if exists(select 1 from monitor_v2.alert_incidents where device_id=p_device and metric='cloud_gap' and opened_at=detected) then return;end if;
+ insert into monitor_v2.alert_incidents(device_id,metric,opened_at,value)
+ values(p_device,'cloud_gap',detected,extract(epoch from detected-started))
+ on conflict(device_id,metric) where resolved_at is null do nothing;
+end $$;
+revoke execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) from public,anon,authenticated;
+grant execute on function monitor_v2.maintain_cloud_gap(uuid,timestamptz) to service_role;
 
 -- Service-only, one bounded device per call. Refresh allocation even if
 -- no device exists. Never block on the scheduler's own concurrent run.
 create function monitor_v2.maintenance() returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare d uuid; previous uuid; allocation bigint; result jsonb:='{}';
+declare d uuid; previous uuid; prior_run timestamptz; ts timestamptz:=statement_timestamp(); allocation bigint; result jsonb:='{}';
 begin
- select last_device into previous from monitor_v2.maintenance_cursor where singleton for update skip locked;
+ select last_device,last_run_at into previous,prior_run from monitor_v2.maintenance_cursor where singleton for update skip locked;
  if not found then return jsonb_build_object('busy',true);end if;
+ if prior_run<ts-interval '5 minutes' then
+  update monitor_v2.maintenance_cursor set gap_started_at=prior_run,gap_detected_at=ts where singleton;
+ end if;
  select device_id into d from monitor_v2.credentials where previous is null or device_id>previous order by device_id limit 1;
  if d is null then select device_id into d from monitor_v2.credentials order by device_id limit 1;end if;
  delete from monitor_v2.enrollment_codes where expires_at<statement_timestamp() and owner_id in (select owner_id from monitor_v2.enrollment_codes where expires_at<statement_timestamp() order by expires_at limit 500);
- if d is not null then result:=monitor_v2.reclaim(d,5000);perform monitor_v2.maintain_alerts(d,statement_timestamp());end if;
+ if d is not null then result:=monitor_v2.reclaim(d,5000);perform monitor_v2.maintain_alerts(d,ts);perform monitor_v2.maintain_cloud_gap(d,ts);end if;
  select coalesce(sum(pg_total_relation_size(c.oid)),0)::bigint into allocation
  from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='monitor_v2' and c.relkind='r';
  update monitor_v2.storage_health set allocated_bytes=allocation,measured_at=statement_timestamp() where singleton;
@@ -172,3 +201,31 @@ begin
 end $$;
 revoke execute on function monitor_v2.maintenance() from public,anon,authenticated;
 grant execute on function monitor_v2.maintenance() to service_role;
+
+
+-- A single bounded overview read, including current producer policy and
+-- minimal cloud health. The private cursor is not granted to API roles.
+-- SECURITY DEFINER is narrowly scoped to this read with an explicit
+-- auth.uid() ownership check; never return scheduler/device internals.
+create function monitor_v2.owner_overview(p_device uuid) returns jsonb
+language plpgsql stable security definer set search_path=pg_catalog as $$
+declare l monitor_v2.device_live%rowtype; m monitor_v2.maintenance_cursor%rowtype;
+ policy jsonb; live jsonb; ts timestamptz:=statement_timestamp();
+begin
+ if auth.uid() is null or not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=auth.uid())
+ then raise exception 'device not owned' using errcode='42501';end if;
+ select * into l from monitor_v2.device_live where device_id=p_device;
+ if found then
+  live:=jsonb_build_object('structure_revision',l.structure_revision::text,'last_active_receipt_at',l.last_active_receipt_at,
+   'registered_at',l.registered_at,'active_producer_key',l.active_producer_key::text,'summary',l.summary);
+  select v.payload into policy from monitor_v2.structural_latest s join monitor_v2.structural_versions v on v.id=s.structural_id
+  where s.device_id=p_device and s.kind='cadence' and s.producer_key=l.active_producer_key;
+ end if;
+ select * into m from monitor_v2.maintenance_cursor where singleton;
+ return jsonb_build_object('device_id',p_device,'observed_at',ts,'heartbeat_ms',60000,'live',live,'cadence',policy,
+  'maintenance',jsonb_build_object('last_run_at',m.last_run_at,'gap_started_at',m.gap_started_at,'gap_detected_at',m.gap_detected_at,
+   'status',case when m.last_run_at is null then 'never_run' when m.last_run_at>ts then 'clock_uncertain'
+     when m.last_run_at<ts-interval '5 minutes' then 'delayed' else 'current' end));
+end $$;
+revoke execute on function monitor_v2.owner_overview(uuid) from public,anon,service_role;
+grant execute on function monitor_v2.owner_overview(uuid) to authenticated;

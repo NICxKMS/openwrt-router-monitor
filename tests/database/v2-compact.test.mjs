@@ -1516,3 +1516,44 @@ test('owner display names preserve identity, bound label storage, export and iso
  assert.equal((await q('select count(*)::int n from monitor_v2.client_names where device_id=$1',[d]))[0].n,0);
  assert.equal((await q('select count(*)::int n from monitor_v2.client_names where device_id=$1',[otherDevice]))[0].n,1);
 });
+
+test('owner overview reports bounded current-producer policy and cloud maintenance independently',async()=>{
+ const d=uuid(),b=uuid(),p=uuid(),hash=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'overview fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,hash]);
+ const batch=envelope([item('structural',1,10000,{detail:{kind:'cadence',revision:1,streams:{cpu:{publish_ms:240000,sample_ms:10000,points:24}}}}),cpu()],{device_id:d,boot_id:b,producer_id:p});
+ // Structural wire records wrap the projection in payload.
+ batch.items[0].detail={kind:'cadence',payload:{revision:1,streams:{cpu:{publish_ms:240000,sample_ms:10000,points:24}}}};
+ await register(batch,hash);assert.ok((await ingest(batch,hash)).items.every(i=>i.status==='stored'));
+ await q("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '6 minutes',gap_started_at=null,gap_detected_at=null");
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ const read=async()=>(await q('select monitor_v2.owner_overview($1) result',[d]))[0].result;
+ const o=await read();assert.equal(o.maintenance.status,'delayed');assert.equal(o.heartbeat_ms,60000);
+ assert.equal(o.cadence.streams.cpu.publish_ms,240000);assert.equal(o.live.summary.cpu.producer_key,o.live.active_producer_key);
+ await db.exec("set request.jwt.claim.sub='"+other+"'");await assert.rejects(read(),/device not owned/);
+ await db.exec('reset role;set role anon');await assert.rejects(read(),/permission denied/);
+ await db.exec('reset role;set role service_role');await register(envelope([],{device_id:d,boot_id:b,producer_id:uuid()}),hash);
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+ const next=await read();assert.equal(next.cadence,null);assert.equal(next.live.last_active_receipt_at,null);
+ assert.notEqual(next.live.active_producer_key,o.live.active_producer_key);
+});
+
+test('cloud gap incidents retain measured gap, deduplicate and resolve without stale or revoked fanout',async()=>{
+ const d=uuid(),b=uuid(),p=uuid(),hash=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'gap fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,hash]);
+ await register(envelope([],{device_id:d,boot_id:b,producer_id:p}),hash);
+ await q("update monitor_v2.device_live set registered_at=now()-interval '1 hour' where device_id=$1",[d]);
+ await q("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '6 minutes',last_device=(select device_id from monitor_v2.credentials where device_id<$1 order by device_id desc limit 1),gap_started_at=null,gap_detected_at=null",[d]);
+ const m=(await q('select monitor_v2.maintenance() result'))[0].result;
+ assert.equal(m.device_id,d);
+ const incidents=async()=>q("select opened_at,resolved_at,value from monitor_v2.alert_incidents where device_id=$1 and metric='cloud_gap'",[d]);
+ let rows=await incidents();assert.equal(rows.length,1);assert.equal(rows[0].resolved_at,null);assert.ok(rows[0].value>=360);
+ await q("select monitor_v2.maintain_cloud_gap($1,now()+interval '1 minute')",[d]);rows=await incidents();assert.equal(rows.length,1);assert.ok(rows[0].resolved_at);
+ await q("select monitor_v2.maintain_cloud_gap($1,now()+interval '2 minutes')",[d]);assert.equal((await incidents()).length,1);
+ await q("update monitor_v2.maintenance_cursor set gap_started_at=now()-interval '25 minutes',gap_detected_at=now()-interval '16 minutes'");
+ await q('select monitor_v2.maintain_cloud_gap($1,now())',[d]);assert.equal((await incidents()).length,1);
+ await q('update monitor_v2.credentials set revoked=true where device_id=$1',[d]);
+ await q("update monitor_v2.maintenance_cursor set gap_started_at=now()-interval '7 minutes',gap_detected_at=now()");
+ await q('select monitor_v2.maintain_cloud_gap($1,now())',[d]);assert.equal((await incidents()).length,1);
+});

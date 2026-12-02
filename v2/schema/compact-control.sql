@@ -323,7 +323,7 @@ create table monitor_v2.alert_rules(
 );
 create table monitor_v2.alert_incidents(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
- id uuid not null default gen_random_uuid(),metric text not null check(metric in ('cpu','memory','temperature','offline')),
+ id uuid not null default gen_random_uuid(),metric text not null check(metric in ('cpu','memory','temperature','offline','cloud_gap')),
  opened_at timestamptz not null,resolved_at timestamptz,acknowledged_at timestamptz,
  value double precision,primary key(device_id,id)
 );
