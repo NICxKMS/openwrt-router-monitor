@@ -270,7 +270,7 @@ var v2ScheduleRows = [
   ['routing',60,120,60,900,8,4096],['services',60,120,60,1800,8,4096],['hardware',300,300,120,3600,4,12288],
   ['filesystem',300,300,60,3600,4,2048],['agent_health',60,120,30,900,8,4096]
 ];
-// Reference charge / allocated spool bytes from three native WSL fixture
+// Reference charge / allocated spool bytes from three shell V2 WSL fixture
 // runs (benchmark-v2-cadence.py). Unavailable sources remain explicit;
 // these are illustrative local measurements, not calibrated router costs.
 var v2FixtureSizes = {
@@ -281,6 +281,50 @@ var v2FixtureSizes = {
  routing:[719,4096,'partial'],services:[464,4096,'unavailable'],hardware:[5483,8192,'partial'],
  filesystem:[302,4096,'partial'],agent_health:[569,4096,'valid']
 };
+// Presets only replace interval/count fields of the existing periodic UCI
+// settings. Disabled streams and all non-schedule settings stay untouched.
+// Balanced is exactly the compiled registry default. Live is provisional.
+function v2PresetValues(profile,rows) {
+    if(['economy','balanced','live'].indexOf(profile)<0)return null;
+    var core=['cpu','memory','traffic'],heavy=['wifi','cake_tins','process_memory','routing','services','hardware','filesystem','agent_health'];
+    var values={};
+    rows.forEach(function(row){
+        var name=row[0],sample=row[1],publish=row[2],key='v2_'+name+'_';
+        if(profile==='economy'){
+            sample=Math.min(row[4],Math.max(row[3],core.indexOf(name)>=0?30:heavy.indexOf(name)>=0?300:60));
+            publish=heavy.indexOf(name)>=0?300:120;
+        }else if(profile==='live'){
+            sample=Math.max(row[3],core.indexOf(name)>=0?5:heavy.indexOf(name)>=0?60:15);
+            publish=core.indexOf(name)>=0?30:Math.max(row[3],60);
+        }
+        values[key+'sample']=String(sample);
+        values[key+'publish']=String(publish);
+        values[key+'points']='0';
+    });
+    return values;
+}
+// Resolve every widget before changing any draft. LuCI owns persistence;
+// this helper does not touch UCI, save, apply, reload or invoke RPC.
+function replaceScheduleDraft(values,resolve) {
+    var changes=[];
+    try{
+        Object.keys(values).forEach(function(key){
+            var target=resolve(key);
+            if(!target||typeof target.set!=='function'||target.value==null)throw Error('schedule field unavailable');
+            changes.push({target:target,before:String(target.value),next:values[key],key:key});
+        });
+    }catch(e){return {ok:false,restored:true};}
+    var attempted=[];
+    try{
+        changes.forEach(function(change){attempted.push(change);change.target.set(change.next);});
+    }catch(e){
+        var restored=true;
+        attempted.reverse().forEach(function(change){try{change.target.set(change.before);}catch(e){restored=false;}});
+        return {ok:false,restored:restored};
+    }
+    var previous={};changes.forEach(function(change){previous[change.key]=change.before;});
+    return {ok:true,previous:previous};
+}
 // Aligned synthetic day, with a final open window counted in attempted work
 // but not published before its deadline. 60 s liveness is a separate
 // deadline opportunity, not an extra request at every existing deadline.
@@ -315,10 +359,10 @@ function previewV2Cadence(rows,getValue) {
             slot.fixtureAllocation+=n*(ref?ref[1]:Math.ceil(size/4096)*4096);
             slot.splits=Math.max(slot.splits,Math.ceil(n/cap));
         }
-        attempts+=total;published+=sent;charge+=total*size;
-        fixtureCharge+=total*(ref?ref[0]:size);
+        attempts+=total;published+=sent;charge+=total*(size+4);
+        fixtureCharge+=total*((ref?ref[0]:size)+4);
         perStream.push({name:row[0],sample:sample,publish:pub,points:points,attempts:total,published:sent,maxWindow:maxWindow,splitWindows:splitWindows,
-            charge:total*size,fixtureCharge:ref?total*ref[0]:null,fixtureStatus:ref?ref[2]:'unknown',allocation:maxWindow*Math.ceil(size/4096)*4096,fixtureAllocation:ref?maxWindow*ref[1]:null});
+            charge:total*(size+4),fixtureCharge:ref?total*(ref[0]+4):null,fixtureStatus:ref?ref[2]:'unknown',allocation:maxWindow*Math.ceil(size/4096)*4096,fixtureAllocation:ref?maxWindow*ref[1]:null});
     });
     var capBatches=0,fixtureBatches=0,peakAllocation=0,peakFixtureAllocation=0,splitDeadlines=0;
     due.forEach(function(slot){
@@ -437,13 +481,59 @@ return view.extend({
                 E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with fixture sizes (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
                 E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state: %s / %s; not a forecast or current free memory.').format(kib(allocation),kib(limit))),
                 E('p',{},saved.invalid.length?_('Stored configuration has invalid schedules; no comparison available.'):_('Stored configuration: %s planned points/day. Draft difference: %s points/day. Stored settings may include unapplied changes; neither estimate proves the running schedule.').format(saved.attempts,(delta>0?'+':'')+delta)),
-                E('p',{},_('Reference sizes are three native WSL fixture runs, not measurements from your router. Unavailable, partial and skipped sources can seriously understate real payloads. Database allocation, CPU cost, compression, event streams and physical RAM are not estimated.')),
+                E('p',{},_('Reference sizes are three shell V2 WSL fixture runs, not native C timings or measurements from your router. Unavailable, partial and skipped sources can seriously understate real payloads. Database allocation, CPU cost, compression, event streams and physical RAM are not estimated.')),
+                preview.splitDeadlines>0?E('p',{'class':'nicx-muted'},_('Budget warning: %s aligned deadlines require multiple batches at item caps. The estimate is not a free-tier or whole-state safety guarantee.').format(preview.splitDeadlines)):null,
+                preview.deadlines>1440?E('p',{'class':'nicx-muted'},_('Budget warning: more than 1,440 aligned deadline opportunities per day. Faster reporting may consume more requests, CPU and storage.')):null,
+                limit!==null&&preview.peakAllocation>=limit?E('p',{'class':'nicx-muted'},_('Budget warning: even the estimated closed-window allocation at caps reaches the reported whole-state limit. Do not apply without reducing workload.')):null,
+
                 E('details',{},[E('summary',{},_('Per-stream resource estimate')),E('ul',{},rows)]),
                 E('p',{},_('Preview uses draft settings, not the running schedule. Save & Apply to change settings. The dashboard configuration view reports the applied policy revision; actual intervals may differ due to missed slots, failures and adaptive deferral.'))
             ]));
         }},_('Preview V2 schedule workload'));
+        var presetFeedback=E('p',{'class':'nicx-muted','role':'status','aria-live':'polite'},'');
+        var presetChoice=E('select',{'aria-label':_('Collection preset')},[
+            E('option',{'value':'economy'},_('Economy')),E('option',{'value':'balanced','selected':'selected'},_('Balanced (default)')),
+            E('option',{'value':'live'},_('Live (provisional)'))
+        ]);
+        var previousDraft=null,appliedDraft=null;
+        function resolveScheduleWidget(key){
+            var options=m.lookupOption(key,'main'),o=options&&options[0];
+            if(!o||o.readonly||typeof o.getUIElement!=='function'||typeof o.formvalue!=='function')return null;
+            var widget=o.getUIElement('main');
+            if(!widget||typeof widget.setValue!=='function')return null;
+            return {value:o.formvalue('main'),set:function(v){widget.setValue(v);}};
+        }
+        function presetAllowed(){return writable&&!busy&&!configurationUnverified&&String(uci.get('nicx-telemetry','main','protocol_version'))==='2';}
+        function syncPresets(){
+            presetChoice.disabled=!presetAllowed();presetButton.disabled=!presetAllowed();
+            undoPreset.disabled=!presetAllowed()||!previousDraft;
+        }
+        var presetButton=E('button',{'type':'button','class':'cbi-button','click':function(){
+            if(!presetAllowed())return;
+            var values=v2PresetValues(presetChoice.value,scheduleRows);
+            if(!values)return;
+            var result=replaceScheduleDraft(values,resolveScheduleWidget);
+            if(!result.ok){previousDraft=null;appliedDraft=null;syncPresets();presetFeedback.textContent=result.restored?_('Schedule fields unavailable. No preset was applied.'):_('Draft could not be restored. Reset the form before saving.');return;}
+            previousDraft=result.previous;appliedDraft=values;
+            presetFeedback.textContent=_('Preset loaded into draft only. Previous interval/count values replaced; stream enabled flags and other settings unchanged. Review the estimate before Save & Apply.')+(presetChoice.value==='live'?' '+_('Live is provisional: native target performance and provider capacity are not yet established.'):'');
+            syncPresets();previewButton.click();
+        }},_('Load preset into draft'));
+        var undoPreset=E('button',{'type':'button','class':'cbi-button','disabled':'disabled','click':function(){
+            if(!presetAllowed()||!previousDraft)return;
+            // Do not discard later manual edits under the guise of undo.
+            var edited=Object.keys(appliedDraft).some(function(key){var field=resolveScheduleWidget(key);return !field||String(field.value)!==appliedDraft[key];});
+            if(edited){presetFeedback.textContent=_('Draft changed after loading the preset. Undo would overwrite manual edits; use Reset or edit the fields directly.');previousDraft=null;appliedDraft=null;syncPresets();return;}
+            var result=replaceScheduleDraft(previousDraft,resolveScheduleWidget);
+            previousDraft=null;appliedDraft=null;syncPresets();
+            presetFeedback.textContent=result.ok?_('Previous draft schedule restored. Nothing saved.'):_('Unable to restore the draft. Review the fields or Reset before saving.');
+            previewButton.click();
+        }},_('Undo last loaded preset'));
         var schedulePreview=E('section',{'class':'cbi-section nicx-section'},[
-            E('h3',{},_('V2 schedule estimate')),previewButton,previewFeedback,previewDetails
+            E('h3',{},_('V2 schedule estimate')),
+            E('p',{'class':'nicx-muted'},_('Economy reduces periodic collection. Balanced uses compiled defaults. Live increases collection and is provisional. Loading a preset replaces draft intervals and point counts for all 17 periodic streams, including disabled streams; it never enables a stream, changes consent, billing, retention, or saves settings.')),
+            E('label',{},[_('Collection preset'),presetChoice]),E('div',{'class':'nicx-action-grid'},[presetButton,undoPreset]),presetFeedback,
+            previewButton,previewFeedback,previewDetails,
+            E('p',{'class':'nicx-muted'},_('Presets do not change retention: raw 3 days, hourly 30 days, daily 180 days, weekly 2 years, monthly 5 years, yearly 10 years, billing 400 days, events 7 days; existing caps and replay horizons remain.'))
         ]);
 
         var config={enabled:uci.get('nicx-telemetry','main','enabled')};
@@ -453,7 +543,7 @@ return view.extend({
         function configured(){return Boolean(uci.get('nicx-telemetry','main','device_id'));}
         function unsaved(){return (s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?(o.default==null?'':o.default):o.cfgvalue('main'));});}
         function canChange(feedback){if(!writable||busy)return false;if(configurationUnverified){setActionFeedback(feedback,_('Reload LuCI to verify the saved connection before continuing.'),'error');return false;}if(unsaved()){setActionFeedback(feedback,_('Save & Apply or Reset your settings before changing the connection or restarting.'),'error');return false;}return true;}
-        function syncActions(){actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured());});syncSnapshotButtons();}
+        function syncActions(){syncPresets();actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured());});syncSnapshotButtons();}
         function afterAppliedSettings(operation) {
             // The form can be clean after Save while server-side UCI deltas are still pending.
             // Never commit identity or restart against that ambiguous configuration.
