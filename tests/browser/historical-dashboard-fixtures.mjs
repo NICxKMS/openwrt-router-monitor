@@ -28,7 +28,11 @@ const files=manifest.files.map(entry=>{
 });
 console.log('Verified historical dashboard inputs:',files.length,'at',manifest.commit);
 if(mode==='--verify-only')process.exit(0);
-if(sha(readFileSync(join(root,'pnpm-lock.yaml')))!==manifest.lockfile_sha256)
+// pnpm 12 writes package-manager metadata before the project dependency document.
+const lockfile = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8');
+const documents = lockfile.split(/^---\n/m);
+const projectLockfile = documents.length === 3 && documents[0] === '' ? documents[2] : lockfile;
+if (sha(projectLockfile) !== manifest.lockfile_sha256)
  throw new Error('Installed workspace lockfile differs from the historical dashboard pin');
 const parent=join(root,'.test-tools');
 mkdirSync(parent,{recursive:true});
