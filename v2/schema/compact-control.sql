@@ -281,7 +281,8 @@ begin
   select incident_id,event,attempts from monitor_v2.notification_outbox where device_id=p_device and
   (created_at<p_now-interval '2 days' or delivered_at<p_now-interval '1 day' or failed_at<p_now-interval '1 day')
   order by created_at limit 500
- ) x where n.device_id=p_device and (n.incident_id,n.event)=(x.incident_id,x.event) or (n.device_id=p_device and n.incident_id=x.incident_id and x.event='opened' and x.attempts=0 and n.event='resolved');
+ ) x where n.device_id=p_device and n.incident_id=x.incident_id
+ and (n.event=x.event or (x.event='opened' and x.attempts=0 and n.event='resolved'));
 end $$;
 revoke execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) to service_role;

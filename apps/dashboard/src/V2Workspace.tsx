@@ -1,4 +1,4 @@
-import {formatV2Time} from './lib/v2-format';
+import {formatV2Time,v2DisplayTimezone} from './lib/v2-format';
 import {lazy,Suspense,useEffect,useState} from 'react';
 import type {Session} from '@supabase/supabase-js';
 import {db,ownerApi} from './lib/client';
@@ -136,7 +136,7 @@ export default function V2Workspace({session}:{session:Session}){
  const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=selected?.id??'';
  const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];
  return <main className="stack" style={{maxWidth:'100rem',margin:'auto',padding:'1rem'}}>
-  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
+  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records · Display timezone: {v2DisplayTimezone()}</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===page} disabled={!id&&p!=='Settings'} onClick={()=>setPage(p)}>{p}</Button>)}</nav>
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>

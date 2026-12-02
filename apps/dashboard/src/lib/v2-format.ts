@@ -6,8 +6,12 @@ export function decimalGB(value:string|null){
 }
 
 // Storage and query boundaries remain UTC; format for the project display zone.
-export const v2DisplayTimezone='Asia/Kolkata';
-export function formatV2Time(value:string|number|null,zone=v2DisplayTimezone){
+import {readPreference,validTimezone} from './model';
+export function v2DisplayTimezone(){
+ const selection=readPreference('zone-selection','Asia/Kolkata');
+ return validTimezone(selection)?selection:'Asia/Kolkata';
+}
+export function formatV2Time(value:string|number|null,zone=v2DisplayTimezone()){
  if(value===null)return '—';
  const date=new Date(value);
  return Number.isFinite(date.getTime())?date.toLocaleString('en-IN',{timeZone:zone,timeZoneName:'short'}):'—';

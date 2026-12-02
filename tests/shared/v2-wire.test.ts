@@ -25,7 +25,7 @@ describe('V2 observation envelope',()=>{
  });
  it('bounds per-stream points, detail bytes and unknown fields',()=>{
   expect(batchV2Schema.safeParse({...batch,items:Array.from({length:13},(_,i)=>({...traffic,seq:i}))}).success).toBe(false);
-  const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'界'.repeat(1024)}};
+  const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'界'.repeat(700)}};
   expect(observationSchema.safeParse({...log,detail:{...log.detail,message:'界'.repeat(10)}}).success).toBe(true);
   const oversized=observationSchema.safeParse(log);expect(oversized.success).toBe(false);
   if(!oversized.success)expect(oversized.error.issues.some(i=>/byte/i.test(i.message))).toBe(true);
@@ -276,4 +276,11 @@ it('canonicalizes UUID identity before persistence',()=>{
  const upper='AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
  const result=batchV2Schema.parse({...batch,device_id:upper,boot_id:upper,producer_id:upper,batch_id:upper});
  expect([result.device_id,result.boot_id,result.producer_id,result.batch_id]).toEqual(Array(4).fill(upper.toLowerCase()));
+});
+
+it('accepts bounded flow-limit inventory from the router collector',()=>{
+ const payload={agent_version:'1.0.0',model:'fixture',kernel:'6.18',version:'fixture',revision:'fixture',target:'fixture',description:'fixture',kernel_config:{PSI:'y',NET_FLOW_LIMIT:'y'}};
+ const item={...base,stream:'structural',interval_start_ms:null,detail:{kind:'inventory',payload}};
+ expect(observationSchema.safeParse(item).success).toBe(true);
+ expect(observationSchema.safeParse({...item,detail:{...item.detail,payload:{...payload,kernel_config:{...payload.kernel_config,UNEXPECTED:'y'}}}}).success).toBe(false);
 });

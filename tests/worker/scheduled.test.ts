@@ -110,3 +110,15 @@ it('runs V2 maintenance only when enabled and keeps legacy cleanup even if it fa
  await expect(runScheduled({...env,DATABASE_CRON_OWNS_MAINTENANCE:'1',EXPERIMENTAL_V2:'1'},fetcher)).rejects.toThrow();
  expect(calls).toEqual(['/rest/v1/rpc/maintenance:monitor_v2','/rest/v1/rpc/claim_storage_deletions:public']);
 });
+
+it('runs V2 maintenance and cleanup even if legacy maintenance fails',async()=>{
+ const calls:string[]=[];
+ await expect(runScheduled({...env,EXPERIMENTAL_V2:'1'},async(input,options)=>{
+  const path=new URL(String(input)).pathname;
+  const profile=new Headers(options?.headers).get('Content-Profile')??'public';
+  calls.push(path+':'+profile);
+  if(path.endsWith('/maintenance')&&profile==='public')return Response.json({code:'PGRST202'},{status:404});
+  return Response.json([]);
+ })).rejects.toThrow();
+ expect(calls).toEqual(['/rest/v1/rpc/maintenance:public','/rest/v1/rpc/maintenance:monitor_v2','/rest/v1/rpc/claim_storage_deletions:public']);
+});

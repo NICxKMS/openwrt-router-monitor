@@ -53,7 +53,7 @@ test('atomic mixed stream ingestion, accepted-only blocks, exact replay',async()
  assert.equal((await q('select items from monitor_v2.observation_blocks where id=(select id from monitor_v2.receipts where batch_id=$1)',[partial.batch_id]))[0].items.length,1);
 });
 test('same-boot producer restarts and delayed stream observations',async()=>{
- await ingest(envelope([traffic()]));
+ await ingest(envelope([traffic(1,0,10000)]));
  const reply=await ingest(envelope([cpu(),traffic(1,5000,15000),traffic(2,10000,20000),item('wifi',1,10000,{detail:{stations:[]}})],{producer_id:restart}));
  assert.deepEqual(reply.items.map(x=>x.status),['stored','rejected','stored','stored']);
  assert.equal(reply.items[1].reason,'traffic_overlap');
@@ -1249,5 +1249,18 @@ test('notification queue caps retained transitions and prevents early resolution
  assert.equal(String((await q('select suppressed_count from monitor_v2.notification_enabled where device_id=$1',[d]))[0].suppressed_count),'47');
  await q('select monitor_v2.set_notification_enabled($1,$2,false)',[owner,d]);
  assert.deepEqual(await claim(),[]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.notification_outbox where device_id=$1',[d]))[0].n,0);
+});
+
+test('expiry removes the newer resolution of an unattempted opening',async()=>{
+ const d=uuid(),id=uuid(),key=uuid().replaceAll('-','')+uuid().replaceAll('-','');
+ await q("insert into monitor_v2.devices values($1,$2,'expiry fixture')",[d,owner]);
+ await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[d,key]);
+ await q('select monitor_v2.set_notification_enabled($1,$2,true)',[owner,d]);
+ await q("insert into monitor_v2.alert_incidents(device_id,id,metric,opened_at) values($1,$2,'cpu',now())",[d,id]);
+ await q('update monitor_v2.alert_incidents set resolved_at=now() where device_id=$1 and id=$2',[d,id]);
+ await q("update monitor_v2.notification_outbox set created_at=now()-interval '49 hours' where device_id=$1 and event='opened'",[d]);
+ assert.equal((await q('select count(*)::int n from monitor_v2.notification_outbox where device_id=$1',[d]))[0].n,2);
+ await q('select monitor_v2.reclaim_notifications($1,now())',[d]);
  assert.equal((await q('select count(*)::int n from monitor_v2.notification_outbox where device_id=$1',[d]))[0].n,0);
 });
