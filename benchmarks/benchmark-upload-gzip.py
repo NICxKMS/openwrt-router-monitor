@@ -29,7 +29,10 @@ def main():
         results=[]
         for _ in range(5):
             start=time.perf_counter()
-            packed=subprocess.check_output(cmd,input=body)
+            try:
+                packed=subprocess.check_output(cmd,input=body,timeout=15)
+            except subprocess.TimeoutExpired:
+                raise SystemExit(f'{label}: gzip measurement timed out; no result for this fixture') from None
             results.append((time.perf_counter()-start)*1000)
             assert gzip.decompress(packed)==body
         print(json.dumps({'fixture':label,'plain_bytes':len(body),'gzip_bytes':len(packed),'reduction_pct':round(100*(1-len(packed)/len(body)),2),'host_or_ssh_wall_ms':round(statistics.median(results),2),'runs':5}))

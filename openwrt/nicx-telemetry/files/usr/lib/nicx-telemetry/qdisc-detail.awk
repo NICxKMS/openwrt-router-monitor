@@ -32,7 +32,10 @@ $1=="qdisc" {
  if($3!~/^[0-9a-fA-F]+:$/)next
  for(i=4;i<NF;i++)if($i=="dev"&&$(i+1)~/^[a-zA-Z0-9_.:-]+$/&&length($(i+1))<=32)dev=$(i+1)
  kind=$2;handle=$3
- for(i=4;i<=NF;i++)if($i=="root"||$i=="parent"){attachment=$i;break}
+ for(i=4;i<=NF;i++){
+    if($i=="dev"){i++;continue}
+    if($i=="root"||$i=="parent"){attachment=$i;break}
+ }
  if(kind=="cake"){
     for(i=4;i<=NF;i++){
         if($i=="bandwidth"&&i<NF){bandwidth=rate($(i+1));if(bandwidth!="null")mode="limited"}
@@ -53,9 +56,15 @@ $1=="Sent" && kind!="" && $2~/^[0-9]+$/ && $4~/^[0-9]+$/ {
   if(k=="requeues")requeues=v
  }
 }
-$1=="backlog" && kind!="" && $3~/^[0-9]+p$/ {
-    if($2~/^[0-9]+b$/){backlog_bytes=$2;sub(/b$/,"",backlog_bytes)}
-    if($3~/^[0-9]+p$/){backlog_packets=$3;sub(/p$/,"",backlog_packets)}
+($1=="backlog"||$1=="rate") && kind!="" {
+    for(i=1;i+2<=NF;i++)if($i=="backlog"){
+        if($(i+2)~/^[0-9]+p$/){
+            backlog_bytes=""
+            if($(i+1)~/^[0-9]+b$/){backlog_bytes=$(i+1);sub(/b$/,"",backlog_bytes)}
+            backlog_packets=$(i+2);sub(/p$/,"",backlog_packets)
+        }
+        break
+    }
 }
 kind=="cake" && $1=="capacity" && $2=="estimate:" {capacity=rate($3)}
 kind=="cake" && $1=="av_delay" {avgdelay=maxdelay()}

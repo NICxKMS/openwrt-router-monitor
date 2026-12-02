@@ -269,7 +269,8 @@ export function Memory() {
   const availKb = num(latest?.mem_available_kb);
   const usedPct = totalKb && availKb !== null ? ((totalKb - availKb) / totalKb) * 100 : null;
   const activity = object(detail.memory_activity);
-  const oomKills = Object.keys(activity).length ? num(rows(activity.vm).find(r=>r.name==='oom_kill')?.total) : num(vmstat.oom_kill);
+  const activityOom = num(rows(activity.vm).find(r=>r.name==='oom_kill')?.total);
+  const oomKills = activityOom ?? num(vmstat.oom_kill);
 
   const categories = memoryCategories(latest);
 
@@ -282,7 +283,7 @@ export function Memory() {
         <Stat
           label="OOM kills since boot"
           value={oomKills !== null ? String(oomKills) : '—'}
-          sub={Object.keys(activity).length ? 'Latest VM activity report' : 'Slow VM diagnostic snapshot'}
+          sub={activityOom!==null ? 'Latest VM activity report' : oomKills!==null ? 'Slow VM diagnostic snapshot' : 'Not reported'}
           tone={oomKills !== null && oomKills > 0 ? 'bad' : 'default'}
         />
       </div>
@@ -325,6 +326,7 @@ export function Memory() {
 
         <Card
           title="Slow pressure & VM snapshot"
+          anchor="Memory pressure & VM counters"
           description="Legacy diagnostic snapshot sampled at the detail cadence, separate from recent memory activity."
           action={<CollectorLag uptimeKey="detail_uptime_s" label="Memory detail" />}
         >

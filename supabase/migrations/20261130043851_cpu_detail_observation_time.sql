@@ -3,7 +3,7 @@ create or replace function private.merge_detail(p_old jsonb,p_new jsonb)
 returns jsonb language sql immutable set search_path=pg_catalog as $$
   with parts as (
     select coalesce(nullif(p_old,'null'::jsonb),'{}'::jsonb) as previous,
-           coalesce(nullif(p_new,'null'::jsonb),'{}'::jsonb) as incoming
+           case when p_new ? 'cpu' then p_new else coalesce(nullif(p_new,'null'::jsonb),'{}'::jsonb)-'cpu_uptime_s' end as incoming
   ), merged as (
     select incoming,
       (case when incoming ? 'cpu' and not (incoming ? 'cpu_uptime_s')

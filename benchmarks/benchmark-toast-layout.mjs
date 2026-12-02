@@ -36,11 +36,16 @@ try{
 
  // Use the already compacted wire representation for every comparison.
  await db.exec("update baseline_raw b set detail=private.compact_sample_detail(to_jsonb(b));");
- const result={rows};
+ const variants=[['pglz_default','pglz',2040],['lz4_default','lz4',2040],['pglz_1280','pglz',1280],['lz4_1280','lz4',1280],['pglz_1024','pglz',1024],['lz4_1024','lz4',1024]];
+ const result={rows,execution_order:[]};
+ const median=values=>{const sorted=[...values].sort((a,b)=>a-b);return (sorted[Math.floor((sorted.length-1)/2)]+sorted[Math.floor(sorted.length/2)])/2;};
  // Confirm which compression algorithms actually appear in the fixture.
  const compression=async name=>q('select pg_column_compression(detail) algorithm,count(*)::int rows from '+name+' group by 1 order by 1');
 
- for(const [name,algorithm,target] of [['pglz_default','pglz',2040],['lz4_default','lz4',2040],['pglz_1280','pglz',1280],['lz4_1280','lz4',1280],['pglz_1024','pglz',1024],['lz4_1024','lz4',1024]]){
+ // Alternate execution position; every variant runs once in each order.
+ for(const order of [variants,[...variants].reverse()]){
+  result.execution_order.push(order.map(([name])=>name));
+  for(const [name,algorithm,target] of order){
   await db.exec('create temporary table '+name+' (like public.metric_samples including all);alter table '+name+' set (toast_tuple_target='+target+');alter table '+name+' alter column detail set compression '+algorithm+',alter column interfaces set compression '+algorithm+';');
   const columns=(await q("select attname from pg_attribute where attrelid='baseline_raw'::regclass and attnum>0 and not attisdropped order by attnum")).map(x=>x.attname);
   // JSONB round-trip forces fresh compression rather than copying an already compressed datum.
@@ -53,8 +58,14 @@ try{
   for(let i=0;i<5;i++){
    const started=performance.now();await q('select sum(octet_length(detail::text)),sum(octet_length(interfaces::text)) from '+name);scan.push(performance.now()-started);
   }
-  result[name]={...Object.fromEntries(Object.entries(size).map(([k,v])=>[k,Number(v)])),insert_ms:Math.round(insertMs),scan_median_ms:Math.round(scan.sort((a,b)=>a-b)[2]),compression:await compression(name)};
+  result[name]??={allocation_runs:[],insert_samples_ms:[],scan_samples_ms:[]};
+  const report=result[name];
+  report.allocation_runs.push({...Object.fromEntries(Object.entries(size).map(([k,v])=>[k,Number(v)])),compression:await compression(name)});
+  report.insert_samples_ms.push(insertMs);report.scan_samples_ms.push(scan);
+  // Preserve the original aggregate fields, with separate raw allocations.
+  Object.assign(report,report.allocation_runs[0],{insert_ms:Math.round(median(report.insert_samples_ms)),scan_median_ms:Math.round(median(report.scan_samples_ms.flat()))});
   await db.exec('drop table '+name);
+  }
  }
  console.log(JSON.stringify(result,null,2));
 }finally{await db.close();}

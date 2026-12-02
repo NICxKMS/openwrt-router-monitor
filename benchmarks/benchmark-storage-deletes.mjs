@@ -2,6 +2,9 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
+import { cpus, platform, release, arch } from 'node:os';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 const runs=Number(process.argv[2]??5), rows=Number(process.argv[3]??5000);
 if(!Number.isInteger(runs)||runs<1||runs>20||!Number.isInteger(rows)||rows<1||rows>5000)throw new Error('Usage: node benchmarks/benchmark-storage-deletes.mjs [1–20 runs] [1–5000 rows]');
@@ -26,8 +29,11 @@ try{
  await q('insert into public.devices(id,owner_id,name) values($1,$2,$3)',[device,owner,'LOCAL BENCHMARK']);
  const baseline=await budget();
  const optimized=readFileSync(new URL(migration,root),'utf8');
- const times={old:[],new:[]};
- for(let i=0;i<runs;i++)for(const variant of i%2?['new','old']:['old','new']){
+ const times={old:[],new:[]},execution_order=[];
+ for(let i=0;i<runs;i++){
+  const order=i%2?['new','old']:['old','new'];
+  execution_order.push(order);
+  for(const variant of order){
   await db.exec('begin');
   try{
    if(variant==='new')await db.exec(optimized);
@@ -43,6 +49,11 @@ try{
    assert.ok(before>baseline);
    assert.equal(Number((await q('select count(*) n from public.metric_samples'))[0].n),0);
   }finally{await db.exec('rollback');}
+  }
  }
- console.log(JSON.stringify({rows,paired_runs:runs,old_median_ms:med(times.old),new_median_ms:med(times.new),old_budget_updates:rows,new_budget_updates:1}));
+ let source_commit=null;
+ try{source_commit=execFileSync('git',['rev-parse','HEAD'],{cwd:new URL('../',import.meta.url),encoding:'utf8',stdio:['ignore','pipe','ignore'],timeout:5000}).trim();}catch{/* A detached fixture records exact input hashes instead. */}
+ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+ const migration_inputs=Object.fromEntries(readdirSync(root).filter(x=>x.endsWith('.sql')&&!x.endsWith('_cron.sql')&&x<=migration).sort().map(name=>[name,sha(readFileSync(new URL(name,root)))]));
+ console.log(JSON.stringify({rows,paired_runs:runs,old_median_ms:med(times.old),new_median_ms:med(times.new),old_budget_updates:rows,new_budget_updates:1,execution_order,paired_timings_ms:times,source_commit,script_sha256:sha(readFileSync(new URL(import.meta.url))),migration_inputs,host:{platform:platform(),release:release(),arch:arch(),cpu_model:cpus()[0]?.model??null,node:process.version}}));
 }finally{await db.close();}

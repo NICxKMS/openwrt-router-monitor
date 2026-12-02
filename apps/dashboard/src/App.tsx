@@ -65,7 +65,7 @@ function SessionApp() {
   }
   if (!session) return <Login initialError={error} />;
   return (
-    <PageBoundary key={session.user.id}><Suspense fallback={<main className="auth-wrap"><div role="status" className="loading">Loading your workspace…</div></main>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary>
+    <PageBoundary key={session.user.id} workspace><Suspense fallback={<main className="auth-wrap"><div role="status" className="loading">Loading your workspace…</div></main>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary>
   );
 }
 

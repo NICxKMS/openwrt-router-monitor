@@ -12,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   importedDays: [] as Row[],
   shaperHistory: [] as Row[],
   sparseReads: 0,
+  orFilters: [] as string[],
 }));
 
 vi.mock('../lib/client', () => ({
@@ -51,7 +52,15 @@ vi.mock('../lib/client', () => ({
         },
         lt: (column: string, value: string) => {data=data.filter(row=>String(row[column])<value);return builder;},
         not: (column: string) => {if(column.startsWith('detail->>'))data=data.filter(row=>row[column.slice(9)]!=null);return builder;},
-        or: () => {data=data.filter(row=>row.qdisc_uptime_s!=null||row.connectivity_uptime_s!=null);return builder;},
+        or: (expression:string) => {
+          fixture.orFilters.push(expression);
+          const columns=expression.split(',').map(part=>{
+            const match=/^detail->>(qdisc_uptime_s|connectivity_uptime_s)\.not\.is\.null$/.exec(part);
+            if(!match)throw Error('Unexpected sparse history filter: '+part);
+            return match[1];
+          });
+          data=data.filter(row=>columns.some(column=>row[column]!=null));return builder;
+        },
         abortSignal: () => builder,
         order: () => builder,
         limit: (count: number) => {
@@ -81,6 +90,7 @@ import { CPU, DNS, Internet, Memory, Network, Overview, WiFi } from './Telemetry
 import { ActionProvider } from '../components/Actions';
 import { Interfaces } from '../components/Shared';
 import { ProcessGroups } from '../components/ProcessGroups';
+import { SectionIndex } from '../components/Workspace';
 
 const sample = {
   uptime_s: 3600,
@@ -142,6 +152,7 @@ beforeEach(() => {
   fixture.importedDays = [];
   fixture.shaperHistory = [];
   fixture.sparseReads = 0;
+  fixture.orFilters = [];
   fixture.monitor = {
     device: { id: 'dev-1', name: 'JIDU6111', model: 'JioRouter AX6000', config: {} },
     latest: sample,
@@ -339,6 +350,7 @@ describe('structured telemetry views', () => {
     const history=screen.getByRole('heading',{name:'Recent CAKE rate changes'}).closest('section')!;
     expect(within(history).getByText('20 Mbps')).toBeInTheDocument();
     expect(within(history).getByText('25 Mbps')).toBeInTheDocument();
+    expect(fixture.orFilters).toEqual(['detail->>qdisc_uptime_s.not.is.null,detail->>connectivity_uptime_s.not.is.null']);
     fireEvent.click(within(history).getByRole('button',{name:'Close CAKE history'}));
     expect(within(history).queryByLabelText('CAKE queue history')).not.toBeInTheDocument();
   });
@@ -764,4 +776,63 @@ it('distinguishes missing calendar dates from zero traffic and labels the select
  expect(await screen.findByText(/1 calendar day has no quarter-hour ledger observations/)).toBeInTheDocument();
  expect(screen.getByText('Selected day consumed')).toBeInTheDocument();
  expect(screen.getByText('2026-11-27 · ↓ 2 KiB · ↑ 1 KiB')).toBeInTheDocument();
+});
+
+it('keeps the pressure shortcut available without a fast memory report',()=>{
+ render(<><SectionIndex sections={[[ 'Pressure','Memory pressure & VM counters' ]]}/><Memory/></>);
+ expect(screen.getByRole('button',{name:'Pressure'})).toBeEnabled();
+ expect(screen.getByRole('heading',{name:'Slow pressure & VM snapshot'}).closest('section')?.id).toBe('section-memory-pressure-vm-counters');
+});
+it('falls back to slow OOM only if fast count is absent; zero is authoritative',()=>{
+ const stat=()=>within(screen.getByText('OOM kills since boot').closest('.stat')!);
+ fixture.monitor.latest={...sample,detail:{...sample.detail,memory:{vmstat:{oom_kill:7}},memory_activity:{vm:[{name:'pgscan_direct',total:2}]}}};
+ const view=render(<Memory/>);
+ expect(stat().getByText('7',{exact:true})).toBeInTheDocument();
+ expect(stat().getByText('Slow VM diagnostic snapshot')).toBeInTheDocument();
+ fixture.monitor.latest={...sample,detail:{...sample.detail,memory:{vmstat:{oom_kill:7}},memory_activity:{vm:[{name:'oom_kill',total:0}]}}};
+ view.rerender(<Memory/>);
+ expect(stat().getByText('0',{exact:true})).toBeInTheDocument();
+ expect(stat().getByText('Latest VM activity report')).toBeInTheDocument();
+});
+it('includes a late-emitted service observation before the historical end, excludes at-end source time',async()=>{
+ const end=Date.now()-3600000;
+ const service={name:'nicx-telemetry',cpu_pct:2,memory_bytes:2097152,memory_state:'active'};
+ fixture.monitor.range={from:new Date(end-60000).toISOString(),to:new Date(end).toISOString(),live:false,hours:0};
+ fixture.shaperHistory=[
+ {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(end+1000).toISOString(),uptime_s:1002,service_resources_uptime_s:1000,service_resources:{rows:[service]}},
+ {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(end+2000).toISOString(),uptime_s:1003,service_resources_uptime_s:1001,service_resources:{rows:[{...service,memory_bytes:104857600}]}}
+ ];
+ render(<Memory/>);
+ fireEvent.click(screen.getByRole('button',{name:'Load service history'}));
+ await waitFor(()=>expect(screen.getByText(/minimum 2 MiB · maximum 2 MiB · 1 measurements/)).toBeInTheDocument());
+ expect(fixture.sparseReads).toBe(2);
+});
+it('reads a new service window immediately when the live preset grows',async()=>{
+ const now=Date.now(),service={name:'nicx-telemetry',cpu_pct:2,memory_bytes:2097152,memory_state:'active'};
+ fixture.monitor.refreshAt=now;
+ fixture.monitor.range={from:new Date(now-3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours:1};
+ fixture.shaperHistory=[{device_id:'dev-1',boot_id:'boot1',effective_at:new Date(now-60000).toISOString(),uptime_s:3540,service_resources_uptime_s:3540,service_resources:{rows:[service]}},
+ {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(now-5400000).toISOString(),uptime_s:1800,service_resources_uptime_s:1800,service_resources:{rows:[{...service,memory_bytes:4194304}]}}];
+ const view=render(<Memory/>);
+ fireEvent.click(screen.getByRole('button',{name:'Load service history'}));
+ await waitFor(()=>expect(screen.getByText(/minimum 2 MiB · maximum 2 MiB · 1 measurements/)).toBeInTheDocument());
+ fixture.monitor.range={from:new Date(now-6*3600000).toISOString(),to:new Date(now).toISOString(),live:true,hours:6};
+ view.rerender(<Memory/>);
+ await waitFor(()=>expect(screen.getByText(/minimum 2 MiB · maximum 4 MiB · 2 measurements/)).toBeInTheDocument());
+ expect(fixture.sparseReads).toBe(2);
+});
+it('includes a late-emitted queue observation and excludes a source at the historical end',async()=>{
+ const end=Date.now()-3600000,q={kind:'cake',interface:'ifb4wan',handle:'1:',bandwidth_bps:20000000,rate_mode:'limited'};
+ fixture.monitor.range={from:new Date(end-60000).toISOString(),to:new Date(end).toISOString(),live:false,hours:0};
+ fixture.shaperHistory=[
+ {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(end+1000).toISOString(),uptime_s:1002,qdisc_uptime_s:1000,qdisc_status:'observed',qdiscs:[q]},
+ {device_id:'dev-1',boot_id:'boot1',effective_at:new Date(end+2000).toISOString(),uptime_s:1003,qdisc_uptime_s:1001,qdisc_status:'observed',qdiscs:[{...q,bandwidth_bps:90000000}]}];
+ fixture.monitor.latest={...sample,detail:{...sample.detail,qdiscs:[q],qdisc_status:'observed',qdisc_uptime_s:3600}};
+ render(<Network/>);fireEvent.click(screen.getByRole('button',{name:'Load CAKE history'}));
+ await waitFor(()=>expect(screen.getByLabelText('CAKE queue history')).toBeInTheDocument());
+ const history=within(screen.getByRole('heading',{name:'Recent CAKE rate changes'}).closest('section')!);
+ expect(history.getAllByText('20 Mbps')).toHaveLength(2);
+ expect(history.queryByText('90 Mbps')).toBeNull();
+ expect(fixture.sparseReads).toBe(2);
+ expect(fixture.orFilters).toEqual(Array(2).fill('detail->>qdisc_uptime_s.not.is.null,detail->>connectivity_uptime_s.not.is.null'));
 });

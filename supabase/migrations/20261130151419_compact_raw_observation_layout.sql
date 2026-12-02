@@ -237,9 +237,10 @@ begin
  cross join lateral jsonb_object_keys(case when jsonb_typeof(s.detail)='object' then s.detail else '{}'::jsonb end) j(key)
  where s.device_id=p_device_id and s.boot_id=anchor.boot_id
  and s.effective_at>=greatest(p_from,anchor.effective_at-interval '2 hours')
- and s.effective_at<=anchor.effective_at and s.seq<=anchor.seq and s.uptime_s<=anchor.uptime_s
+ and s.effective_at<=anchor.effective_at and s.seq<=anchor.seq and s.uptime_s<=anchor.uptime_s and j.key<>'cpu_uptime_s'
  order by j.key,s.uptime_s desc,s.seq desc,s.effective_at desc)
- select coalesce(jsonb_object_agg(w.key,case when w.key='meminfo' and s.detail->w.key='{"_from_sample_columns":true}'::jsonb and s.mem_total_kb is not null and s.mem_available_kb is not null and s.mem_free_kb is not null and s.cached_kb is not null and s.slab_kb is not null and s.sreclaimable_kb is not null and s.sunreclaim_kb is not null then jsonb_build_object('mem_total_kb',s.mem_total_kb,'mem_available_kb',s.mem_available_kb,'mem_free_kb',s.mem_free_kb,'cached_kb',s.cached_kb,'slab_kb',s.slab_kb,'sreclaimable_kb',s.sreclaimable_kb,'sunreclaim_kb',s.sunreclaim_kb) when w.key='cpu' then public.unpack_cpu_modes(s.detail->w.key) else s.detail->w.key end),'{}'::jsonb) into merged
+ select coalesce(jsonb_object_agg(w.key,case when w.key='meminfo' and s.detail->w.key='{"_from_sample_columns":true}'::jsonb and s.mem_total_kb is not null and s.mem_available_kb is not null and s.mem_free_kb is not null and s.cached_kb is not null and s.slab_kb is not null and s.sreclaimable_kb is not null and s.sunreclaim_kb is not null then jsonb_build_object('mem_total_kb',s.mem_total_kb,'mem_available_kb',s.mem_available_kb,'mem_free_kb',s.mem_free_kb,'cached_kb',s.cached_kb,'slab_kb',s.slab_kb,'sreclaimable_kb',s.sreclaimable_kb,'sunreclaim_kb',s.sunreclaim_kb) when w.key='cpu' then public.unpack_cpu_modes(s.detail->w.key) else s.detail->w.key end),'{}'::jsonb)
+  || coalesce(jsonb_object_agg('cpu_uptime_s',s.detail->'cpu_uptime_s') filter(where w.key='cpu' and s.detail ? 'cpu_uptime_s'),'{}'::jsonb) into merged
  from winners w join public.metric_samples s on s.device_id=p_device_id and s.boot_id=anchor.boot_id and s.seq=w.seq;
  return to_jsonb(anchor)||jsonb_build_object('detail',merged,'interfaces',public.unpack_sample_interfaces(anchor.interfaces));
 end $$;

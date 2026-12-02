@@ -96,8 +96,10 @@ Optional and missing RAM counters are explicitly named as unreported. The measur
 The migration `20261130121714_batch_storage_deletes.sql` preserves existing
 per-row insert/update accounting and replaces deletion accounting for the
 five high-volume relations with one statement-level transition-table sum.
-A 5,000-row local fixture reduced median DELETE time from 724.49 to 41.94 ms
-(five alternating paired runs). The regression tests verify exact logical
+A fresh 5,000-row local fixture measured median DELETE time of
+857.82 ms versus 50.20 ms (five alternating paired runs).
+The [retained paired timings and source/host provenance](../benchmarks/README.md#local-database-retention-accounting-benchmark)
+replace the previous aggregate-only evidence. The regression tests verify exact logical
 byte deltas, no-op deletion, rollback and device deletion cascades. No new
 API, grants, table, retention change or background service. The trigger
 helper is private and executable only by privileged roles. The migration

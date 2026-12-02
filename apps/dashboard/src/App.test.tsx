@@ -1,19 +1,34 @@
 // @vitest-environment jsdom
 import React from 'react';
-import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 const auth=vi.hoisted(()=>({getSession:vi.fn(),onAuthStateChange:vi.fn(),signInWithPassword:vi.fn()}));
-const workspace=vi.hoisted(()=>({loaded:vi.fn()}));
-vi.mock('./AuthenticatedWorkspace',()=>{workspace.loaded();return {default:()=> <div>Authenticated workspace fixture</div>};});
+const workspace=vi.hoisted(()=>({loads:0}));
+vi.mock('./AuthenticatedWorkspace',()=>{workspace.loads++;return {default:()=> <div>Authenticated workspace fixture</div>};});
 vi.mock('./lib/client',()=>({configured:true,apiUrl:'',db:{auth},ownerApi:vi.fn()}));
 import App from './App';
-beforeEach(()=>{vi.clearAllMocks();auth.getSession.mockResolvedValue({data:{session:null},error:null});auth.onAuthStateChange.mockReturnValue({data:{subscription:{unsubscribe:vi.fn()}}});auth.signInWithPassword.mockResolvedValue({data:{session:null},error:{message:'Invalid login credentials'}});});
+import {PageBoundary} from './components/PageBoundary';
+beforeEach(()=>{auth.getSession.mockClear();auth.onAuthStateChange.mockClear();auth.signInWithPassword.mockClear();auth.getSession.mockResolvedValue({data:{session:null},error:null});auth.onAuthStateChange.mockReturnValue({data:{subscription:{unsubscribe:vi.fn()}}});auth.signInWithPassword.mockResolvedValue({data:{session:null},error:{message:'Invalid login credentials'}});});
 afterEach(()=>cleanup());
-describe('private account login',()=>{it('offers password login without public registration or demo metrics',async()=>{render(<App/>);await waitFor(()=>expect(screen.getByRole('button',{name:'Sign in securely'})).toBeTruthy());expect(screen.queryByRole('button',{name:/sign up|register/i})).toBeNull();expect(screen.queryByText('Processor utilization')).toBeNull();expect(workspace.loaded).not.toHaveBeenCalled();expect(screen.getByLabelText('Password').getAttribute('type')).toBe('password');});it('passes credentials only to Supabase and clears the password after a rejected attempt',async()=>{render(<App/>);await waitFor(()=>expect(screen.getByLabelText('Email address')).toBeTruthy());fireEvent.change(screen.getByLabelText('Email address'),{target:{value:'owner@example.com'}});fireEvent.change(screen.getByLabelText('Password'),{target:{value:'test-password'}});fireEvent.click(screen.getByRole('button',{name:'Sign in securely'}));await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Invalid login credentials'));expect(auth.signInWithPassword).toHaveBeenCalledWith({email:'owner@example.com',password:'test-password'});expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('');});});
+describe('private account login',()=>{it('offers password login without public registration or demo metrics',async()=>{render(<App/>);await waitFor(()=>expect(screen.getByRole('button',{name:'Sign in securely'})).toBeTruthy());expect(screen.queryByRole('button',{name:/sign up|register/i})).toBeNull();expect(screen.queryByText('Processor utilization')).toBeNull();expect(workspace.loads).toBe(0);expect(screen.getByLabelText('Password').getAttribute('type')).toBe('password');act(()=>auth.onAuthStateChange.mock.calls[0][0]('SIGNED_IN',{user:{id:'fixture-owner'}}));expect(await screen.findByText('Authenticated workspace fixture')).toBeTruthy();expect(workspace.loads).toBe(1);});it('passes credentials only to Supabase and clears the password after a rejected attempt',async()=>{render(<App/>);await waitFor(()=>expect(screen.getByLabelText('Email address')).toBeTruthy());fireEvent.change(screen.getByLabelText('Email address'),{target:{value:'owner@example.com'}});fireEvent.change(screen.getByLabelText('Password'),{target:{value:'test-password'}});fireEvent.click(screen.getByRole('button',{name:'Sign in securely'}));await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Invalid login credentials'));expect(auth.signInWithPassword).toHaveBeenCalledWith({email:'owner@example.com',password:'test-password'});expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('');});});
 
 it('loads the workspace only after a session is restored',async()=>{
   auth.getSession.mockResolvedValue({data:{session:{user:{id:'fixture-owner'}}},error:null});
   render(<App/>);
   expect(await screen.findByText('Authenticated workspace fixture')).toBeTruthy();
-  expect(workspace.loaded).toHaveBeenCalledTimes(1);
+  expect(workspace.loads).toBe(1);
+});
+
+it('uses distinct recovery guidance when the entire workspace fails',()=>{
+ const fail=()=>{throw Error('fixture load failure');};
+ const Broken=fail;
+ const consoleError=vi.spyOn(console,'error').mockImplementation(()=>{});
+ try{
+  const view=render(<PageBoundary workspace><Broken/></PageBoundary>);
+  expect(screen.getByRole('alert').textContent).toContain('workspace is unavailable');
+  expect(screen.getByRole('alert').textContent).not.toContain('continue using');
+  view.unmount();
+  render(<PageBoundary><Broken/></PageBoundary>);
+  expect(screen.getByRole('alert').textContent).toContain('continue using the workspace');
+ }finally{consoleError.mockRestore();}
 });

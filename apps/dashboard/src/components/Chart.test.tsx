@@ -91,7 +91,7 @@ it('retains unknown days, measured zero, and small volumes next to GiB values', 
 });
 
 it('does not rebuild chart options for an equivalent range object',()=>{
-  const data:React.ComponentProps<typeof Chart>['data']=[];
+  const data:React.ComponentProps<typeof Chart>['data']=[{received_at:'2026-11-25T00:30:00Z',cpu_pct:42,mem_available_kb:null,temp_c:null,rx_bytes_delta:null,tx_bytes_delta:null,elapsed_s:null}];
   const range={from:'2026-11-25T00:00:00Z',to:'2026-11-25T01:00:00Z',hours:1,live:true};
   const view=render(<Chart data={data} metric="cpu_pct" rangeOverride={range}/>);
   const calls=mock.setOption.mock.calls.length;
@@ -99,5 +99,6 @@ it('does not rebuild chart options for an equivalent range object',()=>{
   expect(mock.setOption).toHaveBeenCalledTimes(calls);
   view.rerender(<Chart data={data} metric="cpu_pct" rangeOverride={{...range,to:'2026-11-25T01:01:00Z'}}/>);
   expect(mock.setOption.mock.calls.length).toBeGreaterThan(calls);
+  expect(mock.setOption.mock.lastCall?.[0].xAxis.max).toBe(Date.parse('2026-11-25T01:01:00Z'));
   expect(mock.instances).toHaveLength(1);
 });

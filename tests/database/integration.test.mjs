@@ -38,6 +38,9 @@ test('latest detail merge never retains a replaced CPU object timestamp',async()
  const merge=async(a,b)=>(await q('select private.merge_detail($1::jsonb,$2::jsonb) as detail',[JSON.stringify(a),JSON.stringify(b)]))[0].detail;
  assert.deepEqual(await merge(previous,updated),{...updated,memory:{foo:7}});
  assert.deepEqual(await merge(previous,{wifi:{bar:9}}),{...previous,wifi:{bar:9}});
+ assert.deepEqual(await merge(previous,{cpu_uptime_s:40,wifi:{bar:9}}),{...previous,wifi:{bar:9}});
+ assert.deepEqual(await merge({}, {cpu_uptime_s:40}),{});
+ assert.deepEqual(await merge(previous,{cpu:null}),{cpu:null,memory:{foo:7},detail_uptime_s:20});
  assert.deepEqual(await merge(previous,{cpu:null,cpu_uptime_s:null}),{...previous,cpu:null,cpu_uptime_s:null});
 });
 test('archive replacement queues old objects without reverting the new pointer',async()=>{
@@ -335,7 +338,9 @@ test('history exposes valid counts and true extrema for raw, rollup and incremen
   assert.equal(full.length,2);
   const a=full[0],b=full[1];
   assert.deepEqual([a.sample_count,a.cpu_count,a.mem_available_count,a.temp_count].map(Number),[3,2,3,2]);
-  assert.deepEqual([a.cpu_pct,a.cpu_min,a.cpu_max,a.mem_available_kb,a.mem_available_min,a.mem_available_max,a.temp_c,a.temp_min,a.temp_max].map(Number),[10,0,20,200,100,300,30,20,40]);
+  assert.equal(a.cpu_min,0);
+  const stats=[a.cpu_pct,a.cpu_max,a.mem_available_kb,a.mem_available_min,a.mem_available_max,a.temp_c,a.temp_min,a.temp_max];
+  assert.ok(stats.every(v=>v!==null&&v!==undefined));assert.deepEqual(stats.map(Number),[10,20,200,100,300,30,20,40]);
   assert.equal(Number(b.mem_available_count),0);assert.equal(b.mem_available_min,null);
   const tail=await rpc('history_tail',[id,time(-21600),time(120),time(70)]);
   assert.deepEqual(tail,full.slice(1));
@@ -404,6 +409,55 @@ test('CPU interval rollups accumulate complete durations and never reinterpret o
   await q('update public.metric_rollups set cpu_duration_s=null,cpu_duration_sum=null where device_id=$1',[id]);
   await insert(6,55,60,10);
   for(const r of await buckets())assert.equal(r.cpu_duration_s,null);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('CPU rollup interval mean preserves 100 percent and leaves invalid and untimed values visible',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU ROUNDING FIXTURE') returning id",[owner]))[0].id;
+ const t=Math.floor(Date.now()/60000)*60000-180000;
+ const time=seconds=>new Date(t+seconds*1000);
+ const read=async()=>{
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  try{
+   const full=await rpc('history',[id,time(-21600),time(60)]);
+   const tail=await rpc('history_tail',[id,time(-21600),time(60),time(0)]);
+   assert.deepEqual(tail,full);return full[0].cpu_interval_avg;
+  }finally{await db.exec('reset role');}
+ };
+ try{
+  for(const [seq,seconds] of [[1,10.1],[2,10.7]]){
+   await q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,cpu_pct,detail) values($1,$2,$3,$4,100,100,$5)',[id,boot,seq,time(seq*10),JSON.stringify({cpu:{window_s:seconds},cpu_uptime_s:100})]);
+   await q('select private.accumulate_sample(s) from public.metric_samples s where device_id=$1 and seq=$2',[id,seq]);
+  }
+  assert.equal(await read(),100);
+  // Explicitly reproduce the floating-point overshoot independent of the
+  // engine's summation order, without concealing materially invalid values.
+  await q('update public.metric_rollups set cpu_duration_sum=cpu_duration_s*100.00000000000001 where device_id=$1',[id]);
+  assert.equal(await read(),100);
+  await q('update public.metric_rollups set cpu_duration_sum=cpu_duration_s*100.01 where device_id=$1',[id]);
+  assert.ok(await read()>100.001);
+  await q('update public.metric_rollups set cpu_duration_sum=null,cpu_duration_s=null where device_id=$1',[id]);
+  assert.equal(await read(),null);
+ }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
+});
+
+test('historical CPU snapshot binds timestamp to the same winning observation',async()=>{
+ const id=(await q("insert into public.devices(owner_id,name) values($1,'CPU SNAPSHOT FIXTURE') returning id",[owner]))[0].id;
+ const t=Date.now()-120000,time=s=>new Date(t+s*1000);
+ const put=(seq,detail)=>q('insert into public.metric_samples(device_id,boot_id,seq,effective_at,uptime_s,detail) values($1,$2,$3,$4,$5,$6)',[id,boot,seq,time(seq*10),seq*10,JSON.stringify(detail)]);
+ const read=async()=>{
+  await db.exec("set role authenticated;set request.jwt.claim.sub='"+owner+"'");
+  try{return (await rpc('historical_snapshot',[id,time(0),time(100)])).detail;}
+  finally{await db.exec('reset role');}
+ };
+ try{
+  await put(1,{cpu:{cores:{cpu0:10}},cpu_uptime_s:10});
+  await put(2,{cpu_uptime_s:20,wifi:{observed:true}});
+  assert.deepEqual(await read(),{cpu:{cores:{cpu0:10}},cpu_uptime_s:10,wifi:{observed:true}});
+  await put(3,{cpu:{cores:{cpu0:30}}});
+  assert.deepEqual(await read(),{cpu:{cores:{cpu0:30}},wifi:{observed:true}});
+  await put(4,{cpu:null,cpu_uptime_s:null});
+  assert.deepEqual(await read(),{cpu:null,cpu_uptime_s:null,wifi:{observed:true}});
  }finally{await db.exec('reset role');await q('delete from public.devices where id=$1',[id]);}
 });
 
@@ -639,9 +693,10 @@ test('bulk storage deletion accounts exact logical bytes once and remains transa
   await q('delete from public.metric_samples where device_id=$1 and seq<0',[id]);
   assert.equal(await count(),0);assert.equal(await budget(),before);
   await db.exec('begin');
-  await q('delete from public.metric_samples where device_id=$1',[id]);
-  assert.equal(await count(),1);assert.equal(await budget(),before-sizes[0]);
-  await db.exec('rollback');
+  try{
+   await q('delete from public.metric_samples where device_id=$1',[id]);
+   assert.equal(await count(),1);assert.equal(await budget(),before-sizes[0]);
+  }finally{await db.exec('rollback');}
   assert.equal(await count(),0);assert.equal(await budget(),before);
   for(let i=0;i<tables.length;i++){
    const start=await budget(),writes=await count();

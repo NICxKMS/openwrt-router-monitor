@@ -82,11 +82,31 @@ statement-level delete accounting inside rolled-back transactions. Each run
 inserts 5,000 synthetic raw samples with varying JSON detail sizes, then
 measures only the DELETE statement. The script checks that all samples are
 removed and the logical storage budget returns exactly to its original value.
-The initial five paired WSL2 runs measured 724.49 ms versus 41.94 ms median
-(94.2% lower). These are local WASM PostgreSQL elapsed times, not hosted
-Supabase timings, WAL measurements or physical disk savings. Integration
-tests independently count singleton budget updates and exercise rollback,
-empty deletes and foreign-key cascades.
+The original aggregate-only measurement lacked retained raw timings. The
+replacement five-pair run uses the corrected reporting harness and exact SQL
+inputs from `48cc402bfbe039014c005ac4cb0eea5ffb7fa761`. The harness SHA-256 is
+`1e5d9d43441487737af378603a3444b45a3fbaea6c4a21f29bb188d5b96149e4`. Local WSL2
+(kernel 6.18.58.1-microsoft-standard-WSL2, 13th Gen Intel(R) Core(TM) i7-13700HX,
+x64, Node v24.13.1). No hostname or device data
+is included. Fixture: 5,000 synthetic rows; original migration bytes,
+disposable in-memory PGlite; timings in milliseconds, rounded for this table.
+
+| Pair | Execution order | Per-row old | Statement-level new |
+|---:|---|---:|---:|
+| 1 | old → new | 883.30 | 52.77 |
+| 2 | new → old | 806.75 | 52.22 |
+| 3 | old → new | 833.97 | 50.20 |
+| 4 | new → old | 878.66 | 48.54 |
+| 5 | old → new | 857.82 | 47.82 |
+| Median | — | 857.82 | 50.20 |
+
+The fresh median reduction is 94.1%.
+These are local WASM PostgreSQL elapsed times, not hosted Supabase timings,
+WAL measurements or physical disk savings. The harness prints full raw
+samples, order, script and migration hashes, source commit (when available)
+and host software/CPU details. Integration tests independently count
+singleton budget updates and exercise rollback, empty deletes and foreign-key
+cascades.
 
 ## Local database bulk-ingestion comparison
 

@@ -4,10 +4,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
-const rows=Number(process.argv[2]??8640);
-const widths=process.argv.includes('--batch-only')?[6,30,60]:[1,6,30,60];
-const nativeFixture=process.argv[3]?JSON.parse(readFileSync(process.argv[3],'utf8')):null;
-if(!Number.isInteger(rows)||rows<1||rows>30000)throw new Error('Usage: node benchmarks/benchmark-v2-layout.mjs [1–30000 rows]');
+const args=process.argv.slice(2);
+const positional=args.filter(arg=>!arg.startsWith('--'));
+const flags=args.filter(arg=>arg.startsWith('--'));
+const rows=Number(positional[0]??8640);
+if(!Number.isInteger(rows)||rows<1||rows>30000||positional.length>2||flags.some(flag=>flag!=='--batch-only'))throw new Error('Usage: node benchmarks/benchmark-v2-layout.mjs [1–30000 rows] [fixture.json] [--batch-only]');
+const widths=flags.includes('--batch-only')?[6,30,60]:[1,6,30,60];
+const nativeFixture=positional[1]?JSON.parse(readFileSync(positional[1],'utf8')):null;
 const db=new PGlite();
 const root=new URL('../supabase/migrations/',import.meta.url);
 const migration='20261130151419_compact_raw_observation_layout.sql';
@@ -53,20 +56,32 @@ try{
 
  const columns=(await q("select attname from pg_attribute where attrelid='baseline_raw'::regclass and attnum>0 and not attisdropped order by attnum")).map(x=>x.attname);
  const hotColumns=columns.filter(c=>!['detail','interfaces'].includes(c));
- const result={rows,fixture:nativeFixture?'native-shaped varying high-frequency counters':'synthetic'};
+ const result={rows,fixture:nativeFixture?'native-shaped varying high-frequency counters':'synthetic',execution_order:[]};
  const size=async name=>Number((await q("select pg_total_relation_size('"+name+"') n"))[0].n);
- const ms=async(sql,params=[])=>{const times=[];await q(sql,params);for(let i=0;i<7;i++){const start=performance.now();await q(sql,params);times.push(performance.now()-start);}return Math.round(times.sort((a,b)=>a-b)[3]*100)/100;};
+ const ms=async(sql,params=[])=>{const times=[];await q(sql,params);for(let i=0;i<7;i++){const start=performance.now();await q(sql,params);times.push(performance.now()-start);}return times;};
+ const median=values=>{const sorted=[...values].sort((a,b)=>a-b);return Math.round((sorted[Math.floor((sorted.length-1)/2)]+sorted[Math.floor(sorted.length/2)])/2*100)/100;};
+ const record=(name,allocation,history,point)=>{
+  result[name]??={allocation_runs:[],history_samples_ms:[],point_samples_ms:[]};
+  const report=result[name];
+  report.allocation_runs.push(allocation);report.history_samples_ms.push(history);report.point_samples_ms.push(point);
+  Object.assign(report,report.allocation_runs[0],{history_ms:median(report.history_samples_ms.flat()),point_ms:median(report.point_samples_ms.flat())});
+ };
  await db.exec('create temp table row_layout (like baseline_raw including all);insert into row_layout select * from baseline_raw order by seq;analyze row_layout');
  const from=rows-Math.min(rows-1,1080);
  const projection='select seq,cpu_pct,mem_available_kb,temp_c,rx_bytes_delta,tx_bytes_delta,elapsed_s from ';
  const where=' where device_id=$1 and effective_at >= \'2026-11-25T00:00:00Z\'::timestamptz+$2::int*interval \'10 seconds\' order by effective_at,seq';
  const params=[device,from];
- result.row_layout={bytes:await size('row_layout'),history_ms:await ms(projection+'row_layout'+where,params),point_ms:await ms('select detail,interfaces from row_layout where device_id=$1 and boot_id=$2 and seq=$3',[device,boot,rows])};
  await db.exec('create temp table hot (like row_layout including all);alter table hot drop column detail,drop column interfaces,add column block_seq bigint;');
  // This fixture gives each arrival batch a contiguous set of observations;
  // production would derive first accepted sequence, not divide seq by width.
- console.error("row layout complete",result.row_layout);
- for(const width of widths){
+ const variants=[0,...widths];
+ for(const order of [variants,[...variants].reverse()]){
+  result.execution_order.push(order.map(width=>width===0?'row_layout':'block_'+width));
+  for(const width of order){
+   if(width===0){
+    record('row_layout',{bytes:await size('row_layout')},await ms(projection+'row_layout'+where,params),await ms('select detail,interfaces from row_layout where device_id=$1 and boot_id=$2 and seq=$3',[device,boot,rows]));
+    continue;
+   }
   console.error("testing width",width);
   await db.exec('truncate hot;create temp table cold(device_id uuid,boot_id uuid,block_seq bigint,first_at timestamptz,last_at timestamptz,records jsonb,primary key(device_id,boot_id,block_seq));create temp table cold_readable(device_id uuid,boot_id uuid,block_seq bigint,first_at timestamptz,last_at timestamptz,records jsonb,primary key(device_id,boot_id,block_seq));create temp table cold_gzip(device_id uuid,boot_id uuid,block_seq bigint,first_at timestamptz,last_at timestamptz,records bytea,primary key(device_id,boot_id,block_seq));');
   await q('insert into hot('+hotColumns.join(',')+',block_seq) select '+hotColumns.join(',')+',((seq-1)/$1::int)*$1::int+1 from row_layout order by seq',[width]);
@@ -91,9 +106,10 @@ try{
   const point='select v->1 detail,v->2 interfaces from hot h join cold c using(device_id,boot_id,block_seq) cross join lateral jsonb_array_elements(c.records) v where h.device_id=$1 and h.boot_id=$2 and h.seq=$3 and (v->>0)::bigint=h.seq';
   const historyMs=await ms(projection+'hot'+where,params);
   const hotBytes=await size('hot'),coldBytes=await size('cold'),gzipAllocated=await size('cold_gzip');
-  result['block_'+width]={blocks,hot_bytes:hotBytes,cold_jsonb_bytes:coldBytes,total_jsonb_bytes:hotBytes+coldBytes,total_readable_jsonb_bytes:hotBytes+await size('cold_readable'),cold_gzip_bytes:gzipAllocated,total_gzip_bytes:hotBytes+gzipAllocated,gzip_payload_bytes:gzipBytes,host_gzip_total_ms:Math.round(gzipMs),history_ms:historyMs,point_ms:await ms(point,[device,boot,rows])};
+  record('block_'+width,{blocks,hot_bytes:hotBytes,cold_jsonb_bytes:coldBytes,total_jsonb_bytes:hotBytes+coldBytes,total_readable_jsonb_bytes:hotBytes+await size('cold_readable'),cold_gzip_bytes:gzipAllocated,total_gzip_bytes:hotBytes+gzipAllocated,gzip_payload_bytes:gzipBytes,host_gzip_total_ms:Math.round(gzipMs)},historyMs,await ms(point,[device,boot,rows]));
   console.error('completed width',width,result['block_'+width]);
   await db.exec('drop table cold,cold_readable,cold_gzip;');
+  }
  }
  console.log(JSON.stringify(result,null,2));
 }finally{await db.close();}

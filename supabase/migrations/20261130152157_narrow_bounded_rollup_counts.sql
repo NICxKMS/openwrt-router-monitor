@@ -59,7 +59,7 @@ declare r int; first_minute timestamptz; rollup_from timestamptz:=p_from; raw_in
  r:=case when p_from>=now()-interval '30 days' and p_to-p_from<=interval '2 days' then 60 when p_from>=now()-interval '180 days' and p_to-p_from<=interval '14 days' then 900 when p_from>=now()-interval '365 days' then 3600 else 86400 end;
  -- Rollups retain aggregate elapsed time, with no start bound for the deltas.
  return query select a.bucket,a.cpu_sum/nullif(a.cpu_count::bigint,0),a.cpu_min,a.cpu_max,a.mem_available_sum/nullif(a.mem_available_count::bigint,0),a.temp_sum/nullif(a.temp_count::bigint,0),a.rx_bytes,a.tx_bytes,a.coverage_s,a.sample_count::bigint,a.rx_delta_count::bigint,a.tx_delta_count::bigint,
-  false,a.cpu_count::bigint,a.mem_available_count::bigint,a.temp_count::bigint,a.mem_available_min,a.mem_available_max,a.temp_min,a.temp_max,a.cpu_duration_s,a.cpu_duration_sum/nullif(a.cpu_duration_s,0)
+  false,a.cpu_count::bigint,a.mem_available_count::bigint,a.temp_count::bigint,a.mem_available_min,a.mem_available_max,a.temp_min,a.temp_max,a.cpu_duration_s,case when a.cpu_duration_sum/nullif(a.cpu_duration_s,0) between 100 and 100.000000001 then 100::double precision else a.cpu_duration_sum/nullif(a.cpu_duration_s,0) end
  from public.metric_rollups a where a.device_id=p_device_id and a.resolution_s=r and a.bucket>=rollup_from and a.bucket<p_to order by a.bucket;
 end $$;
 
@@ -77,7 +77,7 @@ begin
   raise exception 'invalid tail range' using errcode='22023';end if;
  r:=case when p_from>=now()-interval '30 days' and p_to-p_from<=interval '2 days' then 60 when p_from>=now()-interval '180 days' and p_to-p_from<=interval '14 days' then 900 when p_from>=now()-interval '365 days' then 3600 else 86400 end;
  start_at:=greatest(p_from,date_bin(make_interval(secs=>r),p_tail_from,'2000-01-01 UTC'::timestamptz));
- return query select a.bucket,a.cpu_sum/nullif(a.cpu_count::bigint,0),a.cpu_min,a.cpu_max,a.mem_available_sum/nullif(a.mem_available_count::bigint,0),a.temp_sum/nullif(a.temp_count::bigint,0),a.rx_bytes,a.tx_bytes,a.coverage_s,a.sample_count::bigint,a.rx_delta_count::bigint,a.tx_delta_count::bigint,false,a.cpu_count::bigint,a.mem_available_count::bigint,a.temp_count::bigint,a.mem_available_min,a.mem_available_max,a.temp_min,a.temp_max,a.cpu_duration_s,a.cpu_duration_sum/nullif(a.cpu_duration_s,0)
+ return query select a.bucket,a.cpu_sum/nullif(a.cpu_count::bigint,0),a.cpu_min,a.cpu_max,a.mem_available_sum/nullif(a.mem_available_count::bigint,0),a.temp_sum/nullif(a.temp_count::bigint,0),a.rx_bytes,a.tx_bytes,a.coverage_s,a.sample_count::bigint,a.rx_delta_count::bigint,a.tx_delta_count::bigint,false,a.cpu_count::bigint,a.mem_available_count::bigint,a.temp_count::bigint,a.mem_available_min,a.mem_available_max,a.temp_min,a.temp_max,a.cpu_duration_s,case when a.cpu_duration_sum/nullif(a.cpu_duration_s,0) between 100 and 100.000000001 then 100::double precision else a.cpu_duration_sum/nullif(a.cpu_duration_s,0) end
  from public.metric_rollups a where a.device_id=p_device_id and a.resolution_s=r and a.bucket>=start_at and a.bucket<p_to order by a.bucket;
 end $$;
 revoke execute on function public.history_tail(uuid,timestamptz,timestamptz,timestamptz) from public,anon;
