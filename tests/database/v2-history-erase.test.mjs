@@ -1,6 +1,6 @@
 import {test,before,after,beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {selectedV2,selectedSql} from './fixture-lineage.mjs';
 import {PGlite} from '@electric-sql/pglite';
 const uuid=()=>crypto.randomUUID(),owner=uuid(),other=uuid();
 let db;
@@ -31,7 +31,7 @@ before(async()=>{
  db=new PGlite();
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
  await q('insert into auth.users values($1),($2)',[owner,other]);
- for(const file of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql'])await db.exec(readFileSync(new URL('../../v2/schema/'+file,import.meta.url),'utf8'));
+ for(const file of selectedV2)await db.exec(selectedSql(file));
 });
 beforeEach(service);
 after(async()=>{await db?.close()});

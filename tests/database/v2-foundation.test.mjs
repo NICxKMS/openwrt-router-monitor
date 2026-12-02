@@ -1,6 +1,6 @@
 import {test,before,after,beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {prototypeSql} from './fixture-lineage.mjs';
 import {PGlite} from '@electric-sql/pglite';
 let db;
 const uuid=()=>crypto.randomUUID();
@@ -10,7 +10,7 @@ before(async()=>{
  db=new PGlite();
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
  await q('insert into auth.users values($1),($2)',[owner,other]);
- await db.exec(readFileSync(new URL('../../v2/schema/foundation.sql',import.meta.url),'utf8'));
+ await db.exec(prototypeSql('foundation.sql'));
  await q('insert into monitor_v2.devices values($1,$2,\'fixture\'),($3,$4,\'other fixture\')',[device,owner,otherDevice,other]);
  await q('insert into monitor_v2.producers(device_id,boot_id,producer_id) values($1,$2,$3),($1,$2,$4),($5,$2,$3)',[device,boot,producer,restart,otherDevice]);
  await q("insert into monitor_v2.receipts(device_id,boot_id,producer_id,batch_id,fingerprint,disposition) values($1,$2,$3,$4,decode(repeat('aa',32),'hex'),'{}')",[device,boot,producer,batch]);

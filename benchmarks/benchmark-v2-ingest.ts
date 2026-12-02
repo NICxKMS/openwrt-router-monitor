@@ -1,5 +1,6 @@
 import {PGlite} from '@electric-sql/pglite';
 import {readFileSync} from 'node:fs';
+import {selectedV2,selectedSql,prototypeSql} from '../tests/database/fixture-lineage.mjs';
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import assert from 'node:assert/strict';
@@ -87,7 +88,7 @@ try{
  if(emitOnly)console.log(JSON.stringify({type:'workload',epoch,windows,uplinks,dynamicUplinks,scopeIds:dynamicUplinks?scopeIds:undefined,owner,device,boot,producer,token}));
  else{
  await db!.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
- for(const file of compact?['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql']:['foundation.sql','ingest.sql','reclaim.sql'])await db!.exec(readFileSync(new URL('../v2/schema/'+file,import.meta.url),'utf8'));
+ for(const file of compact?selectedV2:['foundation.sql','ingest.sql','reclaim.sql'])await db!.exec(compact?selectedSql(file):prototypeSql(file));
  await q('insert into auth.users values($1)',[owner]);
  await q("insert into monitor_v2.devices values($1,$2,'benchmark')",[device,owner]);
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,token]);
@@ -140,7 +141,7 @@ try{
   durations.sort((a,b)=>a-b);
   console.log(JSON.stringify({layout:'compact runtime',uplinks,windows,total,requests,wireBytes,counts,rows,sizes,allocated,admission,ingestMedianMs:durations[Math.floor(durations.length/2)],ingestP95Ms:durations[Math.floor(durations.length*0.95)]},null,2));
  }else{
- await db!.exec(readFileSync(new URL('../v2/schema/compact-layout-experiment.sql',import.meta.url),'utf8'));
+ await db!.exec(prototypeSql('compact-layout-experiment.sql'));
  const compactSizes=await q("select c.relname,pg_total_relation_size(c.oid) bytes from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='compact' and c.relkind='r' order by bytes desc");
  const compactAllocated=compactSizes.reduce((sum,r)=>sum+Number(r.bytes),0);
  assert.equal(Number((await q('select count(*) n from compact.observations'))[0].n),total);

@@ -37,6 +37,7 @@ function actionError(error) {
         v2_use_dashboard_diagnostics: _('For V2, request snapshots from the dashboard after enabling local consent.'),
         v2_binding_recovery_required: _('The verified credential was saved but configuration was not committed. Use Recover saved V2 binding; if replacing a predecessor, use the explicit replacement recovery with the same predecessor ID. Do not create another device.'),
         v2_active_scope_conflict: _('The retained native producer journal does not match this connection, or its identity cannot be verified. Keep the journal. Recover or rotate the existing device binding if it matches; a different identity requires the explicit disabled-telemetry replacement workflow below after reviewing the migration. Do not delete local state or keep retrying enrollment.'),
+        v2_binding_requires_disabled: _('Before converting a legacy connection to V2, disable telemetry in Settings and Save & Apply. Then retry the V2 enrollment, binding or recovery. Telemetry remains disabled until explicitly enabled.'),
         v2_binding_unavailable: _('No usable saved V2 binding. Rotate the selected device token in the dashboard and use Bind existing V2 device.'),
         v2_binding_verification_failed: _('V2 credential verification failed. Check the origin, device ID and replacement token. Nothing was changed.'),
         local_log_consent_changed: _('Private log upload was stopped after saved logging consent changed.'),
@@ -693,6 +694,14 @@ return view.extend({
         function configured(){return Boolean(uci.get('nicx-telemetry','main','device_id'));}
         function unsaved(){return uplinks.dirty()||(s.children||[]).some(function(o){return !o.readonly&&typeof o.formvalue==='function'&&o.isActive('main')&&o.formvalue('main')!==null&&String(o.formvalue('main'))!==String(o.cfgvalue('main')==null?(o.default==null?'':o.default):o.cfgvalue('main'));});}
         function canChange(feedback){if(!writable||busy)return false;if(configurationUnverified){setActionFeedback(feedback,_('Reload LuCI to verify the saved connection before continuing.'),'error');return false;}if(unsaved()){setActionFeedback(feedback,_('Save & Apply or Reset your settings before changing the connection or restarting.'),'error');return false;}return true;}
+        function convertingToV2(){return String(uci.get('nicx-telemetry','main','protocol_version'))!=='2';}
+        function conversionAllowed(feedback){
+            if(convertingToV2()&&String(uci.get('nicx-telemetry','main','enabled'))!=='0'){
+                setActionFeedback(feedback,actionError('v2_binding_requires_disabled'),'error');
+                return false;
+            }
+            return true;
+        }
         function syncActions(){uplinks.update();syncPresets();actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured())||((button===successorButton||button===successorRecoveryButton)&&!successorAllowed());});syncSnapshotButtons();}
         function afterAppliedSettings(operation) {
             // The form can be clean after Save while server-side UCI deltas are still pending.
@@ -734,6 +743,8 @@ return view.extend({
             }},_('Cancel'));
             var submit = E('button', {'type':'button','class':'cbi-button cbi-button-positive','click':function() {
                 var submittedOrigin = endpointInput.value.trim(), submittedName = nameInput.value.trim(), submittedProtocol=Number(protocolInput.value||1);
+                var conversion=submittedProtocol===2&&convertingToV2();
+                if(conversion&&!conversionAllowed(modalFeedback))return Promise.resolve();
                 if (!submittedName.trim()) {
                     setActionFeedback(modalFeedback,_('Enter a device name before enrolling.'),'error');
                     if (nameInput.focus) nameInput.focus();
@@ -756,6 +767,7 @@ return view.extend({
                             uci.unload('nicx-telemetry');
                             return uci.load('nicx-telemetry');
                         }).then(function(){
+                            if(conversion&&(String(uci.get('nicx-telemetry','main','protocol_version'))!=='2'||String(uci.get('nicx-telemetry','main','enabled'))!=='0'))throw Error('conversion verification failed');
                             ['endpoint','device_id','protocol_version'].forEach(function(key) {
                                 var option=m.lookupOption(key,'main')[0];
                                 var value=uci.get('nicx-telemetry','main',key);
@@ -819,25 +831,28 @@ return view.extend({
         }
         var bindFeedback=feedbackNode();
         var bindButton=E('button',{'type':'button','class':'cbi-button','click':function(){
-            if(!canChange(bindFeedback))return;
+            if(!canChange(bindFeedback)||!conversionAllowed(bindFeedback))return;
             var origin=E('input',{'class':'cbi-input-text','type':'url','value':uci.get('nicx-telemetry','main','endpoint')||'','aria-label':_('Existing device Worker origin')});
             var device=E('input',{'class':'cbi-input-text','type':'text','maxlength':'36','aria-label':_('Existing device ID')});
             var secret=E('input',{'class':'cbi-input-text','type':'password','autocomplete':'off','maxlength':'68','aria-label':_('Replacement V2 token')});
             var feedback=feedbackNode();
             var cancel=E('button',{'type':'button','class':'cbi-button','click':function(){secret.value='';ui.hideModal();}},_('Cancel'));
             var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
+                if(!conversionAllowed(feedback))return Promise.resolve();
+                var conversion=convertingToV2();
                 if(!validOrigin(origin.value.trim())||!validDeviceId(device.value)||!/^nxd_[0-9a-f]{64}$/.test(secret.value)){setActionFeedback(feedback,_('Enter a valid origin, device ID and replacement token.'),'error');return Promise.resolve();}
                 var token=secret.value;secret.value='';cancel.disabled=true;bindButton.disabled=true;
                 return runManaged(submit,[feedback,bindFeedback],function(){return afterAppliedSettings(function(){return bindV2(origin.value.trim(),device.value,token,'');}).finally(function(){token='';});},_('Verifying and binding existing device…'),function(result){return result.restart_required?_('Binding saved; restart telemetry.'):_('Existing device binding saved.');})
-                  .then(function(result){if(result.ok){return applyV2Binding(result,bindFeedback,false).then(function(){ui.hideModal();});}})
+                  .then(function(result){if(result.ok){return applyV2Binding(result,bindFeedback,conversion).then(function(){ui.hideModal();});}})
                   .finally(function(){cancel.disabled=false;bindButton.disabled=false;});
             }},_('Verify and bind'));
             ui.showModal(_('Bind existing V2 device'),[E('p',{},_('Rotate the selected device token in the dashboard first. This keeps its existing cloud identity and history; no new cloud device is created.')),E('label',{},[_('Worker origin'),origin]),E('label',{},[_('Device ID'),device]),E('label',{},[_('Replacement token'),secret]),feedback,E('div',{'class':'right'},[cancel,submit])]);
         }},_('Bind existing V2 device'));
         var recoveryFeedback=feedbackNode();
         var recoveryButton=E('button',{'type':'button','class':'cbi-button','click':function(){
-            if(!canChange(recoveryFeedback))return;
-            return runManaged(recoveryButton,[recoveryFeedback],function(){return afterAppliedSettings(function(){return recoverV2('');});},_('Verifying saved V2 credential and recovering configuration…'),function(result){return result.restart_required?_('Binding recovered; restart telemetry.'):_('Saved V2 binding recovered.');}).then(function(result){return applyV2Binding(result,recoveryFeedback,false);});
+            if(!canChange(recoveryFeedback)||!conversionAllowed(recoveryFeedback))return;
+            var conversion=convertingToV2();
+            return runManaged(recoveryButton,[recoveryFeedback],function(){return afterAppliedSettings(function(){return recoverV2('');});},_('Verifying saved V2 credential and recovering configuration…'),function(result){return result.restart_required?_('Binding recovered; restart telemetry.'):_('Saved V2 binding recovered.');}).then(function(result){return applyV2Binding(result,recoveryFeedback,conversion);});
         }},_('Recover saved V2 binding'));
         // Scope replacement is deliberately separate from routine credential
         // repair. Only the native RPC may verify/retire a retained journal.
@@ -1009,7 +1024,7 @@ return view.extend({
             dashboard.setAttribute('href',validOrigin(origin)?origin:'https://router.nicx.me');
             setup.hidden=configured();if(!configured())recovery.open=true;
             enrollButton.textContent=configured()?_('Re-enroll router (new identity)'):_('Enroll router');
-            connectionHint.textContent=configured()?_('A device ID is saved. Check Overview for actual upload health.'):_('Create an enrollment token, then connect the router.');
+            connectionHint.textContent=convertingToV2()?_('Legacy or unknown connection protocol. Before converting to V2, disable telemetry in Settings and Save & Apply. Conversion does not automatically enable telemetry.'):configured()?_('A device ID is saved. Check Overview for actual upload health.'):_('Create an enrollment token, then connect the router.');
         }
         var diagnostic=E('section',{'class':'cbi-section nicx-section'},[
             E('h3',{},_('Requested snapshots')),

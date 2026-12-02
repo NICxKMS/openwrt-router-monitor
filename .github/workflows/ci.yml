@@ -16,6 +16,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # Pinned historical test inputs require immutable local Git objects.
+          fetch-depth: 0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -26,6 +28,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: python3 -B -m unittest discover -s scripts/tests -v
       - run: pnpm preflight && pnpm test && pnpm typecheck
+      - name: Pinned historical Worker and shared regression oracles
+        run: pnpm test:historical:worker
       - run: sudo apt-get update && sudo apt-get install -y busybox-static cmake libjson-c-dev libcurl4-openssl-dev zlib1g-dev openssl
       - run: sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
       - run: echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
@@ -36,7 +40,8 @@ jobs:
       - run: python3 tests/router/export_sample.py > "$RUNNER_TEMP/nicx-agent-fixture.json"
         env:
           NICX_BUSYBOX: /usr/bin/busybox
-      - run: pnpm test:database
+      - name: Historical V1 and prototype database oracles
+        run: pnpm test:historical:database
         env:
           NICX_AGENT_SAMPLE: ${{ runner.temp }}/nicx-agent-fixture.json
       - run: pnpm exec playwright install --with-deps chromium

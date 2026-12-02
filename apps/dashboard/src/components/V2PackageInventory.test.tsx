@@ -1,0 +1,38 @@
+// @vitest-environment jsdom
+import {afterEach,it,expect} from 'vitest';
+import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
+import {V2PackageInventory} from './V2PackageInventory';
+import {packageInventorySnapshot,type PackageInventorySnapshot} from '@nicx/shared/v2/diagnostics';
+afterEach(cleanup);
+const complete:Extract<PackageInventorySnapshot,{rows:unknown}>={status:'observed',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'},{name:'busybox',version:'1:1.37.0-r2'}],total_rows:2};
+it('shows exact installed names and versions with local case-insensitive search and deterministic sorting',()=>{
+ render(<V2PackageInventory snapshot={packageInventorySnapshot.parse(complete)}/>);
+ const rows=()=>within(screen.getByRole('table',{name:'Reported installed package names and versions'})).getAllByRole('row').slice(1);
+ expect(rows().map(x=>x.textContent)).toEqual(['apk-tools3.0.1-r1','busybox1:1.37.0-r2']);
+ fireEvent.change(screen.getByLabelText('Sort installed packages'),{target:{value:'version_asc'}});
+ expect(rows()[0].textContent).toContain('busybox');
+ fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'BUSYBOX'}});
+ expect(rows()).toHaveLength(1);expect(screen.getByText('2 reported of 2 installed packages.')).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'no-match'}});
+ expect(screen.getByText('No matching reported packages.')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Clear package search'}));
+ expect(rows()).toHaveLength(2);
+});
+it('preserves partial known counts and never interprets local filter matches as total inventory',()=>{
+ render(<V2PackageInventory snapshot={{...complete,status:'observed_partial',rows:[complete.rows[1]],total_rows:3}}/>);
+ expect(screen.getByText('1 reported of 3 installed packages.')).toBeTruthy();
+ expect(screen.getByText(/2 installed packages were not reported/)).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'apk'}});
+ expect(screen.getByText(/Search covers reported rows only/)).toBeTruthy();
+ expect(screen.getByText('No matching reported packages.')).toBeTruthy();
+});
+it('distinguishes partial unknown with no rows, coherent empty, and unavailable fallback',()=>{
+ const {rerender}=render(<V2PackageInventory snapshot={{...complete,status:'observed_partial',rows:[],total_rows:null}}/>);
+ expect(screen.getByText('0 reported of unknown installed packages.')).toBeTruthy();
+ expect(screen.getByText(/does not establish that no packages are installed/)).toBeTruthy();
+ rerender(<V2PackageInventory snapshot={{...complete,rows:[],total_rows:0}}/>);
+ expect(screen.getByText('The coherent inventory reported zero installed packages.')).toBeTruthy();
+ rerender(<V2PackageInventory snapshot={{status:'unavailable_or_oversize'}}/>);
+ expect(screen.getByText(/No package count is known/)).toBeTruthy();
+ expect(screen.queryByRole('table')).toBeNull();
+});

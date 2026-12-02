@@ -1,0 +1,131 @@
+import {useEffect,useRef,useState} from 'react';
+import {selectedHistorySchema,selectedQueueIdentities,selectedServiceNames,type SelectedHistory,type SelectedQueueIdentity} from '@nicx/shared/v2/selected-history';
+import {db} from '../lib/client';
+import {actionError,withTimeout} from '../lib/async';
+import {useDisplayTime} from '../lib/v2-timezone';
+import {Button,Card,Input} from './ui/primitives';
+
+export type HistorySelection={stream:'process_memory';selectors:string[]}|{stream:'sqm';selectors:SelectedQueueIdentity[]};
+export type SelectionOpen=(selection:HistorySelection)=>void;
+type Page=Exclude<SelectedHistory,{reset_required:true}>;
+type Range={from:string;to:string};
+const key=(v:string|SelectedQueueIdentity)=>typeof v==='string'?v:JSON.stringify([v.interface,v.handle,v.kind,v.attachment]);
+const label=(v:string|SelectedQueueIdentity)=>typeof v==='string'?v:[v.interface,v.kind,v.handle,v.attachment].join(' · ');
+const fmt=(v:unknown)=>v==null?'Not reported':String(v);
+const dateInput=(ms:number)=>new Date(ms).toISOString().slice(0,16);
+export function SelectionPicker({options,onOpen}:{options:HistorySelection;onOpen:SelectionOpen}){
+ const [checked,setChecked]=useState<string[]>([]);
+ const available=options.selectors.filter(v=>options.stream==='process_memory'?selectedServiceNames.safeParse([v]).success:selectedQueueIdentities.safeParse([v]).success);
+ const unique=available.filter((v,i)=>available.findIndex(x=>key(x)===key(v))===i);
+ const picked=unique.filter(v=>checked.includes(key(v)));
+ if(!unique.length)return null;
+ return <fieldset className="stack"><legend>Compare retained {options.stream==='process_memory'?'service':'queue'} history</legend><p className="small muted">Select up to two reported identities. Opening the comparison does not read history until requested.</p>
+  {unique.map(v=><label key={key(v)}><input type="checkbox" checked={picked.some(x=>key(x)===key(v))} disabled={picked.length>=2&&!picked.some(x=>key(x)===key(v))} onChange={e=>setChecked(e.target.checked?[...picked.map(key),key(v)]:picked.map(key).filter(k=>k!==key(v)))}/> {label(v)}</label>)}
+  <Button disabled={picked.length===0} onClick={()=>{
+   if(options.stream==='process_memory'){const r=selectedServiceNames.safeParse(picked);if(r.success)onOpen({stream:options.stream,selectors:r.data});}
+   else {const r=selectedQueueIdentities.safeParse(picked);if(r.success)onOpen({stream:options.stream,selectors:r.data});}
+  }}>Open selected history</Button>
+ </fieldset>;
+}
+type Point={t:number;value:number;index:number};
+type Metric='cpu'|'memory'|'applied'|'capacity'|'average'|'peak';
+export function selectedPoints(page:Page,metric:Metric):Point[]{
+ const points:Point[]=[];
+ if(page.stream==='process_memory'){
+  for(const row of page.rows)row.selected.forEach((v,index)=>{
+   const value=metric==='cpu'?v?.cpu_pct:metric==='memory'&&v?.memory_state==='active'&&v.memory_instances===v.verified_instances?v.memory_bytes:null;
+   if(value!=null)points.push({t:Date.parse(row.effective_at),value,index});
+  });
+ }else for(const row of page.rows)row.selected.forEach((v,index)=>{
+  const value=metric==='applied'?v?.bandwidth_bps:metric==='capacity'?v?.capacity_estimate_bps:metric==='average'?v?.max_tin_avg_delay_ms:metric==='peak'?v?.max_tin_peak_delay_ms:null;
+  if(value!=null)points.push({t:Date.parse(row.effective_at),value,index});
+ });
+ return points;
+}
+function Plot({page}:{page:Page}){
+ const [metric,setMetric]=useState<Metric>(page.stream==='process_memory'?'cpu':'applied');
+ const choices: [Metric,string,string][]=page.stream==='process_memory'?[['cpu','CPU share of total capacity','%'],['memory','Complete charged service memory','bytes']]:[['applied','Reported applied bandwidth','bit/s'],['capacity','Separate capacity estimate','bit/s'],['average','Average tin delay','ms'],['peak','Peak tin delay','ms']];
+ const choice=choices.find(x=>x[0]===metric)??choices[0];
+ const points=selectedPoints(page,choice[0]),max=Math.max(1,...points.map(p=>p.value));
+ const minTime=Math.min(...points.map(p=>p.t)),maxTime=Math.max(...points.map(p=>p.t));
+ return <div className="stack"><label>Comparison metric <select value={choice[0]} onChange={e=>setMetric(e.target.value as Metric)}>{choices.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
+  {points.length?<><svg role="img" aria-label={choice[1]+' scatter chart'} aria-describedby="selected-history-chart-summary" viewBox="0 0 700 210" style={{width:'100%',maxHeight:'16rem'}}>
+   {[0,1,2,3,4].map(i=><line key={i} x1="10" x2="690" y1={10+i*47.5} y2={10+i*47.5} stroke="currentColor" opacity=".18"/>)}
+   {points.map((p,i)=>{const x=10+(p.t-minTime)/Math.max(1,maxTime-minTime)*680,y=200-p.value/max*190;return p.index===0?<circle key={i} cx={x} cy={y} r="3" fill="currentColor"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]}</title></circle>:<rect key={i} x={x-3} y={y-3} width="6" height="6" fill="none" stroke="currentColor"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]}</title></rect>;})}
+  </svg><p id="selected-history-chart-summary" className="small muted">{points.length} measured points · {choice[2]} · circles: {label(page.selectors[0])}{page.selectors.length===2?' · squares: '+label(page.selectors[1]):''}. Positions use observation effective time, not independent source capture time. No interpolated lines or joined intervals. Exact values and quality are in the table.</p></>:<p>No numeric measurements for this comparison metric in the loaded page.</p>}
+ </div>;
+}
+export function SelectedHistoryRecords({page}:{page:Page}){
+ const when=useDisplayTime();
+ const meta=(r:Page['rows'][number])=><><time dateTime={r.effective_at}>{when(r.effective_at)}</time>{r.clock_quality===1?' (estimated)':''}<div className="small muted">Producer {r.producer_key} · record {r.seq} · {['','Valid','Partial','Unavailable','Unsupported','Skipped'][r.status]??'Unknown'}</div><div className="small muted">Source uptime {fmt(r.detail_source_uptime_s)} s · observation uptime {r.source_ms/1000} s</div></>;
+ return <div role="region" aria-label="Selected history table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Selected retained observations in this page</caption><thead><tr><th scope="col">Observation time and source</th>{page.selectors.map(v=><th key={key(v)} scope="col">{label(v)}</th>)}</tr></thead><tbody>
+ {page.stream==='process_memory'?page.rows.map(r=><tr key={r.producer_key+':'+r.seq}><th scope="row">{meta(r)}</th>{r.selected.map((v,i)=><td key={i}>{v?<div className="stack"><span>CPU share: {fmt(v.cpu_pct)} %</span><span>Core-equivalent: {fmt(v.core_equivalent_pct)} % · window {fmt(v.window_s)} s</span><span>Charged memory: {fmt(v.memory_bytes)} B</span><span>{v.memory_state==='active'&&v.memory_instances===v.verified_instances?'Complete verified coverage':v.memory_state==='partial'||v.memory_state==='active'?'Partial measured subset':v.memory_state} · {v.memory_instances}/{v.verified_instances} verified instances</span></div>:'Not reported or ambiguous'}</td>)}</tr>):page.rows.map(r=><tr key={r.producer_key+':'+r.seq}><th scope="row">{meta(r)}</th>{r.selected.map((v,i)=><td key={i}>{v?<div className="stack"><span>Cumulative bytes: {v.bytes} (exact)</span><span>Applied bandwidth: {fmt(v.bandwidth_bps)} bit/s · {v.rate_mode}</span><span>Capacity estimate: {fmt(v.capacity_estimate_bps)} bit/s</span><span>Tin delay average / peak: {fmt(v.max_tin_avg_delay_ms)} / {fmt(v.max_tin_peak_delay_ms)} ms</span></div>:'Not reported or ambiguous'}</td>)}</tr>)}
+ </tbody></table></div>;
+}
+function instantMicros(at:string){
+ const fraction=(/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(at)?.[1]??'').padEnd(6,'0');
+ return BigInt(Date.parse(at))*1000n+BigInt(fraction.slice(3,6)||'0');
+}
+function cursorOrder(a:{at:string;producer:string;seq:number},b:{at:string;producer:string;seq:number}){
+ const x=instantMicros(a.at),y=instantMicros(b.at);
+ return x<y?-1:x>y?1:BigInt(a.producer)<BigInt(b.producer)?-1:BigInt(a.producer)>BigInt(b.producer)?1:a.seq-b.seq;
+}
+export function validateSelectedPage(data:unknown,selection:HistorySelection,range:Range,prior:Page|null):SelectedHistory{
+ const page=selectedHistorySchema.parse(data);
+ if(page.reset_required)return page;
+ const sameSelectors=page.stream===selection.stream&&page.selectors.length===selection.selectors.length&&page.selectors.every((v,i)=>key(v)===key(selection.selectors[i]));
+ if(!sameSelectors||instantMicros(page.from)!==instantMicros(range.from)||instantMicros(page.to)!==instantMicros(range.to)||page.rows.length>120)throw new Error('Selected history response scope does not match the requested page.');
+ if(prior&&(page.revision!==prior.revision||page.retention_epoch!==prior.retention_epoch||page.generation!==prior.generation))throw new Error('Selected history snapshot changed. Read the first page again.');
+ let previous=prior?.cursor??null;
+ for(const row of page.rows){
+  const position={at:row.effective_at,producer:row.producer_key,seq:row.seq};
+  if(previous&&cursorOrder(previous,position)>=0)throw new Error('Selected history continuation is not strictly ordered.');
+  previous=position;
+ }
+ return page;
+}
+// This view intentionally has no periodic query hook or cache. At most one
+// page is retained; each request is an explicit owner action.
+export default function V2SelectedHistory({device,selection,onBack}:{device:string;selection:HistorySelection;onBack:()=>void}){
+ const [draft,setDraft]=useState(()=>{const now=Date.now();return {from:dateInput(now-3600000),to:dateInput(now)};});
+ const [range,setRange]=useState<Range|null>(null),[page,setPage]=useState<Page|null>(null);
+ const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const request=useRef<AbortController|null>(null);
+ useEffect(()=>{
+  function stop(){if(request.current){request.current.abort();request.current=null;setBusy(false);setError('Read cancelled. Request the page again.');}}
+  function visibility(){if(document.visibilityState!=='visible')stop();}
+  document.addEventListener('visibilitychange',visibility);
+  return()=>{document.removeEventListener('visibilitychange',visibility);request.current?.abort();request.current=null;};
+ },[]);
+ function edit(field:keyof Range,value:string){request.current?.abort();request.current=null;setBusy(false);setPage(null);setRange(null);setError('');setDraft(v=>({...v,[field]:value}));}
+ async function read(next=false){
+  if(request.current||document.visibilityState!=='visible')return;
+  let target:Range;
+  if(next&&range&&page?.has_more&&page.cursor)target=range;
+  else {
+   const from=Date.parse(draft.from+'Z'),to=Date.parse(draft.to+'Z');
+   if(!Number.isFinite(from)||!Number.isFinite(to)||from>=to||to-from>3*86400000||to>Date.now()){setError('Choose a completed positive UTC range of at most three days.');return;}
+   target={from:new Date(from).toISOString(),to:new Date(to).toISOString()};
+  }
+  const prior=next?page:null,controller=new AbortController();request.current=controller;setBusy(true);setError('');setPage(null);setRange(null);
+  try{
+   const cursor=prior?.cursor;
+   const args={p_device:device,p_stream:selection.stream,p_selectors:selection.selectors,p_from:target.from,p_to:target.to,p_limit:120,...(prior&&cursor?{p_snapshot:prior.revision,p_epoch:prior.retention_epoch,p_generation:prior.generation,p_after_at:cursor.at,p_after_producer:cursor.producer,p_after_seq:cursor.seq}:{})};
+   const r=await withTimeout(db!.schema('monitor_v2').rpc('selected_detail_history',args).abortSignal(controller.signal));
+   if(controller.signal.aborted||request.current!==controller)return;
+   if(r.error)throw r.error;
+   const parsed=validateSelectedPage(r.data,selection,target,prior);
+   if(parsed.reset_required){setError('Retention or producer generation changed. Read the first page again.');return;}
+   setRange(target);setPage(parsed);
+  }catch(e){if(request.current===controller&&!controller.signal.aborted)setError(actionError(e));}
+  finally{controller.abort();if(request.current===controller){request.current=null;setBusy(false);}}
+ }
+ return <Card title={selection.stream==='process_memory'?'Selected service history':'Selected SQM history'} action={<Button onClick={onBack}>Back to collector details</Button>} description="Manual retained comparison. One page of at most 120 observations, up to two identities, no automatic polling. Retention may limit available history.">
+  <p>Selected: {selection.selectors.map(label).join(' / ')}</p><p className="small muted">{selection.stream==='process_memory'?'Charged cgroup memory is not additive with PSS. Partial measured subsets remain visible in the table but are not plotted as complete memory.':'Cumulative bytes are not throughput. Applied bandwidth, estimated capacity and delay are distinct; no counter subtraction or implied probe timing.'}</p>
+  <form className="stack" onSubmit={e=>{e.preventDefault();void read();}}><div className="two-col"><label>From (UTC)<Input type="datetime-local" value={draft.from} onChange={e=>edit('from',e.target.value)} required/></label><label>To (UTC, exclusive)<Input type="datetime-local" value={draft.to} onChange={e=>edit('to',e.target.value)} required/></label></div><Button type="submit" disabled={busy}>Read first comparison page</Button></form>
+  {busy&&<p role="status">Loading selected history…</p>}{error&&<p role="alert">{error}</p>}
+  {page&&<><p>Snapshot {page.revision} · {page.rows.length} retained observations in this page. {page.has_more?'More retained rows available.':'End of retained rows.'}</p>{page.rows.length?<><Plot key={page.stream+':'+page.revision+':'+page.cursor?.seq} page={page}/><SelectedHistoryRecords page={page}/></>:<p>No retained observations in this range.</p>}
+   {page.has_more&&<Button disabled={busy} onClick={()=>void read(true)}>Next comparison page</Button>}
+  </>}
+ </Card>;
+}

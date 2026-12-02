@@ -3,6 +3,8 @@ import {afterEach,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
 import {V2Diagnostics} from './V2Diagnostics';
 import {ownerApi} from '../lib/client';
+import {downloadV2Export} from '../lib/v2-export';
+vi.mock('../lib/v2-export',()=>({downloadV2Export:vi.fn()}));
 vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
 const device='00000000-0000-4000-8000-000000000001',id='00000000-0000-4000-8000-000000000099';
 const path='/api/v2/devices/'+device+'/diagnostic-requests';
@@ -34,5 +36,50 @@ it('retries the same request identity after an ambiguous failure',async()=>{
  fireEvent.click(submit);
  fireEvent.click(await screen.findByRole('button',{name:'Retry same request'}));
  await waitFor(()=>expect(sent.length).toBe(2));
+ expect(sent[1]).toEqual(sent[0]);
+});
+
+it('opens installed inventory only on explicit result read and exports the whole validated reported snapshot',async()=>{
+ const snapshot={status:'observed_partial',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'},{name:'busybox',version:'1:1.37.0-r2'}],total_rows:3};
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'packages'}]}:{result:{kind:'packages',request_id:id,snapshot}});
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const view=await screen.findByRole('button',{name:'View result'});
+ expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
+ fireEvent.click(view);
+ await screen.findByText('2 reported of 3 installed packages.');
+ const reads=vi.mocked(ownerApi).mock.calls.length;
+ fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'busybox'}});
+ expect(screen.queryByText('apk-tools')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Export selected snapshot JSON'}));
+ expect(vi.mocked(ownerApi).mock.calls).toHaveLength(reads);
+ expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({device,kind:'diagnostic-packages',metadata:expect.objectContaining({request_id:id,inventory_semantics:expect.any(String)})}),[{kind:'packages',request_id:id,snapshot}],'json');
+});
+it('rejects a malformed package snapshot rather than treating it as a complete inventory',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'packages'}]}:{result:{kind:'packages',request_id:id,snapshot:{status:'observed',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'}],total_rows:2}}});
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'View result'}));
+ await screen.findByText(/Invalid diagnostic snapshot/);
+ expect(screen.queryByRole('region',{name:'Installed-package inventory'})).toBeNull();
+ expect(screen.queryByRole('button',{name:'Export selected snapshot JSON'})).toBeNull();
+});
+it('requests the fixed package diagnostic explicitly and retries the identical job after a lost reply',async()=>{
+ const sent:unknown[]=[];
+ vi.mocked(ownerApi).mockImplementation(async(url,body,method)=>{
+  if(method==='POST'){
+   sent.push(body);if(sent.length===1)throw new Error('network failure');
+   return {...job,...body as object};
+  }
+  return {requests:[]};
+ });
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const submit=await screen.findByRole('button',{name:'Request snapshot'});
+ await waitFor(()=>expect((submit as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.change(screen.getByLabelText('Snapshot type'),{target:{value:'packages'}});
+ expect(screen.getByText(/existing local and V2 remote diagnostics consent/)).toBeTruthy();
+ expect(sent).toHaveLength(0);
+ fireEvent.click(submit);
+ fireEvent.click(await screen.findByRole('button',{name:'Retry same request'}));
+ await waitFor(()=>expect(sent).toHaveLength(2));
+ expect(sent[0]).toMatchObject({kind:'packages'});
  expect(sent[1]).toEqual(sent[0]);
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,it,expect} from 'vitest';
-import {cleanup,render,screen,within} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import {V2CollectorDetail,V2StructuralDetail} from './V2CollectorDetail';
 afterEach(cleanup);
 it('distinguishes unavailable Wi-Fi and omitted clients from zero stations',()=>{
@@ -152,4 +152,71 @@ it('renders immutable uplink membership with partial, empty and legacy intervals
  rerender(<V2CollectorDetail stream="traffic" detail={{uplinks:{wan:{ifindex:2,rx_bytes_delta:'10',tx_bytes_delta:'0'}},uplink_elapsed_s:10}}/>);
  expect(screen.getByText(/Explicit uplink membership not reported/)).toBeTruthy();
  expect(screen.getByRole('columnheader',{name:'Role'})).toBeTruthy();
+});
+
+it('filters reported running packages locally by package or dependency',()=>{
+ render(<V2StructuralDetail kind="package_dependencies" payload={{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:['libubox-1.0'],resolved_package_count:2,unresolved_references:1,limited:true},{package:'hostapd-1.0',running_dependencies:[],resolved_package_count:0,unresolved_references:0,limited:false}],package_dependency_omitted:7}}/>);
+ const search=screen.getByLabelText('Search running packages');
+ fireEvent.change(search,{target:{value:'libubox'}});
+ expect(screen.getByRole('row',{name:/dnsmasq/})).toBeTruthy();
+ expect(screen.queryByRole('row',{name:/hostapd/})).toBeNull();
+ expect(screen.getByText('2 reported running packages · 7 omitted.')).toBeTruthy();
+ fireEvent.change(search,{target:{value:'not-matching'}});
+ expect(screen.getByText('No matching reported running packages.')).toBeTruthy();
+});
+it('ranks reported Wi-Fi clients across radios with unknown signals last and filters by band/name',()=>{
+ const weak='a'.repeat(32),strong='b'.repeat(32),unknown='c'.repeat(32);
+ render(<V2CollectorDetail stream="wifi" clientNames={{[weak]:'Weak phone',[strong]:'Strong phone'}} detail={{wifi:{available:true,radios:[{name:'wlan0',frequency:2412,stations_available:true,stations:2,clients:[{client_id:weak,signal_dbm:-80},{client_id:unknown}],survey:{}},{name:'wlan1',frequency:5180,stations_available:true,stations:1,clients:[{client_id:strong,signal_dbm:-40}],survey:{}}]},wifi_uptime_s:10}}/>);
+ const data=()=>within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row').slice(1).map(r=>r.textContent);
+ expect(data()[0]).toContain('Weak phone');expect(data()[2]).toContain(unknown.slice(0,12));
+ fireEvent.change(screen.getByLabelText('Sort Wi-Fi clients'),{target:{value:'strong'}});
+ expect(data()[0]).toContain('Strong phone');expect(data()[2]).toContain(unknown.slice(0,12));
+ fireEvent.change(screen.getByLabelText('Client band'),{target:{value:'2.4 GHz'}});
+ expect(data()).toHaveLength(2);
+ fireEvent.change(screen.getByLabelText('Search Wi-Fi clients'),{target:{value:'weak phone'}});
+ expect(data()).toHaveLength(1);expect(data()[0]).toContain('Weak phone');
+});
+it('uses RSS ranking for incomplete PSS, supports local group/package search and keeps omission evidence',()=>{
+ const group=(name:string,rss:number,pss:number|null)=>({name,kind:'service',package:name,count:1,pss_count:pss===null?0:1,rss_kb:rss,pss_kb:pss,members:[]});
+ render(<V2CollectorDetail stream="process_memory" detail={{process_accounting:{observed:2,scanned:2,pss_measured:1,omitted:0,rss_kb:300,measured_pss_kb:40},process_groups:[group('dnsmasq',100,40),group('hostapd',200,null)],processes:[],processes_uptime_s:10}}/>);
+ const data=()=>within(screen.getByRole('table',{name:'Reported process and service groups (KiB)'})).getAllByRole('row').slice(1);
+ expect(data()[0].textContent).toContain('hostapd');
+ expect(screen.queryByRole('option',{name:'PSS (largest first)'})).toBeNull();
+ fireEvent.change(screen.getByLabelText('Search process groups'),{target:{value:'dnsmasq'}});
+ expect(data()).toHaveLength(1);expect(data()[0].textContent).toContain('dnsmasq');
+ expect(screen.getByText(/PSS coverage is incomplete/)).toBeTruthy();
+});
+
+it('offers PSS ranking when group coverage is comparable and mounts member tables only on expansion',async()=>{
+ const group=(name:string,rss:number,pss:number,pid:number)=>({name,kind:'service',package:name,count:1,pss_count:1,rss_kb:rss,pss_kb:pss,members:[{name:name+'-task',pid,ppid:1,rss_kb:rss,pss_kb:pss,uss_kb:pss}]});
+ render(<V2CollectorDetail stream="process_memory" detail={{process_accounting:{observed:2,scanned:2,pss_measured:2,omitted:0,rss_kb:300,measured_pss_kb:120},process_groups:[group('dnsmasq',200,40,10),group('hostapd',100,80,11)],processes:[],processes_uptime_s:10}}/>);
+ const rows=()=>within(screen.getByRole('table',{name:'Reported process and service groups (KiB)'})).getAllByRole('row').slice(1);
+ expect(rows()[0].textContent).toContain('hostapd');
+ expect(screen.queryByRole('table',{name:'hostapd member memory (KiB)',hidden:true})).toBeNull();
+ const details=screen.getByText('hostapd reported members (1/1)').closest('details')!;
+ details.open=true;fireEvent(details,new Event('toggle'));
+ expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
+ details.open=false;fireEvent(details,new Event('toggle'));
+ expect(screen.queryByRole('table',{name:'hostapd member memory (KiB)',hidden:true})).toBeNull();
+ fireEvent.change(screen.getByLabelText('Sort process groups'),{target:{value:'rss'}});
+ expect(rows()[0].textContent).toContain('dnsmasq');
+});
+
+it('filters wireless radios by reported band and ranks only known station counts',()=>{
+ render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',frequency:2412,stations_available:true,stations:0,clients:[],survey:{}},{name:'wlan1',frequency:5180,stations_available:true,stations:3,clients:[],survey:{}},{name:'unknown',stations_available:false,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
+ const rows=()=>within(screen.getByRole('table',{name:'Wireless interfaces'})).getAllByRole('row').slice(1);
+ fireEvent.change(screen.getByLabelText('Sort wireless interfaces'),{target:{value:'stations'}});
+ expect(rows().map(x=>x.textContent?.split('Not reported')[0])).toEqual(expect.arrayContaining([expect.stringContaining('wlan1'),expect.stringContaining('wlan0'),expect.stringContaining('unknown')]));
+ expect(rows()[0].textContent).toContain('wlan1');
+ expect(rows()[2].textContent).toContain('unknown');
+ fireEvent.change(screen.getByLabelText('Radio band'),{target:{value:'2.4 GHz'}});
+ expect(rows()).toHaveLength(1);expect(rows()[0].textContent).toContain('wlan0');
+});
+it('filters and ranks the bounded CPU task subset without changing coverage',()=>{
+ render(<V2CollectorDetail stream="process_cpu" detail={{processes_cpu:[{name:'dnsmasq',pid:100,cpu_pct:0.5},{name:'hostapd',pid:200,cpu_pct:12}],processes_uptime_s:10,process_cpu_coverage:{status:'observed',scanned:4,matched:3,active:2,reported:2,limited:false}}}/>);
+ const rows=()=>within(screen.getByRole('table',{name:'Top reported tasks · share of total CPU capacity'})).getAllByRole('row').slice(1);
+ expect(rows()[0].textContent).toContain('hostapd');
+ fireEvent.change(screen.getByLabelText('Search CPU tasks'),{target:{value:'100'}});
+ expect(rows()).toHaveLength(1);expect(rows()[0].textContent).toContain('dnsmasq');
+ expect(screen.getByText(/3 of 4 scanned tasks comparable/)).toBeTruthy();
 });

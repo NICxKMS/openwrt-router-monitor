@@ -1,6 +1,6 @@
 import {test,before,after,beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {prototypeSql} from './fixture-lineage.mjs';
 import {PGlite} from '@electric-sql/pglite';
 let db;
 const uuid=()=>crypto.randomUUID();
@@ -16,7 +16,7 @@ before(async()=>{
  db=new PGlite();
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
  await q('insert into auth.users values($1),($2)',[owner,other]);
- for(const file of ['foundation.sql','ingest.sql'])await db.exec(readFileSync(new URL('../../v2/schema/'+file,import.meta.url),'utf8'));
+ for(const file of ['foundation.sql','ingest.sql'])await db.exec(prototypeSql(file));
  await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
  await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,token]);
 });
@@ -84,7 +84,7 @@ test('rate limit applies to new requests, not exact replay',async()=>{
 
 test('bounded retention removes only unreferenced blocks and closes pruned identities',async()=>{
  await db.exec('reset role');
- await db.exec(readFileSync(new URL('../../v2/schema/reclaim.sql',import.meta.url),'utf8'));
+ await db.exec(prototypeSql('reclaim.sql'));
  const b=uuid(),g=uuid();
  const batch=envelope([cpu(100,10000),item('wifi',100,20000,{detail:{stations:[]}}),traffic(100,0,10000)],{boot_id:b,producer_id:g});
  await db.exec('set role service_role');

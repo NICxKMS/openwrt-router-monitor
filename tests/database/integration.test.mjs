@@ -1,6 +1,7 @@
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import {fixtureLineage,historicalV1,correctedV1Sql} from './fixture-lineage.mjs';
 import { PGlite } from '@electric-sql/pglite';
 let db;
 const owner='00000000-0000-4000-8000-000000000001';
@@ -24,14 +25,13 @@ const platformSql=`create role anon; create role authenticated; create role serv
 before(async()=>{
  db=new PGlite();
  await db.exec(platformSql);
- const migrations=new URL('../../supabase/migrations/',import.meta.url);
- for(const file of readdirSync(migrations).filter(name=>name.endsWith('.sql')&&!name.endsWith('_cron.sql')).sort()){
+ for(const file of historicalV1.map(x=>x.entry.path).filter(path=>path!==fixtureLineage.managed_cron)){
   // Reproduce the actual hosted default-grant drift before remediation.
   if(file.endsWith('_restrict_bandwidth_bucket_grants.sql')){
     await db.exec('grant all on public.bandwidth_buckets to anon, authenticated');
     assert.equal((await q("select has_table_privilege('anon','public.bandwidth_buckets','TRUNCATE') allowed"))[0].allowed,true);
   }
-  await db.exec(readFileSync(new URL(file,migrations),'utf8'));
+  await db.exec(correctedV1Sql(file));
  }
  await db.exec(`insert into public.enrollment_tokens(owner_id,token_hash,expires_at,name) values ('${owner}','${'e'.repeat(64)}',now()+interval '5 minutes','test');`);
  device=(await rpc('enroll_device',['e'.repeat(64),token,'test','fixture'])).device_id;
@@ -1313,9 +1313,8 @@ test('billing remains readable at an old retained contact date',async()=>{
 test('populated pre-integration database can be upgraded and restored without losing retained ledgers or receipts',async()=>{
  const old=new PGlite();
  let restored;
- const migrations=new URL('../../supabase/migrations/',import.meta.url);
- const files=readdirSync(migrations).filter(n=>n.endsWith('.sql')&&!n.endsWith('_cron.sql')).sort();
- const cut='20261129172712_historical_billing_as_of.sql';
+ const files=historicalV1.map(x=>x.entry.path).filter(path=>path!==fixtureLineage.managed_cron);
+ const cut='supabase/migrations/20261129172712_historical_billing_as_of.sql';
  const run=async(database,sql,args=[]) => (await database.query(sql,args)).rows;
  const state=async(database,id)=>({
   samples:await run(database,'select seq,cpu_pct,effective_at,detail from public.metric_samples where device_id=$1 order by seq',[id]),
@@ -1325,7 +1324,7 @@ test('populated pre-integration database can be upgraded and restored without lo
  });
  try{
   await old.exec(platformSql);
-  for(const f of files.filter(n=>n<=cut))await old.exec(readFileSync(new URL(f,migrations),'utf8'));
+  for(const f of files.filter(n=>n<=cut))await old.exec(correctedV1Sql(f));
   const id=(await run(old,"insert into public.devices(owner_id,name) values($1,'UPGRADE FIXTURE') returning id",[owner]))[0].id;
   const legacy=(await run(old,"insert into public.devices(owner_id,name) values($1,'PRUNED FIXTURE') returning id",[owner]))[0].id;
   await run(old,'insert into private.device_credentials(device_id,token_hash) values($1,$2)',[id,'6'.repeat(64)]);
@@ -1340,7 +1339,7 @@ test('populated pre-integration database can be upgraded and restored without lo
   assert.equal(baseline.rollups.length,4);
   assert.ok(baseline.billing.length>0);
   const backup=await old.dumpDataDir('gzip');
-  for(const f of files.filter(n=>n>cut))await old.exec(readFileSync(new URL(f,migrations),'utf8'));
+  for(const f of files.filter(n=>n>cut))await old.exec(correctedV1Sql(f));
   assert.deepEqual(await state(old,id),baseline);
   const upgraded=(await run(old,'select effective_at from public.device_latest where device_id=$1',[id]))[0];
   assert.equal(+new Date(upgraded.effective_at),+new Date(observed));
@@ -1362,12 +1361,11 @@ test('populated pre-integration database can be upgraded and restored without lo
 
 test('hosted smoke checks both maintenance policies and new RPC grants without mutation',async()=>{
  const local=new PGlite();
- const migrations=new URL('../../supabase/migrations/',import.meta.url);
  try{
   await local.exec(platformSql);
   await local.exec('create publication supabase_realtime; create schema cron; create table cron.job(jobname text,active boolean,schedule text);');
-  for(const file of readdirSync(migrations).filter(name=>name.endsWith('.sql')&&!name.endsWith('_cron.sql')).sort()){
-   await local.exec(readFileSync(new URL(file,migrations),'utf8'));
+  for(const file of historicalV1.map(x=>x.entry.path).filter(path=>path!==fixtureLineage.managed_cron)){
+   await local.exec(correctedV1Sql(file));
   }
   await local.exec("insert into cron.job values ('nicx-router-maintenance',true,'* * * * *'),('nicx-router-cron-log-retention',true,'17 3 * * *')");
   const stable=readFileSync(new URL('hosted-smoke.sql',import.meta.url),'utf8');

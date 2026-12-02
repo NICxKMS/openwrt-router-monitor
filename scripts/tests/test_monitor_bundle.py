@@ -1,9 +1,11 @@
 import importlib.util
 import io
+import hashlib
 import json
 import os
 import tarfile
 import tempfile
+import subprocess
 import unittest
 import sys
 from pathlib import Path
@@ -25,9 +27,11 @@ class MonitorBundleTest(unittest.TestCase):
         self.destination = self.root / "extracted"
         self.revision = "a" * 40
 
-    def make_archive(self, extra=()):
+    def make_archive(self, extra=(), metadata=None, metadata_bytes=None):
+        if metadata_bytes is None:
+            metadata_bytes = json.dumps({"source_commit": self.revision} if metadata is None else metadata).encode()
         members = [
-            ("bundle.json", json.dumps({"source_commit": self.revision}).encode()),
+            ("bundle.json", metadata_bytes),
             ("worker.js", b"export default {};"),
             ("dashboard/index.html", b"index"),
             *extra,
@@ -115,6 +119,68 @@ class MonitorBundleTest(unittest.TestCase):
         self.make_archive()
         with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
             bundle.unpack(self.archive, self.destination, self.revision, tag)
+        self.assertFalse(self.destination.exists())
+
+    def test_local_beta_metadata_uses_exact_committed_schema_and_target(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
+        tag = "v2.0.0-beta.1"
+        expected = bundle.local_beta_metadata(commit, tag)
+        self.assertTrue(expected["candidate_only"])
+        self.assertEqual(expected["protocol"], 2)
+        self.assertEqual(expected["source_commit"], commit)
+        self.assertEqual(expected["schema_sha256"], bundle.schema_identity(commit, bundle.ROOT)["schema_sha256"])
+        config = json.loads(subprocess.check_output(["git", "show", commit+":apps/worker/wrangler.jsonc"], cwd=bundle.ROOT))
+        self.assertEqual(expected["supabase_url"], config["previews"]["vars"]["SUPABASE_URL"])
+        self.assertNotEqual(expected["supabase_url"], config["vars"]["SUPABASE_URL"])
+        self.make_archive(metadata=expected)
+        result = bundle.inspect_local_beta(self.archive, commit, tag)
+        self.assertEqual(result["bundle_sha256"], hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        self.assertEqual(result["metadata"], expected)
+        self.assertFalse(self.destination.exists())
+        for version in ("v1.1.5-beta.1", "v2.0.0", "v3.0.0-beta.1"):
+            with self.assertRaisesRegex(ValueError, "local V2.0 Beta"):
+                bundle.inspect_local_beta(self.archive, commit, version)
+
+    def test_local_candidate_cannot_enter_ordinary_unpack(self):
+        tag = "v2.0.0-beta.1"
+        for marker in (True, False, None):
+            self.make_archive(metadata={"source_commit": self.revision, "candidate_only": marker})
+            for expected_tag in (None, tag, "v1.1.5-beta.1"):
+                with self.subTest(marker=marker, tag=expected_tag), self.assertRaisesRegex(ValueError, "Local candidate"):
+                    bundle.unpack(self.archive, self.destination, self.revision, expected_tag)
+                self.assertFalse(self.destination.exists())
+
+    def test_local_beta_rejects_changed_metadata_and_legacy_archive(self):
+        expected = {"candidate_only": True, "protocol": 2,
+                    "source_commit": self.revision, "release_tag": "v2.0.0-beta.1",
+                    "channel": "beta", "supabase_url": "https://fixture.supabase.co",
+                    "schema_sha256": "c"*64}
+        with patch.object(bundle, "local_beta_metadata", return_value=expected):
+            for field, value in (("candidate_only", 1), ("protocol", 1),
+                                 ("source_commit", "b"*40), ("release_tag", "v2.0.0-beta.2"),
+                                 ("channel", "stable"), ("supabase_url", "https://other.supabase.co"),
+                                 ("schema_sha256", "d"*64), ("unexpected", "field")):
+                with self.subTest(field=field):
+                    self.make_archive(metadata={**expected, field: value})
+                    with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+                        bundle.inspect_local_beta(self.archive, self.revision, expected["release_tag"])
+            self.make_archive()
+            with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+                bundle.inspect_local_beta(self.archive, self.revision, expected["release_tag"])
+
+    def test_duplicate_or_non_object_bundle_provenance_is_rejected(self):
+        for raw in (b'{"source_commit":"x","source_commit":"y"}', b'[]'):
+            self.make_archive(metadata_bytes=raw)
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                bundle.unpack(self.archive, self.destination, self.revision)
+            self.assertFalse(self.destination.exists())
+
+    def test_local_beta_inspection_rejects_bad_member_and_does_not_extract(self):
+        expected = {"candidate_only": True}
+        with patch.object(bundle, "local_beta_metadata", return_value=expected):
+            self.make_archive(extra=[("dashboard/../outside", b"bad")], metadata=expected)
+            with self.assertRaises(ValueError):
+                bundle.inspect_local_beta(self.archive, self.revision, "v2.0.0-beta.1")
         self.assertFalse(self.destination.exists())
 
     def test_extraction_validates_source(self):

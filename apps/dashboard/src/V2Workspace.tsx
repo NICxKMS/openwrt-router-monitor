@@ -1,6 +1,8 @@
 import {lazy,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import './v2-accessibility.css';
 import {readPreference,writePreference} from './lib/model';
+import {parseViewHash,viewHash,viewPages,type ViewIntent,type ViewPage,type QuotaInvestigation} from './lib/v2-view-intent';
+import type {HistorySelection,SelectionOpen} from './components/V2SelectedHistory';
 import type {Session} from '@supabase/supabase-js';
 import {db,ownerApi} from './lib/client';
 import {useV2Query as useQuery,pauseV2Polling} from './lib/query';
@@ -24,16 +26,17 @@ const Alerts=lazy(()=>import('./components/V2Alerts'));
 const V2HistoryErase=lazy(()=>import('./components/V2HistoryErase'));
 const V2DeviceErase=lazy(()=>import('./components/V2DeviceErase'));
 const History=lazy(()=>import('./components/V2History'));
-function UsagePage({owner,device,refresh,manualRefresh}:{owner:string;device:string;refresh:number;manualRefresh:number}){
+const SelectedHistoryView=lazy(()=>import('./components/V2SelectedHistory'));
+function UsagePage({owner,device,refresh,manualRefresh,billing}:{owner:string;device:string;refresh:number;manualRefresh:number;billing?:QuotaInvestigation}){
  const [frozenAt,setFrozenAt]=useState<string|null>(null);
- return <div className="stack"><V2MonthlyUsage deviceId={device} refreshBucket={refresh} manualRefreshBucket={manualRefresh} archiveFrozenAt={frozenAt}/><Suspense fallback={<p role="status">Loading archive controls…</p>}><V2LegacyArchive owner={owner} device={device} onFrozenAt={setFrozenAt}/></Suspense></div>;
+ return <div className="stack"><V2MonthlyUsage deviceId={device} refreshBucket={refresh} manualRefreshBucket={manualRefresh} archiveFrozenAt={frozenAt} initialBilling={billing}/><Suspense fallback={<p role="status">Loading archive controls…</p>}><V2LegacyArchive owner={owner} device={device} onFrozenAt={setFrozenAt}/></Suspense></div>;
 }
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const db2=()=>db!.schema('monitor_v2');
 type Device={id:string;name:string};
-function Detail({id,stream,revision,producer}:{id:string;stream:string;revision:string;producer:string}){
+function Detail({id,stream,revision,producer,onSelectedHistory}:{id:string;stream:string;revision:string;producer:string;onSelectedHistory:SelectionOpen}){
  const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).eq('commit_revision',revision).eq('producer_key',producer).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision,producer]);
- return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id} onSelectedHistory={onSelectedHistory}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
 }
 type RouterZoneSink=(id:string,revision:string,zone:string|null)=>void;
 async function readOwnerOverview(id:string,signal:AbortSignal){
@@ -54,11 +57,11 @@ function RouterZoneSeed({id,refresh,onRouterZone}:{id:string;refresh:number;onRo
  useLayoutEffect(()=>{if(q.data){const {revision,zone}=overviewZone(q.data);onRouterZone(id,revision,zone);}},[q.data,id,onRouterZone]);
  return q.error?<p className="small muted" role="status">Router timezone could not be read. Using the fallback timezone. <Button onClick={q.retry}>Retry router timezone</Button></p>:q.loading?<p className="small muted" role="status">Reading the selected router's reported timezone…</p>:null;
 }
-function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;paused:boolean;onRouterZone:RouterZoneSink}){
+function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onSelectedHistory}:{id:string;refresh:number;paused:boolean;onRouterZone:RouterZoneSink;initialDetail?:string;onUsage:()=>void;onSelectedHistory:SelectionOpen}){
  const when=useDisplayTime();
  const q=useQuery<Overview>(signal=>readOwnerOverview(id,signal),[id],[refresh],true);
- const [opened,setOpened]=useState('');
- const [structure,setStructure]=useState(false);
+ const [opened,setOpened]=useState(initialDetail==='structural'?'':initialDetail??'');
+ const [structure,setStructure]=useState(initialDetail==='structural');
  const overview=q.data,l=overview?.live;
  const cpu=overview?coreValues(overview,'cpu')?.cpu_pct:null, memory=overview?coreValues(overview,'memory'):null, temp=overview?coreValues(overview,'temperature')?.temp_c:null;
  const traffic=overview?coreValues(overview,'traffic'):null,rx=exactBytes(traffic?.rx_bytes_delta),tx=exactBytes(traffic?.tx_bytes_delta);
@@ -73,7 +76,7 @@ function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;pa
  // Same-boot producer changes can retain a structural revision; fence both.
  const structureScope=l?l.active_producer_key+':'+l.structure_revision:'';
  useLayoutEffect(()=>{if(overview)onRouterZone(id,structureScope,zone);},[id,!!overview,structureScope,zone,onRouterZone]);
- return <Card title="Router live state" description="Last accepted observations, independently timed. Stale, prior-producer and disabled values are retained snapshots, not live measurements. Details load only when expanded.">
+ return <Card title="Router live state" action={<Button onClick={onUsage}>View internet usage</Button>} description="Last accepted observations, independently timed. Stale, prior-producer and disabled values are retained snapshots, not live measurements. Details load only when expanded.">
   {paused&&<p className="notice">Auto-refresh paused. Displayed freshness is relative to the last server snapshot, not the current time.</p>}
   {q.error&&<p className="notice warn">Cloud read unavailable. Current router receipt and observation state cannot be established.</p>}
   <QueryState {...q}>{overview&&<>
@@ -97,7 +100,7 @@ function LivePanel({id,refresh,paused,onRouterZone}:{id:string;refresh:number;pa
    </section>
    <section className="stack" aria-label="Collector freshness and applied cadence">
    <h2>Collectors and applied cadence</h2><p className="small muted">{overview.cadence?'Current reported policy revision '+overview.cadence.revision+'.':'No active producer policy received.'} Publication intervals describe the reported policy, not measured collection spacing or the policy revision that produced a retained observation.</p>
-   {Object.entries(labels).map(([stream,label])=>{const st=observationState(overview,stream),c=st.observation;return <section key={stream} className="stack" aria-label={label+' collector'}><div><strong>{label}</strong> · {st.quality} <span className="muted small">· {st.policy==='disabled'?'Disabled by reported policy'+(c?' · prior observation retained':''):st.policy==='unknown'?'Applied cadence unknown':cadenceLabel(st.applied)} · {st.freshness}{c&&<> · {c.policy_revision==null?'Observation policy unknown':'Observation policy revision '+c.policy_revision} · {when(c.effective_at)} · {c.clock_quality===2?'reported clock':c.clock_quality===1?'estimated time':'clock uncertain'}{st.ageMs!==null&&c.clock_quality!==0?' · '+ageLabel(st.ageMs):''}</>}</span> {c&&<Button aria-label={(opened===stream?'Hide details: ':'View details: ')+label} aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision} producer={c.producer_key}/>}</section>;})}
+   {Object.entries(labels).map(([stream,label])=>{const st=observationState(overview,stream),c=st.observation;return <section key={stream} className="stack" aria-label={label+' collector'}><div><strong>{label}</strong> · {st.quality} <span className="muted small">· {st.policy==='disabled'?'Disabled by reported policy'+(c?' · prior observation retained':''):st.policy==='unknown'?'Applied cadence unknown':cadenceLabel(st.applied)} · {st.freshness}{c&&<> · {c.policy_revision==null?'Observation policy unknown':'Observation policy revision '+c.policy_revision} · {when(c.effective_at)} · {c.clock_quality===2?'reported clock':c.clock_quality===1?'estimated time':'clock uncertain'}{st.ageMs!==null&&c.clock_quality!==0?' · '+ageLabel(st.ageMs):''}</>}</span> {c&&<Button aria-label={(opened===stream?'Hide details: ':'View details: ')+label} aria-expanded={opened===stream} onClick={()=>setOpened(v=>v===stream?'':stream)}>{opened===stream?'Hide details':'View details'}</Button>}</div>{opened===stream&&c&&<Detail id={id} stream={stream} revision={c.revision} producer={c.producer_key} onSelectedHistory={onSelectedHistory}/>}</section>;})}
    </section>
    <Button aria-expanded={structure} onClick={()=>setStructure(v=>!v)}>{structure?'Hide':'View'} router configuration and inventory</Button>
    {structure&&<Structure id={id} revision={structureScope} producer={l.active_producer_key}/>}
@@ -246,7 +249,13 @@ function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveC
 
 export default function V2Workspace({session}:{session:Session}){
  const [removedNotice,setRemovedNotice]=useState(''),[inventoryScope,setInventoryScope]=useState(0);
- const [refresh,setRefresh]=useState(0),[manualRefresh,setManualRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
+ const [refresh,setRefresh]=useState(0),[manualRefresh,setManualRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[intent,setIntent]=useState(()=>parseViewHash(location.hash)),[error,setError]=useState('');
+ const page=intent.page;
+ const [selectedHistory,setSelectedHistory]=useState<{device:string;owner:string;selection:HistorySelection}|null>(null);
+ const [routeEpoch,setRouteEpoch]=useState(0);
+ const acceptedHash=useRef(viewHash(intent));
+ const [investigation,setInvestigation]=useState<{device:string;owner:string;incident:string}|null>(null);
+ const [returnIncident,setReturnIncident]=useState<{device:string;incident:string}|null>(null);
  const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id,inventoryScope],[inventoryRefresh],true);
  // Device discovery is independent of page telemetry. Keep minute retries
  // for empty/error inventories, and revalidate on resume/manual/mutations.
@@ -274,10 +283,12 @@ export default function V2Workspace({session}:{session:Session}){
   document.addEventListener('visibilitychange',tick);
   return()=>{if(timer!==undefined)clearTimeout(timer);document.removeEventListener('visibilitychange',tick);};
  },[paused,needsDiscovery]);
- const removed=(message:string)=>{setRemovedNotice(message);setSelection('');setPage('Settings');setInventoryScope(v=>v+1);refreshAll();};
+ const removed=(message:string)=>{setRemovedNotice(message);setSelection('');setIntent({page:'Settings'});setInventoryScope(v=>v+1);refreshAll();};
  const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=selected?.id??'';
- const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];
+ const pages=viewPages;
  const activePage=id?page:'Settings';
+ const currentSelectedHistory=selectedHistory?.device===id&&selectedHistory.owner===session.user.id?selectedHistory.selection:null;
+ useEffect(()=>{if(selectedHistory&&!currentSelectedHistory)setSelectedHistory(null);},[selectedHistory,currentSelectedHistory]);
  const [theme,setTheme]=useState<'light'|'dark'>(()=>readPreference<string>('theme','dark')==='light'?'light':'dark');
  useEffect(()=>{document.documentElement.dataset.theme=theme;writePreference('theme',theme);},[theme]);
  const zoneKey='v2-display-zone:'+session.user.id;
@@ -312,25 +323,76 @@ export default function V2Workspace({session}:{session:Session}){
   catch(e){setError(actionError(e));}
   finally{signingOut.current=false;setSignoutPending(false);}
  }
- useEffect(()=>{if(focusSection.current){focusSection.current=false;content.current?.focus();}},[activePage]);
- function navigate(next:string){if(next===activePage){content.current?.focus();return;}if(!allowLeave())return;setError('');focusSection.current=true;setPage(next);}
+ useEffect(()=>{if(focusSection.current){focusSection.current=false;content.current?.focus();}},[activePage,routeEpoch]);
+ function writeBookmark(next:ViewIntent,replace=false){
+  const hash=viewHash(next);
+  acceptedHash.current=hash;
+  if(location.hash!==hash){
+   if(replace)window.history.replaceState(window.history.state,'',hash);
+   else window.history.pushState(window.history.state,'',hash);
+  }
+ }
+ // The canonical fragment contains only allowlisted view information.
+ // Never save an arbitrary original fragment (including auth callback data).
+ useLayoutEffect(()=>{writeBookmark(intent,true);},[]);
+ function openView(next:ViewIntent,{external=false,keepInvestigation=false}:{external?:boolean;keepInvestigation?:boolean}={}){
+  if(!allowLeave())return false;
+  if(!keepInvestigation)setInvestigation(null);
+  setSelectedHistory(null);
+  setReturnIncident(null);setError('');focusSection.current=true;
+  setIntent(next);setRouteEpoch(v=>v+1);writeBookmark(next,external);return true;
+ }
+ useEffect(()=>{
+  const onHash=()=>{
+   if(location.hash===acceptedHash.current)return;
+   const next=parseViewHash(location.hash);
+   if(!openView(next,{external:true})){
+    window.history.replaceState(window.history.state,'',acceptedHash.current);
+   }
+  };
+  window.addEventListener('hashchange',onHash);
+  return()=>window.removeEventListener('hashchange',onHash);
+ });
+ // A return context can never be used for a different owner or router.
+ const currentInvestigation=investigation?.device===id&&investigation.owner===session.user.id?investigation:null;
+ useEffect(()=>{if(investigation&&!currentInvestigation)setInvestigation(null);if(returnIncident&&returnIncident.device!==id)setReturnIncident(null);},[id,session.user.id,investigation,returnIncident]);
+ function navigate(next:ViewPage){if(next===activePage){content.current?.focus();return;}openView({page:next});}
+ function investigate(next:ViewIntent,incident:string){
+  if(!id||!openView(next,{keepInvestigation:true}))return;
+  setInvestigation({device:id,owner:session.user.id,incident});
+ }
+ function backToIncident(){
+  if(!currentInvestigation||!openView({page:'Alerts'}))return;
+  setReturnIncident({device:id,incident:currentInvestigation.incident});
+ }
+ function openSelectedHistory(selection:HistorySelection){
+  if(!id||!openView({page:'History',stream:selection.stream}))return;
+  setSelectedHistory({device:id,owner:session.user.id,selection});
+ }
+ function bookmarkHistory(next:ViewIntent){
+  // Explicitly freeze the selected range into the address bar without
+  // remounting the already loaded page or issuing another read.
+  writeBookmark(next);
+ }
 
  return <DisplayZoneContext.Provider value={displayZone}><main className="stack v2-workspace">
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button disabled={signoutPending} aria-busy={signoutPending} onClick={()=>void signOut()}>{signoutPending?'Signing out…':'Sign out'}</Button></div>{signoutPending&&<p role="status">Signing out securely…</p>}{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
-  <QueryState {...devices}><label>Router <select value={id} disabled={signoutPending} onChange={e=>{if(e.target.value===id)return;if(allowLeave()){setError('');setSelection(e.target.value);}else e.target.value=id;}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
+  <QueryState {...devices}><label>Router <select value={id} disabled={signoutPending} onChange={e=>{if(e.target.value===id)return;if(allowLeave()){setError('');setInvestigation(null);setReturnIncident(null);setSelectedHistory(null);setSelection(e.target.value);}else e.target.value=id;}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
   <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'fallback; router timezone unavailable'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone comes from the last accepted overview for this router. A newly selected router is read once if needed, without background overview polling on other pages. If unavailable, the displayed fallback is not a router setting.</p></form></details>
   {!!id&&activePage!=='Overview'&&!zoneOverride&&routerZone?.id!==id&&<RouterZoneSeed key={id} id={id} refresh={manualRefresh} onRouterZone={onRouterZone}/>}
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={signoutPending||(!id&&p!=='Settings')} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
   <section id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'} inert={signoutPending||undefined}>
-  <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
+  {intent.notice&&<p className="notice">{intent.notice}</p>}
+  {currentInvestigation&&<Button onClick={backToIncident}>Return to incident</Button>}
+  <PageBoundary key={id+page+':'+routeEpoch}><Suspense fallback={<p role="status">Loading view…</p>}>
    {(!id||page==='Settings')?<Credentials key={id} id={id} registerLeaveCheck={registerLeaveCheck} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={()=>{setSelection(id);refreshAll();}}/>:<div key={id+page}>
-    {page==='Overview'&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone}/>}
-    {page==='History'&&<History id={id} ownerId={session.user.id} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
-    {page==='Logs'&&<History id={id} ownerId={session.user.id} events manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
-    {page==='Usage'&&<UsagePage key={session.user.id+':'+id} owner={session.user.id} device={id} refresh={refresh} manualRefresh={manualRefresh}/>}
+    {page==='Overview'&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone} initialDetail={intent.detail} onUsage={()=>navigate("Usage")} onSelectedHistory={openSelectedHistory}/>}
+    {page==='History'&&(currentSelectedHistory?<SelectedHistoryView key={session.user.id+':'+id+':'+routeEpoch} device={id} selection={currentSelectedHistory} onBack={()=>openView({page:'Overview',detail:currentSelectedHistory.stream})}/>:<History id={id} ownerId={session.user.id} initial={intent} onSelectedHistory={openSelectedHistory} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>)}
+    {page==='Logs'&&<History id={id} ownerId={session.user.id} events initial={intent} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
+    {page==='Usage'&&<UsagePage key={session.user.id+':'+id} owner={session.user.id} device={id} refresh={refresh} manualRefresh={manualRefresh} billing={currentInvestigation?intent.billing:undefined}/>}
     {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
-    {page==='Alerts'&&<Alerts key={id} id={id} refresh={refresh}/>}
+    {page==='Alerts'&&<Alerts key={id} id={id} refresh={refresh} onInvestigate={investigate} returnIncident={returnIncident?.device===id?returnIncident.incident:undefined}/>}
    </div>}
   </Suspense></PageBoundary>
   </section>

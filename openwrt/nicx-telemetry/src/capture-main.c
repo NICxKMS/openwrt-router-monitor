@@ -12,6 +12,7 @@
 #include "qdisc.h"
 #include "wifi.h"
 #include "qualcomm.h"
+#include "package-inventory.h"
 #include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -48,6 +49,10 @@ int main(int argc,char **argv){
 #ifndef NV_CAPTURE_NO_UBUS
     if(argc==3&&!strcmp(argv[1],"log-feed"))return nv_log_feed(argv[2])?0:1;
 #endif
+    if(argc==2&&!strcmp(argv[1],"packages")){
+        struct nv_diag_reply r;
+        return nv_package_inventory_capture("/lib/apk/db/installed",&r)&&reply(&r,sizeof r)?0:1;
+    }
     if(argc==4&&!strcmp(argv[1],"qualcomm")){
         enum nv_diag_kind kind=nv_diag_kind(argv[2]);
         if(kind!=NV_DIAG_PPE&&kind!=NV_DIAG_EDMA)return 2;
