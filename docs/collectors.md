@@ -1,5 +1,15 @@
 # Collector contract and capability boundaries
 
+## Reading this contract during the native V2 transition
+
+The V1 shell agent and experimental shell V2 implementation are retained as historical compatibility and regression oracles until the coordinated native-only package transition is approved. The legacy sample envelope, command-line collectors, sparse worker cadence, shell queue files, snapshot RPC, and historical test counts below describe that historical implementation, not the current native C process or its wire schema. Do not use those numbers as current native performance measurements.
+
+For the candidate native C runtime, the source of truth is the typed stream registry and implementation in `openwrt/nicx-telemetry/src/`, the native wire contract in `packages/shared/src/`, and the executable native fixture suite in `tests/native/`. The native-specific implementation and resource-accounting notes at the end of this document describe its separate bounds. The physical comparison and hosted acceptance remain separate release gates.
+
+Historical oracle entry points remain executable: `tests/router/test_collectors.py`, `tests/router/test_envelope.py`, `tests/router/test_v2_agent.py`, `tests/router/export_v2_batch.py` and the shell queue/cadence/spool benchmarks. The envelope tests also cover shared management RPC behavior, which must continue after retirement. The native feasibility microbenchmark is an isolated host C versus shell experiment, not the production daemon. Preserve the exact historical source/fixture inputs and original signed V1 rollback artifacts independently; the historical shell V2 oracle is not a rollback image. Do not remove the shipped shell runtime, change the protocol default, or alter the applied migration history based on these documentation labels.
+
+## Historical collector contract (V1 and shell V2)
+
 All common observations use schema_version1 in `docs/contracts.md`. Missing required gauges are null; unsupported optional measurements are omitted. A zero is only a measured zero. Collection runs on the router, not in a cloud process querying its LAN.
 
 | Collector | Default cadence | Actual source and computation | Limits / unavailable behavior |
@@ -318,6 +328,8 @@ A permitted pending diagnostic may form a diagnostic-only immutable upload when 
 Package relationship collection reuses its last bounded result when the APK installed database identity, size and timestamps and the sorted running package identities remain unchanged. PID changes alone do not cause a rescan. A changed package set or database invalidates the cache; a failed or interrupted rebuild cannot publish the old key as valid. This saves repeated database parsing, not necessarily upload bytes: the cached relationship report remains eligible at the existing cadence. The cache is RAM-only.
 
 The monitoring budget card distinguishes configured retention estimates from actual retained raw rows. The latter are read on demand through an owner-scoped RPC, with the first and last effective observations and the measurement timestamp. The observed span can contain gaps; the 30,000-row cap and existing retention policy are unchanged.
+
+## Candidate native V2 collector and runtime contract
 
 Native V2 rich-source implementation:
 - Service process memory uses verified PID/start-time ancestry and separately measured procd-parent cgroup charges. Per-service CPU intervals require matching parent identity and online CPU topology; memory-controller coverage is explicit. Do not add cgroup memory to process PSS.

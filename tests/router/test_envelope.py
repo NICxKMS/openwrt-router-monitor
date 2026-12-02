@@ -1,4 +1,4 @@
-"""Native host jshn + shell/curl fixtures; does not use hardware or cloud."""
+"""Historical shell envelope and shared management RPC fixtures using host jshn; no hardware or cloud."""
 import json
 import os
 from pathlib import Path

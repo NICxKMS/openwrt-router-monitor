@@ -1,4 +1,4 @@
-"""Host fixture tests, not router performance or deployment evidence."""
+"""Historical shell/AWK collector oracles and shared clock-hook fixtures; not physical router or native C performance evidence."""
 import csv
 import os
 import runpy

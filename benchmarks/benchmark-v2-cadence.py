@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure bounded native local fixture items and file allocation, not router CPU,
+"""Measure historical shell V2 fixture items and file allocation, not native C or router CPU,
 actual traffic, database allocation or compressed HTTP bytes. No cloud or router
 connection. Output contains only counts, sizes and status names, never payloads.
 """
@@ -21,7 +21,7 @@ def main():
     parser.add_argument('--runs', type=int, default=3)
     args = parser.parse_args()
     if not 1 <= args.runs <= 20 or not (STAGING / 'bin/jshn').exists():
-        parser.error('Use 1–20 runs and native NICX_TEST_STAGING')
+        parser.error('Use 1–20 runs and host jshn NICX_TEST_STAGING')
     registry = ROOT / 'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv'
     rows = [line.split() for line in registry.read_text().splitlines()]
     output = {row[0]: [] for row in rows}
@@ -42,7 +42,7 @@ def main():
                 if name in seen or name not in output:
                     raise ValueError('Unexpected observation')
                 seen.add(name)
-                # Matches native conservative seal charging, including newline.
+                # Matches historical shell conservative seal charging, including newline.
                 output[name].append((len(raw),len(raw)+raw.count(b':')+raw.count(b','),path.stat().st_blocks*512,item['status']))
             if seen != set(output):
                 raise ValueError('Incomplete fixture')
@@ -50,7 +50,7 @@ def main():
             fixture.doCleanups()
     print(json.dumps({'runs':args.runs,'head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
       'runtime_dirty':bool(subprocess.check_output(['git','diff','--name-only','--','openwrt/nicx-telemetry'],cwd=ROOT)),
-      'scope':'WSL native fixture, source availability varies; no physical measurements',
+      'scope':'WSL historical shell V2 fixture, source availability varies; no native C or physical measurements',
       'families':{name:{'bytes':int(statistics.median(x[0] for x in values)),
                          'charge':max(x[1] for x in values),'allocated':max(x[2] for x in values),
                          'statuses':sorted(set(x[3] for x in values))} for name,values in output.items()}},indent=2))

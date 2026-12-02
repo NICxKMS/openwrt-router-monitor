@@ -1,4 +1,4 @@
-"""Export actual native V2 observations for the shared wire integration test."""
+"""Export historical shell V2 observations for the shared wire integration test."""
 import json
 from test_v2_agent import V2Agent
 fixture=V2Agent('test_native_core_collectors_produce_v2_envelope')
