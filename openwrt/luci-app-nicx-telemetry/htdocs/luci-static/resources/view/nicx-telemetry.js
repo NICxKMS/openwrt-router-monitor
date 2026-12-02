@@ -198,7 +198,7 @@ function nativeHealthRows(s) {
     });
 }
 function makeNativeHealthPanel(){
-    var summary=E('p',{'class':'nicx-muted'},''), freshness=E('p',{'class':'nicx-muted'},'');
+    var summary=E('p',{'class':'nicx-muted'},''), freshness=E('p',{'class':'nicx-muted'},''),queue=E('p',{'class':'nicx-muted'},'');
     var keys=['name','applied','attempt','lag','duration','publication','uncertainty'];
     var labels=[_('Stream'),_('Applied schedule'),_('Last attempt'),_('Scheduling lag'),_('Run duration'),_('Attempt outcome'),_('Gap uncertainty')];
     var cells=v2ScheduleRows.map(function(row){
@@ -209,7 +209,7 @@ function makeNativeHealthPanel(){
         E('thead',{},[E('tr',{},labels.map(function(label){return E('th',{'scope':'col'},label);}))]),
         E('tbody',{},cells.map(function(row){return E('tr',{},row);}))
     ]);
-    var details=E('details',{'class':'nicx-details'},[E('summary',{},_('Applied native schedules and collector timing')),summary,freshness,
+    var details=E('details',{'class':'nicx-details'},[E('summary',{},_('Applied native schedules and collector timing')),summary,freshness,queue,
         E('p',{'class':'nicx-muted'},_('Applied policy is reported by the agent, not inferred from saved form settings. Attempts are measured at the last local status update; publication means the collector published locally, not a server receipt. Uncertainty is not a count of lost records.')),
         E('div',{'class':'nicx-native-table-scroll','role':'region','aria-label':_('Native collector schedule table'),'tabindex':'0'},[table])]);
     details.hidden=true;
@@ -224,6 +224,11 @@ function makeNativeHealthPanel(){
         function bool(v){return v===true?_('Yes'):v===false?_('No'):_('Unknown');}
         set(summary,_('Applied revision: %s · Last HTTP response: %s · Last acknowledged encoding: %s').format(rev!==null&&Number.isSafeInteger(rev)?rev:_('Unknown'),httpLabel,encoding));
         set(freshness,(fresh?_('Last local status is recent. '):_('Retained or stale status; not live. '))+_('Emergency protection: %s · Session gap uncertainty: %s · Log reader backlog discard uncertainty: %s').format(bool(s.emergency_protection),bool(s.session_gap_uncertain),bool(s.reader_backlog_discard_uncertain)));
+        var count=s.queue_record_count,oldest=s.queue_oldest_age_ms;
+        var countKnown=Number.isSafeInteger(count)&&count>=0&&count<=128;
+        var ageKnown=countKnown&&count>0&&Number.isSafeInteger(oldest)&&oldest>=0&&stamp!==null&&oldest<=stamp*1000;
+        set(queue,_('Last captured queue: %s · Oldest record at capture: %s. Count includes pinned records; not inferred from allocation.').format(
+            countKnown?_('%s records').format(count):_('Unknown'),ageKnown?_('%s ms').format(oldest):_('Unknown')));
         nativeHealthRows(s).forEach(function(row,i){keys.forEach(function(key,j){set(cells[i][j],row[key]);});});
     }
     return {node:details,update:update,unavailable:function(){if(!details.hidden)set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live.'));}};

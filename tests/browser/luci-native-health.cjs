@@ -46,6 +46,22 @@ async function run(){
   assert.equal(await table.getByText('alien',{exact:true}).count(),0);
   await page.getByText(/Applied revision: 7 · Last HTTP response: 200 · Last acknowledged encoding: gzip/).waitFor();
   await page.getByText(/Session gap uncertainty: Yes/).waitFor();
+  await page.getByText(/Last captured queue: Unknown · Oldest record at capture: Unknown/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:98}));
+  await page.getByText(/Last captured queue: 15 records · Oldest record at capture: 98 ms/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:0,queue_oldest_age_ms:null}));
+  await page.getByText(/Last captured queue: 0 records · Oldest record at capture: Unknown/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:0,queue_oldest_age_ms:99}));
+  await page.getByText(/Last captured queue: 0 records · Oldest record at capture: Unknown/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:129,queue_oldest_age_ms:98}));
+  await page.getByText(/Last captured queue: Unknown · Oldest record at capture: Unknown/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:995001}));
+  await page.getByText(/Last captured queue: 15 records · Oldest record at capture: Unknown/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:98,router_uptime_s:1100}));
+  await page.getByText(/Last captured queue: 15 records · Oldest record at capture: 98 ms/).waitFor();
+  await page.getByText(/Retained or stale status; not live/).waitFor();
+  await page.evaluate(()=>window.panel.update(window.statusFixture));
+
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.getByRole('region',{name:'Native collector schedule table'}).focus();
   assert.equal(await page.getByRole('region',{name:'Native collector schedule table'}).evaluate(el=>el===document.activeElement),true);
@@ -65,7 +81,7 @@ async function run(){
   assert.equal(await summary.isVisible(),false);
   await page.getByRole('progressbar',{name:'RAM queue occupancy'}).waitFor();
   assert.deepEqual(errors,[]);
-  console.log(name+': bounded native policy/timing, unknown/future attempts, pressure, credential, stale, offline, keyboard, axe and legacy isolation PASS');
+  console.log(name+': bounded native queue metadata and policy/timing, unknown/future attempts, pressure, credential, stale, offline, keyboard, axe and legacy isolation PASS');
   await context.close();
  }
  }finally{await browser.close();}
