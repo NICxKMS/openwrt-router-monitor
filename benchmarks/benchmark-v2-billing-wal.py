@@ -21,8 +21,8 @@ Harness = races.PostgreSQLRaces
 def run(minutes=360):
     if not 10 <= minutes <= 1440:
         raise ValueError('minutes must be 10–1440')
-    Harness.setUpClass()
     try:
+        Harness.setUpClass()
         h = Harness()
         for scopes in [('combined',), ('combined','wan','usbwan')]:
             device, boot = str(uuid.uuid4()), str(uuid.uuid4())
@@ -53,6 +53,7 @@ def run(minutes=360):
                 return int(h.sql("select pg_total_relation_size('monitor_v2.traffic_buckets')+pg_total_relation_size('monitor_v2.traffic_boundary')+pg_total_relation_size('monitor_v2.traffic_unallocated')"))
             pre=allocation()
             rows=json.loads(h.sql("select coalesce(jsonb_object_agg(scope,jsonb_build_object('rows',rows,'rx',rx,'tx',tx,'coverage_ms',coverage_ms)),'{}'::jsonb) from (select scope,count(*) rows,sum(rx_bytes) rx,sum(tx_bytes) tx,sum(rx_covered_ms) coverage_ms from monitor_v2.traffic_buckets where device_id='%s' group by scope) s" % device))
+            assert set(rows)==set(scopes),(rows,scopes)
             for scope,values in rows.items():
                 expected=3000 if scope=='combined' else (2000 if scope=='wan' else 1000)
                 assert int(values['rx'])==minutes*6*expected,rows

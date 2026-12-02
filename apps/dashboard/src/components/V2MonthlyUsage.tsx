@@ -70,7 +70,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
  const [reference,setReference]=useState<string|null>(null);
  const [revision,setRevision]=useState<string|null>(null);
  const [refresh,setRefresh]=useState(0);
- const [edit,setEdit]=useState<{day:number;zone:string;revision:string;quota:string}|null>(null);
+ const [edit,setEdit]=useState<{day:number;zone:string;revision:string;quota:string;hadQuota:boolean}|null>(null);
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const query=useQuery(async signal=>{
@@ -90,17 +90,17 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
   if(!edit||saving)return;
   setSaving(true);setError('');
   try{
-   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:summary?.quota_gb!=null?{quota_gb:null}:{})},'PUT');
+   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:edit.hadQuota?{quota_gb:null}:{})},'PUT');
    setEdit(null);setReference(null);setRevision(null);setRefresh(v=>v+1);
-  }catch(e){setError(actionError(e));setRefresh(v=>v+1);setEdit(null);}
+  }catch(e){setError(actionError(e));const status=(e as {status?:number})?.status;if(status===undefined||status===409||status>=500)setRefresh(v=>v+1);}
   finally{setSaving(false);}
  }
  return <Card anchor="Billing cycle" title="Monthly internet usage" className="billing-card" description="Calendar month or custom ISP billing cycle. Both views use the same traffic ledger.">
   <div role="group" aria-label="Usage period">
-   <Button aria-pressed={mode==='calendar_month'} disabled={saving} onClick={()=>choose('calendar_month')}>Calendar month</Button>
-   <Button aria-pressed={mode==='billing_cycle'} disabled={saving} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
+   <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
+   <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
   </div>
-  <label>Traffic scope <select value={scope} disabled={saving} onChange={e=>setScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option></select></label>
+  <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>setScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option></select></label>
   <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. All use the router's saved billing calendar.</p>
   <QueryState loading={query.loading} error={query.error} refreshError={query.refreshError}>
    {summary&&<>
@@ -117,7 +117,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {decimalGB(summary.current.unallocated_all_retained.rx_bytes)}, upload {decimalGB(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
     <p className="small muted">Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
-    {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.quota_gb?.toString()??""});}}>Edit billing settings</Button>}
+    {reference===null&&!edit&&<Button disabled={saving} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.quota_gb?.toString()??"",hadQuota:summary.quota_gb!=null});}}>Edit billing settings</Button>}
    </>}
   </QueryState>
   {edit&&<form onSubmit={e=>{e.preventDefault();void save();}}>

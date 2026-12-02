@@ -1,3 +1,4 @@
+import {formatV2Time} from './lib/v2-format';
 import {lazy,Suspense,useEffect,useState} from 'react';
 import type {Session} from '@supabase/supabase-js';
 import {db,ownerApi} from './lib/client';
@@ -20,7 +21,7 @@ type Collector={revision:string;source_ms:number;effective_at:string;status:numb
 type Live={structure_revision:number;last_active_receipt_at:string|null;summary:Record<string,Collector>};
 type Rule={metric:'cpu'|'memory'|'temperature';enabled:boolean;threshold:number;hysteresis:number;duration_s:number;max_gap_s:number};
 type Incident={id:string;metric:string;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
-const when=(v:string|null)=>v?new Date(v).toLocaleString():'—';
+const when=(v:string|null)=>v?formatV2Time(v):'—';
 function Detail({id,stream,revision}:{id:string;stream:string;revision:string}){
  const q=useQuery<{detail:unknown}>(async signal=>{const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',Object.keys(labels).indexOf(stream)+1).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision]);
  return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data?.detail} labels={labels}/></Suspense></QueryState>;

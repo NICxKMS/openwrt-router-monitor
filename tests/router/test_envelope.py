@@ -1344,7 +1344,7 @@ print('201',end='')
         self.assertNotIn(payload['enrollment_token'],attempt.read_text())
         self.env.pop('NICX_LOST_ENROLLMENT')
         self.env['NICX_UCI_FAULT']='protocol_version'
-        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'enrollment_config_write_failed'})
+        self.assertEqual(self.rpc('enroll',payload),{'ok':False,'error':'v2_enrollment_config_write_failed'})
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         self.assertEqual((config/'token').read_text().strip(),'a'*64)
         self.assertEqual(attempt.read_text().split()[-1],candidate_token)

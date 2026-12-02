@@ -53,6 +53,7 @@ test('atomic mixed stream ingestion, accepted-only blocks, exact replay',async()
  assert.equal((await q('select items from monitor_v2.observation_blocks where id=(select id from monitor_v2.receipts where batch_id=$1)',[partial.batch_id]))[0].items.length,1);
 });
 test('same-boot producer restarts and delayed stream observations',async()=>{
+ await ingest(envelope([traffic()]));
  const reply=await ingest(envelope([cpu(),traffic(1,5000,15000),traffic(2,10000,20000),item('wifi',1,10000,{detail:{stations:[]}})],{producer_id:restart}));
  assert.deepEqual(reply.items.map(x=>x.status),['stored','rejected','stored','stored']);
  assert.equal(reply.items[1].reason,'traffic_overlap');
@@ -201,7 +202,7 @@ test('billing retains exact contained sums and separately reports boundary and c
 
 test('calendar tiers use UTC, ISO weeks and real month/year boundaries',async()=>{
  await db.exec("set time zone 'America/New_York'");
- const rows=await q("select date_trunc('week','2024-03-01T01:00:00Z'::timestamptz,'UTC')::text week, monitor_v2.tier_bucket_end('month','2024-02-01T00:00:00Z') at time zone 'UTC' as feb, monitor_v2.tier_bucket_end('year','2024-01-01T00:00:00Z') at time zone 'UTC' as year_end, monitor_v2.tier_bucket_end('day','2024-03-10T00:00:00Z') at time zone 'UTC' as dst_day");
+ const rows=await q("select date_trunc('week','2024-03-01T01:00:00Z'::timestamptz,'UTC')::text week, monitor_v2.tier_bucket_end('month','2024-02-01T00:00:00Z') as feb, monitor_v2.tier_bucket_end('year','2024-01-01T00:00:00Z') as year_end, monitor_v2.tier_bucket_end('day','2024-03-10T00:00:00Z') as dst_day");
  assert.equal(new Date(rows[0].week).toISOString(),'2024-02-26T00:00:00.000Z');
  assert.equal(new Date(rows[0].feb).toISOString(),'2024-03-01T00:00:00.000Z');
  assert.equal(new Date(rows[0].year_end).toISOString(),'2025-01-01T00:00:00.000Z');
@@ -438,11 +439,13 @@ test('structural heartbeats share immutable boot-scoped versions; logs stay out 
 });
 
 test('daily expanded-byte quota is atomic, exact retries free and UTC rollover resets allowance',async()=>{
- const before=await q('select admitted_bytes from monitor_v2.credentials where device_id=$1',[device]);
+ await db.exec('reset role');
+ await q("update monitor_v2.credentials set admitted_bytes=0,byte_day=(now() at time zone 'UTC')::date where device_id=$1",[device]);
+ await db.exec('set role service_role');
  const b=envelope([]);
  const ack=await ingest(b);
  const bytes=(await q('select admitted_bytes from monitor_v2.credentials where device_id=$1',[device]))[0].admitted_bytes;
- assert.ok(Number(bytes)>Number(before[0].admitted_bytes));
+ assert.ok(Number(bytes)>0);
  assert.deepEqual(await ingest(b),ack);
  assert.equal((await q('select admitted_bytes from monitor_v2.credentials where device_id=$1',[device]))[0].admitted_bytes,bytes);
  await db.exec('reset role');
@@ -791,7 +794,7 @@ test('sustained alerts use source order, gaps, hysteresis and idempotent rule sa
  await assert.rejects(q('select monitor_v2.ack_alert($1,$2,$3)',[other,device,id]),/device not owned/);
  await q('select monitor_v2.ack_alert($1,$2,$3)',[owner,device,id]);
  assert.ok((await incidents())[0].acknowledged_at);
- await ingest(make([point(6,50000,70)]));assert.ok((await incidents())[0].resolved_at);
+ await ingest(make([point(6,50000,75)]));assert.ok((await incidents())[0].resolved_at);
  // A gap greater than 30s restarts the sustained-duration timer.
  await ingest(envelope([point(7,60000,95),point(8,100000,95)],{boot_id:b,producer_id:g,sent_uptime_ms:100000}));
  assert.equal((await incidents()).length,1);

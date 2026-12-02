@@ -42,6 +42,8 @@ function actionError(error) {
         invalid_enrollment_token: _('Paste a valid one-use enrollment token from the dashboard.'),
         enrollment_failed: _('Enrollment was not confirmed. For V2, retry with the same unexpired code and endpoint before creating a new code. Check the connection; if the code expired or the router rebooted, use the dashboard to recover the device credential.'),
         enrollment_stop_failed: _('The router could not stop telemetry safely. Check the running status and use a fresh enrollment token to try again.'),
+        v2_enrollment_config_write_failed: _('V2 enrollment could not be saved. Retry the same unexpired enrollment code and Worker origin. If expired, rotate the existing device credential in the dashboard and bind that device.'),
+        v2_binding_config_write_failed: _('V2 binding could not be saved. Retry binding the same device and credential.'),
         enrollment_config_write_failed: _('The router could not save the new enrollment settings. The previous enrollment was kept. Use a fresh token to try again.'),
         enrollment_credential_write_failed: _('The router could not store the new enrollment credential. Use a fresh enrollment token to try again.'),
         enrollment_rollback_failed: _('The router could not restore its previous enrollment. Re-enroll with a fresh token before restarting telemetry.'),
@@ -121,7 +123,7 @@ function statusFields(s) {
         state: s.running ? _('Running · V2') : _('Stopped · V2'),
         queue: kib(s.queue_bytes) + ' / ' + kib(s.queue_limit_bytes),
         stateBudget: kib(s.state_bytes) + ' / ' + kib(s.state_limit_bytes),
-        queueMaintenance: '—', scopeDiscard: '—', uploads: '—', drops: known(s.dropped_samples), skipped: known(s.skipped_slots), rejected: known(s.server_rejected_count),
+        queueMaintenance: '—', scopeDiscard: '—', uploads: '—', drops: known(s.dropped_samples) + ' / —', skipped: known(s.skipped_slots), rejected: known(s.server_rejected_count),
         cadence: _('Independent stream schedules'), memory: '—', cpu: '—',
         serviceCpu: '—', serviceMemory: '—', serviceAge: '—', serviceCoverage: _('Not measured here'),
         clock: '—', pressure: _('See stream schedules and queue usage'),
@@ -184,13 +186,18 @@ function makeStatusPanel(initial) {
 
 // Estimate planned work, not actual requests or bytes. Distinct deadlines
 // coalesce across streams and the independent 60-second heartbeat.
+function scheduleInteger(value,min,max,fallback) {
+    if(value==null||value==='')return fallback;
+    var raw=String(value),n=Number(raw);
+    return /^(0|[1-9][0-9]*)$/.test(raw)&&Number.isInteger(n)&&n>=min&&n<=max?n:NaN;
+}
 function previewV2Cadence(rows,getValue) {
     var due=new Set(),attempts=0,enabled=0,invalid=[];
     for(var h=60;h<=86400;h+=60)due.add(h);
     rows.forEach(function(row){
         var key='v2_'+row[0]+'_';
         if(getValue(key+'enabled')==='0')return;
-        var sample=Number(getValue(key+'sample')||row[1]),pub=Number(getValue(key+'publish')||row[2]),points=Number(getValue(key+'points')||0);
+        var sample=scheduleInteger(getValue(key+'sample'),row[3],row[4],row[1]),pub=scheduleInteger(getValue(key+'publish'),15,3600,row[2]),points=scheduleInteger(getValue(key+'points'),0,720,0);
         if(!Number.isInteger(sample)||sample<row[3]||sample>row[4]||
            !Number.isInteger(pub)||pub<15||pub>3600||!Number.isInteger(points)||points<0||points>720||
            (points>0&&(pub<points*row[3]||pub>points*row[4]))){invalid.push(row[0]);return;}
@@ -236,14 +243,14 @@ return view.extend({
             var enabled=s.taboption('v2cadence',form.Flag,key+'enabled',label+' — '+_('enabled'));
             enabled.default='1';enabled.rmempty=false;
             var sample=s.taboption('v2cadence',form.Value,key+'sample',label+' — '+_('sample seconds'));
-            sample.datatype='range(%s,%s)'.format(row[3],row[4]);sample.placeholder=String(row[1]);
+            sample.datatype='range(%s,%s)'.format(row[3],row[4]);sample.placeholder=String(row[1]);sample.validate=function(section,value){return Number.isInteger(scheduleInteger(value,row[3],row[4],row[1]))?true:_('Enter a whole number without leading zeros.');};
             var publish=s.taboption('v2cadence',form.Value,key+'publish',label+' — '+_('publish seconds'));
-            publish.datatype='range(15,3600)';publish.placeholder=String(row[2]);
+            publish.datatype='range(15,3600)';publish.placeholder=String(row[2]);publish.validate=function(section,value){return Number.isInteger(scheduleInteger(value,15,3600,row[2]))?true:_('Enter a whole number without leading zeros.');};
             var points=s.taboption('v2cadence',form.Value,key+'points',label+' — '+_('points per window (0 = interval)'));
             points.datatype='range(0,720)';points.placeholder='0';
             points.validate=function(section,value){
                 if(!value||value==='0')return true;
-                var seconds=Number(publish.formvalue(section)||row[2]),n=Number(value);
+                var seconds=scheduleInteger(publish.formvalue(section),15,3600,row[2]),n=scheduleInteger(value,0,720,0);
                 return Number.isInteger(n)&&n>0&&n<=720&&seconds>=n*row[3]&&seconds<=n*row[4] ? true : _('Point count is outside the supported interval range.');
             };
             [enabled,sample,publish,points].forEach(function(opt){opt.depends('protocol_version','2');});
@@ -330,6 +337,7 @@ return view.extend({
                             var widget=option && option.getUIElement('main');
                             if(widget)widget.setValue(key==='endpoint'?submittedOrigin:key==='device_id'?result.device_id:String(submittedProtocol));
                         });
+                        updateDiagnosticProtocol(String(submittedProtocol));
                         ui.hideModal();
                     }
                 }).finally(function(){cancel.disabled=false;enrollButton.disabled=false;});
@@ -364,6 +372,7 @@ return view.extend({
                 var widget=option && option.getUIElement('main');
                 if(widget)widget.setValue(value);
             });
+            updateDiagnosticProtocol('2');
         }
         var bindFeedback=feedbackNode();
         var bindButton=E('button',{'type':'button','class':'cbi-button','click':function(){
@@ -441,7 +450,7 @@ return view.extend({
         poll.add(function(){
             if (typeof document !== 'undefined' && document.hidden) return Promise.resolve();
             if (!snapshotBusy && ++idlePolls % 2 !== 0) return Promise.resolve();
-            return status().then(function(result){health.update(result);showSnapshotStatus(result);}).catch(function(){health.unavailable();});
+            return status().then(function(result){health.update(result);if(result.protocol_version!=null)updateDiagnosticProtocol(result.protocol_version);showSnapshotStatus(result);}).catch(function(){health.unavailable();});
         },5);
         var controls=E('section',{'class':'cbi-section nicx-section'},[
             E('h3',{},_('Connect and manage')),
@@ -452,11 +461,19 @@ return view.extend({
             ]),
             E('p',{'class':'cbi-value-description'},_('Save & Apply settings before restarting. Test connection verifies the saved HTTPS origin and device credential, not ISP speed.'))
         ]);
-        var diagnostic=E('section',{'class':'cbi-section nicx-section'},[
-            E('h3',{},_('Requested snapshots')),
+        var localDiagnostic=E('div',{},[
             E('p',{'class':'cbi-value-description'},_('Request a bounded local snapshot. Its final state appears here after cloud acknowledgment. Local and dashboard permission are required.')),
             snapshots,snapshotNode
         ]);
+        var cloudDiagnostic=E('p',{'class':'cbi-value-description'},_('For V2, enable Allow requested snapshots and Allow V2 dashboard diagnostic requests in Privacy & diagnostics, Save & Apply, restart telemetry, and request a snapshot from the dashboard Diagnostics page.'));
+        function updateDiagnosticProtocol(protocol){
+            var v2=String(protocol)==='2';
+            localDiagnostic.style.display=v2?'none':'';
+            cloudDiagnostic.style.display=v2?'':'none';
+            if(v2){snapshotBusy=false;ownSnapshotActive=false;}
+        }
+        var diagnostic=E('section',{'class':'cbi-section nicx-section'},[E('h3',{},_('Requested snapshots')),localDiagnostic,cloudDiagnostic]);
+        updateDiagnosticProtocol(uci.get('nicx-telemetry','main','protocol_version')||data[1].protocol_version||'1');
         return m.render().then(function(node){
             return E('div', {'class':'nicx-monitor'}, [
                 E('link', {'rel':'stylesheet','href':L.resource('nicx-telemetry.css')}),

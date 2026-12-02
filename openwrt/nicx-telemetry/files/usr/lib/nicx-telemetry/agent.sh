@@ -397,7 +397,7 @@ stop_logs() {
 }
 start_logs() {
     [ "$logs_enabled" = 1 ] || return
-    rm -f "$STATE/logpipe" && mkfifo -m 600 "$STATE/logpipe" || return 1
+    rm -f "$STATE/logpipe" && mkfifo -m 600 "$STATE/logpipe" || { logs_enabled=0;return 1; }
     awk -v stream=1 -v spool="$STATE/logs" -v threshold="$log_severity" -v budget=100 \
         -v addresses="$privacy_addresses" -v dropfile="$STATE/log-dropped" -f "$LIB/logs.awk" < "$STATE/logpipe" &
     log_pid=$!

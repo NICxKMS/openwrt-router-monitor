@@ -76,7 +76,7 @@ create function monitor_v2.ingest(p_token_hash text,p_batch jsonb) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare
  d uuid; b uuid; g uuid; bid uuid; sent bigint; ts timestamptz:=statement_timestamp();
- anchor timestamptz; effective timestamptz; observed timestamptz; quality text;
+ admission timestamptz; anchor timestamptz; effective timestamptz; observed timestamptz; quality text;
  cred monitor_v2.credentials%rowtype; prior monitor_v2.receipts%rowtype;
  fingerprint bytea; item_hash bytea; previous_hash bytea;
  item jsonb; v jsonb; accepted jsonb:='[]'; details jsonb:='[]'; outcomes jsonb:='[]';
@@ -99,9 +99,10 @@ begin
   if prior.fingerprint<>fingerprint then raise exception 'changed batch replay' using errcode='22023';end if;
   return prior.disposition;
  end if;
- if cred.window_start>ts-interval '1 minute' and cred.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
- update monitor_v2.credentials set window_start=case when window_start<=ts-interval '1 minute' then ts else window_start end,
- window_count=case when window_start<=ts-interval '1 minute' then 1 else window_count+1 end where device_id=d;
+ admission:=clock_timestamp();
+ if cred.window_start>admission-interval '1 minute' and cred.window_count>=10 then raise exception 'rate limited' using errcode='P0001';end if;
+ update monitor_v2.credentials set window_start=case when window_start<=admission-interval '1 minute' then admission else window_start end,
+ window_count=case when window_start<=admission-interval '1 minute' then 1 else window_count+1 end where device_id=d;
  insert into monitor_v2.boot_anchors values(d,b,ts-sent*interval '1 millisecond') on conflict do nothing;
  select estimated_boot_at into anchor from monitor_v2.boot_anchors where device_id=d and boot_id=b;
  insert into monitor_v2.producers(device_id,boot_id,producer_id) values(d,b,g) on conflict do nothing;

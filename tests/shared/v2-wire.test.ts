@@ -25,7 +25,10 @@ describe('V2 observation envelope',()=>{
  });
  it('bounds per-stream points, detail bytes and unknown fields',()=>{
   expect(batchV2Schema.safeParse({...batch,items:Array.from({length:13},(_,i)=>({...traffic,seq:i}))}).success).toBe(false);
-  expect(observationSchema.safeParse({...base,stream:'wifi',detail:{data:'x'.repeat(13000)}}).success).toBe(false);
+  const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'界'.repeat(1024)}};
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,message:'界'.repeat(10)}}).success).toBe(true);
+  const oversized=observationSchema.safeParse(log);expect(oversized.success).toBe(false);
+  if(!oversized.success)expect(oversized.error.issues.some(i=>/byte/i.test(i.message))).toBe(true);
   expect(batchV2Schema.safeParse({...batch,unexpected:true}).success).toBe(false);
  });
 });
@@ -259,4 +262,18 @@ it('retains typed inventory metadata while bounding descriptive redaction expans
  const cleaned=sanitizeCollectorDetail('structural',item.detail);
  expect(observationSchema.safeParse({...item,detail:cleaned}).success).toBe(true);
  expect(cleaned.payload).toMatchObject({description:'[description omitted after redaction]',source_commit:payload.source_commit,kernel_config:{PSI:'y'}});
+});
+
+it('rejects PostgreSQL-incompatible log text but preserves valid Unicode',()=>{
+ const log={...base,stream:'logs',interval_start_ms:null,detail:{severity:5,service:'kernel',message:'Hello 😀 नमस्ते'}};
+ expect(observationSchema.parse(log)).toEqual(log);
+ for(const text of ['a\u0000b','\uD800','\uDC00']){
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,message:text}}).success).toBe(false);
+  expect(observationSchema.safeParse({...log,detail:{...log.detail,service:text}}).success).toBe(false);
+ }
+});
+it('canonicalizes UUID identity before persistence',()=>{
+ const upper='AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+ const result=batchV2Schema.parse({...batch,device_id:upper,boot_id:upper,producer_id:upper,batch_id:upper});
+ expect([result.device_id,result.boot_id,result.producer_id,result.batch_id]).toEqual(Array(4).fill(upper.toLowerCase()));
 });

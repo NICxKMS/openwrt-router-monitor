@@ -6,7 +6,8 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
   const db=new Database(env,fetcher);
   // Hosted production runs this independently via pg_cron. Other environments
   // retain the existing fallback unless their own scheduler is verified.
-  if(env.DATABASE_CRON_OWNS_MAINTENANCE!=='1')await db.rpc('maintenance');
+  let legacyError:unknown;
+  if(env.DATABASE_CRON_OWNS_MAINTENANCE!=='1')try{await db.rpc('maintenance');}catch(error){legacyError=error;}
   let v2Error:unknown;
   if(env.EXPERIMENTAL_V2==='1'){
     try{await db.v2Rpc('maintenance',{});}catch(error){v2Error=error;}
@@ -57,4 +58,5 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch):Promise<void>{
   }
   if(notificationError)throw notificationError;
   if(v2Error)throw v2Error;
+  if(legacyError)throw legacyError;
 }

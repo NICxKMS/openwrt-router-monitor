@@ -748,6 +748,7 @@ remote_v2_diagnostics=1
 v2_now(){ now_ms=120000; }
 v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system"}}\n' > "$STATE/response"; }
 v2_after_upload || exit 97
+v2_accept_diagnostic_offer || exit 97
 cat "$STATE/response"
 cat "$STATE/diagnostic-job"
 v2_now(){ now_ms=180000; }
@@ -776,11 +777,13 @@ printf '{"fixture":"ack"}\n' > "$STATE/response"
 v2_now(){ now_ms=120000; }
 v2_send(){ printf '{"request":{"id":"00000000-0000-4000-8000-000000000099","kind":"system"}}\n' > "$STATE/response"; }
 v2_after_upload || exit 241
+v2_accept_diagnostic_offer || exit 241
 test ! -e "$STATE/diagnostic-job" || exit 242
 # Missing witness after privacy/eviction does not pretend delivery.
 v2_purge_diagnostics || exit 243
 v2_now(){ now_ms=180000; }
 v2_after_upload || exit 244
+v2_accept_diagnostic_offer || exit 244
 test -s "$STATE/diagnostic-job" || exit 245
 """)
 

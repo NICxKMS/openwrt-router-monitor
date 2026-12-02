@@ -66,7 +66,7 @@ export class StreamSchedule{
   const due=Math.max(0,last-this.nextOrdinal+1);
   const collectAt=due>0&&!busy?slotAt(this.policy,last):null;
   if(due>0)this.nextOrdinal=last+1;
-  if(collectAt!==null)this.lastAttempt=nowMs;
+  if(due>0)this.lastAttempt=nowMs;
   const span=this.policy.publishS*1000;
   const window=Math.floor(nowMs/span),elapsedPublicationWindows=window-this.lastPublicationWindow;
   this.lastPublicationWindow=window;

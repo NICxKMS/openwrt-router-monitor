@@ -95,7 +95,7 @@ const source=require('fs').readFileSync(process.argv[1],'utf8');
 String.prototype.format=function(...values){return this.replace(/%s/g,()=>values.shift());};
 const elements=[], saved={}, displayed={};
 function element(tag,attrs,contents){
-  const node={tag,attrs,contents,textContent:contents,value:attrs.value,disabled:false,dataset:{},
+  const node={tag,attrs,contents,textContent:contents,value:attrs.value,disabled:false,dataset:{},style:{},
     classList:new Set(),setAttribute(){},removeAttribute(){}};
   node.classList.remove=node.classList.delete;
   elements.push(node);

@@ -33,7 +33,7 @@ function publish_drops( tmp) {
     if(dropfile=="" || (drops_published && last_drops==dropped))return
     tmp=dropfile ".new"
     print dropped+0 > tmp
-    if(close(tmp)!=0 || system("mv " tmp " " dropfile)!=0)fail_reader()
+    if(close(tmp)!=0 || system("mv " tmp " " dropfile)!=0)return
     drops_published=1;last_drops=dropped
 }
 function emit( i,k,path,chunk,sep,allowed,published_count) {

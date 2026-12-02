@@ -49,13 +49,13 @@ class VerifyFeedTest(unittest.TestCase):
                 self.assertEqual((root / "etc/apk/world").read_text(), "etc/apk/world")
                 self.assertEqual((root / "lib/apk/db/installed").read_text(), "lib/apk/db/installed")
 
-    def invoke(self, *options, run=None):
+    def invoke(self, *options, run=None, versions=None):
         args = ["verify-openwrt-feed.py", "--apk-bin", str(self.binary),
                 "--feed", str(self.feed), "--firmware-key", str(self.key),
                 *options, str(self.agent), str(self.luci)]
         def metadata(binary, package):
             return {"name": package.name.removesuffix("-1.1.0-r1.apk"),
-                    "version": "1.1.0-r1", "arch": "noarch"}
+                    "version": versions[package] if versions else "1.1.0-r1", "arch": "noarch"}
         output = io.StringIO()
         with patch.object(sys, "argv", args), patch.object(verifier, "metadata", metadata), \
              patch.object(verifier.subprocess, "run", side_effect=run or self.run_command), \
@@ -68,6 +68,10 @@ class VerifyFeedTest(unittest.TestCase):
         self.assertEqual(sum("--simulate" in c for c in self.commands), 2)
         self.assertEqual(sum("--scripts=no" in c for c in self.commands), 1)
         self.assertEqual((self.base / "etc/apk/world").read_text(), "etc/apk/world")
+
+    def test_default_recipe_revisions_are_compatible(self):
+        self.invoke(versions={self.agent:"1.0.0-r10",self.luci:"1.0.0-r6"})
+        self.assertTrue(any("--simulate" in c for c in self.commands))
 
     def test_installed_only_does_not_attempt_fresh_install(self):
         output = self.invoke("--installed-root", str(self.base), "--installed-base-only")
