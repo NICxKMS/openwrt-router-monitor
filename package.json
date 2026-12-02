@@ -12,7 +12,7 @@
     "dev:worker": "pnpm --filter @nicx/worker dev",
     "test": "vitest run",
     "test:v2": "vitest run tests/shared/v2-*.test.ts tests/worker/v2-*.test.ts apps/dashboard/src/components/V2*.test.tsx && node --test tests/database/v2-*.test.mjs",
-    "test:v2:postgres": "python3 tests/database/v2-postgres-races.py && python3 tests/database/v2-notification-native.py && python3 tests/database/v2-lifecycle-native.py && python3 tests/database/v2-history-erase-native.py && python3 tests/database/v2-history-cache-native.py && python3 tests/database/v2-daily-usage-native.py",
+    "test:v2:postgres": "python3 tests/database/v2-postgres-races.py && python3 tests/database/v2-notification-native.py && python3 tests/database/v2-lifecycle-native.py && python3 tests/database/v2-history-erase-native.py && python3 tests/database/v2-history-cache-native.py && python3 tests/database/v2-daily-usage-native.py && python3 tests/database/v2-owner-labels-native.py",
     "test:native": "bash tests/native/run.sh",
     "test:router": "python3 -m unittest discover -s tests/router -v",
     "test:database": "node tests/database/integration.test.mjs && node tests/database/schema.test.mjs",

@@ -1,4 +1,5 @@
 import {collectorDetails,coreDetails,structuralDetails} from '@nicx/shared/v2/collector-detail';
+import V2ClientNames from './V2ClientNames';
 import {V2Coverage} from './V2Coverage';
 
 const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):typeof v==='boolean'?v?'Yes':'No':String(v);
@@ -51,7 +52,7 @@ export function V2StructuralDetail({kind,payload}:{kind:string;payload:unknown})
  }
  return <div className="stack"><p>Structured configuration view unavailable for this retained payload.</p><Raw detail={payload}/></div>;
 }
-export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detail:unknown;labels?:Record<string,string>}){
+export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}}:{stream:string;detail:unknown;labels?:Record<string,string>;device?:string;clientNames?:Record<string,string>}){
  if(detail===null||detail===undefined)return <p>No retained detail for this observation.</p>;
  if(typeof detail==='object'&&'collection_failure' in detail&&detail.collection_failure===true)return <p className="notice warn">{'reason' in detail&&detail.reason==='byte_budget'?'Collection exceeded its payload budget. No measurements were retained for this attempt.':'Collection failed. No measurements were reported for this attempt.'}</p>;
  if(stream==='structural'&&typeof detail==='object'&&'kind' in detail&&typeof detail.kind==='string'&&'payload' in detail)return <V2StructuralDetail kind={detail.kind} payload={detail.payload}/>;
@@ -82,10 +83,12 @@ export function V2CollectorDetail({stream,detail,labels={}}:{stream:string;detai
   const r=collectorDetails.wifi.safeParse(detail);
   if(r.success){
    const w=r.data.wifi;
+   if(device)return <V2ClientNames key={device} device={device} clients={w.radios.flatMap(x=>x.clients.map(c=>c.client_id))} render={names=><V2CollectorDetail stream={stream} detail={detail} labels={labels} clientNames={names}/>}/>;
+
    return <div className="stack">{!w.available?<p>Wi-Fi source unavailable.</p>:<>
     <Table caption="Wireless interfaces" columns={['Interface','Stations','Signal samples','Signal (dBm)','Frequency (MHz)','Width (MHz)','Channel busy (%)','Survey window (s)','Noise (dBm)']} rows={w.radios.map(x=>[x.name,x.stations_available?x.stations:null,x.signal_samples,x.signal_avg_dbm,x.frequency,x.width_mhz,x.survey.interval_busy_pct,x.survey.window_s,x.survey.noise_dbm])}/>
     <Bars label="Reported channel utilization" unit="%" max={100} rows={w.radios.map(x=>({name:x.name,value:x.survey.interval_busy_pct}))}/>
-    {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption={x.name+' pseudonymous clients (reported subset)'} columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)','Rx PHY','Tx PHY','Connected (s)','Rx total (B)','Tx total (B)','Retries','Failed','Interval (s)','Rx Δ (B)','Tx Δ (B)','Retries Δ','Failed Δ']} rows={x.clients.map(c=>[c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps,c.rx_phy,c.tx_phy,c.connected_s,c.rx_bytes,c.tx_bytes,c.tx_retries,c.tx_failed,c.interval_s,c.rx_bytes_delta,c.tx_bytes_delta,c.tx_retries_delta,c.tx_failed_delta])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}</section>)}
+    {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption={x.name+' pseudonymous clients (reported subset)'} columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)','Rx PHY','Tx PHY','Connected (s)','Rx total (B)','Tx total (B)','Retries','Failed','Interval (s)','Rx Δ (B)','Tx Δ (B)','Retries Δ','Failed Δ']} rows={x.clients.map(c=>[(clientNames[c.client_id]?clientNames[c.client_id]+' · ':'')+c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps,c.rx_phy,c.tx_phy,c.connected_s,c.rx_bytes,c.tx_bytes,c.tx_retries,c.tx_failed,c.interval_s,c.rx_bytes_delta,c.tx_bytes_delta,c.tx_retries_delta,c.tx_failed_delta])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}</section>)}
     {w.client_detail_omitted&&<p className="notice warn">Client detail omitted to fit the observation byte budget. Radio summaries and known station counts are retained.</p>}
     {w.interfaces_complete===false&&<p>Interface list was truncated.</p>}<p>Country: {fmt(w.country)} · PHY details: {fmt(w.phy_detail_reported)} of limit {fmt(w.phy_detail_limit)}. Client rows are a bounded pseudonymous subset, not complete history.</p>
    </>}<Raw detail={detail}/></div>;

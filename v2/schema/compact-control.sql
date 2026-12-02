@@ -673,6 +673,7 @@ begin
  predicate:='t.device_id=$1';cap:=p_limit;
  case p_section
  when 'device' then source:='monitor_v2.devices t';columns:='t.id,t.name';predicate:='t.id=$1';keys:=array['id'];types:=array['uuid'];
+ when 'client_names' then source:='monitor_v2.client_names t';columns:='t.device_id,t.client_id,t.name';keys:=array['client_id'];types:=array['text'];
  when 'producers' then source:='monitor_v2.producers t';columns:='t.id,t.device_id,t.boot_id,t.producer_id';keys:=array['id'];types:=array['bigint'];
  when 'receipts' then source:='monitor_v2.receipts t';columns:='t.id,t.device_id,t.producer_key,t.received_at';keys:=array['id'];types:=array['bigint'];
  when 'observations' then
@@ -723,3 +724,64 @@ begin
 end $$;
 revoke execute on function monitor_v2.device_export_page(uuid,text,jsonb,jsonb,integer) from public,anon,service_role;
 grant execute on function monitor_v2.device_export_page(uuid,text,jsonb,jsonb,integer) to authenticated;
+
+-- Owner-managed display names are metadata, not telemetry identities.
+-- No raw MAC or device credential is accepted as a client key.
+create table monitor_v2.client_names(
+ device_id uuid not null references monitor_v2.devices(id) on delete cascade,
+ client_id text not null check(client_id~'^[a-f0-9]{32}$'),
+ name text not null check(length(name) between 1 and 80 and name=btrim(name) and name!~'[[:cntrl:]]'),
+ primary key(device_id,client_id)
+);
+alter table monitor_v2.client_names enable row level security;
+revoke all on monitor_v2.client_names from public,anon,authenticated,service_role;
+grant select on monitor_v2.client_names to authenticated;
+grant select,insert,update,delete on monitor_v2.client_names to service_role;
+create policy client_names_owner on monitor_v2.client_names for select to authenticated
+ using(exists(select 1 from monitor_v2.devices d where d.id=client_names.device_id));
+
+create function monitor_v2.rename_device(p_owner uuid,p_device uuid,p_expected text,p_name text) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare current_name text; next_name text:=btrim(p_name);
+begin
+ if p_owner is null or p_device is null or p_expected is null or length(p_expected) not between 1 and 128
+ or next_name is null or length(next_name) not between 1 and 128 or next_name~'[[:cntrl:]]'
+ then raise exception 'invalid display name' using errcode='22023';end if;
+ perform pg_advisory_xact_lock(hashtextextended(p_owner::text,24612));
+ select name into current_name from monitor_v2.devices where id=p_device and owner_id=p_owner for update;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ -- Lost acknowledgement may be retried without changing another name.
+ if current_name=next_name then return jsonb_build_object('device_id',p_device,'name',current_name);end if;
+ if current_name<>p_expected then raise exception 'device name changed' using errcode='40001';end if;
+ update monitor_v2.devices set name=next_name where id=p_device;
+ return jsonb_build_object('device_id',p_device,'name',next_name);
+end $$;
+
+create function monitor_v2.set_client_name(p_owner uuid,p_device uuid,p_client text,p_expected text,p_name text) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare current_name text; next_name text:=nullif(btrim(p_name),'');
+begin
+ if p_owner is null or p_device is null or p_client is null or p_client!~'^[a-f0-9]{32}$'
+ or (p_expected is not null and length(p_expected) not between 1 and 80)
+ or (next_name is not null and (length(next_name)>80 or next_name~'[[:cntrl:]]'))
+ then raise exception 'invalid client name' using errcode='22023';end if;
+ -- Same owner lock as erase/enrollment, bounded durable user metadata.
+ perform pg_advisory_xact_lock(hashtextextended(p_owner::text,24612));
+ perform 1 from monitor_v2.devices where id=p_device and owner_id=p_owner for update;
+ if not found then raise exception 'device not owned' using errcode='42501';end if;
+ select name into current_name from monitor_v2.client_names where device_id=p_device and client_id=p_client;
+ if current_name is distinct from next_name then
+  if current_name is distinct from p_expected then raise exception 'client name changed' using errcode='40001';end if;
+  if next_name is null then
+   delete from monitor_v2.client_names where device_id=p_device and client_id=p_client;
+  else
+   if current_name is null and exists(select 1 from monitor_v2.client_names where device_id=p_device order by client_id offset 255 limit 1)
+   then raise exception 'client name quota' using errcode='P0001';end if;
+   insert into monitor_v2.client_names values(p_device,p_client,next_name)
+   on conflict(device_id,client_id) do update set name=excluded.name;
+  end if;
+ end if;
+ return jsonb_build_object('device_id',p_device,'client_id',p_client,'name',next_name);
+end $$;
+revoke execute on function monitor_v2.rename_device(uuid,uuid,text,text),monitor_v2.set_client_name(uuid,uuid,text,text,text) from public,anon,authenticated;
+grant execute on function monitor_v2.rename_device(uuid,uuid,text,text),monitor_v2.set_client_name(uuid,uuid,text,text,text) to service_role;

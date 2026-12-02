@@ -27,7 +27,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
  const producerA='9007199254740993',producerB='9007199254740994';
  let erased=false,eraseAttempts:unknown[]=[];
- let exportReads=0;
+ let exportReads=0;let routerName='V2 fixture router';const clientId='a'.repeat(32);let clientName:string|null='Fixture phone';
  const eraseChallenge='50000000-0000-4000-8000-000000000003';
  let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
  const maxCounter='18446744073709551615';
@@ -48,7 +48,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   else if(path.includes('/rest/v1/')){
    paths.push(path);
    expect(r.headers()[r.method()==='POST'?'content-profile':'accept-profile']).toBe('monitor_v2');
-   if(path.endsWith('/devices')){const p=new URL(r.url()).searchParams;data=p.get('id')?(erased?null:{id:device}):erased?[]:[{id:device,name:'V2 fixture router'}];}
+   if(path.endsWith('/devices')){const p=new URL(r.url()).searchParams;data=p.get('id')?(erased?null:{id:device}):erased?[]:[{id:device,name:routerName}];}
+   else if(path.endsWith('/client_names')){
+    expect(new URL(r.url()).searchParams.get('device_id')).toBe('eq.'+device);
+    data=clientName===null?[]:[{client_id:clientId,name:clientName}];
+   }
    else if(path.endsWith('/device_live')){
     const params=new URL(r.url()).searchParams;
     if(params.get('select')==='commit_revision::text,retention_epoch::text'){
@@ -137,6 +141,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     return {day,start_at:new Date(start).toISOString(),end_at:new Date(start+86400000).toISOString(),totals:{rx_bytes_exact:i===0?maxCounter:null,tx_bytes_exact:i===0?'0':null,rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'0',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86400000',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
    });
    data={device_id:device,scope,timezone,from,to,computed_at:now,rows};
+  }else if(path.endsWith('/name')){
+   const body=r.postDataJSON();expect(r.method()).toBe('PATCH');expect(body.expected).toBe(routerName);routerName=body.name;
+   data={device_id:device,name:routerName};
+  }else if(path.endsWith('/client-names/'+clientId)){
+   const body=r.postDataJSON();expect(body.expected).toBe(clientName);clientName=body.name;data={device_id:device,client_id:clientId,name:clientName};
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
   else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null},{id:diagComplete,kind:'system',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:2}]};
   else if(path.endsWith('/diagnostic-requests/'+diagComplete))data={result:{kind:'system',request_id:diagComplete,snapshot:hardwareDetail}};
@@ -474,6 +483,19 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
  await audit(page,'Alerts');
  await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await page.getByRole('button',{name:'Rename router',exact:true}).click();
+ await page.getByLabel('Router name',{exact:true}).fill('Renamed fixture router');
+ await page.getByRole('button',{name:'Save router name',exact:true}).click();
+ await expect(page.getByRole('combobox',{name:'Router',exact:true})).toContainText('Renamed fixture router');
+ await page.getByLabel('Client to label',{exact:true}).selectOption(clientId);
+ await page.getByLabel('Client label',{exact:true}).fill('Renamed fixture phone');
+ await page.getByRole('button',{name:'Save client label',exact:true}).click();
+ await expect(page.getByLabel('Client to label',{exact:true})).toContainText('Renamed fixture phone');
+ await page.getByLabel('Client to label',{exact:true}).selectOption(clientId);
+ await expect(page.getByLabel('Client label',{exact:true})).toHaveValue('Renamed fixture phone');
+ await page.getByRole('button',{name:'Remove client label',exact:true}).click();
+ await expect(page.getByText('0 of 256 saved labels')).toBeVisible();
+ expect(clientName).toBeNull();
  await page.getByRole('button',{name:'Check registration capacity'}).click();
  await expect(page.getByText('Lifetime: 32768 / 32768.')).toBeVisible();
  await expect(page.getByText(/Rotating the token does not reset this limit/)).toBeVisible();
@@ -579,7 +601,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('Type the full device ID to confirm history deletion').fill(device);
  await page.getByRole('button',{name:'Permanently delete telemetry history'}).click();
  await expect(page.getByText(/Exact billing, device access and alert records were retained/)).toBeVisible();
- await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('V2 fixture router');
+ await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Renamed fixture router');
  const erase=page.getByRole('button',{name:'Review router deletion'});
  await erase.click();
  const erasePanel=page.getByRole('region',{name:'Confirm router deletion'});

@@ -4,6 +4,7 @@ import {MAX_BODY_BYTES} from '@nicx/shared';
 import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '@nicx/shared/v2/diagnostics';
 import type {BatchV2} from '@nicx/shared/v2/wire';
 import {canonicalizeV2Batch} from './v2-canonical';
+import {clientIdSchema as clientId,displayNameSchema as label} from '@nicx/shared/v2/labels';
 import {trafficScopeSchema,dailyUsageQuerySchema,dailyUsageHistorySchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import type { NotificationTransport } from './v2-notifications';
@@ -71,6 +72,24 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   const result=backendReply(z.object({device_id:z.uuid()}).strict(),await new Database(c.env,fetcher).v2Rpc('enroll_device',{p_hash:await sha256(body.enrollment_token),p_token_hash:body.credential_hash,p_device:body.device_id}));
   if(result.device_id!==body.device_id)throw new ApiError(503,'invalid_backend_response');
   return c.json({device_id:body.device_id,protocol_version:2},201);
+ });
+ // Explicit owner metadata changes; telemetry IDs, credentials and
+ // historical client identifiers never change with a display name.
+ app.patch('/devices/:id/name',async c=>{
+  const device=parsed(z.uuid(),c.req.param('id'));
+  const body=parsed(z.object({expected:z.string().min(1).max(128),name:label(128)}).strict(),await readJson(c.req.raw,4096));
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const reply=backendReply(z.object({device_id:z.uuid(),name:label(128)}).strict(),await db.v2Rpc('rename_device',{p_owner:owner.id,p_device:device,p_expected:body.expected,p_name:body.name}));
+  if(reply.device_id!==device||reply.name!==body.name)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
+ });
+ app.put('/devices/:id/client-names/:client',async c=>{
+  const device=parsed(z.uuid(),c.req.param('id')),client=parsed(clientId,c.req.param('client'));
+  const body=parsed(z.object({expected:label(80).nullable(),name:label(80).nullable()}).strict(),await readJson(c.req.raw,4096));
+  const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
+  const reply=backendReply(z.object({device_id:z.uuid(),client_id:clientId,name:label(80).nullable()}).strict(),await db.v2Rpc('set_client_name',{p_owner:owner.id,p_device:device,p_client:client,p_expected:body.expected,p_name:body.name}));
+  if(reply.device_id!==device||reply.client_id!==client||reply.name!==body.name)throw new ApiError(503,'invalid_backend_response');
+  return c.json(reply);
  });
  app.get('/devices/:id/credential-status',async c=>{
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
