@@ -8,7 +8,22 @@ describe('V2 canonicalization differential',()=>{
  it('matches full two-pass validation at representative, rich and maximum legal bounds',()=>{
   const cases=canonicalFixtures();
   expect(jsonStorageBytes(cases.max)).toBeGreaterThan(MAX_BODY_BYTES-250);
+  expect(cases.maxCount.items).toHaveLength(128);
   for(const body of Object.values(cases))expect(evaluate(canonicalizeV2Batch,body)).toEqual(evaluate(canonicalOracle,body));
+ });
+ it('rejects a 129th item and malformed dynamic accounting on both canonical paths',()=>{
+  const {maxCount,scoped}=canonicalFixtures();
+  const excess={...maxCount,items:[...maxCount.items,{...scoped.items[0],seq:13}]};
+  const invalids=[excess];
+  for(const mutate of [
+    (x:any)=>{x.values.rx_bytes_delta='3';},
+    (x:any)=>{x.detail.uplink_scope_ids.push(x.detail.uplink_scope_ids[0]);},
+    (x:any)=>{x.detail.uplinks[x.detail.uplink_scope_ids[1]].ifindex=1;},
+    (x:any)=>{delete x.detail.uplinks[x.detail.uplink_scope_ids[3]];},
+  ]){
+   const x=structuredClone(scoped);mutate(x.items[0]);invalids.push(x);
+  }
+  for(const x of invalids)for(const f of [canonicalizeV2Batch,canonicalOracle])expect(evaluate(f,x)).toEqual({accepted:false});
  });
  it('matches exact canonical values and rejects mutated metadata/invalid counters/budgets',()=>{
   const {core,rich,expansion}=canonicalFixtures();
