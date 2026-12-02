@@ -1,0 +1,228 @@
+{
+  "actual_v1": [
+    {
+      "path": "supabase/migrations/202611250001_core.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "0e2ae54040b271d2a1b5bd80691fac87dfb2a9a22efc3a8f73550765e5fe8588"
+    },
+    {
+      "path": "supabase/migrations/202611250002_storage.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "6d25d65a176b297cf5fc34ec4cfb497f25697e728581f395dc83fd23df195105"
+    },
+    {
+      "path": "supabase/migrations/202611250003_cron.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "48587cbade9b8c398068972254ebc1fcf75659d6aa9e8e759b1b5b254295d80f"
+    },
+    {
+      "path": "supabase/migrations/202611250004_advisor_indexes.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "172d27faa42dd02d9fd4c13a7f6d50cba4a0da85ea0d6c95d2108239489f6cca"
+    },
+    {
+      "path": "supabase/migrations/202611250005_archive_replacement.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "1a00541b90447268aa9f2df7873e0492448b7f95460a5d618130562900d81ede"
+    },
+    {
+      "path": "supabase/migrations/202611250006_diagnostic_receipts.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "46836564960ad8e0260c56fac570251fa28491ce695314049a6128ad236e70fe"
+    },
+    {
+      "path": "supabase/migrations/202611250007_alert_continuity.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "ca4ed020d1d39539d1e3e597ef28d51a6cf672b77ea3d11712718426929a193c"
+    },
+    {
+      "path": "supabase/migrations/202611250008_backend_review.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "a7761d2e888d6e87b3f5fdb4fea7e1c8a75b012e1a25bbaa5a2694295463e858"
+    },
+    {
+      "path": "supabase/migrations/202611260009_traffic_delta_counts.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "a79e7de4fc0b88bc60c3ec74bd570152404a813912e4a939cc91f769b25f8173"
+    },
+    {
+      "path": "supabase/migrations/202611260010_traffic_window_precision.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "a673ba75828d573e9d60b8783ef95ec18e2237c30dc05789a432087a99e83e80"
+    },
+    {
+      "path": "supabase/migrations/20261129114304_skip_zero_storage_updates.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "551757df919ccd2cb544e2e25c06dbac1c40dfa05b739a36ae31abc7e76e13ba"
+    },
+    {
+      "path": "supabase/migrations/20261129114347_batch_ingest_rollups.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "7cce22dcf7c024341d672f25d900c26bfb7cd4ceae565dc453afb43496513791"
+    },
+    {
+      "path": "supabase/migrations/20261129115030_maintenance_cadence.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "35c1606849fc3af1187754e91271b1eb4f2a8b6a0f9fb42fe09086c4f1687e61"
+    },
+    {
+      "path": "supabase/migrations/20261129120835_billing_cycles_and_policy_cleanup.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "588bb74e6b922c68d3a31399204353a2d24d277dfbbe2bf8040230dc3fc8a5fa"
+    },
+    {
+      "path": "supabase/migrations/20261129121633_incremental_history.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "ca4431409f98060265e1bf759d59181f1ef9fc79432101ebba8ad5beefe91256"
+    },
+    {
+      "path": "supabase/migrations/20261129125532_quota_and_offline_safety.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "92cb7902fd841a48491ed84f94b2b6cbc61db7486f93793a5394804f46a4c201"
+    },
+    {
+      "path": "supabase/migrations/20261129132546_effective_freshness_window.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "c4c04ad488a047c6f462aed16a5af5857b7de9c2a61a3f888cd452b50afb79f4"
+    },
+    {
+      "path": "supabase/migrations/20261129134552_router_timezone.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "a39eb8c908513649b60e5989ebc31c0a31c77316752022903b28745d5b37eea8"
+    },
+    {
+      "path": "supabase/migrations/20261129143023_review_quota_timezone.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "1e0492f76d8b988d5357159306eb4705cfa099aa8929757bf78b5f8371bd9251"
+    },
+    {
+      "path": "supabase/migrations/20261129161247_historical_bandwidth_imports.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "c2e12e1bd41b120691fd9555f1b5dec41c8100ed72b9e298692c0c38fba60ea8"
+    },
+    {
+      "path": "supabase/migrations/20261129172712_historical_billing_as_of.sql",
+      "commit": "0a8bd1a411fe92e08b7777515a7f7d15def87d4d",
+      "sha256": "738585a4fa4adfd3b5f4fb41dd392b9deb55150973d89b56b03238ca263edd93"
+    }
+  ],
+  "managed_cron": "supabase/migrations/202611250003_cron.sql",
+  "standalone_acl": {
+    "path": "supabase/migrations/20261201162950_restrict_bandwidth_bucket_grants.sql",
+    "commit": "6c7410c82abf22de7b3d095d75c38d7d38b0a929",
+    "sha256": "34fae5884e0e5fa2099ce15361233bb5c675a876fdb395656b73ef5529fc45c1"
+  },
+  "intermediate_v1": [
+    {
+      "path": "supabase/migrations/20261130043851_cpu_detail_observation_time.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "950907360e462798562d05790b3498095c174246c5753e7d931decfd64477fdd"
+    },
+    {
+      "path": "supabase/migrations/20261130082525_audit_historical_integrity.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "d69f816a209cea37c67f679c49549271965c10a7393178393a9a7c59299b7232"
+    },
+    {
+      "path": "supabase/migrations/20261130084130_cpu_history_weighting.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "a7160d2904e163ad5584bed71367602895dba00cfe5896208796e36583c9905d"
+    },
+    {
+      "path": "supabase/migrations/20261130090515_frozen_history_notifications.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "1604277ecca5f722f6b6285474852d4498dc27361ec971ede1c811cff27277ee"
+    },
+    {
+      "path": "supabase/migrations/20261130121714_batch_storage_deletes.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "c790f600274a91ac8c5123b5602f20be505719c4563bf3dc64685be9e3989971"
+    },
+    {
+      "path": "supabase/migrations/20261130122132_bulk_ingestion_writes.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "7549bf2db5e45ac72b880119cf969d5d2e18d49440d33c37519b22c5f990dc04"
+    },
+    {
+      "path": "supabase/migrations/20261130123150_compact_duplicate_memory_gauges.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "f93f3fa86c20b9d0d2c183c01f63f75ad4f349feab821b172da1c1fe863d608c"
+    },
+    {
+      "path": "supabase/migrations/20261130124201_avoid_unneeded_raw_retention_sort.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "00310d46e4d37d6a46f3f1c999065a4306e8eaf44c9a93c746c059c52cb79565"
+    },
+    {
+      "path": "supabase/migrations/20261130125022_historical_snapshot_key_selection.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "79c9c4dcfaade8c20b9a339d52570bde65496653e8e5bddcd467c9650528fb96"
+    },
+    {
+      "path": "supabase/migrations/20261130125637_history_observation_statistics.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "876fbbb60f8a23a450b3d18ff84d4925b49bf411df6cab4e7e7fb57cb4dbd105"
+    },
+    {
+      "path": "supabase/migrations/20261130143701_raw_cpu_interval_statistics.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "48664c797f3107ef566f43f413c9109bdcf983754ec7f352d2327d0747f4a999"
+    },
+    {
+      "path": "supabase/migrations/20261130144340_rollup_cpu_interval_statistics.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "4068d92d660f6518434548a14b2993ef9d8340cb026428b81b40a05b0456f3b4"
+    },
+    {
+      "path": "supabase/migrations/20261130151419_compact_raw_observation_layout.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "04b8454cb89fd26019474eecf30570d591f7306f309608290783852869c2f6b8"
+    },
+    {
+      "path": "supabase/migrations/20261130152157_narrow_bounded_rollup_counts.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "9e2f21de838197b6a8f85f53df52d4325c0e90e0be4b8352b25d3925e6e9872b"
+    },
+    {
+      "path": "supabase/migrations/20261201084400_reconcile_observation_integrity.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "4fb355b77968917a8d50d386789a4378708bc80e82a35949b997af4c55f8ac46"
+    },
+    {
+      "path": "supabase/migrations/20261201085000_align_frozen_history_statistics.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "0a40fb438803e2b20abbbf00b329795291fbb290a420b538792c905ec8e23beb"
+    }
+  ],
+  "prototype": [
+    {
+      "path": "v2/schema/foundation.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "e229f17f3789f48f3a633a1e3bd6f25fa49815369a66b01547b9542040befd30"
+    },
+    {
+      "path": "v2/schema/ingest.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "fe3eca566f46acbf253a76b5c844f99477a3480e2fe6399764d24b25d830ba1c"
+    },
+    {
+      "path": "v2/schema/reclaim.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "6dd7956b85cb8418012e0a43562a9f9aabea9941ed9cb6dec5f2092d76ff4c70"
+    },
+    {
+      "path": "v2/schema/compact-layout-experiment.sql",
+      "commit": "8fd39e844895ba526ff31f48627887def52efa5e",
+      "sha256": "aa486d8270538d7e9cbed831ef2d0b551b843d531af78b5d261f6fce143f7a42"
+    }
+  ],
+  "selected_v2": [
+    "compact-runtime.sql",
+    "compact-billing.sql",
+    "compact-live.sql",
+    "compact-history.sql",
+    "compact-control.sql",
+    "compact-ingest.sql",
+    "compact-reclaim.sql"
+  ]
+}

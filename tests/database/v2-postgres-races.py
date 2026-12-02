@@ -5,6 +5,7 @@ Run with NICX_PG_BIN=/path/to/postgresql/bin and optionally NICX_PG_SHARE.
 Never accepts a database URL or connects to a deployed database.
 """
 import json
+import hashlib
 from datetime import datetime, timedelta
 import os
 from pathlib import Path
@@ -16,7 +17,23 @@ import unittest
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA = ('runtime', 'billing', 'live', 'history', 'control', 'ingest', 'reclaim')
+LINEAGE = json.loads((ROOT / 'tests/database/fixture-lineage.json').read_text())
+SCHEMA = tuple(name.removeprefix('compact-').removesuffix('.sql') for name in LINEAGE['selected_v2'])
+
+def actual_v1_application_paths():
+    # The managed cron migration is part of the immutable source lineage but
+    # requires the managed extension; never execute it in disposable PG17.
+    # The standalone ACL correction is not an applied history entry.
+    entries = LINEAGE['actual_v1']
+    if len(entries) != 21 or len({e['path'] for e in entries}) != 21:
+        raise AssertionError('expected 21 distinct deployed V1 migrations')
+    for entry in [*entries, LINEAGE['standalone_acl']]:
+        path = ROOT / entry['path']
+        if hashlib.sha256(path.read_bytes()).hexdigest() != entry['sha256']:
+            raise AssertionError(f'immutable V1 fixture changed: {entry["path"]}')
+        if entry['path'] != LINEAGE['managed_cron']:
+            yield path
+
 
 def uid():
     return str(uuid.uuid4())
@@ -215,8 +232,7 @@ class PostgreSQLRaces(unittest.TestCase):
                   "create table storage.objects(id uuid default gen_random_uuid(),bucket_id text,name text,metadata jsonb);"
                   "alter table storage.objects enable row level security;"
                   "grant usage on schema storage to authenticated;grant select on storage.objects to authenticated")
-            for path in sorted((ROOT/'supabase/migrations').glob('*.sql')):
-                if not path.name.endswith('_cron.sql'):load(source,path)
+            for path in actual_v1_application_paths():load(source,path)
             for name in SCHEMA:load(target,self.schema_dir/f'compact-{name}.sql')
 
             query(source,f"""insert into public.devices(id,owner_id,name,config) values

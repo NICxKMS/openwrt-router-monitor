@@ -222,15 +222,15 @@ describe('experimental V2 gateway',()=>{
 
 it('runs the actual gateway against the isolated SQL transaction, including lost-ack replay',async()=>{
  const {PGlite}=await import('@electric-sql/pglite');
- const {readFileSync}=await import('node:fs');
+ const {selectedV2,selectedSql}=await import('../database/fixture-lineage.mjs');
  const db=new PGlite();
  const owner='00000000-0000-4000-8000-000000000099';
  const q=async(sql:string,params:unknown[]=[]) => (await db.query(sql,params)).rows as Record<string,unknown>[];
  let loseAck=false;
  try{
   await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
-  for(const name of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql'])
-   await db.exec(readFileSync(new URL('../../v2/schema/'+name,import.meta.url),'utf8'));
+  for(const name of selectedV2)
+   await db.exec(selectedSql(name));
   await q('insert into auth.users values($1)',[owner]);
   await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
   await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,await sha256(token)]);
