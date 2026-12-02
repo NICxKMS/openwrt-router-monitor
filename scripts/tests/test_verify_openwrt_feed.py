@@ -42,6 +42,8 @@ class VerifyFeedTest(unittest.TestCase):
         if "verify" in args and str(self.feed) in args:
             keys = Path(args[args.index("--keys-dir") + 1])
             self.assertEqual(sorted(p.name for p in keys.iterdir()), ["firmware.pem"])
+        if "--root" in args:
+            self.assertIn("--network=no", args)
         if "--root" in args and "--simulate" in args:
             root = Path(args[args.index("--root") + 1])
             if root.name == "installed-base":
@@ -49,13 +51,13 @@ class VerifyFeedTest(unittest.TestCase):
                 self.assertEqual((root / "etc/apk/world").read_text(), "etc/apk/world")
                 self.assertEqual((root / "lib/apk/db/installed").read_text(), "lib/apk/db/installed")
 
-    def invoke(self, *options, run=None, agent_arch="noarch", luci_arch="noarch"):
+    def invoke(self, *options, run=None, agent_arch="aarch64_cortex-a53", luci_arch="noarch", version="2.0.0_beta99-r1"):
         args = ["verify-openwrt-feed.py", "--apk-bin", str(self.binary),
                 "--feed", str(self.feed), "--firmware-key", str(self.key),
                 *options, str(self.agent), str(self.luci)]
         def metadata(binary, package):
             return {"name": package.name.removesuffix("-1.1.0-r1.apk"),
-                    "version": "1.1.0-r1", "arch": agent_arch if package == self.agent else luci_arch}
+                    "version": version, "arch": agent_arch if package == self.agent else luci_arch}
         output = io.StringIO()
         with patch.object(sys, "argv", args), patch.object(verifier, "metadata", metadata), \
              patch.object(verifier.subprocess, "run", side_effect=run or self.run_command), \
@@ -72,6 +74,18 @@ class VerifyFeedTest(unittest.TestCase):
     def test_native_agent_and_noarch_luci(self):
         self.invoke(agent_arch="aarch64_cortex-a53")
         self.assertTrue(any("--scripts=no" in c for c in self.commands))
+
+    def test_legacy_rollback_requires_explicit_mode(self):
+        with self.assertRaises(SystemExit):
+            self.invoke(agent_arch="noarch", version="1.1.0_beta4-r1")
+        output = self.invoke("--legacy-rollback", agent_arch="noarch", version="1.1.0_beta4-r1")
+        self.assertIn("LEGACY ROLLBACK ONLY", output)
+        with self.assertRaises(SystemExit):
+            self.invoke("--legacy-rollback")
+        with self.assertRaises(SystemExit):
+            self.invoke(agent_arch="noarch")
+        with self.assertRaises(SystemExit):
+            self.invoke(version="1.1.0-r1")
 
     def test_wrong_architecture_rejected(self):
         for agent, luci in (("x86_64", "noarch"), ("aarch64_cortex-a53", "aarch64_cortex-a53")):

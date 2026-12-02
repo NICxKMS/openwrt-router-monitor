@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--firmware-key", type=Path, required=True)
     parser.add_argument("--installed-root", type=Path, help="Extracted firmware root with APK installed database and world; simulate against the installed base as well")
     parser.add_argument("--installed-base-only", action="store_true", help="Validate an existing installation, not a fresh dependency closure; requires --installed-root")
+    parser.add_argument("--legacy-rollback", action="store_true", help="Explicitly verify an original V1 noarch rollback pair; not native V2 acceptance")
     parser.add_argument("--test-monitor-key", type=Path, help="Different SDK test key; never use this result as router trust evidence")
     parser.add_argument("packages", type=Path, nargs=2, help="The independently built agent and LuCI APKs")
     args = parser.parse_args()
@@ -40,13 +41,17 @@ def main():
             print("TEST ONLY: separate package and firmware keys; this does not prove router trust.", flush=True)
         subprocess.run([str(binary), "--keys-dir", str(keys), "verify", *map(str, packages)], check=True)
         info = [metadata(binary, package) for package in packages]
+        agent_arch = "noarch" if args.legacy_rollback else "aarch64_cortex-a53"
+        major = "1." if args.legacy_rollback else "2."
         if ({x.get("name") for x in info} != {"nicx-telemetry", "luci-app-nicx-telemetry"}
                 or len({x.get("version") for x in info}) != 1
-                or not all(x.get("version") for x in info)
-                or not all(x.get("arch") in (("noarch", "aarch64_cortex-a53")
-                           if x.get("name") == "nicx-telemetry" else ("noarch",)) for x in info)):
-            parser.error("Expected the matching target agent and noarch LuCI APK pair")
-        base = [str(binary), "--root", str(root), "--usermode", "--no-cache",
+                or not all(x.get("version", "").startswith(major) for x in info)
+                or not all(x.get("arch") == (agent_arch if x.get("name") == "nicx-telemetry" else "noarch") for x in info)):
+            parser.error("Expected matching V1 noarch rollback pair" if args.legacy_rollback else
+                         "Expected matching V2 target agent and noarch LuCI APK pair")
+        if args.legacy_rollback:
+            print("LEGACY ROLLBACK ONLY: this does not establish native V2 acceptance.", flush=True)
+        base = [str(binary), "--root", str(root), "--usermode", "--no-cache", "--network=no",
                 "--repositories-file", "/dev/null", "--keys-dir", str(keys), "--arch", "aarch64_cortex-a53"]
         if not args.installed_base_only:
             subprocess.run([*base, "--initdb", "add"], check=True)
