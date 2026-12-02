@@ -120,7 +120,7 @@ export function HistoryChart({
             <span>{s.observationCount!==null?'Sample avg':'Point avg'} <strong>{fmt(transform(s.avg),suffix)}</strong></span>
             {cpuIntervals && <span>Interval-weighted avg <strong>{fmt(cpuIntervals.avg,'%')}</strong></span>}
             <span>{s.extremaExact?'Max':'Reported max'} <strong>{fmt(transform(used?s.min:s.max),suffix)}</strong></span>
-            <span>Latest point <strong>{fmt(transform(s.latest),suffix)}</strong></span>
+            <span>Latest valid point <strong>{fmt(transform(s.latest),suffix)}</strong></span>
             {s.observationCount!==null && <span>{s.observationCount.toLocaleString()} valid samples</span>}
           </>
         );
@@ -205,7 +205,7 @@ export function HistoryChart({
           {summaryContent}
         </div>
       )}
-      {summaryContent && ['cpu_pct','mem_available_mib','mem_used_pct','temp_c'].includes(activeMetric) && <p className="small muted">Sample average weights valid observations equally, not time. Point average is used if observation counts are unavailable. Latest point may be a bucket average; rollup summaries describe returned buckets.{activeMetric==='mem_used_pct'?' Used percentage estimates use the displayed total RAM.':''}</p>}
+      {summaryContent && ['cpu_pct','mem_available_mib','mem_used_pct','temp_c'].includes(activeMetric) && <p className="small muted">Sample average weights valid observations equally, not time. Point average is used if observation counts are unavailable. Latest valid point excludes missing readings and may be a bucket average; rollup summaries describe returned buckets.{activeMetric==='mem_used_pct'?' Used percentage estimates use the displayed total RAM.':''}</p>}
       {cpuIntervals && <p className="small muted">Interval-weighted CPU average uses reported CPU durations, not network intervals. Summed duration is {fmt(cpuIntervals.duration,' s',1)}; gaps and overlaps are not resolved, and intervals may cross the selected range boundary.</p>}
       {hasValues ? (
         <Suspense fallback={<div className="loading">Loading chart…</div>}>

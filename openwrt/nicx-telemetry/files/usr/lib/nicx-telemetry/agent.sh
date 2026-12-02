@@ -451,6 +451,10 @@ main() {
     init_state_dirs || exit 1
     # The kernel owns the lock even before the PID is published, and releases
     # it after the agent and any remaining children close their descriptors.
+    # State-writing workers (including qdisc) intentionally inherit fd 9.
+    # Releasing it earlier could let a replacement agent reset state while an
+    # old worker is still publishing. Enrollment's service-control commands
+    # are different: they must not inherit the enrollment owner's lock.
     exec 9>> "$STATE/agent.lock"
     flock -n 9 || exit 1
     agent_owner_alive "$STATE" && exit 1

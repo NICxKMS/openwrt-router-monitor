@@ -847,3 +847,14 @@ it('includes a late-emitted queue observation and excludes a source at the histo
   render(<HistoryChart metric="mem_used_pct" title="Used memory"/>);
   expect(screen.getByLabelText('Window summary')).toHaveTextContent('Point avg 50%');
  });
+
+ it('shows the last valid memory point including zero, not a fabricated percentage for a trailing gap',()=>{
+  fixture.monitor.history=[{...sample,mem_available_kb:204800},{...sample,mem_available_kb:0},{...sample,mem_available_kb:null}];
+  const view=render(<HistoryChart metric="mem_used_pct" title="Used memory"/>);
+  expect(screen.getByLabelText('Window summary')).toHaveTextContent('Latest valid point 100%');
+  view.rerender(<HistoryChart metric="mem_available_mib" title="Available memory"/>);
+  expect(screen.getByLabelText('Window summary')).toHaveTextContent('Latest valid point 0 MiB');
+  fixture.monitor.history=[{...sample,mem_available_kb:null}];
+  view.rerender(<HistoryChart metric="mem_used_pct" title="Used memory"/>);
+  expect(screen.queryByLabelText('Window summary')).toBeNull();
+ });

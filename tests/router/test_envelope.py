@@ -755,6 +755,33 @@ collect_worker_health;cat "$STATE/monitor-health.json"
         self.assertEqual(report['attempted_body_bytes'],200)
         self.assertEqual(report['acknowledged_body_bytes'],100)
 
+    def test_qdisc_worker_retains_agent_lock_until_completion(self):
+        self.shell(r"""
+exec 9>> "$STATE/agent.lock"
+flock -n 9 || exit 41
+fixture_qdisc(){
+    : > "$STATE/worker-started"
+    for attempt in $(seq 1 100);do
+        [ ! -f "$STATE/worker-release" ] || return 0
+        sleep 0.02
+    done
+    return 1
+}
+observe_worker qdisc fixture_qdisc & worker=$!
+for attempt in $(seq 1 100);do
+    [ ! -f "$STATE/worker-started" ] || break
+    sleep 0.02
+done
+[ -f "$STATE/worker-started" ] || exit 42
+# The parent releases its descriptor while the worker is still active.
+exec 9>&-
+exec 8>> "$STATE/agent.lock"
+if flock -n 8;then : > "$STATE/worker-release";wait "$worker";exit 43;fi
+: > "$STATE/worker-release"
+wait "$worker" || exit 44
+flock -n 8 || exit 45
+""")
+
     def test_atomic_enqueue_copy_failure_does_not_publish_partial_record(self):
         output=self.shell(r"""
 printf 'complete' > "$STATE/item"
