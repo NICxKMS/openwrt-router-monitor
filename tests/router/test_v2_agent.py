@@ -737,6 +737,34 @@ now_ms=60000;v2_seal || exit 92
         self.assertEqual(len(list((self.state/'spool').glob('*'))),0)
         self.assertEqual((self.state/'last_rejected').read_text().strip(),'1')
 
+    def test_saved_log_consent_distinguishes_missing_from_failed_configuration(self):
+        self.shell(r"""
+logs_enabled=1
+uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') return 1;;*'show nicx-telemetry.main') printf 'nicx-telemetry.main=telemetry\\n';;*)return 1;;esac; }
+v2_log_consent || exit 41
+uci(){ return 1; }
+if v2_log_consent;then exit 42;fi
+uci(){ case "$*" in *'get nicx-telemetry.main.logs_enabled') printf '0\\n';;*)return 1;;esac; }
+if v2_log_consent;then exit 43;fi
+""")
+
+    def test_pressure_check_operates_without_published_core_streams(self):
+        self.shell(r"""
+adaptive_sampling=1
+sample_interval=10
+queue_limit=524288
+: > "$STATE/policies"
+v2_now
+# Mock bounded observations, not the protection state machine.
+v2_scalar(){ case "$2" in '@.cpu_pct') echo 99;;'@.mem_total_kb') echo 1000;;'@.mem_available_kb') echo 800;;esac; }
+for i in 1 2 3;do v2_pressure_check;done
+test "$adaptive_active" = 1 || exit 44
+v2_scalar(){ case "$2" in '@.cpu_pct') echo 10;;'@.mem_total_kb') echo 1000;;'@.mem_available_kb') echo 800;;esac; }
+for i in 1 2 3 4 5 6;do v2_pressure_check;done
+test "$adaptive_active" = 0 || exit 45
+test -z "$(ls -A "$STATE/spool")" || exit 46
+""")
+
     def test_diagnostic_poll_preserves_receipt_and_consent(self):
         result=self.shell(r"""
 remote_v2_diagnostics=0

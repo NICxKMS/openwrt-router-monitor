@@ -190,7 +190,7 @@ case "$1" in
                     cat "$STATE/status.json";exit 0
                 fi
                 json_init;json_add_boolean running 0
-                [ "$(uget protocol_version)" != 2 ] || json_add_int protocol_version 2
+                if [ "$(uget protocol_version)" = 2 ];then json_add_int protocol_version 2;else json_add_int protocol_version 1;fi
                 read -r router_boot < /proc/sys/kernel/random/boot_id
                 json_add_string boot_id "$router_boot"
                 json_add_boolean enrolled "$([ -s "$credential" ] && echo 1 || echo 0)"

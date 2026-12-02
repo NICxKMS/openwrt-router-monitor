@@ -450,7 +450,7 @@ return view.extend({
         poll.add(function(){
             if (typeof document !== 'undefined' && document.hidden) return Promise.resolve();
             if (!snapshotBusy && ++idlePolls % 2 !== 0) return Promise.resolve();
-            return status().then(function(result){health.update(result);if(result.protocol_version!=null)updateDiagnosticProtocol(result.protocol_version);showSnapshotStatus(result);}).catch(function(){health.unavailable();});
+            return status().then(function(result){health.update(result);updateDiagnosticProtocol(result.protocol_version||uci.get('nicx-telemetry','main','protocol_version')||'1');showSnapshotStatus(result);}).catch(function(){health.unavailable();});
         },5);
         var controls=E('section',{'class':'cbi-section nicx-section'},[
             E('h3',{},_('Connect and manage')),

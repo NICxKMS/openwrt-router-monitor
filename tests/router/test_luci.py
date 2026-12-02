@@ -23,6 +23,15 @@ values.v2_cpu_publish='61';x=preview(rows,k=>values[k]);
 if(x.deadlines<=1440)throw Error('unaligned deadlines not counted');
 values.v2_cpu_points='999';x=preview(rows,k=>values[k]);
 if(x.invalid.join()!=='cpu')throw Error('invalid schedule not detected');
+for(const bad of ['08','8.5','+8',' 8']){
+ values.v2_cpu_points=bad;x=preview(rows,k=>values[k]);
+ if(x.invalid.join()!=='cpu')throw Error('noncanonical point count accepted: '+bad);
+}
+values.v2_cpu_points='0';values.v2_cpu_sample='10.5';x=preview(rows,k=>values[k]);
+if(x.invalid.join()!=='cpu')throw Error('fractional sample accepted');
+values.v2_cpu_sample='10';values.v2_cpu_publish='060';x=preview(rows,k=>values[k]);
+if(x.invalid.join()!=='cpu')throw Error('noncanonical publication accepted');
+
 '''
         subprocess.check_call(['node','-e',script,str(VIEW)])
 

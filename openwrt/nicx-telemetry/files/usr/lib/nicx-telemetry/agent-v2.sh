@@ -1306,7 +1306,7 @@ v2_structural_finish() {
 # Restore the immutable upload acknowledgement even if polling fails.
 v2_after_upload() {
     v2_diagnostic_consent || return 0
-    local previous=0 id kind seen='' seen_file=''
+    local previous=0 id kind
     v2_now
     [ ! -r "$STATE/diagnostic-poll-at" ] || read -r previous < "$STATE/diagnostic-poll-at"
     v2_uint "$previous" || previous=0
@@ -1603,6 +1603,7 @@ v2_main() {
           next_send=$((now_ms+(backoff+jitter)*1000));backoff=$((backoff*2));[ "$backoff" -le 900 ] || backoff=900
         fi
         send_pid=''
+        v2_accept_diagnostic_offer || exit 1
       fi
       heartbeat=0;[ "$now_ms" -lt "$heartbeat_due" ] || heartbeat=1
       if [ "$transport_paused" = 0 ] && [ -z "$send_pid" ] && [ "$now_ms" -ge "$next_send" ] && v2_seal "$heartbeat";then
