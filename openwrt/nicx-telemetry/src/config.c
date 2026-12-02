@@ -131,7 +131,26 @@ static bool local_text(struct uci_context *ctx,struct uci_section *s,const char 
     if(o->type!=UCI_TYPE_STRING||strlen(o->v.string)>=cap)return false;
     memcpy(out,o->v.string,strlen(o->v.string)+1);return true;
 }
-static bool settings(struct uci_context *ctx,struct uci_section *s,struct nv_local_settings *out){
+static bool uplink_settings(struct uci_context *ctx,struct uci_package *pkg,struct uci_section *main,struct nv_uplink_config *out){
+    struct nv_uplink_config c={0};
+    if(!flag(ctx,main,"uplink_scopes_enabled",false,&c.enabled))return false;
+    // Inactive saved mappings are ignored in intentional legacy mode.
+    // Re-enabling validates every configured section, including down links.
+    if(c.enabled){
+        struct uci_element *e;
+        uci_foreach_element(&pkg->sections,e){
+            struct uci_section *s=uci_to_section(e);
+            if(strcmp(s->type,"uplink"))continue;
+            if(c.count>=NV_UPLINK_MAX)return false;
+            struct nv_uplink_scope *row=&c.scopes[c.count++];
+            if(!local_text(ctx,s,"interface",row->interface,sizeof row->interface)||
+               !local_text(ctx,s,"scope_id",row->id,sizeof row->id))return false;
+        }
+    }
+    if(!nv_uplink_config_valid(&c))return false;
+    *out=c;return true;
+}
+static bool settings(struct uci_context *ctx,struct uci_package *pkg,struct uci_section *s,struct nv_local_settings *out){
     struct nv_local_settings v={0};
     bool logs=false,diagnostics=false,remote=false;
     char protocol[8];
@@ -148,7 +167,7 @@ static bool settings(struct uci_context *ctx,struct uci_section *s,struct nv_loc
        !local_text(ctx,s,"probe_ipv6",v.probes.ipv6,sizeof v.probes.ipv6))return false;
     if(!v.probes.ipv4[0])memcpy(v.probes.ipv4,"1.1.1.1",8);
     if(!v.probes.ipv6[0])memcpy(v.probes.ipv6,"2606:4700:4700::1111",21);
-    if(!nv_probe_config_valid(&v.probes))return false;
+    if(!nv_probe_config_valid(&v.probes)||!uplink_settings(ctx,pkg,s,&v.uplinks))return false;
     if(protocol[0]&&strcmp(protocol,"1")&&strcmp(protocol,"2"))return false;
     v.protocol_v2=!strcmp(protocol,"2");
     if(v.enabled&&(!v.protocol_v2||!nv_origin_valid(v.origin)||!nv_uuid(v.device)))return false;
@@ -176,7 +195,7 @@ bool nv_load_settings(const char *dir,struct nv_local_settings *out){
     struct uci_package *pkg=NULL;bool ok=false;
     if(load_committed(ctx,dir,"nicx-telemetry",&pkg)){
         struct uci_section *s=uci_lookup_section(ctx,pkg,"main");
-        ok=s&&!strcmp(s->type,"telemetry")&&settings(ctx,s,out);
+        ok=s&&!strcmp(s->type,"telemetry")&&settings(ctx,pkg,s,out);
     }
     uci_free_context(ctx);return ok;
 }
@@ -187,7 +206,7 @@ bool nv_load_configuration(const char *dir,struct nv_configuration *out){
     struct nv_configuration v={0};
     if(load_committed(ctx,dir,"nicx-telemetry",&pkg)){
         struct uci_section *s=uci_lookup_section(ctx,pkg,"main");
-        ok=s&&!strcmp(s->type,"telemetry")&&settings(ctx,s,&v.local)&&!parse_policies(ctx,s,v.policies);
+        ok=s&&!strcmp(s->type,"telemetry")&&settings(ctx,pkg,s,&v.local)&&!parse_policies(ctx,s,v.policies);
     }
     if(ok)*out=v;
     uci_free_context(ctx);return ok;

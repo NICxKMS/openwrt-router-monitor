@@ -25,13 +25,17 @@ import gzip
 (proc / "nf_conntrack_max").write_text("65536\n")
 streams = ("cpu", "memory", "traffic", "pressure", "temperature", "connectivity", "wifi", "sqm", "cake_tins",
            "process_cpu", "process_memory", "conntrack", "routing", "services", "hardware", "filesystem", "agent_health")
-def config(enabled=True, sample=10, origin="https://fixture.invalid", active_streams=("cpu", "memory", "temperature", "conntrack", "filesystem", "agent_health"), adaptive=True):
+def config(enabled=True, sample=10, origin="https://fixture.invalid", active_streams=("cpu", "memory", "temperature", "conntrack", "filesystem", "agent_health"), adaptive=True, uplinks=None):
     lines = ["config telemetry 'main'", " option protocol_version '2'", f" option enabled '{int(enabled)}'",
              f" option endpoint '{origin}'", " option device_id '12345678-1234-4123-8123-123456789abc'",
              " option logs_enabled '0'", " option diagnostics_enabled '0'", " option v2_remote_diagnostics '0'",
              f" option v2_memory_sample '{sample}'", f" option adaptive_sampling '{int(adaptive)}'"]
     for stream in streams:
         lines.append(f" option v2_{stream}_enabled '{int(stream in active_streams)}'")
+    if uplinks is not None:
+        lines += [" option uplink_scopes_enabled '1'", " option v2_traffic_sample '5'", " option v2_traffic_publish '15'"]
+        for i, (interface, scope_id) in enumerate(uplinks):
+            lines += [f"config uplink 'scope{i}'", f" option interface '{interface}'", f" option scope_id '{scope_id}'"]
     tmp = root / "config" / "new"
     tmp.write_text("\n".join(lines) + "\n")
     os.replace(tmp, root / "config" / "nicx-telemetry")
@@ -60,8 +64,33 @@ def wait_for(p, predicate):
             pass
         time.sleep(.03)
     raise AssertionError(("status deadline", status_path.read_text() if status_path.exists() else "missing"))
-def launch():
-    return subprocess.Popen([*sys.argv[1:], str(root)], stdin=subprocess.DEVNULL)
+def launch(helper=None):
+    args = [*sys.argv[1:], str(root)]
+    if helper is not None:
+        args += ["/no-fixture-http", str(helper)]
+    return subprocess.Popen(args, stdin=subprocess.DEVNULL)
+
+def traffic_rows():
+    records = {}
+    for file in (root/"state/native-v2/active/spool").glob("i03-*"):
+        try:
+            raw=file.read_bytes()
+        except FileNotFoundError:
+            continue
+        row=json.loads(raw)
+        records[row["seq"]]=(row,raw)
+    return records
+
+def wait_traffic(predicate, seconds=9):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        assert p.poll() is None
+        rows=traffic_rows()
+        result=predicate(rows)
+        if result:
+            return result
+        time.sleep(.04)
+    raise AssertionError(("traffic fixture deadline", traffic_rows()))
 p = None
 try:
     config()
@@ -134,6 +163,48 @@ try:
     print("PASS stopped native queue exact count, monotonic age and allocated item pages")
     print("PASS independent PSI safety with memory/pressure streams disabled, withheld optional work, core attempt provenance and opt-out")
     print("PASS native daemon offline status, shared service lock, atomic reload, invalid config, graceful stop, same-producer restart and endpoint fencing")
+    # Actual daemon loads committed UCI and launches its own child.
+    # Keep this fixture offline; source-shaped child replies are synthetic.
+    (root/"state").rename(root/"state-psi")
+    import shlex
+    helper=root/"traffic-helper"
+    helper.write_text("#!/bin/sh\nexec "+shlex.join(sys.argv[1:])+' "$@"\n')
+    helper.chmod(0o700)
+    old_id="uplink:"+"1"*32
+    other_id="uplink:"+"2"*32
+    replacement_id="uplink:"+"3"*32
+    initial=[("wan",old_id),("backup_1",other_id)]
+    config(active_streams=("traffic",),adaptive=False,uplinks=initial)
+    p=launch(helper)
+    wait_for(p,lambda x:x["running"])
+    first=wait_traffic(lambda rows:rows if len(rows)>=2 else None,12)
+    row1,row2=[first[i][0] for i in sorted(first)[:2]]
+    assert row1["detail"]["uplink_scope_ids"]==[old_id,other_id] and row1["interval_start_ms"] is None
+    assert row2["interval_start_ms"]==row1["source_ms"]
+    elapsed=row2["source_ms"]-row1["source_ms"]
+    assert row2["values"]=={"rx_bytes_delta":str(elapsed*2),"tx_bytes_delta":str(elapsed*4)}
+    config(active_streams=("traffic",),adaptive=False,uplinks=[("wan",old_id),("backup_1",old_id)])
+    p.send_signal(signal.SIGHUP)
+    wait_for(p,lambda x:x["last_error"]=="configuration_invalid")
+    prior=wait_traffic(lambda rows:rows if len(rows)>=3 else None)
+    assert all(r[0]["detail"]["uplink_scope_ids"]==[old_id,other_id] for r in prior.values())
+    config(active_streams=("traffic",),adaptive=False,uplinks=[("wan",replacement_id),("backup_1",other_id)])
+    p.send_signal(signal.SIGHUP)
+    new=wait_traffic(lambda rows:next((r[0] for r in rows.values() if r[0]["detail"].get("uplink_scope_ids")==[replacement_id,other_id]),None))
+    assert new["interval_start_ms"] is None and new["values"]=={"rx_bytes_delta":None,"tx_bytes_delta":None}
+    for seq,(_,raw) in prior.items():
+        assert traffic_rows()[seq][1]==raw
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=5)==0
+    verify_stopped_queue()
+    last=max(traffic_rows())
+    p=launch(helper)
+    restarted=wait_traffic(lambda rows:next((r[0] for k,r in sorted(rows.items()) if k>last),None),12)
+    assert restarted["detail"]["uplink_scope_ids"]==[replacement_id,other_id] and restarted["interval_start_ms"] is None
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=5)==0
+    verify_stopped_queue()
+    print("PASS actual native daemon invalid UCI reload retains mapping, explicit successor scope resets baseline, old journal bytes retained and restart baseline")
 finally:
     if p is not None and p.poll() is None:
         p.kill()

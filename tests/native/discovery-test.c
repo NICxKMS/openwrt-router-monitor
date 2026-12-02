@@ -17,10 +17,13 @@ static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_
     (void)method;(void)msg;
     struct blob_buf b={0};blob_buf_init(&b,0);
     bool usb=!strcmp(obj->name,"network.interface.usbwan");
+    bool extra1=!strcmp(obj->name,"network.interface.backup_1");
+    bool extra2=!strcmp(obj->name,"network.interface.backup_2");
+    bool alias=!strcmp(obj->name,"network.interface.backup_alias");
     blobmsg_add_u8(&b,"up",1);
-    const char *device=usb?"usb0":"eth0";
+    const char *device=extra1||alias?"eth2":extra2?"eth3":usb?"usb0":"eth0";
     // On second WAN query, netifd changed its mapping during the sweep.
-    if(!usb&&++calls>=2&&!stable)device="eth1";
+    if(!usb&&!extra1&&!extra2&&!alias&&++calls>=2&&!stable)device="eth1";
     blobmsg_add_string(&b,"l3_device",device);
     blobmsg_add_string(&b,"private_fixture","192.0.2.55");
     ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
@@ -66,13 +69,16 @@ static const struct ubus_method methods[]={UBUS_METHOD_NOARG("status",handler)};
 static struct ubus_object_type type=UBUS_OBJECT_TYPE("fixture",methods);
 static struct ubus_object wan={.name="network.interface.wan",.type=&type,.methods=methods,.n_methods=1};
 static struct ubus_object usb={.name="network.interface.usbwan",.type=&type,.methods=methods,.n_methods=1};
+static struct ubus_object extra1={.name="network.interface.backup_1",.type=&type,.methods=methods,.n_methods=1};
+static struct ubus_object extra2={.name="network.interface.backup_2",.type=&type,.methods=methods,.n_methods=1};
+static struct ubus_object alias={.name="network.interface.backup_alias",.type=&type,.methods=methods,.n_methods=1};
 int main(int argc,char **argv){
     assert(argc==4);
     if(!strcmp(argv[1],"server")||!strcmp(argv[1],"stable-server")){
         stable=!strcmp(argv[1],"stable-server");
         assert(!uloop_init());
         struct ubus_context *ctx=ubus_connect(argv[2]);assert(ctx);
-        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));ubus_add_uloop(ctx);
+        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&extra1)&&!ubus_add_object(ctx,&extra2)&&!ubus_add_object(ctx,&alias)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));ubus_add_uloop(ctx);
         int f=open(argv[3],O_WRONLY|O_CREAT|O_EXCL,0600);assert(f>=0&&!close(f));
         uloop_run();ubus_free(ctx);uloop_done();return 0;
     }
@@ -82,6 +88,21 @@ int main(int argc,char **argv){
     assert(nv_discover_links(argv[2],net,&links)&&!links.discovery_complete&&links.count==1);
     assert(links.rows[0].role==NV_USBWAN&&!strcmp(links.rows[0].name,"usb0")&&links.rows[0].rx==9007199254740993ULL);
     assert(links.source_ms>0);
+    struct nv_uplink_config scopes={.enabled=true,.count=4};
+    const char *const logical[]={"backup_1","backup_alias","backup_2","missing"};
+    for(unsigned i=0;i<4;i++){
+        strcpy(scopes.scopes[i].interface,logical[i]);
+        assert(snprintf(scopes.scopes[i].id,sizeof scopes.scopes[i].id,"uplink:%032u",i+1)==39);
+    }
+    assert(nv_discover_scoped_links(argv[2],net,&scopes,&links));
+    assert(links.uplinks.count==4&&!links.discovery_complete&&links.count==1);
+    assert(links.rows[0].role==NV_UPLINK2&&!strcmp(links.rows[0].name,"eth3"));
+    assert(nv_discover_scoped_links("/no-such-fixture-ubus",net,&scopes,&links));
+    assert(links.uplinks.count==4&&!links.discovery_complete&&!links.count);
+    scopes.count=0;
+    assert(nv_discover_scoped_links(argv[2],net,&scopes,&links));
+    assert(links.uplinks.enabled&&!links.uplinks.count&&!links.count);
+    puts("PASS dynamic private ubus alias refusal, missing scope, unavailable bus and explicit empty membership");
     struct nv_service_roots roots;
     assert(nv_service_roots(argv[2],net,&roots)&&roots.count==1&&roots.row[0].pid==42&&!strcmp(roots.row[0].name,"dnsmasq")&&roots.row[0].start==7);
     struct nv_mem_capture mem;

@@ -273,6 +273,7 @@ static void reload(struct uloop_signal *sig){
        (d->cfg.local.adguard_enabled!=next.local.adguard_enabled||d->cfg.local.adguard_port!=next.local.adguard_port)){
         if(!nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job)){stop(d,true);return;}
     }
+    if(!nv_driver_set_uplinks(&d->driver,&next.local.uplinks)){stop(d,true);return;}
     d->driver.src.adguard_enabled=next.local.adguard_enabled;
     d->driver.src.adguard_port=next.local.adguard_port;
     d->driver.src.probes=next.local.probes;
@@ -323,7 +324,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     struct nv_driver_sources src={.proc=dir(p->proc),.zone=dir(p->zone),.netfilter=dir(p->netfilter),
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
         .proc_path=p->proc,.helper=p->capture_helper,.credentials=p->credentials,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
-        .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes,
+        .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes,.uplinks=d.cfg.local.uplinks,
         .adguard_enabled=d.cfg.local.adguard_enabled,.adguard_port=d.cfg.local.adguard_port,
         .pressure_enter=pressure_enter,.pressure_arg=&d};
     (void)nv_load_offload(p->config,&src.offload);

@@ -20,6 +20,7 @@ struct nv_driver_sources {
     bool adaptive_sampling,adguard_enabled;
     unsigned adguard_port;
     struct nv_probe_config probes;
+    struct nv_uplink_config uplinks;
     bool (*pressure_enter)(void *arg);
     void *pressure_arg;
 };
@@ -58,6 +59,7 @@ bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
     const struct nv_driver_sources *sources);
 bool nv_driver_guard(struct nv_driver *d,uint64_t now);
 bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_COUNT],struct nv_offload offload);
+bool nv_driver_set_uplinks(struct nv_driver *d,const struct nv_uplink_config *config);
 /* Caller can invoke for heartbeat/send pacing; leaves an existing body
  * unchanged. Does not send network requests. */
 bool nv_driver_seal(struct nv_driver *d,bool heartbeat,unsigned limit);

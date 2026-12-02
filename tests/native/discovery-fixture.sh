@@ -25,9 +25,9 @@ mkdir "$t/acl" "$t/net" "$t/lib"
 # Do not modify the signed runtime root or use staged libraries to test
 # the collector. Only ubusd's extra dependency is copied.
 cp "$NICX_TARGET_UBUSD_LIBDIR/libblobmsg_json.so.20261103" "$t/lib/"
-for n in eth0 usb0;do
+for n in eth0 usb0 eth2 eth3;do
   mkdir -p "$t/net/$n/statistics"
-  [[ $n == eth0 ]] && id=1 || id=2
+  case $n in eth0)id=1;;usb0)id=2;;eth2)id=3;;eth3)id=4;;esac
   printf '%s\n' "$id" > "$t/net/$n/ifindex"
   printf '%s\n' "$id" > "$t/net/$n/iflink"
   printf '0\n' > "$t/net/$n/carrier_changes"

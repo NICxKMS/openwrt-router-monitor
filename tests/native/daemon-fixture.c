@@ -16,6 +16,29 @@
 /* Test-only source-shaped replies. The production driver, wire builder,
  * journals, child supervision and HTTPS helper remain unmodified. */
 static int fixture_capture(int argc,char **argv){
+    // Test-only source-shaped traffic helper for the actual daemon HUP
+    // configuration boundary. Real netifd discovery is tested separately.
+    if(argc>=4&&!strcmp(argv[1],"traffic")){
+        struct nv_links links={0};
+        if(argc>4){
+            assert(argc>=5&&argc<=5+2*NV_UPLINK_MAX&&!strcmp(argv[4],"--scopes")&&!( (argc-5)%2));
+            links.uplinks.enabled=true;links.uplinks.count=(size_t)(argc-5)/2;
+            for(size_t i=0;i<links.uplinks.count;i++){
+                struct nv_uplink_scope *row=&links.uplinks.scopes[i];
+                assert(strlen(argv[5+2*i])<sizeof row->interface&&strlen(argv[6+2*i])<sizeof row->id);
+                strcpy(row->interface,argv[5+2*i]);strcpy(row->id,argv[6+2*i]);
+            }
+            assert(nv_uplink_config_valid(&links.uplinks));
+        }
+        assert(nv_boot_ms(&links.source_ms));
+        links.count=links.uplinks.count;links.discovery_complete=true;
+        for(size_t i=0;i<links.count;i++){
+            struct nv_link *row=&links.rows[i];row->role=(enum nv_role)(NV_UPLINK0+i);row->ifindex=(uint32_t)i+1;
+            int n=snprintf(row->name,sizeof row->name,"fixture%zu",i);assert(n>0&&(size_t)n<sizeof row->name);
+            row->rx=links.source_ms;row->tx=links.source_ms*2;
+        }
+        assert(fwrite(&links,sizeof links,1,stdout)==1&&!fflush(stdout));return 0;
+    }
     if(argc==6&&!strcmp(argv[1],"process-memory")){
         struct nv_memory_reply *r=calloc(1,sizeof *r);assert(r);
         r->memory.available=true;r->memory.count=r->memory.observed=NV_MEM_TASKS;

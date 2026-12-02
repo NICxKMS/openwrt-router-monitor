@@ -45,6 +45,10 @@ wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
+uplink_core_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/uplink-core-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${uplink_core_sources[@]}" "${json_libs[@]}" -lm -o "$out/uplink-core"
+"$out/uplink-core" > "$out/uplink-core.jsonl"
+node --import tsx "$tests/uplink-wire-validate.mts" < "$out/uplink-core.jsonl"
 core_oracle_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/core-oracle.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${core_oracle_sources[@]}" "${json_libs[@]}" -lm -o "$out/core-oracle"
 python3 "$tests/core-oracle.py" "$repo" "$out/core-oracle" > "$out/core-oracle.jsonl"
@@ -315,6 +319,9 @@ if [[ ${1:-} == --target ]]; then
     "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/traffic-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/traffic-driver-target"
     bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/traffic-driver-target" "$out/helper-target" > "$out/traffic-driver-target.jsonl"
     node --import tsx "$tests/traffic-driver-validate.mts" < "$out/traffic-driver-target.jsonl"
+    "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/uplink-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/uplink-driver-target"
+    bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/uplink-driver-target" "$out/helper-target" > "$out/uplink-driver-target.jsonl"
+    node --import tsx "$tests/uplink-wire-validate.mts" --driver < "$out/uplink-driver-target.jsonl"
   fi
 
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_HTTP_FIXTURE "${http_sources[@]}" -lcurl -lz -o "$out/http-helper-target"
@@ -393,6 +400,11 @@ PY
   timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/config-fault-test.c" -luci -lm -o "$out/config-fault-target"
   "${em[@]}" "$out/config-fault-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/uplink-config-test.c" -luci -lm -o "$out/uplink-config-target"
+  "${em[@]}" "$out/uplink-config-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${uplink_core_sources[@]}" -ljson-c -lm -o "$out/uplink-core-target"
+  "${em[@]}" "$out/uplink-core-target" > "$out/uplink-core-target.jsonl"
+  node --import tsx "$tests/uplink-wire-validate.mts" < "$out/uplink-core-target.jsonl"
 else
   if [[ $# != 0 ]]; then echo 'Usage: run.sh [--target]' >&2; exit 2; fi
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule"
