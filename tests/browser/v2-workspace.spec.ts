@@ -35,7 +35,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
- const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
+ const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
  const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
@@ -135,11 +135,16 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  });
  await page.route('**/api/v2/**',async route=>{
   const r=route.request(),url=new URL(r.url()),path=url.pathname;let data:unknown={ok:true};
-  if(path.endsWith('/monthly-usage')){
+  if(path.endsWith('/billing-scopes')){
+   catalogReads++;expect(url.searchParams.get('limit')).toBe('100');expect(url.searchParams.get('after')).toBeNull();
+   const row=(scope:string,configured:boolean)=>({scope,first_received_at:now,configured,policy_revision:'3',policy_scope:scope,start_day:25,timezone:'UTC',quota_gb:75,policy_effective_at:now});
+   data={device_id:device,observed_at:now,reported_membership:{producer_key:producerB,source_ms:10000,effective_at:now,scope_ids:[opaqueScope]},scopes:[row(opaqueScope,true),row(retainedScope,false)],next:null,has_more:false};
+  }else if(path.endsWith('/monthly-usage')){
    usageReads++;
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
+   if(url.searchParams.get('scope')===retainedScope)data={...data as object,policy_scope:retainedScope,policy_revision:'3',timezone:'UTC',billing_start_day:25,quota_gb:75,current:{...totals,rx_bytes_exact:maxCounter,tx_bytes_exact:'0'}};
   }else if(path.endsWith('/daily-usage')){
    dailyReads++;
    const from=url.searchParams.get('from')!,to=url.searchParams.get('to')!,scope=url.searchParams.get('scope')!,timezone=url.searchParams.get('timezone')!;
@@ -485,6 +490,23 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(usageExport.records[1].period).toBe('previous');
  expect(usageReads).toBe(beforeUsageExport);
  await audit(page,'Usage');
+ expect(catalogReads).toBe(0);
+ await page.getByRole('button',{name:'Browse retained uplink identities'}).click();
+ await expect(page.getByText('Not in last reported topology (retained)',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'View ledger '+retainedScope}).click();
+ await expect(page.getByText('ISP quota: 75 GB',{exact:true})).toBeVisible();
+ await expect(page.getByText(maxCounter+' B (exact)',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Traffic scope')).toHaveValue(retainedScope);
+ await audit(page,'Arbitrary retained uplink catalog');
+ expect(catalogReads).toBe(1);
+ const opaqueFile=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Export usage JSON'}).click();
+ const opaqueExport=JSON.parse(await readFile((await (await opaqueFile).path())!,'utf8'));
+ expect(opaqueExport.scope.metadata).toMatchObject({scope:retainedScope,policy_revision:'3',calendar_timezone:'UTC'});
+ expect(opaqueExport.records[0]).toMatchObject({rx_bytes_exact:maxCounter,tx_bytes_exact:'0'});
+ await page.getByRole('button',{name:'Hide retained uplink identities'}).click();
+ await page.getByLabel('Traffic scope').selectOption('usbwan');
+ await expect(page.getByText('2.0 h',{exact:true})).toBeVisible();
  expect(dailyReads).toBe(0);
  await page.getByRole('button',{name:'Show daily usage'}).click();
  await expect(page.getByText(maxCounter+' B',{exact:true})).toBeVisible();

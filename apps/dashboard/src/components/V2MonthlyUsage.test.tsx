@@ -138,3 +138,49 @@ it('edits only the selected uplink, clears old navigation on switching and shows
  fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
  await waitFor(()=>expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/'+device+'/billing-policy',{expected_revision:'3',scope:'usbwan',start_day:26,timezone:'Asia/Kolkata',quota_gb:75},'PUT'));
 });
+
+const scopeA='uplink:'+ 'a'.repeat(32),scopeB='uplink:'+ 'b'.repeat(32),scopeC='uplink:'+ 'c'.repeat(32),at='2026-12-01T00:00:00Z';
+const entry=(scope:string,configured:boolean|null)=>({scope,first_received_at:at,configured,policy_revision:'3',policy_scope:scope,start_day:25,timezone:'UTC',quota_gb:75,policy_effective_at:at});
+const catalog=(after:string|null=null)=>({device_id:device,observed_at:at,reported_membership:{producer_key:'2',source_ms:1000,effective_at:at,scope_ids:[scopeA]},scopes:after?[entry(scopeC,false)]:[entry(scopeA,true),entry(scopeB,false)],next:after?null:scopeB,has_more:!after});
+it('discovers arbitrary retained scopes lazily, pages without accumulating and preserves independent exact ledgers',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const p=new URLSearchParams(path.split('?')[1]),scope=p.get('scope')??'combined';
+  if(path.includes('/billing-scopes?'))return catalog(p.get('after'));
+  return {...summary('calendar_month'),scope,policy_scope:scope,policy_revision:scope==='combined'?'1':'3',timezone:scope==='combined'?'Asia/Kolkata':'UTC',current:{...usage,rx_bytes_exact:scope==='combined'?null:'18446744073709551615',tx_bytes_exact:scope==='combined'?null:'0'}};
+ });
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText(/2026-11-01 → 2026-12-01/);
+ expect(vi.mocked(ownerApi).mock.calls.some(c=>c[0].includes('billing-scopes'))).toBe(false);
+ fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
+ await screen.findByText(scopeA,{exact:true});
+ expect(screen.getByText('Not in last reported topology (retained)')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'View ledger '+scopeB}));
+ await screen.findByText('18446744073709551615 B (exact)');
+ expect((screen.getByLabelText('Traffic scope') as HTMLSelectElement).value).toBe(scopeB);
+ fireEvent.click(screen.getByRole('button',{name:'Next identities'}));
+ await screen.findByText(scopeC,{exact:true});
+ expect(screen.queryByRole('button',{name:'View ledger '+scopeA})).toBeNull();
+ expect((screen.getByLabelText('Traffic scope') as HTMLSelectElement).value).toBe(scopeB);
+ fireEvent.click(screen.getByRole('button',{name:'Export usage JSON'}));
+ expect(vi.mocked(downloadV2Export).mock.calls[0][0]).toMatchObject({metadata:{scope:scopeB,policy_revision:'3',calendar_timezone:'UTC'}});
+ expect(vi.mocked(downloadV2Export).mock.calls[0][1][0]).toMatchObject({rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0'});
+ fireEvent.click(screen.getByRole('button',{name:'View ledger '+scopeC}));
+ await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain(scopeC.replace(':','%3A')));
+});
+it('rejects a wrong-device catalog and an out-of-order continuation',async()=>{
+ let wrong=true;
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  if(path.includes('/billing-scopes?'))return wrong?{...catalog(),device_id:'00000000-0000-4000-8000-000000000002'}:catalog();
+  return summary('calendar_month');
+ });
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText(/2026-11-01 → 2026-12-01/);
+ fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
+ await screen.findByText('Unexpected billing catalog device or continuation');
+ expect(screen.queryByRole('button',{name:'View ledger '+scopeA})).toBeNull();
+ wrong=false;fireEvent.click(screen.getByRole('button',{name:'Refresh identities'}));
+ await screen.findByRole('button',{name:'View ledger '+scopeA});
+ fireEvent.click(screen.getByRole('button',{name:'Next identities'}));
+ await screen.findByText('Unexpected billing catalog device or continuation');
+ expect(screen.queryByRole('button',{name:'View ledger '+scopeA})).toBeNull();
+});
