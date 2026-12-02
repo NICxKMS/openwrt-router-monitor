@@ -1,6 +1,6 @@
 /* Matched production browser workload. All external endpoints are fixtures.
  * Measures local interaction time, response body bytes and request counts,
- * not real cloud egress. Run under exclusive tree/browser/build locks. */
+ * not real cloud egress. Run under exclusive tree/browser/build locks for final acceptance; preliminary current-only runs can use a hashed private build under shared tree and resource locks. */
 const {chromium}=require('@playwright/test');
 const fs=require('node:fs');
 const path=require('node:path');
@@ -29,6 +29,8 @@ async function run(browser,root){
  const {server,files,url}=await serve(path.resolve(root));
  const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
  const page=await context.newPage(),errors=[],counts={};
+ page.setDefaultTimeout(15000);
+ let currentOverviewReads=0,legacyLiveReads=0;
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:stamp.toISOString()};
  const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',iat:+stamp/1000,exp:+stamp/1000+86400})).toString('base64url'),'fixture-signature'].join('.');
  let revision=1;
@@ -49,7 +51,18 @@ async function run(browser,root){
    if(p.endsWith('/token'))return response('auth',route,{access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
    if(p.endsWith('/user'))return response('auth',route,user);
    if(p.endsWith('/devices'))return response('devices',route,[{id,name:'V2 fixture router'}]);
+   if(p.endsWith('/rpc/owner_overview')){
+    currentOverviewReads++;
+    assert.deepEqual(route.request().postDataJSON(),{p_device:id});
+    const now=new Date(+stamp+(revision-1)*60000).toISOString(),producer='9007199254740993';
+    const values={cpu:{cpu_pct:25+revision%20,load1:1.2},memory:{mem_total_kb:444272,mem_available_kb:150000},traffic:{rx_bytes_delta:'123456789',tx_bytes_delta:'123456'},temperature:{temp_c:45}};
+    const selective={pressure:{psi_some_avg10:0,psi_full_avg10:null},connectivity:{ipv4_reachable:true,ipv4_latency_ms:22},sqm:{cake_peak_delay_ms:3,cake_avg_delay_ms:1},agent_health:{queue_allocated_kb:16,queue_record_count:0,queue_oldest_age_ms:null,adaptive_active:false,local_loss_count:0,skipped_slots:0,server_rejected_count:0}};
+    const summary=Object.fromEntries(streamNames.map(stream=>[stream,{revision:String(revision),producer_key:producer,source_ms:revision*60000,interval_start_ms:revision*60000-10000,policy_revision:1,effective_at:now,status:1,clock_quality:2,values:values[stream]??null,selective:selective[stream]??null}]));
+    const streams=Object.fromEntries(streamNames.map(stream=>[stream,{publish_ms:60000,sample_ms:10000,points:0}]));
+    return response('live',route,{device_id:id,observed_at:now,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:producer,last_active_receipt_at:now,registered_at:stamp.toISOString(),summary},cadence:{revision:1,streams},router_timezone:{zone:'UTC',producer_key:producer,source_ms:1000,effective_at:stamp.toISOString()},maintenance:{status:'current',last_run_at:now,gap_started_at:null,gap_detected_at:null}});
+   }
    if(p.endsWith('/device_live')){
+    legacyLiveReads++;
     const values={cpu:{cpu_pct:25+revision%20,load1:1.2},memory:{mem_total_kb:444272,mem_available_kb:150000},traffic:{rx_bytes_delta:'123456789',tx_bytes_delta:'123456'},temperature:{temp_c:45}};
     const summary=Object.fromEntries(streamNames.map(stream=>[stream,{revision:String(revision),source_ms:revision*60000,effective_at:stamp.toISOString(),status:1,clock_quality:2,values:values[stream]??null}]));
     return response('live',route,{structure_revision:1,last_active_receipt_at:stamp.toISOString(),summary});
@@ -63,7 +76,7 @@ async function run(browser,root){
    if(p.endsWith('/rpc/rollup_history')){
     const a=route.request().postDataJSON(),start=Date.parse(a.p_from);
     const rows=Array.from({length:48},(_,i)=>({bucket:new Date(start+i*3600000).toISOString(),bucket_end:new Date(start+(i+1)*3600000).toISOString(),mean:i%100,min:0,max:100,count:360,sample_count:360,valid_status_count:350,secondary_mean:1,secondary_count:360,cpu_interval_mean:i%100,cpu_window_ms:3600000}));
-    return response('hour',route,{reset_required:false,revision:String(revision),retention_epoch:'0',rows:a.p_since?[]:rows});
+    return response('hour',route,{reset_required:false,revision:String(revision),retention_epoch:'0',generation:'1',rollup_epoch:'0',retention_floor:'2026-10-31T00:00:00Z',rows:a.p_since?[]:rows});
    }
    throw new Error('Unexpected fixture read '+p);
   });
@@ -107,7 +120,7 @@ async function run(browser,root){
   await page.clock.fastForward(180000);
   assert.equal(readCount('live'),paused);
   assert.equal(readCount('devices'),pausedInventory);
-  const manualLive=page.waitForResponse(r=>r.url().includes('/device_live'));
+  const manualLive=page.waitForResponse(r=>r.url().includes('/device_live')||r.url().includes('/rpc/owner_overview'));
   const manualInventory=page.waitForResponse(r=>r.url().includes('/devices'));
   await page.getByRole('button',{name:'Refresh',exact:true}).click();
   await Promise.all([manualLive,manualInventory]);
@@ -115,19 +128,30 @@ async function run(browser,root){
   assert.equal(readCount('devices'),pausedInventory+1);
   assert.deepEqual(errors,[]);
   const assets=list=>list.reduce((n,f)=>n+(files.get(f)||0),0);
-  return {overview_ms:+overview_ms.toFixed(2),chart_ms:+chart_ms.toFixed(2),metric_switch:stats(durations),metric_switch_samples:durations,overview_assets_raw_bytes:assets(initialFiles),overview_and_chart_assets_raw_bytes:assets(chartFiles),initial_files:initialFiles,chart_files:chartFiles,ten_visible_minutes:poll,responses:counts};
+  return {overview_ms:+overview_ms.toFixed(2),chart_ms:+chart_ms.toFixed(2),metric_switch:stats(durations),metric_switch_samples:durations,overview_assets_raw_bytes:assets(initialFiles),overview_and_chart_assets_raw_bytes:assets(chartFiles),initial_files:initialFiles,chart_files:chartFiles,ten_visible_minutes:poll,overview_api:{current:currentOverviewReads,legacy:legacyLiveReads},responses:counts};
  }finally{await context.close();await new Promise(resolve=>server.close(resolve));}
 }
 (async()=>{
  const browser=await chromium.launch({headless:true,executablePath:process.env.NICX_CHROMIUM_PATH||undefined});
  try{
-  const pairs={baseline:[],candidate:[]};
-  for(let i=0;i<3;i++)for(const variant of i%2?['candidate','baseline']:['baseline','candidate']){
-   pairs[variant].push(await run(browser,process.argv[variant==='baseline'?2:3]));
-  }
-  for(const x of pairs.baseline)assert.equal(x.ten_visible_minutes.devices,10);
-  for(const x of pairs.candidate)assert.ok(x.ten_visible_minutes.devices<=1);
   const summary=rows=>({...rows[0],overview_ms:stats(rows.map(x=>x.overview_ms)).median_ms,chart_ms:stats(rows.map(x=>x.chart_ms)).median_ms,metric_switch:stats(rows.flatMap(x=>x.metric_switch_samples))});
-  console.log(JSON.stringify({baseline:summary(pairs.baseline),candidate:summary(pairs.candidate),pairs,scope:'production localhost, three matched alternating runs of synthetic 360-row history; body bytes only; no hosted or real-router evidence'}));
+  if(process.argv[2]==='--single'){
+   assert.ok(process.argv[3],'usage: --single <production dist>');
+   const runs=[];
+   for(let i=0;i<3;i++){
+    const x=await run(browser,process.argv[3]);assert.equal(x.overview_api.legacy,0);assert.ok(x.overview_api.current>=12);
+    assert.ok(x.ten_visible_minutes.devices<=1);runs.push(x);
+   }
+   console.log(JSON.stringify({candidate:summary(runs),runs,scope:'current production localhost, three independent synthetic 360-row runs; no matched baseline or real hosted/router measurement'}));
+  }else{
+   assert.ok(process.argv[2]&&process.argv[3],'usage: <historical baseline dist> <candidate dist>');
+   const pairs={baseline:[],candidate:[]};
+   for(let i=0;i<3;i++)for(const variant of i%2?['candidate','baseline']:['baseline','candidate']){
+    pairs[variant].push(await run(browser,process.argv[variant==='baseline'?2:3]));
+   }
+   for(const x of pairs.baseline)assert.equal(x.ten_visible_minutes.devices,10);
+   for(const x of pairs.candidate)assert.ok(x.ten_visible_minutes.devices<=1);
+   console.log(JSON.stringify({baseline:summary(pairs.baseline),candidate:summary(pairs.candidate),pairs,scope:'production localhost, three matched alternating runs of synthetic 360-row history; body bytes only; no hosted or real-router evidence'}));
+  }
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
