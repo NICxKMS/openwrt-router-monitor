@@ -13,6 +13,7 @@ san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1
+sh "$tests/procd-fixture.sh" "$repo/openwrt/nicx-telemetry/files/etc/init.d/nicx-telemetry"
 "$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
 "$cc" "${flags[@]}" "${san[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
 "$out/foundation"

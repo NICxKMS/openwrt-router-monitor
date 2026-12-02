@@ -208,6 +208,15 @@ static void reload(struct uloop_signal *sig){
     }
     if(!next.local.enabled){stop(d,false);return;}
     if(!same_scope(d,&next.local)){stop(d,true);return;}
+    // Seal buffered events under their original policy. Never emit them
+    // when consent was withdrawn or the severity policy changed.
+    uint64_t now;
+    uint32_t current=0;
+    if(!nv_boot_ms(&now)){stop(d,true);return;}
+    if(authorize(d,&current)&&(current&d->upload.allowed&next.local.private_allowed&NV_LOG_MASK)==NV_LOG_MASK&&
+       d->cfg.local.log_severity==next.local.log_severity){
+        if(!nv_log_flush(&d->logs.buffer,&d->scope.spool,d->scope.runtime.state.revision,now)){stop(d,true);return;}
+    }else nv_log_reader_stop(&d->logs);
     struct nv_offload offload={0};(void)nv_load_offload(d->paths->config,&offload);
     if(!nv_driver_reload(&d->driver,next.policies,offload)){
         d->config_error=true;(void)nv_diagnostic_cancel(&d->diagnostic,true);nv_log_reader_stop(&d->logs);(void)nv_upload_kick(&d->upload);(void)status_write(d,true);return;
@@ -220,6 +229,11 @@ static void reload(struct uloop_signal *sig){
     d->driver.src.probes=next.local.probes;
     d->driver.src.adaptive_sampling=next.local.adaptive_sampling;
     if(!next.local.adaptive_sampling)d->driver.governor=(struct nv_governor){0};
+    // Enrollment can create or replace the credential directory while
+    // the service is running. Drop the old descriptor even on failure.
+    int credentials=open(d->paths->credentials,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if(d->credentials>=0)close(d->credentials);
+    d->credentials=credentials;d->upload.credential_dir=credentials;
     d->cfg=next;d->config_error=false;
     if(!cadence(d)||!nv_upload_reload(&d->upload,next.local.private_allowed)||!logs_tick(d)||!status_write(d,true))stop(d,true);
 }

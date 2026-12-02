@@ -66,9 +66,16 @@ try:
     # Duplicate daemon must refuse shared agent lock.
     duplicate = launch()
     assert duplicate.wait(timeout=5) == 1
+    # Replace the credential directory, without creating a network-capable token.
+    (root / "credentials").rename(root / "credentials-old")
+    (root / "credentials").mkdir(mode=0o700)
     config(sample=15)
     p.send_signal(signal.SIGHUP)
     wait_for(p, lambda x: x["policy_revision"] == 2 and x["producer_id"] == producer)
+    fds = [os.readlink(fd) for fd in Path(f"/proc/{p.pid}/fd").iterdir()
+           if fd.is_symlink()]
+    assert str(root / "credentials") in fds
+    assert str(root / "credentials-old") not in fds
     config(sample=15, origin="http://invalid.example")
     p.send_signal(signal.SIGHUP)
     wait_for(p, lambda x: x["last_error"] == "configuration_invalid" and x["policy_revision"] == 2)

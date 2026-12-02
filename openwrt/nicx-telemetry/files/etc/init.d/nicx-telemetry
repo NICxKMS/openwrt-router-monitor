@@ -5,24 +5,47 @@ USE_PROCD=1
 
 start_service() {
     local enabled protocol
-    config_load nicx-telemetry
+    config_load nicx-telemetry || return 1
     config_get_bool enabled main enabled 0
     [ "$enabled" = 1 ] || return 0
-    procd_open_instance
     config_get protocol main protocol_version 1
-    if [ "$protocol" = 2 ];then
-        procd_set_param command /usr/lib/nicx-telemetry/agent-v2.sh
-    else
-        procd_set_param command /usr/lib/nicx-telemetry/agent.sh
-    fi
+    case "$protocol" in
+        2)
+            procd_open_instance native
+            procd_set_param command /usr/lib/nicx-telemetry/nicx-daemon
+            ;;
+        1)
+            procd_open_instance legacy
+            procd_set_param command /usr/lib/nicx-telemetry/agent.sh
+            procd_set_param file /etc/config/nicx-telemetry /etc/nicx-telemetry/token
+            ;;
+        *) return 1 ;;
+    esac
     procd_set_param respawn 3600 10 3
     procd_set_param stdout 0
     procd_set_param stderr 0
     procd_set_param term_timeout 10
     procd_set_param limits core=0
     procd_set_param nice 10
-    procd_set_param file /etc/config/nicx-telemetry /etc/nicx-telemetry/token
     procd_close_instance
 }
 service_triggers() { procd_add_reload_trigger nicx-telemetry; }
-reload_service() { stop;start; }
+reload_service() {
+    local enabled protocol
+    config_load nicx-telemetry || return 1
+    config_get_bool enabled main enabled 0
+    config_get protocol main protocol_version 1
+    [ "$enabled" = 1 ] || { stop; return $?; }
+    case "$protocol" in
+        2)
+            # Preserve the producer, monotonic slots and pending receipt.
+            if procd_running nicx-telemetry native; then
+                procd_send_signal nicx-telemetry native HUP
+                return $?
+            fi
+            ;;
+        1) ;;
+        *) stop; return 1 ;;
+    esac
+    stop && start
+}
