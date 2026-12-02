@@ -2,6 +2,7 @@
 #include "runtime.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <linux/falloc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +98,13 @@ int main(void){
     assert(!unlinkat(d,"scheduler-state.new",AT_REMOVEDIR));
     assert(nv_runtime_complete(&r,&w.jobs[0],false)&&r.state.row[0].failed==2);
     nv_runtime_close(&r);
+    // An oversized allocated extent with unchanged logical bytes is invalid.
+    int extra=openat(d,"scheduler-state",O_RDWR|O_CLOEXEC);assert(extra>=0);
+    off_t page=(off_t)sysconf(_SC_PAGESIZE);assert(page>=4096);
+    assert(!fallocate(extra,FALLOC_FL_KEEP_SIZE,2*page,page));
+    assert(!nv_runtime_open(&r,d,boot,producer,p,91000,false));
+    assert(!fallocate(extra,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,2*page,page)&&!close(extra));
+    assert(nv_runtime_open(&r,d,boot,producer,p,91000,false));nv_runtime_close(&r);
     // One-byte corruption, even if a field would otherwise be valid.
     int fd=openat(d,"scheduler-state",O_RDWR|O_CLOEXEC);assert(fd>=0);
     unsigned char byte;assert(pread(fd,&byte,1,120)==1);

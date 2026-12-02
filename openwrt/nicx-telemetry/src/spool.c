@@ -153,11 +153,15 @@ static bool decode(const struct nv_spool *q,const unsigned char data[INDEX_BYTES
     if(!state_ok(q,&v))return false;
     *s=v;return true;
 }
-static bool read_file(int dir,const char *file,void *data,size_t len,uint32_t expected,bool check){
+static bool file_extent(int fd,size_t page,size_t len){
+    struct stat st;
+    return private_file(fd,&st)&&st.st_size>=0&&(uint64_t)st.st_size==len&&
+        st.st_blocks>=0&&(uint64_t)st.st_blocks<=allocated(page,len)/512u;
+}
+static bool read_file(int dir,size_t page,const char *file,void *data,size_t len,uint32_t expected,bool check){
     int fd=openat(dir,file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
     if(fd<0)return false;
-    struct stat st;
-    bool ok=private_file(fd,&st)&&st.st_size>=0&&(uint64_t)st.st_size==len&&all(fd,data,len,false);
+    bool ok=file_extent(fd,page,len)&&all(fd,data,len,false);
     if(ok&&check)ok=checksum(data,len)==expected;
     close(fd);return ok;
 }
@@ -178,10 +182,10 @@ static bool verify_file(int dir,const char *file,size_t len,uint32_t expected,si
     close(fd);
     return ok&&~crc==expected;
 }
-static bool write_new(int dir,const char *file,const void *data,size_t len){
+static bool write_new(int dir,size_t page,const char *file,const void *data,size_t len){
     int fd=openat(dir,file,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0)return false;
-    bool ok=!fchmod(fd,0600)&&all(fd,(void *)data,len,true);
+    bool ok=!fchmod(fd,0600)&&all(fd,(void *)data,len,true)&&file_extent(fd,page,len);
     if(close(fd))ok=false;
     if(!ok)(void)unlinkat(dir,file,0);
     return ok;
@@ -190,7 +194,7 @@ static bool commit(struct nv_spool *q,const struct nv_spool_state *s){
     if(!ready(q)||!private_dir(q->dirfd)||!state_ok(q,s))return false;
     unsigned char data[INDEX_BYTES];encode(q,s,data);
     if(unlinkat(q->dirfd,INDEX_NEW,0)&&errno!=ENOENT)return false;
-    if(!write_new(q->dirfd,INDEX_NEW,data,sizeof data))return false;
+    if(!write_new(q->dirfd,q->page,INDEX_NEW,data,sizeof data))return false;
     if(renameat(q->dirfd,INDEX_NEW,q->dirfd,INDEX)){
         (void)unlinkat(q->dirfd,INDEX_NEW,0);return false;
     }
@@ -266,7 +270,7 @@ bool nv_spool_open(struct nv_spool *q,int dir,const char *device,const char *boo
     if(q->dirfd<0)return false;
     q->lockfd=openat(q->dirfd,"spool.lock",O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
     struct stat st;
-    if(q->lockfd<0||!private_file(q->lockfd,&st)||flock(q->lockfd,LOCK_EX|LOCK_NB))goto bad;
+    if(q->lockfd<0||!private_file(q->lockfd,&st)||st.st_size||st.st_blocks||flock(q->lockfd,LOCK_EX|LOCK_NB))goto bad;
     memcpy(q->device,device,37);memcpy(q->boot,boot,37);memcpy(q->producer,producer,37);
     if(create){
         // Fresh namespace must not contain old payload, state or pending.
@@ -278,7 +282,7 @@ bool nv_spool_open(struct nv_spool *q,int dir,const char *device,const char *boo
         if(!empty||!commit(q,&q->state))goto bad;
     }else{
         unsigned char data[INDEX_BYTES];
-        if(!read_file(q->dirfd,INDEX,data,sizeof data,0,false)||!decode(q,data,&q->state))goto bad;
+        if(!read_file(q->dirfd,q->page,INDEX,data,sizeof data,0,false)||!decode(q,data,&q->state))goto bad;
     }
     if(!reconcile(q))goto bad;
     return true;
@@ -427,7 +431,7 @@ static enum nv_spool_result put_item(struct nv_spool *q,unsigned code,uint64_t s
         if(!commit(q,&s)||!delete_retired(q,&old))return NV_SPOOL_ERROR;
     }
     char file[32];
-    if(!name(file,code,seq)||!write_new(q->dirfd,file,json,len)){q->poisoned=true;return NV_SPOOL_ERROR;}
+    if(!name(file,code,seq)||!write_new(q->dirfd,q->page,file,json,len)){q->poisoned=true;return NV_SPOOL_ERROR;}
     s.item[s.count++]=(struct nv_spool_item){.code=code,.seq=seq,.revision=revision,.source=source,.due=due,
         .length=(uint32_t)len,.cost=cost,.check=checksum(json,len),.allocated=(uint32_t)bytes};
     s.highwater[code-1]=seq;
@@ -473,6 +477,28 @@ static void pick(struct nv_spool_state *s,size_t i,uint64_t now,unsigned limit,
        counts[a->code-1]>=nv_stream(a->code)->max_points||*cost+a->cost+2>NV_BATCH_BYTES)return;
     a->pinned=true;counts[a->code-1]++;selected[(*n)++]=i;*cost+=a->cost+2;
 }
+/* Stream the immutable envelope directly into the unpublished body.
+ * Until the index rename, recovery regards this file as an orphan.
+ * Never allocate a second 80 KB envelope merely to build the first. */
+static bool append_body(int fd,void *data,size_t n,size_t *len,uint32_t *crc){
+    if(*len>NV_BATCH_BYTES||n>NV_BATCH_BYTES-*len||!all(fd,data,n,true))return false;
+    *crc=checksum_update(*crc,data,n);*len+=n;return true;
+}
+static bool append_item(const struct nv_spool *q,int body,const struct nv_spool_item *a,size_t *len,uint32_t *crc){
+    char file[32];
+    if(!name(file,a->code,a->seq)||*len>NV_BATCH_BYTES||a->length>NV_BATCH_BYTES-*len)return false;
+    int fd=openat(q->dirfd,file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return false;
+    bool ok=file_extent(fd,q->page,a->length);
+    unsigned char scratch[4096];size_t remaining=a->length;uint32_t item_crc=UINT32_MAX;
+    while(ok&&remaining){
+        size_t n=remaining<sizeof scratch?remaining:sizeof scratch;
+        ok=all(fd,scratch,n,false);
+        if(ok){item_crc=checksum_update(item_crc,scratch,n);ok=append_body(body,scratch,n,len,crc);}
+        remaining-=n;
+    }
+    close(fd);return ok&&~item_crc==a->check;
+}
 enum nv_spool_result nv_spool_seal(struct nv_spool *q,const char *batch,uint64_t now,bool heartbeat,unsigned limit){
     if(!ready(q)||!nv_uuid(batch)||now>NV_WIRE_TIME_MAX||!limit||limit>128)return NV_SPOOL_ERROR;
     if(q->state.review_required)return NV_SPOOL_FULL;
@@ -488,29 +514,32 @@ enum nv_spool_result nv_spool_seal(struct nv_spool *q,const char *batch,uint64_t
     for(size_t i=0;i<s.count;i++)if(!counts[s.item[i].code-1]&&priority(s.item[i].code)<4)pick(&s,i,now,limit,counts,&n,&cost,selected);
     for(int pr=3;pr>=1;pr--)for(size_t i=0;i<s.count;i++)if(priority(s.item[i].code)==pr)pick(&s,i,now,limit,counts,&n,&cost,selected);
     if(!n&&!heartbeat)return NV_SPOOL_FULL;
-    char *body=malloc(NV_BATCH_BYTES);
-    if(!body)return NV_SPOOL_ERROR;
-    int written=snprintf(body,NV_BATCH_BYTES,"{\"schema_version\":2,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"producer_id\":\"%s\",\"batch_id\":\"%s\",\"sent_uptime_ms\":%" PRIu64 ",\"items\":[",q->device,q->boot,q->producer,batch,now);
-    bool ok=written>0&&(size_t)written<NV_BATCH_BYTES;
-    size_t len=ok?(size_t)written:0;
+    char header[512],separator=',',tail[]={']','}'};
+    int written=snprintf(header,sizeof header,"{\"schema_version\":2,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"producer_id\":\"%s\",\"batch_id\":\"%s\",\"sent_uptime_ms\":%" PRIu64 ",\"items\":[",q->device,q->boot,q->producer,batch,now);
+    if(written<=0||(size_t)written>=sizeof header)return NV_SPOOL_ERROR;
+    int fd=openat(q->dirfd,BODY,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0){q->poisoned=true;return NV_SPOOL_ERROR;}
+    size_t len=0;uint32_t crc=UINT32_MAX;
+    bool ok=!fchmod(fd,0600)&&append_body(fd,header,(size_t)written,&len,&crc);
     for(unsigned j=0;j<n&&ok;j++){
-        struct nv_spool_item *a=&s.item[selected[j]];char file[32];
-        if(j)body[len++]=',';
-        if(len+a->length+2>NV_BATCH_BYTES||!name(file,a->code,a->seq)||
-           !read_file(q->dirfd,file,body+len,a->length,a->check,true)){ok=false;break;}
-        len+=a->length;
+        if(j)ok=append_body(fd,&separator,1,&len,&crc);
+        if(ok)ok=append_item(q,fd,&s.item[selected[j]],&len,&crc);
     }
-    if(ok){body[len++]=']';body[len++]='}';ok=write_new(q->dirfd,BODY,body,len);if(!ok)q->poisoned=true;}
-    if(ok){
-        s.pending=true;memcpy(s.batch,batch,37);s.sent_ms=now;
-        s.batch_length=(uint32_t)len;s.batch_check=checksum(body,len);
-        if(!commit(q,&s)){if(unlinkat(q->dirfd,BODY,0))q->poisoned=true;ok=false;}
+    if(ok)ok=append_body(fd,tail,sizeof tail,&len,&crc)&&file_extent(fd,q->page,len);
+    if(close(fd))ok=false;
+    if(!ok){
+        // Any short read, checksum mismatch or failed write leaves the
+        // old committed index authoritative; no item was sent.
+        (void)unlinkat(q->dirfd,BODY,0);q->poisoned=true;return NV_SPOOL_ERROR;
     }
-    free(body);return ok?NV_SPOOL_STORED:NV_SPOOL_ERROR;
+    s.pending=true;memcpy(s.batch,batch,37);s.sent_ms=now;
+    s.batch_length=(uint32_t)len;s.batch_check=~crc;
+    if(!commit(q,&s)){if(unlinkat(q->dirfd,BODY,0))q->poisoned=true;return NV_SPOOL_ERROR;}
+    return NV_SPOOL_STORED;
 }
 bool nv_spool_read_pending(struct nv_spool *q,char *out,size_t cap,size_t *len){
     if(!ready(q)||!q->state.pending||!out||!len||cap<q->state.batch_length)return false;
-    if(!read_file(q->dirfd,BODY,out,q->state.batch_length,q->state.batch_check,true))return false;
+    if(!read_file(q->dirfd,q->page,BODY,out,q->state.batch_length,q->state.batch_check,true))return false;
     *len=q->state.batch_length;return true;
 }
 
@@ -747,7 +776,7 @@ bool nv_spool_audit(struct nv_spool *q){
     if(!ready(q))return false;
     unsigned char stored[INDEX_BYTES],expected[INDEX_BYTES];
     encode(q,&q->state,expected);
-    if(!read_file(q->dirfd,INDEX,stored,sizeof stored,0,false)||memcmp(stored,expected,sizeof stored)||!reconcile(q)){
+    if(!read_file(q->dirfd,q->page,INDEX,stored,sizeof stored,0,false)||memcmp(stored,expected,sizeof stored)||!reconcile(q)){
         q->poisoned=true;return false;
     }
     return true;
