@@ -22,7 +22,7 @@ flowchart LR
 
 ## Local development
 
-Use Node22.22+ and pnpm10.33.2. In WSL Ubuntu:
+Use Node22.22+ and pnpm 12.25.1. In WSL Ubuntu:
 
 ```sh
 pnpm install --frozen-lockfile
