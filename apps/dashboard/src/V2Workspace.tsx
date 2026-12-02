@@ -14,6 +14,7 @@ import {DisplayZoneContext,defaultDisplayZone,validDisplayZone,useDisplayTime} f
 import V2ClientNames,{V2RouterName} from './components/V2ClientNames';
 import {streamCode} from '@nicx/shared/v2/streams';
 import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
+const V2LegacyArchive=lazy(()=>import('./components/V2LegacyArchive'));
 const V2MonthlyUsage=lazy(()=>import('./components/V2MonthlyUsage').then(m=>({default:m.V2MonthlyUsage})));
 const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({default:m.V2Diagnostics})));
 const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
@@ -282,7 +283,7 @@ export default function V2Workspace({session}:{session:Session}){
     {page==='Overview'&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone}/>}
     {page==='History'&&<History id={id} ownerId={session.user.id} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Logs'&&<History id={id} ownerId={session.user.id} events manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
-    {page==='Usage'&&<V2MonthlyUsage deviceId={id} refreshBucket={refresh} manualRefreshBucket={manualRefresh}/>}
+    {page==='Usage'&&<div className="stack"><V2MonthlyUsage deviceId={id} refreshBucket={refresh} manualRefreshBucket={manualRefresh}/><Suspense fallback={<p role="status">Loading archive controls…</p>}><V2LegacyArchive key={session.user.id+':'+id} owner={session.user.id} device={id}/></Suspense></div>}
     {page==='Diagnostics'&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
     {page==='Alerts'&&<Alerts key={id} id={id} refresh={refresh}/>}
    </div>}

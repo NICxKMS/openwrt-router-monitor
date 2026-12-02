@@ -1,4 +1,5 @@
 import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
@@ -41,6 +42,19 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const incidentBase={rule_id:null,billing_scope:null,event_boot_id:null,event_time_quality:null,quota_cycle_start:null,quota_cycle_end:null,quota_policy_revision:null,quota_lower_bound_bytes:null,quota_limit_bytes:null,opened_at:now,resolved_at:null,acknowledged_at:null,value:null};
  let alertIncidents=[{...incidentBase,id:quotaIncident,metric:'billing_quota',billing_scope:'uplink:'+'a'.repeat(32),quota_cycle_start:'2026-11-08T00:00:00Z',quota_cycle_end:'2026-12-08T00:00:00Z',quota_policy_revision:'9007199254740993',quota_lower_bound_bytes:'18446744073709551616',quota_limit_bytes:'18446744073709551615'},{...incidentBase,id:'70000000-0000-4000-8000-000000000002',metric:'oom',event_boot_id:bootB,event_time_quality:'receipt_inferred',resolved_at:now}];
  const ruleWrites:any[]=[];let ambiguousRule=true;
+ const archiveId='80000000-0000-4000-8000-000000000001',sourceId='80000000-0000-4000-8000-000000000002';
+ const encode=(v:unknown)=>{const content=JSON.stringify(v)+'\n';return {content,bytes:Buffer.byteLength(content),sha256:createHash('sha256').update(content).digest('hex')};};
+ const archiveRow={day:'2026-11-30',interface_name:'eth0',role:'wan',rx_bytes:'9007199254740993',tx_bytes:'123.25',coverage_s:null};
+ const pages=[
+  ['daily',0,[archiveRow]],['daily',1,[{...archiveRow,day:'2026-12-01',rx_bytes:null,tx_bytes:'0'}]],
+  ['historical_imports',0,[{...archiveRow,cutover_at:'2026-12-01 00:00:00.123456+00',recovered_rx_bytes:'9007199254741016',recovered_tx_bytes:'23.25',rx_adjustment:'-23',tx_adjustment:'100.00'}]],
+  ['diagnostics',0,[{id:diag,boot_id:bootA,created_at:'2026-11-30 00:00:00+00',object:{state:'verified_private_copy',bytes:128,sha256:'a'.repeat(64)}}]]
+ ].map(([section,index,rows])=>({section,index,...encode({archive_id:archiveId,section,page:index,rows})}));
+ const desc=(section:string)=>{const list=pages.filter(x=>x.section===section);return {state:'present',rows:list.length,pages:list.map(x=>({page:x.index,rows:1,bytes:x.bytes,sha256:x.sha256}))};};
+ const archiveManifest=encode({version:1,archive_id:archiveId,owner_id:owner,device_id:sourceId,frozen_at:'2026-12-02T08:23:28.797313+00:00',source_lineage:'effective_zone_history_imports_day31',billing_timezone:'Asia/Kolkata',billing_day:8,billing_source_policy:{lineage:'effective_zone_history_imports_day31',raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:desc('daily'),buckets:desc('buckets'),historical_imports:desc('historical_imports'),diagnostics:desc('diagnostics')}});
+ const archiveBinding={archive_id:archiveId,v2_device_id:device,manifest_sha256:archiveManifest.sha256,manifest_bytes:archiveManifest.bytes};
+ let archiveReads=0,archiveMode:'ok'|'corrupt'|'forbidden'|'changed'='ok';
+
  const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
@@ -141,7 +155,20 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  });
  await page.route('**/api/v2/**',async route=>{
   const r=route.request(),url=new URL(r.url()),path=url.pathname;let data:unknown={ok:true};
-  if(path.endsWith('/alert-rule')&&r.method()==='PUT'){
+  if(path.includes('/legacy-archive')){
+   archiveReads++;expect(r.method()).toBe('GET');expect(r.headers().authorization).toBe('Bearer '+token);
+   const base='/api/v2/devices/'+device+'/legacy-archive';
+   expect(path.startsWith(base)).toBe(true);
+   if(archiveMode==='forbidden'||archiveMode==='changed'){await route.fulfill({status:archiveMode==='forbidden'?403:409,contentType:'application/json',body:JSON.stringify({error:'fixture_private_body'})});return;}
+   if(path===base){data={...archiveBinding,content:archiveManifest.content};}
+   else{
+    expect(url.searchParams.get('manifest_sha256')).toBe(archiveManifest.sha256);
+    const [archive,section,index]=path.slice(base.length+1).split('/');expect(archive).toBe(archiveId);
+    const item=pages.find(x=>x.section===section&&x.index===Number(index))!;
+    expect(item).toBeTruthy();
+    data={...archiveBinding,section,page:Number(index),page_bytes:item.bytes,page_sha256:item.sha256,next_page:pages.some(x=>x.section===section&&x.index===Number(index)+1)?Number(index)+1:null,content:archiveMode==='corrupt'?item.content.replace('9007199254740993','9007199254740994'):item.content};
+   }
+  }else if(path.endsWith('/alert-rule')&&r.method()==='PUT'){
    expect(path).toBe('/api/v2/devices/'+device+'/alert-rule');
    const body=r.postDataJSON();expect(body.rule_id).toMatch(/^[0-9a-f-]{36}$/);ruleWrites.push(body);
    const old=alertRules.find(x=>x.rule_id===body.rule_id);
@@ -553,6 +580,53 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Usage billing editor');
  await page.getByRole('button',{name:'Cancel',exact:true}).click();
  expect(settingsWrites).toBe(0);
+ expect(archiveReads).toBe(0);
+ const legacy=page.getByRole('region',{name:'Retained V1 archive view'});
+ await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
+ await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
+ expect(archiveReads).toBe(1); // root only, no prefetch
+ await expect(legacy.getByText(/2026-12-02T08:23:28.797313/)).toBeVisible();
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('buckets');
+ await expect(legacy.getByText(/known empty/)).toBeVisible();expect(archiveReads).toBe(1);
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('daily');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('9007199254740993');
+ await expect(legacy.getByRole('table')).toContainText('123.25');
+ await expect(legacy.getByRole('table')).toContainText('Unknown (null)');
+ expect(archiveReads).toBe(2);
+ await legacy.getByRole('button',{name:'Next archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('2026-12-01');
+ await expect(legacy.getByRole('table')).not.toContainText('9007199254740993');
+ expect(archiveReads).toBe(3);
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('historical_imports');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('-23');
+ await expect(legacy.getByRole('table')).toContainText('100.00');
+ await audit(page,'Legacy archive exact original precision');
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('diagnostics');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('table')).toContainText('No browser payload');
+ const archiveDownload=page.waitForEvent('download');
+ await legacy.getByRole('button',{name:'Start legacy archive export'}).click();
+ const archiveLines=(await readFile((await (await archiveDownload).path())!,'utf8')).trimEnd().split('\n').map(line=>JSON.parse(line));
+ expect(archiveLines[0].content).toBe(archiveManifest.content);
+ expect(archiveLines.slice(1,-1).map(x=>x.content)).toEqual(pages.map(x=>x.content));
+ expect(archiveLines.at(-1)).toMatchObject({complete:true,next_page_offset:4});
+ await expect(legacy.getByText(/All listed archive pages verified/)).toBeVisible();
+ archiveMode='corrupt';
+ await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('daily');
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('alert')).toContainText('Archive verification failed');
+ await expect(legacy.getByRole('table')).toHaveCount(0);
+ archiveMode='ok';
+ await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
+ await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
+ archiveMode='forbidden';
+ await legacy.getByRole('button',{name:'Read first archive page'}).click();
+ await expect(legacy.getByRole('alert')).toContainText('no longer authorized');
+ await expect(legacy.getByText(/V1 frozen boundary/)).toHaveCount(0);
+ await expect(legacy.getByText('fixture_private_body')).toHaveCount(0);
+ archiveMode='ok';
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
  await page.getByRole('button',{name:'Cancel request'}).click();
  await expect(page.getByText(/System · cancelled/)).toBeVisible();
