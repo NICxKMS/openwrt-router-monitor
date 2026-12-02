@@ -135,3 +135,21 @@ it('preserves signed kernel accounting residual and refuses absent categories',(
  expect(screen.getByText(/Accounting residual unavailable/)).toBeTruthy();
  expect(screen.queryByRole('table',{name:'Memory accounting categories (KiB)'})).toBeNull();
 });
+
+it('renders immutable uplink membership with partial, empty and legacy intervals separately',()=>{
+ const a='uplink:'+'1'.repeat(32),b='uplink:'+'2'.repeat(32);
+ const detail={uplink_scope_ids:[a,b],uplinks:{[a]:{ifindex:4,rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'}},uplink_elapsed_s:10,clock_proof:null};
+ const {rerender}=render(<V2CollectorDetail stream="traffic" detail={detail}/>);
+ expect(screen.getByText(/1 of 2 reported uplink identities/)).toBeTruthy();
+ const table=screen.getByRole('table',{name:'Independent uplink interval bytes'});
+ expect(within(table).getByRole('columnheader',{name:'Immutable identity'})).toBeTruthy();
+ expect(within(table).getByText('18446744073709551615')).toBeTruthy();
+ expect(within(table).getByText('0')).toBeTruthy();
+ expect(within(table).getByRole('row',{name:new RegExp(b)}).textContent?.match(/Not reported/g)).toHaveLength(5);
+ rerender(<V2CollectorDetail stream="traffic" detail={{uplink_scope_ids:[],uplinks:{},clock_proof:null}}/>);
+ expect(screen.getByText(/Explicit empty uplink membership/)).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Independent uplink interval bytes'})).toBeNull();
+ rerender(<V2CollectorDetail stream="traffic" detail={{uplinks:{wan:{ifindex:2,rx_bytes_delta:'10',tx_bytes_delta:'0'}},uplink_elapsed_s:10}}/>);
+ expect(screen.getByText(/Explicit uplink membership not reported/)).toBeTruthy();
+ expect(screen.getByRole('columnheader',{name:'Role'})).toBeTruthy();
+});
