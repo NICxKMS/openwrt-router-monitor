@@ -109,3 +109,29 @@ it('shows count-mode nominal spacing instead of inactive interval fallback',()=>
  expect(within(screen.getByRole('row',{name:/memory Interval/})).getByText('10')).toBeTruthy();
  expect(screen.getByText(/not observed collection frequency/)).toBeTruthy();
 });
+
+it('keeps scanned-set RSS, incomplete PSS and charged cgroup subset distinct',()=>{
+ const resource={name:'nicx-telemetry',usage_usec:100,user_usec:50,system_usec:50,memory_bytes:8192,peak_bytes:16384,swap_bytes:null,anon_bytes:4096,file_bytes:null,kernel_bytes:null,slab_bytes:null,oom:0,oom_kill:0,memory_state:'partial',verified_instances:2,memory_instances:1,window_s:null,core_equivalent_pct:null,cpu_pct:null};
+ const detail={process_accounting:{observed:2,scanned:2,pss_measured:1,omitted:0,rss_kb:100,measured_pss_kb:40},process_groups:[],processes:[],processes_uptime_s:10,service_resources:{scope:'procd_parent',online_cores:4,discovered_services:3,reported_services:1,omitted_or_unverified:2,mapping_limit_reached:true,agent_membership_verified:true,rows:[resource]},service_resources_uptime_s:10};
+ const {rerender}=render(<V2CollectorDetail stream="process_memory" detail={detail}/>);
+ expect(screen.getByText(/PSS coverage is incomplete/)).toBeTruthy();
+ expect(screen.getByText(/Agent cgroup membership: Verified/)).toBeTruthy();
+ const table=screen.getByRole('table',{name:'Service cgroup resources'});
+ expect(within(table).getByText('Partial · measured subset')).toBeTruthy();
+ expect(within(table).getByText('1 / 2')).toBeTruthy();
+ expect(screen.getByText(/not additive with process PSS/)).toBeTruthy();
+ rerender(<V2CollectorDetail stream="process_memory" detail={{...detail,process_accounting:{observed:0,scanned:0,pss_measured:0,omitted:0,rss_kb:0,measured_pss_kb:null},service_resources:{...detail.service_resources,discovered_services:0,reported_services:0,omitted_or_unverified:0,agent_membership_verified:false,rows:[]}}}/>);
+ expect(screen.getByText(/zero scanned-set RSS is not zero/)).toBeTruthy();
+ expect(screen.getByText('No verified service cgroup rows reported.')).toBeTruthy();
+ expect(screen.getByText(/Agent cgroup membership: Not verified/)).toBeTruthy();
+});
+it('preserves signed kernel accounting residual and refuses absent categories',()=>{
+ const base={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,memory:{accounting_kb:{total:444272,available:144192,measured_categories:450000,counter_difference:-5728},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{}}};
+ const {rerender}=render(<V2CollectorDetail stream="hardware" detail={base}/>);
+ expect(screen.getByRole('row',{name:/counter_difference/})).toBeTruthy();
+ expect(screen.getByText(/accounting residual, not a measured owner or a leak/)).toBeTruthy();
+ rerender(<V2CollectorDetail stream="hardware" detail={{...base,memory:{...base.memory,accounting_kb:{}}}}/>);
+ expect(screen.getByText(/Memory accounting categories not reported/)).toBeTruthy();
+ expect(screen.getByText(/Accounting residual unavailable/)).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Memory accounting categories (KiB)'})).toBeNull();
+});
