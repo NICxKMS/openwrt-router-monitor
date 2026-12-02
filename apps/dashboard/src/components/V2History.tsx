@@ -1,3 +1,4 @@
+import type {SelectionOpen} from './V2SelectedHistory';
 import {useDisplayTime,useDisplayZone} from '../lib/v2-timezone';
 import {lazy,memo,Suspense,useEffect,useMemo,useState} from 'react';
 import {db} from '../lib/client';
@@ -128,19 +129,19 @@ function Value({r,stream}:{r:Row;stream:string}){
  {r.valid_status_count!==undefined&&<p className="small muted">{r.valid_status_count}/{fmt(r.sample_count)} observations marked valid; partial observations may contain values.</p>}</div>;
  return <span>{Object.entries(r.values??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+fmt(v)).join(' · ')||statuses[r.status??0]||'No numeric values'}</span>;
 }
-function ObservationDetail({id,stream,row}:{id:string;stream:string;row:Row}){
+function ObservationDetail({id,stream,row,onSelectedHistory}:{id:string;stream:string;row:Row;onSelectedHistory?:SelectionOpen}){
  const displayZone=useDisplayZone();
  const [exportError,setExportError]=useState('');
  const q=useQuery(async signal=>await db!.schema('monitor_v2').rpc('observation_detail',{p_device:id,p_producer:row.producer_key,p_stream:stream,p_seq:row.seq}).abortSignal(signal),[id,stream,row.producer_key,row.seq]);
- return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels}/></Suspense>
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}><V2CollectorDetail stream={stream} detail={q.data} labels={metricLabels} onSelectedHistory={onSelectedHistory}/></Suspense>
  {q.data!=null&&!q.refreshError&&!q.refreshing&&(['json','csv'] as const).map(format=><Button key={format} onClick={()=>{try{downloadV2Export({device:id,kind:stream+'-detail',timezone:'UTC',metadata:{display_timezone:displayZone,producer_key:row.producer_key,seq:row.seq,effective_at:row.effective_at,clock_quality:row.clock_quality,status:row.status}},[{...row,detail:q.data}],format);setExportError('');}catch(e){setExportError(actionError(e));}}}>Export selected detail {format.toUpperCase()}</Button>)}{exportError&&<p role="alert">{exportError}</p>}</QueryState>;
 }
-const HistoryTable=memo(function HistoryTable({rows,id,stream,events,tier,opened,setOpened}:{rows:Row[];id:string;stream:string;events:boolean;tier:Tier;opened:string|null;setOpened:React.Dispatch<React.SetStateAction<string|null>>}){
+const HistoryTable=memo(function HistoryTable({rows,id,stream,events,tier,opened,setOpened,onSelectedHistory}:{rows:Row[];id:string;stream:string;events:boolean;tier:Tier;opened:string|null;setOpened:React.Dispatch<React.SetStateAction<string|null>>;onSelectedHistory?:SelectionOpen}){
  const when=useDisplayTime();
- return !rows.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{when(r.effective_at??r.bucket??'')}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {when(r.bucket_end)}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+when(r.effective_at??'')+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>;
+ return !rows.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{when(r.effective_at??r.bucket??'')}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {when(r.bucket_end)}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+when(r.effective_at??'')+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r} onSelectedHistory={onSelectedHistory}/>}</>}</td></tr>)}</tbody></table></div>;
 });
 const EMPTY_ROWS:Row[]=[];
-export default function V2History({id,events=false,refreshBucket=0,manualRefreshBucket=0,ownerId='',initial,onBookmark}:{id:string;events?:boolean;refreshBucket?:number;manualRefreshBucket?:number;ownerId?:string;initial?:ViewIntent;onBookmark?:(view:ViewIntent)=>void}){
+export default function V2History({id,events=false,refreshBucket=0,manualRefreshBucket=0,ownerId='',initial,onBookmark,onSelectedHistory}:{id:string;events?:boolean;refreshBucket?:number;manualRefreshBucket?:number;ownerId?:string;initial?:ViewIntent;onBookmark?:(view:ViewIntent)=>void;onSelectedHistory?:SelectionOpen}){
  const when=useDisplayTime(),displayZone=useDisplayZone();
  const [searchMode,setSearchMode]=useState(false),[compareMode,setCompareMode]=useState(!!initial?.compare);
  const [seed]=useState(()=>initial?.range?resolveHistoryRange(initial.range,initial.tier??'auto',new Date(),!events&&chartStreams.has(initial.stream??'cpu'),events):null);
@@ -258,7 +259,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
    {!events&&chartStreams.has(stream)&&(!richMetrics[stream]||tier!=='raw')&&<Plot key={scope+":"+(page?.cursor.at??"first")+":"+(page?.cursor.producer??"")+":"+(page?.cursor.seq??"")} rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
    {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??EMPTY_ROWS}/>}
-   <HistoryTable rows={result?.rows??EMPTY_ROWS} id={id} stream={stream} events={events} tier={tier} opened={opened} setOpened={setOpened}/>
+   <HistoryTable rows={result?.rows??EMPTY_ROWS} id={id} stream={stream} events={events} tier={tier} opened={opened} setOpened={setOpened} onSelectedHistory={onSelectedHistory}/>
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
    <div role="group" aria-label="Export selected history page">{(['csv','json'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.loading||query.refreshing||!!query.error||!!query.refreshError||!result?.rows?.length} onClick={()=>{try{
     if(!result?.rows?.length)return;

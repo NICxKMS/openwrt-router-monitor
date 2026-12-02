@@ -34,6 +34,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const eraseChallenge='50000000-0000-4000-8000-000000000003';
  let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
  const maxCounter='18446744073709551615';
+ const queueIdentity={interface:'wan',kind:'cake',handle:'1:',attachment:'root'};
+ const queueValue={bytes:maxCounter,bandwidth_bps:30000000,rate_mode:'limited',capacity_estimate_bps:32000000,max_tin_avg_delay_ms:null,max_tin_peak_delay_ms:0};
+ const queueDetail={qdiscs:[{...queueIdentity,...queueValue,packets:'1',drops:null,overlimits:null,requeues:null,backlog_bytes:null,backlog_packets:null,ecn_marks:null}],qdisc_status:'observed',qdisc_uptime_s:10};
+ let selectedReads=0;
  const hardwareDetail={hardware:{irq_rows:Array.from({length:24},(_,i)=>({irq:100+i,action:'DP_EXT_IRQ',counts:Array(8).fill(maxCounter),delta:Array(8).fill(null)})),irq_omitted:0,irq_invalid:0,irq_cpu_count:8,irq_window_s:null,irq_cpu_ids:[0,1,2,3,4,5,6,7]},conntrack_events:null,hardware_uptime_s:10};
  const health={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,uncertain_slow_streams:['wifi','hardware'],queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
  const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
@@ -121,12 +125,20 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/observation_detail')){
     const args=r.postDataJSON();
-    data=args.p_stream==='hardware'?hardwareDetail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
+    data=args.p_stream==='sqm'?queueDetail:args.p_stream==='hardware'?hardwareDetail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
    }
    else if(path.endsWith('/rpc/current_structure')){
     if(failStructure){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Fixture structure unavailable'})});return;}
     data=structureZone?{timezone:{payload:{zone:structureZone},effective_at:now,producer_key:structureProducer},package_dependencies:{payload:{package_dependencies:[{package:'dnsmasq-1.0',running_dependencies:[],resolved_package_count:2,unresolved_references:1,limited:true}],package_dependency_omitted:5},effective_at:now}}:{};
     structureBytes+=Buffer.byteLength(JSON.stringify(data));
+   }
+   else if(path.endsWith('/rpc/selected_detail_history')){
+    selectedReads++;const args=r.postDataJSON();
+    expect(args.p_device).toBe(device);expect(args.p_stream).toBe('sqm');expect(args.p_limit).toBe(120);expect(args.p_selectors).toEqual([queueIdentity]);
+    const at=new Date(Date.parse(args.p_from)+1000).toISOString();
+    const fence={revision:'12',retention_epoch:'7',generation:producerB};
+    if(args.p_after_at){expect(args.p_snapshot).toBe('12');expect(args.p_epoch).toBe('7');expect(args.p_generation).toBe(producerB);expect(args.p_after_at).toBe(at);expect(args.p_after_seq).toBe(1);expect(args.p_after_producer).toBe(producerB);data={reset_required:true,...fence,retention_epoch:'8'};}
+    else data={reset_required:false,...fence,stream:'sqm',selectors:[queueIdentity],from:args.p_from,to:args.p_to,has_more:true,cursor:{at,producer:producerB,seq:1},rows:[{producer_key:producerB,seq:1,source_ms:10000,interval_start_ms:null,effective_at:at,observed_at:null,clock_quality:1,status:2,policy_revision:1,revision:'12',values:null,event:null,detail_source_uptime_s:9,selected:[queueValue]}]};
    }
    else if(path.endsWith('/rpc/raw_history')){
     historyReads++;
@@ -478,6 +490,29 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.keyboard.press('End');
  await expect.poll(()=>raw.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
  await audit(page,'Populated hardware history and raw detail');
+ await page.getByLabel('Metric',{exact:true}).selectOption('sqm');
+ await page.getByRole('button',{name:/^View observation detail:/}).click();
+ await expect(page.getByRole('table',{name:'Kernel queue disciplines'})).toBeVisible();
+ await page.getByRole('checkbox',{name:'wan · cake · 1: · root'}).check();
+ const beforeSelected=historyReads;
+ await page.getByRole('button',{name:'Open selected history'}).click();
+ await expect(page.getByRole('heading',{name:'Selected SQM history'})).toBeVisible();
+ expect(selectedReads).toBe(0);
+ await page.getByRole('button',{name:'Read first comparison page'}).click();
+ await expect(page.getByText('Cumulative bytes: '+maxCounter+' (exact)',{exact:true})).toBeVisible();
+ await expect(page.getByRole('img',{name:'Reported applied bandwidth scatter chart'})).toBeVisible();
+ await page.getByLabel('Comparison metric').selectOption('capacity');
+ await expect(page.getByRole('img',{name:'Separate capacity estimate scatter chart'})).toBeVisible();
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ expect(selectedReads).toBe(1);expect(historyReads).toBe(beforeSelected);
+ await audit(page,'Selected SQM history');
+ await page.getByRole('button',{name:'Next comparison page'}).click();
+ await expect(page.getByText('Retention or producer generation changed. Read the first page again.')).toBeVisible();
+ expect(selectedReads).toBe(2);await expect(page.getByRole('table',{name:'Selected retained observations in this page'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Back to collector details'}).click();
+ await page.getByRole('button',{name:'History',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
+ await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
  const beforeCompare=historyReads;
  expect(inventoryReads).toBe(0);
  await page.getByRole('button',{name:'Compare firmware boots'}).click();

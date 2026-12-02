@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+import {afterEach,beforeEach,it,expect,vi} from 'vitest';
+import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {readFileSync} from 'node:fs';
+import V2SelectedHistory,{SelectionPicker,SelectedHistoryRecords,selectedPoints,validateSelectedPage,type HistorySelection} from './V2SelectedHistory';
+import {selectedHistorySchema} from '@nicx/shared/v2/selected-history';
+const rpc=vi.hoisted(()=>vi.fn());
+vi.mock('../lib/client',()=>({db:{schema:()=>({rpc})}}));
+const at='2026-12-02T10:00:00Z',from='2026-12-02T09:00:00.000Z',to='2026-12-02T11:00:00.000Z';
+const range={from,to};
+const row={producer_key:'9007199254740993',seq:1,source_ms:20000,interval_start_ms:null,effective_at:at,observed_at:null,clock_quality:2,status:2,policy_revision:1,revision:'12',values:null,event:null,detail_source_uptime_s:19};
+const fence={revision:'12',retention_epoch:'1',generation:'9007199254740993'};
+const base={reset_required:false,...fence,from,to,has_more:true,cursor:{at,producer:row.producer_key,seq:1}};
+const selection:HistorySelection={stream:'process_memory',selectors:['dnsmasq','network']};
+const zero={cpu_pct:0,core_equivalent_pct:0,window_s:10,memory_bytes:0,memory_state:'active',verified_instances:1,memory_instances:1};
+const response={...base,...selection,rows:[{...row,selected:[zero,{...zero,memory_bytes:123,memory_state:'partial',verified_instances:2}]}]};
+const queue={interface:'wan',handle:'1:',kind:'cake' as const,attachment:'root' as const};
+const qselection:HistorySelection={stream:'sqm',selectors:[queue]};
+const queueValue={bytes:'18446744073709551615',bandwidth_bps:1000000,rate_mode:'limited',capacity_estimate_bps:2000000,max_tin_avg_delay_ms:null,max_tin_peak_delay_ms:0};
+const queueResponse={...base,...qselection,rows:[{...row,selected:[queueValue]}]};
+beforeEach(()=>{vi.spyOn(Date,'now').mockReturnValue(Date.parse('2026-12-02T12:00:00Z'));});
+afterEach(()=>{cleanup();vi.resetAllMocks();vi.restoreAllMocks();});
+function dates(){fireEvent.change(screen.getByLabelText('From (UTC)'),{target:{value:from.slice(0,16)}});fireEvent.change(screen.getByLabelText('To (UTC, exclusive)'),{target:{value:to.slice(0,16)}});}
+function reply(value:unknown){return {abortSignal:()=>Promise.resolve({data:value,error:null})};}
+it('only selects up to two valid reported identities',()=>{
+ const open=vi.fn();
+ render(<SelectionPicker options={{stream:'process_memory',selectors:['dnsmasq','network','firewall','bad/name','dnsmasq']}} onOpen={open}/>);
+ expect(screen.queryByLabelText('bad/name')).toBeNull();
+ expect(screen.getByRole('button',{name:'Open selected history'})).toHaveProperty('disabled',true);
+ fireEvent.click(screen.getByLabelText('dnsmasq'));fireEvent.click(screen.getByLabelText('network'));
+ expect(screen.getByLabelText('firewall')).toHaveProperty('disabled',true);
+ fireEvent.click(screen.getByRole('button',{name:'Open selected history'}));
+ expect(open).toHaveBeenCalledExactlyOnceWith(selection);
+ expect(rpc).not.toHaveBeenCalled();
+});
+it('reads only on request, retains partial memory separately, and sends exact cursor then discards reset',async()=>{
+ rpc.mockReturnValueOnce(reply(response)).mockReturnValueOnce(reply({...fence,retention_epoch:'2',reset_required:true}));
+ render(<V2SelectedHistory device="fixture-device" selection={selection} onBack={()=>{}}/>);
+ expect(rpc).not.toHaveBeenCalled();dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ await screen.findByText('Partial measured subset · 1/2 verified instances');
+ expect(screen.getByText('Complete verified coverage · 1/1 verified instances')).toBeTruthy();
+ expect(screen.getByText('Charged memory: 0 B')).toBeTruthy();
+ expect(screen.getByText('Charged memory: 123 B')).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'memory'}});
+ expect(screen.getByText(/1 measured points/)).toBeTruthy();
+ expect(rpc).toHaveBeenCalledTimes(1);
+ fireEvent.click(screen.getByRole('button',{name:'Next comparison page'}));
+ await screen.findByText('Retention or producer generation changed. Read the first page again.');
+ expect(rpc).toHaveBeenLastCalledWith('selected_detail_history',{p_device:'fixture-device',p_stream:'process_memory',p_selectors:selection.selectors,p_from:from,p_to:to,p_limit:120,p_snapshot:'12',p_epoch:'1',p_generation:'9007199254740993',p_after_at:at,p_after_producer:row.producer_key,p_after_seq:1});
+ expect(screen.queryByRole('table')).toBeNull();
+});
+it('displays exact cumulative queue bytes, distinct applied/capacity and measured zero delay',async()=>{
+ rpc.mockReturnValue(reply(queueResponse));
+ render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ await screen.findByText('Cumulative bytes: 18446744073709551615 (exact)');
+ expect(screen.getByText('Applied bandwidth: 1000000 bit/s · limited')).toBeTruthy();
+ expect(screen.getByText('Capacity estimate: 2000000 bit/s')).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'average'}});
+ expect(screen.getByText('No numeric measurements for this comparison metric in the loaded page.')).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:'peak'}});
+ expect(screen.getByRole('img',{name:'Peak tin delay scatter chart'})).toBeTruthy();
+ expect(rpc).toHaveBeenCalledTimes(1);
+});
+it('rejects wrong echo, page over UI cap and changed continuation fence',()=>{
+ const first=validateSelectedPage(response,selection,range,null);
+ if(first.reset_required)throw Error('unexpected reset');
+ expect(()=>validateSelectedPage({...response,selectors:['network','dnsmasq']},selection,range,null)).toThrow(/scope/);
+ expect(()=>validateSelectedPage({...response,rows:Array(121).fill(response.rows[0])},selection,range,null)).toThrow(/scope/);
+ expect(()=>validateSelectedPage({...response,generation:'2'},selection,range,first)).toThrow(/snapshot changed/);
+ expect(()=>validateSelectedPage(response,selection,range,first)).toThrow(/not strictly ordered/);
+ const later='2026-12-02T10:00:00.000001Z',next={...response,has_more:false,cursor:{at:later,producer:row.producer_key,seq:2},rows:[{...response.rows[0],effective_at:later,seq:2}]};
+ expect(validateSelectedPage(next,selection,range,first)).toEqual(next);
+ const missing=selectedHistorySchema.parse({...response,rows:[{...row,selected:[null,null]}]});
+ if(!missing.reset_required)expect(selectedPoints(missing,'cpu')).toEqual([]);
+});
+it('does not issue a read for an invalid range and cancels when leaving the comparison',async()=>{
+ let signal:AbortSignal|undefined;
+ rpc.mockReturnValue({abortSignal:(s:AbortSignal)=>{signal=s;return new Promise(()=>{});}});
+ const {unmount}=render(<V2SelectedHistory device="fixture-device" selection={selection} onBack={()=>{}}/>);dates();
+ fireEvent.change(screen.getByLabelText('From (UTC)'),{target:{value:'2026-11-01T09:00'}});
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));expect(screen.getByRole('alert')).toBeTruthy();expect(rpc).not.toHaveBeenCalled();
+ dates();fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ await waitFor(()=>expect(signal).toBeDefined());unmount();expect(signal?.aborted).toBe(true);
+});
+// Optional supplemental native-shaped PG fixture test. CI ordinary tests use
+// deterministic compact cases above; this verifies independently retained full
+// pages without committing bulky historical fixture files.
+const fixtureDir=process.env.NICX_SELECTED_HISTORY_FIXTURE_DIR;
+if(fixtureDir)it('renders actual retained 120/240-row native-shaped local PG pages',async()=>{
+ for(const stream of ['process_memory','sqm'] as const)for(const limit of [120,240]){
+  const parsed=selectedHistorySchema.parse(JSON.parse(readFileSync(fixtureDir+'/'+stream+'-'+limit+'.response.json','utf8')));
+  if(parsed.reset_required)throw Error('unexpected reset');
+  expect(parsed.rows).toHaveLength(limit);
+  expect(selectedPoints(parsed,stream==='sqm'?'applied':'cpu').length).toBeGreaterThan(0);
+  // Normal UI reads 120 only; 240 is schema/point-model compatibility evidence.
+  if(limit===120){
+   const sel:HistorySelection=parsed.stream==='sqm'?{stream:parsed.stream,selectors:parsed.selectors}:{stream:parsed.stream,selectors:parsed.selectors};
+   expect(validateSelectedPage(parsed,sel,{from:parsed.from,to:parsed.to},null)).toEqual(parsed);
+   const view=render(<SelectedHistoryRecords page={parsed}/>);
+   const table=screen.getByRole('table',{name:'Selected retained observations in this page'});
+   expect(within(table).getAllByRole('row')).toHaveLength(121);
+   if(parsed.stream==='sqm')expect(within(table).getAllByText(/Cumulative bytes: 9007199254740993 \(exact\)/).length).toBeGreaterThan(0);
+   else expect(within(table).getAllByText(/Partial measured subset/).length).toBeGreaterThan(0);
+   view.unmount();
+  }
+ }
+});
