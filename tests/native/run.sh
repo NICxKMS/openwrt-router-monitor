@@ -92,6 +92,10 @@ cgroup_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/cgroup-test
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${cgroup_sources[@]}" "${json_libs[@]}" -lm -o "$out/cgroup"
 python3 "$tests/cgroup-fixture.py" "$out/cgroup" > "$out/cgroup.jsonl"
 node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup.jsonl"
+max_rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/max-rich-test.c")
+"$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" "${max_rich_sources[@]}" "${json_libs[@]}" -lm -o "$out/max-rich"
+"$out/max-rich" > "$out/max-rich.jsonl"
+node --import tsx "$tests/max-rich-validate.mts" < "$out/max-rich.jsonl"
 kernel_sources=("${wifi_sources[@]:0:${#wifi_sources[@]}-1}" "$tests/kernel-memory-test.c")
 "$cc" "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO "${kernel_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/kernel-memory"
 python3 "$tests/kernel-memory-fixture.py" "$repo" "$out/kernel-memory" > "$out/kernel-memory.jsonl"
@@ -243,6 +247,10 @@ if [[ ${1:-} == --target ]]; then
   python3 "$tests/kernel-memory-fixture.py" "$repo" "${em[@]}" "$out/kernel-memory-target" > "$out/kernel-memory-target.jsonl"
   node --import tsx "$tests/kernel-memory-validate.mts" < "$out/kernel-memory-target.jsonl"
   cmp "$out/kernel-memory.jsonl" "$out/kernel-memory-target.jsonl"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${max_rich_sources[@]}" -ljson-c -lm -o "$out/max-rich-target"
+  "${em[@]}" "$out/max-rich-target" > "$out/max-rich-target.jsonl"
+  cmp "$out/max-rich.jsonl" "$out/max-rich-target.jsonl"
+  node --import tsx "$tests/max-rich-validate.mts" < "$out/max-rich-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${cgroup_sources[@]}" -ljson-c -lm -o "$out/cgroup-target"
   python3 "$tests/cgroup-fixture.py" "${em[@]}" "$out/cgroup-target" > "$out/cgroup-target.jsonl"
   node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup-target.jsonl"

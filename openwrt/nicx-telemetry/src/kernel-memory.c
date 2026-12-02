@@ -226,7 +226,9 @@ void nv_kmem_capture(int proc,int block,int dt,char *scratch,size_t cap,nv_reser
     if(nv_read_at(proc,"buddyinfo",scratch,cap,&n))(void)nv_kmem_buddy(scratch,n,out);
     if(nv_read_at(proc,"slabinfo",scratch,cap,&n))(void)nv_kmem_rank(scratch,n,true,out->page_kb.value,out);
     if(nv_read_at(proc,"allocinfo",scratch,cap,&n))(void)nv_kmem_rank(scratch,n,false,0,out);
-    int net=dir_at(proc,"net");if(net>=0){if(nv_read_at(net,"sockstat",scratch,cap,&n))(void)nv_kmem_sockets(scratch,n,out);close(net);}
+    // /proc/net is the kernel-owned self/net symlink. Follow only the
+    // fixed directory in the trusted proc root; still reject links on sockstat.
+    int net=proc<0?-1:openat(proc,"net",O_RDONLY|O_DIRECTORY|O_CLOEXEC);if(net>=0){if(nv_read_at(net,"sockstat",scratch,cap,&n))(void)nv_kmem_sockets(scratch,n,out);close(net);}
     struct nv_pressure pressure={0};
     // /sys/block entries are kernel-managed symlinks; never use arbitrary path input from the wire.
     DIR *d=listing(block);if(d){

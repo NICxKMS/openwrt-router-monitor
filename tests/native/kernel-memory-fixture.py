@@ -14,7 +14,8 @@ def awk(file,source,**args):
     return subprocess.check_output(["awk",*opts,"-f",str(lib/file),str(source)],text=True,timeout=5).splitlines()
 with tempfile.TemporaryDirectory(prefix="nicx-kmem-") as tmp:
     root=Path(tmp);proc=root/"proc";block=root/"block";dt=root/"dt"
-    for p in (proc,block,dt,proc/"net",block/"zram0",dt/"memory@40000000",dt/"reserved-memory",dt/"reserved-memory"/"wifi@50000000",dt/"reserved-memory"/"wifi@51000000"):p.mkdir()
+    for p in (proc,block,dt,proc/"self",proc/"self"/"net",block/"zram0",dt/"memory@40000000",dt/"reserved-memory",dt/"reserved-memory"/"wifi@50000000",dt/"reserved-memory"/"wifi@51000000"):p.mkdir()
+    (proc/"net").symlink_to("self/net",target_is_directory=True)
     mem={"MemTotal":444272,"MemAvailable":100000,"MemFree":10000,"AnonPages":100000,"Shmem":10000,"Cached":110000,"Buffers":5000,"Slab":60000,"SReclaimable":10000,"SUnreclaim":50000,"KReclaimable":20000,"KernelStack":3000,"ShadowCallStack":50,"PageTables":1000,"SecPageTables":0,"Percpu":300,"Hugetlb":0,"Active":50000,"Inactive":10000,"SwapTotal":221180,"SwapFree":0,"VmallocUsed":30000}
     (proc/"meminfo").write_text("".join(f"{k}: {v} kB\n" for k,v in mem.items()))
     (proc/"zoneinfo").write_text("Node 0, zone Normal\n  pages free 10\n        min 1\n        low 2\n        high 3\n        spanned 100\n        present 95\n        managed 90\n")
