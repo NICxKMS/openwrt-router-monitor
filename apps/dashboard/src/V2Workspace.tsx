@@ -90,16 +90,17 @@ function RegistrationCapacity({id}:{id:string}){
  </div>}</div>;
 }
 type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
-function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
+function Credentials({id,onRefresh,onLock}:{id:string;onRefresh:()=>void;onLock:(locked:boolean)=>void}){
  const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
  const [pending,setPending]=useState<CredentialChange|null>(null);
  async function act(kind:'enrollment'|'rotate'|'revoke'){
-  setBusy(true);setError('');
+  let retain=!!pending||!!secret;
+  onLock(true);setBusy(true);setError('');
   try{
    if(kind==='enrollment'){
     const result=await ownerApi('/api/v2/enrollment',{name});
     if(typeof result.token!=='string')throw new Error('Credential response was unreadable');
-    setSecret({token:result.token,expires_at:result.expires_at,kind});
+    retain=true;setSecret({token:result.token,expires_at:result.expires_at,kind});
    }else{
     let change=pending;
     if(!change){
@@ -111,22 +112,22 @@ function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,'0')).join('');
       change={...change,token,hash};
      }
-     setPending(change);
+     retain=true;setPending(change);
      if(secret?.kind==='rotate')setSecret(null);
     }
     const result=await ownerApi('/api/v2/devices/'+id+'/'+change.kind,{expected_revision:change.revision,...(change.hash?{credential_hash:change.hash}:{})});
     if(result.ok!==true||result.revision!==(BigInt(change.revision)+1n).toString())throw new Error('Credential change was not confirmed');
     setSecret(change.token?{token:change.token,kind:'rotate'}:null);
-    setPending(null);
+    setPending(null);retain=!!change.token;
    }
    setConfirm(null);onRefresh();
-  }catch(e){setError(actionError(e));}finally{setBusy(false);}
+  }catch(e){setError(actionError(e));}finally{setBusy(false);onLock(retain);}
  }
  return <Card title="Router credentials" description="One-use enrollment codes expire after ten minutes. Choose V2 in the router's LuCI enrollment dialog.">
   <form onSubmit={e=>{e.preventDefault();void act('enrollment');}}><label>New router name <Input required maxLength={128} value={name} onChange={e=>setName(e.target.value)}/></label><Button type="submit" disabled={busy||!!pending}>Create V2 enrollment code</Button></form>
   {id&&<div className="stack"><p>Existing device ID: <code>{id}</code></p><RegistrationCapacity key={id} id={id}/><p>To recover this device on a router without its saved credential, rotate the token below, then use Bind existing V2 device in LuCI with this ID and the replacement token. History remains attached to this device.</p><Button disabled={busy||!!pending} onClick={()=>setConfirm('rotate')}>Rotate device token</Button><Button variant="destructive" disabled={busy||!!pending} onClick={()=>setConfirm('revoke')}>Revoke device access</Button>{confirm&&!pending&&<div className="notice warn"><p>{confirm==='rotate'?'This immediately invalidates the current token. Copy the replacement into LuCI.':'This stops all uploads until a new token is installed.'}</p><Button disabled={busy} onClick={()=>void act(confirm)}>Confirm {confirm}</Button><Button disabled={busy} onClick={()=>setConfirm(null)}>Cancel</Button></div>}</div>}
-  {pending&&<div className="notice warn" role="status"><p>{busy?'Confirming credential change…':'Credential change not confirmed. Retry the same operation; it cannot overwrite a newer credential revision.'} Keep this page open until confirmed. Leaving this page loses the in-memory replacement.</p><Button disabled={busy} onClick={()=>void act(pending.kind)}>Retry credential change</Button><Button disabled={busy} onClick={()=>{setPending(null);setConfirm(null);setError('Previous change may have committed. Read the latest revision before making another change.');}}>Discard unconfirmed attempt</Button></div>}
-  {secret&&<div className="secret"><label>{secret.kind==='enrollment'?'Enrollment code':'Replacement device token'}<textarea readOnly value={secret.token}/></label>{secret.expires_at&&<p>Expires {when(secret.expires_at)}</p>}<Button onClick={()=>void copyText(secret.token).catch(e=>setError(actionError(e)))}>Copy</Button><Button onClick={()=>setSecret(null)}>Hide credential</Button></div>}
+  {pending&&<div className="notice warn" role="status"><p>{busy?'Confirming credential change…':'Credential change not confirmed. Retry the same operation; it cannot overwrite a newer credential revision.'} Router switching and navigation are locked until you confirm or explicitly discard the attempt. Keep this browser tab open; reloading loses the in-memory replacement.</p><Button disabled={busy} onClick={()=>void act(pending.kind)}>Retry credential change</Button><Button disabled={busy} onClick={()=>{setPending(null);setConfirm(null);onLock(!!secret);setError('Previous change may have committed. Read the latest revision before making another change.');}}>Discard unconfirmed attempt</Button></div>}
+  {secret&&<div className="secret"><label>{secret.kind==='enrollment'?'Enrollment code':'Replacement device token'}<textarea readOnly value={secret.token}/></label>{secret.expires_at&&<p>Expires {when(secret.expires_at)}</p>}<Button onClick={()=>void copyText(secret.token).catch(e=>setError(actionError(e)))}>Copy</Button><Button disabled={busy} onClick={()=>{setSecret(null);onLock(!!pending);}}>Hide credential</Button></div>}
   {error&&<p role="alert" className="notice danger">{error}</p>}
  </Card>;
 }
@@ -134,15 +135,17 @@ function Credentials({id,onRefresh}:{id:string;onRefresh:()=>void}){
 export default function V2Workspace({session}:{session:Session}){
  const [refresh,setRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[page,setPage]=useState('Overview'),[error,setError]=useState('');
  useEffect(()=>{if(paused)return;const id=setInterval(()=>{if(document.visibilityState==='visible')setRefresh(v=>v+1);},60000);return()=>clearInterval(id);},[paused]);
+ const [credentialLock,setCredentialLock]=useState<string|null>(null);
+ const credentialsLocked=credentialLock!==null;
  const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id],[refresh]);
- const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=selected?.id??'';
+ const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=credentialLock??selected?.id??'';
  const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];
  return <main className="stack" style={{maxWidth:'100rem',margin:'auto',padding:'1rem'}}>
-  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records · Display timezone: {v2DisplayTimezone()}</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
-  <QueryState {...devices}><label>Router <select value={id} onChange={e=>setSelection(e.target.value)}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
-  <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===page} disabled={!id&&p!=='Settings'} onClick={()=>setPage(p)}>{p}</Button>)}</nav>
+  <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records · Display timezone: {v2DisplayTimezone()}</p><div role="group" aria-label="Workspace actions"><Button onClick={()=>setRefresh(v=>v+1)}>Refresh</Button><Button onClick={()=>setPaused(v=>!v)}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button disabled={credentialsLocked} onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{error&&<p role="alert">{error}</p>}</header>
+  <QueryState {...devices}><label>Router <select value={id} disabled={credentialsLocked} onChange={e=>{if(!credentialsLocked)setSelection(e.target.value);}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
+  <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===page} disabled={credentialsLocked||(!id&&p!=='Settings')} onClick={()=>{if(!credentialsLocked)setPage(p);}}>{p}</Button>)}</nav>
   <PageBoundary key={id+page}><Suspense fallback={<p role="status">Loading view…</p>}>
-   {(!id||page==='Settings')?<Credentials key={id} id={id} onRefresh={()=>setRefresh(v=>v+1)}/>:<div key={id+page}>
+   {(!id||page==='Settings')?<Credentials key={id} id={id} onLock={locked=>setCredentialLock(locked?id:null)} onRefresh={()=>setRefresh(v=>v+1)}/>:<div key={id+page}>
     {page==='Overview'&&<LivePanel id={id} refresh={refresh}/>}
     {page==='History'&&<History id={id} refreshBucket={refresh}/>}
     {page==='Logs'&&<History id={id} events refreshBucket={refresh}/>}
