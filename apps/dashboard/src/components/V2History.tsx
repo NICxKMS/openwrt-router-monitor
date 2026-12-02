@@ -5,6 +5,7 @@ import {useV2Query as useQuery} from '../lib/query';
 import {Button,Card,Input,QueryState} from './ui/primitives';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+import {parseViewHash,viewHash,type ViewIntent} from '../lib/v2-view-intent';
 import {HistoryCache,historyDeltaArgs,historyFence,mergeHistory,type HistoryResult as Result,type HistoryRow as Row,type HistoryCursor as Cursor} from '../lib/v2-history-cache';
 export {mergeHistory} from '../lib/v2-history-cache';
 import {utcInput,relativeHistoryRange,resolveHistoryRange,pastHistorySnapshot,utcFloor,utcShift,type HistoryTier as Tier,type HistoryRange,type ResolutionChoice} from '../lib/v2-history-range';
@@ -138,13 +139,15 @@ const HistoryTable=memo(function HistoryTable({rows,id,stream,events,tier,opened
  return !rows.length?<p>No retained observations in this range.</p>:<div role="region" aria-label="History records table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Retained {events?'events':'observations'} in this page</caption><thead><tr><th scope="col">Observation time</th><th scope="col">{events?'Event':'Values'}</th></tr></thead><tbody>{rows.map((r,i)=><tr key={r.bucket??r.producer_key+':'+r.seq+':'+i}><td>{when(r.effective_at??r.bucket??'')}{r.clock_quality===1?' (estimated)':''}{r.bucket_end&&<div className="small muted">to {when(r.bucket_end)}</div>}</td><td><Value r={r} stream={stream}/>{!events&&tier==='raw'&&r.producer_key&&r.seq!==undefined&&<><div className="small muted">Policy {r.policy_revision??'—'} · {statuses[r.status??0]||'Unknown'}</div><Button aria-label={(opened===r.producer_key+':'+r.seq?'Hide observation detail: ':'View observation detail: ')+when(r.effective_at??'')+' · record '+r.seq} aria-expanded={opened===r.producer_key+':'+r.seq} onClick={()=>setOpened(v=>v===r.producer_key+':'+r.seq?null:r.producer_key+':'+r.seq)}>{opened===r.producer_key+':'+r.seq?'Hide observation detail':'View observation detail'}</Button>{opened===r.producer_key+':'+r.seq&&<ObservationDetail id={id} stream={stream} row={r}/>}</>}</td></tr>)}</tbody></table></div>;
 });
 const EMPTY_ROWS:Row[]=[];
-export default function V2History({id,events=false,refreshBucket=0,manualRefreshBucket=0,ownerId=''}:{id:string;events?:boolean;refreshBucket?:number;manualRefreshBucket?:number;ownerId?:string}){
+export default function V2History({id,events=false,refreshBucket=0,manualRefreshBucket=0,ownerId='',initial,onBookmark}:{id:string;events?:boolean;refreshBucket?:number;manualRefreshBucket?:number;ownerId?:string;initial?:ViewIntent;onBookmark?:(view:ViewIntent)=>void}){
  const when=useDisplayTime(),displayZone=useDisplayZone();
- const [searchMode,setSearchMode]=useState(false),[compareMode,setCompareMode]=useState(false);
+ const [searchMode,setSearchMode]=useState(false),[compareMode,setCompareMode]=useState(!!initial?.compare);
+ const [seed]=useState(()=>initial?.range?resolveHistoryRange(initial.range,initial.tier??'auto',new Date(),!events&&chartStreams.has(initial.stream??'cpu'),events):null);
+ const [bookmarkStatus,setBookmarkStatus]=useState('');
  const [chartMetric,setChartMetric]=useState<ChartMetric>('primary'),[exportError,setExportError]=useState('');
- const [stream,setStream]=useState(events?'logs':'cpu'),[tier,setTier]=useState<Tier>('raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string;generation?:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
- const [rangeMode,setRangeMode]=useState('window'),[requested,setRequested]=useState<HistoryRange|null>(null),[explicit,setExplicit]=useState<HistoryRange|null>(null);
- const [choice,setChoice]=useState<ResolutionChoice>('raw'),[draft,setDraft]=useState({from:'',to:''}),[rangeError,setRangeError]=useState('');
+ const [stream,setStream]=useState(initial?.stream??(events?'logs':'cpu')),[tier,setTier]=useState<Tier>(seed?.tier??'raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string;generation?:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
+ const [rangeMode,setRangeMode]=useState(seed?'custom':'window'),[requested,setRequested]=useState<HistoryRange|null>(seed?initial!.range!:null),[explicit,setExplicit]=useState<HistoryRange|null>(seed?.range??null);
+ const [choice,setChoice]=useState<ResolutionChoice>(seed?initial!.tier??'auto':'raw'),[draft,setDraft]=useState({from:seed?initial!.range!.from.slice(0,16):'',to:seed?initial!.range!.to.slice(0,16):''}),[rangeError,setRangeError]=useState('');
  const [resume,setResume]=useState(0);
  const range=explicit??historyRange(tier,anchor,offset);
  const past=pastHistorySnapshot(range);
@@ -185,7 +188,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   if(!signal.aborted){if(!r.error&&r.data)cache.put(scope,r.data as Result);else cache.clear();}
   return {data:r.data as Result|null,error:r.error};
  },[ownerId,id,stream,tier,range.from,range.to,page?.cursor.at,page?.cursor.producer,page?.cursor.seq,page?.revision,page?.epoch,page?.generation,searchMode,compareMode,reload],[manualRefreshBucket,resume,page||searchMode||compareMode||past?0:refreshBucket],!page&&!searchMode&&!compareMode);
- function reset(){setPage(null);setOpened(null);setExportError('');setReload(v=>v+1);}
+ function reset(){setPage(null);setOpened(null);setExportError('');setBookmarkStatus('');setReload(v=>v+1);}
  function current(){cache.delete(scope);setAnchor(new Date());setOffset(0);setRangeMode('window');setRequested(null);setExplicit(null);setChoice(tier);setRangeError('');reset();}
  function applyRange(next:HistoryRange,preference:ResolutionChoice,mode:string,metric=stream){
   const resolved=resolveHistoryRange(next,preference,new Date(),!events&&chartStreams.has(metric),events);
@@ -241,6 +244,13 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   {requested&&<p className="small muted">{choice==='auto'?'Automatically selected ':'Selected '}{labels[tier].toLowerCase()}. {range.from!==requested.from||range.to!==requested.to?'Rollup bounds expanded to complete UTC calendar buckets.':'Exact requested bounds.'} No overlapping tiers are combined.</p>}
   {past&&<p className="small muted">Past range snapshot: automatic history reads are paused. Use Refresh or return to this tab to recheck retention, deletion and access. Displayed rows are not guaranteed to still be retained.</p>}
   <p>{when(range.from)} → {when(range.to)} (end exclusive)</p>
+  {onBookmark&&<div><Button onClick={()=>{
+   const selected=requested??range,now=new Date(),to=new Date(Math.min(Date.parse(selected.to),+now)).toISOString();
+   const view:ViewIntent={page:events?'Logs':'History',stream,range:{from:selected.from,to},tier};
+   const parsed=parseViewHash(viewHash(view),now);
+   if(!parsed.range){setBookmarkStatus('This range cannot be bookmarked. Choose a supported completed time window.');return;}
+   onBookmark(parsed);setBookmarkStatus('Address bar updated with the fixed UTC range and selected resolution. The loaded page is unchanged.');
+  }}>Bookmark this history range</Button>{bookmarkStatus&&<p role="status">{bookmarkStatus}</p>}</div>}
   <div role="group" aria-label="History range"><Button disabled={!!explicit||rangeMode==='custom'} onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={!!explicit||rangeMode==='custom'||offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
   {events&&<Button aria-pressed={searchMode} onClick={()=>{setSearchMode(v=>!v);reset();}}>{searchMode?'Browse event pages':'Search retained range'}</Button>}
   {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query} loading={query.loading||invalid&&!query.refreshError&&!query.error} error={query.error||query.refreshError} refreshError={undefined}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={()=>{cache.clear();reset();}}>Restart history page</Button></p>:<>

@@ -253,7 +253,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.keyboard.press('Enter');
  await expect(page.getByRole('region',{name:'Overview section'})).toBeFocused();
  await page.keyboard.press('Tab');
+ await expect(page.getByRole('button',{name:'View internet usage'})).toBeFocused();
+ await page.keyboard.press('Tab');
  await expect(page.getByRole('button',{name:'View details: CPU'})).toBeFocused();
+ await page.keyboard.press('Shift+Tab');
+ await expect(page.getByRole('button',{name:'View internet usage'})).toBeFocused();
  await page.keyboard.press('Shift+Tab');
  await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
  for(const name of ['AuthenticatedWorkspace','V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History','V2FirmwareCompare','V2LogSearch','Chart'])expect(loaded(name)).toBe(false);
@@ -351,6 +355,16 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
  const chart=page.getByRole('img',{name:'Historical % scatter chart'});
  await expect(chart).toHaveAccessibleDescription(/1 numeric observations.*table below/);
+ const localReads=historyReads;
+ const viewport=page.getByRole('group',{name:'Chart viewport'});
+ await viewport.getByRole('button',{name:'Zoom in',exact:true}).click();
+ await expect(viewport.getByRole('button',{name:'Zoom out',exact:true})).toBeEnabled();
+ await viewport.getByRole('button',{name:'Pan earlier',exact:true}).click();
+ await viewport.getByRole('button',{name:'Reset chart zoom',exact:true}).click();
+ await expect(chart).toHaveAccessibleDescription(/1 numeric observations.*table below/);
+ await page.getByRole('button',{name:'Bookmark this history range'}).click();
+ await expect(page).toHaveURL(/#v2\/History\?stream=cpu&from=/);
+ expect(historyReads).toBe(localReads);
  await expect(page.getByRole('table',{name:'Retained observations in this page'})).toBeVisible();
  expect(loaded('V2History')).toBe(true);
  const scroll=page.getByRole('region',{name:'History records table scroll area'});
@@ -487,6 +501,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const beforeSearch=historyReads;
  await page.getByRole('button',{name:'Search retained range'}).click();
  await expect(page.getByRole('heading',{name:'Search retained event range'})).toBeVisible();
+ expect(historyReads).toBe(beforeSearch);
+ await page.getByRole('button',{name:'Warnings',exact:true}).click();
+ await expect(page.getByLabel('Severity',{exact:true})).toHaveValue('4');
  expect(historyReads).toBe(beforeSearch);
  searchFixture=true;
  await page.getByLabel('Message contains').fill('needle');
@@ -662,6 +679,18 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:'Incident 70000000-0000-4000-8000-000000000002'})).toContainText('Recorded');
  await expect(page.getByText(/Kernel OOM report/)).toBeVisible();
  await expect(page.getByText(/Receipt-inferred time/)).toBeVisible();
+ const incidentRegion=page.getByRole('region',{name:'Incident 70000000-0000-4000-8000-000000000002'});
+ await incidentRegion.getByRole('button',{name:'Investigate incident'}).click();
+ await expect(page.getByRole('heading',{name:'Historical telemetry'})).toBeVisible();
+ await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('pressure');
+ await page.getByRole('button',{name:'Return to incident'}).click();
+ await expect(incidentRegion).toBeFocused();
+ // Legacy aliases and browser back/forward operate on view context only.
+ await page.evaluate(()=>{location.hash='#Memory/'+encodeURIComponent('Available memory');});
+ await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('memory');
+ await page.goBack();await expect(page.getByRole('heading',{name:'Incidents'})).toBeVisible();
+ await page.goForward();await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('memory');
+ await page.getByRole('button',{name:'Alerts',exact:true}).click();
  await page.getByRole('button',{name:'Acknowledge',exact:true}).first().click();
  await expect(page.getByText('Acknowledged',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Add threshold rule'}).click();

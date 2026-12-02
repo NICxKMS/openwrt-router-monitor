@@ -6,6 +6,7 @@ import {useV2Query as useQuery} from '../lib/query';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
 import {useDisplayTime} from '../lib/v2-timezone';
+import {exactCycleInstant,type QuotaInvestigation} from '../lib/v2-view-intent';
 import {Button,Card,QueryState} from './ui/primitives';
 
 type Mode='calendar_month'|'billing_cycle';
@@ -94,11 +95,12 @@ function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;s
   </>}</QueryState>
  </section>;
 }
-export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,archiveFrozenAt=null}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number;archiveFrozenAt?:string|null}){
- const [mode,setMode]=useState<Mode>(()=>initialMode(deviceId));
- const [scope,setScope]=useState<TrafficScope>('combined');
- const [reference,setReference]=useState<string|null>(null);
- const [revision,setRevision]=useState<string|null>(null);
+export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,archiveFrozenAt=null,initialBilling}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number;archiveFrozenAt?:string|null;initialBilling?:QuotaInvestigation}){
+ const [mode,setMode]=useState<Mode>(()=>initialBilling?'billing_cycle':initialMode(deviceId));
+ const [scope,setScope]=useState<TrafficScope>(initialBilling?.scope??'combined');
+ const [reference,setReference]=useState<string|null>(initialBilling?.start??null);
+ const [revision,setRevision]=useState<string|null>(initialBilling?.revision??null);
+ const [incident,setIncident]=useState(initialBilling);
  const [refresh,setRefresh]=useState(0);
  const [edit,setEdit]=useState<{day:number;zone:string;revision:string;quota:string}|null>(null);
  const [saving,setSaving]=useState(false);
@@ -111,14 +113,15 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   if(revision!==null)params.set('revision',revision);
   const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
   if(data.scope!==scope||data.mode!==mode||revision!==null&&data.policy_revision!==revision)throw new Error('Unexpected usage mode or traffic ledger scope');
+  if(incident&&(exactCycleInstant(data.start_at)!==incident.start||exactCycleInstant(data.end_at)!==incident.end))throw new Error('Retained billing period does not match the original incident cycle.');
   return {data,error:null};
- },[deviceId,mode,scope,reference,revision],[refresh,manualRefreshBucket,reference===null?refreshBucket:0],reference===null);
+ },[deviceId,mode,scope,reference,revision,incident?.start,incident?.end],[refresh,manualRefreshBucket,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope&&query.data.mode===mode?query.data:null;
  function chooseScope(next:TrafficScope){
-  if(next===scope)return;setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
+  if(next===scope)return;setIncident(undefined);setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
  }
  function choose(next:Mode){
-  setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
+  setIncident(undefined);setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
   try{localStorage.setItem('nicx-v2-usage:'+deviceId,next);}catch{}
  }
  async function save(){
@@ -139,6 +142,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   <Button aria-expanded={catalogOpen} disabled={saving} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
   <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>
+  {incident&&<section className="notice" aria-label="Original incident billing context"><p>Original incident scope: <code>{incident.scope}</code> · Policy revision {incident.revision} · {incident.start} → {incident.end} (UTC). Showing retained usage only if the cycle matches; not a reconstruction of the alert's original evidence.</p><Button onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Open current billing period</Button></section>}
   <QueryState {...query}>
    {summary&&<>
     <p>{summary.start_date} → {summary.end_date} (end exclusive) · {summary.timezone}</p>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
@@ -147,9 +151,9 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
      <p>The selected ledger below contains only V2 exactly attributed observations. Original V1 rows are available separately in the open archive. Clock-uncertain bytes are retained separately, not allocated to this period. The first trusted V2 interval and any gap at cutover are not reported by these reads; no combined historical total or gap size can be inferred.</p>
     </section>}
     <div role="group" aria-label="Period navigation">
-     <Button disabled={saving||!!edit} onClick={()=>{setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
-     <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
-     <Button disabled={saving||!!edit||reference===null} onClick={()=>{setReference(null);setRevision(null);}}>Current period</Button>
+     <Button disabled={saving||!!edit} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
+     <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setIncident(undefined);setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
+     <Button disabled={saving||!!edit||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Current period</Button>
     </div>
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
     <Usage value={summary.current}/>

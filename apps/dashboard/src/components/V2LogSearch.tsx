@@ -29,6 +29,10 @@ export default function V2LogSearch({id,stream,range}:{id:string;stream:string;r
    <label>Message contains <Input maxLength={128} value={draft.text} onChange={e=>setDraft(v=>({...v,text:e.target.value}))}/></label>
    <label>Service contains <Input maxLength={80} value={draft.service} onChange={e=>setDraft(v=>({...v,service:e.target.value}))}/></label>
    <label>Severity <select aria-label="Severity" value={draft.severity} onChange={e=>setDraft(v=>({...v,severity:e.target.value}))}><option value="">Any severity</option>{(stream==='critical'?[0,1,2,3]:[4,5,6,7]).map(n=><option key={n} value={String(n)}>{n} — {['Emergency','Alert','Critical','Error','Warning','Notice','Info','Debug'][n]}</option>)}</select></label>
+   <div role="group" aria-label="Quick log filters">
+    {stream==='critical'?<><Button onClick={()=>setDraft(v=>({...v,text:'out of memory'}))}>Out of memory</Button><Button onClick={()=>setDraft(v=>({...v,severity:'3'}))}>Errors</Button></>:<Button onClick={()=>setDraft(v=>({...v,severity:'4'}))}>Warnings</Button>}
+    <Button onClick={()=>setDraft(empty)}>Reset filters</Button>
+   </div><p className="small muted">Quick filters edit the draft only. Select Search range to apply.</p>
    <div role="group" aria-label="Search actions"><Button type="submit">Search range</Button><Button disabled={!search} onClick={()=>{setSearch(null);setError('');}}>Clear search</Button></div>
   </form>
   {search&&<QueryState {...q}>
