@@ -240,9 +240,17 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  app.post('/telemetry',async c=>{
   const token=deviceToken(c.req.header('Authorization'));
   const canonical=canonicalizeV2Batch(await readJson(c.req.raw,MAX_BODY_BYTES,true));
-  const result=await new Database(c.env,fetcher).v2Rpc('ingest',{
+  const hint=c.req.header('X-Nicx-Diagnostics')==='1';
+  const result=await new Database(c.env,fetcher).v2Rpc(hint?'ingest_with_diagnostic_hint':'ingest',{
    p_token_hash:await sha256(token),p_batch:canonical,
   });
+  if(hint){
+   const envelope=backendReply(z.object({receipt:z.unknown(),diagnostic_pending:z.boolean()}).strict(),result);
+   const verified=verifyReceipt(canonical,envelope.receipt);
+   c.header('X-Nicx-Diagnostic-Pending',envelope.diagnostic_pending?'1':'0');
+   c.header('Cache-Control','no-store');
+   return c.json(verified);
+  }
   return c.json(verifyReceipt(canonical,result));
  });
  const kind=diagnosticKind;const job=diagnosticJob;

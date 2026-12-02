@@ -26,8 +26,8 @@ struct nv_upload {
     enum nv_upload_status status;
     enum nv_server_error server_error;
     enum nv_route route;
-    uint32_t allowed,last_http;
-    uint64_t heartbeat_due,last_receipt_ms,diagnostic_due;
+    uint32_t allowed,last_http,diagnostic_hint;
+    uint64_t heartbeat_due,last_receipt_ms,diagnostic_due,diagnostic_hint_until;
     char challenge[37],request_batch[37];
     bool running,permitted,registered,plain_only,have_credential,have_receipt,discard_reply,diagnostic_after_receipt;
 };

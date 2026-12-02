@@ -22,7 +22,7 @@ bool nv_upload_kick(struct nv_upload *u){return u&&arm(u,1);}
 static void fatal(struct nv_upload *u){nv_upload_stop(u);u->status=NV_UPLOAD_ERROR;}
 static void clear_auth(struct nv_upload *u){
     nv_secret_clear(&u->cred,sizeof u->cred);
-    u->have_credential=false;u->registered=false;u->diagnostic_after_receipt=false;u->challenge[0]=0;
+    u->have_credential=false;u->registered=false;u->diagnostic_after_receipt=false;u->diagnostic_hint=NV_HINT_UNKNOWN;u->diagnostic_hint_until=0;u->challenge[0]=0;
 }
 static void cancel_inflight(struct nv_upload *u){
     if(u->sender.busy)u->discard_reply=true;
@@ -38,7 +38,7 @@ static bool consent(struct nv_upload *u){
     if(!u->permitted){current=0;cancel_inflight(u);}
     u->allowed&=current;
     if(!(u->allowed&(1u<<20))){
-        u->diagnostic_after_receipt=false;
+        u->diagnostic_after_receipt=false;u->diagnostic_hint=NV_HINT_UNKNOWN;u->diagnostic_hint_until=0;
         if(u->sender.busy&&u->route==NV_ROUTE_DIAGNOSTIC_POLL)cancel_inflight(u);
     }
     if(!nv_spool_withdraw(u->q,NV_PRIVATE_MASK&~u->allowed))return false;
@@ -114,7 +114,11 @@ static void completed(void *arg,const struct nv_http_reply *r,const char *body){
             if(ok){u->registered=true;nv_retry_reset(&u->retry,now,false);u->status=NV_UPLOAD_IDLE;}
         }else if(u->route==NV_ROUTE_TELEMETRY||u->route==NV_ROUTE_RECOVER){
             if(!matching_pending(u)){fatal(u);return;}
-            if(nv_spool_receipt(u->q,body,r->length)){ok=true;settled(u,now,true);}
+            if(nv_spool_receipt(u->q,body,r->length)){
+                u->diagnostic_hint=u->route==NV_ROUTE_TELEMETRY&&(u->allowed&(1u<<20))?r->diagnostic_hint:NV_HINT_UNKNOWN;
+                u->diagnostic_hint_until=later(now,90000);
+                ok=true;settled(u,now,true);
+            }
             else if(u->q->poisoned){fatal(u);return;}
             else if(u->route==NV_ROUTE_RECOVER){
                 enum nv_fence_result fence=nv_spool_resolve_fence(u->q,body,r->length);
@@ -162,7 +166,8 @@ static bool start_request(struct nv_upload *u,uint64_t now){
             if(result==NV_SPOOL_ERROR)return false;
             if(result==NV_SPOOL_FULL){
                 u->status=NV_UPLOAD_IDLE;
-                if(!u->diagnostic_after_receipt||now<u->diagnostic_due||!(u->allowed&(1u<<20))||
+                if(!u->diagnostic_after_receipt||now<u->diagnostic_due||
+                   (u->diagnostic_hint==NV_HINT_EMPTY&&now<u->diagnostic_hint_until)||!(u->allowed&(1u<<20))||
                    !u->ops.diagnostic||!u->ops.diagnostic_ready||!u->ops.diagnostic_ready(u->arg))return true;
                 if(!consent(u))return false;
                 if(!u->permitted||!(u->allowed&(1u<<20)))return true;
@@ -186,7 +191,8 @@ submit:
     u->route=route;
     if(route==NV_ROUTE_TELEMETRY||route==NV_ROUTE_RECOVER)memcpy(u->request_batch,u->q->state.batch,37);
     // The current binding was read on this same event-loop dispatch.
-    bool ok=nv_sender_submit(&u->sender,&u->cred,route,body,len,gzip,completed,u);
+    bool ok=nv_sender_submit_hint(&u->sender,&u->cred,route,body,len,gzip,
+        route==NV_ROUTE_TELEMETRY&&(u->allowed&(1u<<20)),completed,u);
     if(body!=small){nv_secret_clear(body,len);free(body);}
     if(!ok&&route!=NV_ROUTE_DIAGNOSTIC_POLL)fail(u,now,NV_RETRY_TRANSIENT,0);
     return true;

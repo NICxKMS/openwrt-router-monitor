@@ -21,11 +21,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *_args):
         pass
-    def send_json(self, data, status=200):
+    def send_json(self, data, status=200, hint=None):
         raw = json.dumps(data, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Content-Type", "application/json")
+        if hint is not None:
+            self.send_header("X-Nicx-Diagnostic-Pending", hint)
         self.end_headers()
         self.wfile.write(raw)
     def do_POST(self):
@@ -86,8 +88,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json({"error": "unauthorized"}, 401)
         if 13 in seqs:
             assert scope == "b"
+        want = self.headers.get("X-Nicx-Diagnostics")
+        if 14 in seqs or 15 in seqs:
+            assert want == "1"
+        elif 16 in seqs:
+            assert want is None
         return self.send_json({"schema_version": 2, "device_id": DEVICE, "batch_id": bid,
-                               "items": [{"stream": i["stream"], "seq": i["seq"], "status": "stored"} for i in d["items"]]})
+                               "items": [{"stream": i["stream"], "seq": i["seq"], "status": "stored"} for i in d["items"]]},
+                              hint="0" if 14 in seqs else "1" if 15 in seqs else None)
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -16,7 +16,7 @@ struct response {
     struct nv_http_reply head;
     char body[NV_RECEIPT_BYTES];
     size_t headers;
-    bool limited,retry_seen,retry_invalid;
+    bool limited,retry_seen,retry_invalid,hint_seen,hint_invalid;
 };
 static char body[NV_BATCH_BYTES],compressed[NV_BATCH_BYTES];
 static struct response response;
@@ -34,7 +34,7 @@ static size_t headers(char *p,size_t size,size_t n,void *arg){
     if(len>16384-r->headers){r->limited=true;return 0;}
     r->headers+=len;
     // Reset response-specific fields on interim HTTP status blocks.
-    if(len>=5&&!memcmp(p,"HTTP/",5)){r->retry_seen=false;r->retry_invalid=false;r->head.retry_after=0;}
+    if(len>=5&&!memcmp(p,"HTTP/",5)){r->retry_seen=false;r->retry_invalid=false;r->head.retry_after=0;r->hint_seen=r->hint_invalid=false;r->head.diagnostic_hint=NV_HINT_UNKNOWN;}
     if(len>=12&&!strncasecmp(p,"Retry-After:",12)){
         if(r->retry_seen)r->retry_invalid=true;
         r->retry_seen=true;size_t i=12,end=len;
@@ -49,6 +49,14 @@ static size_t headers(char *p,size_t size,size_t n,void *arg){
             if(value>NV_HTTP_RETRY_MAX)value=NV_HTTP_RETRY_MAX;
         }
         r->head.retry_after=value;
+    }
+    if(len>=26&&!strncasecmp(p,"X-Nicx-Diagnostic-Pending:",26)){
+        if(r->hint_seen)r->hint_invalid=true;
+        r->hint_seen=true;size_t i=26,end=len;
+        while(i<end&&(p[i]==' '||p[i]=='\t'))i++;
+        while(end>i&&(p[end-1]==' '||p[end-1]=='\t'||p[end-1]=='\r'||p[end-1]=='\n'))end--;
+        if(end-i!=1||(p[i]!='0'&&p[i]!='1'))r->hint_invalid=true;
+        else r->head.diagnostic_hint=p[i]=='1'?NV_HINT_PENDING:NV_HINT_EMPTY;
     }
     return len;
 }
@@ -82,7 +90,8 @@ static void transfer(CURL *e,const struct nv_http_request *r,const char *ca,stru
     size_t zipped=r->gzip?compress_body(r->length):0;
     response.head.gzip=zipped!=0;
     if(!append(&h,auth)||!append(&h,zipped?"Content-Type: application/gzip":"Content-Type: application/json")||
-       !append(&h,"Expect:")||!append(&h,"Accept: application/json"))goto done;
+       !append(&h,"Expect:")||!append(&h,"Accept: application/json")||
+       (r->want_hint&&!append(&h,"X-Nicx-Diagnostics: 1")))goto done;
     nv_secret_clear(auth,sizeof auth);
     curl_easy_reset(e); // retains the connection/DNS cache but not request options
 #define SET(k,v) do{if(curl_easy_setopt(e,k,v)!=CURLE_OK)goto done;}while(0)
@@ -122,9 +131,10 @@ static void transfer(CURL *e,const struct nv_http_request *r,const char *ca,stru
        curl_easy_getinfo(e,CURLINFO_NUM_CONNECTS,&connections)!=CURLE_OK||connections<0||connections>UINT32_MAX)goto done;
     response.head.error=NV_HTTP_OK;response.head.status=(uint32_t)status;response.head.connections=(uint32_t)connections;
     if(response.retry_invalid)response.head.retry_after=0;
+    if(!r->want_hint||status!=200||response.hint_invalid)response.head.diagnostic_hint=NV_HINT_UNKNOWN;
 done:
     curl_easy_reset(e);free_headers(h);nv_secret_clear(auth,sizeof auth);
-    if(response.head.error!=NV_HTTP_OK){response.head.status=0;response.head.length=0;response.head.retry_after=0;}
+    if(response.head.error!=NV_HTTP_OK){response.head.status=0;response.head.length=0;response.head.retry_after=0;response.head.diagnostic_hint=NV_HINT_UNKNOWN;}
 }
 static bool send_reply(int fd){
     struct iovec iov[]={{&response.head,sizeof response.head},{response.body,response.head.length}};

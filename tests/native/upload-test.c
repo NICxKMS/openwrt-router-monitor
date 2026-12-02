@@ -92,13 +92,17 @@ static void poll(struct uloop_timeout *t){
         assert(!strcmp(old_batch,q.state.last_batch)&&u.registered&&u.have_receipt&&q.state.loss[18][NV_PRIVACY]==1);
         allowed=1u<<20;assert(nv_upload_reload(&u,allowed));memory(14);stage=10;expedite();
     }else if(stage==10&&u.registered&&!q.state.pending&&!q.state.count&&!u.sender.busy){
-        assert(!claims&&u.route==NV_ROUTE_TELEMETRY);
-        stage=11;diagnostic_ready_flag=true;expedite();
+        assert(!claims&&u.route==NV_ROUTE_TELEMETRY&&u.diagnostic_hint==NV_HINT_EMPTY);
+        stage=101;diagnostic_ready_flag=true;expedite();
+    }else if(stage==101&&!u.sender.busy){
+        assert(!claims&&u.route==NV_ROUTE_TELEMETRY&&u.diagnostic_after_receipt&&u.diagnostic_hint==NV_HINT_EMPTY);
+        // A still-empty hint suppresses the poll; expired hints permit fallback.
+        u.diagnostic_hint_until=0;stage=11;expedite();
     }else if(stage==11&&claims==1&&!u.sender.busy){
         assert(u.diagnostic_due>u.last_receipt_ms&&!u.diagnostic_after_receipt);
         diagnostic_ready_flag=false;memory(15);stage=12;expedite();
     }else if(stage==12&&!q.state.pending&&!q.state.count&&!u.sender.busy){
-        diagnostic_ready_flag=true;u.diagnostic_due=0;stage=13;expedite();
+        assert(u.diagnostic_hint==NV_HINT_PENDING);diagnostic_ready_flag=true;u.diagnostic_due=0;stage=13;expedite();
     }else if(stage==13&&u.route==NV_ROUTE_DIAGNOSTIC_POLL&&!u.sender.busy&&!u.diagnostic_after_receipt){
         assert(claims==1&&u.status==NV_UPLOAD_IDLE&&!u.retry.paused);
         allowed=0;memory(16);stage=14;expedite();

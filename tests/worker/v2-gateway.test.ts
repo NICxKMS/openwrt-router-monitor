@@ -93,6 +93,26 @@ describe('experimental V2 gateway',()=>{
   }
   expect(inputs[0]).toEqual(inputs[1]);
  });
+ it('returns a mutable diagnostic hint outside the verified immutable receipt in one RPC',async()=>{
+  let pending=false;
+  const f=vi.fn<Fetcher>(async(url)=>{
+   expect(String(url)).toMatch(/\/rpc\/ingest_with_diagnostic_hint$/);
+   return Response.json({receipt,diagnostic_pending:pending});
+  });
+  const app=createApp(f);
+  for(const state of [false,true]){
+   pending=state;
+   const req=request('telemetry',batch);req.headers.set('X-Nicx-Diagnostics','1');
+   const res=await app.fetch(req,env);
+   expect(res.status).toBe(200);
+   expect(await res.json()).toEqual(receipt);
+   expect(res.headers.get('X-Nicx-Diagnostic-Pending')).toBe(state?'1':'0');
+  }
+  expect(f).toHaveBeenCalledTimes(2);
+  const req=request('telemetry',batch);req.headers.set('X-Nicx-Diagnostics','1');
+  const bad=await createApp(async()=>Response.json({receipt:{...receipt,batch_id:boot},diagnostic_pending:true})).fetch(req,env);
+  expect(bad.status).toBe(503);expect(bad.headers.has('X-Nicx-Diagnostic-Pending')).toBe(false);
+ });
  it('rejects invalid identities, mismatched schema, and compressed expansion beyond bounds',async()=>{
   const f=vi.fn<Fetcher>();const app=createApp(f);
   expect((await app.fetch(request('telemetry',batch,'invalid'),env)).status).toBe(401);

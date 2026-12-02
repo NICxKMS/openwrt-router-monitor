@@ -110,9 +110,13 @@ bool nv_sender_init(struct nv_sender *s,const char *exe){
 }
 bool nv_sender_submit(struct nv_sender *s,const struct nv_credential *credential,enum nv_route route,
     const char *body,size_t len,bool gzip,nv_sender_done done,void *arg){
+    return nv_sender_submit_hint(s,credential,route,body,len,gzip,false,done,arg);
+}
+bool nv_sender_submit_hint(struct nv_sender *s,const struct nv_credential *credential,enum nv_route route,
+    const char *body,size_t len,bool gzip,bool hint,nv_sender_done done,void *arg){
     if(!s||!s->exe||!nv_sender_idle(s)||!credential||!body||!len||len>NV_BATCH_BYTES||!done)return false;
     uint32_t id=s->sequence==UINT32_MAX?1:s->sequence+1;
-    struct nv_http_request r={.id=id,.route=(uint32_t)route,.length=(uint32_t)len,.gzip=gzip,.credential=*credential};
+    struct nv_http_request r={.id=id,.route=(uint32_t)route,.length=(uint32_t)len,.gzip=gzip,.want_hint=hint,.credential=*credential};
     if(!nv_http_request_valid(&r)){nv_secret_clear(&r,sizeof r);return false;}
     if(!s->alive&&!spawn(s)){nv_secret_clear(&r,sizeof r);return false;}
     struct iovec iov[]={{&r,sizeof r},{(void *)body,len}};
