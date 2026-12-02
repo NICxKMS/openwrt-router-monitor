@@ -482,3 +482,32 @@ complete ingestion path or hosted database usage. The fixed 100 versus 80
 fillfactor comparison is deliberately not a runtime setting. Keep the default
 unless matched measurements establish a benefit, and use the mixed native
 benchmark for the full database capacity gate.
+
+### Native SDK feasibility workload
+
+`benchmark-native-feasibility.py` is a loopback-only matched miniature
+collector/queue/HTTPS experiment, not a production telemetry sender or a
+physical router benchmark. Compile `native-feasibility.c` with the native
+`core.c`, `clock.c`, and `readers.c` sources, libcurl and libm. Use the
+same libcurl on the host as the curl CLI where available. Then run:
+
+```sh
+python3 benchmarks/benchmark-native-feasibility.py \
+  --host /absolute/path/to/host-binary --busybox /absolute/path/to/busybox \
+  --pairs 5
+```
+
+Optionally pass one or more `--target /absolute/path/to/wrapper` arguments
+for AArch64 binaries executed against separately verified SDK runtime roots.
+Each wrapper must forward the three fixture arguments unchanged. Target
+emulator measurements are functional evidence only. The harness creates
+128 deterministic CPU/memory/load snapshots in tmpfs, queues 16 at a time,
+and verifies the same 128 decoded rows and eight HTTPS requests for each
+implementation; a fresh local certificate and ephemeral port avoid real
+credentials or services. The C spike reuses TLS, whereas the shell starts
+a curl process per upload. Both bound the queue and require verified TLS.
+CPU is reaped process-tree user+system time; sampled PSS/RSS sums can miss
+short-lived children. Startup is wall time to the first sample. Absolute
+native deadlines and relative shell sleeps mean wall time is not an equal
+cadence latency benchmark. The full physical resource/forwarding/soak
+gate still requires the actual native daemon on the target.

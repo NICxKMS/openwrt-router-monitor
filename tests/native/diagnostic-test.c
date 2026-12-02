@@ -1,0 +1,95 @@
+#define _GNU_SOURCE
+#include "diagnostic.h"
+#include "clock.h"
+#include <assert.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+static struct nv_spool q;
+static struct nv_diagnostic d;
+static struct uloop_timeout watchdog;
+static bool consent=true,ready=true,settled,busy;
+static unsigned completed;
+static bool auth(void *arg){(void)arg;return consent;}
+static bool available(void *arg){(void)arg;return ready;}
+static void lane(void *arg,bool b){(void)arg;busy=b;}
+static void done(void *arg,bool ok){(void)arg;assert(ok);settled=true;completed++;uloop_end();}
+static void fail(struct uloop_timeout *t){(void)t;assert(!"diagnostic watchdog");}
+static struct nv_diagnostic_job job={.id="11111111-1111-4111-8111-111111111111",.kind=NV_DIAG_PPE};
+static void wait_done(void){
+    assert(!uloop_timeout_set(&watchdog,4000));
+    assert(uloop_run()>=0&&settled&&!busy&&!d.busy&&!d.child.active);
+    assert(!uloop_timeout_cancel(&watchdog));settled=false;
+}
+static void emit_and_receipt(unsigned num,bool unavailable,bool accept){
+    uint64_t now;assert(nv_boot_ms(&now));
+    assert(q.state.count==1&&!nv_diagnostic_ready(&d));
+    char batch[37];assert(snprintf(batch,sizeof batch,"33333333-3333-4333-8333-%012u",completed)==36);
+    assert(nv_spool_seal(&q,batch,now,false,128)==NV_SPOOL_STORED);
+    char body[NV_BATCH_BYTES+1];size_t n;assert(nv_spool_read_pending(&q,body,sizeof body,&n));body[n]=0;
+    assert(strstr(body,job.id)&&strstr(body,unavailable?"unavailable_or_oversize":job.kind==NV_DIAG_SYSTEM?"irq_rows":"observed"));
+    assert(fwrite(body,1,n,stdout)==n&&putchar('\n')!=EOF);
+    if(accept){
+        char receipt[512];int k=snprintf(receipt,sizeof receipt,"{\"schema_version\":2,\"device_id\":\"%s\",\"batch_id\":\"%s\",\"items\":[{\"stream\":\"diagnostics\",\"seq\":%llu,\"status\":\"stored\"}]}",q.device,q.state.batch,(unsigned long long)q.state.item[0].seq);
+        assert(k>0&&(size_t)k<sizeof receipt&&nv_spool_receipt(&q,receipt,(size_t)k));
+        assert(!q.state.pending&&!q.state.count&&q.state.loss[20][NV_PRIVACY]==num);return;
+    }
+    assert(nv_spool_abandoned(&q,"",0)==false);
+    // Withdraw pinned result only after a verified noncommit fence.
+    assert(nv_spool_withdraw(&q,NV_DIAG_MASK)&&q.state.withdraw_mask==NV_DIAG_MASK);
+    char fence[256];int k=snprintf(fence,sizeof fence,"{\"schema_version\":2,\"device_id\":\"%s\",\"batch_id\":\"%s\",\"abandoned\":true}",q.device,q.state.batch);
+    assert(k>0&&(size_t)k<sizeof fence&&nv_spool_resolve_fence(&q,fence,(size_t)k)==NV_FENCE_SETTLED);
+    assert(!q.state.pending&&!q.state.count&&q.state.loss[20][NV_PRIVACY]==num);
+}
+static int helper(const char *root){
+    if(!strcmp(root,"/hang"))for(;;)pause();
+    int fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
+    struct nv_diag_reply reply;assert(nv_diag_capture(NV_DIAG_PPE,fd,&reply));close(fd);
+    assert(fwrite(&reply,1,sizeof reply,stdout)==sizeof reply);return 0;
+}
+int main(int argc,char **argv){
+    if(argc==4&&!strcmp(argv[1],"qualcomm"))return helper(argv[3]);
+    if(argc==5&&!strcmp(argv[1],"hardware")){
+        struct nv_hardware h={0};
+        const char irq[]=" CPU0 CPU3\n 97: 9007199254740993 100 GIC ce1\n";
+        assert(nv_boot_ms(&h.source_ms)&&nv_irq_parse(irq,sizeof irq-1,&h.irq));
+        assert(fwrite(&h,1,sizeof h,stdout)==sizeof h);return 0;
+    }
+    assert(argc==2);
+    char path[]="/dev/shm/nicx-diagnostic.XXXXXX";assert(mkdtemp(path));
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
+    assert(!mkdirat(fd,"debug",0700));
+    char debug[128];int k=snprintf(debug,sizeof debug,"%s/debug",path);assert(k>0&&(size_t)k<sizeof debug);
+    int dbg=open(debug,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(dbg>=0);
+    int f=openat(dbg,"qm",O_WRONLY|O_CREAT|O_EXCL,0600);assert(f>=0);
+    const char input[]="QUEUE TX/PEND/DROP: 7/1/0(queue=1)\n";
+    assert(write(f,input,sizeof input-1)==(ssize_t)(sizeof input-1)&&!close(f));
+    assert(!mkdirat(fd,"spool",0700));
+    int sp=openat(fd,"spool",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(sp>=0);
+    assert(nv_spool_open(&q,sp,"12345678-1234-4123-8123-123456789abc","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",true));
+    assert(!uloop_init());watchdog.cb=fail;
+    struct nv_diagnostic_ops ops={.authorized=auth,.ready=available,.busy=lane,.settled=done};
+    nv_diagnostic_init(&d,&q,argv[1],path,path,debug,&ops,NULL);
+    consent=false;assert(!nv_diagnostic_ready(&d)&&nv_diagnostic_start(&d,&job,1)&&!q.state.reserved[3]);
+    consent=true;ready=false;assert(nv_diagnostic_start(&d,&job,1)&&!q.state.reserved[3]);ready=true;
+    assert(nv_diagnostic_start(&d,&job,1)&&busy&&q.state.reserved[3]==1);
+    wait_done();emit_and_receipt(1,false,false);
+    d.debug_root="/hang";
+    assert(nv_diagnostic_start(&d,&job,2)&&busy);consent=false;
+    assert(nv_diagnostic_cancel(&d,true));wait_done();assert(q.state.loss[20][NV_PRIVACY]==2&&!q.state.count);
+    consent=true;assert(nv_diagnostic_start(&d,&job,2)&&busy);
+    assert(nv_diagnostic_cancel(&d,false));wait_done();assert(q.state.loss[20][NV_FAILED]==1&&!q.state.count);
+    assert(nv_diagnostic_start(&d,&job,3)&&busy);assert(!uloop_timeout_set(&d.deadline,10));
+    wait_done();emit_and_receipt(3,true,false);
+    job.kind=NV_DIAG_SYSTEM;d.debug_root=debug;
+    assert(nv_diagnostic_start(&d,&job,4)&&busy);wait_done();emit_and_receipt(3,false,true);
+    assert(completed==5&&q.state.reserved[3]==5&&!q.poisoned&&nv_spool_audit(&q));
+    nv_spool_close(&q);uloop_done();assert(!unlinkat(dbg,"qm",0)&&!close(dbg)&&!unlinkat(fd,"debug",AT_REMOVEDIR));
+    DIR *dir=fdopendir(sp);assert(dir);struct dirent *e;
+    while((e=readdir(dir)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,".."))assert(!unlinkat(dirfd(dir),e->d_name,0));
+    assert(!closedir(dir)&&!unlinkat(fd,"spool",AT_REMOVEDIR)&&!close(fd)&&!rmdir(path));return 0;
+}

@@ -54,6 +54,16 @@ int main(void){
     assert(links.rows[0].rx==UINT64_MAX&&links.rows[0].iflink_known&&links.rows[0].carrier_known);
     memcpy(sels[1].name,"eth0",5);
     assert(nv_capture_links(d,sels,2,true,&links)&&links.count==0&&!links.discovery_complete);
+    // Two different names can still identify the same kernel device.
+    memcpy(sels[1].name,"usb0",5);
+    int idx=openat(b,"ifindex",O_WRONLY|O_TRUNC|O_CLOEXEC);assert(idx>=0);
+    assert(write(idx,"1\n",2)==2&&!close(idx));
+    assert(nv_capture_links(d,sels,2,true,&links)&&links.count==0&&!links.discovery_complete);
+    // A known duplicate role is ambiguous even when one source fails.
+    const struct nv_link_selection repeated[]={{NV_WAN,"eth0"},{NV_WAN,"gone"}};
+    assert(nv_capture_links(d,repeated,2,true,&links)&&links.count==0&&!links.discovery_complete);
+    const struct nv_link_selection invalid={NV_WAN,"../eth0"};
+    assert(!nv_capture_links(d,&invalid,1,true,&links));
     memcpy(sels[1].name,"gone",5);
     assert(nv_capture_links(d,sels,2,true,&links)&&links.count==1&&!links.discovery_complete);
     cleanup_link(d,a,"eth0");cleanup_link(d,b,"usb0");

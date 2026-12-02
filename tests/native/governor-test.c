@@ -33,6 +33,23 @@ int main(void){
     in.available=1001;in.cpu_known=false;in.queued=0;
     for(int i=0;i<6;i++)step(&g,&in);
     assert(!g.active&&!g.high&&!g.healthy);
+    // PSI data may be unsupported, but once observed, missing/invalid
+    // PSI cannot be mistaken for healthy recovery.
+    g=(struct nv_governor){0};
+    in=(struct nv_pressure_input){.cpu_known=true,.memory_known=true,.queue_known=true,.psi_known=true,.cpu=25,.available=200,.total=1000,.limit=1000,.psi_full_avg10=5};
+    step(&g,&in);step(&g,&in);assert(!g.active);step(&g,&in);assert(g.active&&!g.emergency&&g.reason==NV_PRESSURE_PSI);
+    in.psi_full_avg10=20;step(&g,&in);assert(g.active&&g.emergency&&g.reason==NV_PRESSURE_PSI);
+    in.psi_known=false;
+    for(unsigned i=0;i<8;i++)step(&g,&in);
+    assert(g.emergency&&!g.healthy);
+    in.psi_known=true;in.psi_full_avg10=1;step(&g,&in);assert(!g.healthy);
+    in.psi_full_avg10=0;
+    for(unsigned i=0;i<5;i++)step(&g,&in);
+    assert(g.emergency&&g.healthy==5);
+    step(&g,&in);assert(!g.active&&!g.emergency);
+    in.available=20;step(&g,&in);assert(!g.active);
+    in.available=19;step(&g,&in);assert(g.emergency&&g.reason==NV_PRESSURE_MEMORY);
+    assert(nv_governor_update(&g,false,&in)&&!g.emergency&&!g.psi_seen);
     puts("PASS native pressure governor: exact hysteresis, fresh observations, missing data, boundaries and opt-out");
     return 0;
 }

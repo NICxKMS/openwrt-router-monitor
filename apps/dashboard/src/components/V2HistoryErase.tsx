@@ -1,3 +1,4 @@
+import {useDisplayTime} from '../lib/v2-timezone';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {actionError} from '../lib/async';
@@ -11,6 +12,7 @@ function validIntent(v:unknown,id:string):v is Intent{
  return i.device_id===id&&i.scope==='history'&&typeof i.challenge==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(i.challenge)&&positive(i.revision)&&typeof i.expires_at==='string'&&Number.isFinite(Date.parse(i.expires_at));
 }
 export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:string;name:string;disabled:boolean;onLock:(v:boolean)=>void;onRefresh:()=>void}){
+ const when=useDisplayTime();
  const [intent,setIntent]=useState<Intent|null>(null),[confirmation,setConfirmation]=useState(''),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const opener=useRef<HTMLButtonElement>(null),panel=useRef<HTMLElement>(null),restore=useRef(false);
  useLayoutEffect(()=>{if(restore.current){restore.current=false;opener.current?.focus();}else if(intent&&!busy)panel.current?.focus();},[intent,busy]);
@@ -40,7 +42,7 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
   {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing history deletion…':'Review history deletion'}</button>}
   {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm history deletion" className="notice warn">
    <p>Delete telemetry history for <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Billing and device access will remain.</p>
-   <p className="small">Confirmation expires {new Date(intent.expires_at).toLocaleString()}.</p>
+   <p className="small">Confirmation expires {when(intent.expires_at)}.</p>
    <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
     <label>Type the full device ID to confirm history deletion <Input value={confirmation} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirmation(e.target.value)}/></label>
     <Button type="submit" variant="destructive" disabled={busy||uncertain||confirmation!==id}>Permanently delete telemetry history</Button>

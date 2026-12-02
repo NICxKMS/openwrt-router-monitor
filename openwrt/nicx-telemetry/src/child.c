@@ -25,10 +25,19 @@ static void close_reply(struct nv_child *c){
 static void drain(struct nv_child *c){
     if(c->io.fd<0)return;
     while(c->used<=c->expected){
-        ssize_t n=read(c->io.fd,c->data+c->used,c->expected+1-c->used);
+        unsigned char first;
+        ssize_t n=read(c->io.fd,c->data?c->data+c->used:&first,c->data?c->expected+1-c->used:1);
         if(n<0&&errno==EINTR)continue;
         if(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return;
         if(n<=0){c->eof=n==0;c->bad=n<0;close_reply(c);return;}
+        // No full reply allocation while the capture helper is still
+        // building its result. Reserve its already validated exact size
+        // on the first actual reply byte, not at fork.
+        if(!c->data){
+            c->data=malloc(c->expected+1);
+            if(!c->data){c->bad=true;close_reply(c);return;}
+            c->data[0]=first;
+        }
         c->used+=(size_t)n;
     }
     c->bad=true;close_reply(c);
@@ -71,22 +80,21 @@ bool nv_child_start(struct nv_child *c,const char *exe,char *const argv[],
        !expected||expected>NV_CHILD_BYTES||!done)return false;
     int pipes[2];
     if(pipe2(pipes,O_CLOEXEC|O_NONBLOCK))return false;
+    if(fcntl(pipes[0],F_SETPIPE_SZ,4096)!=4096){close(pipes[0]);close(pipes[1]);return false;}
     // Ensure redirection cannot alias descriptors if a service started
     // with a closed stdin/stdout/stderr.
     if(pipes[0]<3||pipes[1]<3){close(pipes[0]);close(pipes[1]);return false;}
-    unsigned char *data=malloc(expected+1);
-    if(!data){close(pipes[0]);close(pipes[1]);return false;}
     pid_t parent=getpid(),pid=fork();
-    if(pid<0){free(data);close(pipes[0]);close(pipes[1]);return false;}
+    if(pid<0){close(pipes[0]);close(pipes[1]);return false;}
     if(!pid)child_exec(pipes[1],pipes[0],parent,exe,argv);
     close(pipes[1]);
-    c->io.fd=pipes[0];c->io.cb=readable;c->active=true;c->expected=expected;c->job=*job;c->done=done;c->arg=arg;c->data=data;
+    c->io.fd=pipes[0];c->io.cb=readable;c->active=true;c->expected=expected;c->job=*job;c->done=done;c->arg=arg;
     c->process.pid=pid;c->process.cb=finished;
     if(uloop_fd_add(&c->io,ULOOP_READ)||uloop_process_add(&c->process)){
         // Exceptional registration failure: stop only this owned child.
         (void)kill(pid,SIGKILL);
         while(waitpid(pid,NULL,0)<0&&errno==EINTR){}
-        close_reply(c);free(data);nv_child_init(c);return false;
+        close_reply(c);nv_child_init(c);return false;
     }
     return true;
 }

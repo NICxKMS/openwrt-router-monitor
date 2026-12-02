@@ -25,6 +25,24 @@ struct nv_package_graph {
     unsigned count,omitted;
     struct nv_package_row row[NV_GRAPH_ROOTS];
 };
-struct nv_memory_reply {struct nv_mem_capture memory;struct nv_service_roots roots;struct nv_package_graph graph;};
+#define NV_CGROUP_ROWS 24u
+#define NV_CGROUP_FIELDS 12u
+enum nv_cgroup_memory { NV_CG_UNAVAILABLE,NV_CG_INACTIVE,NV_CG_PARTIAL,NV_CG_ACTIVE };
+struct nv_cgroup_row {
+    char name[81];
+    uint64_t dev,ino,source_ms,v[NV_CGROUP_FIELDS];
+    uint32_t present,verified,memory_instances;
+    enum nv_cgroup_memory state;
+};
+struct nv_cgroups {
+    bool attempted,agent_verified;
+    uint64_t source_ms;
+    unsigned discovered,count,cores;
+    int32_t cpu[NV_CPU_MAX-1];
+    struct nv_cgroup_row row[NV_CGROUP_ROWS];
+};
+bool nv_capture_cgroups(int proc,int root,const struct nv_service_roots *roots,uint32_t agent,struct nv_cgroups *out);
+bool nv_cgroups_ok(const struct nv_cgroups *c);
+struct nv_memory_reply {struct nv_mem_capture memory;struct nv_service_roots roots;struct nv_package_graph graph;struct nv_cgroups cgroups;};
 bool nv_service_packages(const char *path,struct nv_service_roots *roots);
 #endif

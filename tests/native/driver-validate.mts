@@ -1,10 +1,21 @@
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
-import {batchV2Schema} from '../../packages/shared/src/v2/wire';
+import {observationSchema,batchV2Schema} from '../../packages/shared/src/v2/wire';
+import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
 import {agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
 const batch=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));
-assert.deepEqual(batch.items.map(i=>i.stream).sort(),['agent_health','cake_tins','connectivity','conntrack','cpu','filesystem','hardware','memory','pressure','process_cpu','process_memory','routing','services','sqm','temperature','wifi']);
+const streams=['agent_health','cake_tins','connectivity','conntrack','cpu','filesystem','hardware','memory','pressure','process_cpu','process_memory','routing','services','sqm','temperature','wifi'];
+if(process.argv.includes('--traffic'))streams.push('traffic','structural');
+assert.deepEqual(batch.items.map(i=>i.stream).sort(),streams.sort());
+if(process.argv.includes('--traffic')){
+ const t=batch.items.find(i=>i.stream==='traffic');
+ assert.equal(t.interval_start_ms,null);
+ assert.equal(t.values.rx_bytes_delta,null);
+ assert.equal(t.detail.interfaces.length,2);
+ assert(t.detail.interfaces.every(x=>x.rx_bytes==='9007199254740993'&&x.reset));
+}
 assert(batch.items.every(i=>i.policy_revision===1));
+for(const item of batch.items)observationSchema.parse({...item,detail:sanitizeCollectorDetail(item.stream,item.detail)});
 const mem=batch.items.find(i=>i.stream==='memory');
 assert.equal(mem.values.mem_available_kb,144192);
 const c=batch.items.find(i=>i.stream==='conntrack');

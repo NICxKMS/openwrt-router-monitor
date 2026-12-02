@@ -41,6 +41,10 @@ int main(void){
     assert(b.count==2&&b.rows[1].count==2);
     // No duplicate replay on the same logd connection.
     nv_log_add(&b,&e,10002,5);assert(b.rows[1].count==2&&b.uncertain);
+    struct nv_log_buffer boundary={0};
+    e=parse(1,3,true,"boundary event");nv_log_add(&boundary,&e,14999,5);
+    e.id=2;nv_log_add(&boundary,&e,15000,5);
+    assert(boundary.count==2&&boundary.rows[0].source==14999&&boundary.rows[1].source==15000);
     char path[]="/dev/shm/nicx-events.XXXXXX";assert(mkdtemp(path));
     int dir=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(dir>=0);
     assert(nv_spool_open(&q,dir,"12345678-1234-4123-8123-123456789abc","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",true));
@@ -54,6 +58,8 @@ int main(void){
     assert(nv_spool_seal(&q,"33333333-3333-4333-8333-333333333333",60000,false,3)==NV_SPOOL_STORED);
     char body[NV_BATCH_BYTES];size_t len;
     assert(nv_spool_read_pending(&q,body,sizeof body,&len)&&fwrite(body,1,len,stdout)==len&&putchar('\n')!=EOF);
+    assert(nv_log_flush(&boundary,&q,2,60000)&&q.state.count==5);
+    assert(q.state.item[3].due==15000&&q.state.item[4].due==30000);
     nv_spool_close(&q);
     assert(nv_spool_open(&q,dir,"12345678-1234-4123-8123-123456789abc","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",false)&&nv_spool_audit(&q));
     char replay[NV_BATCH_BYTES];size_t used;

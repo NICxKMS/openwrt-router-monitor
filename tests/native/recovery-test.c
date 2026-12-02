@@ -32,6 +32,14 @@ static enum nv_fence_result fence(struct nv_spool *q){
     return nv_spool_resolve_fence(q,b,(size_t)n);
 }
 static void control(void){
+    struct nv_diagnostic_job job;
+    const char empty[]="{\"request\":null}";
+    const char valid[]="{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"kind\":\"ppe\",\"expires_at\":\"2028-02-29T12:00:00+05:30\"}}";
+    assert(nv_control_diagnostic(empty,sizeof empty-1,&job)&&job.kind==0);
+    assert(nv_control_diagnostic(valid,sizeof valid-1,&job)&&job.kind==NV_DIAG_PPE&&!strcmp(job.id,boot));
+    const char *bad_jobs[]={"{\"request\":null,\"request\":null}","{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"kind\":\"ppe\",\"expires_at\":\"2027-02-29T00:00:00Z\"}}","{\"request\":null}{}","{\"request\":{\"id\":\"invalid\",\"kind\":\"system\",\"expires_at\":\"2028-01-01T00:00:00Z\"}}"};
+    for(size_t i=0;i<sizeof bad_jobs/sizeof bad_jobs[0];i++)assert(!nv_control_diagnostic(bad_jobs[i],strlen(bad_jobs[i]),&job));
+
     char challenge[37];bool active=false;
     const char good[]="{ \"challenge\" : \"12345678-1234-4123-8123-123456789abc\" }";
     assert(nv_control_challenge(good,sizeof good-1,challenge)&&!strcmp(challenge,device));

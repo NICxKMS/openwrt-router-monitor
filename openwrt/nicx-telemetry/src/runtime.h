@@ -39,6 +39,8 @@ bool nv_runtime_open(struct nv_runtime *r,int dirfd,const char *boot,const char 
     const struct nv_policy policies[NV_PERIODIC_COUNT],uint64_t now,bool create);
 void nv_runtime_close(struct nv_runtime *r);
 bool nv_runtime_dispatch(struct nv_runtime *r,uint64_t now,bool pressure,struct nv_work *out);
+bool nv_runtime_dispatch_guard(struct nv_runtime *r,uint64_t now,bool slow_busy,bool pressure,bool emergency,struct nv_work *out);
+bool nv_runtime_dispatch_external(struct nv_runtime *r,uint64_t now,bool slow_busy,bool pressure,struct nv_work *out);
 bool nv_runtime_reload(struct nv_runtime *r,const struct nv_policy policies[NV_PERIODIC_COUNT],uint64_t now);
 /* Completion is allowed only for the reserved token. Mark success ONLY
  * after the immutable observation is published to the spool. A death

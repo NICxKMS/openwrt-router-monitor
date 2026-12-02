@@ -1,3 +1,4 @@
+import {intervalMbps} from '../lib/v2-live';
 import {collectorDetails,coreDetails,structuralDetails} from '@nicx/shared/v2/collector-detail';
 import V2ClientNames from './V2ClientNames';
 import {V2Coverage} from './V2Coverage';
@@ -62,6 +63,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
   const r=coreDetails.cpu.safeParse(detail);
   if(r.success&&'cpu' in r.data){const c=r.data.cpu;return <div className="stack">
    <p>{Object.keys(c.cores).length} of {c.observed_cores} cores reported. Sampling window: {fmt(c.window_s)} seconds.</p>
+   {Object.values(c.cores).filter((x):x is number=>typeof x==='number').length>=2&&<p>Busy-share spread across measured cores: {fmt(Math.max(...Object.values(c.cores).filter((x):x is number=>typeof x==='number'))-Math.min(...Object.values(c.cores).filter((x):x is number=>typeof x==='number')))} percentage points. Missing cores are excluded; this is not evidence of the cause of imbalance.</p>}
    <Bars label="Core busy snapshot" unit="%" max={100} rows={Object.entries(c.cores).map(([name,value])=>({name,value}))}/><Table caption="CPU utilization by core (%)" columns={['Core','Busy']} rows={Object.entries(c.cores)}/>
    <Table caption="Aggregate CPU time distribution (%)" columns={['Mode','Share']} rows={Object.entries(c.modes)}/>
    <Table caption="Per-core CPU time modes (%)" columns={['Core','User','Nice','System','Idle','I/O wait','IRQ','Softirq','Steal','Guest','Guest nice']} rows={Object.entries(c.core_modes).map(([name,values])=>[name,...values])}/><Table caption="CPU scheduler counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.scheduler)}/>
@@ -69,15 +71,15 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
  }
  if(stream==='memory'){
   const r=coreDetails.memory.safeParse(detail);
-  if(r.success){const m=r.data;return <div className="stack"><Table caption="Reported memory gauges (KiB)" columns={['Metric','Value']} rows={ [['Total',m.mem_total_kb],['Available',m.mem_available_kb],['Free',m.mem_free_kb],['Cached',m.cached_kb],['Slab',m.slab_kb],['Reclaimable slab',m.sreclaimable_kb],['Unreclaimable slab',m.sunreclaim_kb]]}/><p>These gauges overlap; do not add them to estimate total usage.</p>{m.mem_total_kb!=null&&m.mem_available_kb!=null&&m.mem_total_kb>0&&m.mem_available_kb<=m.mem_total_kb&&<Bars label="Memory usage estimate" max={m.mem_total_kb} unit="KiB" rows={[{name:'Available',value:m.mem_available_kb},{name:'Total minus available',value:m.mem_total_kb-m.mem_available_kb}]}/>}<Raw detail={detail}/></div>;}
+  if(r.success){const m=r.data;return <div className="stack"><Table caption="Reported memory gauges (KiB)" columns={['Metric','Value']} rows={ [['Total',m.mem_total_kb],['Available',m.mem_available_kb],['Free',m.mem_free_kb],['Cached',m.cached_kb],['Slab',m.slab_kb],['Reclaimable slab',m.sreclaimable_kb],['Unreclaimable slab',m.sunreclaim_kb]]}/><p>These gauges overlap; do not add them to estimate total usage. Available memory is an estimate that includes reclaimable resources, not just free pages. Slab is shown independently of the available/used estimate.</p>{m.mem_total_kb!=null&&m.mem_available_kb!=null&&m.mem_total_kb>0&&m.mem_available_kb<=m.mem_total_kb&&<Bars label="Memory usage estimate" max={m.mem_total_kb} unit="KiB" rows={[{name:'Available',value:m.mem_available_kb},{name:'Total minus available',value:m.mem_total_kb-m.mem_available_kb}]}/>}<Raw detail={detail}/></div>;}
  }
  if(stream==='traffic'){
   const r=coreDetails.traffic.safeParse(detail);
   if(r.success){const t=r.data;return <div className="stack">
    {t.detail_omitted&&<p>Interface detail omitted by payload budget; accounting counters retained.</p>}
    {t.interfaces?.length?<Table caption="Interface counter observations (bytes)" columns={['Interface','Role','Rx total','Tx total','Rx Δ','Tx Δ','Elapsed (s)','Baseline reset']} rows={t.interfaces.map(x=>[x.name,x.role,x.rx_bytes,x.tx_bytes,x.rx_delta,x.tx_delta,x.elapsed_s,x.reset])}/>:<p>No interface detail reported.</p>}
-   {t.uplinks&&<Table caption="Independent uplink interval bytes" columns={['Role','Ifindex','Rx bytes','Tx bytes']} rows={Object.entries(t.uplinks).map(([k,x])=>[k,x.ifindex,x.rx_bytes_delta,x.tx_bytes_delta])}/>}
-   <p>{t.clock_proof?'Source reported clock evidence; calendar attribution is checked by the server.':'No interval clock evidence reported.'}</p><Raw detail={detail}/></div>;}
+   {t.uplinks&&<Table caption="Independent uplink interval bytes" columns={['Role','Ifindex','Rx bytes (exact)','Tx bytes (exact)','Rx Mbps (rounded)','Tx Mbps (rounded)']} rows={Object.entries(t.uplinks).map(([k,x])=>[k,x.ifindex,x.rx_bytes_delta,x.tx_bytes_delta,intervalMbps(x.rx_bytes_delta,t.uplink_elapsed_s),intervalMbps(x.tx_bytes_delta,t.uplink_elapsed_s)])}/>}
+   <p>Measured uplink interval: {fmt(t.uplink_elapsed_s)} seconds. Throughput is an interval average, not instantaneous link speed.</p><p>{t.clock_proof?'Source reported clock evidence; calendar attribution is checked by the server.':'No interval clock evidence reported.'}</p><Raw detail={detail}/></div>;}
  }
  if(stream==='wifi'){
   const r=collectorDetails.wifi.safeParse(detail);
@@ -142,12 +144,12 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
  if(stream==='process_memory'){
   const r=collectorDetails.process_memory.safeParse(detail);
   if(r.success){const a=r.data.process_accounting;return <div className="stack">{'reason' in a?<p>Process memory scan unavailable.</p>:<>
-   <p>{a.scanned} of {a.observed} observed tasks scanned; PSS measured for {a.pss_measured}. RSS can double-count shared pages.</p>
-   <Bars label="Measured group PSS (reported subset)" unit="KiB" rows={r.data.process_groups.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:g.pss_kb}))}/><Table caption="Reported process and service groups (KiB)" columns={['Group','Package','Tasks','PSS measured','RSS','PSS']} rows={r.data.process_groups.map(g=>[g.name,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
+   <p>{a.scanned} of {a.observed} observed tasks scanned; PSS measured for {a.pss_measured}; {a.omitted} tasks not scanned. RSS can double-count shared pages.</p><p>Measured task PSS: {fmt(a.measured_pss_kb)} KiB · reported task RSS: {fmt(a.rss_kb)} KiB. These describe the scanned task set, not all router RAM or separate additive categories.</p>
+   <Bars label="Measured group PSS (reported subset)" unit="KiB" rows={r.data.process_groups.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:g.pss_kb}))}/><Table caption="Reported process and service groups (KiB)" columns={['Group','Kind','Package','Tasks','PSS measured','RSS','PSS']} rows={r.data.process_groups.map(g=>[g.name,g.kind,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
    <p>Omitted group tasks: {fmt(r.data.process_group_omitted_count)}; omitted RSS {fmt(r.data.process_group_omitted_rss_kb)} KiB, omitted PSS {fmt(r.data.process_group_omitted_pss_kb)} KiB. Group totals include measured children even when member details are truncated.</p>
    {r.data.process_groups.filter(g=>g.members.length>0).map((g,i)=><details key={i}><summary>{g.name} reported members ({g.members.length}/{g.count})</summary><Table caption={g.name+' member memory (KiB)'} columns={['Task','PID','RSS','PSS','USS']} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])}/></details>)}
    <Table caption="Largest reported individual tasks (KiB)" columns={['Task','PID','RSS','PSS','USS','Anonymous PSS','File PSS','Shared PSS','Swap PSS','Private huge pages','Swap']} rows={r.data.processes.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb,m.pss_anon_kb,m.pss_file_kb,m.pss_shmem_kb,m.swap_pss_kb,m.private_hugetlb_kb,m.swap_kb])}/>
-  </>}<Raw detail={detail}/></div>;}
+  </>}{r.data.service_resources&&<><p>Verified procd parent cgroups: {r.data.service_resources.reported_services} of {r.data.service_resources.discovered_services} discovered services. Charged memory is not additive with process PSS. Unverified or omitted services: {r.data.service_resources.omitted_or_unverified}. A missing controller or partial instance coverage is not zero service memory.</p><Table caption="Service cgroup resources" columns={['Service','CPU (%)','Core-equivalent (%)','Memory (bytes)','Memory controller','Verified instances','OOM kills']} rows={r.data.service_resources.rows.map(g=>[g.name,g.cpu_pct,g.core_equivalent_pct,g.memory_bytes,g.memory_state,g.verified_instances,g.oom_kill])}/></>}{r.data.service_resources_omitted&&<p>Some service cgroups omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
  }
  if(stream==='pressure'){
   const r=collectorDetails.pressure.safeParse(detail);

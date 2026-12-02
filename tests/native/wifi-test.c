@@ -33,8 +33,13 @@ int main(void){
     int fd=openat(dir,"privacy-salt",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);assert(fd>=0);
     assert(write(fd,salt,64)==64&&write(fd,"\n",1)==1&&!close(fd));
     char loaded[65];assert(nv_wifi_load_salt(path,loaded)&&!strcmp(salt,loaded));
-    assert(!fchmodat(dir,"privacy-salt",0644,0)&&!nv_wifi_load_salt(path,loaded));
+    assert(nv_wifi_provision_salt(path)&&nv_wifi_load_salt(path,loaded)&&!strcmp(salt,loaded));
+    assert(!fchmodat(dir,"privacy-salt",0644,0)&&!nv_wifi_load_salt(path,loaded)&&!nv_wifi_provision_salt(path));
     assert(!unlinkat(dir,"privacy-salt",0)&&!symlinkat("/dev/null",dir,"privacy-salt")&&!nv_wifi_load_salt(path,loaded));
+    assert(!nv_wifi_provision_salt(path));
+    assert(!unlinkat(dir,"privacy-salt",0)&&nv_wifi_provision_salt(path));
+    char generated[65];assert(nv_wifi_load_salt(path,generated)&&strcmp(salt,generated));
+    assert(nv_wifi_provision_salt(path)&&nv_wifi_load_salt(path,loaded)&&!strcmp(generated,loaded));
     assert(!unlinkat(dir,"privacy-salt",0)&&!close(dir)&&!rmdir(path));
     uint32_t index=4,age=10,narrow=2,retries=4,failed=0,bitrate=12010;uint64_t rx=UINT64_C(9007199254740999),tx=UINT64_MAX-10;
     uint8_t mcs=11,nss=2,gi=1;int8_t signal=-115;

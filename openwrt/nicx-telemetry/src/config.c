@@ -155,6 +155,12 @@ static bool settings(struct uci_context *ctx,struct uci_section *s,struct nv_loc
     if((v.origin[0]&&!nv_origin_valid(v.origin))||(v.device[0]&&!nv_uuid(v.device)))return false;
     char severity[8];
     if(!local_text(ctx,s,"log_severity",severity,sizeof severity))return false;
+    // Invalid optional local DNS statistics configuration must not
+    // prevent the core telemetry service from starting.
+    struct uci_option *port=uci_lookup_option(ctx,s,"adguard_stats_port");
+    v.adguard_port=3000;
+    if(port&&(port->type!=UCI_TYPE_STRING||parse_u32(port->v.string,&v.adguard_port)))v.adguard_port=0;
+    if(!flag(ctx,s,"adguard_stats_enabled",false,&v.adguard_enabled)){v.adguard_enabled=true;v.adguard_port=0;}
     v.log_severity=5;
     if(severity[0]){
         if(severity[1]||severity[0]<'0'||severity[0]>'7')return false;

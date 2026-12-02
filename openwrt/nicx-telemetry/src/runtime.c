@@ -197,11 +197,17 @@ uint32_t nv_runtime_pending(const struct nv_runtime *r){
     return bits;
 }
 bool nv_runtime_dispatch(struct nv_runtime *r,uint64_t now,bool pressure,struct nv_work *out){
+    return nv_runtime_dispatch_external(r,now,false,pressure,out);
+}
+bool nv_runtime_dispatch_external(struct nv_runtime *r,uint64_t now,bool slow_busy,bool pressure,struct nv_work *out){
+    return nv_runtime_dispatch_guard(r,now,slow_busy,pressure,false,out);
+}
+bool nv_runtime_dispatch_guard(struct nv_runtime *r,uint64_t now,bool slow_busy,bool pressure,bool emergency,struct nv_work *out){
     if(!ready(r)||!out||now<r->state.watermark||now>NV_WIRE_TIME_MAX)return false;
     struct nv_schedule next[NV_PERIODIC_COUNT];
     struct nv_work w={0};
     uint32_t active=nv_runtime_active(r);
-    if(!nv_plan_dispatch_active(r->schedule,now,active,pressure,next,&w.dispatch))return false;
+    if(!nv_plan_dispatch_guard(r->schedule,now,active,slow_busy,pressure,emergency,next,&w.dispatch))return false;
     struct nv_runtime_state s=r->state;bool changed=false;
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){
         struct nv_runtime_row *a=&s.row[i];const struct nv_tick *t=&w.dispatch.stream[i];

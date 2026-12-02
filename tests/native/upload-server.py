@@ -15,20 +15,23 @@ batches = {}
 fences = set()
 registered = set()
 gzip_refused = False
+diagnostic_polls = 0
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *_args):
         pass
-    def send_json(self, data, status=200):
+    def send_json(self, data, status=200, hint=None):
         raw = json.dumps(data, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Content-Type", "application/json")
+        if hint is not None:
+            self.send_header("X-Nicx-Diagnostic-Pending", hint)
         self.end_headers()
         self.wfile.write(raw)
     def do_POST(self):
-        global gzip_refused
+        global gzip_refused, diagnostic_polls
         auth = self.headers["Authorization"]
         assert auth in ("Bearer nxd_" + "a" * 64, "Bearer nxd_" + "b" * 64)
         scope = auth[-1]
@@ -50,6 +53,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             registered.add(scope)
             return self.send_json({"schema_version": 2, "active": True, "producer_key": "123"})
         assert scope in registered
+        if route == "diagnostic-poll":
+            assert set(d) == {"schema_version", "device_id", "boot_id", "producer_id", "uptime_ms"}
+            assert scope == "b" and any(any(i["stream"] == "memory" and i["seq"] == 14
+                for i in json.loads(raw)["items"]) for raw in batches.values())
+            diagnostic_polls += 1
+            assert diagnostic_polls <= 2
+            return self.send_json({"request": {"id": BOOT, "kind": "ppe" if diagnostic_polls == 1 else "invalid",
+                                                "expires_at": "2028-01-01T00:00:00Z"}})
         bid = d["batch_id"]
         if route == "recover-batch":
             assert set(d) == {"schema_version", "device_id", "boot_id", "producer_id", "batch_id"} and bid in batches
@@ -77,8 +88,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json({"error": "unauthorized"}, 401)
         if 13 in seqs:
             assert scope == "b"
+        want = self.headers.get("X-Nicx-Diagnostics")
+        if 14 in seqs or 15 in seqs:
+            assert want == "1"
+        elif 16 in seqs:
+            assert want is None
         return self.send_json({"schema_version": 2, "device_id": DEVICE, "batch_id": bid,
-                               "items": [{"stream": i["stream"], "seq": i["seq"], "status": "stored"} for i in d["items"]]})
+                               "items": [{"stream": i["stream"], "seq": i["seq"], "status": "stored"} for i in d["items"]]},
+                              hint="0" if 14 in seqs else "1" if 15 in seqs else None)
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -42,8 +42,10 @@ def main():
         info = [metadata(binary, package) for package in packages]
         if ({x.get("name") for x in info} != {"nicx-telemetry", "luci-app-nicx-telemetry"}
                 or len({x.get("version") for x in info}) != 1
-                or not all(x.get("version") and x.get("arch") == "noarch" for x in info)):
-            parser.error("Expected the matching noarch monitor APK pair")
+                or not all(x.get("version") for x in info)
+                or not all(x.get("arch") in (("noarch", "aarch64_cortex-a53")
+                           if x.get("name") == "nicx-telemetry" else ("noarch",)) for x in info)):
+            parser.error("Expected the matching target agent and noarch LuCI APK pair")
         base = [str(binary), "--root", str(root), "--usermode", "--no-cache",
                 "--repositories-file", "/dev/null", "--keys-dir", str(keys), "--arch", "aarch64_cortex-a53"]
         if not args.installed_base_only:

@@ -37,7 +37,9 @@ static bool complete(struct nv_loop *l,const struct nv_job *job,bool published){
     if(!l||!l->running||!job||!job->code||job->code>NV_PERIODIC_COUNT)return false;
     struct nv_inflight *a=&l->active[job->code-1];
     if(!match(&a->job,job))return false; // stale callback is harmless
-    if(!nv_runtime_complete(l->runtime,job,published)){fail(l);return false;}
+    uint64_t now;
+    if(!nv_boot_ms(&now)||now<a->started||a->started<job->slot||!nv_runtime_complete(l->runtime,job,published)){fail(l);return false;}
+    l->attempt[job->code-1]=(struct nv_attempt_health){now,a->started-job->slot,now-a->started,true,published};
     *a=(struct nv_inflight){0};
     return true;
 }
@@ -50,6 +52,17 @@ bool nv_loop_reload(struct nv_loop *l,const struct nv_policy p[NV_PERIODIC_COUNT
     uint64_t now;
     if(!l||!l->running||l->in_tick||!nv_boot_ms(&now))return false;
     if(!nv_runtime_reload(l->runtime,p,now))return false;
+    return nv_loop_kick(l);
+}
+bool nv_loop_shed_optional(struct nv_loop *l,uint64_t now){
+    if(!l||!l->running)return false;
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){
+        struct nv_inflight *a=&l->active[i];
+        if(!a->job.code||a->cancelling||nv_stream(i+1)->priority!=NV_OPTIONAL)continue;
+        if(!l->ops.cancel||now>NV_WIRE_TIME_MAX-l->grace_ms)return false;
+        a->cancelling=true;a->deadline=now+l->grace_ms;
+        if(!l->ops.cancel(l->arg,&a->job))return false;
+    }
     return nv_loop_kick(l);
 }
 static bool check_timeouts(struct nv_loop *l,uint64_t now){
@@ -75,8 +88,9 @@ static void tick(struct uloop_fd *fd,unsigned events){
        l->in_tick||!nv_boot_ms(&now)){fail(l);return;}
     l->in_tick=true;l->kicked=false;
     struct nv_work work;
-    if(!check_timeouts(l,now)||
-       !nv_runtime_dispatch(l->runtime,now,l->ops.pressure&&l->ops.pressure(l->arg),&work))goto bad;
+    if(!check_timeouts(l,now)||(l->ops.prepare&&!l->ops.prepare(l->arg,now)))goto bad;
+    bool emergency=l->ops.emergency&&l->ops.emergency(l->arg);
+    if(!nv_runtime_dispatch_guard(l->runtime,now,l->ops.slow_busy&&l->ops.slow_busy(l->arg),l->ops.pressure&&l->ops.pressure(l->arg),emergency,&work))goto bad;
     l->next_at=work.dispatch.next_at;
     // Seal old windows before publishing new observations at the
     // boundary. Requests are generation-scoped and remain on failure.
@@ -88,7 +102,7 @@ static void tick(struct uloop_fd *fd,unsigned events){
         if(!l->running)break;
         uint64_t started;
         if(!nv_boot_ms(&started)||started>NV_WIRE_TIME_MAX-l->timeout_ms||l->active[i].job.code)goto bad;
-        l->active[i]=(struct nv_inflight){.job=*job,.deadline=started+l->timeout_ms};
+        l->active[i]=(struct nv_inflight){.job=*job,.deadline=started+l->timeout_ms,.started=started};
         enum nv_start_result result=l->ops.start(l->arg,job);
         if(result==NV_START_ASYNC)continue;
         if(result!=NV_START_PUBLISHED&&result!=NV_START_FAILED)goto bad;
