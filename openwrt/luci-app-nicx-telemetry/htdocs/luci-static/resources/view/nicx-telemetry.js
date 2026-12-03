@@ -281,7 +281,7 @@ function scheduleInteger(value,min,max,fallback) {
     var raw=String(value),n=Number(raw);
     return /^(0|[1-9][0-9]*)$/.test(raw)&&Number.isInteger(n)&&n>=min&&n<=max?n:NaN;
 }
-// Mirrors v2-streams.tsv; parity tested against the shared registry.
+// Mirrors the 17 periodic entries in the compiled native C schedule table.
 var v2ScheduleRows = [
   ['cpu',10,60,5,300,12,4096],['memory',10,60,5,300,12,1024],['traffic',10,60,5,300,12,4096],
   ['pressure',30,60,15,900,12,8192],['temperature',30,60,10,900,12,2048],['connectivity',30,60,15,900,12,4096],

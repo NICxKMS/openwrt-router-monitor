@@ -395,11 +395,13 @@ async function main(){
 function sourceChecks(){
  const prefix=source.slice(0,source.indexOf('return view.extend('));
  const {rows,preset,preview,replace,refs,limits}=new Function('rpc','ui','E','_',prefix+';return {rows:v2ScheduleRows,preset:v2PresetValues,preview:previewV2Cadence,replace:replaceScheduleDraft,refs:v2FixtureSizes,limits:v2SpoolLimits};')({declare:()=>()=>{}},{},()=>{},x=>x);
- const registry=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv'),'utf8').trim().split('\n').map(x=>x.split(/\s+/).slice(0,7).map((v,i)=>i===0?v:Number(v)));
- assert.deepEqual(rows,registry);
+ // The compiled native table is the current source of truth. The retired
+ // shell registry is not needed by V2. Count and order all periodic streams,
+ // rather than truncating the registry and missing a newly added stream.
  const native=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/src/schedule.c'),'utf8');
- const nativeRows=[...native.matchAll(/ROW\(\d+,([a-z_]+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),[A-Z_]+\)/g)].slice(0,17).map(m=>[m[1],...m.slice(2).map(Number)]);
- assert.deepEqual(rows,nativeRows);
+ const nativeRows=[...native.matchAll(/ROW\((\d+),([a-z_]+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),[A-Z_]+\)/g)].filter(m=>Number(m[3])>0);
+ assert.deepEqual(nativeRows.map(m=>Number(m[1])),Array.from({length:17},(_,i)=>i+1));
+ assert.deepEqual(rows,nativeRows.map(m=>[m[2],...m.slice(3).map(Number)]));
  const spool=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/src/spool.h'),'utf8');
  assert.match(spool,/#define NV_SPOOL_ITEMS 128/);assert.match(spool,/#define NV_SPOOL_BYTES \(512u\*1024u\)/);assert.match(spool,/#define NV_SPOOL_RESERVE \(128u\*1024u\)/);
  assert.deepEqual(limits,{total:512*1024,ordinary:384*1024,records:128});
@@ -427,6 +429,6 @@ function sourceChecks(){
  const current={a:'1',b:'2',c:'3'};
  const failed=replace({a:'4',b:'5',c:'6'},key=>({value:current[key],set:v=>{if(key==='b'&&v==='5')throw Error('fixture setter');current[key]=v;}}));
  assert.deepEqual(failed,{ok:false,restored:true});assert.deepEqual(current,{a:'1',b:'2',c:'3'});
- console.log('17-row registry/C parity, 3 profile arithmetic, rollback PASS');
+ console.log('17 periodic streams / native C registry parity, 3 profile arithmetic, rollback PASS');
 }
 sourceChecks();main().catch(e=>{console.error(e);process.exitCode=1;});
