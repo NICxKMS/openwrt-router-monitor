@@ -15,17 +15,20 @@ import time
 
 ROOT=Path(__file__).resolve().parents[1]
 REL='openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
-LIB=ROOT/REL
+sys.path.insert(0, str(ROOT / 'tests/router'))
+from historical_collectors import materialize_library
 if len(sys.argv)<2:raise SystemExit('Usage: benchmark-v2-spool.py TRUSTED_BASELINE [runs]')
 try:previous=subprocess.check_output(['git','rev-parse','--verify','--end-of-options',sys.argv[1]+'^{commit}'],cwd=ROOT,text=True,stderr=subprocess.DEVNULL,timeout=10).strip()
 except subprocess.CalledProcessError:raise SystemExit('Baseline commit unavailable; supply a trusted local commit')
 runs=int(sys.argv[2]) if len(sys.argv)>2 else 20
 shell=[os.environ['NICX_BUSYBOX'],'ash'] if os.getenv('NICX_BUSYBOX') else ['bash','--posix']
 staging=Path(os.environ['NICX_TEST_STAGING'])
-env=dict(os.environ,NICX_AGENT_LIBRARY_ONLY='1',NICX_LIB=str(LIB),NICX_JSHN=str(staging/'share/libubox/jshn.sh'),PATH=str(staging/'bin')+':'+os.environ['PATH'],LD_LIBRARY_PATH=str(staging/'lib'),LC_ALL='C')
+env=dict(os.environ,NICX_AGENT_LIBRARY_ONLY='1',NICX_JSHN=str(staging/'share/libubox/jshn.sh'),PATH=str(staging/'bin')+':'+os.environ['PATH'],LD_LIBRARY_PATH=str(staging/'lib'),LC_ALL='C')
 
 with tempfile.TemporaryDirectory() as d:
     state=Path(d)
+    LIB=materialize_library(ROOT,state/'reference')
+    env['NICX_LIB']=str(LIB)
     old=state/'old.sh'
     old.write_bytes(subprocess.check_output(['git','show',previous+':'+REL+'/agent-v2.sh'],cwd=ROOT))
     env['NICX_STATE']=d
