@@ -166,7 +166,6 @@ jobs:
               if [[ "$attempt" = 12 ]]; then exit 1; fi
               sleep 10
             done
-            curl --fail --silent --show-error --max-time 15 -H "Origin: $url" "$url/api/v1/health" >/dev/null
           done
           curl --fail --silent --show-error --retry 4 --max-time 15 --compressed "$origin/?release=$RELEASE_TAG" -o "$scratch/index.html"
           cmp "$scratch/index.html" "$RUNNER_TEMP/bundle/dashboard/index.html"

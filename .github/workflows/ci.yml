@@ -30,6 +30,7 @@ jobs:
       - name: Ensure YAML parser for workflow contract tests
         run: python3 -c "import yaml" || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
       - run: python3 -B -m unittest discover -s scripts/tests -v
+      - run: node --test scripts/tests/cloud-smoke.test.mjs
       - name: Check project configuration
         run: pnpm preflight
       - name: Check native Preview configuration
