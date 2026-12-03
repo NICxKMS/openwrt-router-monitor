@@ -1471,6 +1471,60 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(active(),{})
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota' and quota_lower_bound_bytes='9007200354740993'"),'1')
 
+    def test_beta_database_native_maintenance_isolated(self):
+        # Direct database execution is the supported Preview scheduling path.
+        # Two disposable DBs use identical schema but independent data/cursors.
+        beta,prod='ch35_beta','ch35_prod'
+        def q(db,sql,role='service_role',error=None):
+            result=subprocess.run(self.command[:-1]+[db,'-c',('set role '+role+';' if role else '')+sql],
+                                  env=self.env,capture_output=True,text=True,timeout=30)
+            if error is not None:
+                self.assertTrue(result.returncode and error in result.stderr,result.stderr)
+            else:
+                self.assertEqual(result.returncode,0,result.stderr)
+            return result.stdout.strip()
+        d,o,b=map(literal,(self.device,self.owner,self.boot))
+        try:
+            for db in (beta,prod):
+                self.sql('create database '+db,role=False)
+                q(db,"create schema auth;create table auth.users(id uuid primary key);"
+                     "create function auth.uid() returns uuid language sql stable as "
+                     "$$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;"
+                     "grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;"
+                     f"insert into auth.users values({o})",None)
+                for name in SCHEMA:
+                    subprocess.run(self.command[:-1]+[db,'-f',str(self.schema_dir/f'compact-{name}.sql')],
+                                   env=self.env,check=True,capture_output=True,timeout=30)
+                q(db,f"insert into monitor_v2.devices values({d},{o},'fixture');"
+                     f"insert into monitor_v2.credentials(device_id,token_hash) values({d},{literal(self.token)})",None)
+                ch=json.loads(q(db,self.prepare_query()))['challenge']
+                q(db,self.confirm_query(ch))
+                ack=json.loads(q(db,self.ingest(self.batch())))
+                self.assertEqual(ack['items'][0]['status'],'stored')
+            for role in ('anon','authenticated'):
+                q(beta,'select monitor_v2.maintenance()',role,error='permission denied')
+            read="select monitor_v2.resource_usage()"
+            before=json.loads(q(prod,read))
+            self.assertIsNone(before['last_maintenance_at'])
+            totals="select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where scope='combined'"
+            beta_total=q(beta,totals)
+            q(beta,"update monitor_v2.receipts set received_at=now()-interval '4 days'",None)
+            result=json.loads(q(beta,'select monitor_v2.maintenance()'))
+            self.assertFalse(result['busy'])
+            self.assertEqual(result['device_id'],self.device)
+            self.assertEqual(result['reclaim']['observations'],1)
+            self.assertEqual(q(beta,totals),beta_total)
+            self.assertEqual(q(beta,'select count(*) from monitor_v2.observations'),'0')
+            self.assertEqual(q(prod,'select count(*) from monitor_v2.observations'),'1')
+            self.assertIsNotNone(json.loads(q(beta,read))['last_maintenance_at'])
+            after=json.loads(q(prod,read))
+            for key in ('last_maintenance_at','allocation_measured_at','v2_allocated_bytes'):
+                self.assertEqual(after[key],before[key])
+            self.assertEqual(q(beta,'select count(*) from monitor_v2.notification_outbox'),'0')
+        finally:
+            for db in (prod,beta):
+                self.sql('drop database if exists '+db,role=False)
+
     def test_maintenance_quota_uses_policy_committed_while_waiting(self):
         d,b,owner=map(literal,(self.device,self.boot,self.owner))
         self.sql(f"select monitor_v2.set_billing_policy({owner},{d},0,8,'UTC',1)")

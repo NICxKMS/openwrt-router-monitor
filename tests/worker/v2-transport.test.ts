@@ -1,6 +1,6 @@
 import {it,expect,vi} from 'vitest';
 import {Database,applySupabaseAuth,type Env,type Fetcher} from '../../apps/worker/src/db';
-const env:Env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
+const env:Env={SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
 
 it('uses the selected schema for privileged V2 calls without binding fetch or disclosing backend keys as bearer tokens',async()=>{
  const f=vi.fn<Fetcher>(async function(this:unknown,input,init){
@@ -26,7 +26,7 @@ it('requires HTTPS or the explicit loopback development exception',async()=>{
  const local={...env,SUPABASE_URL:'http://127.0.0.1:54321',APP_ORIGIN:'http://127.0.0.1:5174'};
  for(const bad of [local,{...local,DEV_LOOPBACK_SUPABASE:'1',SUPABASE_URL:'http://fixture.invalid:54321'},
   {...local,DEV_LOOPBACK_SUPABASE:'1',APP_ORIGIN:env.APP_ORIGIN},
-  {...env,SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:undefined}]){
+  {...env,SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',SUPABASE_SECRET_KEY:undefined}]){
   await expect(new Database(bad,f).v2Rpc('maintenance',{})).rejects.toMatchObject({status:503});
  }
  expect(f).not.toHaveBeenCalled();

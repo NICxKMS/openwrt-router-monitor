@@ -5,7 +5,7 @@ import type {NotificationMessage} from '../../apps/worker/src/v2-notifications';
 
 const owner='00000000-0000-4000-8000-000000000001';
 const token='123456:'+ 'x'.repeat(35);
-const env:Env={SUPABASE_URL:'https://fixture.invalid',APP_ORIGIN:'https://fixture.invalid',
+const env:Env={SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',APP_ORIGIN:'https://router.nicx.me',
   V2_TELEGRAM_ENABLED:'1',V2_TELEGRAM_BOT_TOKEN:token,
   V2_TELEGRAM_CHAT_ID:'123456789',V2_TELEGRAM_OWNER_ID:owner};
 const message:NotificationMessage={deviceId:'00000000-0000-4000-8000-000000000002',
