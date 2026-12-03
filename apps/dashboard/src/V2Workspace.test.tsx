@@ -2,36 +2,45 @@
 import '@testing-library/jest-dom/vitest';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,it,expect,vi} from 'vitest';
-import {RuleEditor} from './V2Workspace';
-import {ActionProvider} from './components/Actions';
+import {RuleEditor} from './components/V2Alerts';
 import {ownerApi} from './lib/client';
 vi.mock('./lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
-afterEach(()=>{cleanup();vi.resetAllMocks();vi.useRealTimers();});
-it('locks duplicate alert-rule saves and aborts an expired request without confirming success',async()=>{
- vi.useFakeTimers();
- let finish!:(value:unknown)=>void;
- const response=new Promise(resolve=>{finish=resolve;});
- vi.mocked(ownerApi).mockReturnValue(response);
- const saved=vi.fn();
- render(<ActionProvider><RuleEditor id="router-a" metric="cpu" onSaved={saved}/></ActionProvider>);
- const save=screen.getByRole('button',{name:'Save CPU rule'});
+afterEach(()=>{cleanup();vi.useRealTimers();vi.resetAllMocks();});
+const existing={rule_id:'11111111-1111-4111-8111-111111111111',default_rule:true,metric:'cpu' as const,enabled:true,operator:'gt' as const,threshold:90,hysteresis:5,duration_s:60,max_gap_s:120,cooldown_s:0};
+it('locks duplicate rule saves and never confirms an unsuccessful response',async()=>{
+ let finish!:(value:any)=>void;
+ vi.mocked(ownerApi).mockReturnValue(new Promise(resolve=>{finish=resolve;}));
+ const saved=vi.fn(),close=vi.fn();
+ render(<RuleEditor id="router-a" existing={existing} onSaved={saved} close={close}/>);
+ const save=screen.getByRole('button',{name:'Save rule'});
  fireEvent.click(save);fireEvent.click(save);
- await act(async()=>{await vi.advanceTimersByTimeAsync(0);});
- expect(ownerApi).toHaveBeenCalledTimes(1);
- expect(screen.getByLabelText('Threshold')).toBeDisabled();
- const signal=vi.mocked(ownerApi).mock.calls[0][3]!;
- expect(signal.aborted).toBe(false);
- await act(async()=>{await vi.advanceTimersByTimeAsync(20001);});
- expect(signal.aborted).toBe(true);
- expect(screen.getByRole('alert').textContent).toContain('Could not confirm completion');
- await act(async()=>finish({ok:true}));
- expect(saved).not.toHaveBeenCalled();
+ await waitFor(()=>expect(ownerApi).toHaveBeenCalledTimes(1));
+ expect(screen.getByLabelText('Threshold (%)')).toBeDisabled();
+ await act(async()=>finish({ok:false}));
+ expect(close).not.toHaveBeenCalled();
+ expect(screen.getByRole('alert')).toHaveTextContent('Rule save not confirmed');
 });
-it('refreshes only after confirmed alert-rule save',async()=>{
- vi.mocked(ownerApi).mockResolvedValue({ok:true});
- const saved=vi.fn();
- render(<ActionProvider><RuleEditor id="router-b" metric="cpu" onSaved={saved}/></ActionProvider>);
- fireEvent.click(screen.getByRole('button',{name:'Save CPU rule'}));
- await waitFor(()=>expect(saved).toHaveBeenCalledTimes(1));
- expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/router-b/alert-rule',expect.objectContaining({metric:'cpu'}),'PUT',expect.any(AbortSignal));
+it('closes only after a confirmed rule identity',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({ok:true,rule_id:existing.rule_id});
+ const saved=vi.fn(),close=vi.fn();
+ render(<RuleEditor id="router-b" existing={existing} onSaved={saved} close={close}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Save rule'}));
+ await waitFor(()=>expect(close).toHaveBeenCalledTimes(1));
+ expect(saved).toHaveBeenCalledTimes(1);
+ expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/router-b/alert-rule',expect.objectContaining({rule_id:existing.rule_id,metric:'cpu'}),'PUT',expect.any(AbortSignal));
+});
+
+it('aborts the expired rule save and retains its exact unconfirmed draft',async()=>{
+ vi.useFakeTimers();
+ let signal:AbortSignal|undefined;
+ vi.mocked(ownerApi).mockImplementation((_path,_body,_method,s)=>{signal=s;return new Promise(()=>{});});
+ const saved=vi.fn(),close=vi.fn(),unconfirmed=vi.fn();
+ render(<RuleEditor id="router-timeout" existing={existing} onSaved={saved} close={close} onUnconfirmed={unconfirmed}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Save rule'}));
+ await act(async()=>{await vi.advanceTimersByTimeAsync(20001);});
+ expect(signal?.aborted).toBe(true);expect(close).not.toHaveBeenCalled();
+ const {default_rule:_,...draft}=existing;
+ expect(unconfirmed).toHaveBeenCalledWith(draft);
+ expect(vi.mocked(ownerApi).mock.calls[0][1]).toEqual(draft);
+ expect(screen.getByText(/Save not confirmed/)).toBeVisible();
 });

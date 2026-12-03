@@ -1,0 +1,103 @@
+import {lazy,Suspense,useRef,useState} from 'react';
+import {useAction} from './Actions';
+import {alertMetricSchema,alertRuleMetrics,alertRuleSchema,maxAlertRules,validIncidentContext,type AlertRule,type AlertRuleInput} from '@nicx/shared/v2/alerts';
+import {db,ownerApi} from '../lib/client';
+import {useV2Query as useQuery} from '../lib/query';
+import {actionError} from '../lib/async';
+import {useDisplayTime} from '../lib/v2-timezone';
+import {Button,Card,Input,QueryState} from './ui/primitives';
+const V2NotificationSettings=lazy(()=>import('./V2NotificationSettings'));
+const db2=()=>db!.schema('monitor_v2');
+const metrics:Record<(typeof alertRuleMetrics)[number],{name:string;unit:string;threshold:number;operator:'gt'|'lt';hysteresis:number}>={
+ cpu:{name:'CPU utilization',unit:'%',threshold:90,operator:'gt',hysteresis:5},
+ memory:{name:'Memory used (total minus available)',unit:'%',threshold:90,operator:'gt',hysteresis:5},
+ temperature:{name:'Temperature',unit:'°C',threshold:85,operator:'gt',hysteresis:5},
+ mem_available_kb:{name:'Available memory',unit:'KiB',threshold:32768,operator:'lt',hysteresis:4096},
+ latency_ms:{name:'IPv4 probe latency',unit:'ms',threshold:150,operator:'gt',hysteresis:20},
+ loss_pct:{name:'IPv4 probe loss',unit:'%',threshold:20,operator:'gt',hysteresis:5},
+ memory_psi_full_avg10:{name:'Memory pressure (PSI full avg10)',unit:'%',threshold:10,operator:'gt',hysteresis:2},
+ conntrack_pct:{name:'Connection tracking utilization',unit:'%',threshold:90,operator:'gt',hysteresis:5}
+};
+const automatic:Record<string,string>={offline:'Missing active router receipt',cloud_gap:'Cloud maintenance delay',reachability_ipv4:'IPv4 reachability failure',reachability_ipv6:'IPv6 reachability failure',reachability_dns:'DNS reachability failure',reboot:'Router reboot',oom:'Kernel OOM report (not proof of a kill)',allocation_failure:'Kernel allocation failure',ath11k:'ath11k driver incident',billing_quota:'Billing quota reached'};
+const metricInfo=(metric:string)=>Object.hasOwn(metrics,metric)?metrics[metric as keyof typeof metrics]:undefined;
+type Incident={id:string;metric:string;rule_id:string|null;billing_scope:string|null;event_boot_id:string|null;event_time_quality:string|null;quota_cycle_start:string|null;quota_cycle_end:string|null;quota_policy_revision:string|null;quota_lower_bound_bytes:string|null;quota_limit_bytes:string|null;opened_at:string;resolved_at:string|null;acknowledged_at:string|null;value:number|null};
+const ruleSelect='rule_id,default_rule,metric,enabled,operator,threshold,hysteresis,duration_s,max_gap_s,cooldown_s';
+const incidentSelect='id,metric,rule_id,billing_scope,event_boot_id,event_time_quality,quota_cycle_start,quota_cycle_end,quota_policy_revision,quota_lower_bound_bytes,quota_limit_bytes,opened_at,resolved_at,acknowledged_at,value';
+function readRules(raw:unknown):AlertRule[]{
+ if(!Array.isArray(raw)||raw.length>maxAlertRules)throw Error('Unexpected alert rule list');
+ const ids=new Set<string>();
+ return raw.map(row=>{
+  if(!row||typeof row.default_rule!=='boolean'||typeof row.rule_id!=='string')throw Error('Invalid alert rule identity');
+  const {default_rule,...input}=row;
+  const parsed=alertRuleSchema.parse(input);
+  if(!parsed.rule_id||ids.has(parsed.rule_id))throw Error('Duplicate or missing alert rule identity');
+  ids.add(parsed.rule_id);return {...parsed,rule_id:parsed.rule_id,default_rule};
+ });
+}
+function defaults(metric:AlertRule['metric'],rule_id:string):AlertRuleInput{
+ const {threshold,operator,hysteresis}=metrics[metric];
+ return {rule_id,metric,enabled:false,operator,threshold,hysteresis,duration_s:60,max_gap_s:120,cooldown_s:0};
+}
+export function RuleEditor({id,existing,initial,close,onSaved,onUnconfirmed,onConfirmed}:{id:string;existing?:AlertRule;initial?:AlertRuleInput;close:()=>void;onSaved:()=>void;onUnconfirmed?:(draft:AlertRuleInput)=>void;onConfirmed?:()=>void}){
+ const [draft,setDraft]=useState<AlertRuleInput>(()=>initial??(existing?{rule_id:existing.rule_id,metric:existing.metric,enabled:existing.enabled,operator:existing.operator,threshold:existing.threshold,hysteresis:existing.hysteresis,duration_s:existing.duration_s,max_gap_s:existing.max_gap_s,cooldown_s:existing.cooldown_s}:defaults('cpu',crypto.randomUUID())));
+ const action=useAction('v2-rule:'+id+':'+draft.rule_id),busy=action.pending;
+ const [uncertain,setUncertain]=useState(!!initial);
+ const info=metrics[draft.metric],valid=alertRuleSchema.safeParse(draft);
+ async function save(){
+  if(!valid.success)return;
+  const outcome=await action.run({pending:'Saving rule…',success:'Rule save confirmed.'},async({signal})=>{
+   const result=await ownerApi('/api/v2/devices/'+id+'/alert-rule',valid.data,'PUT',signal);
+   if(result.ok!==true||result.rule_id!==draft.rule_id)throw Error('Rule save not confirmed. Refresh before another attempt.');
+  });
+  if(!outcome)return;
+  if(outcome.ok){action.dismiss();onConfirmed?.();onSaved();close();}
+  else{setUncertain(true);onUnconfirmed?.(valid.data);onSaved();}
+
+ }
+ return <form className="stack" aria-label={existing?'Edit threshold rule':'Create threshold rule'} onSubmit={e=>{e.preventDefault();void save();}}>
+  <h3>{existing?'Edit '+info.name:'New threshold rule'}</h3>
+  <label>Metric <select className="input" disabled={!!existing||busy||uncertain} value={draft.metric} onChange={e=>setDraft(defaults(e.target.value as AlertRule['metric'],draft.rule_id!))}>{alertRuleMetrics.map(m=><option key={m} value={m}>{metrics[m].name}</option>)}</select></label>
+  <label><input type="checkbox" disabled={busy||uncertain} checked={draft.enabled} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/> Enabled</label>
+  <label>Trigger when <select className="input" disabled={busy||uncertain} value={draft.operator} onChange={e=>setDraft({...draft,operator:e.target.value as 'gt'|'lt'})}><option value="gt">Greater than</option><option value="lt">Less than</option></select></label>
+  <div className="two-col">{([['threshold','Threshold ('+info.unit+')',-Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,'any'],['hysteresis','Recovery margin ('+info.unit+')',0,Number.MAX_SAFE_INTEGER,'any'],['duration_s','Sustained seconds',0,86400,1],['max_gap_s','Maximum observation gap (s)',10,10800,1],['cooldown_s','Cooldown seconds',0,604800,1]] as const).map(([key,label,min,max,step])=><label key={key}>{label}<Input type="number" disabled={busy||uncertain} required min={min} max={max} step={step} value={Number.isFinite(draft[key])?draft[key]:''} onChange={e=>setDraft({...draft,[key]:e.currentTarget.valueAsNumber})}/></label>)}</div>
+  <p className="small muted">Trigger is strict. Recovery is {draft.operator==='lt'?'at or above threshold + margin':'at or below threshold − margin'}. A missing or invalid measurement does not prove recovery.</p>
+  {uncertain&&<p className="notice warn">Save not confirmed. Review the refreshed list before retrying this exact rule ID and unchanged settings; retry uses the same identity, not a new one.</p>}
+  <div className="row"><Button type="submit" disabled={busy||!valid.success}>{uncertain?'Retry same rule':'Save rule'}</Button><Button type="button" disabled={busy} onClick={close}>Close editor</Button></div>
+  {action.state?.status==='error'&&<p role="alert" className="notice danger">{action.state.message}</p>}
+ </form>;
+}
+function IncidentEvidence({a}:{a:Incident}){
+ const when=useDisplayTime(),info=metricInfo(a.metric),once=['reboot','oom','allocation_failure','ath11k'].includes(a.metric);
+ const quota=validIncidentContext({metric:a.metric,billing_scope:a.billing_scope??undefined,quota_lower_bound_bytes:a.quota_lower_bound_bytes??undefined,quota_limit_bytes:a.quota_limit_bytes??undefined,event_boot_id:a.event_boot_id??undefined,event_time_quality:a.event_time_quality??undefined});
+ return <>
+  <strong>{info?.name??automatic[a.metric]??'Unknown incident'}</strong> · {once&&a.opened_at===a.resolved_at?'Recorded':a.resolved_at?'Closed':'Open'} · {when(a.opened_at)}
+  {a.value!==null&&Number.isFinite(a.value)&&info&&<p>Observed value: {a.value} {info.unit}</p>}
+  {a.rule_id&&<p className="small muted">Rule ID: <code>{a.rule_id}</code></p>}
+  {a.metric==='billing_quota'&&(quota&&a.quota_cycle_start&&a.quota_cycle_end&&a.quota_policy_revision?<div className="small"><p>Scope: <code>{a.billing_scope}</code> · Policy revision {a.quota_policy_revision}</p><p>Proven lower bound: {a.quota_lower_bound_bytes} bytes · Limit: {a.quota_limit_bytes} bytes (exact)</p><p>Billing cycle: {when(a.quota_cycle_start)} – {when(a.quota_cycle_end)} (display timezone)</p></div>:<p>Quota provenance unavailable.</p>)}
+  {a.event_boot_id&&<p className="small muted">Boot: <code>{a.event_boot_id}</code> · {a.event_time_quality==='receipt_inferred'?'Receipt-inferred time':a.event_time_quality==='estimated'?'Estimated event time':a.event_time_quality==='synchronized'?'Synchronized event time':'Event time unknown'}</p>}
+ </>;
+}
+export default function V2Alerts({id,refresh}:{id:string;refresh:number}){
+ const [notificationsOpen,setNotificationsOpen]=useState(false),[rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState(''),[editor,setEditor]=useState<'new'|AlertRule|null>(null),[confirm,setConfirm]=useState<string|null>(null);
+ const [unconfirmed,setUnconfirmed]=useState<AlertRuleInput>();
+ const guard=useRef(false);
+ const reload=()=>setRev(v=>v+1);
+ const rules=useQuery<AlertRule[]>(async signal=>{const r=await db2().from('alert_rules').select(ruleSelect).eq('device_id',id).order('metric').order('rule_id').limit(maxAlertRules+1).abortSignal(signal);return {data:r.error?null:readRules(r.data),error:r.error};},[id],[refresh,rev]);
+ const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select(incidentSelect).eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(100).abortSignal(signal);if(!r.error&&(!Array.isArray(r.data)||r.data.length>100||r.data.some(a=>!alertMetricSchema.safeParse(a.metric).success)))throw Error('Unexpected incident list');return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev],true);
+ async function mutate(path:string,method:string,key:string){
+  if(guard.current)return;guard.current=true;setBusy(key);setError('');
+  try{const r=await ownerApi('/api/v2/devices/'+id+path,undefined,method);if(r.ok!==true)throw Error('Action was not confirmed. Refresh before retrying.');setConfirm(null);}
+  catch(e){setError(actionError(e));}finally{reload();guard.current=false;setBusy('');}
+ }
+ return <div className="stack"><Card title="Incidents" description="Latest 100, open first. Missing active receipts, cloud maintenance and reachability failures are distinct; no single warning proves a WAN outage.">
+  <QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><section className="stack" aria-label={"Incident "+a.id} key={a.id}><IncidentEvidence a={a}/>{a.acknowledged_at?<p>Acknowledged</p>:<Button disabled={!!busy||!!editor} onClick={()=>void mutate('/alerts/'+a.id+'/ack','POST',a.id)}>Acknowledge</Button>}</section>)}</QueryState>
+  {error&&<p role="alert">{error}</p>}
+ </Card><Card title="Threshold rules" description="Independent rules, including multiple rules for a metric. Changes or deletion close existing rule incidents without implying the measurement recovered.">
+  <QueryState {...rules}><p>{rules.data?.length??0} of {maxAlertRules} rules</p>
+   {rules.data?.map(r=><section key={r.rule_id} aria-label={"Rule "+r.rule_id} className="stack"><strong>{metrics[r.metric].name} · {r.enabled?'Enabled':'Disabled'}{r.default_rule?' · Default':''}</strong><p>{r.operator==='gt'?'Greater than':'Less than'} {r.threshold} {metrics[r.metric].unit} · {r.duration_s}s sustained · {r.hysteresis} {metrics[r.metric].unit} recovery margin · {r.max_gap_s}s max gap · {r.cooldown_s}s cooldown</p><p className="small muted">Rule ID: <code>{r.rule_id}</code></p><div className="row"><Button disabled={!!editor||!!busy||rules.refreshing||!!rules.refreshError} onClick={()=>{setConfirm(null);setEditor(r);}}>Edit rule</Button><Button disabled={!!editor||!!busy||rules.refreshing||!!rules.refreshError} onClick={()=>setConfirm(r.rule_id)}>Delete rule</Button></div>
+    {confirm===r.rule_id&&<section className="notice warn" aria-label="Confirm rule deletion"><p>Delete this rule? Existing incident history remains; open incidents are closed.</p><Button variant="destructive" disabled={!!busy} onClick={()=>void mutate('/alert-rule/'+r.rule_id,'DELETE',r.rule_id)}>Confirm delete rule</Button><Button disabled={!!busy} onClick={()=>setConfirm(null)}>Cancel deletion</Button></section>}</section>)}
+   <Button disabled={!!editor||!!busy||rules.refreshing||!!rules.refreshError||!rules.data||(!unconfirmed&&rules.data.length>=maxAlertRules)} onClick={()=>{setConfirm(null);setEditor('new');}}>Add threshold rule</Button>
+  </QueryState>
+  {editor&&<RuleEditor key={editor==='new'?'new':editor.rule_id} id={id} existing={editor==='new'?undefined:editor} initial={editor==='new'?unconfirmed:undefined} close={()=>setEditor(null)} onUnconfirmed={editor==='new'?setUnconfirmed:undefined} onConfirmed={editor==='new'?()=>setUnconfirmed(undefined):undefined} onSaved={reload}/>}
+ </Card><Card title="Notifications" description="Optional cloud notification queue; independent of local alert detection."><Button aria-expanded={notificationsOpen} onClick={()=>setNotificationsOpen(v=>!v)}>{notificationsOpen?'Hide notification settings':'Notification settings'}</Button>{notificationsOpen&&<Suspense fallback={<p role="status">Loading notification settings…</p>}><V2NotificationSettings key={id} id={id}/></Suspense>}</Card></div>;
+}

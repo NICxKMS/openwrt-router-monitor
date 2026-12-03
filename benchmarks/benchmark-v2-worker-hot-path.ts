@@ -20,24 +20,26 @@ const bench=(fn:()=>unknown,n=repeat)=>{const c:number[]=[],w:number[]=[];for(le
 const token='nxd_'+'a'.repeat(64);
 const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1'};
 const start='https://fixture.invalid/api/v2/telemetry';
-let calls=0,expected:BatchV2|null=null,reply:unknown=null;
+let calls=0,expected:BatchV2|null=null,reply:unknown=null,withHint=false,pending=false;
 const backend:Fetcher=async(url,init)=>{
- assert.equal(String(url),env.SUPABASE_URL+'/rest/v1/rpc/ingest');
+ assert.equal(String(url),env.SUPABASE_URL+'/rest/v1/rpc/'+(withHint?'ingest_with_diagnostic_hint':'ingest'));
  calls++;
  const body=JSON.parse(String(init?.body));
  assert.deepEqual(body.p_batch,expected);
  assert.match(body.p_token_hash,/^[a-f0-9]{64}$/);
- return Response.json(reply);
+ pending=!pending;
+ return Response.json(withHint?{receipt:reply,diagnostic_pending:pending}:reply);
 };
 const app=createApp(backend);
-async function gateway(bytes:Uint8Array,contentType:string,status:number,n=repeat){
+async function gateway(bytes:Uint8Array,contentType:string,status:number,n=repeat,hint=false){
+ withHint=hint;
  const c:number[]=[],w:number[]=[],before=calls;
  for(let i=0;i<n;i++){
   const t=performance.now(),p=cpu();
-  const r=await app.fetch(new Request(start,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':contentType},body:new Uint8Array(bytes)}),env);
+  const r=await app.fetch(new Request(start,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':contentType,...(hint?{'X-Nicx-Diagnostics':'1'}:{})},body:new Uint8Array(bytes)}),env);
   const result=await r.json();
   c.push(elapsed(p));w.push(performance.now()-t);
-  assert.equal(r.status,status,JSON.stringify(result));if(status===200)assert.deepEqual(result,reply);
+  assert.equal(r.status,status,JSON.stringify(result));if(status===200){assert.deepEqual(result,reply);if(hint)assert.equal(r.headers.get('X-Nicx-Diagnostic-Pending'),pending?'1':'0');}
  }
  assert.equal(calls-before,status===200?n:0);
  return {requests:n,rpc_calls:calls-before,wire_bytes:bytes.length,cpu:stat(c),wall:stat(w)};
@@ -60,7 +62,7 @@ async function main(){
   // SQL replay/fence is covered by the integration tests, not this stub.
   reply={schema_version:2,device_id:input.device_id,batch_id:input.batch_id,items:input.items.map(x=>({stream:x.stream,seq:x.seq,status:'stored'}))};
   await gateway(bytes,'application/json',200,3);
-  gate[name]={plain:await gateway(bytes,'application/json',200),gzip:await gateway(gzip,'application/gzip',200)};
+  gate[name]={plain:await gateway(bytes,'application/json',200),gzip:await gateway(gzip,'application/gzip',200),hint_plain:await gateway(bytes,'application/json',200,repeat,true),hint_gzip:await gateway(gzip,'application/gzip',200,repeat,true)};
  }
  expected=null;reply=null;
  const oversized=new TextEncoder().encode(JSON.stringify({padding:'x'.repeat(MAX_BODY_BYTES)}));

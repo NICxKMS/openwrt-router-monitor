@@ -182,11 +182,45 @@ static bool name_ok(const char name[16]){
     }
     return true;
 }
+static bool logical_valid(const char *p){
+    const char *end=memchr(p,0,NV_LOGICAL_IFACE_BYTES);
+    if(!end||end==p||!strcmp(p,"lan"))return false;
+    size_t n=(size_t)(end-p);
+    for(size_t i=0;i<n;i++){
+        char c=p[i];
+        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||(i&&c=='-')))return false;
+    }
+    return true;
+}
+static bool scope_valid(const char *p){
+    if(memchr(p,0,NV_SCOPE_ID_BYTES)!=p+39||memcmp(p,"uplink:",7))return false;
+    for(unsigned i=7;i<39;i++)if(!((p[i]>='a'&&p[i]<='f')||(p[i]>='0'&&p[i]<='9')))return false;
+    return true;
+}
+bool nv_uplink_config_valid(const struct nv_uplink_config *c){
+    if(!c||c->count>NV_UPLINK_MAX||(!c->enabled&&c->count))return false;
+    for(size_t i=0;i<c->count;i++){
+        const struct nv_uplink_scope *v=&c->scopes[i];
+        if(!logical_valid(v->interface)||!scope_valid(v->id))return false;
+        for(size_t j=0;j<i;j++)if(!strcmp(v->interface,c->scopes[j].interface)||!strcmp(v->id,c->scopes[j].id))return false;
+    }
+    return true;
+}
+bool nv_uplink_config_equal(const struct nv_uplink_config *a,const struct nv_uplink_config *b){
+    if(!nv_uplink_config_valid(a)||!nv_uplink_config_valid(b)||a->enabled!=b->enabled||a->count!=b->count)return false;
+    for(size_t i=0;i<a->count;i++)if(strcmp(a->scopes[i].interface,b->scopes[i].interface)||strcmp(a->scopes[i].id,b->scopes[i].id))return false;
+    return true;
+}
+bool nv_link_role_valid(const struct nv_uplink_config *c,enum nv_role role){
+    if(!nv_uplink_config_valid(c))return false;
+    if(role==NV_LAN)return true;
+    return c->enabled?role>=NV_UPLINK0&&(size_t)(role-NV_UPLINK0)<c->count:role==NV_WAN||role==NV_USBWAN;
+}
 static bool links_ok(const struct nv_links *s){
-    if(!s||s->count>NV_LINK_MAX||s->source_ms>NV_SOURCE_TIME_MAX)return false;
+    if(!s||s->count>NV_LINK_MAX||s->source_ms>NV_SOURCE_TIME_MAX||!nv_uplink_config_valid(&s->uplinks))return false;
     for(size_t i=0;i<s->count;i++){
         const struct nv_link *r=&s->rows[i];
-        if(r->role<NV_WAN||r->role>NV_LAN||!name_ok(r->name)||
+        if(!nv_link_role_valid(&s->uplinks,r->role)||!name_ok(r->name)||
            !r->ifindex||r->ifindex>INT32_MAX)return false;
         for(size_t j=0;j<i;j++){
             const struct nv_link *p=&s->rows[j];
@@ -203,11 +237,12 @@ static bool identity(const struct nv_link *a,const struct nv_link *b){
 bool nv_traffic_measure(const struct nv_links *previous,const struct nv_links *current,struct nv_traffic *out){
     if(!out||!links_ok(current)||(previous&&!links_ok(previous)))return false;
     struct nv_traffic t={.end_ms=current->source_ms,.count=current->count};
-    if(!previous||current->source_ms<=previous->source_ms||
+    if(!previous||!nv_uplink_config_equal(&previous->uplinks,&current->uplinks)||current->source_ms<=previous->source_ms||
        current->source_ms-previous->source_ms>3600000){*out=t;return true;}
     t.sample_interval_valid=true;t.start_ms=previous->source_ms;
     bool complete=current->discovery_complete&&previous->discovery_complete;
-    unsigned before=0,after=0;
+    unsigned before=0,after=0,observed=0;
+    bool rx_overflow=false,tx_overflow=false;
     for(size_t i=0;i<previous->count;i++)if(previous->rows[i].role!=NV_LAN)before++;
     for(size_t i=0;i<current->count;i++){
         const struct nv_link *r=&current->rows[i];
@@ -220,13 +255,24 @@ bool nv_traffic_measure(const struct nv_links *previous,const struct nv_links *c
         t.rows[i]=d;
         if(uplink){
             t.interval_valid=true;
-            uint64_t rx,tx;
-            if(!add(t.rx,d.rx,&rx)||!add(t.tx,d.tx,&tx))complete=false;
-            else{t.rx=rx;t.tx=tx;}
+            observed++;
+            uint64_t sum;
+            if(!rx_overflow&&add(t.rx,d.rx,&sum))t.rx=sum;else rx_overflow=true;
+            if(!tx_overflow&&add(t.tx,d.tx,&sum))t.tx=sum;else tx_overflow=true;
         }
     }
-    t.combined_valid=complete&&before==after&&after>0&&t.interval_valid;
-    if(!t.combined_valid){t.rx=0;t.tx=0;}
+    bool membership=current->uplinks.enabled?
+        observed==current->uplinks.count&&current->uplinks.count>0:
+        complete&&before==after&&after>0&&t.interval_valid;
+    if(current->uplinks.enabled){
+        t.rx_valid=membership&&!rx_overflow;t.tx_valid=membership&&!tx_overflow;
+        t.combined_valid=t.rx_valid&&t.tx_valid;
+    }else{
+        t.combined_valid=membership&&!rx_overflow&&!tx_overflow;
+        t.rx_valid=t.tx_valid=t.combined_valid;
+    }
+    if(!t.rx_valid)t.rx=0;
+    if(!t.tx_valid)t.tx=0;
     *out=t;return true;
 }
 

@@ -1,7 +1,8 @@
 import {z} from 'zod';
 import {agentCoverageSchema} from './coverage';
 import {validateDiagnosticSnapshot} from './diagnostics';
-import {validateCollectorDetail,collectionFailure,validateCoreDetail,validateStructuralDetail} from './collector-detail';
+import {validateCollectorDetail,collectionFailure,validateCoreDetail,validateStructuralDetail,fixedUplinkCountersSchema,dynamicUplinkCountersSchema} from './collector-detail';
+import {uplinkScopeIdsSchema} from './billing';
 import {jsonObject,jsonStorageBytes,MAX_BODY_BYTES} from '../index';
 import {streams,allStreams,type ObservationStreamId,type StreamId} from './streams';
 
@@ -14,9 +15,7 @@ const base={
  status:z.enum(['valid','partial','unavailable','unsupported','skipped']),
 };
 const detail=jsonObject.optional();
-const uplinkCounters=z.object({ifindex:z.number().int().min(1).max(2147483647),rx_bytes_delta:uint64,tx_bytes_delta:uint64}).strict();
 const clockProofSchema=z.object({start_epoch:z.uuid(),end_epoch:z.uuid(),start_sync_ms:monotonic,end_sync_ms:monotonic}).strict();
-const uplinksSchema=z.object({wan:uplinkCounters.optional(),usbwan:uplinkCounters.optional()}).strict();
 
 const coreStreams=['cpu','memory','traffic','temperature'] as const;
 const extraStreams=Object.keys(streams).filter(id=>!coreStreams.includes(id as typeof coreStreams[number])) as [Exclude<StreamId,typeof coreStreams[number]>,...Exclude<StreamId,typeof coreStreams[number]>[]];
@@ -54,16 +53,23 @@ export const observationSchema=z.discriminatedUnion('stream',[
   if(typeof values.mem_available_kb==='number'&&(typeof values.mem_total_kb!=='number'||values.mem_available_kb>values.mem_total_kb))fail('Invalid memory total');
  }
  if(item.stream==='traffic'&&item.detail&&'clock_proof' in item.detail&&!clockProofSchema.nullable().safeParse(item.detail.clock_proof).success)fail('Invalid traffic clock proof');
- if(item.stream==='traffic'&&item.detail&&'uplinks' in item.detail){
-  const parsed=uplinksSchema.safeParse(item.detail.uplinks);
-  if(!parsed.success)fail('Invalid uplink counters');
+ if(item.stream==='traffic'&&item.detail&&('uplinks' in item.detail||'uplink_scope_ids' in item.detail)){
+  const dynamic='uplink_scope_ids' in item.detail;
+  const expected=dynamic?uplinkScopeIdsSchema.safeParse(item.detail.uplink_scope_ids):null;
+  const parsed=dynamic?dynamicUplinkCountersSchema.safeParse(item.detail.uplinks):fixedUplinkCountersSchema.safeParse(item.detail.uplinks);
+  if(!parsed.success||(dynamic&&!expected?.success))fail('Invalid uplink counters or expected membership');
   else {
    const rows=Object.values(parsed.data);
    if(new Set(rows.map(r=>r.ifindex)).size!==rows.length)fail('Shared uplink device');
    if(rows.length&&(item.interval_start_ms===null||item.source_ms-item.interval_start_ms>3600000||!['valid','partial'].includes(item.status)))fail('Invalid uplink interval');
+   if(dynamic&&expected?.success&&Object.keys(parsed.data).some(k=>!expected.data.includes(k)))fail('Observed uplink not configured');
    for(const field of ['rx_bytes_delta','tx_bytes_delta'] as const){
     const value=item.values[field];
-    if(value!==null&&(!uint64.safeParse(value).success||!rows.length||rows.reduce((sum,row)=>sum+BigInt(row[field]),0n)!==BigInt(value)))fail('Aggregate differs from uplink counters');
+    const sum=rows.reduce((total,row)=>total+BigInt(row[field]),0n);
+    if(dynamic&&expected?.success){
+     const exact=rows.length>0&&rows.length===expected.data.length&&sum<=18446744073709551615n?sum.toString():null;
+     if(value!==exact||(exact===null&&item.status==='valid'))fail('Aggregate does not match complete configured membership');
+    }else if(value!==null&&(!uint64.safeParse(value).success||!rows.length||sum!==BigInt(value)))fail('Aggregate differs from uplink counters');
    }
   }
  }

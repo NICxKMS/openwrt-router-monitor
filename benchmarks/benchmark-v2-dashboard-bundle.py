@@ -63,7 +63,7 @@ def measure(src, output, env):
             'largest_js_bytes': max((output / f).stat().st_size for f in all_js['files'])}
 
 
-def project_native_viewer(log, before, after, viewer):
+def project_native_viewer(log, before, after, viewer, current=False):
     """Re-use measured full native body sizes; apply measured browser poll ratio.
     Extra traffic assumptions are explicit, not measured hosted egress."""
     entries = [json.loads(line) for line in log.read_text().splitlines() if line.startswith('{')]
@@ -73,6 +73,33 @@ def project_native_viewer(log, before, after, viewer):
     native = measurements[-1]
     counts = native['daily_requests_by_projection']
     sizes = native['responses']
+    if current:
+        # The PG fixture log measures legacy separate live projections. Do
+        # not re-label those smaller bodies as the new owner_overview RPC.
+        # Use measured full synthetic browser overview bodies for both sides,
+        # retain native measured other projections, and model all 8 visible
+        # hours as overview polling (conservative relative to the mixed view).
+        def projected(variant, assets):
+            runs = viewer['pairs'][variant]
+            requests = dict(counts)
+            hours = native['visible_hours_per_day']
+            requests['live'] = hours * 60
+            requests['devices'] = hours * 6 * max(r['ten_visible_minutes']['devices'] for r in runs) + hours
+            bodies = dict(sizes)
+            bodies['live'] = {
+                mode + '_response_bytes': max(math.ceil(r['responses']['live'][mode + '_bytes'] / r['responses']['live']['requests']) for r in runs)
+                for mode in ('json', 'gzip')
+            }
+            monthly = {mode: 30 * sum(n * bodies[k][mode] for k, n in requests.items())
+                       for mode in ('json_response_bytes', 'gzip_response_bytes')}
+            static = assets['all_js']['raw_bytes'] * 30
+            extras = (sum(requests.values()) * 2048 + 20480 + 262144) * 30
+            return {'requests_per_day': requests, 'synthetic_overview_body_bytes': bodies['live'],
+                    'monthly_body': monthly, 'monthly_full_uncached_js': static,
+                    'monthly_assumed_extra': extras,
+                    'monthly_uncompressed_sensitivity': monthly['json_response_bytes'] + static + extras}
+        return {'scope': '8h/day all overview plus mixed native history/detail/etc measured PG body sizes; overview synthetic browser body (largest run average), full static daily and explicit overhead assumptions; not hosted proof',
+                'source': str(log), 'baseline': projected('baseline', before), 'candidate': projected('candidate', after)}
     baseline_poll = viewer['baseline']['ten_visible_minutes']['devices']
     candidate_poll = viewer['candidate']['ten_visible_minutes']['devices']
     if baseline_poll <= 0 or candidate_poll < 0:
@@ -99,10 +126,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('baseline', help='Trusted local Git commit with matching shared dependencies')
     parser.add_argument('--viewer', action='store_true', help='Run matched production browser fixture; requires browser lock and local Chrome')
+    parser.add_argument('--native-pair', action='store_true', help='Require current owner_overview on both matched production builds; needs --viewer')
     parser.add_argument('--native-viewer-log', type=Path, help='Synthetic native benchmark JSONL containing viewer-egress measurements; requires --viewer')
     args = parser.parse_args()
-    if args.native_viewer_log and not args.viewer:
-        parser.error('--native-viewer-log requires --viewer')
+    if (args.native_viewer_log or args.native_pair) and not args.viewer:
+        parser.error('--native-viewer-log and --native-pair require --viewer')
     baseline = git('rev-parse', '--verify', '--end-of-options', args.baseline + '^{commit}').decode().strip()
     changed = set(git('diff', '--name-only', baseline, '--', *UNCHANGED).decode().splitlines())
     if 'package.json' in changed:
@@ -137,9 +165,9 @@ def main():
         after = measure(DASHBOARD, root / 'candidate', env)
         viewer = None
         if args.viewer:
-            result = subprocess.check_output(['node', str(ROOT / 'benchmarks/benchmark-v2-viewer.cjs'), str(root/'baseline'), str(root/'candidate')], cwd=ROOT, env=env, text=True, timeout=180)
+            result = subprocess.check_output(['node', str(ROOT / 'benchmarks/benchmark-v2-viewer.cjs'), *(['--native-pair'] if args.native_pair else []), str(root/'baseline'), str(root/'candidate')], cwd=ROOT, env=env, text=True, timeout=180)
             viewer = json.loads(result)
-    projection = project_native_viewer(args.native_viewer_log, before, after, viewer) if args.native_viewer_log else None
+    projection = project_native_viewer(args.native_viewer_log, before, after, viewer, args.native_pair) if args.native_viewer_log else None
     print(json.dumps({'baseline': baseline, 'native_viewer_projection': projection, 'scope': 'entry + initial V2 overview/history static JS imports',
                       'viewer': viewer,
                       'baseline_assets': before, 'candidate_assets': after,

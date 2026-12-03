@@ -14,6 +14,15 @@ spec.loader.exec_module(gate)
 
 
 class ReleaseEnvironmentTest(unittest.TestCase):
+    def test_native_release_blocked_before_hosted_access(self):
+        for tag in ("v2.0.0", "v2.0.0-beta.1"):
+            with self.subTest(tag=tag), patch.dict(os.environ, {"RELEASE_TAG": tag}, clear=True), \
+                    patch.object(gate, "database_state") as state, patch("urllib.request.build_opener") as opener:
+                with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
+                    gate.main()
+                state.assert_not_called()
+                opener.assert_not_called()
+
     def test_mixed_patches_allowed(self):
         release = ReleaseVersion.parse("v1.1.5")
         gate.check_agents(release, [{"version": v, "fresh": True} for v in ["1.1.2-r1", "1.1.7-r1", "1.1.0_beta4-r1"]])

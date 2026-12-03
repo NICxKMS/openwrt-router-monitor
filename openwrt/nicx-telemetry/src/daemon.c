@@ -151,7 +151,7 @@ static bool status_write(struct daemon_state *d,bool running){
     uint64_t bytes,now;
     struct nv_health h;
     if(!nv_boot_ms(&now)||!nv_scope_allocated(&d->scope,&bytes)||
-       !nv_health_snapshot(&d->scope.runtime,&d->scope.spool,d->driver.governor.active,&h))return false;
+       !nv_health_snapshot(&d->scope.runtime,&d->scope.spool,d->driver.governor.active,now,&h))return false;
     // Reserve two complete 8 KiB status files (old and atomic replacement)
     // and one PID page. This is tmpfs allocation, not process PSS.
     uint64_t page=d->scope.spool.page;
@@ -173,6 +173,10 @@ static bool status_write(struct daemon_state *d,bool running){
         h.adaptive?"true":"false",h.session_gap?"true":"false",(d->upload.allowed&NV_DIAG_MASK)?"true":"false",status_name(d));
     if(n<=0||(size_t)n>=sizeof text)return false;
     size_t used=(size_t)n;
+    if(!status_append(text,sizeof text,&used,",\"queue_record_count\":%zu,\"queue_oldest_age_ms\":",h.queue_record_count))return false;
+    if(h.queue_age_known){
+        if(!status_append(text,sizeof text,&used,"%" PRIu64,h.queue_oldest_age_ms))return false;
+    }else if(!status_append(text,sizeof text,&used,"null"))return false;
     if(!status_append(text,sizeof text,&used,",\"pressure_reason\":\"%s\",\"emergency_protection\":%s,\"last_receipt_encoding\":%s,\"applied_policies\":{",
         nv_pressure_reason_name(d->driver.governor.reason),d->driver.governor.emergency?"true":"false",
         !d->upload.receipt_encoding_known?"null":d->upload.receipt_gzip?"\"gzip\"":"\"plain\""))return false;
@@ -303,6 +307,7 @@ static void reload(struct uloop_signal *sig){
        (d->cfg.local.adguard_enabled!=next.local.adguard_enabled||d->cfg.local.adguard_port!=next.local.adguard_port)){
         if(!nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job)){stop(d,true);return;}
     }
+    if(!nv_driver_set_uplinks(&d->driver,&next.local.uplinks)){stop(d,true);return;}
     d->driver.src.adguard_enabled=next.local.adguard_enabled;
     d->driver.src.adguard_port=next.local.adguard_port;
     d->driver.src.probes=next.local.probes;
@@ -353,7 +358,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     struct nv_driver_sources src={.proc=dir(p->proc),.zone=dir(p->zone),.netfilter=dir(p->netfilter),
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
         .proc_path=p->proc,.helper=p->capture_helper,.credentials=p->credentials,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
-        .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes,
+        .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes,.uplinks=d.cfg.local.uplinks,
         .adguard_enabled=d.cfg.local.adguard_enabled,.adguard_port=d.cfg.local.adguard_port,
         .pressure_enter=pressure_enter,.pressure_arg=&d};
     (void)nv_load_offload(p->config,&src.offload);

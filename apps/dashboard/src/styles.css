@@ -1180,7 +1180,8 @@ td {font-variant-numeric:tabular-nums;}
 }
 
 /* Keep confirmed actions available without letting old success notices cover forms. */
-.activity-expand {align-self:flex-end;background:var(--surface);pointer-events:auto;box-shadow:var(--shadow);min-height:34px;}
+.action-activity .activity-expand {align-self:flex-end;background:var(--surface);color:var(--text);pointer-events:auto;box-shadow:var(--shadow);min-height:34px;}
+.action-activity .activity-expand:hover:not(:disabled) {background:var(--surface);}
 .action-activity:has(.activity-expand[aria-expanded=true]) {pointer-events:auto;}
 .metric-tile:has(.metric-link:hover),.metric-tile:focus-within {background:var(--surface-2);}
 .metric-tile .metric-link::after {content:'';position:absolute;inset:0;}

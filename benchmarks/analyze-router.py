@@ -48,7 +48,7 @@ def analyze(path):
     ticks=optional_ints(rows,'agent_ticks')
     requested={r.get('selected_protocol') or None for r in rows}
     observed={r.get('observed_protocol') or None for r in rows}
-    if len(requested)!=1 or not requested.issubset({None,'v1','v2'}):
+    if len(requested)!=1 or not requested.issubset({None,'v1','v2','native'}):
         raise ValueError('mixed/invalid selected protocol')
     protocol=next(iter(requested))
     matched=protocol is None or observed=={protocol}
@@ -87,9 +87,21 @@ def analyze(path):
         result['uplinks'][role]={'device':device,'rx_bytes_delta':rx,'tx_bytes_delta':tx,'includes_other_traffic':True}
     return result
 
+def compare(baseline, telemetry):
+    native = 'native' in (baseline['selected_protocol'], telemetry['selected_protocol'])
+    comparable = not native or (
+        baseline['selected_protocol'] == telemetry['selected_protocol'] == 'native'
+        and baseline['observed_protocols'] == ['none']
+        and telemetry['agent_protocol_matches_entire_window']
+        and telemetry['agent_tree_cpu_pct_estimate'] is not None
+    )
+    return {'baseline':baseline,'telemetry':telemetry,
+            'system_busy_delta_percentage_points':telemetry['system_busy_pct']-baseline['system_busy_pct'] if comparable else None,
+            'mem_available_median_delta_kb':telemetry['mem_available_kb_median']-baseline['mem_available_kb_median'] if comparable else None,
+            'native_windows_comparable':comparable if native else None,
+            'caveat':'Compare matched routing/Wi-Fi workloads and thermal state. Observer overhead is included. System CPU difference is not automatically caused by telemetry. No forwarding throughput or latency benchmark is implied. Native deltas require a stopped baseline and a continuously identified running daemon.'}
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('baseline');parser.add_argument('telemetry');args=parser.parse_args()
-    baseline=analyze(args.baseline);telemetry=analyze(args.telemetry)
-    print(json.dumps({'baseline':baseline,'telemetry':telemetry,'system_busy_delta_percentage_points':telemetry['system_busy_pct']-baseline['system_busy_pct'],
-        'mem_available_median_delta_kb':telemetry['mem_available_kb_median']-baseline['mem_available_kb_median'],
-        'caveat':'Compare matched routing/Wi-Fi workloads and thermal state. Observer overhead is included. System CPU difference is not automatically caused by telemetry. No forwarding throughput or latency benchmark is implied.'},indent=2))
+    print(json.dumps(compare(analyze(args.baseline),analyze(args.telemetry)),indent=2))

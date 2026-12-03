@@ -1,6 +1,13 @@
 import {z} from 'zod';
 const decimal=z.string().regex(/^[0-9]+$/).nullable();
-export const trafficScopeSchema=z.enum(['combined','wan','usbwan']);
+// Opaque configured ISP/accounting identity; never derive from ifindex or ifname.
+export const uplinkScopeIdSchema=z.string().regex(/^uplink:[0-9a-f]{32}$/);
+export const trafficScopeSchema=z.union([z.enum(['combined','wan','usbwan']),uplinkScopeIdSchema]);
+// Provisional design bound, also enforced by SQL and native fixture contract.
+export const maxConcurrentUplinks=4;
+export const uplinkScopeIdsSchema=z.array(uplinkScopeIdSchema).max(maxConcurrentUplinks)
+ .refine(ids=>new Set(ids).size===ids.length,{message:'Duplicate configured uplink identity'});
+
 export type TrafficScope=z.infer<typeof trafficScopeSchema>;
 const duration=z.string().regex(/^(0|[1-9][0-9]{0,20})$/);
 export const wallCoverageSchema=z.object({
@@ -51,4 +58,35 @@ export const dailyUsageHistorySchema=z.object({
    (r.totals===null)!==(Date.parse(r.end_at)<=Date.parse(r.start_at))||
    (i>0&&Date.parse(r.start_at)!==Date.parse(v.rows[i-1].end_at))))
   c.addIssue({code:'custom',message:'Invalid daily usage boundaries'});
+});
+
+
+// Catalog pagination exposes retained opaque identities, including those
+// absent from the last reported topology. No live-interface claim.
+export const billingScopeCatalogQuerySchema=z.object({
+ after:uplinkScopeIdSchema.optional(),limit:z.coerce.number().int().min(1).max(100).optional(),
+}).strict();
+const catalogRevision=z.string().regex(/^(0|[1-9][0-9]{0,18})$/);
+export const billingScopeCatalogSchema=z.object({
+ device_id:z.uuid(),observed_at:z.iso.datetime({offset:true}),
+ reported_membership:z.object({
+  producer_key:catalogRevision,source_ms:z.number().int().nonnegative().max(1e13),
+  effective_at:z.iso.datetime({offset:true}),scope_ids:uplinkScopeIdsSchema,
+ }).strict().nullable(),
+ scopes:z.array(z.object({
+  scope:uplinkScopeIdSchema,first_received_at:z.iso.datetime({offset:true}),configured:z.boolean().nullable(),
+  policy_revision:catalogRevision,policy_scope:trafficScopeSchema,
+  start_day:z.number().int().min(1).max(31),timezone:z.string().min(1).max(128),
+  quota_gb:z.number().int().positive().max(100000).nullable(),
+  policy_effective_at:z.iso.datetime({offset:true}).nullable(),
+ }).strict()).max(100),next:uplinkScopeIdSchema.nullable(),has_more:z.boolean(),
+}).strict().superRefine((v,c)=>{
+ const bad=v.scopes.some((r,i)=>
+  (i>0&&r.scope<=v.scopes[i-1].scope)||
+  r.configured!==(v.reported_membership?v.reported_membership.scope_ids.includes(r.scope):null)||
+  (r.policy_scope!=='combined'&&r.policy_scope!==r.scope)||
+  (r.policy_scope!==r.scope&&r.quota_gb!==null)||
+  (r.policy_revision==='0')!==(r.policy_effective_at===null));
+ if(bad||v.has_more!==(v.next!==null)||(v.next!==null&&v.next!==v.scopes.at(-1)?.scope))
+  c.addIssue({code:'custom',message:'Inconsistent scope catalog'});
 });

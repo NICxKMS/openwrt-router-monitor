@@ -25,9 +25,9 @@ mkdir "$t/acl" "$t/net" "$t/lib"
 # Do not modify the signed runtime root or use staged libraries to test
 # the collector. Only ubusd's extra dependency is copied.
 cp "$NICX_TARGET_UBUSD_LIBDIR/libblobmsg_json.so.20261103" "$t/lib/"
-for n in eth0 usb0;do
+for n in eth0 usb0 eth2 eth3;do
   mkdir -p "$t/net/$n/statistics"
-  [[ $n == eth0 ]] && id=1 || id=2
+  case $n in eth0)id=1;;usb0)id=2;;eth2)id=3;;eth3)id=4;;esac
   printf '%s\n' "$id" > "$t/net/$n/ifindex"
   printf '%s\n' "$id" > "$t/net/$n/iflink"
   printf '0\n' > "$t/net/$n/carrier_changes"
@@ -61,4 +61,13 @@ elif [[ $mode == stable-server ]]; then
   timeout 30 "${em[@]}" "$1" "$2" "$t/bus" "$t/net"
 else
   timeout 10 "${em[@]}" "$bin" client "$t/bus" "$t/net"
+  kill "$server"
+  wait "$server" || :
+  server=
+  rm -f "$t/ready"
+  "${em[@]}" "$bin" lan-server "$t/bus" "$t/ready" > "$t/lan-server.log" 2>&1 &
+  server=$!
+  for i in $(seq 1 100);do [[ -f $t/ready ]] && break; sleep .02;done
+  [[ -f $t/ready ]] || { cat "$t/lan-server.log";exit 1; }
+  timeout 10 "${em[@]}" "$bin" lan-client "$t/bus" "$t/net"
 fi

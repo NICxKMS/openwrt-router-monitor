@@ -63,3 +63,18 @@ describe('explicit V2 Telegram adapter (fake fetch only)',()=>{
     }finally{vi.useRealTimers();}
   });
 });
+
+
+it('renders independent quota evidence without rounding or arbitrary source text',async()=>{
+ const scope='uplink:'+'a'.repeat(32);
+ const f=vi.fn<Fetcher>(async(_url,init)=>{
+  const {text}=JSON.parse(String(init?.body));
+  expect(text).toContain(scope);
+  expect(text).toContain('Current quota evidence (at claim): 9007199254740993 bytes / 1000000000 bytes');
+  expect(text).toContain('Occurred: '+message.createdAt);
+  return positive();
+ });
+ const t=createV2TelegramTransport(env,f)!;
+ expect(await t.send({...message,metric:'billing_quota',value:null,billingScope:scope,quotaLowerBoundBytes:'9007199254740993',quotaLimitBytes:'1000000000'},signal())).toBe('accepted');
+ expect(f).toHaveBeenCalledTimes(1);
+});

@@ -5,7 +5,7 @@ export const exportSections=[
  ['observations','Retained raw telemetry and events'],['detail_blocks','Retained redacted detail blocks'],
  ['structures','Retained structural versions'],['live','Current live summary'],['latest_collectors','Latest collector detail'],
  ['latest_structures','Current structural pointers'],['rollups','All retained numeric history tiers'],
- ['billing_buckets','Exact scoped billing buckets'],['billing_boundaries','Exact crossing intervals'],
+ ['billing_scopes','Retained uplink accounting identities'],['billing_buckets','Exact scoped billing buckets'],['billing_boundaries','Exact crossing intervals'],
  ['billing_unallocated','Clock-uncertain billing'],['billing_policies','Billing policy history'],
  ['alert_rules','Alert rule settings'],['alert_incidents','Retained alert incidents'],['diagnostic_requests','Retained diagnostic requests']
 ] as const;

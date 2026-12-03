@@ -6,6 +6,20 @@ import {createV2TelegramTransport} from './v2-telegram';
 interface Notification {id:string;attempts:number;device_id:string;owner_id:string;message:string;severity:string;event:string}
 export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTransport?:NotificationTransport):Promise<void>{
   const db=new Database(env,fetcher);
+  const runV2=async()=>{
+    await db.v2Rpc('maintenance',{});
+    const transport=notificationTransport??createV2TelegramTransport(env,fetcher);
+    if(env.V2_TELEGRAM_ENABLED==='1'&&!env.PREVIEW_FALLBACK_ORIGIN&&!transport)throw new Error('v2_telegram_configuration_invalid');
+    await drainV2Notifications(v2NotificationQueue(db),transport);
+  };
+  // Explicit cutover mode; only enable after the old deletion queue and
+  // archive/rollback obligations have been reconciled. No fallback to an
+  // absent V1 schema, old notification destination, or legacy object deletion.
+  if(env.V2_ONLY_MAINTENANCE==='1'){
+    if(env.EXPERIMENTAL_V2!=='1')throw new Error('v2_maintenance_requires_v2');
+    await runV2();
+    return;
+  }
   // Hosted production runs this independently via pg_cron. Other environments
   // retain the existing fallback unless their own scheduler is verified.
   let maintenanceError:unknown;
@@ -15,10 +29,9 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTra
   let v2Error:unknown;
   if(env.EXPERIMENTAL_V2==='1'){
     try{
-      await db.v2Rpc('maintenance',{});
       // At most seven additional subrequests: claim, two authorizations,
       // sends and completions. Never inherit the legacy V1 destination.
-      await drainV2Notifications(v2NotificationQueue(db),notificationTransport??createV2TelegramTransport(env,fetcher));
+      await runV2();
     }catch(error){v2Error=error;}
   }
   let notificationError:unknown;

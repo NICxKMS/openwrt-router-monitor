@@ -86,65 +86,90 @@ _Static_assert(sizeof question+12==NV_DNS_QUERY,"DNS query size");
 void nv_dns_query(unsigned char out[NV_DNS_QUERY],uint16_t id){
     memset(out,0,NV_DNS_QUERY);put16(out,id);out[2]=1;out[5]=1;memcpy(out+12,question,sizeof question);
 }
-/* Follow compression with bounded pointers and label count. Names remain
- * local to the parser and are never emitted in observations. */
-static bool name_read(const unsigned char *p,size_t n,size_t *pos,unsigned char out[256]){
-    size_t at=*pos,resume=0;bool jumped=false;unsigned steps=0,expanded=0;
-    while(at<n&&++steps<=128){
+/* Canonical uncompressed DNS wire labels, ASCII case-folded. Keep names
+ * local to this parser. The strictly backward pointers and bounded label
+ * expansion reject cycles, oversized names and truncated encodings. */
+#define DNS_NAME_BYTES 255u
+#define DNS_RR_MAX 128u
+struct dns_name {unsigned char data[DNS_NAME_BYTES];size_t len;};
+static bool decode_name(const unsigned char *p,size_t n,size_t *pos,struct dns_name *out){
+    size_t at=*pos,resume=0,used=0;bool jumped=false;unsigned steps=0;
+    while(at<n&&++steps<=DNS_RR_MAX){
         unsigned z=p[at++];
-        if(!z){out[expanded]=0;*pos=jumped?resume:at;return true;}
+        if(!z){
+            if(used>=sizeof out->data)return false;
+            out->data[used++]=0;out->len=used;*pos=jumped?resume:at;return true;
+        }
         if((z&192u)==192u){
             if(at>=n)return false;
             size_t to=((size_t)(z&63u)<<8)|p[at++];
-            if(to>=at-2)return false;
+            if(to<12||to>=at-2)return false;
             if(!jumped){resume=at;jumped=true;}at=to;continue;
         }
-        if(z>63||z>n-at||expanded+z+1>255)return false;
-        out[expanded++]=(unsigned char)z;
-        for(unsigned j=0;j<z;j++){unsigned char c=p[at++];out[expanded++]=c>='A'&&c<='Z'?(unsigned char)(c+32):c;}
+        if(z>63||z>n-at||used+z+1>=sizeof out->data)return false;
+        out->data[used++]=(unsigned char)z;
+        for(unsigned i=0;i<z;i++){
+            unsigned char c=p[at++];
+            out->data[used++]=c>='A'&&c<='Z'?(unsigned char)(c+('a'-'A')):c;
+        }
     }
     return false;
 }
+static bool same_name(const struct dns_name *a,const struct dns_name *b){
+    return a->len==b->len&&!memcmp(a->data,b->data,a->len);
+}
+/* Store only answer offsets, not 128 expanded names. All offsets fit
+ * uint16_t under the 4096-byte packet cap. Walk a single reachable
+ * alias chain; a repeated owner, conflicting target or A+CNAME at the
+ * same owner cannot establish a positive answer. */
+struct dns_answer {uint16_t owner,rdata;bool cname;};
 enum nv_dns_result nv_dns_reply(const unsigned char *p,size_t n,uint16_t id){
-    if(!p||n<NV_DNS_QUERY||n>4096||get16(p)!=id||!(p[2]&128u)||(p[2]&120u)||get16(p+4)!=1||
-       memcmp(p+12,question,sizeof question))return NV_DNS_IGNORE;
+    if(!p||n<NV_DNS_QUERY||n>4096||get16(p)!=id||!(p[2]&128u)||(p[2]&120u)||get16(p+4)!=1)return NV_DNS_IGNORE;
+    struct dns_name question_name={.len=sizeof question-4},owner;
+    memcpy(question_name.data,question,question_name.len);
+    size_t pos=12;
+    if(!decode_name(p,n,&pos,&owner)||!same_name(&question_name,&owner)||
+       n-pos<4||memcmp(p+pos,question+sizeof question-4,4))return NV_DNS_IGNORE;
+    pos+=4;
     if(p[2]&2u)return NV_DNS_UNKNOWN;
     unsigned rcode=p[3]&15u,answers=get16(p+6),ns=get16(p+8),additional=get16(p+10);
-    if(answers+ns+additional>128)return NV_DNS_UNKNOWN;
-    size_t pos=NV_DNS_QUERY;
-    struct answer {size_t owner,data;unsigned type,len;} rr[128];
-    unsigned count=0;
-    unsigned char name[256],target[256];
+    if(answers+ns+additional>DNS_RR_MAX)return NV_DNS_UNKNOWN;
+    struct dns_answer relevant[DNS_RR_MAX];unsigned count=0;
     for(unsigned i=0;i<answers+ns+additional;i++){
-        size_t owner=pos;
-        if(!name_read(p,n,&pos,name)||n-pos<10)return NV_DNS_UNKNOWN;
+        size_t start=pos;
+        if(!decode_name(p,n,&pos,&owner)||n-pos<10)return NV_DNS_UNKNOWN;
         unsigned type=get16(p+pos),klass=get16(p+pos+2),len=get16(p+pos+8);
         pos+=10;if(len>n-pos)return NV_DNS_UNKNOWN;
-        if(i<answers&&klass==1&&(type==1||type==5)){
-            if(type==1&&len!=4)return NV_DNS_UNKNOWN;
-            if(type==5){size_t end=pos;if(!name_read(p,n,&end,name)||end!=pos+len)return NV_DNS_UNKNOWN;}
-            rr[count++]=(struct answer){owner,pos,type,len};
+        if(klass==1&&type==5){
+            size_t end=pos;struct dns_name target;
+            if(!decode_name(p,n,&end,&target)||end!=pos+len)return NV_DNS_UNKNOWN;
         }
+        if(klass==1&&type==1&&len!=4)return NV_DNS_UNKNOWN;
+        if(i<answers&&klass==1&&(type==5||type==1))
+            relevant[count++]=(struct dns_answer){(uint16_t)start,(uint16_t)pos,type==5};
         pos+=len;
     }
     if(pos!=n)return NV_DNS_UNKNOWN;
     if(rcode)return NV_DNS_FAILED;
-    size_t start=12;memset(target,0,sizeof target);
-    if(!name_read(p,n,&start,target))return NV_DNS_UNKNOWN;
-    for(unsigned hop=0;hop<=16;hop++){
-        size_t next=SIZE_MAX;
+    struct dns_name current=question_name;
+    bool visited[DNS_RR_MAX]={0};
+    for(unsigned step=0;step<=count;step++){
+        bool have_a=false,have_alias=false;unsigned alias=0;
+        struct dns_name target={0};
         for(unsigned i=0;i<count;i++){
-            pos=rr[i].owner;
-            memset(name,0,sizeof name);
-            if(!name_read(p,n,&pos,name))return NV_DNS_UNKNOWN;
-            if(memcmp(name,target,sizeof name))continue;
-            if(rr[i].type==1)return NV_DNS_OK;
-            if(next!=SIZE_MAX)return NV_DNS_UNKNOWN;
-            next=rr[i].data;
+            size_t at=relevant[i].owner;
+            if(!decode_name(p,n,&at,&owner))return NV_DNS_UNKNOWN;
+            if(!same_name(&current,&owner))continue;
+            if(!relevant[i].cname){have_a=true;continue;}
+            if(visited[i])return NV_DNS_UNKNOWN;
+            at=relevant[i].rdata;struct dns_name next;
+            if(!decode_name(p,n,&at,&next))return NV_DNS_UNKNOWN;
+            if(have_alias&&!same_name(&target,&next))return NV_DNS_UNKNOWN;
+            if(!have_alias){target=next;alias=i;have_alias=true;}
         }
-        if(next==SIZE_MAX)return NV_DNS_FAILED;
-        memset(target,0,sizeof target);
-        if(!name_read(p,n,&next,target))return NV_DNS_UNKNOWN;
+        if(have_a)return have_alias?NV_DNS_UNKNOWN:NV_DNS_OK;
+        if(!have_alias)return NV_DNS_FAILED;
+        visited[alias]=true;current=target;
     }
     return NV_DNS_UNKNOWN;
 }

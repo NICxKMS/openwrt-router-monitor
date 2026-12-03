@@ -56,6 +56,11 @@ static void poll(struct uloop_timeout *t){
         char body[NV_BATCH_BYTES];size_t n;
         assert(nv_spool_read_pending(&q,body,sizeof body,&n));
         assert(fwrite(body,1,n,stdout)==n&&putchar('\n')!=EOF);
+        struct nv_health h;uint64_t now,oldest;
+        assert(nv_boot_ms(&now));oldest=now;
+        for(size_t i=0;i<q.state.count;i++)if(q.state.item[i].source<oldest)oldest=q.state.item[i].source;
+        assert(nv_health_snapshot(&r,&q,false,now,&h));
+        assert(h.queue_record_count==q.state.count&&h.queue_age_known&&h.queue_oldest_age_ms==now-oldest);
         // No private deletion while a matching item is ambiguous.
         if(!traffic_mode)assert(!nv_spool_privacy_purge(&q,1u<<3));
         char reply[4096];size_t used=0;
@@ -69,6 +74,7 @@ static void poll(struct uloop_timeout *t){
         reply[used++]=']';reply[used++]='}';
         assert(nv_spool_receipt(&q,reply,used)&&!q.state.pending&&!q.state.count);
         assert(!nv_spool_receipt(&q,reply,used));
+        assert(nv_health_snapshot(&r,&q,false,now,&h)&&!h.queue_record_count&&!h.queue_age_known);
         stage=2;nv_loop_stop(&d.loop);return;
     }
     assert(!uloop_timeout_set(&check,10));
@@ -111,12 +117,18 @@ int main(int argc,char **argv){
     rc.state.row[1].skipped=3;rc.state.row[1].failed=2;
     qc.state.loss[1][NV_EVICTED]=4;qc.state.loss[1][NV_PRIVACY]=5;
     qc.state.loss[1][NV_REJECTED]=6;qc.state.loss[1][NV_QUARANTINED]=7;
-    assert(nv_health_snapshot(&rc,&qc,true,&health));
+    assert(nv_health_snapshot(&rc,&qc,true,now,&health));
     assert(health.skipped==3&&health.local_loss==18&&health.rejected==6&&health.adaptive);
+    assert(!health.queue_record_count&&!health.queue_age_known);
+    // A future source is unknown, not a negative or zero age.
+    qc.state.count=2;qc.state.item[0].source=now;qc.state.item[0].pinned=true;
+    qc.state.item[1].source=now+1;
+    assert(nv_health_snapshot(&rc,&qc,false,now,&health)&&health.queue_record_count==2&&!health.queue_age_known);
+    qc.state.count=0;
     rc.state.row[1].failed=NV_LOSS_MAX;
-    assert(nv_health_snapshot(&rc,&qc,false,&health)&&health.local_loss==NV_LOSS_MAX);
+    assert(nv_health_snapshot(&rc,&qc,false,now,&health)&&health.local_loss==NV_LOSS_MAX);
     qc.state.highwater[1]=rc.state.row[1].seq+1;
-    assert(!nv_health_snapshot(&rc,&qc,false,&health));
+    assert(!nv_health_snapshot(&rc,&qc,false,now,&health));
     char proc_path[128];assert(snprintf(proc_path,sizeof proc_path,"%s/proc",path)>0);
     struct nv_driver_sources src={.proc=proc,.zone=proc,.netfilter=proc,.overlay=-1,.tmp=proc,
         .proc_path=proc_path,.helper=argv[1],.credentials=path,.ubus_socket=with_traffic?argv[2]:"/no-such-fixture-ubus",.net_class=with_traffic?argv[3]:"/sys/class/net",.probes={.ipv4="127.0.0.1",.ipv6="::1"},.offload={NV_ON,NV_UNKNOWN}};

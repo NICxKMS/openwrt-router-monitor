@@ -33,12 +33,75 @@ language sql immutable security invoker set search_path=pg_catalog as $$
 $$;
 revoke execute on function monitor_v2.bucket_value_valid(monitor_v2.bucket_value) from public,anon,authenticated;
 grant execute on function monitor_v2.bucket_value_valid(monitor_v2.bucket_value) to service_role;
+-- Immutable owner-scoped identities. Short surrogate keys are never
+-- reused for another accounting identity, even when topology changes.
+create table monitor_v2.traffic_scope_catalog(
+ device_id uuid not null references monitor_v2.devices(id) on delete cascade,
+ scope text not null check(scope~'^uplink:[0-9a-f]{32}$'),
+ scope_key bigint generated always as identity,
+ first_received_at timestamptz not null,
+ primary key(device_id,scope),unique(scope_key)
+);
+alter table monitor_v2.traffic_scope_catalog enable row level security;
+revoke all on monitor_v2.traffic_scope_catalog from public,anon,authenticated,service_role;
+grant select on monitor_v2.traffic_scope_catalog to authenticated,service_role;
+grant insert on monitor_v2.traffic_scope_catalog to service_role;
+create policy traffic_scope_owner on monitor_v2.traffic_scope_catalog for select to authenticated
+ using(exists(select 1 from monitor_v2.devices d where d.id=traffic_scope_catalog.device_id));
+
+-- Store only present identities, not a dense array indexed by lifetime
+-- registration number. Historical identities cannot make empty slots grow.
+-- Flat encoding removes the nested tuple header. Null TX metadata means
+-- exactly equal to RX metadata (not unknown); the decoded bucket is complete.
+-- Bytes remain independent numerics, including arbitrarily large totals.
+create type monitor_v2.scoped_bucket_value as (
+ scope_key bigint,rx_covered_ms bigint,tx_covered_ms bigint,rx_count integer,tx_count integer,
+ rx_bytes numeric,tx_bytes numeric,rx_wall int4multirange,tx_wall int4multirange,
+ rx_wall_limited boolean,tx_wall_limited boolean
+);
+create type monitor_v2.scoped_boundary_value as (scope_key bigint, rx_bytes numeric, tx_bytes numeric);
+revoke usage on type monitor_v2.scoped_bucket_value,monitor_v2.scoped_boundary_value from public,anon;
+grant usage on type monitor_v2.scoped_bucket_value,monitor_v2.scoped_boundary_value to authenticated,service_role;
+create function monitor_v2.pack_scoped_bucket(p_key bigint,p monitor_v2.bucket_value)
+returns monitor_v2.scoped_bucket_value language sql immutable strict security invoker set search_path=pg_catalog as $$
+ select row(p_key,(p).rx_covered_ms,nullif((p).tx_covered_ms,(p).rx_covered_ms),
+  (p).rx_count,nullif((p).tx_count,(p).rx_count),(p).rx_bytes,(p).tx_bytes,
+  (p).rx_wall,nullif((p).tx_wall,(p).rx_wall),(p).rx_wall_limited,
+  nullif((p).tx_wall_limited,(p).rx_wall_limited))::monitor_v2.scoped_bucket_value
+$$;
+create function monitor_v2.unpack_scoped_bucket(p monitor_v2.scoped_bucket_value)
+returns monitor_v2.bucket_value language sql immutable strict security invoker set search_path=pg_catalog as $$
+ select row((p).rx_bytes,(p).tx_bytes,(p).rx_count,coalesce((p).tx_count,(p).rx_count),
+  (p).rx_covered_ms,coalesce((p).tx_covered_ms,(p).rx_covered_ms),
+  (p).rx_wall,coalesce((p).tx_wall,(p).rx_wall),(p).rx_wall_limited,
+  coalesce((p).tx_wall_limited,(p).rx_wall_limited))::monitor_v2.bucket_value
+$$;
+revoke execute on function monitor_v2.pack_scoped_bucket(bigint,monitor_v2.bucket_value),monitor_v2.unpack_scoped_bucket(monitor_v2.scoped_bucket_value) from public,anon,authenticated;
+grant execute on function monitor_v2.pack_scoped_bucket(bigint,monitor_v2.bucket_value),monitor_v2.unpack_scoped_bucket(monitor_v2.scoped_bucket_value) to service_role;
+create function monitor_v2.scoped_bucket_valid(p monitor_v2.scoped_bucket_value[]) returns boolean
+language sql immutable security invoker set search_path=pg_catalog as $$
+ select p is null or (cardinality(p)>0 and
+  (select count(*)=count(distinct scope_key) and bool_and(coalesce(scope_key>0 and monitor_v2.unpack_scoped_bucket(v) is not null and monitor_v2.bucket_value_valid(monitor_v2.unpack_scoped_bucket(v)),false))
+   from unnest(p) v))
+$$;
+create function monitor_v2.scoped_boundary_valid(p monitor_v2.scoped_boundary_value[]) returns boolean
+language sql immutable security invoker set search_path=pg_catalog as $$
+ select p is null or (cardinality(p)>0 and
+  (select count(*)=count(distinct scope_key) and bool_and(scope_key>0 and
+   (rx_bytes is not null or tx_bytes is not null) and coalesce(rx_bytes>=0 and rx_bytes=trunc(rx_bytes),true)
+   and coalesce(tx_bytes>=0 and tx_bytes=trunc(tx_bytes),true))
+   from unnest(p) v))
+$$;
+revoke execute on function monitor_v2.scoped_bucket_valid(monitor_v2.scoped_bucket_value[]),monitor_v2.scoped_boundary_valid(monitor_v2.scoped_boundary_value[]) from public,anon,authenticated;
+grant execute on function monitor_v2.scoped_bucket_valid(monitor_v2.scoped_bucket_value[]),monitor_v2.scoped_boundary_valid(monitor_v2.scoped_boundary_value[]) to service_role;
 create table monitor_v2.traffic_bucket_sets (
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
  bucket timestamptz not null,
  combined monitor_v2.bucket_value,wan monitor_v2.bucket_value,usbwan monitor_v2.bucket_value,
+ dynamic_scopes monitor_v2.scoped_bucket_value[],
  primary key(device_id,bucket),
- check(combined is not null or wan is not null or usbwan is not null),
+ check(combined is not null or wan is not null or usbwan is not null or dynamic_scopes is not null),
+ check(monitor_v2.scoped_bucket_valid(dynamic_scopes)),
  check(monitor_v2.bucket_value_valid(combined) and monitor_v2.bucket_value_valid(wan) and monitor_v2.bucket_value_valid(usbwan))
 );
 alter table monitor_v2.traffic_bucket_sets enable row level security;
@@ -69,7 +132,15 @@ union all
  (usbwan).rx_covered_ms as rx_covered_ms,(usbwan).tx_covered_ms as tx_covered_ms,
  'usbwan'::text as scope,(usbwan).rx_wall as rx_wall,(usbwan).tx_wall as tx_wall,
  (usbwan).rx_wall_limited as rx_wall_limited,(usbwan).tx_wall_limited as tx_wall_limited
- from monitor_v2.traffic_bucket_sets where usbwan is not null;
+ from monitor_v2.traffic_bucket_sets where usbwan is not null
+union all
+ select b.device_id,b.bucket,v.rx_bytes,v.tx_bytes,
+ v.rx_count,coalesce(v.tx_count,v.rx_count),v.rx_covered_ms,coalesce(v.tx_covered_ms,v.rx_covered_ms),
+ c.scope,v.rx_wall,coalesce(v.tx_wall,v.rx_wall),v.rx_wall_limited,coalesce(v.tx_wall_limited,v.rx_wall_limited)
+ from monitor_v2.traffic_bucket_sets b
+ cross join lateral unnest(b.dynamic_scopes) v
+ join monitor_v2.traffic_scope_catalog c on c.device_id=b.device_id and c.scope_key=v.scope_key
+ where b.dynamic_scopes is not null;
 revoke all on monitor_v2.traffic_buckets from public,anon,authenticated,service_role;
 grant select on monitor_v2.traffic_buckets to authenticated,service_role;
 create function monitor_v2.merge_bucket_value(p_old monitor_v2.bucket_value,p_new monitor_v2.bucket_value)
@@ -87,6 +158,16 @@ returns monitor_v2.bucket_value language sql immutable security invoker set sear
 $$;
 revoke execute on function monitor_v2.merge_bucket_value(monitor_v2.bucket_value,monitor_v2.bucket_value) from public,anon,authenticated;
 grant execute on function monitor_v2.merge_bucket_value(monitor_v2.bucket_value,monitor_v2.bucket_value) to service_role;
+create function monitor_v2.merge_scoped_buckets(p_old monitor_v2.scoped_bucket_value[],p_new monitor_v2.scoped_bucket_value[])
+returns monitor_v2.scoped_bucket_value[] language sql immutable security invoker set search_path=pg_catalog as $$
+ select case when p_old is null then p_new when p_new is null then p_old else
+  (select array_agg(monitor_v2.pack_scoped_bucket(coalesce(a.scope_key,b.scope_key),
+     monitor_v2.merge_bucket_value(monitor_v2.unpack_scoped_bucket(a),monitor_v2.unpack_scoped_bucket(b)))
+    order by coalesce(a.scope_key,b.scope_key))
+   from unnest(p_old) a full join unnest(p_new) b using(scope_key)) end
+$$;
+revoke execute on function monitor_v2.merge_scoped_buckets(monitor_v2.scoped_bucket_value[],monitor_v2.scoped_bucket_value[]) from public,anon,authenticated;
+grant execute on function monitor_v2.merge_scoped_buckets(monitor_v2.scoped_bucket_value[],monitor_v2.scoped_bucket_value[]) to service_role;
 -- Preserve intervals crossing a bucket boundary; do not invent a uniform
 -- within-interval rate. One such row is normally needed per boundary at most.
 create table monitor_v2.traffic_boundary (
@@ -94,6 +175,7 @@ create table monitor_v2.traffic_boundary (
  boot_id uuid not null,boot_key bigint not null,start_ms bigint not null,
  start_at timestamptz not null,end_at timestamptz not null,duration_ms bigint not null check(duration_ms between 1 and 3600000),
  rx_bytes numeric,tx_bytes numeric,wan_rx_bytes numeric,wan_tx_bytes numeric,usbwan_rx_bytes numeric,usbwan_tx_bytes numeric,
+ dynamic_scopes monitor_v2.scoped_boundary_value[],
  -- Only genuinely equal interval metadata can share a physical row.
  -- Separate partial unique indexes preserve the old per-scope identity
  -- even when another scope uses different endpoints for the same start.
@@ -102,7 +184,8 @@ create table monitor_v2.traffic_boundary (
  foreign key(device_id,boot_id,boot_key) references monitor_v2.boot_anchors(device_id,boot_id,boot_key) on delete cascade,
  primary key(boot_key,start_ms,duration_ms,start_at,end_at),
  check(start_at<end_at),
- check(rx_bytes is not null or tx_bytes is not null or wan_rx_bytes is not null or wan_tx_bytes is not null or usbwan_rx_bytes is not null or usbwan_tx_bytes is not null),
+ check(rx_bytes is not null or tx_bytes is not null or wan_rx_bytes is not null or wan_tx_bytes is not null or usbwan_rx_bytes is not null or usbwan_tx_bytes is not null or dynamic_scopes is not null),
+ check(monitor_v2.scoped_boundary_valid(dynamic_scopes)),
  check(rx_bytes>=0 and tx_bytes>=0 and wan_rx_bytes>=0 and wan_tx_bytes>=0 and usbwan_rx_bytes>=0 and usbwan_tx_bytes>=0)
 );
 create unique index traffic_boundary_combined_identity on monitor_v2.traffic_boundary(boot_key,start_ms) where rx_bytes is not null or tx_bytes is not null;
@@ -120,7 +203,7 @@ create table monitor_v2.traffic_unallocated (
  tx_count integer not null default 0 check(tx_count>=0),
  rx_covered_ms bigint not null default 0 check(rx_covered_ms>=0),
  tx_covered_ms bigint not null default 0 check(tx_covered_ms>=0),
- scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
+ scope text not null default 'combined' check(scope in ('combined','wan','usbwan') or scope~'^uplink:[0-9a-f]{32}$'),
  primary key(device_id,scope,received_day)
 );
 alter table monitor_v2.traffic_boundary enable row level security;
@@ -129,10 +212,18 @@ revoke all on monitor_v2.traffic_boundary,monitor_v2.traffic_unallocated from pu
 grant select on monitor_v2.traffic_boundary,monitor_v2.traffic_unallocated to authenticated;
 grant select,insert,update,delete on monitor_v2.traffic_unallocated to service_role;
 grant select,insert,delete on monitor_v2.traffic_boundary to service_role;
-grant update(rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes) on monitor_v2.traffic_boundary to service_role;
+grant update(rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes,dynamic_scopes) on monitor_v2.traffic_boundary to service_role;
 grant delete on monitor_v2.traffic_intervals to service_role;
 create policy traffic_boundary_owner on monitor_v2.traffic_boundary for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_boundary.device_id));
 create policy traffic_unallocated_owner on monitor_v2.traffic_unallocated for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=traffic_unallocated.device_id));
+
+create function monitor_v2.traffic_scope_known(p_device uuid,p_scope text) returns boolean
+language sql stable security invoker set search_path=pg_catalog as $$
+ select coalesce(p_scope in ('combined','wan','usbwan') or exists(
+  select 1 from monitor_v2.traffic_scope_catalog where device_id=p_device and scope=p_scope),false)
+$$;
+revoke execute on function monitor_v2.traffic_scope_known(uuid,text) from public,anon;
+grant execute on function monitor_v2.traffic_scope_known(uuid,text) to authenticated,service_role;
 
 -- Called ONLY within the serialized ingest transaction after overlap admission.
 -- Non-null p_end_at means the source confirms synchronized wall time for both
@@ -143,13 +234,29 @@ create policy traffic_unallocated_owner on monitor_v2.traffic_unallocated for se
 -- identity across rows.
 create function monitor_v2.store_boundary(p_device uuid,p_boot uuid,p_start bigint,p_start_at timestamptz,p_end_at timestamptz,p_duration bigint,p_rx numeric,p_tx numeric,p_scope text) returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare k bigint;
+declare k bigint; sk bigint;
 begin
- if p_scope is null or p_scope not in ('combined','wan','usbwan') or (p_rx is null and p_tx is null) then
+ if not monitor_v2.traffic_scope_known(p_device,p_scope) or (p_rx is null and p_tx is null) then
   raise exception 'invalid boundary scope' using errcode='22023';
  end if;
  select boot_key into k from monitor_v2.boot_anchors where device_id=p_device and boot_id=p_boot;
  if not found then raise exception 'unknown boundary boot' using errcode='22023';end if;
+ if p_scope like 'uplink:%' then
+  select scope_key into strict sk from monitor_v2.traffic_scope_catalog where device_id=p_device and scope=p_scope;
+  -- Same boot/start may have distinct endpoints for other identities;
+  -- serialize direct service helper calls too, not only normal ingest.
+  perform pg_advisory_xact_lock(hashtextextended(k::text||':'||p_start::text,438201));
+  if exists(select 1 from monitor_v2.traffic_boundary t cross join lateral unnest(t.dynamic_scopes) v
+      where t.boot_key=k and t.start_ms=p_start and v.scope_key=sk) then
+   raise exception 'duplicate boundary scope identity' using errcode='23505';
+  end if;
+  insert into monitor_v2.traffic_boundary as t(device_id,boot_id,boot_key,start_ms,start_at,end_at,duration_ms,dynamic_scopes)
+   values(p_device,p_boot,k,p_start,p_start_at,p_end_at,p_duration,
+    array[row(sk,p_rx,p_tx)::monitor_v2.scoped_boundary_value])
+   on conflict on constraint traffic_boundary_pkey do update set
+    dynamic_scopes=coalesce(t.dynamic_scopes,'{}'::monitor_v2.scoped_boundary_value[])||excluded.dynamic_scopes;
+  return;
+ end if;
  insert into monitor_v2.traffic_boundary as t(device_id,boot_id,boot_key,start_ms,start_at,end_at,duration_ms,
    rx_bytes,tx_bytes,wan_rx_bytes,wan_tx_bytes,usbwan_rx_bytes,usbwan_tx_bytes)
  values(p_device,p_boot,k,p_start,p_start_at,p_end_at,p_duration,
@@ -178,16 +285,21 @@ declare duration_ms bigint:=p_end-p_start; start_at timestamptz; bucket_at times
  scope_name text; scope_row jsonb; rx numeric; tx numeric;
  delta monitor_v2.bucket_value; combined_delta monitor_v2.bucket_value;
  wan_delta monitor_v2.bucket_value; usbwan_delta monitor_v2.bucket_value;
+ dynamic_delta monitor_v2.scoped_bucket_value[]; scope_key_map jsonb:='{}'; sk bigint;
 begin
  if jsonb_typeof(p_scopes) is distinct from 'object' or p_scopes='{}'::jsonb or duration_ms is null or duration_ms not between 1 and 3600000 then
   raise exception 'invalid accounting scopes' using errcode='22023';end if;
  for scope_name,scope_row in select key,value from jsonb_each(p_scopes) loop
-  if scope_name not in ('combined','wan','usbwan') or jsonb_typeof(scope_row) is distinct from 'object' then
+  if not monitor_v2.traffic_scope_known(p_device,scope_name) or jsonb_typeof(scope_row) is distinct from 'object' then
    raise exception 'invalid accounting scope' using errcode='22023';end if;
   rx:=(scope_row->>'rx_bytes_delta')::numeric;tx:=(scope_row->>'tx_bytes_delta')::numeric;
   if (rx is null and tx is null) or rx<0 or tx<0 or rx<>trunc(rx) or tx<>trunc(tx)
    or rx>18446744073709551615 or tx>18446744073709551615 then
    raise exception 'invalid accounting bytes' using errcode='22023';end if;
+  if scope_name like 'uplink:%' then
+   select scope_key into strict sk from monitor_v2.traffic_scope_catalog where device_id=p_device and scope=scope_name;
+   scope_key_map:=scope_key_map||jsonb_build_object(scope_name,sk);
+  end if;
  end loop;
  if p_end_at is null or p_start_at is null then
   for scope_name,scope_row in select key,value from jsonb_each(p_scopes) loop
@@ -220,7 +332,7 @@ begin
   lo:=ceil(extract(epoch from greatest(start_at,bucket_at)-bucket_at)*1000)::int;
   hi:=floor(extract(epoch from least(p_end_at,bucket_at+interval '15 minutes')-bucket_at)*1000)::int;
   span:=int4multirange(int4range(lo,greatest(lo,hi)));
-  combined_delta:=null;wan_delta:=null;usbwan_delta:=null;
+  combined_delta:=null;wan_delta:=null;usbwan_delta:=null;dynamic_delta:=null;
   for scope_name,scope_row in select key,value from jsonb_each(p_scopes) loop
    rx:=(scope_row->>'rx_bytes_delta')::numeric;tx:=(scope_row->>'tx_bytes_delta')::numeric;
    delta:=row(case when contained then coalesce(rx,0) else 0 end,case when contained then coalesce(tx,0) else 0 end,
@@ -229,14 +341,17 @@ begin
     case when contained and tx is not null then duration_ms else 0 end,
     case when rx is not null then span else '{}'::int4multirange end,
     case when tx is not null then span else '{}'::int4multirange end,false,false)::monitor_v2.bucket_value;
-   case scope_name when 'combined' then combined_delta:=delta; when 'wan' then wan_delta:=delta; else usbwan_delta:=delta; end case;
+   case scope_name when 'combined' then combined_delta:=delta; when 'wan' then wan_delta:=delta; when 'usbwan' then usbwan_delta:=delta;
+    else dynamic_delta:=array_append(dynamic_delta,monitor_v2.pack_scoped_bucket((scope_key_map->>scope_name)::bigint,delta));
+   end case;
   end loop;
-  insert into monitor_v2.traffic_bucket_sets as t(device_id,bucket,combined,wan,usbwan)
-  values(p_device,bucket_at,combined_delta,wan_delta,usbwan_delta)
+  insert into monitor_v2.traffic_bucket_sets as t(device_id,bucket,combined,wan,usbwan,dynamic_scopes)
+  values(p_device,bucket_at,combined_delta,wan_delta,usbwan_delta,dynamic_delta)
   on conflict(device_id,bucket) do update set
    combined=monitor_v2.merge_bucket_value(t.combined,excluded.combined),
    wan=monitor_v2.merge_bucket_value(t.wan,excluded.wan),
-   usbwan=monitor_v2.merge_bucket_value(t.usbwan,excluded.usbwan);
+   usbwan=monitor_v2.merge_bucket_value(t.usbwan,excluded.usbwan),
+   dynamic_scopes=monitor_v2.merge_scoped_buckets(t.dynamic_scopes,excluded.dynamic_scopes);
   bucket_at:=bucket_at+interval '15 minutes';
  end loop;
 end $$;
@@ -259,9 +374,10 @@ create function monitor_v2.traffic_summary(p_device uuid,p_from timestamptz,p_to
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare result jsonb; coverage jsonb; elapsed_end timestamptz; elapsed_ms bigint; rx_ms bigint; tx_ms bigint; rx_limited boolean; tx_limited boolean;
 begin
- if p_scope is null or p_scope not in ('combined','wan','usbwan') then raise exception 'invalid traffic scope' using errcode='22023';end if;
+ if p_scope is null or (p_scope not in ('combined','wan','usbwan') and p_scope!~'^uplink:[0-9a-f]{32}$') then raise exception 'invalid traffic scope' using errcode='22023';end if;
  if p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>interval '401 days' then raise exception 'invalid billing range';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device) then raise exception 'device not owned' using errcode='42501';end if;
+ if not monitor_v2.traffic_scope_known(p_device,p_scope) then raise exception 'unknown traffic scope' using errcode='22023';end if;
  with candidates as (
   select rx_bytes,tx_bytes,rx_count,tx_count,rx_covered_ms,tx_covered_ms,
    bucket>=p_from and bucket+interval '15 minutes'<=p_to as complete
@@ -273,10 +389,20 @@ begin
    start_at>=p_from and end_at<=p_to
   from (
    select start_at,end_at,duration_ms,
-    case p_scope when 'combined' then rx_bytes when 'wan' then wan_rx_bytes else usbwan_rx_bytes end as rx_bytes,
-    case p_scope when 'combined' then tx_bytes when 'wan' then wan_tx_bytes else usbwan_tx_bytes end as tx_bytes
+    case p_scope when 'combined' then rx_bytes when 'wan' then wan_rx_bytes when 'usbwan' then usbwan_rx_bytes end as rx_bytes,
+    case p_scope when 'combined' then tx_bytes when 'wan' then wan_tx_bytes when 'usbwan' then usbwan_tx_bytes end as tx_bytes
    from monitor_v2.traffic_boundary where device_id=p_device and end_at>p_from and start_at<p_to and end_at<=p_to+interval '1 hour 2 seconds'
   ) boundary where rx_bytes is not null or tx_bytes is not null
+  union all
+  select coalesce(v.rx_bytes,0),coalesce(v.tx_bytes,0),(v.rx_bytes is not null)::int,(v.tx_bytes is not null)::int,
+   case when v.rx_bytes is not null then b.duration_ms else 0 end,
+   case when v.tx_bytes is not null then b.duration_ms else 0 end,
+   b.start_at>=p_from and b.end_at<=p_to
+  from monitor_v2.traffic_scope_catalog c
+  join monitor_v2.traffic_boundary b on b.device_id=c.device_id
+  cross join lateral unnest(b.dynamic_scopes) v
+  where c.device_id=p_device and c.scope=p_scope and v.scope_key=c.scope_key
+   and b.end_at>p_from and b.start_at<p_to and b.end_at<=p_to+interval '1 hour 2 seconds'
  )
  select jsonb_build_object(
   'rx_bytes_exact',case when sum(rx_count) filter(where complete)>0 then (sum(rx_bytes) filter(where complete))::text end,
@@ -328,9 +454,10 @@ create table monitor_v2.billing_policies (
  timezone text not null check(length(timezone) between 1 and 128),
  effective_at timestamptz not null,
  quota_gb integer check(quota_gb between 1 and 100000),
- scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
+ scope text not null default 'combined' check(scope in ('combined','wan','usbwan') or scope~'^uplink:[0-9a-f]{32}$'),
  primary key(device_id,revision)
 );
+create index billing_policy_scope on monitor_v2.billing_policies(device_id,scope,revision desc);
 alter table monitor_v2.billing_policies enable row level security;
 revoke all on monitor_v2.billing_policies from public,anon,authenticated,service_role;
 grant select on monitor_v2.billing_policies to authenticated,service_role;
@@ -344,7 +471,7 @@ create function monitor_v2.set_billing_policy(p_owner uuid,p_device uuid,p_expec
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare previous monitor_v2.billing_policies%rowtype; rev bigint; next_rev bigint; effective timestamptz;
 begin
- if p_scope is null or p_scope not in ('combined','wan','usbwan')
+ if p_scope is null or (p_scope not in ('combined','wan','usbwan') and p_scope!~'^uplink:[0-9a-f]{32}$')
  or p_day is null or p_day not between 1 and 31 or p_expected is null or p_expected<0
  or (p_quota_gb is not null and p_quota_gb not between 1 and 100000)
  or p_zone is null or length(p_zone)>128 or not exists(select 1 from pg_timezone_names where name=p_zone)
@@ -353,6 +480,7 @@ begin
  perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
  where d.id=p_device and d.owner_id=p_owner for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
+ if not monitor_v2.traffic_scope_known(p_device,p_scope) then raise exception 'unknown traffic scope' using errcode='22023';end if;
  -- The device-wide revision namespace keeps historical cursors unambiguous
  -- while compare-and-swap fences the selected scope (or inherited default).
  select * into previous from monitor_v2.billing_policies where device_id=p_device
@@ -408,11 +536,12 @@ create function monitor_v2.monthly_usage_summary(p_device uuid,p_mode text,p_ref
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare policy monitor_v2.billing_policies%rowtype; bounds jsonb; start_at timestamptz; end_at timestamptz; previous_at timestamptz;
 begin
- if p_scope is null or p_scope not in ('combined','wan','usbwan') then raise exception 'invalid traffic scope' using errcode='22023';end if;
+ if p_scope is null or (p_scope not in ('combined','wan','usbwan') and p_scope!~'^uplink:[0-9a-f]{32}$') then raise exception 'invalid traffic scope' using errcode='22023';end if;
  if p_mode is null or p_mode not in ('calendar_month','billing_cycle') then raise exception 'invalid monthly usage mode' using errcode='22023';end if;
  if p_reference is null or not isfinite(p_reference) or (p_revision is not null and p_revision<0)
  then raise exception 'invalid billing reference' using errcode='22023';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device) then raise exception 'device not owned' using errcode='42501';end if;
+ if not monitor_v2.traffic_scope_known(p_device,p_scope) then raise exception 'unknown traffic scope' using errcode='22023';end if;
  select * into policy from monitor_v2.billing_policies where device_id=p_device
  and scope in (p_scope,'combined')
  and (case when p_revision is null then effective_at<=p_reference else revision=p_revision end)
@@ -440,10 +569,11 @@ begin
  if p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to)
   or p_from<date '1900-01-01' or p_to>date '9999-12-31' or p_to<=p_from or p_to-p_from>31
   or p_zone is null or length(p_zone)>128 or not exists(select 1 from pg_timezone_names where name=p_zone)
-  or p_scope is null or p_scope not in ('combined','wan','usbwan')
+  or p_scope is null or (p_scope not in ('combined','wan','usbwan') and p_scope!~'^uplink:[0-9a-f]{32}$')
  then raise exception 'invalid daily usage range' using errcode='22023';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device)
  then raise exception 'device not owned' using errcode='42501';end if;
+ if not monitor_v2.traffic_scope_known(p_device,p_scope) then raise exception 'unknown traffic scope' using errcode='22023';end if;
  for i in 0..p_to-p_from-1 loop
   d:=p_from+i;
   a:=d::timestamp at time zone p_zone;
@@ -459,3 +589,8 @@ begin
 end $$;
 revoke execute on function monitor_v2.daily_usage_history(uuid,date,date,text,text) from public,anon;
 grant execute on function monitor_v2.daily_usage_history(uuid,date,date,text,text) to authenticated,service_role;
+
+-- All selected baseline identity sequences have now been created.
+-- Table RLS does not protect sequences from permissive default ACLs.
+revoke all on all sequences in schema monitor_v2 from public,anon,authenticated,service_role;
+grant usage,select on all sequences in schema monitor_v2 to service_role;
