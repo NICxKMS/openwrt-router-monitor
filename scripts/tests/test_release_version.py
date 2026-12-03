@@ -29,11 +29,24 @@ class ReleaseVersionTests(unittest.TestCase):
             self.assertIn("PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_beta1)", recipe)
             self.assertIn("PKG_RELEASE:=1", recipe)
         helper = root / "scripts/build-monitor-apks.sh"
-        check = subprocess.run(["sh", str(helper), "/missing-sdk-for-test", "v1.1.2", "/unused-output"],
+        check = subprocess.run(["sh", str(helper), "/missing-sdk-for-test", "v1.1.2", "/unused-output", "/unused-private", "/unused-public"],
                                capture_output=True, text=True, check=False)
         self.assertNotEqual(check.returncode, 0)
         self.assertIn("Native V2 packages require a V2 release tag", check.stderr)
         self.assertNotIn("missing-sdk-for-test", check.stderr)
+
+    def test_package_build_never_defaults_to_an_sdk_signing_key(self):
+        root = Path(__file__).resolve().parents[2]
+        helper = root / "scripts/build-monitor-apks.sh"
+        check = subprocess.run(["sh", str(helper), "/missing-sdk-for-test",
+                                "v2.0.0-beta.1", "/unused-output"],
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(check.returncode, 2)
+        self.assertIn("SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY", check.stderr)
+        self.assertNotIn("missing-sdk-for-test", check.stderr)
+        script = helper.read_text()
+        self.assertNotIn('$sdk/private-key.pem', script)
+        self.assertNotIn('$sdk/public-key.pem', script)
 
     def test_official_release_blocks_both_protocols_and_channels(self):
         root = Path(__file__).resolve().parents[2]

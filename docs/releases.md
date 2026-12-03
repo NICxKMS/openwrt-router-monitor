@@ -47,7 +47,7 @@ not a supported mixed-version runtime.
    release tooling; verify the immutable draft before publication.
 
 For a prepared dedicated SDK and a clean checkout, the package-only command
-`scripts/build-monitor-apks.sh "$SDK" v2.0.0-beta.1 "$OUTPUT"` builds the
+`scripts/build-monitor-apks.sh "$SDK" v2.0.0-beta.1 "$OUTPUT" "$TEST_PRIVATE_KEY" "$TEST_PUBLIC_KEY"` builds the
 two versioned recipes, with output outside the checkout. It does not publish
 or install packages. A test-key build proves only local signature verification.
 Do not provide a trusted private key until signing is authorized. Confirm

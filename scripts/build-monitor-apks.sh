@@ -2,7 +2,7 @@
 # Package-only rebuild in a prepared, dedicated OpenWrt APK SDK.
 # Runtime dependencies must come from the router's verified compatible feed.
 set -eu
-[ "$#" -eq 3 ] || [ "$#" -eq 5 ] || { echo "Usage: $0 PREPARED_SDK vMAJOR.MINOR.PATCH[-beta.N] NEW_OUTPUT_DIRECTORY [SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY]" >&2;exit 2; }
+[ "$#" -eq 5 ] || { echo "Usage: $0 PREPARED_SDK vMAJOR.MINOR.PATCH[-beta.N] NEW_OUTPUT_DIRECTORY SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY" >&2;exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 tag=$2
 version=$(python3 -B "$repo/scripts/release_version.py" --native-package-release "$tag")
@@ -10,12 +10,16 @@ sdk=$(CDPATH= cd -- "$1" && pwd -P)
 [ -z "$(git -C "$repo" status --porcelain --untracked-files=normal)" ] || { echo "Commit source changes before building a traceable candidate." >&2;exit 1; }
 source_commit=$(git -C "$repo" rev-parse HEAD)
 apk="$sdk/staging_dir/host/bin/apk"
-private_key=$(realpath "${4:-$sdk/private-key.pem}")
-public_key=$(realpath "${5:-$sdk/public-key.pem}")
+private_key=$(realpath "$4")
+public_key=$(realpath "$5")
 [ -x "$apk" ] && [ -f "$sdk/.config" ] && [ -r "$public_key" ] && [ -r "$private_key" ] || {
   echo 'SDK, config and signing key pair must be prepared first.' >&2;exit 1;
 }
-[ ! -e "$3" ] || { echo 'Output directory already exists; choose a new path.' >&2;exit 1; }
+[ ! -e "$3" ] && [ ! -L "$3" ] || { echo 'Output directory already exists; choose a new path.' >&2;exit 1; }
+output_path=$(realpath -m "$3")
+case "$output_path" in
+  "$repo"|"$repo"/*|"$sdk"|"$sdk"/*) echo 'Build output must be outside the source checkout and SDK.' >&2;exit 1;;
+esac
 for package in nicx-telemetry luci-app-nicx-telemetry;do
   [ "$(realpath "$sdk/package/$package")" = "$repo/openwrt/$package" ] || {
     echo "SDK package/$package must point to this checkout." >&2;exit 1;
