@@ -56,10 +56,18 @@ monitor DER fingerprint with
 `openssl pkey -pubin -in public-key.pem -outform DER | sha256sum`.
 The PEM and DER hashes are not interchangeable.
 
-For the local-only web rehearsal, use
-`python3 scripts/monitor-bundle.py build-local-beta "$OUTPUT/monitor-candidate.tar.gz" --source-commit "$COMMIT" --release-tag v2.0.0-beta.1`
-with the matching browser publishable-key build input and exact clean integrated
-source. This invokes the local build and Wrangler dry-run only, validates the
+For the local-only web rehearsal, choose a separate, new private `$WEB`
+directory outside the checkout and SDK. Keep `$OUTPUT` reserved for the
+original package-only build and choose a third, not-yet-existing
+`$CANDIDATE` directory for assembly. With the matching browser publishable-key
+build input and exact clean integrated source, run:
+
+```sh
+mkdir -m 700 "$WEB"
+python3 scripts/monitor-bundle.py build-local-beta "$WEB/monitor-candidate.tar.gz" \
+  --source-commit "$COMMIT" --release-tag v2.0.0-beta.1
+```
+ This invokes the local build and Wrangler dry-run only, validates the
 pure V2 Preview configuration and produces explicitly candidate-only bytes.
 The ordinary release extractor rejects this archive. Do not upload or activate
 it. Test builds using a synthetic publishable key are not production artifacts.

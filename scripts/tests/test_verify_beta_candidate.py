@@ -241,6 +241,21 @@ class LocalBetaCandidateTest(unittest.TestCase):
             check.assert_not_called()
         self.assertFalse(output.exists())
 
+    def test_documented_separate_web_output_keeps_package_manifest_exact(self):
+        docs = (candidate.ROOT / "docs/releases.md").read_text()
+        self.assertIn('build-local-beta "$WEB/monitor-candidate.tar.gz"', docs)
+        self.assertIn('--assemble-from "$OUTPUT" --candidate-bundle "$WEB/monitor-candidate.tar.gz"', docs)
+        build = self.apk_build_fixture()
+        extra = build / candidate.BUNDLE
+        extra.write_bytes((self.directory / candidate.BUNDLE).read_bytes())
+        output = self.root / "assembled"
+        with patch.object(candidate, "verify_test_pair") as check:
+            with self.assertRaisesRegex(ValueError, "Unexpected original APK build files"):
+                self.assemble(build, output, extra)
+            check.assert_not_called()
+        self.assertFalse(output.exists())
+        self.assertTrue(extra.is_file())
+
     def test_assembly_failed_final_inspection_does_not_leave_candidate(self):
         build = self.apk_build_fixture()
         output = self.root / "assembled"
