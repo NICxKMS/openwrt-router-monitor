@@ -15,7 +15,7 @@ export async function smoke(base, fetcher = fetch) {
   const request = (path, options = {}) => fetcher(new URL(path, base), {
     ...options,
     signal: AbortSignal.timeout(10000),
-    redirect: 'error',
+    redirect: 'manual',
   });
   const apiHeaders = { Origin: base };
   function checkApi(response, status) {

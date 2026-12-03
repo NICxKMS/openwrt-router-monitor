@@ -8,7 +8,7 @@ function fixture(origin, { health = { ok: true, schema_version: 2 }, forbidden =
   const calls = [];
   const fetcher = async (url, options) => {
     assert.equal(url.origin, origin);
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(options.headers?.Authorization, undefined);
     if (url.pathname.startsWith('/api/')) assert.equal(options.headers?.Origin, origin);
@@ -46,7 +46,7 @@ test('rejects invalid health, auth, legacy, cache, CORS and dashboard responses'
     { health: { ok: true, schema_version: '2' } },
     { health: { ok: true, schema_version: 2, extra: 1 } },
     { health: { ok: false, schema_version: 2 } },
-    { forbidden: 200 }, { legacy: 200 }, { cache: 'public' },
+    { forbidden: 200 }, { forbidden: 302 }, { legacy: 200 }, { legacy: 302 }, { cache: 'public' },
     { cors: 'https://router.nicx.me' }, { csp: "frame-ancestors *" },
   ]) await assert.rejects(smoke(base, fixture(base, options).fetcher));
 });

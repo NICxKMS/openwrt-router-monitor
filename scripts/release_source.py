@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 
 from release_version import ReleaseVersion
-from schema_identity import ROOT, schema_identity
+from schema_identity import ROOT, catalog_reference
 from release_trust import PUBLIC_KEY, FIRMWARE_PEM_SHA256, require_digest
 
 
@@ -24,15 +24,9 @@ def verify_source(commit, tag):
                                        cwd=ROOT, stderr=subprocess.DEVNULL, timeout=20)
     if git("rev-parse", "HEAD").decode().strip() != commit or git("status", "--porcelain"):
         raise ValueError("Expected a clean checkout of the exact release source")
-    identity = schema_identity(commit, ROOT)
+    identity, _reference = catalog_reference(commit, ROOT)
     def read(path):
         return git("show", commit + ":" + path)
-    reference = json.loads(read("scripts/v2-catalog-reference.json"))
-    if (reference.get("postgres_major") != 17
-            or reference.get("schema_sha256") != identity["schema_sha256"]
-            or reference.get("catalog_query_sha256") !=
-                hashlib.sha256(read("scripts/v2-catalog.sql")).hexdigest()):
-        raise ValueError("Selected V2 schema/catalog source requires qualification")
     require_digest(PUBLIC_KEY, FIRMWARE_PEM_SHA256, 16384)
     if hashlib.sha256(read("scripts/trust/firmware.pub")).hexdigest() != FIRMWARE_PEM_SHA256:
         raise ValueError("Committed firmware trust anchor mismatch")
@@ -40,9 +34,10 @@ def verify_source(commit, tag):
     preview = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(preview)
     preview.validate(json.loads(read("apps/worker/wrangler.jsonc")))
-    paths = git("ls-tree", "-r", "--name-only", commit, "--",
+    paths = git("ls-tree", "-r", commit, "--",
                 "openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry").decode().splitlines()
-    if paths != ["openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/common.sh"]:
+    if (len(paths) != 1 or not paths[0].startswith("100644 blob ")
+            or paths[0].split("\t",1)[-1] != "openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/common.sh"):
         raise ValueError("Native V2 source contains unexpected legacy runtime files")
     return identity
 

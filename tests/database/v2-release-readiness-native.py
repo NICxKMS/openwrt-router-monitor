@@ -31,10 +31,19 @@ def check_catalog(fixture):
     query = (ROOT / "scripts/v2-catalog.sql").read_bytes()
     rows = catalog_rows(fixture)
     assert rows and len({(r["kind"], r["key"]) for r in rows}) == len(rows)
-    assert reference["postgres_major"] == 17
+    assert int(fixture.sql("show server_version_num", role=False)) // 10000 == reference["postgres_major"] == 17
     assert hashlib.sha256(query).hexdigest() == reference["catalog_query_sha256"]
     assert hashlib.sha256(gate.canonical_bytes(rows)).hexdigest() == reference["catalog_sha256"]
     assert rows == sorted(rows, key=lambda row: (row["kind"].encode(), row["key"].encode()))
+    types = {r['key']: r['value'] for r in rows if r['kind'] == 'type'}
+    for name in ('bucket_value','scoped_bucket_value','scoped_boundary_value'):
+        assert types[name]['kind'] == 'c' and types[name]['attributes'] and 'acl' in types[name]
+    assert all('persistence' in r['value'] for r in rows if r['kind']=='relation')
+    # Read-only witness must distinguish actual composite definition and type ACL drift.
+    for change in ("alter type monitor_v2.bucket_value add attribute review_fixture integer", "grant usage on type monitor_v2.bucket_value to public"):
+        changed=json.loads(fixture.sql("begin; " + change + "; set local search_path=pg_catalog; " + query.decode() + " rollback;",role=False))
+        assert hashlib.sha256(gate.canonical_bytes(changed)).hexdigest()!=reference['catalog_sha256'], change
+    assert catalog_rows(fixture)==rows
     print("PASS exact deterministic PG17 catalog", len(rows), flush=True)
 
 

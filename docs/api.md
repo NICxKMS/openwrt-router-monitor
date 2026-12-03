@@ -10,8 +10,11 @@ The target release exposes only /api/v2. Source is authoritative: [Worker routes
 | Producer and ingestion | POST /api/v2/registration-challenge, register, telemetry and recover-batch |
 | Diagnostics | Owner-scoped diagnostic requests, cancellation and retained results; device diagnostic-poll |
 | Usage and billing | Owner-scoped billing-scopes, monthly-usage, daily-usage and billing-policy |
-| History and lifecycle | Owner-scoped imported archive, export, device and history erase controls, with reviewed confirmation and bounds |
+| Admin resource usage | GET /api/v2/usage (administrator only) |
+| History and lifecycle | Owner-scoped imported archive, device and history erase controls, with reviewed confirmation and bounds |
 | Alerts | Owner-scoped alert rules, acknowledgment and notification configuration |
+
+Dashboard export is an owner-scoped direct Supabase RPC operation, not a separate `/api/v2` route.
 
 All device suffixes above are under the V2 device route where defined in source. Owner management uses the authenticated user session, not the device bearer. New-device enrollment is not the migration path for the existing device: bind the original identity using a freshly rotated credential under [release policy](releases.md). Request and reply validation, exact field names and numerical bounds come from the current source schemas and SQL; this page is a route overview, not a replacement protocol schema.
 

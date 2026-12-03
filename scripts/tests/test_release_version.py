@@ -45,8 +45,21 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertIn("SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY", check.stderr)
         self.assertNotIn("missing-sdk-for-test", check.stderr)
         script = helper.read_text()
-        self.assertNotIn('$sdk/private-key.pem', script)
-        self.assertNotIn('$sdk/public-key.pem', script)
+        import re
+        import tempfile
+        self.assertNotRegex(script, r'\$\{?sdk\}?/(?:private|public)-key\.pem')
+        with tempfile.TemporaryDirectory() as directory:
+            sdk=Path(directory)/'sdk';sdk.mkdir()
+            (sdk/'private-key.pem').write_text('not a real key')
+            (sdk/'public-key.pem').write_text('not a real key')
+            (sdk/'.config').touch()
+            (sdk/'staging_dir/host/bin').mkdir(parents=True)
+            tool=sdk/'staging_dir/host/bin/apk';tool.write_text('#!/bin/sh\nexit 99\n');tool.chmod(0o700)
+            out=Path(directory)/'out'
+            check=subprocess.run(['sh',str(helper),str(sdk),'v2.0.0-beta.1',str(out),str(sdk/'missing-private'),str(sdk/'missing-public')],capture_output=True,text=True)
+            self.assertNotEqual(check.returncode,0)
+            self.assertFalse(out.exists())
+            self.assertIn('SDK, config and signing key pair must be prepared first.',check.stderr)
 
     def test_publication_policy_allows_only_initial_v2_beta(self):
         root = Path(__file__).resolve().parents[2]

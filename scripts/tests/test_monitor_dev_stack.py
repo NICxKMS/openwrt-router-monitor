@@ -109,6 +109,7 @@ class DevStackTest(unittest.TestCase):
                         self.assertEqual(auth, {"key": "sb_secret_fixture"})
                         return {}
                     if route == "/auth/v1/token?grant_type=password":
+                        self.assertEqual(auth, {"key": "sb_publishable_fixture"})
                         return {"access_token": "fixture.owner.jwt"}
                     if route == "/api/v2/enrollment":
                         self.assertEqual(auth, {"token": "fixture.owner.jwt"})

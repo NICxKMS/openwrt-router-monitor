@@ -10,7 +10,7 @@ import re
 import subprocess
 from urllib.parse import unquote, urlsplit
 from release_version import ReleaseVersion
-from schema_identity import canonical_bytes, schema_identity
+from schema_identity import canonical_bytes, catalog_reference
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,12 +75,8 @@ def check_agents(release, expected, rows):
 def check_catalog_witness(source_commit, rows, postgres_major, applied_files):
     """Offline comparison only. Caller must independently obtain the ledger
     and catalog from the approved target in the same read-only snapshot."""
-    expected = schema_identity(source_commit)
-    reference = json.loads((ROOT / "scripts/v2-catalog-reference.json").read_text())
-    query = (ROOT / "scripts/v2-catalog.sql").read_bytes()
-    if (type(postgres_major) is not int or postgres_major != reference["postgres_major"]
-            or expected["schema_sha256"] != reference["schema_sha256"]
-            or hashlib.sha256(query).hexdigest() != reference["catalog_query_sha256"]):
+    expected, reference = catalog_reference(source_commit, ROOT)
+    if type(postgres_major) is not int or postgres_major != reference["postgres_major"]:
         raise ValueError("Selected V2 schema/catalog reference requires requalification")
     if canonical_bytes(applied_files) != canonical_bytes(expected["files"]):
         raise ValueError("Applied V2 schema ledger differs from selected source order")

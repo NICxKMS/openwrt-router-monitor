@@ -117,6 +117,12 @@ class MonitorBundleTest(unittest.TestCase):
         for wrong in ("v2.0.0", "v2.0.0-beta.2"):
             with self.assertRaisesRegex(ValueError, "provenance mismatch"):
                 bundle.inspect_release_bundle(self.archive, commit, wrong)
+        self.archive.unlink()
+        self.make_archive(metadata={**expected,"channel":"stable"})
+        with self.assertRaisesRegex(ValueError,"provenance mismatch"):
+            bundle.unpack(self.archive,self.destination,commit,tag)
+        self.assertFalse(self.destination.exists())
+        self.archive.unlink()
         self.make_archive(metadata=bundle.local_beta_metadata(commit, tag))
         with self.assertRaisesRegex(ValueError, "provenance mismatch"):
             bundle.inspect_release_bundle(self.archive, commit, tag)

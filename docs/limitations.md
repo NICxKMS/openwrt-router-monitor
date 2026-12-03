@@ -180,6 +180,6 @@ independently accepted.
 
 The disposable local developer launcher (DEV-39) is separately unqualified
 for full startup. Current selected-schema and synthetic seed/health mock
-tests do not prove real service lifecycle or browser sign-in. Non-cleanup
+tests do not prove real service lifecycle or browser sign-in. Full
 startup remains fenced; this limitation is not proof of a production
 runtime defect, nor a waiver of integrated release acceptance.

@@ -50,6 +50,8 @@ def check_payload(root, package, commit, version):
         prefix = "openwrt/nicx-telemetry/files/"
         modes = {**static, **NATIVE_BINARIES,
                  "usr/lib/nicx-telemetry/version": 0o644}
+        # These are actual OpenWrt APK payload files, not apk installed DB output.
+        # Verified by offline apk-tools 3.0.11 extraction of both signed fixtures.
         metadata = {"lib/apk/packages/nicx-telemetry." + name: 0o644
                     for name in ("list", "conffiles", "conffiles_static")}
     elif package == "luci-app-nicx-telemetry":

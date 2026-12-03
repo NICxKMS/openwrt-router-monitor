@@ -34,6 +34,9 @@ class ReleaseTrustTest(unittest.TestCase):
             output = Path(work)/"apk.static"
             body = b"synthetic executable bytes"
             with tarfile.open(archive,"w:gz") as tar:
+                decoy=tarfile.TarInfo("sbin/other")
+                decoy.size=5
+                tar.addfile(decoy,io.BytesIO(b"decoy"))
                 member=tarfile.TarInfo("sbin/apk.static")
                 member.size=len(body)
                 tar.addfile(member,io.BytesIO(body))
@@ -57,6 +60,7 @@ class ReleaseTrustTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             public = Path(work)/"public.pem"
             public.write_bytes(trust.PUBLIC_KEY.read_bytes())
-            with patch.object(trust.subprocess,"check_output",return_value=b"other DER"):
+            with patch.object(trust.subprocess,"check_output",return_value=b"other DER") as read:
                 with self.assertRaisesRegex(ValueError,"not the approved"):
                     trust.require_public_key(public)
+                self.assertEqual(read.call_args.args[0][4], str(public))

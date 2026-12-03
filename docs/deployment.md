@@ -31,7 +31,7 @@ access policy, migration ledger or credential readiness.
 ## Hosted target configuration
 
 Keep the existing owner account and device association. Preserve the original
-UUID where possible. An approved private local-only telemetry import must
+UUID; stop the cutover if the original UUID and owner cannot be preserved. An approved private local-only telemetry import must
 retain available privacy-permitted history, exact totals and original
 provenance. No settings, preferences, alert rules, client-name configuration,
 old credentials or salts are imported. Do not create a second device to
@@ -88,7 +88,7 @@ baseline and cutover gap.
 Preview does not send notifications. Production may use an explicitly
 configured fresh V2-only bot token and private recipient, with the matching
 `V2_TELEGRAM_BOT_TOKEN`, `V2_TELEGRAM_CHAT_ID` and
-`V2_TELEGRAM_OWNER_ID` secret names. Do not copy the previous bot
+`V2_TELEGRAM_OWNER_ID` secret names. Separately require the approved production runtime gate `V2_TELEGRAM_ENABLED=1`; leave it unset until activation is authorized. Preview must never enable it. Do not copy the previous bot
 configuration or owner opt-ins. Configure only after owner approval, verify
 the actual V2 Worker contract, and enable the intended device's fresh
 notification policy explicitly. The operator-only helper requires an explicit

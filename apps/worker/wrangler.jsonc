@@ -3,7 +3,7 @@
   "name": "nicx-router-monitor",
   "account_id": "02d66297ae254b05f52ec3795c717da9",
   "main": "src/index.ts",
-  "compatibility_date": "2026-11-25",
+  "compatibility_date": "2026-11-28",
   "workers_dev": true,
   "routes": [
     {

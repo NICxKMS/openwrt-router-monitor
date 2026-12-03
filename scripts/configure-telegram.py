@@ -86,7 +86,7 @@ def main():
         raise RuntimeError('Choose a private chat for personal router alerts.')
     store_secrets(token, chat, owner)
     token = ''
-    print('V2 Telegram secrets configured for the production owner. No token was stored in project files. Cloud alerts will use this private chat.')
+    print('V2 Telegram secrets configured for the production owner. No token was stored in project files. Delivery remains disabled until the separately approved production V2_TELEGRAM_ENABLED=1 runtime gate and fresh device notification policy are enabled.')
 
 if __name__ == '__main__':
     try:

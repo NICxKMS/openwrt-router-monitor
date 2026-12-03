@@ -3,13 +3,14 @@
 with n as (select oid,nspowner,nspacl from pg_namespace where nspname='monitor_v2'),
 r as (select c.* from pg_class c join n on n.oid=c.relnamespace where c.relkind in ('r','p','v','m','f','S')),
 f as (select p.* from pg_proc p join n on n.oid=p.pronamespace),
+types as (select t.* from pg_type t join n on n.oid=t.typnamespace),
 objects as (
  select 'schema' kind,'monitor_v2' key,jsonb_build_object(
   'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=n.nspowner then '$owner' else pg_get_userbyid(a.grantee) end,a.privilege_type,a.is_grantable)
    order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=n.nspowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",a.privilege_type collate "C",a.is_grantable)
    from aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a),'[]'::jsonb)) value from n
  union all
- select 'relation',r.relname,jsonb_build_object('kind',r.relkind,'rls',r.relrowsecurity,'force_rls',r.relforcerowsecurity,
+ select 'relation',r.relname,jsonb_build_object('kind',r.relkind,'persistence',r.relpersistence,'rls',r.relrowsecurity,'force_rls',r.relforcerowsecurity,
   'options',coalesce((select jsonb_agg(o order by o collate "C") from unnest(r.reloptions) o),'[]'::jsonb),
   'view',case when r.relkind in ('v','m') then pg_get_viewdef(r.oid,false) end,
   'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=r.relowner then '$owner' else pg_get_userbyid(a.grantee) end,a.privilege_type,a.is_grantable)
@@ -24,6 +25,20 @@ objects as (
    from aclexplode(a.attacl) q),'[]'::jsonb))
  from r join pg_attribute a on a.attrelid=r.oid and a.attnum>0 and not a.attisdropped
  left join pg_attrdef d on d.adrelid=r.oid and d.adnum=a.attnum
+ union all
+ select 'type',t.typname,jsonb_build_object('kind',t.typtype,'category',t.typcategory,'defined',t.typisdefined,
+  'element',case when t.typelem<>0 then format_type(t.typelem,null) end,
+  'base',case when t.typbasetype<>0 then format_type(t.typbasetype,t.typtypmod) end,
+  'notnull',t.typnotnull,'default',t.typdefault,
+  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=t.typowner then '$owner' else pg_get_userbyid(a.grantee) end,a.privilege_type,a.is_grantable)
+   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=t.typowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",a.privilege_type collate "C",a.is_grantable)
+   from aclexplode(coalesce(t.typacl,acldefault('T',t.typowner))) a),'[]'::jsonb),
+  'attributes',coalesce((select jsonb_agg(jsonb_build_object('number',a.attnum,'name',a.attname,'type',format_type(a.atttypid,a.atttypmod),'notnull',a.attnotnull,
+   'collation',case when a.attcollation<>0 then (select ns.nspname||'.'||c.collname from pg_collation c join pg_namespace ns on ns.oid=c.collnamespace where c.oid=a.attcollation) end) order by a.attnum)
+   from pg_attribute a where a.attrelid=t.typrelid and a.attnum>0 and not a.attisdropped),'[]'::jsonb),
+  'enum',coalesce((select jsonb_agg(e.enumlabel order by e.enumsortorder) from pg_enum e where e.enumtypid=t.oid),'[]'::jsonb),
+  'constraints',coalesce((select jsonb_agg(jsonb_build_array(c.conname,pg_get_constraintdef(c.oid,false),c.convalidated) order by c.conname collate "C") from pg_constraint c where c.contypid=t.oid),'[]'::jsonb))
+ from types t
  union all
  select 'constraint',r.relname||'.'||c.conname,jsonb_build_object('definition',pg_get_constraintdef(c.oid,false),'validated',c.convalidated,'deferrable',c.condeferrable,'deferred',c.condeferred)
  from r join pg_constraint c on c.conrelid=r.oid

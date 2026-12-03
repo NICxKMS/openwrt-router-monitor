@@ -73,20 +73,16 @@ class ReleaseEnvironmentTest(unittest.TestCase):
         reference = {"postgres_major":17,"schema_sha256":"b"*64,
                      "catalog_sha256":hashlib.sha256(canonical_bytes(rows)).hexdigest(),
                      "catalog_query_sha256":hashlib.sha256(query).hexdigest()}
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root/"scripts").mkdir()
-            (root/"scripts/v2-catalog-reference.json").write_text(json.dumps(reference))
-            (root/"scripts/v2-catalog.sql").write_bytes(query)
-            with patch.object(gate, "ROOT", root), patch.object(gate,"schema_identity",return_value={"schema_sha256":"b"*64,"files":files}):
-                gate.check_catalog_witness("c"*40, rows, 17, files)
-                for actual, major, ledger in (([],17,files),(rows,18,files),(rows,17,[]),
-                    (rows+rows,17,files),([{"kind":"schema","key":"monitor_v2","value":{"acl":["changed"]}}],17,files)):
-                    with self.assertRaises(ValueError):
-                        gate.check_catalog_witness("c"*40,actual,major,ledger)
-                (root/"scripts/v2-catalog.sql").write_bytes(b"changed")
+        with patch.object(gate,"catalog_reference",return_value=({"schema_sha256":"b"*64,"files":files},reference)) as catalog:
+            gate.check_catalog_witness("c"*40, rows, 17, files)
+            catalog.assert_called_with("c"*40,gate.ROOT)
+            for actual, major, ledger in (([],17,files),(rows,18,files),(rows,17,[]),
+                (rows+rows,17,files),([{"kind":"schema","key":"monitor_v2","value":{"acl":["changed"]}}],17,files)):
                 with self.assertRaises(ValueError):
-                    gate.check_catalog_witness("c"*40,rows,17,files)
+                    gate.check_catalog_witness("c"*40,actual,major,ledger)
+            catalog.side_effect=ValueError("catalog source drift")
+            with self.assertRaisesRegex(ValueError,"catalog source drift"):
+                gate.check_catalog_witness("c"*40,rows,17,files)
 
     def test_first_cutover_requires_exact_identity_and_distinct_fresh_phases(self):
         identity = {"device_id":"00000000-0000-4000-8000-000000000001",

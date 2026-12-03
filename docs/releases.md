@@ -114,7 +114,7 @@ refuses an existing destination and leaves no candidate on failed inspection.
 The publication workflow is verification-only for both channels. It must
 verify protected-main ancestry, exact main CI, immutable release assets,
 source/tag/channel and schema/bundle identities without hosted credentials.
-Both the local preparation and the publication verifier use the independently
+Official release preparation (not the local test-key candidate rehearsal above) and the publication verifier use the independently
 established public firmware trust anchor in `scripts/trust/firmware.pub`
 and the pinned apk-tools 3 static executable. The public PEM and DER digests
 are independently pinned; candidate manifests cannot choose the key.
