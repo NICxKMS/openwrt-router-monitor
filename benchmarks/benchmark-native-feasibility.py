@@ -23,7 +23,7 @@ def tree_memory(pid):
     """Sample PSS/RSS for the current process tree; exited children can be missed."""
     stack = [pid]
     seen = set()
-    pss = rss = 0
+    pss = rss = None
     while stack:
         p = stack.pop()
         if p in seen:
@@ -37,47 +37,75 @@ def tree_memory(pid):
             continue
         for line in lines:
             if line.startswith("Pss:"):
-                pss += int(line.split()[1])
+                pss = (pss or 0) + int(line.split()[1])
             elif line.startswith("Rss:"):
-                rss += int(line.split()[1])
+                rss = (rss or 0) + int(line.split()[1])
     return pss, rss
+
+
+def peak(previous, current):
+    return previous if current is None else current if previous is None else max(previous, current)
 
 
 def measure(cmd):
     start = time.perf_counter()
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    output = bytearray()
-    first = None
-    peak_pss = peak_rss = 0
-    try:
-        while True:
-            if time.perf_counter()-start > 40:
-                raise TimeoutError(cmd[0])
-            pss, rss = tree_memory(p.pid)
-            peak_pss, peak_rss = max(peak_pss, pss), max(peak_rss, rss)
-            if select.select([p.stdout], [], [], .005)[0]:
-                output.extend(os.read(p.stdout.fileno(), 4096))
-                if first is None and b"first\n" in output:
-                    first = time.perf_counter()-start
-            pid, status, usage = os.wait4(p.pid, os.WNOHANG)
-            if pid:
-                p.returncode = os.waitstatus_to_exitcode(status)
-                output.extend(p.stdout.read())
-                error = p.stderr.read().decode(errors="replace")
-                if p.returncode or output != b"first\ndone\n" or first is None:
-                    raise RuntimeError(f"{cmd[0]}: rc={p.returncode}, {output!r}, {error}")
-                return dict(cpu_s=usage.ru_utime+usage.ru_stime, wall_s=time.perf_counter()-start,
-                            first_sample_ms=first*1000, sampled_peak_pss_kib=peak_pss,
-                            sampled_peak_rss_kib=peak_rss)
-    finally:
-        if p.returncode is None:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            p.wait()
-        p.stdout.close()
-        p.stderr.close()
+    # A file-backed stderr cannot deadlock a child when its diagnostic output
+    # exceeds the pipe capacity. Only stdout participates in marker timing.
+    with tempfile.TemporaryFile() as stderr:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=stderr, start_new_session=True)
+        output = bytearray()
+        first = None
+        peak_pss = peak_rss = None
+        try:
+            while True:
+                if time.perf_counter()-start > 40:
+                    raise TimeoutError(cmd[0])
+                pss, rss = tree_memory(p.pid)
+                peak_pss, peak_rss = peak(peak_pss, pss), peak(peak_rss, rss)
+                if select.select([p.stdout], [], [], .005)[0]:
+                    output.extend(os.read(p.stdout.fileno(), 4096))
+                    if first is None and b"first\n" in output:
+                        first = time.perf_counter()-start
+                pid, status, usage = os.wait4(p.pid, os.WNOHANG)
+                if pid:
+                    p.returncode = os.waitstatus_to_exitcode(status)
+                    output.extend(p.stdout.read())
+                    stderr.seek(0)
+                    error = stderr.read(8192).decode(errors="replace")
+                    if p.returncode or output != b"first\ndone\n" or first is None:
+                        raise RuntimeError(f"{cmd[0]}: rc={p.returncode}, {output!r}, {error}")
+                    return dict(cpu_s=usage.ru_utime+usage.ru_stime, wall_s=time.perf_counter()-start,
+                                first_sample_ms=first*1000, sampled_peak_pss_kib=peak_pss,
+                                sampled_peak_rss_kib=peak_rss,
+                                memory_availability={
+                                    "pss": "sampled" if peak_pss is not None else "no readable Pss sample",
+                                    "rss": "sampled" if peak_rss is not None else "no readable Rss sample"})
+        finally:
+            if p.returncode is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+            p.stdout.close()
+
+
+def validate_batches(accepted, expected):
+    if len(accepted)!=8 or [x for batch in accepted for x in batch]!=expected:
+        raise RuntimeError("incomplete or mismatched benchmark uploads")
+
+
+def validate_results(result):
+    digest=result["c"][0]["digest"]
+    if any(x["digest"]!=digest for series in result.values() for x in series):
+        raise RuntimeError("benchmark payload digest mismatch")
+    if any(x["tls_connections"]!=1 for x in result["c"]+result["target"]):
+        raise RuntimeError("native benchmark did not reuse one TLS connection")
+
+
+def median_metric(series, metric):
+    values=[x[metric] for x in series if x[metric] is not None]
+    return statistics.median(values) if values else None
 
 
 def main():
@@ -145,7 +173,7 @@ def main():
             accepted.clear()
             connections.clear()
             row = measure(cmd)
-            assert len(accepted)==8 and [x for batch in accepted for x in batch]==expected
+            validate_batches(accepted,expected)
             row.update(accepted_rows=128, requests=8, tls_connections=len(connections),
                        digest=hashlib.sha256(json.dumps(accepted,separators=(",",":")).encode()).hexdigest())
             result[name].append(row)
@@ -157,11 +185,13 @@ def main():
             for cmd in args.target:
                 run("target",cmd+common)
                 print(json.dumps({"variant":"target-functional-only",**result["target"][-1]}),flush=True)
-            assert all(x["digest"]==result["c"][0]["digest"] for series in result.values() for x in series)
-            assert all(x["tls_connections"]==1 for x in result["c"]+result["target"])
+            validate_results(result)
             metrics = ("cpu_s","wall_s","first_sample_ms","sampled_peak_pss_kib","sampled_peak_rss_kib","tls_connections")
-            print(json.dumps({"median":{name:{m:statistics.median(x[m] for x in result[name]) for m in metrics}
-                                        for name in ("shell","c")}, "pairs":args.pairs}),flush=True)
+            print(json.dumps({"median":{name:{m:median_metric(result[name],m) for m in metrics}
+                                        for name in ("shell","c")},
+                              "memory_samples": {name:{m:sum(x[m] is not None for x in result[name])
+                                  for m in ("sampled_peak_pss_kib","sampled_peak_rss_kib")} for name in ("shell","c")},
+                              "pairs":args.pairs}),flush=True)
         finally:
             server.shutdown()
             server.server_close()

@@ -508,7 +508,8 @@ implementation; a fresh local certificate and ephemeral port avoid real
 credentials or services. The C spike reuses TLS, whereas the shell starts
 a curl process per upload. Both bound the queue and require verified TLS.
 CPU is reaped process-tree user+system time; sampled PSS/RSS sums can miss
-short-lived children. Startup is wall time to the first sample. Absolute
+short-lived children. Unavailable PSS/RSS samples are null; medians use only
+measured runs and report their sample counts. Startup is wall time to the first sample. Absolute
 native deadlines and relative shell sleeps mean wall time is not an equal
 cadence latency benchmark. The full physical resource/forwarding/soak
 gate still requires the actual native daemon on the target.

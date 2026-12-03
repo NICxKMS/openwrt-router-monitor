@@ -272,7 +272,7 @@ export default function V2Workspace({session}:{session:Session}){
  useEffect(()=>{if(focusSection.current){focusSection.current=false;content.current?.focus();}},[activePage]);
  function navigate(next:string){if(credentialsLocked)return;if(next===activePage){content.current?.focus();return;}focusSection.current=true;setPage(next);}
 
- return <DisplayZoneContext.Provider value={displayZone}><main className="stack v2-workspace">
+ return <DisplayZoneContext value={displayZone}><main className="stack v2-workspace">
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button disabled={credentialsLocked} onClick={()=>void db!.auth.signOut().catch(e=>setError(actionError(e)))}>Sign out</Button></div>{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
   <QueryState {...devices}><label>Router <select value={id} disabled={credentialsLocked} onChange={e=>{if(!credentialsLocked)setSelection(e.target.value);}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
@@ -290,5 +290,5 @@ export default function V2Workspace({session}:{session:Session}){
    </div>}
   </Suspense></PageBoundary>
   </section>
- </main></DisplayZoneContext.Provider>;
+ </main></DisplayZoneContext>;
 }

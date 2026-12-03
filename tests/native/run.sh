@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.."
 repo="$PWD"
 src="$repo/openwrt/nicx-telemetry/src"
 tests="$repo/tests/native"
+PYTHONOPTIMIZE=1 python3 "$tests/benchmark-feasibility-test.py"
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
 flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
@@ -90,7 +91,7 @@ node --import tsx "$tests/wifi-validate.mts" < "$out/wifi.jsonl"
 
 
 cgroup_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/cgroup-test.c")
-host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${cgroup_sources[@]}" "${json_libs[@]}" -lm -o "$out/cgroup"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${cgroup_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=nv_read_at -o "$out/cgroup"
 python3 "$tests/cgroup-fixture.py" "$out/cgroup" > "$out/cgroup.jsonl"
 node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup.jsonl"
 max_rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/max-rich-test.c")
@@ -253,7 +254,7 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/max-rich-target" > "$out/max-rich-target.jsonl"
   cmp "$out/max-rich.jsonl" "$out/max-rich-target.jsonl"
   node --import tsx "$tests/max-rich-validate.mts" < "$out/max-rich-target.jsonl"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${cgroup_sources[@]}" -ljson-c -lm -o "$out/cgroup-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${cgroup_sources[@]}" -ljson-c -lm -Wl,--wrap=nv_read_at -o "$out/cgroup-target"
   python3 "$tests/cgroup-fixture.py" "${em[@]}" "$out/cgroup-target" > "$out/cgroup-target.jsonl"
   node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup-target.jsonl"
   cmp "$out/cgroup.jsonl" "$out/cgroup-target.jsonl"
@@ -311,7 +312,7 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${core_oracle_sources[@]}" -ljson-c -lm -o "$out/core-oracle-target"
   python3 "$tests/core-oracle.py" "$repo" "${em[@]}" "$out/core-oracle-target" > "$out/core-oracle-target.jsonl"
   node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle-target.jsonl"
-  if [[ -n ${NICX_TARGET_UBUSD:-} ]]; then
+  if [[ -n ${NICX_TARGET_UBUSD:-} && -n ${NICX_TARGET_UBUSD_LIBDIR:-} ]]; then
     bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"
     node --import tsx "$tests/driver-validate.mts" --traffic < "$out/driver-all-target.json"
     "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/traffic-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/traffic-driver-target"

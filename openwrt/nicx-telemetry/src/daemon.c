@@ -342,7 +342,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!nv_load_configuration(p->config,&d.cfg))return 1;
     if(!d.cfg.local.enabled)return 0;
     if(!nv_driver_policies_supported(d.cfg.policies))return 1;
-    char boot[37];
+    char boot[37];uint64_t now;
     if(!read_boot(p->boot_dir,boot))return 1;
     d.root=private_dir(p->state);
     if(d.root<0)return 1;

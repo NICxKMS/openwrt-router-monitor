@@ -180,7 +180,12 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
             until(replayed.is_set)
             # Receipt must settle the original pending envelope, not just
             # reach the server. The daemon may have sealed a different one.
-            until(lambda: not pending.exists() or pending.read_bytes() != body)
+            def settled():
+                try:
+                    return pending.read_bytes() != body
+                except FileNotFoundError:
+                    return True
+            until(settled)
             until(lambda: status.exists() and
                   json.loads(status.read_text())["last_ack_uptime_ms"] > 0)
             snapshot = json.loads(status.read_text())

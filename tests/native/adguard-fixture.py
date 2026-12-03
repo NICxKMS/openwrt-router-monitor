@@ -9,6 +9,14 @@ import tempfile
 import threading
 
 mode = "valid"
+redirect_calls = []
+class RedirectTarget(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*_): pass
+    def do_GET(self):
+        redirect_calls.append((self.path,self.headers.get("Authorization")))
+        self.send_error(403)
+target=http.server.ThreadingHTTPServer(("127.0.0.1",0),RedirectTarget)
+target_thread=threading.Thread(target=target.serve_forever,daemon=True);target_thread.start()
 calls = []
 secret = "fixture-user:fixture-pass"
 expected = "Basic " + base64.b64encode(secret.encode()).decode()
@@ -23,7 +31,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if mode=="bad": body=b'{"num_dns_queries":0,"num_blocked_filtering":1}'
         if mode=="oversize": body=b"x"*32769
         self.send_response(status)
-        if status==302:self.send_header("Location","http://127.0.0.1:1/not-allowed")
+        if status==302:self.send_header("Location",f"http://127.0.0.1:{target.server_port}/not-allowed")
         self.send_header("Content-Length",str(len(body)));self.end_headers()
         try:self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):pass
@@ -48,9 +56,15 @@ try:
         path.chmod(0o644);run("invalid_configuration",0)
         path.unlink();path.symlink_to("/dev/null");run("invalid_configuration",0)
         path.unlink()
-        mode="redirect";run("query_failed")
+        mode="redirect"
+        run("query_failed")
+        path.write_text("machine 127.0.0.1 login fixture-user password fixture-pass\n");path.chmod(0o600)
+        run("query_failed");assert calls[-1][1]==expected
+        assert redirect_calls==[],redirect_calls
+        path.unlink()
         mode="bad";run("invalid_response")
         mode="oversize";run("query_failed")
     print("PASS loopback-only AdGuard HTTP, aggregate projection, netrc, auth refusal, symlink/mode, redirect and size cap")
 finally:
     server.shutdown();server.server_close();thread.join()
+    target.shutdown();target.server_close();target_thread.join()

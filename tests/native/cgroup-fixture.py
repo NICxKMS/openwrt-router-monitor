@@ -24,8 +24,11 @@ with tempfile.TemporaryDirectory(prefix="nicx-cgroup-") as d:
         (p/"memory.stat").write_text("anon 10000\nfile 20000\nkernel 3000\nslab 1000\n")
         (p/"memory.events").write_text("oom 1\noom_kill 0\n")
         if name!="dnsmasq":(leaf/"memory.current").write_text("123456\n")
+        if name=="nicx-telemetry":
+            second=p/"instance2";second.mkdir();(second/"memory.current").write_text("123456\n")
     rows=[json.loads(s) for s in subprocess.check_output([*sys.argv[1:],str(proc),str(cg)],text=True,timeout=10).splitlines()]
     a,b,c=[r["detail"]["service_resources"] for r in rows]
+    assert a["rows"][0]["window_s"]==1
     assert a["rows"][0]["cpu_pct"]==25 and a["rows"][0]["core_equivalent_pct"]==50
     assert a["rows"][0]["swap_bytes"]==0 and a["rows"][0]["oom_kill"]==0
     assert b["rows"][0]["cpu_pct"] is None and b["rows"][1]["cpu_pct"]==25

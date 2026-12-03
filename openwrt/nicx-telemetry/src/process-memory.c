@@ -245,6 +245,9 @@ bool nv_capture_cgroups(int proc,int root,const struct nv_service_roots *roots,u
             static const char *const event_keys[]={"oom","oom_kill"};
             static const char *const mem_files[]={"memory.current","memory.peak","memory.swap.current"};
             cg_fields(parent,"cpu.stat",&row,cpu_keys,0,3);
+            // Timestamp the counter sweep independently of later memory and
+            // membership I/O. Retain non-CPU measurements if the clock fails.
+            if((row.present&7)&&!nv_boot_ms(&row.cpu_ms))row.present&=~7u;
             for(unsigned j=0;j<3;j++)if(cg_number(parent,mem_files[j],&row.v[j+3]))row.present|=1u<<(j+3);
             cg_fields(parent,"memory.stat",&row,mem_keys,6,4);
             cg_fields(parent,"memory.events",&row,event_keys,10,2);
@@ -252,12 +255,17 @@ bool nv_capture_cgroups(int proc,int root,const struct nv_service_roots *roots,u
             row.state=(row.present&8)?(all&&row.memory_instances==row.verified&&cg_controller(parent,"cgroup.subtree_control",&subtree)&&subtree?NV_CG_ACTIVE:NV_CG_PARTIAL):
                 inactive?NV_CG_INACTIVE:NV_CG_UNAVAILABLE;
             row.dev=(uint64_t)id.st_dev;row.ino=(uint64_t)id.st_ino;
-            bool still=false;
+            bool final_seen[NV_SERVICE_ROOTS]={0},changed=false;
+            size_t final_count=0;
             for(size_t i=0;i<roots->count;i++)if(!strcmp(roots->row[i].name,name)){
                 char leaf[81];if(!cg_membership(proc,&roots->row[i],leaf)){if(row.state==NV_CG_ACTIVE)row.state=NV_CG_PARTIAL;continue;}
-                for(size_t j=0;j<unique;j++)if(!strcmp(leaf,leaves[j]))still=true;
+                size_t j=0;while(j<unique&&strcmp(leaf,leaves[j]))j++;
+                if(j==unique)changed=true;
+                else if(!final_seen[j]){final_seen[j]=true;final_count++;}
             }
-            if(still&&cg_same(parent,services,name,&id)&&nv_boot_ms(&row.source_ms)&&row.present){
+            // A changed leaf set cannot justify the earlier instance counts.
+            // Omit the row rather than publish mismatched parent/leaf evidence.
+            if(!changed&&final_count==unique&&cg_same(parent,services,name,&id)&&nv_boot_ms(&row.source_ms)&&row.present){
                 out->row[out->count++]=row;
                 if(self){
                     for(size_t i=0;i<roots->count;i++)if(roots->row[i].pid==agent&&!strcmp(roots->row[i].name,name)){
@@ -279,7 +287,7 @@ bool nv_cgroups_ok(const struct nv_cgroups *c){
     for(unsigned i=0;i<c->count;i++){
         const struct nv_cgroup_row *r=&c->row[i];
         if(!cg_label(r->name)||!r->verified||r->verified>NV_SERVICE_ROOTS||r->memory_instances>r->verified||
-           !r->present||r->present>>NV_CGROUP_FIELDS||r->source_ms>c->source_ms||r->state>NV_CG_ACTIVE||
+           !r->present||r->present>>NV_CGROUP_FIELDS||r->cpu_ms>r->source_ms||r->source_ms>c->source_ms||r->state>NV_CG_ACTIVE||
            ((r->state>=NV_CG_PARTIAL)!=((r->present&8)!=0)))return false;
         for(unsigned j=0;j<NV_CGROUP_FIELDS;j++)if((r->present&(1u<<j))&&r->v[j]>NV_JSON_INT_MAX)return false;
         for(unsigned j=0;j<i;j++)if(!strcmp(r->name,c->row[j].name))return false;

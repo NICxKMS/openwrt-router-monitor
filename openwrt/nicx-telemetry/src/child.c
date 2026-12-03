@@ -102,6 +102,7 @@ bool nv_child_cancel(struct nv_child *c,const struct nv_job *job){
     if(!c||!c->active||!match(&c->job,job))return false;
     c->cancelled=true;
     // No arbitrary PIDs or process groups, only the still-owned
-    // unreaped collector process. Collector executable does not fork.
+    // unreaped collector process. Nested bounded helpers (including the
+    // WireGuard reader and local bus worker) are parent-death fenced.
     return !kill(c->process.pid,SIGKILL)||errno==ESRCH;
 }

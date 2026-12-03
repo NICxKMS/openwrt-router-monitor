@@ -120,6 +120,13 @@ const serviceResourceRow=obj({name:z.string().regex(/^[A-Za-z0-9_.+@-]{1,80}$/).
 });
 const serviceResources=obj({scope:z.literal('procd_parent'),online_cores:count.max(64),discovered_services:count.max(96),reported_services:count.max(24),omitted_or_unverified:count.max(96),mapping_limit_reached:z.boolean(),agent_membership_verified:z.boolean(),rows:z.array(serviceResourceRow).max(24)}).superRefine((v,c)=>{
  if(v.reported_services!==v.rows.length||v.reported_services+v.omitted_or_unverified!==v.discovered_services||new Set(v.rows.map(r=>r.name)).size!==v.rows.length||(v.agent_membership_verified&&!v.rows.some(r=>r.name==='nicx-telemetry')))c.addIssue({code:'custom',message:'Inconsistent cgroup coverage'});
+ for(const [i,r] of v.rows.entries()){
+  if(r.cpu_pct===null||r.core_equivalent_pct===null)continue;
+  // Both rates are rounded independently to three decimal places.
+  const tolerance=0.0005*(v.online_cores+1)+1e-9;
+  if(v.online_cores===0||Math.abs(r.core_equivalent_pct-r.cpu_pct*v.online_cores)>tolerance)
+   c.addIssue({code:'custom',path:['rows',i,'cpu_pct'],message:'Inconsistent cgroup CPU rate and topology'});
+ }
 });
 const process_memory=obj({process_accounting:procAccounting,process_groups:z.array(group).max(32),process_group_omitted_count:count.optional(),process_group_omitted_rss_kb:count.optional(),process_group_omitted_pss_kb:nullableCount.optional(),processes:z.array(obj({...memberFields,pss_anon_kb:nullableCount,pss_file_kb:nullableCount,pss_shmem_kb:nullableCount,swap_pss_kb:nullableCount,private_hugetlb_kb:nullableCount,swap_kb:nullableCount})).max(8),processes_uptime_s:n,service_resources:serviceResources.optional(),service_resources_uptime_s:n.optional(),service_resources_omitted:z.literal('combined_byte_budget').optional()}).superRefine((v,c)=>{
  const a=v.process_accounting;
@@ -178,7 +185,7 @@ const hardware=obj({hardware:irqSummary,conntrack_events:connEvents.nullable(),h
  steering:steering.optional(),steering_uptime_s:n.optional(),steering_omitted:z.literal('combined_byte_budget').optional(),
  memory:kernelMemory.optional(),cpu_frequency:z.array(obj({policy:z.string().regex(/^policy[0-9]{1,6}$/),scaling_cur_freq:count.optional(),scaling_min_freq:count.optional(),scaling_max_freq:count.optional()})).max(16).optional(),
  cpu_softirq:z.partialRecord(z.enum(['HI','TIMER','NET_TX','NET_RX','BLOCK','IRQ_POLL','TASKLET','SCHED','HRTIMER','RCU']),uint).optional(),
- diagnostic_uptime_s:n.optional(),kernel_detail_omitted:z.literal('combined_byte_budget').optional()});
+ diagnostic_uptime_s:n.optional(),memory_uptime_s:n.optional(),kernel_detail_omitted:z.literal('combined_byte_budget').optional()});
 const cpuKey=z.string().regex(/^cpu[0-9]{1,6}$/);
 const modes=z.enum(['user','nice','system','idle','iowait','irq','softirq','steal','guest','guest_nice']);
 const cpuData=obj({cpu_pct:pct.nullable(),cores:z.record(cpuKey,pct.nullable()).refine(v=>Object.keys(v).length<=16),

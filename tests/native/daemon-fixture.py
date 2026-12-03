@@ -36,8 +36,8 @@ def config(enabled=True, sample=10, origin="https://fixture.invalid", active_str
     tmp.write_text("\n".join(lines) + "\n")
     os.replace(tmp, root / "config" / "nicx-telemetry")
 status_path = root / "state" / "status.json"
-def wait_for(p, predicate):
-    end = time.monotonic() + 6
+def wait_for(p, predicate, seconds=6):
+    end = time.monotonic() + seconds
     while time.monotonic() < end:
         assert p.poll() is None, ("premature exit", p.returncode)
         try:
@@ -114,7 +114,9 @@ try:
     p=launch()
     s=wait_for(p,lambda x:x["running"] and x["emergency_protection"])
     assert s["pressure_reason"]=="psi" and not s["applied_policies"]["memory"]["enabled"] and not s["applied_policies"]["pressure"]["enabled"]
-    time.sleep(.4);p.send_signal(signal.SIGHUP)
+    # Wait for the first real core publication before reloading.
+    s=wait_for(p,lambda x:x["collector_attempts"]["cpu"] is not None, seconds=20)
+    p.send_signal(signal.SIGHUP)
     s=wait_for(p,lambda x:x["collector_attempts"]["cpu"] is not None)
     assert s["collector_attempts"]["cpu"]["published"] and s["collector_attempts"]["cpu"]["lag_ms"]>=0 and s["collector_attempts"]["cpu"]["duration_ms"]>=0
     assert all(s["collector_attempts"][name] is None for name in ("filesystem","process_memory","hardware"))

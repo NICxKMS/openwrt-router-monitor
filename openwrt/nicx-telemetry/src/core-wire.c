@@ -547,8 +547,8 @@ static J *cgroup_json(struct builder *b,const struct nv_cgroups *c,const struct 
         str(b,row,"memory_state",states[r->state]);integer(b,row,"verified_instances",true,r->verified);
         integer(b,row,"memory_instances",true,r->memory_instances);
         if(topology)for(unsigned j=0;j<old->count;j++)if(!strcmp(r->name,old->row[j].name)){p=&old->row[j];break;}
-        bool valid=p&&p->dev==r->dev&&p->ino==r->ino&&(p->present&r->present&1)&&r->v[0]>=p->v[0]&&r->source_ms>p->source_ms&&r->source_ms-p->source_ms<=7200000;
-        double elapsed=valid?(double)(r->source_ms-p->source_ms)/1000:0;
+        bool valid=p&&p->dev==r->dev&&p->ino==r->ino&&(p->present&r->present&1)&&r->v[0]>=p->v[0]&&r->cpu_ms>p->cpu_ms&&r->cpu_ms-p->cpu_ms<=7200000;
+        double elapsed=valid?(double)(r->cpu_ms-p->cpu_ms)/1000:0;
         double core=valid?(double)(r->v[0]-p->v[0])/elapsed/10000:0;
         valid=valid&&core<=100.0*c->cores;
         num(b,row,"window_s",valid,elapsed);num(b,row,"core_equivalent_pct",valid,core);
@@ -961,7 +961,8 @@ static enum wire_result hardware_detail(const struct nv_meta *m,const struct nv_
             field(&b,d,"memory",kernel_memory(&b,&h->memory,full),true);
             if(!full)str(&b,d,"kernel_detail_omitted","combined_byte_budget");
         }
-        num(&b,d,"diagnostic_uptime_s",true,(double)(h->memory_ms?h->memory_ms:h->source_ms)/1000);
+        num(&b,d,"diagnostic_uptime_s",true,(double)h->source_ms/1000);
+        if(h->memory.captured)num(&b,d,"memory_uptime_s",true,(double)(h->memory_ms?h->memory_ms:h->source_ms)/1000);
     }else str(&b,d,"kernel_detail_omitted","combined_byte_budget");
     field(&b,o,"detail",d,true);
     return finish(&b,o,15,out,cap,len);

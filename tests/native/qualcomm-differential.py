@@ -44,4 +44,7 @@ with tempfile.TemporaryDirectory() as d:
         snap=json.loads(subprocess.check_output(cmd+[kind,'capture'],cwd=base,text=True,timeout=10))
         assert set(snap['sources'])==set(fixtures[kind])
         assert snap['finished_uptime_s']>=snap['started_uptime_s']
+        for name,body in fixtures[kind].items():
+            parsed=native(kind,name,body)
+            assert snap['sources'][name]==parsed,(kind,name,snap['sources'][name],parsed)
         print(json.dumps({'stream':'diagnostics','seq':1 if kind=='ppe' else 2,'policy_revision':1,'source_ms':round(snap['finished_uptime_s']*1000),'interval_start_ms':None,'observed_at':None,'status':'valid','detail':{'kind':kind,'request_id':'11111111-1111-4111-8111-111111111111','snapshot':snap}},separators=(',',':')))
