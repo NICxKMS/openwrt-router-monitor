@@ -222,7 +222,20 @@ v2_configuration_error
             run.assert_not_called()
             self.assertEqual(self.current_shell('fixture-only'), 'current')
             run.assert_called_once_with('fixture-only', current=True)
-        self.assertFalse((self.state/'historical-shell-library').exists())
+        for name in ('historical-library', 'historical-snapshot-library',
+                     'historical-snapshot-rpc'):
+            self.assertFalse((self.state/name).exists(), name)
+        # Check fresh default setup itself, not merely the shell call.
+        fixture = Envelope('test_current_fixture_never_implicitly_materializes_historical_shell')
+        self.addCleanup(fixture.doCleanups)
+        with patch(__name__+'.materialize_library') as library, patch(
+                __name__+'.materialize_snapshot_rpc') as rpc:
+            fixture.setUp()
+            library.assert_not_called()
+            rpc.assert_not_called()
+        self.assertEqual(fixture.lib, LIB)
+        self.assertEqual(fixture.rpc_path, self.rpc_path)
+        self.assertEqual(fixture.env['NICX_LIB'], str(LIB))
         self.assertEqual(self.current_shell('printf "%s" "$LIB"'), str(LIB))
         self.assertEqual(self.current_shell(
             'if command -v collect_sample >/dev/null 2>&1; then echo unexpected; else echo absent; fi'
