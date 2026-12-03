@@ -8,7 +8,7 @@ const root=path.resolve(__dirname,'../..');
 const resources=path.join(root,'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources');
 const source=fs.readFileSync(path.join(resources,'view/nicx-telemetry.js'),'utf8');
 const css=fs.readFileSync(path.join(resources,'nicx-telemetry.css'),'utf8');
-const initial={protocol_version:2,native:true,running:true,router_uptime_s:'1000',status_uptime_s:'995',last_success_uptime_s:'980',successful_uploads:387,failed_uploads:1,queue_bytes:24576,queue_limit_bytes:1572864,effective_sample_interval:10,effective_upload_interval:30,local_sample_interval:10,local_upload_interval:30,clock_synced:true,version:'fixture',parent_rss_kb:1644,parent_peak_rss_kb:1644,parent_cpu_pct:.11,local_diagnostics_enabled:true,cloud_diagnostics_enabled:true,logs_enabled:true,privacy_addresses:false,boot_id:'fixture'};
+const initial={protocol_version:2,native:true,running:true,router_uptime_s:'1000',status_uptime_s:'995',last_ack_uptime_ms:980000,successful_uploads:387,failed_uploads:1,queue_bytes:24576,queue_limit_bytes:1572864,effective_sample_interval:10,effective_upload_interval:30,local_sample_interval:10,local_upload_interval:30,clock_synced:true,version:'fixture',parent_rss_kb:1644,parent_peak_rss_kb:1644,parent_cpu_pct:.11,local_diagnostics_enabled:true,cloud_diagnostics_enabled:true,logs_enabled:true,privacy_addresses:false,boot_id:'fixture'};
 async function main(){
  const browser=await chromium.launch({executablePath:process.env.NICX_CHROMIUM_PATH||undefined,headless:true});
  try {
@@ -60,10 +60,9 @@ async function main(){
       return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
      }
     }
-    if(window.fixture.conversionRejected&&['enroll','bind_v2','recover_v2'].includes(method))return Promise.resolve({ok:false,error:'v2_binding_requires_disabled'});
-    if(window.fixture.conversionSuccess&&method==='recover_v2'&&!args[0]){
-     saved.protocol_version='2';
-     if(window.fixture.conversionSuccess==='unexpected-active')saved.enabled='1';
+    if(window.fixture.freshBind&&method==='bind_v2'&&!args[3]){
+     saved.device_id=args[1];saved.endpoint=args[0];
+     if(window.fixture.freshBind==='unexpected-active')saved.enabled='1';
      return Promise.resolve({ok:true,device_id:saved.device_id,endpoint:saved.endpoint});
     }
     if(window.fixture.conflict&&['enroll','set_token','bind_v2','recover_v2'].includes(method))return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
@@ -75,8 +74,7 @@ async function main(){
     }
     if(method==='status'&&window.fixture.holdStatus)return new Promise(resolve=>window.fixture.releaseStatus=resolve);
     if(method==='status')return window.fixture.status?Promise.resolve(window.fixture.status):Promise.reject(Error('offline'));
-    if(method==='snapshot'&&window.fixture.snapshotFailure)return Promise.resolve({ok:false,error:'snapshot_too_large'});
-    if(method==='snapshot')return Promise.resolve({ok:true,kind:args[0],request_id:'fixture-request',state:'queued',boot_id:'fixture',requested_uptime_s:1000});
+    if(method==='snapshot')throw Error('Retired RPC must not be called');
     return Promise.resolve({ok:true});
    }};
    const mappings=[];
@@ -97,6 +95,7 @@ async function main(){
 
   const nav=page.getByRole('navigation',{name:'Monitoring sections'});
   await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  assert.equal(await page.getByLabel('Enrolled protocol',{exact:true}).count(),0);
   const choice=page.getByLabel('Collection preset',{exact:true});
   const load=page.getByRole('button',{name:'Load preset into draft'});
   const undo=page.getByRole('button',{name:'Undo last loaded preset'});
@@ -175,6 +174,11 @@ async function main(){
   await dialog.getByRole('button',{name:'Cancel'}).click();
   await page.getByRole('button',{name:'Replace rotated credential'}).click();
   dialog=page.getByRole('dialog');
+  const beforeRotation=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='set_token').length);
+  await dialog.getByLabel('New device credential').fill('b'.repeat(64));
+  await dialog.getByRole('button',{name:'Replace credential',exact:true}).click();
+  await dialog.getByText('Paste the complete new device credential.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='set_token').length),beforeRotation);
   await dialog.getByLabel('New device credential').fill('nxd_'+'b'.repeat(64));
   await dialog.getByRole('button',{name:'Replace credential',exact:true}).click();
   await dialog.getByText(conflict).waitFor();
@@ -182,9 +186,15 @@ async function main(){
   await dialog.getByRole('button',{name:'Cancel'}).click();
   await page.getByRole('button',{name:'Re-enroll router (new identity)'}).click();
   dialog=page.getByRole('dialog');
-  await dialog.getByLabel('Telemetry protocol').selectOption('2');
-  await dialog.getByLabel('One-use enrollment token').fill('nxe_'+'c'.repeat(64));
+  assert.equal(await dialog.getByLabel('Telemetry protocol').count(),0);
+  const beforeEnroll=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='enroll').length);
   await dialog.getByLabel('Device name').fill('Fixture router');
+  await dialog.getByLabel('One-use enrollment token').fill('c'.repeat(64));
+  await dialog.getByRole('button',{name:'Enroll',exact:true}).click();
+  await dialog.getByText('Enter a valid HTTPS origin and complete enrollment token.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='enroll').length),beforeEnroll);
+  await dialog.getByLabel('One-use enrollment token').fill('nxe_'+'c'.repeat(64));
+
   page.once('dialog',d=>d.accept());
   await dialog.getByRole('button',{name:'Enroll',exact:true}).click();
   await dialog.getByText(conflict).waitFor();
@@ -261,12 +271,12 @@ async function main(){
   await page.evaluate(async()=>{await window.fixture.render();});
   await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
   await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
-  assert.equal(await page.getByText(/V2 snapshots are requested from the dashboard/).isVisible(),false);
+
   assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await page.evaluate(async()=>{window.fixture.status=null;await window.fixture.render();});
   await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
   await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
-  assert.equal(await page.getByText(/V2 snapshots are requested from the dashboard/).isVisible(),false);
+
   assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await openConnection();
   await recover.click();dialog=page.getByRole('dialog');
@@ -282,52 +292,58 @@ async function main(){
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
   assert.equal(await page.getByLabel('Uplink accounting mode').isVisible(),false);
-  // Legacy-to-V2 conversion must begin from saved disabled telemetry.
-  // No action, credential transmission or config write while legacy is active.
-  await page.evaluate(async()=>{window.fixture.saved.enabled='1';window.fixture.conflict=false;await window.fixture.render();});
-  await openConnection();
-  const conversionMessage=/Before converting a legacy connection to V2, disable telemetry in Settings and Save & Apply/;
-  const conversionCalls=()=>page.evaluate(()=>window.fixture.calls.filter(x=>['enroll','bind_v2','recover_v2'].includes(x)).length);
-  const beforeConversion=await conversionCalls();
-  await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
-  await page.getByText(conversionMessage).first().waitFor();
-  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
-  assert.equal(await conversionCalls(),beforeConversion);
-  await page.getByRole('button',{name:'Re-enroll router (new identity)'}).click();
-  dialog=page.getByRole('dialog');
-  await dialog.getByLabel('Telemetry protocol').selectOption('2');
-  await dialog.getByLabel('Device name').fill('Fixture conversion');
-  await dialog.getByLabel('One-use enrollment token').fill('nxe_'+'d'.repeat(64));
-  await dialog.getByRole('button',{name:'Enroll',exact:true}).click();
-  await dialog.getByText(conversionMessage).waitFor();
-  assert.equal(await conversionCalls(),beforeConversion);
-  await dialog.getByRole('button',{name:'Cancel'}).click();
-  // A committed disabled setting allows the attempt, but the native RPC is
-  // authoritative if the saved state changed after local verification.
-  await page.evaluate(async()=>{window.fixture.saved.enabled='0';window.fixture.conversionRejected=true;await window.fixture.render();});
-  await openConnection();
-  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
-  await page.getByText(conversionMessage).first().waitFor();
-  assert.equal(await conversionCalls(),beforeConversion+1);
-  assert.equal(await page.evaluate(()=>window.fixture.saved.enabled),'0');
+  // Stale V1 settings are never converted, even when disabled.
+  const oldConfigCalls=()=>page.evaluate(()=>window.fixture.calls.filter(x=>['enroll','bind_v2','recover_v2','set_token'].includes(x)).length);
+  const beforeStale=await oldConfigCalls();
+  for(const enabled of ['1','0']){
+   await page.evaluate(async value=>{window.fixture.saved.enabled=value;window.fixture.conflict=false;await window.fixture.render();},enabled);
+   await openConnection();
+   await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
+   await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
+   assert.equal(await page.getByRole('dialog').count(),0);
+   assert.equal(await oldConfigCalls(),beforeStale);
+   await page.getByText(/Fresh V2 configuration required/).first().waitFor();
+   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
+  }
+  // Match the native preflight for an unconfigured V2 device: no identity
+  // operation or connection test while enabled, and no credential prompt.
+  await page.evaluate(async()=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='1';window.fixture.saved.device_id='';await window.fixture.render();});
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  const preflightCount=await oldConfigCalls();
+  for(const label of ['Bind existing V2 device','Recover saved V2 binding','Enroll router']){
+   await page.getByRole('button',{name:label,exact:true}).click();
+   assert.equal(await page.getByRole('dialog').count(),0);
+  }
+  assert.equal(await oldConfigCalls(),preflightCount);
+  await page.getByText(/Disable telemetry in Settings and Save & Apply before initial binding/).first().waitFor();
+  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  const testCount=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length);
+  await page.getByRole('button',{name:'Test connection',exact:true}).click();
+  await page.getByText(/Disable telemetry in Settings and Save & Apply before initial binding/).first().waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length),testCount);
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
-  // Successful conversion is still disabled and verified from the reloaded
-  // fixture config. A backend success with unexpected active state is not
-  // silently accepted, and further connection actions are fenced.
-  await page.evaluate(async()=>{window.fixture.conversionRejected=false;window.fixture.conversionSuccess='disabled';await window.fixture.render();});
-  await openConnection();
-  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
-  await page.getByText('Saved V2 binding recovered.',{exact:true}).waitFor();
-  assert.equal(await page.evaluate(()=>window.fixture.saved.protocol_version),'2');
-  assert.equal(await page.evaluate(()=>window.fixture.saved.enabled),'0');
-  await page.evaluate(async()=>{window.fixture.saved.protocol_version='1';window.fixture.saved.enabled='0';window.fixture.conversionSuccess='unexpected-active';await window.fixture.render();});
-  await openConnection();
-  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
-  await page.getByText(/Binding saved, but verification of local settings failed/).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).isDisabled(),true);
+  // Fresh configuration, disabled, binds the original ID without enrollment.
+  for(const mode of ['disabled','unexpected-active']){
+   await page.evaluate(async value=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.device_id='';window.fixture.freshBind=value;await window.fixture.render();},mode);
+   await nav.getByRole('button',{name:'Connection',exact:true}).click();
+   await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
+   dialog=page.getByRole('dialog');
+   await dialog.getByLabel('Existing device ID').fill(oldId);
+   await dialog.getByLabel('Replacement V2 token').fill('nxd_'+'d'.repeat(64));
+   await dialog.getByRole('button',{name:'Verify and bind'}).click();
+   await dialog.waitFor({state:'detached'});
+   assert.equal(await page.evaluate(()=>window.fixture.saved.device_id),oldId);
+   if(mode==='disabled'){
+    assert.equal(await page.evaluate(()=>window.fixture.saved.enabled),'0');
+    await page.getByText('Existing device binding saved.',{exact:true}).waitFor();
+   }else{
+    await page.getByText(/Binding saved, but verification of local settings failed/).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).isDisabled(),true);
+   }
+  }
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
-  console.log(name+': disabled V2 conversion guard, authoritative rejection, verified disabled recovery and unexpected-active fence PASS');
-  await page.evaluate(async()=>{window.fixture.conversionSuccess=false;window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
+  console.log(name+': stale config refusal, same-ID disabled binding and unexpected-active fence PASS');
+  await page.evaluate(async()=>{window.fixture.freshBind=false;window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
   await nav.getByRole('button',{name:'Settings',exact:true}).click();
   const mode=page.getByLabel('Uplink accounting mode'), add=page.getByRole('button',{name:'Add uplink identity'});
   const row=i=>page.getByLabel('Logical interface for uplink '+i,{exact:true});
@@ -387,8 +403,8 @@ async function main(){
   await page.evaluate(async()=>{window.fixture.rejectSave=false;window.fixture.readOnly=true;await window.fixture.render();});
   await nav.getByRole('button',{name:'Settings',exact:true}).click();assert.equal(await mode.isDisabled(),true);
   assert.deepEqual(errors,[]);
-  console.log(name+': immutable uplink mapping draft, grammar/duplicate reject, parse failure, explicit replacement, rename, reset, dormant legacy, empty set, ambiguous save and read-only PASS');
-  console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, explicit successor/recovery, offline consent, axe, read-only/V1 and reflow PASS');
+  console.log(name+': immutable uplink mapping draft, grammar/duplicate reject, parse failure, explicit replacement, rename, reset, dormant default, empty set, ambiguous save and read-only PASS');
+  console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, explicit successor/recovery, offline consent, axe, read-only/stale config and reflow PASS');
   await context.close();
  }
  } finally {await browser.close();}
@@ -396,11 +412,13 @@ async function main(){
 function sourceChecks(){
  const prefix=source.slice(0,source.indexOf('return view.extend('));
  const {rows,preset,preview,replace,refs,limits}=new Function('rpc','ui','E','_',prefix+';return {rows:v2ScheduleRows,preset:v2PresetValues,preview:previewV2Cadence,replace:replaceScheduleDraft,refs:v2FixtureSizes,limits:v2SpoolLimits};')({declare:()=>()=>{}},{},()=>{},x=>x);
- const registry=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv'),'utf8').trim().split('\n').map(x=>x.split(/\s+/).slice(0,7).map((v,i)=>i===0?v:Number(v)));
- assert.deepEqual(rows,registry);
+ // The compiled native table is the current source of truth. The retired
+ // shell registry is not needed by V2. Count and order all periodic streams,
+ // rather than truncating the registry and missing a newly added stream.
  const native=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/src/schedule.c'),'utf8');
- const nativeRows=[...native.matchAll(/ROW\(\d+,([a-z_]+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),[A-Z_]+\)/g)].slice(0,17).map(m=>[m[1],...m.slice(2).map(Number)]);
- assert.deepEqual(rows,nativeRows);
+ const nativeRows=[...native.matchAll(/ROW\((\d+),([a-z_]+),(\d+),(\d+),(\d+),(\d+),(\d+),(\d+),[A-Z_]+\)/g)].filter(m=>Number(m[3])>0);
+ assert.deepEqual(nativeRows.map(m=>Number(m[1])),Array.from({length:17},(_,i)=>i+1));
+ assert.deepEqual(rows,nativeRows.map(m=>[m[2],...m.slice(3).map(Number)]));
  const spool=fs.readFileSync(path.join(root,'openwrt/nicx-telemetry/src/spool.h'),'utf8');
  assert.match(spool,/#define NV_SPOOL_ITEMS 128/);assert.match(spool,/#define NV_SPOOL_BYTES \(512u\*1024u\)/);assert.match(spool,/#define NV_SPOOL_RESERVE \(128u\*1024u\)/);
  assert.deepEqual(limits,{total:512*1024,ordinary:384*1024,records:128});
@@ -428,6 +446,6 @@ function sourceChecks(){
  const current={a:'1',b:'2',c:'3'};
  const failed=replace({a:'4',b:'5',c:'6'},key=>({value:current[key],set:v=>{if(key==='b'&&v==='5')throw Error('fixture setter');current[key]=v;}}));
  assert.deepEqual(failed,{ok:false,restored:true});assert.deepEqual(current,{a:'1',b:'2',c:'3'});
- console.log('17-row registry/C parity, 3 profile arithmetic, rollback PASS');
+ console.log('17 periodic streams / native C registry parity, 3 profile arithmetic, rollback PASS');
 }
 sourceChecks();main().catch(e=>{console.error(e);process.exitCode=1;});
