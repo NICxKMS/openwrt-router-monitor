@@ -1554,6 +1554,12 @@ test('owner overview reports bounded current-producer policy and cloud maintenan
  await q("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '6 minutes',gap_started_at=null,gap_detected_at=null");
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
  const read=async()=>(await q('select monitor_v2.owner_overview($1) result',[d]))[0].result;
+ // Six minutes is within the scheduler jitter allowance. The seven-minute
+ // gap threshold must agree with the maintenance incident detector.
+ assert.equal((await read()).maintenance.status,'current');
+ await db.exec('reset role;set role service_role');
+ await q("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '8 minutes'");
+ await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
  const o=await read();assert.equal(o.maintenance.status,'delayed');assert.equal(o.heartbeat_ms,60000);
  assert.equal(o.cadence.streams.cpu.publish_ms,240000);assert.equal(o.live.summary.cpu.producer_key,o.live.active_producer_key);
  assert.equal(o.router_timezone.zone,'Asia/Kolkata');

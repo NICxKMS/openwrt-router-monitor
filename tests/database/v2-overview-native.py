@@ -100,6 +100,9 @@ class Overview(base.PostgreSQLRaces):
         read=f'select monitor_v2.owner_overview({d})'
         def owner_read():
             return json.loads(self.sql(f'set role authenticated;set request.jwt.claim.sub={o};'+read,role=False))
+        self.sql("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '6 minutes'")
+        self.assertEqual(owner_read()['maintenance']['status'],'current')
+        self.sql("update monitor_v2.maintenance_cursor set last_run_at=now()-interval '8 minutes'")
         before=owner_read()
         self.assertEqual(before['maintenance']['status'],'delayed')
         self.assertEqual(before['heartbeat_ms'],60000)
