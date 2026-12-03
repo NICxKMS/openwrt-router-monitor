@@ -29,7 +29,7 @@ def main():
         for i in range(args.runs):
             outputs = {}
             for variant in (('old', 'new') if i % 2 == 0 else ('new', 'old')):
-                fixture = Envelope()
+                fixture = Envelope('test_live_host_collectors_produce_bounded_sample')
                 fixture.setUp()
                 try:
                     (fixture.state / 'old.sh').write_bytes(old)
