@@ -11,9 +11,9 @@ const manifest=JSON.parse(readFileSync(new URL('./historical-dashboard-fixtures.
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const allowed=/^(?:package\.json|pnpm-workspace\.yaml|tsconfig\.base\.json|apps\/worker\/package\.json|apps\/dashboard\/(?:package\.json|build-env\.ts|headers\.template|index\.html|tsconfig\.json|vite(?:st)?\.config\.ts|src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:ts|tsx|css))|packages\/shared\/(?:package\.json|tsconfig\.json|src\/(?:v2\/)?[a-z0-9-]+\.ts)|tests\/browser\/(?:playwright\.config\.ts|dashboard\.spec\.ts|action-feedback\.spec\.ts))$/;
 const mode=process.argv[2]??'--unit';
-const project=process.argv[3];
+const browserProject=process.argv[3];
 if(process.argv.length>4||!['--verify-only','--unit','--browser','--all'].includes(mode)||
-   (project!==undefined&&(!['--browser','--all'].includes(mode)||!['--project=desktop','--project=mobile'].includes(project))))
+   (browserProject!==undefined&&(!['--browser','--all'].includes(mode)||!['--project=desktop','--project=mobile'].includes(browserProject))))
  throw new Error('Usage: node tests/browser/historical-dashboard-fixtures.mjs [--verify-only|--unit|--browser|--all] [--project=desktop|--project=mobile]');
 if(!/^[a-f0-9]{40}$/.test(manifest.commit)||!Array.isArray(manifest.files)||!manifest.files.length||manifest.files.length>160||!(/^[a-f0-9]{64}$/).test(manifest.lockfile_sha256))
  throw new Error('Invalid historical dashboard manifest');
@@ -58,8 +58,8 @@ try{
  // dependency document remains byte-identical to the pinned lock.
  const installed=readFileSync(join(fixture,'pnpm-lock.yaml'),'utf8');
  const docs=installed.split(/^---\n/m);
- const project=docs.length===3&&docs[0]===''?docs[2]:installed;
- if(sha(project)!==manifest.lockfile_sha256)throw new Error('Historical install changed the dependency lock');
+ const projectLock=docs.length===3&&docs[0]===''?docs[2]:installed;
+ if(sha(projectLock)!==manifest.lockfile_sha256)throw new Error('Historical install changed the dependency lock');
  const env={...process.env};
  for(const k of Object.keys(env))if(k.startsWith('VITE_')||k==='NICX_DEV_ENV_DIR'||k==='NICX_PROFILE')delete env[k];
  Object.assign(env,{CI:'1',VITE_EXPERIMENTAL_V2:'0',VITE_MONITOR_CHANNEL:'stable'});
@@ -72,7 +72,7 @@ try{
   if(readFileSync(join(fixture,'pnpm-lock.yaml'),'utf8')!==installed)throw new Error('Historical fixture lock changed');
   const args=selected==='--unit'
   ?[join(fixture,'node_modules/vitest/vitest.mjs'),'run','--root',join(fixture,app),'--config',join(fixture,app,'vitest.config.ts'),...files.filter(x=>/\.test\.tsx?$/.test(x.path)).map(x=>join(fixture,x.path))]
-  :[join(fixture,'node_modules/@playwright/test/cli.js'),'test','-c',join(fixture,'tests/browser/playwright.config.ts'),'--workers=1','--output',join(fixture,'test-results'),...(project?[project]:[])];
+  :[join(fixture,'node_modules/@playwright/test/cli.js'),'test','-c',join(fixture,'tests/browser/playwright.config.ts'),'--workers=1','--output',join(fixture,'test-results'),...(browserProject?[browserProject]:[])];
   const run=spawnSync(process.execPath,args,{cwd:selected==='--unit'?join(fixture,app):fixture,stdio:'inherit',env,timeout:240000});
   if(run.error)throw run.error;
   if(run.status!==0){process.exitCode=run.status??1;break;}

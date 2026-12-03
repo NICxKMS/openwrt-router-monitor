@@ -9,7 +9,10 @@ updates:
       development-tools:
         dependency-type: development
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/setup-project
+      - /.github/actions/setup-apt-cache
     schedule:
       interval: monthly
     open-pull-requests-limit: 2

@@ -222,9 +222,9 @@ jobs:
       matrix:
         include:
           - project: desktop
-            mode: --all
+            script: test:historical:dashboard:all
           - project: mobile
-            mode: --browser
+            script: test:historical:browser
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -240,10 +240,10 @@ jobs:
       - name: Collect authenticated APT archives
         run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
       - name: Pinned historical dashboard unit and browser oracles
-        run: node tests/browser/historical-dashboard-fixtures.mjs "$HISTORICAL_MODE" "--project=$HISTORICAL_PROJECT"
+        run: pnpm run "$HISTORICAL_SCRIPT" "--project=$HISTORICAL_PROJECT"
         env:
           NICX_HISTORICAL_DEPS_ONLINE: '1'
-          HISTORICAL_MODE: ${{ matrix.mode }}
+          HISTORICAL_SCRIPT: ${{ matrix.script }}
           HISTORICAL_PROJECT: ${{ matrix.project }}
   luci-browser:
     runs-on: ubuntu-26.04

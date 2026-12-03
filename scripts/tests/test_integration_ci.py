@@ -76,7 +76,7 @@ class IntegrationCI(unittest.TestCase):
             "router": ["python3 tests/router/run_shard.py ${{ matrix.shard }}"],
             "native": ["pnpm test:native --shard ${{ matrix.shard }}"],
             "browser": ["pnpm test:browser --project=${{ matrix.project }}"],
-            "historical-dashboard": ['node tests/browser/historical-dashboard-fixtures.mjs "$HISTORICAL_MODE" "--project=$HISTORICAL_PROJECT"'],
+            "historical-dashboard": ['pnpm run "$HISTORICAL_SCRIPT" "--project=$HISTORICAL_PROJECT"'],
             "luci-browser": ["node tests/router/luci-browser.cjs",
                              "node tests/browser/luci-native-health.cjs",
                              "node tests/browser/luci-presets.cjs"],
@@ -94,7 +94,7 @@ class IntegrationCI(unittest.TestCase):
                 if name == "historical-dashboard":
                     self.assertEqual(steps[commands.index(command)]["env"], {
                         "NICX_HISTORICAL_DEPS_ONLINE": "1",
-                        "HISTORICAL_MODE": "${{ matrix.mode }}",
+                        "HISTORICAL_SCRIPT": "${{ matrix.script }}",
                         "HISTORICAL_PROJECT": "${{ matrix.project }}",
                     })
         self.assertNotIn("pnpm test:browser:v2", all_commands)
@@ -104,8 +104,8 @@ class IntegrationCI(unittest.TestCase):
         self.assertEqual(jobs["native"]["strategy"], {"fail-fast": "false", "matrix": {"shard": ["core", "runtime"]}})
         self.assertEqual(jobs["historical-dashboard"]["strategy"], {
             "fail-fast": "false", "matrix": {"include": [
-                {"project": "desktop", "mode": "--all"},
-                {"project": "mobile", "mode": "--browser"},
+                {"project": "desktop", "script": "test:historical:dashboard:all"},
+                {"project": "mobile", "script": "test:historical:browser"},
             ]},
         })
         browser = jobs["browser"]
@@ -244,3 +244,11 @@ print("\n".join(ids(suite)))
             self.assertLess(install, collect)
         for job in self.release["jobs"].values():
             self.assertFalse(any("setup-apt-cache" in step.get("uses", "") for step in job["steps"]))
+
+
+    def test_historical_browser_project_is_not_shadowed_by_lock_document(self):
+        source = (ROOT / "tests/browser/historical-dashboard-fixtures.mjs").read_text()
+        self.assertIn("const browserProject=process.argv[3];", source)
+        self.assertIn("sha(projectLock)", source)
+        self.assertIn("...(browserProject?[browserProject]:[])", source)
+        self.assertEqual(source.count("const browserProject="), 1)
