@@ -92,7 +92,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/observation_detail')){
     const args=r.postDataJSON();
-    data=args.p_stream==='hardware'?hardwareDetail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
+    data=args.p_stream==='hardware'?hardwareDetail:{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:2,clients_complete:false,clients:[{client_id:'a'.repeat(32),signal_dbm:-45}],survey:{}}]},wifi_uptime_s:10};
    }
    else if(path.endsWith('/rpc/current_structure')){
     if(failStructure){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Fixture structure unavailable'})});return;}
@@ -338,6 +338,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByLabel('Chart metric')).toHaveCount(0);
  await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
+ await expect(page.getByText('Client list incomplete: 1 of 2 stations reported individually.')).toBeVisible();
  const collectorA11y=await new AxeBuilder({page}).include('[aria-label="Wireless interfaces table scroll area"]').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect(collectorA11y.violations).toEqual([]);
  await audit(page,'History with collector detail');

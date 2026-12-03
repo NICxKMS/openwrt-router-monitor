@@ -1009,6 +1009,10 @@ static enum wire_result wifi_wire(const struct nv_meta *m,const struct nv_wifi *
             if(r->width)integer(&b,row,"width_mhz",true,r->width);
             if(r->stations_available){
                 integer(&b,row,"stations",true,r->stations);integer(&b,row,"signal_samples",true,r->signal_samples);
+                // Derive completeness from the emitted rows, not just the
+                // capture cap: missing privacy salt and byte-budget retry
+                // also omit client details without invalidating totals.
+                field(&b,row,"clients_complete",json_object_new_boolean((clients?r->clients:0)==r->stations),true);
                 if(r->signal_samples)num(&b,row,"signal_avg_dbm",true,(double)r->signal_sum/r->signal_samples);
             }
             if(clients)for(unsigned j=0;j<r->clients;j++){

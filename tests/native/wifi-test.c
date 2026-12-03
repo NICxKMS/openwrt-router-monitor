@@ -104,6 +104,20 @@ int main(void){
         w.station[i].counter[1].value=UINT64_MAX;old.station[i].counter[1].value=UINT64_MAX-NV_JSON_INT_MAX;
     }
     emit(&w,&old);
+    // The capture cap is global, but completeness is per radio.
+    // One unlisted station on this radio; another radio has no detail slots.
+    w=old;w.radios=2;w.radio[0].stations=25;
+    w.radio[1]=(struct nv_wifi_radio){.name="phy1-ap0",.index=5,.stations_available=true,.stations=2,.first=24};
+    emit(&w,NULL);
+    // Missing pseudonymous identifiers must not imply zero stations.
+    w=old;w.clients=0;w.radio[0].clients=0;w.radio[0].stations=1;w.radio[0].signal_samples=0;w.radio[0].signal_sum=0;
+    emit(&w,NULL);
+    // Force the actual byte-budget retry with a smaller output buffer.
+    w=old;w.radio[0].stations=24;
+    struct nv_meta small={.seq=1,.revision=1,.source_ms=w.source_ms};
+    char reduced[2048];size_t reduced_len;
+    assert(nv_wire_wifi(&small,&w,NULL,reduced,sizeof reduced,&reduced_len));
+    assert(fwrite(reduced,1,reduced_len,stdout)==reduced_len&&putchar('\n')!=EOF);
     w.clients=25;struct nv_meta meta={.seq=1,.revision=1,.source_ms=w.source_ms};char buf[16385];size_t n;
     assert(!nv_wire_wifi(&meta,&w,NULL,buf,sizeof buf,&n));
     return 0;

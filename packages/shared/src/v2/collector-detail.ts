@@ -25,7 +25,7 @@ const client=obj({
   c.addIssue({code:'custom',message:'Inconsistent Wi-Fi counter interval'});
 });
 const radio=obj({
- name:iface,stations_available:z.boolean(),stations:count.optional(),signal_samples:count.optional(),
+ name:iface,stations_available:z.boolean(),stations:count.optional(),signal_samples:count.optional(),clients_complete:z.boolean().optional(),
  frequency:count.optional(),width_mhz:count.optional(),signal_avg_dbm:signed.optional(),
  clients:z.array(client).max(24),survey:obj({active_ms:uint.optional(),busy_ms:uint.optional(),frequency:count.optional(),noise_dbm:signed.optional(),window_s:n.positive().max(1800).optional(),interval_busy_pct:pct.optional()}).superRefine((v,c)=>{if((v.window_s===undefined)!==(v.interval_busy_pct===undefined))c.addIssue({code:"custom",message:"Incomplete survey interval"});}),
 });
@@ -34,6 +34,7 @@ const wifi=obj({wifi:obj({available:z.boolean(),radios:z.array(radio).max(4),int
  if((w.phy_detail_reported!==undefined&&w.phy_detail_reported!==phy)||(w.phy_detail_limit!==undefined&&phy>w.phy_detail_limit)||(w.client_detail_omitted&&(w.phy_detail_reported!==0||w.radios.some(r=>r.clients.length>0)))||(!w.available&&w.radios.length>0)||w.radios.reduce((a,r)=>a+r.clients.length,0)>24||new Set(w.radios.map(r=>r.name)).size!==w.radios.length||w.radios.some(r=>
   !r.stations_available&&(r.stations!==undefined||r.signal_samples!==undefined||r.signal_avg_dbm!==undefined||r.clients.length>0)||
   r.stations!==undefined&&(r.clients.length>r.stations||(r.signal_samples??0)>r.stations)||
+  r.clients_complete!==undefined&&(!r.stations_available||r.stations===undefined||r.clients_complete!==(r.clients.length===r.stations))||
   r.signal_samples===0&&r.signal_avg_dbm!==undefined||
   new Set(r.clients.map(client=>client.client_id)).size!==r.clients.length))
   c.addIssue({code:'custom',message:'Inconsistent Wi-Fi availability'});
