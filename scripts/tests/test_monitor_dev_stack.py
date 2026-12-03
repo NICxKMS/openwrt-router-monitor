@@ -26,12 +26,85 @@ class DevStackTest(unittest.TestCase):
             self.assertIn("port = 44001", config)
             self.assertIn('site_url = "http://127.0.0.1:44006"', config)
             self.assertNotIn("54321", config)
+            self.assertIn('schemas = ["monitor_v2"]', config)
+            selected = stack.json.loads((stack.ROOT / "tests/database/fixture-lineage.json").read_text())["selected_v2"]
+            migrations = sorted((scratch / "supabase/migrations").glob("*.sql"))
+            self.assertEqual(len(migrations), 7)
+            for path, name in zip(migrations, selected):
+                self.assertEqual(path.read_bytes(), (stack.ROOT / "v2/schema" / name).read_bytes())
             worker = stack.worker_config(44001, 44006)
             self.assertEqual(worker["vars"]["SUPABASE_URL"], "http://127.0.0.1:44001")
             self.assertEqual(worker["vars"]["DEV_LOOPBACK_SUPABASE"], "1")
             self.assertNotIn("routes", worker)
             self.assertNotIn("account_id", worker)
             self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", worker["vars"])
+
+    def test_modern_key_required_and_legacy_launcher_remains_blocked(self):
+        self.assertEqual(stack.modern_backend({"SECRET_KEY": "sb_secret_fixture"}), "sb_secret_fixture")
+        for value in ({}, {"SERVICE_ROLE_KEY": "fixture.jwt"}, {"SECRET_KEY": "fixture.jwt"}):
+            with self.assertRaisesRegex(ValueError, "modern Supabase"):
+                stack.modern_backend(value)
+        self.assertEqual(stack.modern_publishable({"PUBLISHABLE_KEY": "sb_publishable_fixture"}), "sb_publishable_fixture")
+        for value in ({}, {"ANON_KEY": "fixture.jwt"}, {"PUBLISHABLE_KEY": "fixture.jwt"}):
+            with self.assertRaisesRegex(ValueError, "modern Supabase"):
+                stack.modern_publishable(value)
+        # Mock all external command boundaries; never run full startup.
+        with patch.object(stack.shutil, "which") as which, patch.object(stack.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "not yet qualified"):
+                stack.start(False, False)
+            which.assert_not_called()
+            run.assert_not_called()
+
+    def test_synthetic_seed_contract_with_mocked_responses_only(self):
+        for corrupt in (None, "enroll", "receipt", "overview"):
+            with self.subTest(corrupt=corrupt):
+                api = "http://127.0.0.1:44001"
+                worker = "http://127.0.0.1:44002"
+                saved = {}
+                paths = []
+                def reply(base, route, payload, **auth):
+                    paths.append(route)
+                    self.assertEqual(base, api if route.startswith(("/auth/", "/rest/")) else worker)
+                    if route == "/auth/v1/admin/users":
+                        self.assertEqual(auth, {"key": "sb_secret_fixture"})
+                        return {}
+                    if route == "/auth/v1/token?grant_type=password":
+                        return {"access_token": "fixture.owner.jwt"}
+                    if route == "/api/v2/enrollment":
+                        self.assertEqual(auth, {"token": "fixture.owner.jwt"})
+                        return {"token": "nxe_" + "a"*64}
+                    if route == "/api/v2/devices/enroll":
+                        saved["device"] = payload["device_id"]
+                        saved["hash"] = payload["credential_hash"]
+                        return {"device_id": "wrong" if corrupt == "enroll" else saved["device"], "protocol_version": 2}
+                    if route == "/api/v2/registration-challenge":
+                        saved["registration"] = payload
+                        self.assertEqual(stack.hashlib.sha256(auth["token"].encode()).hexdigest(), saved["hash"])
+                        return {"challenge": "00000000-0000-4000-8000-000000000001"}
+                    if route == "/api/v2/register":
+                        self.assertEqual({k:v for k,v in payload.items() if k != "challenge"}, saved["registration"])
+                        return {"schema_version": 2, "active": True, "producer_key": "42"}
+                    if route == "/api/v2/telemetry":
+                        self.assertEqual(payload["producer_id"], saved["registration"]["producer_id"])
+                        self.assertEqual(payload["items"][0]["values"]["cpu_pct"], 42)
+                        return {"schema_version":2, "device_id":saved["device"], "batch_id":payload["batch_id"],
+                                "items":[{"stream":"cpu", "seq":1, "status":"duplicate" if corrupt == "receipt" else "stored"}]}
+                    if route == "/rest/v1/rpc/owner_overview":
+                        self.assertEqual(auth, {"key":"sb_publishable_fixture", "token":"fixture.owner.jwt", "profile":"monitor_v2"})
+                        self.assertEqual(payload, {"p_device":saved["device"]})
+                        return {"device_id":saved["device"], "live":{"active_producer_key":"42",
+                                "summary":{"cpu":{"producer_key":"42", "values":{"cpu_pct":0 if corrupt == "overview" else 42}}}}}
+                    self.fail("Unexpected mocked request")
+                with patch.object(stack, "load", side_effect=reply), patch.object(stack.HTTP, "open") as network:
+                    if corrupt:
+                        with self.assertRaises(ValueError):
+                            stack.seed(api, worker, "sb_publishable_fixture", "sb_secret_fixture")
+                    else:
+                        email, password = stack.seed(api, worker, "sb_publishable_fixture", "sb_secret_fixture")
+                        self.assertEqual(email, "router-fixture@example.test")
+                        self.assertTrue(password)
+                        self.assertEqual(len(paths), 8)
+                    network.assert_not_called()
 
     def test_cleanup_stops_a_service_after_its_launcher_exits(self):
         launcher = subprocess.Popen([
