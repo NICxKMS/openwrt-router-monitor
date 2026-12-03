@@ -179,6 +179,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   }else if(path.includes('/alert-rule/')&&r.method()==='DELETE'){
    const rid=path.split('/').at(-1);expect(rid).toBe(ruleTwo);alertRules=alertRules.filter(x=>x.rule_id!==rid);data={ok:true};
   }else if(path.endsWith('/alerts/'+quotaIncident+'/ack')){
+   expect(r.method()).toBe('POST');expect(path).toBe('/api/v2/devices/'+device+'/alerts/'+quotaIncident+'/ack');
    alertIncidents=alertIncidents.map(x=>x.id===quotaIncident?{...x,acknowledged_at:now}:x);data={ok:true};
   }else if(path.endsWith('/billing-scopes')){
    catalogReads++;expect(url.searchParams.get('limit')).toBe('100');expect(url.searchParams.get('after')).toBeNull();
@@ -679,6 +680,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await editor.getByRole('button',{name:'Save rule',exact:true}).click();
  await expect(editor.getByText(/Save not confirmed/)).toBeVisible();
  await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toBeDisabled();
+ await editor.getByRole('button',{name:'Close editor'}).click();
+ await expect(editor).toHaveCount(0);
+ await page.getByRole('button',{name:'Add threshold rule'}).click();
+ await expect(editor.getByRole('button',{name:'Retry same rule'})).toBeVisible();
  await editor.getByRole('button',{name:'Retry same rule'}).click();
  await expect(editor).toHaveCount(0);
  expect(ruleWrites).toHaveLength(2);expect(ruleWrites[0]).toEqual(ruleWrites[1]);
@@ -898,7 +903,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
   const reply=(data:unknown,status=200)=>route.fulfill({status,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
   if(p.endsWith('/token'))return reply({access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
   if(p.endsWith('/user'))return reply(user);
-  if(p.endsWith('/logout')){logoutReads++;if(failLogout){await logoutHeld;return reply({message:'Fixture sign-out refused',error_code:'validation_failed'},400);}return reply({});}
+  if(p.endsWith('/logout')){expect(new URL(route.request().url()).searchParams.get('scope')).toBe('local');logoutReads++;if(failLogout){await logoutHeld;return reply({message:'Fixture sign-out refused',error_code:'validation_failed'},400);}return reply({});}
   if(p.endsWith('/devices')){
    deviceReads++;
    return inventory==='error'?reply({message:'Fixture inventory unavailable'},400):reply(inventory==='two'?[{id,name:'Polling fixture'},{id:secondId,name:'Second fixture'}]:inventory==='one'?[{id,name:'Polling fixture'}]:[]);
@@ -1092,21 +1097,14 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await ask(()=>picker.selectOption(secondId),true);await expect(picker).toHaveValue(secondId);await expect(code).toHaveCount(0);
  expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
  const signout=page.getByRole('button',{name:'Sign out',exact:true});
+ // Local sign-out clears the browser session before the server revocation
+ // request settles. A rejected server response must not restore that session.
  await signout.evaluate(el=>{(el as HTMLButtonElement).click();(el as HTMLButtonElement).click();});
  await expect.poll(()=>logoutReads).toBe(1);
- await expect(page.getByRole('button',{name:'Signing out…',exact:true})).toBeDisabled();
- await expect(picker).toBeDisabled();
- releaseLogout();
- await expect(page.getByRole('alert').filter({hasText:'Fixture sign-out refused'})).toBeVisible();
- await expect(signout).toBeEnabled();
- await page.evaluate(async()=>{const url='/src/lib/client.ts';const {db}=await import(url);const original=db.auth.signOut.bind(db.auth);db.auth.signOut=async()=>{db.auth.signOut=original;throw Error('Fixture rejected sign-out');};});
- await signout.click();await expect(page.getByRole('alert').filter({hasText:'Fixture rejected sign-out'})).toBeVisible();
- await page.getByLabel('New router name').fill('Fixture enrollment');
- await page.getByRole('button',{name:'Create V2 enrollment code'}).click();await expect(code).toBeVisible();
- failLogout=false;
- await page.evaluate(async()=>{const url='/src/lib/client.ts';const {db}=await import(url);await db.auth.signOut({scope:'local'});});
  await expect(page.getByRole('button',{name:/sign in/i})).toBeVisible();
- await expect(code).toHaveCount(0);expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
+ await expect(code).toHaveCount(0);
+ releaseLogout();
+ failLogout=false;
  await page.getByLabel('Email address').fill('fixture@example.test');
  await page.getByLabel('Password',{exact:true}).fill('fixture-password');
  await page.getByRole('button',{name:/sign in/i}).click();

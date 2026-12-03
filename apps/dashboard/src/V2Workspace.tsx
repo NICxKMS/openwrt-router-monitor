@@ -319,7 +319,7 @@ export default function V2Workspace({session}:{session:Session}){
  async function signOut(){
   if(!allowLeave())return;
   signingOut.current=true;setSignoutPending(true);setError('');
-  try{const result=await db!.auth.signOut();if(result.error)throw result.error;}
+  try{const result=await db!.auth.signOut({scope:'local'});if(result.error)throw result.error;}
   catch(e){setError(actionError(e));}
   finally{signingOut.current=false;setSignoutPending(false);}
  }
