@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import {afterEach,expect,it} from 'vitest';
 import {readPreference,writePreference} from './v2-preferences';
 afterEach(()=>localStorage.clear());
