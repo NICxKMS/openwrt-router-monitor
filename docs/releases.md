@@ -64,6 +64,23 @@ pure V2 Preview configuration and produces explicitly candidate-only bytes.
 The ordinary release extractor rejects this archive. Do not upload or activate
 it. Test builds using a synthetic publishable key are not production artifacts.
 
+Assemble the original package-only build output and the separately built web
+archive into a **new private directory** without rewriting their original
+inputs. The verifier checks the original APK checksums, immutable selected
+schema, exact tag and source, candidate bundle and test-key signatures, then
+checks the complete assembled manifest and package payload:
+
+```sh
+python3 scripts/verify-beta-candidate.py "$CANDIDATE" \
+  --assemble-from "$OUTPUT" --candidate-bundle "$WEB/monitor-candidate.tar.gz" \
+  --source-commit "$COMMIT" --release-tag v2.0.0-beta.1 \
+  --apk-bin "$APK" --test-monitor-key "$TEST_PUBLIC_KEY"
+```
+
+Use an explicit test-key pair for the package-only build. Do not copy a private
+key into either artifact directory. Assembly never signs or publishes; it
+refuses an existing destination and leaves no candidate on failed inspection.
+
 The publication workflow is verification-only for both channels. It must
 verify protected-main ancestry, exact main CI, immutable release assets,
 source/tag/channel and schema/bundle identities without hosted credentials.
@@ -96,6 +113,11 @@ publishable key. Never commit credentials or include them in logs, artifacts
 or PRs. Database readiness uses TLS with hostname verification and a read-only
 transaction; do not relax schema/ledger/ACL/owner/credential checks to make
 an empty or mismatched environment pass.
+The runtime inventory's `source_commit` and `build_id` describe the installed
+firmware's immutable build marker (`/rom/etc/jidu6111-build`), not the monitor
+repository. The expected device map must use that verified firmware identity
+and exact installed monitor APK version; the separate artifact
+`SOURCE_COMMIT` identifies the monitor release source.
 
 ## First V2 cutover: one device, fresh credentials
 

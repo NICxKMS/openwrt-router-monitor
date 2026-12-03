@@ -196,6 +196,62 @@ class LocalBetaCandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Incomplete"):
             check()
 
+    def apk_build_fixture(self):
+        build = self.root / "original-apk-build"
+        build.mkdir()
+        for name in set(self.packages) | {"SOURCE_COMMIT", "SIGNING_KEY_SHA256"}:
+            (build / name).write_bytes((self.directory / name).read_bytes())
+        (build / "SHA256SUMS").write_text("".join(
+            f"{candidate.digest(build / name)}  ./{name}\n" for name in sorted(self.packages)))
+        return build
+
+    def assemble(self, build, output, bundle_path=None):
+        return candidate.assemble(output, build, bundle_path or self.directory / candidate.BUNDLE,
+                                  self.commit, self.tag, self.root / "apk", self.root / "test.pem")
+
+    def test_assembly_preserves_original_hashes_and_is_separate(self):
+        build = self.apk_build_fixture()
+        original = {p.name:p.read_bytes() for p in build.iterdir()}
+        output = self.root / "assembled"
+        with patch.object(candidate, "verify_test_pair") as check:
+            result = self.assemble(build, output)
+            check.assert_called_once()
+        self.assertEqual(result["source_commit"], self.commit)
+        self.assertEqual(result["trust"], "local-test-key-only")
+        self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(original, {p.name:p.read_bytes() for p in build.iterdir()})
+        for name in self.packages:
+            self.assertEqual(candidate.digest(output / name), candidate.digest(build / name))
+        with self.assertRaises(FileExistsError):
+            self.assemble(build, output)
+
+    def test_assembly_refuses_changed_apk_and_mismatched_source_before_output(self):
+        build = self.apk_build_fixture()
+        output = self.root / "assembled"
+        name = next(iter(self.packages))
+        old = (build / name).read_bytes()
+        (build / name).write_bytes(b"changed")
+        with patch.object(candidate, "verify_test_pair") as check:
+            with self.assertRaisesRegex(ValueError, "Original APK build checksum"):
+                self.assemble(build, output)
+            (build / name).write_bytes(old)
+            (build / "SOURCE_COMMIT").write_text("b"*40+"\n")
+            with self.assertRaisesRegex(ValueError, "Original APK build source"):
+                self.assemble(build, output)
+            check.assert_not_called()
+        self.assertFalse(output.exists())
+
+    def test_assembly_failed_final_inspection_does_not_leave_candidate(self):
+        build = self.apk_build_fixture()
+        output = self.root / "assembled"
+        self.make_bundle({"source_commit":self.commit})
+        with patch.object(candidate, "verify_test_pair") as check:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.assemble(build, output)
+            check.assert_not_called()
+        self.assertFalse(output.exists())
+        self.assertTrue(build.is_dir())
+
     def test_exact_key_fingerprint_and_signed_apk_metadata(self):
         apk = self.root / "apk"
         apk.touch()
