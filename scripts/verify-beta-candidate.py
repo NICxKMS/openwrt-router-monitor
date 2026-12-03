@@ -226,7 +226,7 @@ def verify(directory, commit, tag, apk, test_key):
     result = json.loads(subprocess.check_output(
         [sys.executable, "-B", str(ROOT / "scripts/monitor-bundle.py"),
          "inspect-local-beta", str(directory / BUNDLE), "--source-commit",
-         commit, "--release-tag", tag], cwd=ROOT, stderr=subprocess.DEVNULL,
+         commit, "--release-tag", tag], cwd=ROOT, stderr=subprocess.PIPE,
         timeout=60))
     if (result.get("bundle_sha256") != manifest[BUNDLE]
             or result.get("metadata", {}).get("schema_sha256") != schema["schema_sha256"]):

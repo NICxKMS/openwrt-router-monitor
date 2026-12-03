@@ -109,8 +109,12 @@ class LocalBetaCandidateTest(unittest.TestCase):
             schema_path.write_text(original)
             self.make_bundle({"source_commit": self.commit})
             self.manifest()
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as rejected:
                 self.verify()
+            self.assertEqual(rejected.exception.returncode, 1)
+            self.assertIn(b"Monitor bundle error: Local Beta bundle provenance mismatch",
+                          rejected.exception.stderr)
+            self.assertIn("inspect-local-beta", rejected.exception.cmd)
             check.assert_not_called()
 
     def test_release_channel_and_duplicate_manifest_rejected(self):
@@ -282,8 +286,12 @@ class LocalBetaCandidateTest(unittest.TestCase):
         output = self.root / "assembled"
         self.make_bundle({"source_commit":self.commit})
         with patch.object(candidate, "verify_test_pair") as check:
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as rejected:
                 self.assemble(build, output)
+            self.assertEqual(rejected.exception.returncode, 1)
+            self.assertIn(b"Monitor bundle error: Local Beta bundle provenance mismatch",
+                          rejected.exception.stderr)
+            self.assertIn("inspect-local-beta", rejected.exception.cmd)
             check.assert_not_called()
         self.assertFalse(output.exists())
         self.assertTrue(build.is_dir())
