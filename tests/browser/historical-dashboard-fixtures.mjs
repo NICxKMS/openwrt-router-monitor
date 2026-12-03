@@ -48,9 +48,10 @@ try{
  // the historical lock and integrity checks never change.
  const online=process.env.NICX_HISTORICAL_DEPS_ONLINE;
  if(online!==undefined&&online!=='0'&&online!=='1')throw new Error('Invalid NICX_HISTORICAL_DEPS_ONLINE setting');
- const install=spawnSync('pnpm',['install',online==='1'?'--prefer-offline':'--offline','--frozen-lockfile','--ignore-scripts'],{cwd:fixture,stdio:'inherit',timeout:120000});
- if(install.error)throw install.error;
- if(install.status!==0)throw new Error('Historical frozen dependency install failed');
+ const install=spawnSync('pnpm',['install',online==='1'?'--prefer-offline':'--offline','--frozen-lockfile','--ignore-scripts'],{cwd:fixture,stdio:'inherit',timeout:120000,killSignal:'SIGKILL'});
+ const hint=online==='1'?' Check registry availability and the frozen install output.':' If historical packages are missing, rerun explicitly with NICX_HISTORICAL_DEPS_ONLINE=1 to populate the store from the configured registry without changing the pinned lock.';
+ if(install.error)throw new Error('Historical frozen dependency install failed.'+hint,{cause:install.error});
+ if(install.status!==0)throw new Error('Historical frozen dependency install failed.'+hint);
  // pnpm may add its own lockfile document header. Verify the project
  // dependency document remains byte-identical to the pinned lock.
  const installed=readFileSync(join(fixture,'pnpm-lock.yaml'),'utf8');
