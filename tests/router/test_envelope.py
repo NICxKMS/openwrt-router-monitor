@@ -10,9 +10,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT/'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
 STAGING = Path(os.environ.get('NICX_TEST_STAGING', ROOT.parent/'openwrt/staging_dir/host'))
-from historical_collectors import materialize_library
+from historical_collectors import materialize_library, materialize_snapshot_rpc
 
 # Explicit historical shell fixture cases; new tests default to current source.
+HISTORICAL_SNAPSHOT_CASES = frozenset({
+    'test_network_snapshot_reads_complete_cache_during_refresh',
+    'test_qualcomm_local_snapshot_uses_fixed_sources_and_permissions',
+    'test_rpc_snapshot_rejects_corrupt_cached_json',
+    'test_rpc_snapshot_uuid_and_second_request_rejection',
+    'test_rpc_status_returns_router_uptime_and_preserves_cached_fields',
+})
+
 HISTORICAL_SHELL_CASES = frozenset({
     'test_process_cpu_direct_scan_rank_and_failure_reset',
     'test_process_cpu_coverage_distinguishes_baseline_zero_and_activity',
@@ -114,6 +122,10 @@ class Envelope(unittest.TestCase):
         self.lib = getattr(self, 'reference_lib', LIB)
         if not hasattr(self, 'reference_lib') and self._testMethodName in HISTORICAL_SHELL_CASES:
             self.lib = materialize_library(ROOT, self.state / 'historical-library')
+        self.rpc_path = ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        if self._testMethodName in HISTORICAL_SNAPSHOT_CASES:
+            self.lib = materialize_library(ROOT, self.state / 'historical-snapshot-library')
+            self.rpc_path = materialize_snapshot_rpc(ROOT, self.state / 'historical-snapshot-rpc')
         self.env = dict(os.environ, NICX_STATE=str(self.state), NICX_CONFIG_DIR=str(self.state/'config'), NICX_LIB=str(self.lib), NICX_JSHN=str(STAGING/'share/libubox/jshn.sh'), NICX_AGENT_LIBRARY_ONLY='1', PATH=str(self.bin)+':'+str(STAGING/'bin')+':'+os.environ['PATH'])
         self.env['LD_LIBRARY_PATH'] = str(STAGING/'lib')
         self.write_tool('jsonfilter', r'''#!/usr/bin/env python3
@@ -1122,6 +1134,22 @@ cat "$STATE/dropped"
         (self.state/'status.json').write_text('{invalid')
         self.assertEqual(self.rpc('status',{})['error'],'local_state_unavailable')
 
+    def test_current_native_rpc_methods_and_offline_status(self):
+        shell = ([os.environ['NICX_BUSYBOX'], 'ash']
+                 if os.environ.get('NICX_BUSYBOX') else ['bash', '--posix'])
+        result = subprocess.run(shell + [str(self.rpc_path), 'list'],
+                                env=self.env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        methods = json.loads(result.stdout)
+        self.assertEqual(set(methods), {'status', 'test', 'restart', 'set_token',
+                                       'bind_v2', 'recover_v2', 'enroll'})
+        # Existing stale cache metadata must not be projected while offline.
+        (self.state/'snapshot-status.json').write_text('{"state":"uploaded"}')
+        status = self.rpc('status', {})
+        self.assertFalse(status['running'])
+        self.assertNotIn('snapshot', status)
+        self.assertNotIn('legacy_snapshot_lock', status)
+
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"
 last_success=100.5;retry_delay=0;upload_pid=''
@@ -1567,7 +1595,7 @@ print('200',end='')
         self.assertFalse((self.state/'auth').exists())
 
     def rpc(self, method, payload):
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         result=subprocess.run(shell+[str(rpc),'call',method],input=json.dumps(payload)+'\n',
                               env=self.env,text=True,capture_output=True,timeout=15)
@@ -2301,14 +2329,14 @@ if [ -s "$STATE/pending" ];then echo retained;else echo removed;fi
                 (target/name).write_text(body)
         # Inject only the test library path, never a request-selected path.
         fixture_lib=self.state/'fixture-lib';fixture_lib.mkdir()
-        for path in LIB.iterdir():
+        for path in self.lib.iterdir():
             if path.name!='qualcomm-snapshot.sh':(fixture_lib/path.name).symlink_to(path)
-        original=(LIB/'qualcomm-snapshot.sh').read_text()
+        original=(self.lib/'qualcomm-snapshot.sh').read_text()
         (fixture_lib/'qualcomm-snapshot.sh').write_text(original.replace('/sys/kernel/debug/ppe',str(fixture_root)))
         self.env['NICX_LIB']=str(fixture_lib)
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":false}')
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         def request(kind):
             result=subprocess.run(shell+[str(rpc),'call','snapshot'],input=json.dumps({'kind':kind})+'\n',env=self.env,text=True,capture_output=True,timeout=25)
@@ -2341,7 +2369,7 @@ if [ -s "$STATE/pending" ];then echo retained;else echo removed;fi
     def test_rpc_snapshot_uuid_and_second_request_rejection(self):
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         self.shell('echo \'{"cloud_diagnostics_enabled":true}\' > "$STATE/status.json";echo \'{"memory":{}}\' > "$STATE/detail.json"')
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         def request():
             result=subprocess.run(shell+[str(rpc),'call','snapshot'],input='{"kind":"memory"}\n',env=self.env,text=True,capture_output=True)
@@ -2376,7 +2404,7 @@ collect_network
             while not (self.state/'network-refresh-started').exists() and time.monotonic()<deadline:
                 time.sleep(.01)
             self.assertTrue((self.state/'network-refresh-started').exists(),'collector did not reach refresh barrier')
-            rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+            rpc=self.rpc_path
             result=subprocess.run(shell+[str(rpc),'call','snapshot'],input='{"kind":"network"}\n',env=self.env,text=True,capture_output=True,timeout=5)
             self.assertTrue(json.loads(result.stdout)['ok'],result.stdout)
             try:
@@ -2392,7 +2420,7 @@ collect_network
     def test_rpc_snapshot_rejects_corrupt_cached_json(self):
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":true}')
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         for cache in ('', 'null', '[]', '{"interfaces":['):
             with self.subTest(cache=cache):

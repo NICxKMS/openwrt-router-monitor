@@ -78,3 +78,18 @@ def materialize(repo, destination, pins=PINS):
 def materialize_library(repo, destination):
     """Materialize the complete historical reference library, not shipped files."""
     return materialize(repo, destination, LIBRARY_PINS)
+
+
+def materialize_snapshot_rpc(repo, destination):
+    """Old snapshot RPC for historical fixtures only, never installed."""
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    data = subprocess.check_output(
+        ["git", "--no-replace-objects", "show",
+         REVISION + ":openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry"],
+        cwd=repo, env=env, timeout=10,
+    )
+    if hashlib.sha256(data).hexdigest() != "b54546a28a0b663bfadf994ab1f868e629b17ed9f7137d219c38fbe203dcb28b":
+        raise ValueError("historical snapshot RPC digest mismatch")
+    with Path(destination).open("xb") as out:
+        out.write(data)
+    return Path(destination)
