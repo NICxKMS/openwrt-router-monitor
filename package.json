@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@12.25.1+sha512.a6c677d7034d3d79af136f33db33cd6d4133d73fa565a06bd64a8f096d2537dd87a08d68e18ff377771ff51c18e2ec31be03b44670eb19e241890eae3aed016a",
   "engines": {
-    "node": ">=22.22"
+    "node": ">=24 <25"
   },
   "scripts": {
     "dev": "pnpm --filter @nicx/dashboard dev --host 127.0.0.1",
@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:v2": "vitest run tests/shared/v2-*.test.ts tests/worker/v2-*.test.ts apps/dashboard/src/components/V2*.test.tsx && pnpm test:v2:database",
     "test:v2:database": "node --test tests/database/v2-*.test.mjs",
-    "test:v2:postgres": "python3 tests/database/v2-postgres-races.py",
+    "test:v2:postgres": "python3 tests/database/v2-postgres-races.py && python3 tests/database/v2-notification-native.py && python3 tests/database/v2-lifecycle-native.py && python3 tests/database/v2-history-erase-native.py",
+    "test:native": "bash tests/native/run.sh",
     "test:router": "python3 -m unittest discover -s tests/router -v",
     "test:database": "node tests/database/integration.test.mjs && node tests/database/schema.test.mjs",
     "typecheck": "pnpm -r typecheck",

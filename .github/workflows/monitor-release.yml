@@ -8,7 +8,7 @@ permissions:
   actions: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       channel: ${{ steps.release.outputs.channel }}
       commit: ${{ steps.release.outputs.commit }}
@@ -41,7 +41,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.22.1
+          node-version: 24.23.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm preflight && pnpm typecheck && pnpm test
@@ -50,7 +50,7 @@ jobs:
     concurrency:
       group: monitor-release-${{ needs.verify.outputs.channel }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: ${{ needs.verify.outputs.channel == 'beta' && 'preview' || 'production' }}
     timeout-minutes: 20
     steps:
@@ -61,7 +61,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.22.1
+          node-version: 24.23.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Download and revalidate release

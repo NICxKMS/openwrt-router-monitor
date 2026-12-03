@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import {afterEach,describe,it,expect,vi} from 'vitest';
+import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import V2DeviceExport from './V2DeviceExport';
+import {exportSections} from '../lib/v2-device-export';
+const mocks=vi.hoisted(()=>({rpc:vi.fn(),read:vi.fn()}));
+vi.mock('../lib/client',()=>({db:{schema:()=>({rpc:(name:string,args:unknown)=>{mocks.rpc(name,args);return {abortSignal:(signal:AbortSignal)=>mocks.read(args,signal)};}})}}));
+const id='00000000-0000-4000-8000-000000000001',snapshot={active_producer:'9007199254740993',state_revision:'7',revision:'9007199254740994',retention_epoch:'2'};
+const response=(a:Record<string,unknown>,extra:Record<string,unknown>={})=>({error:null,data:{device_id:id,section:a.p_section,snapshot,reset_required:false,observed_at:'2026-12-01T00:00:00Z',rows:[{rx_bytes:'18446744073709551615'}],has_more:false,next:null,...extra}});
+const btn=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
+const blob=vi.fn(),click=vi.fn(),revoke=vi.fn();
+function setup(){const onLock=vi.fn();const view=render(<V2DeviceExport id={id} disabled={false} onLock={onLock}/>);return {onLock,...view};}
+afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();vi.resetAllMocks();delete (window as any).showSaveFilePicker;});
+describe('retained export UI',()=>{
+ it('does not read eagerly and downloads bounded JSONL with clear saving status',async()=>{
+  vi.stubGlobal('URL',class extends URL{static createObjectURL=blob.mockReturnValue('blob:fixture');static revokeObjectURL=revoke;});
+  vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(click);
+  mocks.read.mockImplementation(async a=>response(a));
+  const {onLock}=setup();
+  expect(mocks.rpc).not.toHaveBeenCalled();
+  fireEvent.click(btn('Start retained data export'));
+  await screen.findByText(/verify that your browser saved it/);
+  expect(mocks.rpc).toHaveBeenCalledTimes(exportSections.length);
+  expect(blob).toHaveBeenCalledTimes(1);expect(click).toHaveBeenCalledTimes(1);
+  expect(onLock.mock.calls).toEqual([[true],[false]]);
+  expect(screen.getByText(/verify that your browser saved it/)).toBeTruthy();
+ });
+ it('cancels a held read and releases the lock without downloading',async()=>{
+  let signal:AbortSignal|undefined;
+  mocks.read.mockImplementation(async (_a,s:AbortSignal)=>{signal=s;return new Promise((_resolve,reject)=>s.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}));});
+  const {onLock}=setup();
+  fireEvent.click(btn('Start retained data export'));
+  await waitFor(()=>expect(signal).toBeDefined());
+  fireEvent.click(btn('Cancel export'));
+  await screen.findByText(/Export cancelled/);
+  expect(signal?.aborted).toBe(true);expect(mocks.rpc).toHaveBeenCalledTimes(1);expect(onLock.mock.calls).toEqual([[true],[false]]);
+ });
+ it('releases the lock on unmount during a held read',async()=>{
+  let signal:AbortSignal|undefined;
+  mocks.read.mockImplementation(async (_a,s:AbortSignal)=>{signal=s;return new Promise((_r,reject)=>s.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}));});
+  const {onLock,unmount}=setup();fireEvent.click(btn('Start retained data export'));
+  await waitFor(()=>expect(signal).toBeDefined());unmount();
+  expect(signal?.aborted).toBe(true);expect(onLock.mock.calls).toEqual([[true],[false]]);
+ });
+ it('treats file-picker dismissal as cancellation without starting a read',async()=>{
+  (window as any).showSaveFilePicker=vi.fn().mockRejectedValue(new DOMException('The operation was aborted','AbortError'));
+  const {onLock}=setup();fireEvent.click(btn('Stream retained data to file'));
+  await screen.findByText('Export cancelled. No new part was started.');
+  expect(screen.queryByRole('alert')).toBeNull();expect(mocks.rpc).not.toHaveBeenCalled();
+  expect(onLock.mock.calls).toEqual([[true],[false]]);
+ });
+ it('aborts an incomplete streamed file on snapshot reset',async()=>{
+  const writable={write:vi.fn().mockResolvedValue(undefined),close:vi.fn(),abort:vi.fn().mockResolvedValue(undefined)};
+  (window as any).showSaveFilePicker=vi.fn().mockResolvedValue({createWritable:vi.fn().mockResolvedValue(writable)});
+  mocks.read.mockImplementation(async a=>response(a,{reset_required:true}));
+  const {onLock}=setup();fireEvent.click(btn('Stream retained data to file'));
+  await screen.findByText(/Telemetry changed during export/);
+  expect(writable.abort).toHaveBeenCalledTimes(1);expect(writable.close).not.toHaveBeenCalled();
+  expect(onLock.mock.calls).toEqual([[true],[false]]);
+ });
+});

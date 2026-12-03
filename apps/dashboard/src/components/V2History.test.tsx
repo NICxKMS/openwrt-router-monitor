@@ -46,3 +46,12 @@ it('measures only comparable retained monotonic observations, not receipt times 
  expect(observedSpacing([row(30000),row(0),row(10000),row(10000),row(20000,1,'1',3),row(31000,2),row(50000,2,'2'),row(60000,2,'2',2)])).toEqual({pairs:3,min:10,median:10,max:20});
  expect(observedSpacing([row(0),row(1000,2),row(2000,1,'2'),row(500,1,'1',3)])).toBeNull();
 });
+
+it('rich tiers preserve independent numeric fields, missing and zero without inventing raw gauges',()=>{
+ const row={bucket:'2026-12-01',mean:-70,secondary_mean:0,cpu_interval_mean:100};
+ expect(historyScalar(row,'wifi','primary')).toBe(-70);
+ expect(historyScalar(row,'wifi','secondary')).toBe(0);
+ expect(historyScalar(row,'wifi','weighted')).toBeNull();
+ expect(historyScalar({bucket:'2026-12-01',mean:null,secondary_mean:0},'wifi','primary')).toBeNull();
+ expect(historyScalar({values:{rx_bytes_delta:'20'}},'wifi','primary')).toBeNull();
+});

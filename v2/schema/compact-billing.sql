@@ -328,6 +328,7 @@ create table monitor_v2.billing_policies (
  timezone text not null check(length(timezone) between 1 and 128),
  effective_at timestamptz not null,
  quota_gb integer check(quota_gb between 1 and 100000),
+ scope text not null default 'combined' check(scope in ('combined','wan','usbwan')),
  primary key(device_id,revision)
 );
 alter table monitor_v2.billing_policies enable row level security;
@@ -339,11 +340,12 @@ create policy billing_policy_owner on monitor_v2.billing_policies for select to 
 
 -- Owner management gateway must authenticate the owner before calling this
 -- service-only function. A caller-supplied owner ID is not a credential.
-create function monitor_v2.set_billing_policy(p_owner uuid,p_device uuid,p_expected bigint,p_day integer,p_zone text,p_quota_gb integer default null) returns jsonb
+create function monitor_v2.set_billing_policy(p_owner uuid,p_device uuid,p_expected bigint,p_day integer,p_zone text,p_quota_gb integer default null,p_scope text default 'combined') returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare previous monitor_v2.billing_policies%rowtype; rev bigint; effective timestamptz:=statement_timestamp();
+declare previous monitor_v2.billing_policies%rowtype; rev bigint; next_rev bigint; effective timestamptz;
 begin
- if p_day is null or p_day not between 1 and 31 or p_expected is null or p_expected<0
+ if p_scope is null or p_scope not in ('combined','wan','usbwan')
+ or p_day is null or p_day not between 1 and 31 or p_expected is null or p_expected<0
  or (p_quota_gb is not null and p_quota_gb not between 1 and 100000)
  or p_zone is null or length(p_zone)>128 or not exists(select 1 from pg_timezone_names where name=p_zone)
  then raise exception 'invalid billing policy' using errcode='22023';end if;
@@ -351,17 +353,22 @@ begin
  perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
  where d.id=p_device and d.owner_id=p_owner for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
- select * into previous from monitor_v2.billing_policies where device_id=p_device order by revision desc limit 1;
+ -- The device-wide revision namespace keeps historical cursors unambiguous
+ -- while compare-and-swap fences the selected scope (or inherited default).
+ select * into previous from monitor_v2.billing_policies where device_id=p_device
+ and scope in (p_scope,'combined') order by (scope=p_scope) desc,revision desc limit 1;
  rev:=coalesce(previous.revision,0);
  if rev<>p_expected then raise exception 'billing policy revision conflict' using errcode='40001';end if;
- if previous.start_day=p_day and previous.timezone=p_zone and previous.quota_gb is not distinct from p_quota_gb then
-  return jsonb_build_object('revision',rev::text,'start_day',p_day,'timezone',p_zone,'effective_at',previous.effective_at);
+ if previous.scope=p_scope and previous.start_day=p_day and previous.timezone=p_zone and previous.quota_gb is not distinct from p_quota_gb then
+  return jsonb_build_object('revision',rev::text,'scope',p_scope,'start_day',p_day,'timezone',p_zone,'effective_at',previous.effective_at);
  end if;
- insert into monitor_v2.billing_policies values(p_device,rev+1,p_day,p_zone,effective,p_quota_gb);
- return jsonb_build_object('revision',(rev+1)::text,'start_day',p_day,'timezone',p_zone,'effective_at',effective);
+ select coalesce(max(revision),0)+1 into next_rev from monitor_v2.billing_policies where device_id=p_device;
+ effective:=clock_timestamp();
+ insert into monitor_v2.billing_policies values(p_device,next_rev,p_day,p_zone,effective,p_quota_gb,p_scope);
+ return jsonb_build_object('revision',next_rev::text,'scope',p_scope,'start_day',p_day,'timezone',p_zone,'effective_at',effective);
 end $$;
-revoke execute on function monitor_v2.set_billing_policy(uuid,uuid,bigint,integer,text,integer) from public,anon,authenticated;
-grant execute on function monitor_v2.set_billing_policy(uuid,uuid,bigint,integer,text,integer) to service_role;
+revoke execute on function monitor_v2.set_billing_policy(uuid,uuid,bigint,integer,text,integer,text) from public,anon,authenticated;
+grant execute on function monitor_v2.set_billing_policy(uuid,uuid,bigint,integer,text,integer,text) to service_role;
 
 -- Construct boundaries in local civil dates, clamping separately each
 -- month. Never add a fixed 30-day interval to the previous boundary.
@@ -401,18 +408,20 @@ create function monitor_v2.monthly_usage_summary(p_device uuid,p_mode text,p_ref
 language plpgsql stable security invoker set search_path=pg_catalog as $$
 declare policy monitor_v2.billing_policies%rowtype; bounds jsonb; start_at timestamptz; end_at timestamptz; previous_at timestamptz;
 begin
+ if p_scope is null or p_scope not in ('combined','wan','usbwan') then raise exception 'invalid traffic scope' using errcode='22023';end if;
  if p_mode is null or p_mode not in ('calendar_month','billing_cycle') then raise exception 'invalid monthly usage mode' using errcode='22023';end if;
  if p_reference is null or not isfinite(p_reference) or (p_revision is not null and p_revision<0)
  then raise exception 'invalid billing reference' using errcode='22023';end if;
  if not exists(select 1 from monitor_v2.devices where id=p_device) then raise exception 'device not owned' using errcode='42501';end if;
  select * into policy from monitor_v2.billing_policies where device_id=p_device
+ and scope in (p_scope,'combined')
  and (case when p_revision is null then effective_at<=p_reference else revision=p_revision end)
- order by revision desc limit 1;
+ order by (scope=p_scope) desc,revision desc limit 1;
  if p_revision>0 and not found then raise exception 'unknown billing revision' using errcode='22023';end if;
  bounds:=monitor_v2.billing_bounds(p_reference,case when p_mode='calendar_month' then 1 else coalesce(policy.start_day,1) end,coalesce(policy.timezone,'Asia/Kolkata'));
  start_at:=(bounds->>'start_at')::timestamptz;end_at:=(bounds->>'end_at')::timestamptz;
  previous_at:=(bounds->>'previous_start_at')::timestamptz;
- return bounds||jsonb_build_object('mode',p_mode,'scope',p_scope,'billing_start_day',coalesce(policy.start_day,1),'quota_gb',policy.quota_gb,'policy_revision',coalesce(policy.revision,0)::text,'policy_effective_at',policy.effective_at,
+ return bounds||jsonb_build_object('mode',p_mode,'scope',p_scope,'billing_start_day',coalesce(policy.start_day,1),'quota_gb',case when policy.scope=p_scope then policy.quota_gb else null end,'policy_scope',coalesce(policy.scope,'combined'),'policy_revision',coalesce(policy.revision,0)::text,'policy_effective_at',policy.effective_at,
   'reference',p_reference,'computed_at',statement_timestamp(),
   'current',monitor_v2.traffic_summary(p_device,start_at,end_at,p_scope),
   'previous',monitor_v2.traffic_summary(p_device,previous_at,start_at,p_scope));

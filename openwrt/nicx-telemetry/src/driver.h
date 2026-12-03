@@ -1,0 +1,45 @@
+#ifndef NICX_DRIVER_H
+#define NICX_DRIVER_H
+#include "loop.h"
+#include "child.h"
+#include "health.h"
+#include "readers.h"
+#include "governor.h"
+
+#define NV_CORE_MASK ((1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<11)|(1u<<15)|(1u<<16))
+/* Borrowed fixed read-only descriptors and trusted local configuration.
+ * helper is a native executable; no remote-controlled executable/argv. */
+struct nv_driver_sources {
+    int proc,zone,netfilter,overlay,tmp;
+    const char *clock_proof,*helper,*ubus_socket,*net_class;
+    struct nv_offload offload;
+    bool adaptive_sampling;
+};
+struct nv_driver {
+    struct nv_runtime *r;
+    struct nv_spool *q;
+    struct nv_loop loop;
+    struct nv_child traffic_child,slow_child;
+    struct nv_driver_sources src;
+    struct nv_cpu_snapshot cpu;
+    struct nv_links traffic;
+    struct nv_clock traffic_clock;
+    struct nv_pressure pressure;
+    bool have_cpu,have_traffic,have_clock,have_pressure,cpu_valid;
+    struct nv_governor governor;
+    double cpu_busy;
+    uint64_t cpu_ms;
+    char session[37];
+    uint32_t traffic_publish,slow_publish;
+    char scratch[NV_PROC_SCRATCH_MAX],wire[16385];
+};
+/* Refuse unsupported enabled streams instead of silently dropping them.
+ * This core driver is not yet the complete production daemon. */
+bool nv_driver_init(struct nv_driver *d,struct nv_runtime *r,struct nv_spool *q,
+    const struct nv_driver_sources *sources);
+bool nv_driver_reload(struct nv_driver *d,const struct nv_policy p[NV_PERIODIC_COUNT],struct nv_offload offload);
+/* Caller can invoke for heartbeat/send pacing; leaves an existing body
+ * unchanged. Does not send network requests. */
+bool nv_driver_seal(struct nv_driver *d,bool heartbeat,unsigned limit);
+bool nv_driver_destroy(struct nv_driver *d);
+#endif

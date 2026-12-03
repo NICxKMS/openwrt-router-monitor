@@ -11,7 +11,6 @@ Do not deploy intermediate layers or apply their experimental schema.
 This checkpoint is an isolated implementation, not a deployable V2 runtime.
 The experimental Worker gateway is implemented but disabled by default.
 The experimental procd router runtime and separate V2 dashboard workspace are opt-in; no existing deployment or live migration invokes V2.
-For continuation, read the [handoff](../docs/v2-handoff.md), [final plan](../docs/v2-final-plan.md), [living progress report](../docs/v2-progress.md) and [remaining objectives](../docs/v2-remaining-objectives.md). The progress resume header and objective register supersede historical checkpoint wording in this README.
 
 ## Selected compact candidate
 
@@ -27,8 +26,10 @@ not additional migrations.
 The traffic ledger separates short-lived overlap guards from exact
 quarter-hour totals, boundary-crossing intervals and clock-unallocated
 bytes. monthly_usage_summary accepts calendar_month or billing_cycle,
-with a shared timezone and revisioned custom day (1–31, clamped per
-month). Selection does not mutate the ledger or policy. Current/previous
+with a revisioned custom day (1–31, clamped per month) and timezone.
+WAN and USB WAN may independently override the combined default calendar
+and quota, without rewriting byte ledgers. Inherited combined quotas are
+not applied to individual uplinks. Selection does not mutate the ledger or policy. Current/previous
 periods return retained observations, not historical as-of snapshots.
 The isolated fallback timezone is Asia/Kolkata; the first valid router timezone seeds the policy if no owner settings exist. The owner can configure timezone, start day and optional quota. ISP quota/reset remains tied
 to billing-cycle view.
@@ -47,14 +48,13 @@ coalesced publication previews. The experimental BusyBox agent uses a registry-p
 
 ## Validation
 
-See the current progress report for test counts and validation. Typecheck passed. Previous one-day
+See ../docs/verification.md and ../benchmarks/README.md for reproducible verification and benchmark evidence. Typecheck passed. Previous one-day
 compact benchmark (before the latest live and calendar rollup changes)
 processed 56,016 observations in 1,440 requests, 32.40 MB allocated.
 Do not extrapolate that as a validated complete lifecycle budget.
 Rebenchmark the complete candidate before selecting final schema.
 
-See docs/v2-progress.md for implementation status, known limitations,
-benchmark evidence and the remaining release gates. Native PostgreSQL 18.6 lock-race tests pass; hosted PostgREST concurrency,
+See ../docs/limitations.md and ../docs/verification.md for release limitations and verification. Native PostgreSQL 18.6 lock-race tests pass; hosted PostgREST concurrency,
 provider advisors/API exposure, firmware-matched packages,
 private migration/restore rehearsal and approved Beta soak are still
 required. Do not apply these SQL files to a hosted environment or delete
@@ -65,7 +65,7 @@ Current structural metadata is pinned by latest-per-kind references, and
 maintenance separately caps routine logs (8,000), critical logs (2,000)
 and diagnostics (50) per device. WAN overlap guards contain only coalesced
 monotonic coverage ranges; byte totals remain in the authoritative ledger.
-See the progress report for measured storage and release limitations.
+See ../benchmarks/README.md for measured storage and ../docs/limitations.md for release limitations.
 
 
 Daily admission uses separate charged-JSON pools (64 MiB ordinary, 24 MiB
@@ -74,7 +74,7 @@ or stale measurement sheds ordinary observations explicitly; at 320 MiB
 new batches retry. Exact replays remain available. The existing Worker
 cron invokes one bounded V2 maintenance cycle only when EXPERIMENTAL_V2=1.
 These are provisional pressure safeguards, not guaranteed physical project
-limits; see docs/v2-progress.md for limitations and benchmark results.
+limits; see ../docs/limitations.md and ../benchmarks/README.md.
 
 Experimental diagnostic lifecycle: owner creates one bounded job at a
 time; active producer claims it and submits a matching snapshot before
@@ -112,13 +112,13 @@ fenced before smaller resealing is permitted. No timeout is proof of noncommit.
 Confirmed noncommitted singleton rejection records explicit loss; three
 consecutive isolations pause transport for review. Auth rejection pauses
 transport until restart. Recovery fences retain nine days, maximum 256 per device.
-See the progress report for limitations and release gates.
+See ../docs/limitations.md for limitations and release gates.
 
 Registration requires a fresh server challenge and compare-and-set confirmation.
 Update the experimental router and Worker together; old V2 agents cannot
 register with this contract. Diagnostic status includes terminal capture and
 capacity failures; history uses bounded revision deltas for complete ranges.
-See docs/v2-progress.md for remaining trust and resource validation gates.
+Hosted trust and resource validation remain separate release gates.
 
 
 ### Native PostgreSQL concurrency (disposable cluster)
@@ -128,7 +128,7 @@ as a non-root user. No Docker, provider connection, system service, or
 database URL is required.
 
 ```sh
-NICX_PG_BIN=/usr/lib/postgresql/18/bin pnpm test:v2:postgres
+NICX_PG_BIN=/usr/lib/postgresql/17/bin pnpm test:v2:postgres
 ```
 
 For relocated distro binaries also set NICX_PG_SHARE to the matching

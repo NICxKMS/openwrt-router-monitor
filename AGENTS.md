@@ -39,6 +39,10 @@ Monitoring owns agent, LuCI, dashboard, API, database and monitoring release too
 - After a merge, verify the remote merge result and integration branch. Inspect each dependent PR: confirm the parent work is integrated, retarget to the appropriate base if necessary, compare the remaining diff and rerun relevant checks. Preserve any needed branches, commits, discussions and recovery assets. Delete branches only with authorization and after confirming no open PR or recovery process needs them.
 - At handoff, report current PR links, head/base revisions, draft or merge status, required checks, unresolved reviews, dependencies, blockers and next maintainer actions. Be concise; do not invent completed checks or impose unnecessary process on small changes.
 
+## Local working records
+
+Keep private planning, task allocation, progress logs, handoff notes and agent activity outside tracked Git content. Read and follow any local-only instructions when present. Do not force-add ignored working records or quote them in pull requests. Commit product documentation, source, tests, and tracked repository configuration and guidance; never commit private working records.
+
 ## Architecture and conventions
 - pnpm workspace; React/Vite dashboard, Hono Worker, shared Zod wire schema, PostgreSQL migrations, BusyBox ash agent and LuCI packages.
 - No inbound router access, remote shell, direct database credentials on routers, sample data in production, or disabled TLS checks.

@@ -133,3 +133,24 @@ it('refuses a mismatched mode rather than displaying or exporting another period
  await screen.findByText('Unexpected usage mode or traffic ledger scope');
  expect(screen.queryByRole('button',{name:'Export usage JSON'})).toBeNull();
 });
+
+it('edits only the selected uplink, clears old navigation on switching and shows its own quota',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  if(path.endsWith('/billing-policy'))return {revision:'4'};
+  const scope=new URLSearchParams(path.split('?')[1]).get('scope')??'combined';
+  return {...summary('billing_cycle'),scope,policy_scope:scope,policy_revision:scope==='usbwan'?'3':'1',billing_start_day:scope==='usbwan'?25:8,quota_gb:scope==='usbwan'?75:250};
+ });
+ localStorage.setItem('nicx-v2-usage:'+device,'billing_cycle');
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ await screen.findByText('ISP quota: 250 GB');
+ fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
+ await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('revision=1'));
+ fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ await screen.findByText('ISP quota: 75 GB');
+ expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('reference=');
+ expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('revision=');
+ fireEvent.click(await screen.findByRole('button',{name:'Edit billing settings'}));
+ fireEvent.change(screen.getByLabelText('Billing start day'),{target:{value:'26'}});
+ fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+ await waitFor(()=>expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/'+device+'/billing-policy',{expected_revision:'3',scope:'usbwan',start_day:26,timezone:'Asia/Kolkata',quota_gb:75},'PUT'));
+});

@@ -5,12 +5,13 @@ import { applySupabaseAuth, Database, type Env, type Fetcher } from './db';
 import { ApiError, bearer, deviceToken, issueToken, readJson, sha256 } from './security';
 import { packDatabaseBatch } from './storage-wire';
 import { v2Routes } from './v2';
+import type { NotificationTransport } from './v2-notifications';
 
 const nameSchema=z.string().trim().min(1).max(80);
 const idSchema=z.uuid();
 function parse<T>(schema:z.ZodType<T>,value:unknown):T{const result=schema.safeParse(value);if(!result.success)throw new ApiError(400,'validation_failed');return result.data;}
 
-export function createApp(fetcher:Fetcher=fetch){
+export function createApp(fetcher:Fetcher=fetch, notificationTransport?:NotificationTransport){
   const app=new Hono<{Bindings:Env}>();
   app.use('/api/*',async(c,next)=>{
     const origin=c.req.header('Origin');
@@ -160,7 +161,7 @@ export function createApp(fetcher:Fetcher=fetch){
     return c.json({object_path});
   });
 
-  app.route('/api/v2',v2Routes(fetcher));
+  app.route('/api/v2',v2Routes(fetcher,notificationTransport));
   app.all('/api/*',()=>{throw new ApiError(404,'not_found');});
   app.onError((error,c)=>{
     const known=error instanceof ApiError?error:new ApiError(500,'internal_error');

@@ -14,7 +14,15 @@ type Row={producer_key?:string;seq?:number;policy_revision?:number;source_ms?:nu
 type Cursor={at:string;producer:string;seq:number};
 type Result={reset_required:boolean;revision:string;retention_epoch:string;has_more?:boolean;cursor?:Cursor|null;rows?:Row[];range_truncated?:boolean;retention_floor?:string};
 const metricLabels:Record<string,string>={cpu:'CPU',memory:'Memory',temperature:'Temperature',traffic:'WAN traffic',pressure:'Memory pressure & softnet',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health',structural:'Configuration and inventory'};
-const chartStreams=new Set(['cpu','memory','temperature','traffic']);
+type RichDefinition={primary:{label:string;unit:string};secondary:{label:string;unit:string};description:string};
+const richMetrics:Record<string,RichDefinition>={
+ pressure:{primary:{label:'Memory PSI some avg10',unit:'%'},secondary:{label:'Memory PSI full avg10',unit:'%'},description:'Reported Linux 10-second pressure averages; the history mean averages observations, not stalled wall-time.'},
+ connectivity:{primary:{label:'Successful IPv4 probe latency',unit:'ms'},secondary:{label:'Observed IPv4 reachability',unit:'%'},description:'Share of available probe outcomes that reported success, not measured Internet uptime. Latency uses successful reported values only.'},
+ wifi:{primary:{label:'Weakest reported radio mean signal',unit:'dBm'},secondary:{label:'Highest reported channel busy interval',unit:'%'},description:'Extrema across reported radio measurements within each observation; not per-client history or exhaustive radio coverage.'},
+ sqm:{primary:{label:'Highest reported CAKE tin peak delay',unit:'ms'},secondary:{label:'Highest reported CAKE tin average delay',unit:'ms'},description:'Maximum reported value across observed CAKE queues within each observation; not WAN latency or exhaustive queue coverage.'},
+ conntrack:{primary:{label:'Tracked connections',unit:'connections'},secondary:{label:'Reported capacity utilization',unit:'%'},description:'Count and limit reported together; utilization can exceed 100% if the limit falls below existing connections.'}
+};
+const chartStreams=new Set(['cpu','memory','temperature','traffic',...Object.keys(richMetrics)]);
 const statuses=['','Valid','Partial','Unavailable','Unsupported','Skipped'];
 const labels:Record<Tier,string>={raw:'Full resolution',hour:'Hourly',day:'Daily',week:'Weekly',month:'Monthly',year:'Yearly'};
 const durations={raw:3600000,hour:3600000,day:86400000,week:604800000};
@@ -43,6 +51,11 @@ export function historyRange(tier:Tier,now=new Date(),offset=0){
 type ChartMetric='primary'|'secondary'|'weighted';
 export function historyScalar(r:Row,stream:string,metric:ChartMetric){
  const value=r.values;
+ if(richMetrics[stream]){
+  if(!r.bucket||metric==='weighted')return null;
+  const v=metric==='secondary'?r.secondary_mean:r.mean;
+  return typeof v==='number'&&Number.isFinite(v)?v:null;
+ }
  if(r.bucket){
   if(stream==='traffic'){const x=metric==='secondary'?r.tx_bytes:r.rx_bytes;return x==null?null:Number(x);}
   return metric==='weighted'?r.cpu_interval_mean??null:metric==='secondary'?r.secondary_mean??null:r.mean??null;
@@ -54,6 +67,7 @@ export function historyScalar(r:Row,stream:string,metric:ChartMetric){
   return typeof available==='number'?available:null;
  }
  if(stream==='temperature')return typeof value?.temp_c==='number'?value.temp_c:null;
+ if(stream!=='traffic')return null;
  const x=metric==='secondary'?value?.tx_bytes_delta:value?.rx_bytes_delta;return typeof x==='string'?Number(x):null;
 }
 const fmt=(v:unknown)=>v==null?'—':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):String(v);
@@ -83,18 +97,30 @@ function CadenceObservation({rows}:{rows:Row[]}){
 function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric}){
  const points=rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v));
  if(!points.length)return <p>No numeric observations for this page.</p>;
- const actualMax=Math.max(...points.map(p=>p.v!)),actualMin=Math.min(...points.map(p=>p.v!)),max=Math.max(actualMax,0),min=Math.min(actualMin,0),width=700,height=210;
+ const actualMax=Math.max(...points.map(p=>p.v!)),actualMin=Math.min(...points.map(p=>p.v!)),width=700,height=210;
+ const rich=richMetrics[stream];
+ const min=rich?actualMin:Math.min(actualMin,0),max=rich?actualMax:Math.max(actualMax,0);
+ const low=rich&&min===max?min-1:min,span=rich&&min===max?2:Math.max(max-min,1);
  const start=Date.parse(range.from),end=Date.parse(range.to);
- const unit=stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes';
+ const definition=rich?.[metric==='secondary'?'secondary':'primary'];
+ const unit=definition?.unit??(stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes');
  return <div><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
-  <svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+unit+' scatter chart'} aria-describedby="v2-chart-summary">
+  <svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+(definition?.label??unit)+' scatter chart'} aria-describedby="v2-chart-summary">
    {[0,1,2,3,4].map(i=><line key={i} x1="8" x2={width-8} y1={8+i*(height-16)/4} y2={8+i*(height-16)/4} stroke="currentColor" opacity=".12"/>)}
-   {points.map((p,i)=><circle key={i} cx={8+(p.t-start)/Math.max(end-start,1)*(width-16)} cy={height-8-(p.v!-min)/Math.max(max-min,1)*(height-16)} r="2.3" fill="var(--chart-primary)"><title>{formatV2Time(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
+   {points.map((p,i)=><circle key={i} cx={8+(p.t-start)/Math.max(end-start,1)*(width-16)} cy={height-8-(p.v!-low)/span*(height-16)} r="2.3" fill="var(--chart-primary)"><title>{formatV2Time(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
   </svg><p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></div>;
 }
 function Value({r,stream}:{r:Row;stream:string}){
  if(r.event)return <span>{fmt(r.event.severity)} · {fmt(r.event.service)} · {fmt(r.event.message)}{r.event.count!=null?' ×'+fmt(r.event.count):''}</span>;
  if(stream==='traffic')return <div>Rx {fmt(r.bucket?r.rx_bytes:r.values?.rx_bytes_delta)} B · Tx {fmt(r.bucket?r.tx_bytes:r.values?.tx_bytes_delta)} B{r.bucket&&<p className="small muted">Rx {fmt(r.rx_count)} · Tx {fmt(r.tx_count)} reported intervals; Rx {fmt(r.rx_reported_interval_ms)} ms · Tx {fmt(r.tx_reported_interval_ms)} ms summed intervals (not wall coverage).</p>}</div>;
+ const rich=richMetrics[stream];
+ if(rich&&r.bucket)return <div className="stack">{(['primary','secondary'] as const).map(k=>{
+  const spec=rich[k],value=historyScalar(r,stream,k);
+  const count=k==='primary'?r.count:r.secondary_count;
+  const lo=k==='primary'?r.min:r.secondary_min,hi=k==='primary'?r.max:r.secondary_max;
+  return <div key={k}><strong>{spec.label}</strong>: {value===null?'Not reported':'Mean '+fmt(value)+' '+spec.unit}
+   <div className="small muted">{value!==null&&<>Min {fmt(lo)} · max {fmt(hi)} {spec.unit} · </>}{fmt(count)} / {fmt(r.sample_count)} accepted observations with numeric value</div></div>;
+ })}<div className="small muted">{fmt(r.valid_status_count)} / {fmt(r.sample_count)} observations marked valid (partial may report individual fields).</div></div>;
  if(r.bucket)return <div>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)} · {fmt(r.count)}/{fmt(r.sample_count)} numeric values
  {stream==='cpu'&&<p className="small muted">Interval-weighted CPU: {fmt(r.cpu_interval_mean)} % · {fmt(r.cpu_window_ms)} ms summed windows. Load 1 mean: {fmt(r.secondary_mean)} ({fmt(r.secondary_count)} numeric values).</p>}
  {stream==='memory'&&<p className="small muted">Used-memory sample mean: {fmt(r.secondary_mean)} % ({fmt(r.secondary_count)} numeric values).</p>}
@@ -165,25 +191,26 @@ export default function V2History({id,events=false,refreshBucket=0}:{id:string;e
   <div className="two-col">
    <label>{events?'Event stream':'Metric'} <select aria-label={events?'Event stream':'Metric'} value={stream} onChange={e=>{setStream(e.target.value);setChartMetric('primary');if(!chartStreams.has(e.target.value)){setTier('raw');setOffset(0);}reset();}}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
    {!events&&chartStreams.has(stream)&&<label>Resolution <select value={tier} onChange={e=>{setTier(e.target.value as Tier);setChartMetric('primary');setOffset(0);reset();}}>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
-   {!events&&['cpu','memory','traffic'].includes(stream)&&<label>Chart metric <select value={chartMetric} onChange={e=>setChartMetric(e.target.value as ChartMetric)}>
-    <option value="primary">{stream==='cpu'?(tier==='raw'?'CPU utilization':'CPU sample mean'):stream==='memory'?'Available memory':'Download bytes'}</option>
-    <option value="secondary">{stream==='cpu'?'Load average (1 min)':stream==='memory'?'Used memory (%)':'Upload bytes'}</option>
+   {!events&&(['cpu','memory','traffic'].includes(stream)||!!richMetrics[stream]&&tier!=='raw')&&<label>Chart metric <select value={chartMetric} onChange={e=>setChartMetric(e.target.value as ChartMetric)}>
+    <option value="primary">{richMetrics[stream]?.primary.label??(stream==='cpu'?(tier==='raw'?'CPU utilization':'CPU sample mean'):stream==='memory'?'Available memory':'Download bytes')}</option>
+    <option value="secondary">{richMetrics[stream]?.secondary.label??(stream==='cpu'?'Load average (1 min)':stream==='memory'?'Used memory (%)':'Upload bytes')}</option>
     {stream==='cpu'&&tier!=='raw'&&<option value="weighted">Interval-weighted CPU</option>}
    </select></label>}
   </div>
+  {!events&&richMetrics[stream]&&<p className="small muted">{richMetrics[stream].description} Raw details remain available on demand. Summaries begin when aggregation was enabled. Counts describe accepted observations, not scheduled slots.</p>}
   {!events&&!chartStreams.has(stream)&&<p className="small muted">This collector retains full observations only; older summaries are not yet available for this family.</p>}
   <p>{formatV2Time(range.from)} → {formatV2Time(range.to)} (end exclusive)</p>
   <div role="group" aria-label="History range"><Button onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
   {events&&<Button aria-pressed={searchMode} onClick={()=>{setSearchMode(v=>!v);reset();}}>{searchMode?'Browse event pages':'Search retained range'}</Button>}
   {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={reset}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
-   {!events&&chartStreams.has(stream)&&<Plot rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
+   {!events&&chartStreams.has(stream)&&(!richMetrics[stream]||tier!=='raw')&&<Plot rows={result?.rows??EMPTY_ROWS} stream={stream} range={range} metric={chartMetric}/>}
    {!events&&tier==='raw'&&stream!=='structural'&&<CadenceObservation rows={result?.rows??EMPTY_ROWS}/>}
    <HistoryTable rows={result?.rows??EMPTY_ROWS} id={id} stream={stream} events={events} tier={tier} opened={opened} setOpened={setOpened}/>
    <p className="small muted">{result?.rows?.length??0} records on this page · revision {result?.revision??'—'}</p>
    <div role="group" aria-label="Export selected history page">{(['csv','json'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.loading||query.refreshing||!!query.error||!!query.refreshError||!result?.rows?.length} onClick={()=>{try{
     if(!result?.rows?.length)return;
-    downloadV2Export({device:id,kind:stream+'-'+tier,timezone:'UTC',metadata:{stream,resolution:tier,range,revision:result.revision,retention_epoch:result.retention_epoch,retention_floor:result.retention_floor??null,range_truncated:result.range_truncated??null,has_more:result.has_more??null,scope:'displayed page only; rich details exported individually',units:{cpu_pct:'percent',load1:'load average',mem_total_kb:'KiB',mem_available_kb:'KiB',memory_secondary:'used memory percent',cpu_secondary:'1-minute load average',temp_c:'degrees C',traffic:'bytes',intervals:'milliseconds'}}},result.rows,format);setExportError('');
+    downloadV2Export({device:id,kind:stream+'-'+tier,timezone:'UTC',metadata:{stream,resolution:tier,range,revision:result.revision,retention_epoch:result.retention_epoch,retention_floor:result.retention_floor??null,range_truncated:result.range_truncated??null,has_more:result.has_more??null,scope:'displayed page only; rich details exported individually',rich_metric_definition:richMetrics[stream]??null,units:{cpu_pct:'percent',load1:'load average',mem_total_kb:'KiB',mem_available_kb:'KiB',memory_secondary:'used memory percent',cpu_secondary:'1-minute load average',temp_c:'degrees C',traffic:'bytes',intervals:'milliseconds'}}},result.rows,format);setExportError('');
    }catch(e){setExportError(actionError(e));}}}>Export page {format.toUpperCase()}</Button>)}</div>
    <p className="small muted">Exports contain this page, UTC timestamps and reported quality, not the whole retained database. CSV cells carry JSON values to preserve exact counters and distinguish missing fields.</p>
    {exportError&&<p role="alert">{exportError}</p>}

@@ -1,0 +1,44 @@
+#define _GNU_SOURCE
+#include "pressure.h"
+#include "discovery.h"
+#include "child.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <unistd.h>
+
+_Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
+_Static_assert(sizeof(struct nv_link_reply)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
+static bool reply(const void *p,size_t len){
+    const char *s=p;
+    while(len){
+        ssize_t n=write(STDOUT_FILENO,s,len);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return false;
+        s+=n;len-=(size_t)n;
+    }
+    return true;
+}
+static int directory(const char *p){return open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);}
+int main(int argc,char **argv){
+    if(argc==2&&!strcmp(argv[1],"pressure")){
+        int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");
+        static char scratch[NV_PROC_SCRATCH_MAX];
+        struct nv_pressure result={0};
+        bool ok=nv_capture_pressure(proc,psi,net,block,scratch,sizeof scratch,&result);
+        if(proc>=0)close(proc);
+        if(psi>=0)close(psi);
+        if(net>=0)close(net);
+        if(block>=0)close(block);
+        return ok&&reply(&result,sizeof result)?0:1;
+    }
+#ifndef NV_CAPTURE_NO_UBUS
+    if(argc==6&&!strcmp(argv[1],"traffic")){
+        int fd=directory(argv[3]);struct nv_link_reply links={0};
+        bool ok=nv_discover_links_timed(argv[2],fd,*argv[4]?argv[4]:NULL,argv[5],&links);
+        if(fd>=0)close(fd);
+        return ok&&reply(&links,sizeof links)?0:1;
+    }
+#endif
+    return 2;
+}

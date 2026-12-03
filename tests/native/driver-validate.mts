@@ -1,0 +1,25 @@
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {batchV2Schema} from '../../packages/shared/src/v2/wire';
+import {agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
+const batch=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));
+if(process.argv.includes('--traffic')){
+  assert.equal(batch.items.length,1);
+  const item=batch.items[0];assert.equal(item.stream,'traffic');
+  assert.equal(item.values.rx_bytes_delta,'2');
+  assert(item.observed_at&&item.interval_start_ms!==null&&item.detail.clock_proof);
+  assert.equal(item.detail.clock_proof.start_epoch,item.detail.clock_proof.end_epoch);
+  console.log('PASS delayed second role sweep retains source-time evidence through real driver and shared schema');
+}else{
+assert.deepEqual(batch.items.map(i=>i.stream).sort(),['agent_health','conntrack','cpu','filesystem','memory','pressure','temperature']);
+assert(batch.items.every(i=>i.policy_revision===1));
+const mem=batch.items.find(i=>i.stream==='memory');
+assert.equal(mem.values.mem_available_kb,144192);
+const c=batch.items.find(i=>i.stream==='conntrack');
+assert.equal(c.detail.firewall.conntrack_count,0);
+assert.equal(c.detail.firewall.flow_offloading_hw,null);
+const temp=batch.items.find(i=>i.stream==='temperature');
+assert.equal(temp.values.temp_c,42);
+agentCoverageSchema.parse(batch.items.find(i=>i.stream==='agent_health').detail);
+console.log('PASS integrated core batch and health through shared schema');
+}

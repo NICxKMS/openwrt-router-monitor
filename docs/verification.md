@@ -90,7 +90,7 @@ Production dashboard built from ee0ebffcf1fae1784331187dae27133f794b11ee; Worker
 
 ### Experimental V2 native reliability — 2026-12-01
 
-Implementation commit 60e68ef: 174 native/host router tests, 247 application,
+Implementation commit e817ad8: 174 native/host router tests, 247 application,
 55 embedded V2 SQL tests, 11 real PostgreSQL 18.6 tests and two mocked V2
 browser walkthroughs passed. The native PostgreSQL harness asserts actual
 credential-row lock waits, and BusyBox tests terminate processes with
@@ -98,13 +98,12 @@ SIGKILL during selected/pending publication, initialization, receipt cleanup,
 privacy purge and quarantine. Both transaction orders of a resealed subset
 preserved exact WAN totals without duplicate byte accounting. Typecheck,
 default and V2 builds, Worker dry-run, preflight and diff checks passed.
-See docs/v2-progress.md for results and the reproducible command in
-v2/README.md. No V2 live deployment, hosted Data API test or physical
+See v2/README.md for reproducible commands. No V2 live deployment, hosted Data API test or physical
 router validation occurred in this pass.
 
 ### Experimental V2 data coverage — 2026-12-01
 
-Implementation 1323999: 179 native/host router, 253 application, 56
+Implementation a927e62: 179 native/host router, 253 application, 56
 embedded V2 database, 11 native PostgreSQL 18.6 and two mocked V2
 browser tests passed. Targeted suites overlap and are not counted twice.
 Actual SIGKILL tests verify rejected-receipt and fenced-discard counter
@@ -118,7 +117,7 @@ No V2 live deployment or router modification.
 
 ### V2 independent uplink accounting — 2026-12-01
 
-Implementation ebca0b4: 181 router, 256 application, 58 embedded database,
+Implementation 7c20ef4: 181 router, 256 application, 58 embedded database,
 12 native PostgreSQL 18.6 and two V2 browser tests passed (509 distinct
 executions; targeted subsets excluded). Typecheck, both builds, Worker
 dry run, preflight and diff checks passed. Fixtures cover disappearing,
@@ -133,7 +132,7 @@ performance guarantees. No live migration or router change occurred.
 
 ### V2 clock provenance — 2026-12-01
 
-Implementation 5290fbc: 185 router, 258 application, 59 embedded SQL,
+Implementation 903eacd: 185 router, 258 application, 59 embedded SQL,
 13 native PostgreSQL 18.6 and two mocked browser tests passed, excluding
 overlapping targeted suites (517 executions). Typecheck, both builds,
 Worker dry run, preflight and diff checks passed. Host fixtures verify
@@ -148,7 +147,7 @@ production migration, physical NTP validation or hosted acceptance.
 
 ### V2 unique wall-time coverage — 2026-12-01
 
-Implementation 0149ea5: 185 router, 261 application, 62 embedded SQL,
+Implementation 0c5bc09: 185 router, 261 application, 62 embedded SQL,
 14 native PostgreSQL 18.6 and two mocked browser tests passed (524
 distinct executions). Typecheck, both builds, Worker dry run, preflight
 and diff checks passed. Tests cover overlapping reported intervals,
@@ -161,7 +160,7 @@ Static 400-day three-scope benchmark: 115200 rows, empty coverage
 
 ### V2 collector quality — 2026-12-01
 
-Implementation dcf22c7: 187 router, 268 application, 62 embedded SQL,
+Implementation 9734f14: 187 router, 268 application, 62 embedded SQL,
 14 native PostgreSQL 18.6 and two mocked browser tests passed (533
 distinct executions). Typecheck, both builds, Worker dry run, preflight
 and diff checks passed. Native collector tests validate five actual

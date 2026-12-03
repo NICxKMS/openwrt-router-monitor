@@ -1,0 +1,428 @@
+#define _GNU_SOURCE
+#include "core-wire.h"
+#include "schedule.h"
+#include <json-c/json.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+/* Fixed, bounded schema. json-c owns serialization/escaping; every
+ * allocation and insertion is checked. No arbitrary detail objects. */
+struct builder {bool ok;};
+typedef struct json_object J;
+static J *object(struct builder *b){J *o=json_object_new_object();if(!o)b->ok=false;return o;}
+static J *array(struct builder *b){J *o=json_object_new_array();if(!o)b->ok=false;return o;}
+static void field(struct builder *b,J *o,const char *key,J *v,bool required){
+    if(!b->ok||!o||(required&&!v)||json_object_object_add(o,key,v)<0){
+        if(v)json_object_put(v);
+        b->ok=false;
+    }
+}
+static void append(struct builder *b,J *o,J *v){
+    if(!b->ok||!o||!v||json_object_array_add(o,v)<0){
+        if(v)json_object_put(v);
+        b->ok=false;
+    }
+}
+static void str(struct builder *b,J *o,const char *k,const char *v){
+    field(b,o,k,v?json_object_new_string(v):NULL,v!=NULL);
+}
+static void integer(struct builder *b,J *o,const char *k,bool present,uint64_t v){
+    if(present&&v>NV_JSON_INT_MAX){b->ok=false;return;}
+    field(b,o,k,present?json_object_new_uint64(v):NULL,present);
+}
+static void counter(struct builder *b,J *o,const char *k,bool present,uint64_t v){
+    if(!present){str(b,o,k,NULL);return;}
+    char text[21];int n=snprintf(text,sizeof text,"%" PRIu64,v);
+    if(n<1||(size_t)n>=sizeof text){b->ok=false;return;}
+    str(b,o,k,text);
+}
+// Fixed decimal, not exponent notation: JSONB spacing size is bounded
+// by the spaced serialization. Integer formatting is locale independent.
+static J *number(struct builder *b,double v){
+    if(!isfinite(v)||v< -100.0||v>(double)NV_JSON_INT_MAX){b->ok=false;return NULL;}
+    bool neg=v<0;double magnitude=neg?-v:v;
+    uint64_t rounded=(uint64_t)floor(magnitude*1000.0+0.5);
+    char text[40];
+    int n=snprintf(text,sizeof text,"%s%" PRIu64 ".%03" PRIu64,
+        neg&&rounded?"-":"",rounded/1000,rounded%1000);
+    if(n<1||(size_t)n>=sizeof text){b->ok=false;return NULL;}
+    J *j=json_object_new_double_s(v,text);if(!j)b->ok=false;return j;
+}
+static void num(struct builder *b,J *o,const char *k,bool present,double v){
+    field(b,o,k,present?number(b,v):NULL,present);
+}
+static bool clock_ok(const struct nv_clock *c,uint64_t source){
+    if(!c||c->source_ms!=source||strnlen(c->epoch,sizeof c->epoch)!=36||!nv_uuid(c->epoch)||c->sync_ms>source||
+       source-c->sync_ms>1800000||c->wall_s<=1735689600||c->wall_s>253402300799ULL||
+       strnlen(c->observed_at,sizeof c->observed_at)!=20)return false;
+    time_t seconds=(time_t)c->wall_s;struct tm utc;char iso[21];
+    return seconds>=0&&(uint64_t)seconds==c->wall_s&&gmtime_r(&seconds,&utc)&&
+        strftime(iso,sizeof iso,"%Y-%m-%dT%H:%M:%SZ",&utc)==20&&!strcmp(iso,c->observed_at);
+}
+static bool meta_ok(const struct nv_meta *m){
+    return m&&m->seq<=NV_JSON_INT_MAX&&m->revision&&m->revision<=NV_JSON_INT_MAX&&m->source_ms<=NV_SOURCE_TIME_MAX;
+}
+static J *base(struct builder *b,unsigned code,const struct nv_meta *m,
+    bool interval,uint64_t start,const char *status,bool wall){
+    if(!meta_ok(m)||(interval&&start>=m->source_ms)){b->ok=false;return NULL;}
+    J *o=object(b);
+    str(b,o,"stream",nv_stream(code)->name);
+    integer(b,o,"seq",true,m->seq);integer(b,o,"policy_revision",true,m->revision);
+    integer(b,o,"source_ms",true,m->source_ms);integer(b,o,"interval_start_ms",interval,start);
+    str(b,o,"observed_at",wall&&clock_ok(m->clock,m->source_ms)?m->clock->observed_at:NULL);
+    str(b,o,"status",status);return o;
+}
+enum wire_result { WIRE_ERROR, WIRE_OK, WIRE_SIZE };
+static enum wire_result finish(struct builder *b,J *o,unsigned code,char *out,size_t capacity,size_t *len){
+    enum wire_result result=WIRE_ERROR;
+    if(b->ok&&o&&out&&len){
+        size_t n;
+        const char *s=json_object_to_json_string_length(o,JSON_C_TO_STRING_SPACED,&n);
+        if(s&&n<=nv_stream(code)->max_bytes){
+            s=json_object_to_json_string_length(o,JSON_C_TO_STRING_PLAIN,&n);
+            if(s&&n<capacity){memcpy(out,s,n+1);*len=n;result=WIRE_OK;}
+            else if(s)result=WIRE_SIZE;
+        }else if(s)result=WIRE_SIZE;
+    }
+    if(o)json_object_put(o);
+    return result;
+}
+static J *omitted(struct builder *b){J *d=object(b);str(b,d,"detail_omitted","byte_budget");return d;}
+static const char *quality(bool a,bool b){return a&&b?"valid":a||b?"partial":"unavailable";}
+static enum wire_result cpu_one(const struct nv_meta *meta,const struct nv_cpu_snapshot *snap,
+    const struct nv_cpu_measurement *m,bool load_valid,double load,bool detail,
+    char *out,size_t capacity,size_t *len){
+    static const char *const modes[]={"user","nice","system","idle","iowait","irq","softirq","steal","guest","guest_nice"};
+    static const char *const scheduler[]={"ctxt","intr","softirq","procs_running","procs_blocked","processes"};
+    bool cpu=m&&m->aggregate.valid;
+    bool interval=m&&m->interval_valid;
+    struct builder b={.ok=true};
+    J *o=base(&b,1,meta,interval,interval?m->start_ms:0,
+        detail?quality(cpu,load_valid):cpu||load_valid?"partial":"unavailable",true);
+    J *values=object(&b);num(&b,values,"cpu_pct",cpu,cpu?m->aggregate.busy:0);
+    num(&b,values,"load1",load_valid,load);field(&b,o,"values",values,true);
+    if(detail&&m&&snap){
+        J *d=object(&b),*c=object(&b),*cores=object(&b),*cm=object(&b),*am=object(&b),*sched=object(&b);
+        num(&b,c,"cpu_pct",cpu,cpu?m->aggregate.busy:0);
+        if(cpu)for(size_t i=0;i<NV_CPU_MODES;i++)num(&b,am,modes[i],true,m->aggregate.modes[i]);
+        for(size_t i=0;i<m->reported_cores;i++){
+            char name[16];int n=snprintf(name,sizeof name,"cpu%" PRId32,m->cores[i].id);
+            if(n<1||(size_t)n>=sizeof name){b.ok=false;break;}
+            const struct nv_cpu_delta *v=&m->cores[i].value;
+            num(&b,cores,name,v->valid,v->busy);
+            if(v->valid){
+                J *a=array(&b);
+                for(size_t j=0;j<NV_CPU_MODES;j++)append(&b,a,number(&b,v->modes[j]));
+                field(&b,cm,name,a,true);
+            }
+        }
+        for(size_t i=0;i<NV_CPU_SCHEDULER;i++)if(snap->scheduler_present[i])counter(&b,sched,scheduler[i],true,snap->scheduler[i]);
+        field(&b,c,"cores",cores,true);field(&b,c,"modes",am,true);field(&b,c,"core_modes",cm,true);field(&b,c,"scheduler",sched,true);
+        num(&b,c,"window_s",interval,interval?(double)(meta->source_ms-m->start_ms)/1000.0:0);
+        integer(&b,c,"observed_cores",true,m->observed_cores);integer(&b,c,"core_limit",true,NV_CPU_REPORT_MAX);
+        field(&b,d,"cpu",c,true);field(&b,o,"detail",d,true);
+    }else if(!detail)field(&b,o,"detail",omitted(&b),true);
+    return finish(&b,o,1,out,capacity,len);
+}
+bool nv_wire_cpu(const struct nv_meta *meta,const struct nv_cpu_snapshot *snap,
+    const struct nv_cpu_measurement *m,bool load_valid,double load,char *out,size_t capacity,size_t *len){
+    if(!meta_ok(meta)||(load_valid&&(!isfinite(load)||load<0||load>(double)NV_JSON_INT_MAX))||
+       (!!snap!=!!m)||(m&&(m->end_ms!=meta->source_ms||snap->source_ms!=meta->source_ms||
+         m->reported_cores>NV_CPU_REPORT_MAX||m->observed_cores>64||
+         (m->interval_valid&&m->start_ms>=meta->source_ms)||(m->aggregate.valid&&!m->interval_valid))))return false;
+    if(m){
+        const struct nv_cpu_delta *d=&m->aggregate;
+        if(d->valid){
+            if(!isfinite(d->busy)||d->busy<0||d->busy>100)return false;
+            for(size_t i=0;i<NV_CPU_MODES;i++)if(!isfinite(d->modes[i])||d->modes[i]<0||d->modes[i]>100)return false;
+        }
+        for(size_t i=0;i<m->reported_cores;i++){
+            d=&m->cores[i].value;
+            if(m->cores[i].id<0||m->cores[i].id>999999)return false;
+            if(d->valid){
+                if(!m->interval_valid||!isfinite(d->busy)||d->busy<0||d->busy>100)return false;
+                for(size_t j=0;j<NV_CPU_MODES;j++)if(!isfinite(d->modes[j])||d->modes[j]<0||d->modes[j]>100)return false;
+            }
+        }
+    }
+    enum wire_result result=cpu_one(meta,snap,m,load_valid,load,true,out,capacity,len);
+    return result==WIRE_OK||(result==WIRE_SIZE&&cpu_one(meta,snap,m,load_valid,load,false,out,capacity,len)==WIRE_OK);
+}
+bool nv_wire_memory(const struct nv_meta *meta,const struct nv_memory *m,char *out,size_t capacity,size_t *len){
+    static const char *const keys[]={"mem_total_kb","mem_available_kb","mem_free_kb","cached_kb","slab_kb","sreclaimable_kb","sunreclaim_kb"};
+    if(!meta_ok(meta))return false;
+    bool total=m&&m->present[0]&&m->value[0]>0&&m->value[0]<=NV_JSON_INT_MAX;
+    bool avail=total&&m->present[1]&&m->value[1]<=m->value[0];
+    for(unsigned attempt=0;attempt<2;attempt++){
+        struct builder b={.ok=true};
+        J *o=base(&b,2,meta,false,0,attempt==0?quality(total,avail):total?"partial":"unavailable",true);
+        J *v=object(&b),*d=attempt?omitted(&b):object(&b);
+        integer(&b,v,keys[0],total,total?m->value[0]:0);integer(&b,v,keys[1],avail,avail?m->value[1]:0);
+        if(!attempt&&m){
+            integer(&b,d,keys[0],total,total?m->value[0]:0);integer(&b,d,keys[1],avail,avail?m->value[1]:0);
+            for(size_t i=2;i<NV_MEM_FIELDS;i++)if(m->present[i])integer(&b,d,keys[i],true,m->value[i]);
+        }
+        field(&b,o,"values",v,true);field(&b,o,"detail",d,true);
+        enum wire_result result=finish(&b,o,2,out,capacity,len);
+        if(result==WIRE_OK)return true;
+        if(result!=WIRE_SIZE)return false;
+    }
+    return false;
+}
+bool nv_wire_temperature(const struct nv_meta *meta,bool valid,double temp,char *out,size_t capacity,size_t *len){
+    if(!meta_ok(meta)||(valid&&(!isfinite(temp)||temp< -100||temp>200)))return false;
+    struct builder b={.ok=true};J *o=base(&b,5,meta,false,0,valid?"valid":"unavailable",true);
+    J *v=object(&b);num(&b,v,"temp_c",valid,temp);field(&b,o,"values",v,true);
+    return finish(&b,o,5,out,capacity,len)==WIRE_OK;
+}
+static bool interval_clock(const struct nv_meta *meta,const struct nv_traffic *t,const struct nv_clock *old){
+    const struct nv_clock *end=meta->clock;
+    if(!t->interval_valid||!clock_ok(old,t->start_ms)||!clock_ok(end,t->end_ms)||
+       strcmp(old->epoch,end->epoch)||old->sync_ms>end->sync_ms||end->wall_s<=old->wall_s)return false;
+    int64_t drift=((int64_t)end->wall_s-(int64_t)old->wall_s)*1000-(int64_t)(t->end_ms-t->start_ms);
+    return drift>=-2000&&drift<=2000;
+}
+static const char *role_name(enum nv_role r){
+    switch(r){case NV_WAN:return "wan";case NV_USBWAN:return "usbwan";case NV_LAN:return "lan";}
+    return NULL;
+}
+// Optional names are not needed for exact billing. Exclude address-like
+// names conservatively at source; do not send them for Worker redaction.
+static bool publish_name(const char *s){
+    if(!s||!*s||strlen(s)>15||strchr(s,':')||!strcmp(s,".")||!strcmp(s,".."))return false;
+    if(strcasestr(s,"sb_secret_")||strstr(s,"eyJ"))return false;
+    bool any_alpha=false;unsigned dots=0;
+    for(;*s;s++){
+        char c=*s;
+        if((c>='A'&&c<='Z')||(c>='a'&&c<='z'))any_alpha=true;
+        else if(!((c>='0'&&c<='9')||c=='_'||c=='-'||c=='.'))return false;
+        if(c=='.'&&++dots>=3)return false;
+    }
+    return any_alpha;
+}
+static enum wire_result traffic_one(const struct nv_meta *meta,const struct nv_links *links,const struct nv_traffic *t,
+    const struct nv_clock *old,bool detail,char *out,size_t capacity,size_t *len){
+    bool wall=interval_clock(meta,t,old);
+    bool combined=t->combined_valid,interval=t->interval_valid;
+    struct builder b={.ok=true};J *o=base(&b,3,meta,interval,t->start_ms,combined&&detail?"valid":interval?"partial":"unavailable",wall);
+    str(&b,o,"interval_start_at",wall?old->observed_at:NULL);
+    J *v=object(&b),*d=object(&b),*uplinks=object(&b);
+    counter(&b,v,"rx_bytes_delta",combined,t->rx);counter(&b,v,"tx_bytes_delta",combined,t->tx);
+    for(size_t i=0;i<t->count;i++){
+        const struct nv_link *r=&links->rows[i];const struct nv_link_delta *delta=&t->rows[i];
+        if(r->role==NV_LAN||!delta->valid)continue;
+        J *u=object(&b);integer(&b,u,"ifindex",true,r->ifindex);
+        counter(&b,u,"rx_bytes_delta",true,delta->rx);counter(&b,u,"tx_bytes_delta",true,delta->tx);
+        field(&b,uplinks,role_name(r->role),u,true);
+    }
+    field(&b,d,"uplinks",uplinks,true);
+    J *proof=NULL;
+    if(wall){
+        proof=object(&b);str(&b,proof,"start_epoch",old->epoch);str(&b,proof,"end_epoch",meta->clock->epoch);
+        integer(&b,proof,"start_sync_ms",true,old->sync_ms);integer(&b,proof,"end_sync_ms",true,meta->clock->sync_ms);
+    }
+    field(&b,d,"clock_proof",proof,wall);
+    if(detail){
+        bool safe=true;
+        for(size_t i=0;i<t->count;i++)if(!publish_name(links->rows[i].name)||
+            (t->rows[i].valid&&(t->rows[i].rx>NV_JSON_INT_MAX||t->rows[i].tx>NV_JSON_INT_MAX)))safe=false;
+        if(safe){
+            J *rows=array(&b);
+            for(size_t i=0;i<t->count;i++){
+                const struct nv_link *r=&links->rows[i];const struct nv_link_delta *delta=&t->rows[i];
+                J *row=object(&b);str(&b,row,"name",r->name);str(&b,row,"role",role_name(r->role));
+                counter(&b,row,"rx_bytes",true,r->rx);counter(&b,row,"tx_bytes",true,r->tx);
+                // LAN-only interval is not an authoritative billing interval.
+                bool measured=t->sample_interval_valid&&delta->valid;
+                integer(&b,row,"rx_delta",measured,delta->rx);integer(&b,row,"tx_delta",measured,delta->tx);
+                num(&b,row,"elapsed_s",measured,measured?(double)(t->end_ms-t->start_ms)/1000.0:0);
+                field(&b,row,"reset",json_object_new_boolean(!measured),true);append(&b,rows,row);
+            }
+            field(&b,d,"interfaces",rows,true);
+        }
+        // Numeric mirrors are optional. Do not round uint64 values to fit.
+        if(combined&&t->rx<=NV_JSON_INT_MAX&&t->tx<=NV_JSON_INT_MAX){
+            integer(&b,d,"rx_bytes_delta",true,t->rx);integer(&b,d,"tx_bytes_delta",true,t->tx);
+            num(&b,d,"elapsed_s",true,(double)(t->end_ms-t->start_ms)/1000.0);
+        }
+        if(interval)num(&b,d,"uplink_elapsed_s",true,(double)(t->end_ms-t->start_ms)/1000.0);
+    }else str(&b,d,"detail_omitted","byte_budget");
+    field(&b,o,"values",v,true);field(&b,o,"detail",d,true);
+    return finish(&b,o,3,out,capacity,len);
+}
+bool nv_wire_traffic(const struct nv_meta *meta,const struct nv_links *links,const struct nv_traffic *t,
+    const struct nv_clock *old,char *out,size_t capacity,size_t *len){
+    if(!meta_ok(meta)||!links||!t||t->count!=links->count||t->count>NV_LINK_MAX||
+       t->end_ms!=meta->source_ms||links->source_ms!=meta->source_ms||
+       (t->combined_valid&&!t->interval_valid)||(t->interval_valid&&!t->sample_interval_valid)||
+       (t->sample_interval_valid&&(t->start_ms>=t->end_ms||t->end_ms-t->start_ms>3600000)))return false;
+    bool uplink=false;uint64_t rx=0,tx=0;bool overflow=false,missing=false;
+    for(size_t i=0;i<t->count;i++){
+        const struct nv_link *r=&links->rows[i];const struct nv_link_delta *delta=&t->rows[i];
+        if(!role_name(r->role)||!r->ifindex||r->ifindex>2147483647||
+           strnlen(r->name,sizeof r->name)==sizeof r->name)return false;
+        for(size_t j=0;j<i;j++)if(r->role==links->rows[j].role||r->ifindex==links->rows[j].ifindex)return false;
+        if(delta->valid&&!t->sample_interval_valid)return false;
+        if(r->role==NV_LAN)continue;
+        if(!delta->valid){missing=true;continue;}
+        uplink=true;
+        if(rx>UINT64_MAX-delta->rx||tx>UINT64_MAX-delta->tx)overflow=true;
+        else{rx+=delta->rx;tx+=delta->tx;}
+    }
+    if(uplink!=t->interval_valid||(t->combined_valid&&
+       (overflow||missing||!links->discovery_complete||rx!=t->rx||tx!=t->tx)))return false;
+    enum wire_result result=traffic_one(meta,links,t,old,true,out,capacity,len);
+    return result==WIRE_OK||(result==WIRE_SIZE&&traffic_one(meta,links,t,old,false,out,capacity,len)==WIRE_OK);
+}
+
+static void flag(struct builder *b,J *o,const char *k,enum nv_flag f){
+    if(f<NV_UNKNOWN||f>NV_ON){b->ok=false;return;}
+    field(b,o,k,f==NV_UNKNOWN?NULL:json_object_new_boolean(f==NV_ON),f!=NV_UNKNOWN);
+}
+bool nv_wire_conntrack(const struct nv_meta *meta,const struct nv_conntrack *c,
+    char *out,size_t capacity,size_t *len){
+    if(!meta_ok(meta)||!c)return false;
+    const char *status=c->count_valid&&c->max_valid&&c->max>0?"valid":
+        c->count_valid||c->max_valid?"partial":"unavailable";
+    struct builder b={.ok=true};
+    J *o=base(&b,12,meta,false,0,status,true),*d=object(&b),*f=object(&b);
+    integer(&b,f,"conntrack_count",c->count_valid,c->count);
+    integer(&b,f,"conntrack_max",c->max_valid,c->max);
+    flag(&b,f,"flow_offloading",c->offload.software);
+    flag(&b,f,"flow_offloading_hw",c->offload.hardware);
+    field(&b,d,"firewall",f,true);
+    num(&b,d,"source_uptime_s",true,(double)meta->source_ms/1000.0);
+    field(&b,o,"detail",d,true);
+    return finish(&b,o,12,out,capacity,len)==WIRE_OK;
+}
+static void volume(struct builder *b,J *o,const char *k,const struct nv_volume *v){
+    if(!v->valid)return;
+    if(v->used_kb>v->total_kb||v->available_kb>v->total_kb){b->ok=false;return;}
+    J *row=object(b);
+    integer(b,row,"total_kb",true,v->total_kb);
+    integer(b,row,"used_kb",true,v->used_kb);
+    integer(b,row,"available_kb",true,v->available_kb);
+    field(b,o,k,row,true);
+}
+bool nv_wire_filesystems(const struct nv_meta *meta,const struct nv_filesystems *v,
+    char *out,size_t capacity,size_t *len){
+    if(!meta_ok(meta)||!v)return false;
+    struct builder b={.ok=true};
+    J *o=base(&b,16,meta,false,0,quality(v->overlay.valid,v->tmp.valid),true);
+    J *d=object(&b),*s=object(&b);
+    volume(&b,s,"overlay",&v->overlay);volume(&b,s,"tmp",&v->tmp);
+    field(&b,d,"storage",s,true);
+    num(&b,d,"source_uptime_s",true,(double)meta->source_ms/1000.0);
+    field(&b,o,"detail",d,true);
+    return finish(&b,o,16,out,capacity,len)==WIRE_OK;
+}
+
+static void nullable_value(struct builder *b,J *o,const char *k,struct nv_value v){
+    integer(b,o,k,v.present,v.value);
+}
+static struct nv_value pressure_diff(const struct nv_value *old,struct nv_value now,bool comparable,bool wrap){
+    return comparable&&old?nv_pressure_delta(*old,now,wrap):(struct nv_value){0};
+}
+static void gauge_diff(struct builder *b,J *o,const char *key,const struct nv_value *old,struct nv_value v,bool comparable){
+    bool have=comparable&&old&&old->present&&v.present&&old->value<=NV_JSON_INT_MAX&&v.value<=NV_JSON_INT_MAX;
+    field(b,o,key,have?json_object_new_int64((int64_t)v.value-(int64_t)old->value):NULL,have);
+}
+static bool pressure_observed(const struct nv_pressure *p,bool small,bool omit_softnet){
+    for(unsigned i=0;i<NV_PRESSURE_GAUGES;i++)if(p->gauge[i].present)return true;
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present)return true;
+    if(!small){
+        for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present)return true;
+        if(p->zram_count)return true;
+    }
+    return !omit_softnet&&p->core_count!=0;
+}
+static J *pressure_memory(struct builder *b,const struct nv_pressure *p,const struct nv_pressure *old,bool compare,double dt,bool small){
+    J *m=object(b),*vm=array(b),*slab=object(b),*swap=object(b),*psi=array(b),*zram=array(b);
+    num(b,m,"uptime_s",true,(double)p->source_ms/1000);
+    num(b,m,"window_s",compare,dt);
+    if(small)str(b,m,"detail_omitted","combined_byte_budget");
+    if(!small)for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present){
+        J *r=object(b);str(b,r,"name",nv_vm_names[i]);nullable_value(b,r,"total",p->vm[i]);
+        struct nv_value d=pressure_diff(old?&old->vm[i]:NULL,p->vm[i],compare,false);
+        nullable_value(b,r,"delta",d);
+        double rate=compare?(double)d.value/dt:0;
+        num(b,r,"per_s",d.present&&rate<=(double)NV_JSON_INT_MAX,rate);
+        append(b,vm,r);
+    }
+    nullable_value(b,slab,"total_kb",p->gauge[0]);nullable_value(b,slab,"reclaimable_kb",p->gauge[1]);
+    nullable_value(b,slab,"unreclaimable_kb",p->gauge[2]);
+    gauge_diff(b,slab,"reclaimable_delta_kb",old?&old->gauge[1]:NULL,p->gauge[1],compare);
+    gauge_diff(b,slab,"unreclaimable_delta_kb",old?&old->gauge[2]:NULL,p->gauge[2],compare);
+    nullable_value(b,swap,"total_kb",p->gauge[3]);nullable_value(b,swap,"free_kb",p->gauge[4]);
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present){
+        J *r=object(b);str(b,r,"resource",nv_psi_resource[i]);str(b,r,"scope",nv_psi_scope[i]);
+        const char *const keys[]={"avg10","avg60","avg300"};
+        for(unsigned j=0;j<3;j++)num(b,r,keys[j],p->psi[i].avg_present[j],p->psi[i].avg[j]);
+        nullable_value(b,r,"total_usec",p->psi[i].total);
+        struct nv_value d=pressure_diff(old?&old->psi[i].total:NULL,p->psi[i].total,compare,false);
+        nullable_value(b,r,"delta_usec",d);
+        double pct=compare?100.0*(double)d.value/(dt*1000000):0;
+        num(b,r,"interval_pct",d.present&&pct<=100,pct);append(b,psi,r);
+    }
+    if(!small)for(size_t i=0;i<p->zram_count;i++){
+        const struct nv_zram *z=&p->zram[i];J *r=object(b);str(b,r,"name",z->name);
+        const char *const keys[]={"original_bytes","compressed_bytes","allocated_bytes","limit_bytes","peak_bytes","same_pages","pages_compacted","huge_pages","huge_pages_since","failed_reads","failed_writes","invalid_io","notify_free"};
+        for(unsigned j=0;j<NV_ZRAM_FIELDS;j++)nullable_value(b,r,keys[j],z->field[j]);
+        bool comp=z->field[1].present&&z->field[1].value>0,alloc=z->field[2].present&&z->field[2].value>0;
+        num(b,r,"compression_ratio",comp,comp?(double)z->field[0].value/(double)z->field[1].value:0);
+        num(b,r,"effective_ratio",alloc,alloc?(double)z->field[0].value/(double)z->field[2].value:0);
+        append(b,zram,r);
+    }
+    field(b,m,"vm",vm,true);field(b,m,"slab",slab,true);field(b,m,"swap",swap,true);
+    field(b,m,"psi",psi,true);field(b,m,"zram",zram,true);return m;
+}
+static J *pressure_softnet(struct builder *b,const struct nv_pressure *p,const struct nv_pressure *old,bool compare,double dt){
+    J *s=object(b),*cores=array(b);
+    num(b,s,"uptime_s",true,(double)p->source_ms/1000);
+    bool interval=compare&&old->softnet_read&&dt<=1800&&p->softnet_read;
+    num(b,s,"window_s",interval,dt);
+    field(b,s,"cores",cores,true);
+    if(!p->softnet_read){str(b,s,"reason","unavailable_or_timeout");return s;}
+    J *irq=array(b);
+    const char *const fields[]={"processed_delta","dropped_delta","time_squeeze_delta","received_rps_delta","flow_limit_delta"};
+    for(size_t i=0;i<p->core_count;i++){
+        const struct nv_softnet_row *r=&p->core[i],*before=interval?nv_pressure_find(old,r->cpu):NULL;
+        J *c=object(b);integer(b,c,"cpu",true,r->cpu);
+        for(unsigned j=0;j<5;j++)nullable_value(b,c,fields[j],pressure_diff(before?&before->counter[j]:NULL,r->counter[j],interval,true));
+        integer(b,c,"backlog",true,r->gauge[0]);integer(b,c,"input_queue",true,r->gauge[1]);integer(b,c,"process_queue",true,r->gauge[2]);
+        append(b,cores,c);
+        if(r->counter[5].present||r->counter[6].present){
+            J *q=object(b);integer(b,q,"cpu",true,r->cpu);
+            nullable_value(b,q,"rx_delta",pressure_diff(before?&before->counter[5]:NULL,r->counter[5],interval,true));
+            nullable_value(b,q,"tx_delta",pressure_diff(before?&before->counter[6]:NULL,r->counter[6],interval,true));
+            append(b,irq,q);
+        }
+    }
+    integer(b,s,"invalid_rows",true,p->invalid_rows);integer(b,s,"omitted_rows",true,p->omitted_rows);
+    field(b,s,"softirq",irq,true);return s;
+}
+bool nv_wire_pressure(const struct nv_meta *meta,const struct nv_pressure *p,const struct nv_pressure *old,char *out,size_t cap,size_t *len){
+    if(!meta_ok(meta)||!p||p->source_ms!=meta->source_ms||p->zram_count>NV_ZRAM_MAX||p->core_count>NV_SOFTNET_MAX||
+       (old&&(old->core_count>NV_SOFTNET_MAX||old->zram_count>NV_ZRAM_MAX)))return false;
+    bool compare=old&&old->source_ms<p->source_ms;
+    double dt=compare?(double)(p->source_ms-old->source_ms)/1000:0;
+    // Retain PSI/slab/swap first, then bounded softnet if possible. Exact
+    // combined-byte budget fallback, never claim full availability.
+    for(unsigned attempt=0;attempt<3;attempt++){
+        bool small=attempt>=1,omit_softnet=attempt>=2;
+        struct builder b={.ok=true};
+        J *o=base(&b,4,meta,false,0,pressure_observed(p,small,omit_softnet)?"partial":"unavailable",true),*d=object(&b);
+        field(&b,d,"memory_activity",pressure_memory(&b,p,old,compare,dt,small),true);
+        if(omit_softnet)str(&b,d,"softnet_omitted","combined_byte_budget");
+        else field(&b,d,"softnet",pressure_softnet(&b,p,old,compare,dt),true);
+        num(&b,d,"source_uptime_s",true,(double)p->source_ms/1000);
+        field(&b,o,"detail",d,true);
+        enum wire_result r=finish(&b,o,4,out,cap,len);
+        if(r==WIRE_OK)return true;
+        if(r!=WIRE_SIZE)return false;
+    }
+    return false;
+}
