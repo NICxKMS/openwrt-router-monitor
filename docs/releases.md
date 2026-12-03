@@ -145,16 +145,27 @@ installation occur during preparation.
   boot/observation provenance, latest state and diagnostics. Preserve original
   timestamps, precision, owner association and exact known totals. Retain
   historical billing boundaries as provenance rather than importing settings.
+  Verify actual per-section fingerprints, serialized row/page/manifest caps,
+  external object references, target capacity and provider headroom before
+  staging. Refuse an incomplete or oversized import; never truncate it.
+  Derived historical alert events and ingestion receipts are explicitly
+  excluded from the active import, but preserved in the full private backup
+  for emergency recovery.
 - Validate coverage, counts, checksums, exact traffic totals, idempotence,
   owner isolation and the absence of duplicate devices. Where historical
   records cannot be represented as new observations, keep bounded read-only
   imported history with exact provenance; do not sum overlapping ledgers,
   interpolate missing data or invent precision.
-- Retain the same logical device and preferably its exact UUID. Do not copy
-  V1 credentials, salts, router settings, preferences, alert rules, client
-  names/config or control state. Rotate a new V2 credential for the existing
-  device through the authorized V2 management flow, never create a second
-  device for the cutover. Verify the old credential cannot authorize V2.
+- Stage exactly one logical device with its original UUID, owner and
+  display name, the verified immutable archive, a revoked initial V2
+  credential and no prior V2 producer/control state. Check the staged-revoked
+  first-cutover witness against the independently verified archive identity.
+  Do not copy V1 credentials, salts, router settings, preferences, alert
+  rules, client names/config or control state. Under separate authorization,
+  issue a fresh V2 credential for that original device, never create a second
+  device. Verify old credential denial and the bound-before-registration
+  witness before enabling the agent. Neither witness proves actual accepted
+  telemetry.
 - Stop/disable the old service before installing the approved package pair.
   Do not assume package conffile semantics automatically reset configuration.
   The owner installs manually and explicitly establishes fresh disabled V2
@@ -178,6 +189,13 @@ accepted-telemetry readiness plus exact schema, access and target identity.
 The first cutover requires its own reviewed pre-activation prerequisites
 and post-binding witness; it must not be a generic readiness bypass.
 The exact Preview/production activation order is a separate owner decision.
+
+The developer-only DEV-39 launcher remains fenced: selected schema, seed
+and health-response mock contracts are not a full startup qualification.
+This is distinct from production release acceptance. The official release
+guard and protected activation guard remain closed until their own required
+evidence is accepted; do not use the developer fixture or the local test-key
+candidate as a substitute.
 
 Emergency recovery, if needed, is separately approved restoration of the
 original coherent application/database/package/configuration snapshot, not

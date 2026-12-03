@@ -177,3 +177,9 @@ Physical router testing, hosted testing, provider measurements and the
 72-hour soak are deferred until after initial Beta installation, not passed.
 The official release fence remains until the exact coherent candidate is
 independently accepted.
+
+The disposable local developer launcher (DEV-39) is separately unqualified
+for full startup. Current selected-schema and synthetic seed/health mock
+tests do not prove real service lifecycle or browser sign-in. Non-cleanup
+startup remains fenced; this limitation is not proof of a production
+runtime defect, nor a waiver of integrated release acceptance.
