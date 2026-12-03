@@ -45,6 +45,16 @@ agent_owner_alive() {
 }
 clamp() { if number "$1" && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; then echo "$1";else echo "$4";fi; }
 uget() { uci -q get "nicx-telemetry.main.$1" 2>/dev/null; }
+# Read-only configuration policy for V2 management. No settings conversion.
+# Existing configured V2 devices can use their ordinary lifecycle; first
+# configuration must be explicitly disabled.
+v2_configuration_error() {
+    if [ "$(uget protocol_version)" != 2 ];then
+        printf '%s\n' v2_fresh_configuration_required
+    elif [ -z "$(uget device_id)" ] && [ "$(uget enabled)" != 0 ];then
+        printf '%s\n' v2_binding_requires_disabled
+    fi
+}
 saved_log_consent() {
     local value section rc
     if value=$(uget logs_enabled);then [ "$value" = 1 ];return;fi

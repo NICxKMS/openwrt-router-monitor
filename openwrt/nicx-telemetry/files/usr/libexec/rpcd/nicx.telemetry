@@ -4,6 +4,11 @@
 
 reply_error() { json_init;json_add_boolean ok 0;json_add_string error "$1";json_dump; }
 reply_ok() { json_init;json_add_boolean ok 1;json_dump; }
+require_v2_configuration() {
+    local error
+    error=$(v2_configuration_error)
+    [ -z "$error" ] || { reply_error "$error";return 1; }
+}
 private_work() {
     init_state_dirs || return 1
     STATE=$(mktemp -d "$STATE/rpc.XXXXXX") || return 1
@@ -314,18 +319,20 @@ case "$1" in
                 if [ "$?" -eq 0 ];then reply_ok;else reply_error restart_failed;fi
                 ;;
             test)
+                require_v2_configuration || exit 0
                 init_state_dirs || { reply_error local_state_unavailable;exit 0; }
                 credential_lock "$STATE" || { reply_error credential_operation_in_progress;exit 0; }
+                require_v2_configuration || exit 0
                 load_config
                 valid_endpoint "$endpoint" || { reply_error invalid_https_origin;exit 0; }
                 credential_private_work || { reply_error local_state_unavailable;exit 0; }
-                [ "$(uget protocol_version)" = 2 ] || { reply_error v2_fresh_configuration_required;exit 0; }
                 saved_endpoint=$endpoint;saved_device=$device_id
                 v2_read_binding && [ "$endpoint" = "$saved_endpoint" ] && [ "$device_id" = "$saved_device" ] ||
                   { reply_error credential_missing_or_unsafe_permissions;exit 0; }
                 if v2_verify_binding;then reply_ok;else reply_error v2_binding_verification_failed;fi
                 ;;
             set_token)
+                require_v2_configuration || exit 0
                 read_input || { reply_error invalid_input;exit 0; }
                 json_get_var token token
                 export -n token;json_cleanup
@@ -333,9 +340,9 @@ case "$1" in
                 [ "${#token}" -ge 43 ] && [ "${#token}" -le 128 ] || { reply_error invalid_device_credential;exit 0; }
                 [ -d "$CONFIG_DIR" ] && [ ! -L "$CONFIG_DIR" ] || { reply_error router_not_enrolled;exit 0; }
                 credential_lock "$STATE" || { reply_error credential_operation_in_progress;exit 0; }
+                require_v2_configuration || exit 0
                 trap '[ -z "$credential_tmp" ] || rm -f "$credential_tmp";flock -u 8' EXIT
                 load_config
-                [ "$(uget protocol_version)" = 2 ] || { reply_error v2_fresh_configuration_required;exit 0; }
                 root_state=$STATE
                 credential_private_work || { reply_error local_state_unavailable;exit 0; }
                 credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt=''
@@ -347,6 +354,7 @@ case "$1" in
                 exit 0
                 ;;
             bind_v2|recover_v2)
+                require_v2_configuration || exit 0
                 if [ "$2" = bind_v2 ];then
                     read_input || { reply_error invalid_input;exit 0; }
                     json_get_vars endpoint device_id token replace_device_id
@@ -358,6 +366,7 @@ case "$1" in
                 fi
                 root_state=$STATE
                 credential_lock "$root_state" || { reply_error credential_operation_in_progress;exit 0; }
+                require_v2_configuration || exit 0
                 credential_private_work || { reply_error local_state_unavailable;exit 0; }
                 credential_tmp='';previous_token='';salt_tmp='';enrollment_attempt="$root_state/enrollment-attempt"
                 trap enroll_cleanup EXIT
@@ -370,6 +379,7 @@ case "$1" in
                 v2_commit_binding
                 ;;
             enroll)
+                require_v2_configuration || exit 0
                 read_input || { reply_error invalid_input;exit 0; }
                 json_get_vars endpoint enrollment_token name protocol_version
                 [ "$protocol_version" = 2 ] || { reply_error invalid_input;exit 0; }
@@ -381,6 +391,7 @@ case "$1" in
                 case "$enrollment_token" in nxe_*)case "${enrollment_token#nxe_}" in *[!a-f0-9]*)reply_error invalid_enrollment_token;exit 0;;esac;;*)reply_error invalid_enrollment_token;exit 0;;esac
                 root_state=$STATE
                 credential_lock "$root_state" || { reply_error credential_operation_in_progress;exit 0; }
+                require_v2_configuration || exit 0
                 credential_private_work || { reply_error local_state_unavailable;exit 0; }
                 credential_tmp='';previous_token='';salt_tmp='';candidate_device='';candidate_token='';candidate_hash='';enrollment_attempt=''
                 trap enroll_cleanup EXIT

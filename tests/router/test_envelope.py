@@ -177,6 +177,37 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
+    def test_current_v2_configuration_policy(self):
+        self.assertEqual(self.lib, LIB)
+        shell = ([os.environ['NICX_BUSYBOX'], 'ash']
+                 if os.environ.get('NICX_BUSYBOX') else ['sh'])
+        cases = [
+            ('', '', '0', 'v2_fresh_configuration_required'),
+            ('1', 'configured', '1', 'v2_fresh_configuration_required'),
+            ('9', '', '0', 'v2_fresh_configuration_required'),
+            ('2', '', '1', 'v2_binding_requires_disabled'),
+            ('2', '', '', 'v2_binding_requires_disabled'),
+            ('2', '', '0', ''),
+            ('2', 'configured', '0', ''),
+            ('2', 'configured', '1', ''),
+        ]
+        for protocol, device, enabled, expected in cases:
+            with self.subTest(protocol=protocol, device=device, enabled=enabled):
+                result = subprocess.run(shell + ['-c', r'''
+. "$NICX_LIB/common.sh"
+uget() {
+    case "$1" in
+        protocol_version) printf '%s' "$FIXTURE_PROTOCOL";;
+        device_id) printf '%s' "$FIXTURE_DEVICE";;
+        enabled) printf '%s' "$FIXTURE_ENABLED";;
+    esac
+}
+v2_configuration_error
+'''], env=dict(self.env, FIXTURE_PROTOCOL=protocol,
+                    FIXTURE_DEVICE=device, FIXTURE_ENABLED=enabled),
+                    capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
+
     def test_current_fixture_never_implicitly_materializes_historical_shell(self):
         from unittest.mock import patch
         self.assertEqual(self.lib, LIB)
@@ -1716,6 +1747,8 @@ Path(args[args.index('--output')+1]).write_text(json.dumps({
 print('201',end='')
 """)
         prior={'endpoint':'https://old.workers.dev','device_id':'22222222-2222-4222-8222-222222222222','enabled':'1'}
+        if self.rpc_path == ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry':
+            prior['protocol_version'] = '2'
         (self.state/'uci.json').write_text(json.dumps(prior))
         with (config/'token').open('w') as token_file:
             token_file.write('a'*64+'\n')
