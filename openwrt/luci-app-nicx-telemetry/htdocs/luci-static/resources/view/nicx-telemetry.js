@@ -712,6 +712,9 @@ return view.extend({
             }
             return true;
         }
+        // First binding requires disabled telemetry; an existing configured V2
+        // identity can use normal connection tests and same-device recovery.
+        // Replacing a predecessor still requires the separate disabled gate.
         function bindingConfigAllowed(feedback){
             if(!freshConfigAllowed(feedback))return false;
             if(!configured()&&String(uci.get('nicx-telemetry','main','enabled'))!=='0'){
