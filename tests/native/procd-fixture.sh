@@ -28,17 +28,16 @@ if reload_service; then exit 1; fi
 [ "$trace" = 'signal nicx-telemetry native HUP;' ]
 trace=; running=0; signal_rc=0; reload_service
 case "$trace" in 'stop;open native;'*) ;; *) exit 1;; esac
-trace=; fixture_protocol=1; reload_service
-case "$trace" in 'stop;open legacy;param command /usr/lib/nicx-telemetry/agent.sh;'*';close;') ;; *) exit 1;; esac
-trace=; fixture_protocol=9
-if reload_service; then exit 1; fi
-[ "$trace" = 'stop;' ]
-trace=; if start_service; then exit 1; fi
-[ -z "$trace" ]
+for fixture_protocol in 1 '' 9; do
+    trace=; if reload_service; then exit 1; fi
+    [ "$trace" = 'stop;' ]
+    trace=; if start_service; then exit 1; fi
+    [ -z "$trace" ]
+done
 trace=; fixture_enabled=0; start_service
 [ -z "$trace" ]
 reload_service
 [ "$trace" = 'stop;' ]
 trace=; service_triggers
 [ "$trace" = 'trigger nicx-telemetry;' ]
-echo 'PASS procd instance selection, in-place reload, disable, transition, failure and trigger'
+echo 'PASS procd native-only selection, in-place reload, disable, refused legacy/absent/invalid protocol and trigger'
