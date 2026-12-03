@@ -109,8 +109,12 @@ class LocalBetaCandidateTest(unittest.TestCase):
             schema_path.write_text(original)
             self.make_bundle({"source_commit": self.commit})
             self.manifest()
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(subprocess.CalledProcessError) as rejected:
                 self.verify()
+            self.assertEqual(rejected.exception.returncode, 1)
+            self.assertIn(b"Monitor bundle error: Local Beta bundle provenance mismatch",
+                          rejected.exception.stderr)
+            self.assertIn("inspect-local-beta", rejected.exception.cmd)
             check.assert_not_called()
 
     def test_release_channel_and_duplicate_manifest_rejected(self):
@@ -124,6 +128,173 @@ class LocalBetaCandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum entry"):
                 self.verify()
             check.assert_not_called()
+
+    def payload_fixture(self, package):
+        root = self.root / package
+        root.mkdir()
+        if package == "nicx-telemetry":
+            static = candidate.NATIVE_STATIC
+            prefix = "openwrt/nicx-telemetry/files/"
+            modes = {**static, **candidate.NATIVE_BINARIES,
+                     "usr/lib/nicx-telemetry/version":0o644,
+                     **{"lib/apk/packages/nicx-telemetry."+n:0o644
+                        for n in ("list","conffiles","conffiles_static")}}
+            (root/"etc/nicx-telemetry").mkdir(parents=True,mode=0o700)
+        else:
+            static = candidate.LUCI_STATIC
+            prefix = "openwrt/luci-app-nicx-telemetry/"
+            modes = {**static,"lib/apk/packages/luci-app-nicx-telemetry.list":0o644}
+        for rel, mode in modes.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if rel in static:
+                source = prefix + ("htdocs/" + rel[4:] if package != "nicx-telemetry"
+                    and rel.startswith("www/") else "root/"+rel if package != "nicx-telemetry" else rel)
+                data = subprocess.check_output(["git","show",self.commit+":"+source],cwd=candidate.ROOT)
+            elif rel.endswith("/version"):
+                data = b"2.0.0_beta1-r1\n"
+            else:
+                data = b"synthetic"
+            path.write_bytes(data)
+            path.chmod(mode)
+        return root
+
+    def test_native_recipe_installs_only_the_verified_static_and_binary_payload(self):
+        recipe = (candidate.ROOT / "openwrt/nicx-telemetry/Makefile").read_text()
+        body = recipe.split("define Package/nicx-telemetry/install\n", 1)[1].split("\nendef", 1)[0]
+        installed = {}
+        for line in body.splitlines():
+            parts = line.strip().split()
+            if len(parts) == 3 and parts[0] in ("$(INSTALL_DATA)", "$(INSTALL_BIN)") and parts[1].startswith("./files/"):
+                rel = parts[1].removeprefix("./files/")
+                self.assertEqual(parts[2], "$(1)/" + rel)
+                self.assertNotIn(rel, installed)
+                installed[rel] = 0o644 if parts[0] == "$(INSTALL_DATA)" else 0o755
+        self.assertEqual(installed, candidate.NATIVE_STATIC)
+        binary_line = next(line for line in body.splitlines() if "$(PKG_BUILD_DIR)/bin/" in line)
+        self.assertEqual(binary_line.strip().split(), ["$(INSTALL_BIN)", *[
+            "$(PKG_BUILD_DIR)/bin/" + Path(name).name for name in candidate.NATIVE_BINARIES
+        ], "$(1)/usr/lib/nicx-telemetry/"])
+        self.assertNotIn("$(CP)", body)
+        self.assertNotIn("agent.sh", body)
+        self.assertNotIn("agent-v2.sh", body)
+        self.assertIn("chmod 700 $(1)/etc/nicx-telemetry", body)
+
+    def test_exact_static_payload_rejects_legacy_extra_source_drift_and_bad_modes(self):
+        root = self.payload_fixture("nicx-telemetry")
+        check = lambda: candidate.check_payload(root,"nicx-telemetry",self.commit,"2.0.0_beta1-r1")
+        check()
+        extra = root/"usr/lib/nicx-telemetry/agent-v2.sh"
+        extra.write_bytes(b"retired")
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+        extra.unlink()
+        init = root/"etc/init.d/nicx-telemetry"
+        old = init.read_bytes()
+        init.write_bytes(old+b"\n")
+        with self.assertRaisesRegex(ValueError,"differs from source"):
+            check()
+        init.write_bytes(old)
+        init.chmod(0o4755)
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+        init.chmod(0o755)
+        path = root/"usr/lib/nicx-telemetry/nicx-daemon"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"Incomplete"):
+            check()
+        path.symlink_to(init)
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+
+    def test_luci_requires_all_four_source_assets_and_no_scratch(self):
+        root = self.payload_fixture("luci-app-nicx-telemetry")
+        check = lambda: candidate.check_payload(root,"luci-app-nicx-telemetry",self.commit,"2.0.0_beta1-r1")
+        check()
+        scratch = root/"www/luci-static/resources/nicx-telemetry.css.o"
+        scratch.write_bytes(b"scratch")
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+        scratch.unlink()
+        path = root/"www/luci-static/resources/nicx-telemetry.css"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"Incomplete"):
+            check()
+
+    def apk_build_fixture(self):
+        build = self.root / "original-apk-build"
+        build.mkdir()
+        for name in set(self.packages) | {"SOURCE_COMMIT", "SIGNING_KEY_SHA256"}:
+            (build / name).write_bytes((self.directory / name).read_bytes())
+        (build / "SHA256SUMS").write_text("".join(
+            f"{candidate.digest(build / name)}  ./{name}\n" for name in sorted(self.packages)))
+        return build
+
+    def assemble(self, build, output, bundle_path=None):
+        return candidate.assemble(output, build, bundle_path or self.directory / candidate.BUNDLE,
+                                  self.commit, self.tag, self.root / "apk", self.root / "test.pem")
+
+    def test_assembly_preserves_original_hashes_and_is_separate(self):
+        build = self.apk_build_fixture()
+        original = {p.name:p.read_bytes() for p in build.iterdir()}
+        output = self.root / "assembled"
+        with patch.object(candidate, "verify_test_pair") as check:
+            result = self.assemble(build, output)
+            check.assert_called_once()
+        self.assertEqual(result["source_commit"], self.commit)
+        self.assertEqual(result["trust"], "local-test-key-only")
+        self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(original, {p.name:p.read_bytes() for p in build.iterdir()})
+        for name in self.packages:
+            self.assertEqual(candidate.digest(output / name), candidate.digest(build / name))
+        with self.assertRaises(FileExistsError):
+            self.assemble(build, output)
+
+    def test_assembly_refuses_changed_apk_and_mismatched_source_before_output(self):
+        build = self.apk_build_fixture()
+        output = self.root / "assembled"
+        name = next(iter(self.packages))
+        old = (build / name).read_bytes()
+        (build / name).write_bytes(b"changed")
+        with patch.object(candidate, "verify_test_pair") as check:
+            with self.assertRaisesRegex(ValueError, "Original APK build checksum"):
+                self.assemble(build, output)
+            (build / name).write_bytes(old)
+            (build / "SOURCE_COMMIT").write_text("b"*40+"\n")
+            with self.assertRaisesRegex(ValueError, "Original APK build source"):
+                self.assemble(build, output)
+            check.assert_not_called()
+        self.assertFalse(output.exists())
+
+    def test_documented_separate_web_output_keeps_package_manifest_exact(self):
+        docs = (candidate.ROOT / "docs/releases.md").read_text()
+        self.assertIn('build-local-beta "$WEB/monitor-candidate.tar.gz"', docs)
+        self.assertIn('--assemble-from "$OUTPUT" --candidate-bundle "$WEB/monitor-candidate.tar.gz"', docs)
+        build = self.apk_build_fixture()
+        extra = build / candidate.BUNDLE
+        extra.write_bytes((self.directory / candidate.BUNDLE).read_bytes())
+        output = self.root / "assembled"
+        with patch.object(candidate, "verify_test_pair") as check:
+            with self.assertRaisesRegex(ValueError, "Unexpected original APK build files"):
+                self.assemble(build, output, extra)
+            check.assert_not_called()
+        self.assertFalse(output.exists())
+        self.assertTrue(extra.is_file())
+
+    def test_assembly_failed_final_inspection_does_not_leave_candidate(self):
+        build = self.apk_build_fixture()
+        output = self.root / "assembled"
+        self.make_bundle({"source_commit":self.commit})
+        with patch.object(candidate, "verify_test_pair") as check:
+            with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                self.assemble(build, output)
+            self.assertEqual(rejected.exception.returncode, 1)
+            self.assertIn(b"Monitor bundle error: Local Beta bundle provenance mismatch",
+                          rejected.exception.stderr)
+            self.assertIn("inspect-local-beta", rejected.exception.cmd)
+            check.assert_not_called()
+        self.assertFalse(output.exists())
+        self.assertTrue(build.is_dir())
 
     def test_exact_key_fingerprint_and_signed_apk_metadata(self):
         apk = self.root / "apk"

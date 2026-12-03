@@ -108,22 +108,47 @@ def local_beta_metadata(source_commit, release_tag):
             "schema_sha256": schema["schema_sha256"]}
 
 
+def official_metadata(source_commit, release_tag):
+    """Expected V2 release metadata; source identity, not approval."""
+    version = ReleaseVersion.parse(release_tag)
+    version.require_native_package_release()
+    schema = schema_identity(source_commit, ROOT)
+    raw = subprocess.check_output(
+        ["git", "--no-replace-objects", "show", source_commit + ":apps/worker/wrangler.jsonc"],
+        cwd=ROOT, stderr=subprocess.DEVNULL, timeout=15)
+    database = database_for_build(json.loads(raw), version.channel)
+    return {"protocol": 2, "source_commit": source_commit, "release_tag": release_tag,
+            "channel": version.channel, "supabase_url": database,
+            "schema_sha256": schema["schema_sha256"]}
+
+
+def inspect_release_bundle(archive_path, source_commit, release_tag):
+    """Offline immutable release metadata validation only; no extraction."""
+    expected = official_metadata(source_commit, release_tag)
+    return inspect_bundle_identity(archive_path, expected, "Release bundle provenance mismatch")
+
+
 def inspect_local_beta(archive_path, source_commit, release_tag):
     """Verify local-only bundle provenance and limits without unpack/deploy."""
+    expected = local_beta_metadata(source_commit, release_tag)
+    result = inspect_bundle_identity(archive_path, expected, "Local Beta bundle provenance mismatch")
+    result["scope"] = "offline bundle identity only; no release or deployment readiness"
+    return result
+
+
+def inspect_bundle_identity(archive_path, expected, mismatch):
     if (archive_path.is_symlink() or not archive_path.is_file()
             or archive_path.stat().st_size > MAX_BYTES):
-        raise ValueError("Invalid local Beta bundle")
-    expected = local_beta_metadata(source_commit, release_tag)
+        raise ValueError("Invalid monitoring bundle")
     with archive_path.open("rb") as source:
         with bounded_bundle(source) as archive:
             _, metadata = bundle_members(archive)
             # JSON equality via serialization distinguishes booleans from ints.
             if json.dumps(metadata, sort_keys=True) != json.dumps(expected, sort_keys=True):
-                raise ValueError("Local Beta bundle provenance mismatch")
+                raise ValueError(mismatch)
         source.seek(0)
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    return {"metadata": expected, "bundle_sha256": digest,
-            "scope": "offline bundle identity only; no release or deployment readiness"}
+    return {"metadata": expected, "bundle_sha256": digest}
 
 
 def unpack(archive_path, destination, expected_commit, expected_tag=None):
@@ -139,11 +164,11 @@ def unpack(archive_path, destination, expected_commit, expected_tag=None):
             raise ValueError("Bundle source commit differs from the approved source")
         if expected_tag is not None:
             version = ReleaseVersion.parse(expected_tag)
-            version.require_legacy_web_release()
-            config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
-            if (metadata.get("release_tag") != expected_tag or metadata.get("channel") != version.channel
-                or metadata.get("supabase_url") != database_for_build(config, version.channel)):
-                raise ValueError("Bundle version or deployment target mismatch")
+            version.require_native_package_release()
+            version.require_official_release()
+            expected = official_metadata(expected_commit, expected_tag)
+            if json.dumps(metadata, sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise ValueError("Release bundle provenance mismatch")
         destination.mkdir(mode=0o700)
         try:
             for path, member in files.items():
@@ -157,15 +182,24 @@ def unpack(archive_path, destination, expected_commit, expected_tag=None):
 
 
 def pack(destination, worker, dashboard, source_commit, release_tag=None, database=None):
-    assets = sorted(dashboard.rglob("*"))
-    if not worker.is_file() or not (dashboard / "index.html").is_file():
-        raise ValueError("Worker bundle or dashboard build is missing")
-    if any(file.is_symlink() for file in assets):
-        raise ValueError("Dashboard assets must be regular files")
     provenance = {"source_commit": source_commit}
     if release_tag is not None:
-        ReleaseVersion.parse(release_tag).require_legacy_web_release()
-        provenance.update(release_tag=release_tag, channel=ReleaseVersion.parse(release_tag).channel, supabase_url=database)
+        version = ReleaseVersion.parse(release_tag)
+        version.require_native_package_release()
+        version.require_official_release()
+        provenance = official_metadata(source_commit, release_tag)
+        if database != provenance["supabase_url"]:
+            raise ValueError("Release database target differs from committed source")
+    write_bundle(destination, worker, dashboard, provenance)
+
+
+def write_bundle(destination, worker, dashboard, provenance):
+    assets = sorted(dashboard.rglob("*"))
+    if (worker.is_symlink() or dashboard.is_symlink() or not worker.is_file()
+            or not (dashboard / "index.html").is_file()):
+        raise ValueError("Worker bundle or dashboard build is missing or not regular")
+    if any(file.is_symlink() or not (file.is_file() or file.is_dir()) for file in assets):
+        raise ValueError("Dashboard assets must be regular files")
     metadata = json.dumps(provenance, sort_keys=True).encode()
     files = [("worker.js", worker)]
     files.extend(("dashboard/" + file.relative_to(dashboard).as_posix(), file)
@@ -216,6 +250,10 @@ def build_environment(scratch, supabase_url, publishable_key, channel="stable"):
 
 def database_for_build(config, channel):
     production = config["vars"]["SUPABASE_URL"]
+    if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", production):
+        raise ValueError("Invalid Production Supabase target")
+    if channel not in ("stable", "beta"):
+        raise ValueError("Expected Stable or Beta channel")
     if channel == "stable":
         return production
     database = config.get("previews", {}).get("vars", {}).get("SUPABASE_URL", "")
@@ -224,9 +262,47 @@ def database_for_build(config, channel):
     return database
 
 
-def build(destination, source_commit, channel, release_tag=None):
-    if release_tag is not None:
-        ReleaseVersion.parse(release_tag).require_legacy_web_release()
+def check_local_preview(scratch, worker, dashboard, config, env):
+    """Validate the actual built bytes with an isolated Preview dry-run."""
+    bundle_worker = scratch / "worker.js"
+    shutil.copyfile(worker, bundle_worker)
+    preview = scratch / "preview-wrangler.json"
+    subprocess.run([sys.executable, "-B", str(ROOT / "scripts/preview-config.py"),
+                    "--bundle", str(scratch), "--output", str(preview)],
+                   cwd=MONITOR, env=env, check=True, timeout=60)
+    generated = json.loads(preview.read_text())
+    expected = config["previews"]
+    if ("routes" in generated or "triggers" in generated
+            or generated.get("vars") != expected["vars"]
+            or generated.get("ratelimits") != expected["ratelimits"]
+            or generated.get("no_bundle") is not True
+            or generated.get("main") != str(bundle_worker.resolve())
+            or generated.get("assets") != dict(config["assets"], directory=str(dashboard.resolve()))):
+        raise ValueError("Generated local Preview configuration is not isolated")
+    subprocess.run(["pnpm", "--filter", "@nicx/worker", "exec", "wrangler", "deploy",
+                    "--config", str(preview), "--dry-run", "--outdir",
+                    str(scratch / "preview-worker")],
+                   cwd=MONITOR, env=env, check=True, timeout=120)
+
+
+def build(destination, source_commit, channel, release_tag=None, *, local_beta=False):
+    if local_beta:
+        if channel != "beta" or release_tag is None:
+            raise ValueError("Local candidate requires an explicit Beta tag")
+        provenance = local_beta_metadata(source_commit, release_tag)
+        if destination.name != "monitor-candidate.tar.gz":
+            raise ValueError("Local candidate must use the candidate-only archive name")
+        destination = destination.resolve()
+        if destination.is_relative_to(ROOT.resolve()):
+            raise ValueError("Local candidate output must be outside the source checkout")
+        if destination.exists():
+            raise FileExistsError("Local candidate output already exists")
+    else:
+        if release_tag is None:
+            raise ValueError("Official bundle build requires an explicit V2 release tag")
+        version = ReleaseVersion.parse(release_tag)
+        version.require_native_package_release()
+        version.require_official_release()
     key = os.environ.get("VITE_SUPABASE_ANON_KEY", "")
     if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
         raise ValueError(f"Set VITE_SUPABASE_ANON_KEY to the {channel} browser publishable key")
@@ -241,6 +317,15 @@ def build(destination, source_commit, channel, release_tag=None):
         status = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, env=env, text=True)
         if actual != source_commit or status:
             raise ValueError("Build a monitor bundle from a clean checkout of the exact candidate")
+        if local_beta:
+            if database != provenance["supabase_url"]:
+                raise ValueError("Local candidate database target differs from committed source")
+            # The candidate requires the pure-V2 configuration checker from
+            # the integrated Worker lane. This command is source-only.
+            subprocess.run([sys.executable, "-B", str(ROOT / "scripts/preview-config.py"), "--check"],
+                           cwd=MONITOR, env=env, check=True)
+            if "DATABASE_CRON_OWNS_MAINTENANCE" in json.loads(config_path.read_text())["vars"]:
+                raise ValueError("Local candidate requires the pure V2 Worker configuration")
         dashboard = scratch / "dashboard"
         worker = scratch / "worker"
         subprocess.run(["pnpm", "--filter", "@nicx/dashboard", "build", "--outDir", str(dashboard)],
@@ -249,7 +334,25 @@ def build(destination, source_commit, channel, release_tag=None):
                         "--config", str(config_path), "--dry-run", "--outdir", str(worker),
                         "--assets", str(dashboard)],
                        cwd=MONITOR, env=env, check=True)
-        pack(destination, worker / "index.js", dashboard, source_commit, release_tag, database)
+        # Check isolated Preview bindings against the actual generated bytes,
+        # not just the input configuration or production-oriented bundler.
+        if local_beta:
+            check_local_preview(scratch, worker / "index.js", dashboard,
+                                json.loads(config_path.read_text()), env)
+        # Fail if tracked or untracked source changed during the build.
+        if local_beta:
+            if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, env=env, text=True).strip() != source_commit
+                    or subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, env=env, text=True)):
+                raise ValueError("Local candidate source changed during build")
+            # Inspect a private staging file before publishing its final local
+            # name. Hard-link creation is atomic and never overwrites output.
+            with tempfile.TemporaryDirectory(prefix=".monitor-candidate-", dir=destination.parent) as staging:
+                staged = Path(staging) / destination.name
+                write_bundle(staged, worker / "index.js", dashboard, provenance)
+                inspect_local_beta(staged, source_commit, release_tag)
+                os.link(staged, destination)
+        else:
+            pack(destination, worker / "index.js", dashboard, source_commit, release_tag, database)
 
 
 def main():
@@ -259,11 +362,19 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("archive", type=Path)
         command.add_argument("--source-commit", required=True)
-        command.add_argument("--release-tag")
+        command.add_argument("--release-tag", required=True)
         if name == "unpack":
             command.add_argument("destination", type=Path)
         else:
             command.add_argument("--channel", choices=("stable", "beta"), required=True)
+    candidate = commands.add_parser("build-local-beta", help="Build candidate-only bytes with local dry-run; never publish")
+    candidate.add_argument("archive", type=Path)
+    candidate.add_argument("--source-commit", required=True)
+    candidate.add_argument("--release-tag", required=True)
+    official = commands.add_parser("inspect-release", help="Offline release identity only; does not extract or deploy")
+    official.add_argument("archive", type=Path)
+    official.add_argument("--source-commit", required=True)
+    official.add_argument("--release-tag", required=True)
     inspect = commands.add_parser("inspect-local-beta", help="Offline candidate identity only; does not extract or deploy")
     inspect.add_argument("archive", type=Path)
     inspect.add_argument("--source-commit", required=True)
@@ -274,6 +385,10 @@ def main():
             raise ValueError("Expected an exact source commit")
         if args.command == "inspect-local-beta":
             print(json.dumps(inspect_local_beta(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "inspect-release":
+            print(json.dumps(inspect_release_bundle(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "build-local-beta":
+            build(args.archive, args.source_commit, "beta", args.release_tag, local_beta=True)
         elif args.command == "unpack":
             unpack(args.archive, args.destination, args.source_commit, args.release_tag)
         else:

@@ -1,7 +1,8 @@
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),1.0.0)
-PKG_RELEASE:=$(if $(NICX_MONITOR_RELEASE_VERSION),1,6)
+# Buildroot development default; official packaging supplies an explicit V2 tag.
+PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_beta1)
+PKG_RELEASE:=1
 
 LUCI_TITLE:=LuCI support for Nicx router telemetry
 LUCI_DEPENDS:=+luci-base +nicx-telemetry

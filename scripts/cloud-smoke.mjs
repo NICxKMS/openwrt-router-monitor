@@ -1,11 +1,52 @@
-// Explicit operator-run read-only checks after deployment. Never prints credentials.
-const base=process.env.MONITOR_URL??'https://router.nicx.me';
-const parsed=new URL(base);if(parsed.protocol!=='https:')throw new Error('Use verified HTTPS.');
-const health=await fetch(new URL('/api/v1/health',parsed),{signal:AbortSignal.timeout(10000),redirect:'error'});
-if(!health.ok)throw new Error('Worker health endpoint failed: '+health.status);
-const value=await health.json();if(value.schema_version!==1)throw new Error('Unsupported server schema');
-const forbidden=await fetch(new URL('/api/v1/device/config',parsed),{signal:AbortSignal.timeout(10000),redirect:'error'});
-if(forbidden.status!==401)throw new Error('Device endpoint did not reject an anonymous request');
-const page=await fetch(parsed,{signal:AbortSignal.timeout(10000),redirect:'error'});
-if(!page.ok || !page.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"))throw new Error('Dashboard or security headers missing');
-console.log('HTTPS health, anonymous rejection and dashboard security headers passed. Enrollment, RLS, cron, notifications and physical-router checks remain separate.');
+// Explicit operator-run liveness checks after an authorized activation.
+// No credentials, device identity, telemetry or database mutation.
+import { pathToFileURL } from 'node:url';
+
+const origins = new Set([
+  'https://router.nicx.me',
+  'https://beta.router.nicx.me',
+  'https://beta-nicx-router-monitor.nicx.workers.dev',
+]);
+
+export async function smoke(base, fetcher = fetch) {
+  if (typeof base !== 'string' || !origins.has(base)) {
+    throw new Error('Set the exact approved HTTPS monitor origin.');
+  }
+  const request = (path, options = {}) => fetcher(new URL(path, base), {
+    ...options,
+    signal: AbortSignal.timeout(10000),
+    redirect: 'error',
+  });
+  const apiHeaders = { Origin: base };
+  function checkApi(response, status) {
+    if (response.status !== status ||
+        response.headers.get('Cache-Control') !== 'no-store' ||
+        response.headers.get('Access-Control-Allow-Origin') !== base) {
+      throw new Error('Unexpected API status, origin or cache policy.');
+    }
+  }
+  const health = await request('/api/v2/health', { headers: apiHeaders });
+  checkApi(health, 200);
+  const value = await health.json();
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).length !== 2 || value.ok !== true || value.schema_version !== 2) {
+    throw new Error('Unexpected V2 protocol liveness response.');
+  }
+  const forbidden = await request('/api/v2/credential-check', {
+    method: 'POST',
+    headers: { ...apiHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  checkApi(forbidden, 401);
+  // A V1 response must never succeed after the coordinated V2-only switch.
+  checkApi(await request('/api/v1/health', { headers: apiHeaders }), 404);
+  const page = await request('/');
+  if (!page.ok || !page.headers.get('content-security-policy')?.includes("frame-ancestors 'none'")) {
+    throw new Error('Dashboard or security headers missing.');
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await smoke(process.env.MONITOR_URL);
+  console.log('V2 protocol liveness, anonymous rejection, V1 retirement and dashboard headers passed. Database, installed producer readiness and physical checks remain separate.');
+}
