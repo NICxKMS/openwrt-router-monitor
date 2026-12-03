@@ -2,6 +2,7 @@ import {lazy,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState} fro
 import './v2-accessibility.css';
 import {readPreference,writePreference} from './lib/v2-preferences';
 import {parseViewHash,viewHash,viewPages,type ViewIntent,type ViewPage,type QuotaInvestigation} from './lib/v2-view-intent';
+import {useViewCompletion} from './lib/v2-view-completion';
 import type {HistorySelection,SelectionOpen} from './components/V2SelectedHistory';
 import type {Session} from '@supabase/supabase-js';
 import {db,ownerApi} from './lib/client';
@@ -178,6 +179,10 @@ function RegistrationCapacity({id,onRefresh,onLock,onRetired,locked,disabled,onI
 type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
 function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveCheck,onLock}:{id:string;deviceName:string;onRefresh:()=>void;onRemoved:(message:string)=>void;onRenamed:()=>void;registerLeaveCheck:RegisterLeaveCheck;onLock:(locked:boolean)=>void}){
  const when=useDisplayTime();
+ // A section error or forced teardown may detach this keyed Settings view.
+ // Detached completions may revalidate data, but must not redirect or unlock
+ // another view. Ordinary mounted completions keep their original behavior.
+ const completeRemoval=useViewCompletion(onRemoved,onRefresh);
  const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
  const [pending,setPending]=useState<CredentialChange|null>(null);
  const [successorLocked,setSuccessorLocked]=useState(false),[retired,setRetired]=useState(false),[eraseLocked,setEraseLocked]=useState(false),[historyLocked,setHistoryLocked]=useState(false),[exportLocked,setExportLocked]=useState(false),[exportOpen,setExportOpen]=useState(false);
@@ -243,7 +248,7 @@ function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveC
   {id&&<div className="stack"><Button aria-expanded={exportOpen} disabled={exportLocked||eraseLocked||historyLocked||successorLocked||busy||!!pending||!!confirm} onClick={()=>setExportOpen(v=>!v)}>{exportOpen?'Close retained data export':'Open retained data export'}</Button>
   {exportOpen&&<Suspense fallback={<p role="status">Loading export controls…</p>}><V2DeviceExport key={id} id={id} disabled={busy||!!pending||!!confirm||successorLocked||eraseLocked||historyLocked||!!secret} onLock={setExportLocked}/></Suspense>}</div>}
   {id&&<Suspense fallback={<p role="status">Loading history deletion controls…</p>}><V2HistoryErase key={id} id={id} name={deviceName} disabled={busy||!!pending||!!confirm||successorLocked||!!secret||exportLocked||eraseLocked} onLock={setHistoryLocked} onRefresh={onRefresh}/></Suspense>}
-  {id&&<Suspense fallback={<p role="status">Loading router deletion controls…</p>}><V2DeviceErase key={id} id={id} name={deviceName} disabled={busy||!!pending||!!confirm||successorLocked||!!secret||exportLocked||historyLocked} onLock={setEraseLocked} onRemoved={onRemoved}/></Suspense>}
+  {id&&<Suspense fallback={<p role="status">Loading router deletion controls…</p>}><V2DeviceErase key={id} id={id} name={deviceName} disabled={busy||!!pending||!!confirm||successorLocked||!!secret||exportLocked||historyLocked} onLock={setEraseLocked} onRemoved={completeRemoval}/></Suspense>}
   {error&&<p role="alert" className="notice danger">{error}</p>}
  </Card>;
 }
