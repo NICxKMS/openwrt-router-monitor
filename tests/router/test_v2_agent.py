@@ -474,7 +474,14 @@ v2_main
         (self.state/'fixture-slow-fail-once').touch()
         before=len(self.fault_requests());resumed=start()
         accepted=self.fault_event('telemetry',200,before)
-        self.wait_until(lambda:not (state/'pending').exists())
+        # The receipt removes pending before the supervisor publishes its
+        # acknowledgment timestamp and next-send deadline. Keep the clock
+        # at the recovery time until that entire transition is observable.
+        # Otherwise a busy runner may consume the receipt at 360000 and
+        # schedule the next send beyond the test's frozen clock.
+        ack = state/'last_ack'
+        self.wait_until(lambda:not (state/'pending').exists() and
+                        ack.is_file() and ack.read_text().strip()=='230000')
         self.assertEqual(accepted['sha256'],limited['sha256'])
         self.assertTrue((state/'slow-uncertain').exists())
         self.assertIn('wifi',(state/'slow-uncertain').read_text())
