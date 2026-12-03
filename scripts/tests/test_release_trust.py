@@ -56,6 +56,21 @@ class ReleaseTrustTest(unittest.TestCase):
                     with self.assertRaises(FileExistsError):
                         trust.extract_tool(archive,output)
 
+    def test_duplicate_exact_tool_members_are_rejected_without_output(self):
+        with tempfile.TemporaryDirectory() as work:
+            archive = Path(work)/"tool.apk"
+            output = Path(work)/"apk.static"
+            body = b"fixture"
+            with tarfile.open(archive, "w:gz") as tar:
+                for _ in range(2):
+                    member = tarfile.TarInfo("sbin/apk.static")
+                    member.size = len(body)
+                    tar.addfile(member, io.BytesIO(body))
+            with patch.object(trust, "APK_ARCHIVE_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest()), patch.object(trust, "APK_BINARY_SHA256", hashlib.sha256(body).hexdigest()):
+                with self.assertRaises(ValueError):
+                    trust.extract_tool(archive, output)
+            self.assertFalse(output.exists())
+
     def test_approved_key_is_not_candidate_controlled(self):
         with tempfile.TemporaryDirectory() as work:
             public = Path(work)/"public.pem"

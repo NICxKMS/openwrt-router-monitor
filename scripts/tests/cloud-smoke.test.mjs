@@ -10,8 +10,9 @@ function fixture(origin, { health = { ok: true, schema_version: 2 }, forbidden =
     assert.equal(url.origin, origin);
     assert.equal(options.redirect, 'manual');
     assert.ok(options.signal instanceof AbortSignal);
-    assert.equal(options.headers?.Authorization, undefined);
-    if (url.pathname.startsWith('/api/')) assert.equal(options.headers?.Origin, origin);
+    const requestHeaders = new Headers(options.headers);
+    assert.equal(requestHeaders.get('authorization'), null);
+    if (url.pathname.startsWith('/api/')) assert.equal(requestHeaders.get('origin'), origin);
     calls.push([url.pathname, options.method ?? 'GET', options.body]);
     const headers = { 'Cache-Control': cache, 'Access-Control-Allow-Origin': cors };
     if (url.pathname === '/api/v2/health') return Response.json(health, { headers });
@@ -48,6 +49,8 @@ test('rejects invalid health, auth, legacy, cache, CORS and dashboard responses'
     { health: { ok: false, schema_version: 2 } },
     { forbidden: 200 }, { forbidden: 302 }, { legacy: 200 }, { legacy: 302 }, { cache: 'public' },
     { cors: 'https://router.nicx.me' }, { csp: "frame-ancestors *" },
+    { csp: "x-frame-ancestors 'none'" }, { csp: "frame-ancestors 'none' https://example.invalid" },
+    { csp: "frame-ancestors *; frame-ancestors 'none'" }, { csp: "report-uri frame-ancestors 'none'" },
   ]) await assert.rejects(smoke(base, fixture(base, options).fetcher));
 });
 test('propagates failed requests and never falls back', async () => {

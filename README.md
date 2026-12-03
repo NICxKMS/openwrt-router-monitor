@@ -17,7 +17,9 @@ flowchart LR
   A[Supabase Auth] --> D
   C[Cloud cron] --> DB
   C --> T[Telegram notification queue]
-  DB --> H[Bounded imported history]
+  DB -->|Archive metadata| W
+  W -->|Verified bounded pages| H[(Private archive storage)]
+  W -->|Owner-scoped imported history| D
 ```
 
 ## Local development

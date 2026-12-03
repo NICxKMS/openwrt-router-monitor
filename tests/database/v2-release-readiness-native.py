@@ -39,6 +39,9 @@ def check_catalog(fixture):
     for name in ('bucket_value','scoped_bucket_value','scoped_boundary_value'):
         assert types[name]['kind'] == 'c' and types[name]['attributes'] and 'acl' in types[name]
     assert all('persistence' in r['value'] for r in rows if r['kind']=='relation')
+    # All ACL witnesses carry grantee, grantor, privilege, grantability.
+    assert all(len(item)==4 and isinstance(item[1],str) for r in rows for item in r['value'].get('acl',[]))
+    assert any(item[1]=='$owner' for r in rows for item in r['value'].get('acl',[]))
     # Read-only witness must distinguish actual composite definition and type ACL drift.
     for change in ("alter type monitor_v2.bucket_value add attribute review_fixture integer", "grant usage on type monitor_v2.bucket_value to public"):
         changed=json.loads(fixture.sql("begin; " + change + "; set local search_path=pg_catalog; " + query.decode() + " rollback;",role=False))

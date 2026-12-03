@@ -6,22 +6,22 @@ f as (select p.* from pg_proc p join n on n.oid=p.pronamespace),
 types as (select t.* from pg_type t join n on n.oid=t.typnamespace),
 objects as (
  select 'schema' kind,'monitor_v2' key,jsonb_build_object(
-  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=n.nspowner then '$owner' else pg_get_userbyid(a.grantee) end,a.privilege_type,a.is_grantable)
-   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=n.nspowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",a.privilege_type collate "C",a.is_grantable)
+  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=n.nspowner then '$owner' else pg_get_userbyid(a.grantee) end,case when a.grantor=n.nspowner then '$owner' else pg_get_userbyid(a.grantor) end,a.privilege_type,a.is_grantable)
+   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=n.nspowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",(case when a.grantor=n.nspowner then '$owner' else pg_get_userbyid(a.grantor) end) collate "C",a.privilege_type collate "C",a.is_grantable)
    from aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a),'[]'::jsonb)) value from n
  union all
  select 'relation',r.relname,jsonb_build_object('kind',r.relkind,'persistence',r.relpersistence,'rls',r.relrowsecurity,'force_rls',r.relforcerowsecurity,
   'options',coalesce((select jsonb_agg(o order by o collate "C") from unnest(r.reloptions) o),'[]'::jsonb),
   'view',case when r.relkind in ('v','m') then pg_get_viewdef(r.oid,false) end,
-  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=r.relowner then '$owner' else pg_get_userbyid(a.grantee) end,a.privilege_type,a.is_grantable)
-   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=r.relowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",a.privilege_type collate "C",a.is_grantable)
+  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=r.relowner then '$owner' else pg_get_userbyid(a.grantee) end,case when a.grantor=r.relowner then '$owner' else pg_get_userbyid(a.grantor) end,a.privilege_type,a.is_grantable)
+   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=r.relowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",(case when a.grantor=r.relowner then '$owner' else pg_get_userbyid(a.grantor) end) collate "C",a.privilege_type collate "C",a.is_grantable)
    from aclexplode(coalesce(r.relacl,acldefault(case when r.relkind='S' then 's'::"char" else 'r'::"char" end,r.relowner))) a),'[]'::jsonb))
  from r
  union all
  select 'column',r.relname||'.'||a.attname,jsonb_build_object('number',a.attnum,'type',format_type(a.atttypid,a.atttypmod),
   'notnull',a.attnotnull,'identity',a.attidentity,'generated',a.attgenerated,'default',pg_get_expr(d.adbin,d.adrelid),
-  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when q.grantee=0 then 'PUBLIC' when q.grantee=r.relowner then '$owner' else pg_get_userbyid(q.grantee) end,q.privilege_type,q.is_grantable)
-   order by (case when q.grantee=0 then 'PUBLIC' when q.grantee=r.relowner then '$owner' else pg_get_userbyid(q.grantee) end) collate "C",q.privilege_type collate "C",q.is_grantable)
+  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when q.grantee=0 then 'PUBLIC' when q.grantee=r.relowner then '$owner' else pg_get_userbyid(q.grantee) end,case when q.grantor=r.relowner then '$owner' else pg_get_userbyid(q.grantor) end,q.privilege_type,q.is_grantable)
+   order by (case when q.grantee=0 then 'PUBLIC' when q.grantee=r.relowner then '$owner' else pg_get_userbyid(q.grantee) end) collate "C",(case when q.grantor=r.relowner then '$owner' else pg_get_userbyid(q.grantor) end) collate "C",q.privilege_type collate "C",q.is_grantable)
    from aclexplode(a.attacl) q),'[]'::jsonb))
  from r join pg_attribute a on a.attrelid=r.oid and a.attnum>0 and not a.attisdropped
  left join pg_attrdef d on d.adrelid=r.oid and d.adnum=a.attnum
@@ -30,8 +30,8 @@ objects as (
   'element',case when t.typelem<>0 then format_type(t.typelem,null) end,
   'base',case when t.typbasetype<>0 then format_type(t.typbasetype,t.typtypmod) end,
   'notnull',t.typnotnull,'default',t.typdefault,
-  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=t.typowner then '$owner' else pg_get_userbyid(a.grantee) end,a.privilege_type,a.is_grantable)
-   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=t.typowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",a.privilege_type collate "C",a.is_grantable)
+  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=t.typowner then '$owner' else pg_get_userbyid(a.grantee) end,case when a.grantor=t.typowner then '$owner' else pg_get_userbyid(a.grantor) end,a.privilege_type,a.is_grantable)
+   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=t.typowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",(case when a.grantor=t.typowner then '$owner' else pg_get_userbyid(a.grantor) end) collate "C",a.privilege_type collate "C",a.is_grantable)
    from aclexplode(coalesce(t.typacl,acldefault('T',t.typowner))) a),'[]'::jsonb),
   'attributes',coalesce((select jsonb_agg(jsonb_build_object('number',a.attnum,'name',a.attname,'type',format_type(a.atttypid,a.atttypmod),'notnull',a.attnotnull,
    'collation',case when a.attcollation<>0 then (select ns.nspname||'.'||c.collname from pg_collation c join pg_namespace ns on ns.oid=c.collnamespace where c.oid=a.attcollation) end) order by a.attnum)
@@ -52,8 +52,8 @@ objects as (
  from r join pg_policy p on p.polrelid=r.oid
  union all
  select 'routine',f.proname||'('||pg_get_function_identity_arguments(f.oid)||')',jsonb_build_object('definition',pg_get_functiondef(f.oid),
-  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=f.proowner then '$owner' else pg_get_userbyid(a.grantee) end,a.privilege_type,a.is_grantable)
-   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=f.proowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",a.privilege_type collate "C",a.is_grantable)
+  'acl',coalesce((select jsonb_agg(jsonb_build_array(case when a.grantee=0 then 'PUBLIC' when a.grantee=f.proowner then '$owner' else pg_get_userbyid(a.grantee) end,case when a.grantor=f.proowner then '$owner' else pg_get_userbyid(a.grantor) end,a.privilege_type,a.is_grantable)
+   order by (case when a.grantee=0 then 'PUBLIC' when a.grantee=f.proowner then '$owner' else pg_get_userbyid(a.grantee) end) collate "C",(case when a.grantor=f.proowner then '$owner' else pg_get_userbyid(a.grantor) end) collate "C",a.privilege_type collate "C",a.is_grantable)
    from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a),'[]'::jsonb))
  from f
  union all

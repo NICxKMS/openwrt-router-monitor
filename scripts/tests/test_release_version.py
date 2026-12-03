@@ -27,7 +27,7 @@ class ReleaseVersionTests(unittest.TestCase):
         for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
             recipe = (root / "openwrt" / name / "Makefile").read_text()
             self.assertIn("PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_alpha0)", recipe)
-            self.assertIn("PKG_RELEASE:=1", recipe)
+            self.assertEqual([line for line in recipe.splitlines() if line.startswith("PKG_RELEASE:=")], ["PKG_RELEASE:=1"])
         helper = root / "scripts/build-monitor-apks.sh"
         check = subprocess.run(["sh", str(helper), "/missing-sdk-for-test", "v1.1.2", "/unused-output", "/unused-private", "/unused-public"],
                                capture_output=True, text=True, check=False)

@@ -7,7 +7,7 @@ The next coordinated major release is `v2.0.0-beta.1`, mapping to APK version
 a noarch `luci-app-nicx-telemetry` APK, a Worker/dashboard bundle and the
 selected protocol/schema 2 identity, all built from the same exact commit.
 Internal workspace package versions are not public release identifiers.
-Without an explicit release version the two Buildroot recipes use
+Without an explicit release version the two OpenWrt package recipes use
 `2.0.0_alpha0-r1`, which is distinct from and sorts below the official Beta.
 Development-default APKs are not eligible for official publication.
 
@@ -203,6 +203,10 @@ installation occur during preparation.
   telemetry.
 - Stop/disable the old service before installing the approved package pair.
   Do not assume package conffile semantics automatically reset configuration.
+  Credential files under `/etc/nicx-telemetry/` may survive uninstall or
+  sysupgrade. After old credential revocation and preservation of the required
+  private rollback backup, remove only retained old credential files locally
+  before fresh V2 binding; follow the [fresh setup guide](router-fresh-setup.md).
   The owner installs manually and explicitly establishes fresh disabled V2
   settings, endpoint, original device identity and new credential, then enables
   after approved binding/readiness. No automatic V1 settings conversion or

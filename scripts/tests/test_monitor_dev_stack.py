@@ -120,9 +120,11 @@ class DevStackTest(unittest.TestCase):
                         return {"device_id": "wrong" if corrupt == "enroll" else saved["device"], "protocol_version": 2}
                     if route == "/api/v2/registration-challenge":
                         saved["registration"] = payload
+                        saved["device_auth"] = dict(auth)
                         self.assertEqual(stack.hashlib.sha256(auth["token"].encode()).hexdigest(), saved["hash"])
                         return {"challenge": "00000000-0000-4000-8000-000000000001"}
                     if route == "/api/v2/register":
+                        self.assertEqual(auth, saved["device_auth"])
                         self.assertEqual({k:v for k,v in payload.items() if k != "challenge"}, saved["registration"])
                         result = {"schema_version": 2, "active": True, "producer_key": "42"}
                         if corrupt == "producer_missing":
@@ -137,6 +139,7 @@ class DevStackTest(unittest.TestCase):
                             result["schema_version"] = 2.0
                         return result
                     if route == "/api/v2/telemetry":
+                        self.assertEqual(auth, saved["device_auth"])
                         self.assertEqual(payload["producer_id"], saved["registration"]["producer_id"])
                         self.assertEqual(payload["items"][0]["values"]["cpu_pct"], 42)
                         return {"schema_version":2, "device_id":saved["device"], "batch_id":payload["batch_id"],

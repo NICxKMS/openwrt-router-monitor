@@ -54,7 +54,7 @@ def schema_identity(source_commit, root=ROOT):
 # Qualified against the preserved original schema source and a fresh PG17.12
 # catalog rehearsal. Changing these pins requires independent review and CI.
 REVIEWED_CATALOG_SCHEMA_SOURCE = "ba0b9789fb0f9a5270f83c885fe74c6538e84ea1"
-REVIEWED_CATALOG_REFERENCE_SHA256 = "91ed63edb44cb180b3abc132470fd9741ff52c99aa453c66a908415e86d9f955"
+REVIEWED_CATALOG_REFERENCE_SHA256 = "4f3140db78874f2c4a622ba8a54580f5e8d98f61c9bba2d6d1c407c0484a41cb"
 
 def catalog_reference(source_commit, root=ROOT):
     """Read only committed catalog inputs; verify against reviewed pins.

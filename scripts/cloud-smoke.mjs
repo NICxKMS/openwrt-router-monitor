@@ -41,7 +41,11 @@ export async function smoke(base, fetcher = fetch) {
   // A V1 response must never succeed after the coordinated V2-only switch.
   checkApi(await request('/api/v1/health', { headers: apiHeaders }), 404);
   const page = await request('/');
-  if (!page.ok || !page.headers.get('content-security-policy')?.includes("frame-ancestors 'none'")) {
+  const policy = page.headers.get('content-security-policy') ?? '';
+  // Require the actual directive, not a substring of a different directive.
+  const ancestors = policy.split(',').flatMap(value => value.split(';'))
+    .map(value => value.trim().split(/\s+/)).filter(parts => parts[0].toLowerCase() === 'frame-ancestors');
+  if (!page.ok || ancestors.length !== 1 || ancestors[0].length !== 2 || ancestors[0][1] !== "'none'") {
     throw new Error('Dashboard or security headers missing.');
   }
 }

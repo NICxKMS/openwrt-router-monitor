@@ -23,7 +23,7 @@ during preparation.
 
 The selected schema consists of the seven ordered files recorded in
 `tests/database/fixture-lineage.json` and documented in
-[the V2 architecture](../v2/README.md). Use
+[the V2 architecture](../v2/README.md). After confirming the checkout is the exact reviewed commit, set `COMMIT=$(git rev-parse HEAD)` and use
 `python3 scripts/schema_identity.py --source-commit "$COMMIT"` to verify their
 committed identity offline. A source digest alone does not prove live catalog,
 access policy, migration ledger or credential readiness.
@@ -36,8 +36,7 @@ retain available privacy-permitted history, exact totals and original
 provenance. No settings, preferences, alert rules, client-name configuration,
 old credentials or salts are imported. Do not create a second device to
 perform this cutover. Resolve outstanding storage deletion/object obligations
-before retiring old maintenance. See the release runbook for backup and
-rollback requirements.
+before retiring old maintenance. Revoke the old credential and preserve the required private rollback backup before removing retained local credential files (which may survive uninstall or sysupgrade) as described in the [fresh setup guide](router-fresh-setup.md). See the release runbook for backup and rollback requirements.
 
 The production Worker remains `nicx-router-monitor` at
 `https://router.nicx.me`; Beta uses its named Preview `beta` at
@@ -68,7 +67,7 @@ and rotate a fresh V2 credential for the same logical device. The owner
 manually installs the approved package pair, establishes fresh disabled
 settings in LuCI and verifies the exact existing-device binding before
 enabling collection. Do not assume an upgrade automatically replaces old
-conffiles, and do not re-enroll the existing router as a new device.
+conffiles, and do not re-enroll the existing router as a new device. Before fresh binding, ensure old credential files under `/etc/nicx-telemetry/` have been removed locally only after server-side revocation and preservation of the required private rollback backup. Do not remove the newly issued credential.
 
 Only after authorized activation, verify the selected HTTPS origin using the
 V2 smoke helper, for example:

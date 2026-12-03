@@ -36,7 +36,13 @@ def private_chats(updates):
                    if isinstance(update, dict) and isinstance(update.get('message'), dict)
                    and update['message'].get('chat', {}).get('type') == 'private'})
 
+def validate_chat_id(chat_id):
+    if not isinstance(chat_id, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", chat_id) or int(chat_id) > 9007199254740991:
+        raise RuntimeError("A private Telegram chat ID must be a positive safe integer.")
+    return chat_id
+
 def store_secrets(token, chat_id, owner_id, runner=subprocess.run):
+    validate_chat_id(chat_id)
     cli = ROOT / 'apps/worker/node_modules/wrangler/bin/wrangler.js'
     node = shutil.which('node')
     if not node or not cli.is_file():
@@ -79,8 +85,7 @@ def main():
             chat = input('Choose your private chat ID: ').strip()
             if chat not in chats:
                 raise RuntimeError('Choose one of the detected private chats.')
-    if not re.fullmatch(r'[0-9]{1,20}', chat):
-        raise RuntimeError('A private Telegram chat ID must contain only digits.')
+    validate_chat_id(chat)
     confirmation = telegram(token, 'getChat', {'chat_id': chat})
     if confirmation.get('type') != 'private':
         raise RuntimeError('Choose a private chat for personal router alerts.')
