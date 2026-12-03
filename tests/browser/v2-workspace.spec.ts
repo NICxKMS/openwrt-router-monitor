@@ -69,7 +69,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const paths:string[]=[];const errors:string[]=[];let historyReads=0;let usageReads=0;let catalogReads=0;const opaqueScope='uplink:'+'a'.repeat(32),retainedScope='uplink:'+'b'.repeat(32);let dailyReads=0;let searchFixture=false;let cancelled=false;let settingsWrites=0;let deltaReads=0;let rollupFullReads=0,rollupDeltaReads=0,historyEpoch="0",rollupEpoch="0",historyDeleted=false;let structureRevision=1;let stateRevision=2;let structureZone="Asia/Kolkata";let structureProducer=producerB;let structureBytes=0;let failStructure=false;let credentialRevision=1;const rotationBodies:unknown[]=[];let capacityAvailable=false;let releaseRotation:()=>void=()=>{};const rotationHeld=new Promise<void>(r=>{releaseRotation=r;});const successorBodies:{expected_revision:string;successor_id:string;credential_hash:string}[]=[];
  const modules:string[]=[];
  page.on('request',r=>{const url=new URL(r.url());if(url.origin==='http://127.0.0.1:4187')modules.push(url.pathname);});
- const loaded=(name:string)=>modules.some(p=>p.endsWith('/'+name+'.tsx'));
+ const manifest:Record<string,{file:string}>|null=process.env.NICX_PROFILE==='1'?JSON.parse(await readFile('apps/dashboard/dist/.vite/manifest.json','utf8')):null;
+ const loaded=(name:string)=>manifest?Object.entries(manifest).some(([source,entry])=>source.endsWith('/'+name+'.tsx')&&modules.includes('/'+entry.file)):modules.some(p=>p.endsWith('/'+name+'.tsx'));
+ if(manifest){expect(Object.keys(manifest).some(p=>p.endsWith('/V2Workspace.tsx'))).toBe(true);expect(Object.keys(manifest).some(p=>p.endsWith('/AuthenticatedWorkspace.tsx'))).toBe(false);}
+
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('https://fixture.supabase.co/**',async route=>{
   const r=route.request(),path=new URL(r.url()).pathname;
@@ -790,8 +793,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page).toHaveURL(/#v2\/Overview$/);
  showOther=false;
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
- // Legacy aliases and browser back/forward operate on view context only.
- await page.evaluate(()=>{location.hash='#Memory/'+encodeURIComponent('Available memory');});
+ // Native bookmarks and browser back/forward operate on view context only.
+ await page.evaluate(()=>{location.hash='#v2/History?stream=memory';});
  await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('memory');
  await page.goBack();await expect(page.getByRole('heading',{name:'Incidents'})).toBeVisible();
  await page.goForward();await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('memory');
