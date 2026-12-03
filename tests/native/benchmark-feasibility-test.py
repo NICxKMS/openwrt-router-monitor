@@ -24,6 +24,24 @@ class Harness(unittest.TestCase):
         self.assertEqual(b.median_metric([{"m":None},{"m":0},{"m":6}],"m"),3)
         self.assertIsNone(b.median_metric([{"m":None}],"m"))
 
+    def test_independent_proc_sources(self):
+        # Root memory must survive unsupported child enumeration. Conversely,
+        # readable descendants must survive missing parent memory.
+        def read(path):
+            files={
+                "/proc/42/smaps_rollup":"Pss: 12 kB\nRss: 20 kB\n",
+                "/proc/43/task/43/children":"44 45",
+                "/proc/44/smaps_rollup":"Pss: 0 kB\nRss: 9 kB\n",
+                "/proc/45/smaps_rollup":"Pss: 7 kB\nRss: 10 kB\n",
+            }
+            if str(path) not in files:
+                raise FileNotFoundError(str(path))
+            return files[str(path)]
+        with patch.object(Path,"read_text",autospec=True,side_effect=read):
+            self.assertEqual(b.tree_memory(42),(12,20))
+            self.assertEqual(b.tree_memory(43),(7,19))
+            self.assertEqual(b.tree_memory(99),(None,None))
+
     def test_explicit_validation(self):
         rows=list(range(128))
         batches=[rows[i:i+16] for i in range(0,128,16)]

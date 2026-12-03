@@ -32,8 +32,13 @@ def tree_memory(pid):
         try:
             children = pathlib.Path(f"/proc/{p}/task/{p}/children").read_text()
             stack.extend(map(int, children.split()))
+        except OSError:
+            # Child enumeration is optional on some kernels. The current
+            # process's memory counters can still be readable.
+            pass
+        try:
             lines = pathlib.Path(f"/proc/{p}/smaps_rollup").read_text().splitlines()
-        except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
+        except OSError:
             continue
         for line in lines:
             if line.startswith("Pss:"):
