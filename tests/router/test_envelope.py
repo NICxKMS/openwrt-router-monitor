@@ -13,6 +13,14 @@ STAGING = Path(os.environ.get('NICX_TEST_STAGING', ROOT.parent/'openwrt/staging_
 from historical_collectors import materialize_library, materialize_snapshot_rpc
 
 # Explicit historical shell fixture cases; new tests default to current source.
+HISTORICAL_LEGACY_MANAGEMENT_CASES = frozenset({
+    'test_rpc_enroll_accepts_created_and_private_credential_rotation',
+    'test_rpc_enroll_restores_old_enrollment_after_local_failure',
+    'test_rpc_enroll_cannot_replace_credential_if_service_refuses_to_stop',
+    'test_rpc_rotation_reports_failed_replacement_and_cleans_temp',
+    'test_bound_credential_rejects_wrong_origin_or_device',
+})
+
 HISTORICAL_SNAPSHOT_CASES = frozenset({
     'test_network_snapshot_reads_complete_cache_during_refresh',
     'test_qualcomm_local_snapshot_uses_fixed_sources_and_permissions',
@@ -123,7 +131,7 @@ class Envelope(unittest.TestCase):
         if not hasattr(self, 'reference_lib') and self._testMethodName in HISTORICAL_SHELL_CASES:
             self.lib = materialize_library(ROOT, self.state / 'historical-library')
         self.rpc_path = ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
-        if self._testMethodName in HISTORICAL_SNAPSHOT_CASES:
+        if self._testMethodName in HISTORICAL_SNAPSHOT_CASES | HISTORICAL_LEGACY_MANAGEMENT_CASES:
             self.lib = materialize_library(ROOT, self.state / 'historical-snapshot-library')
             self.rpc_path = materialize_snapshot_rpc(ROOT, self.state / 'historical-snapshot-rpc')
         self.env = dict(os.environ, NICX_STATE=str(self.state), NICX_CONFIG_DIR=str(self.state/'config'), NICX_LIB=str(self.lib), NICX_JSHN=str(STAGING/'share/libubox/jshn.sh'), NICX_AGENT_LIBRARY_ONLY='1', PATH=str(self.bin)+':'+str(STAGING/'bin')+':'+os.environ['PATH'])
@@ -1149,6 +1157,13 @@ cat "$STATE/dropped"
         self.assertFalse(status['running'])
         self.assertNotIn('snapshot', status)
         self.assertNotIn('legacy_snapshot_lock', status)
+        self.assertEqual(status['protocol_version'], 0)
+        self.assertNotIn('native', status)
+        self.write_tool('uci', '#!/bin/sh\necho 2\n')
+        status = self.rpc('status', {})
+        self.assertFalse(status['running'])
+        self.assertEqual(status['protocol_version'], 2)
+        self.assertTrue(status['native'])
 
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"
