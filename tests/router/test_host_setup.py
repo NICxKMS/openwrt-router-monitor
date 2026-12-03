@@ -18,6 +18,19 @@ class HostSetup(unittest.TestCase):
                    {'message': {'chat': {'id': -10, 'type': 'group'}}}, {'edited_message': {}}, {}]
         self.assertEqual(setup.private_chats(updates), ['123'])
 
+    def test_requires_explicit_fresh_v2_approval_before_provider_calls(self):
+        owner = '00000000-0000-4000-8000-000000000001'
+        for args in ([], ['--owner-id', owner], ['--confirm-fresh-v2']):
+            with self.subTest(args=args), patch('sys.argv', ['configure-telegram.py', *args]), \
+                 patch.object(setup.getpass, 'getpass') as prompt, \
+                 patch.object(setup, 'telegram') as telegram, \
+                 patch.object(setup, 'store_secrets') as store:
+                with self.assertRaises(SystemExit):
+                    setup.main()
+                prompt.assert_not_called()
+                telegram.assert_not_called()
+                store.assert_not_called()
+
     def test_secret_values_are_stdin_only(self):
         calls = []
         def runner(command, **kwargs):
@@ -37,7 +50,7 @@ class HostSetup(unittest.TestCase):
         command, options = calls[0]
         self.assertEqual(command[-2:], ['secret', 'bulk'])
         self.assertEqual(json.loads(options['input']), {
-            'TELEGRAM_BOT_TOKEN': secret, 'TELEGRAM_CHAT_ID': '123', 'TELEGRAM_OWNER_ID': owner,
+            'V2_TELEGRAM_BOT_TOKEN': secret, 'V2_TELEGRAM_CHAT_ID': '123', 'V2_TELEGRAM_OWNER_ID': owner,
         })
         self.assertNotIn(secret, ' '.join(str(x) for x in command))
         self.assertNotIn(secret, str(options['env']))
