@@ -230,7 +230,7 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','windo
   await submit.attrs.click();
   if(sent||!elements.some(node=>node.textContent==='Enter a device name before enrolling.'))throw Error('empty name submitted or feedback absent');
   elements.find(node=>node.attrs['aria-label']==='Device name').value='Fixture router';
-  elements.find(node=>node.attrs['aria-label']==='One-use enrollment token').value='a'.repeat(40);
+  elements.find(node=>node.attrs['aria-label']==='One-use enrollment token').value='nxe_'+'a'.repeat(64);
   const enrollment=submit.attrs.click();
   await Promise.resolve();await Promise.resolve();
   origin.value='https://edited.workers.dev';
@@ -241,6 +241,21 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','windo
   if(enroll.disabled)throw Error('verified enrollment did not restore registered action');
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''
+        subprocess.check_call(['node','-e',script,str(VIEW)])
+
+    def test_native_origin_and_credential_grammar(self):
+        script=r"""
+const source=require('fs').readFileSync(process.argv[1],'utf8');
+const prefix=source.slice(0,source.indexOf('return view.extend('));
+const {origin,enroll,token,error}=new Function('rpc','ui','E','_',prefix+';return {origin:validOrigin,enroll:validEnrollmentToken,token:validDeviceToken,error:actionError};')({declare:()=>()=>{}},{},()=>{},s=>s);
+for(const x of ['https://router.nicx.me','https://a-b.example','https://a.123.x','https://'+('a'.repeat(63))+'.com'])if(!origin(x))throw Error('valid origin rejected');
+for(const x of ['http://router.nicx.me','https://router.nicx.me/','https://router.nicx.me:443','https://a.-b.com','https://a.b-.com','https://a..com','https://a.com.','https://a.123','https://a.localhost','https://'+('a'.repeat(64))+'.com','https://a.com\n'])if(origin(x))throw Error('invalid origin accepted');
+const a='a'.repeat(64);
+if(!enroll('nxe_'+a)||!token('nxd_'+a))throw Error('valid V2 token rejected');
+for(const x of [a,'nxe_'+a.toUpperCase(),'nxe_'+a+'\n','nxd_'+a])if(enroll(x))throw Error('invalid enrollment accepted');
+for(const x of [a,'nxd_'+a.toUpperCase(),'nxd_'+a+'\n','nxe_'+a])if(token(x))throw Error('invalid device token accepted');
+if(!error('v2_fresh_configuration_required').includes('Fresh V2 configuration required'))throw Error('native stale-config error not mapped');
+"""
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
     def test_health_uses_monotonic_freshness_and_never_invents_success(self):

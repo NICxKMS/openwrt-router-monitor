@@ -174,6 +174,11 @@ async function main(){
   await dialog.getByRole('button',{name:'Cancel'}).click();
   await page.getByRole('button',{name:'Replace rotated credential'}).click();
   dialog=page.getByRole('dialog');
+  const beforeRotation=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='set_token').length);
+  await dialog.getByLabel('New device credential').fill('b'.repeat(64));
+  await dialog.getByRole('button',{name:'Replace credential',exact:true}).click();
+  await dialog.getByText('Paste the complete new device credential.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='set_token').length),beforeRotation);
   await dialog.getByLabel('New device credential').fill('nxd_'+'b'.repeat(64));
   await dialog.getByRole('button',{name:'Replace credential',exact:true}).click();
   await dialog.getByText(conflict).waitFor();
@@ -182,8 +187,14 @@ async function main(){
   await page.getByRole('button',{name:'Re-enroll router (new identity)'}).click();
   dialog=page.getByRole('dialog');
   assert.equal(await dialog.getByLabel('Telemetry protocol').count(),0);
-  await dialog.getByLabel('One-use enrollment token').fill('nxe_'+'c'.repeat(64));
+  const beforeEnroll=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='enroll').length);
   await dialog.getByLabel('Device name').fill('Fixture router');
+  await dialog.getByLabel('One-use enrollment token').fill('c'.repeat(64));
+  await dialog.getByRole('button',{name:'Enroll',exact:true}).click();
+  await dialog.getByText('Enter a valid HTTPS origin and complete enrollment token.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='enroll').length),beforeEnroll);
+  await dialog.getByLabel('One-use enrollment token').fill('nxe_'+'c'.repeat(64));
+
   page.once('dialog',d=>d.accept());
   await dialog.getByRole('button',{name:'Enroll',exact:true}).click();
   await dialog.getByText(conflict).waitFor();

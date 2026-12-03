@@ -38,7 +38,7 @@ function actionError(error) {
         v2_binding_recovery_required: _('The verified credential was saved, but binding did not complete. The successor settings may already be committed. Use Recover saved V2 binding; if replacing a predecessor, use the explicit replacement recovery with the same predecessor ID. Do not create another device.'),
         v2_active_scope_conflict: _('The retained native producer journal does not match this connection, or its identity cannot be verified. Keep the journal. Recover or rotate the existing device binding if it matches; a different identity requires the explicit disabled-telemetry replacement workflow below after reviewing the migration. Do not delete local state or keep retrying enrollment.'),
         v2_binding_requires_disabled: _('Disable telemetry in Settings and Save & Apply before initial binding or scope replacement.'),
-        fresh_v2_config_required: _('Fresh V2 configuration required. Stop telemetry and follow the documented fresh-install configuration procedure before binding. No settings or credentials are converted.'),
+        v2_fresh_configuration_required: _('Fresh V2 configuration required. Stop telemetry and follow the documented fresh-install configuration procedure before binding. No settings or credentials are converted.'),
         v2_binding_unavailable: _('No usable saved V2 binding. Rotate the selected device token in the dashboard and use Bind existing V2 device.'),
         v2_binding_verification_failed: _('V2 credential verification failed. Check the origin, device ID and replacement token. Nothing was changed.'),
         local_log_consent_changed: _('Private log upload was stopped after saved logging consent changed.'),
@@ -127,8 +127,14 @@ function ageText(seconds) {
 }
 function validDeviceId(value) { return typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value); }
 function validOrigin(value) {
-    return typeof value==='string'&&value.length<=253&&/^https:\/\/[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.[a-zA-Z][a-zA-Z0-9.-]*$/.test(value)&&value.indexOf('..')<0&&value.indexOf('localhost')<0;
+    if(typeof value!=='string'||value.length>253||value.slice(0,8)!=='https://')return false;
+    var labels=value.slice(8).split('.'),last=labels[labels.length-1];
+    return labels.length>=2&&/^[A-Za-z]/.test(last)&&last.toLowerCase()!=='localhost'&&labels.every(function(label){
+        return label.length<=63&&!/[^A-Za-z0-9-]/.test(label)&&/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label);
+    });
 }
+function validEnrollmentToken(value){return typeof value==='string'&&value.length===68&&/^nxe_[0-9a-f]{64}$/.test(value);}
+function validDeviceToken(value){return typeof value==='string'&&value.length===68&&/^nxd_[0-9a-f]{64}$/.test(value);}
 function agedStatus(s,observedAt,now) {
     if(!s)return null;
     var elapsed=Math.max(0,(now-observedAt)/1000), uptime=finite(s.router_uptime_s);
@@ -531,7 +537,7 @@ return view.extend({
         if(typeof m.save==='function'){
             var nativeSave=m.save;
             m.save=function(){
-                if(staleConfig())return Promise.reject(new Error(actionError('fresh_v2_config_required')));
+                if(staleConfig())return Promise.reject(new Error(actionError('v2_fresh_configuration_required')));
                 if(busy||configurationUnverified)return Promise.reject(new Error(_('Wait for the current action to finish, or reload LuCI to verify the saved configuration.')));
                 var changed=uplinks.dirty(),staging=false;
                 if(changed&&(!writable||String(uci.get('nicx-telemetry','main','protocol_version'))!=='2'))return Promise.reject(new Error(_('Uplink mapping edits require writable V2 settings.')));
@@ -701,7 +707,7 @@ return view.extend({
         function staleConfig(){return String(uci.get('nicx-telemetry','main','protocol_version'))!=='2';}
         function freshConfigAllowed(feedback){
             if(staleConfig()){
-                setActionFeedback(feedback,actionError('fresh_v2_config_required'),'error');
+                setActionFeedback(feedback,actionError('v2_fresh_configuration_required'),'error');
                 return false;
             }
             return true;
@@ -737,7 +743,7 @@ return view.extend({
             if(!canChange(enrollFeedback)||!freshConfigAllowed(enrollFeedback))return;
             var endpointInput = E('input', {'class':'cbi-input-text','type':'url','value':uci.get('nicx-telemetry','main','endpoint') || 'https://router.nicx.me', 'aria-label':_('Worker HTTPS origin')});
             var nameInput = E('input', {'class':'cbi-input-text','type':'text','value':'','maxlength':'64','placeholder':'Home router','aria-label':_('Device name')});
-            var tokenInput = E('input', {'class':'cbi-input-text','type':'password','autocomplete':'off','maxlength':'128','aria-label':_('One-use enrollment token')});
+            var tokenInput = E('input', {'class':'cbi-input-text','type':'password','autocomplete':'off','maxlength':'68','aria-label':_('One-use enrollment token')});
             var modalFeedback = feedbackNode();
             var cancel = E('button', {'type':'button','class':'cbi-button','click':function() {
                 tokenInput.value='';ui.hideModal();setActionFeedback(enrollFeedback,_('Enrollment cancelled.'),'cancelled');
@@ -752,7 +758,7 @@ return view.extend({
                     if (nameInput.focus) nameInput.focus();
                     return Promise.resolve();
                 }
-                if(!validOrigin(submittedOrigin)||!/^[a-zA-Z0-9_-]{32,128}$/.test(tokenInput.value)){
+                if(!validOrigin(submittedOrigin)||!validEnrollmentToken(tokenInput.value)){
                     setActionFeedback(modalFeedback,_('Enter a valid HTTPS origin and complete enrollment token.'),'error');return Promise.resolve();
                 }
                 if(!window.confirm(_('Connect to %s? Enrollment can create a new device. Native V2 refuses incompatible retained producer state; use credential recovery for an existing identity.').format(submittedOrigin)))return Promise.resolve();
@@ -800,11 +806,11 @@ return view.extend({
         var tokenFeedback=feedbackNode();
         var tokenButton=E('button',{'type':'button','class':'cbi-button','click':function(){
             if(!canChange(tokenFeedback)||!freshConfigAllowed(tokenFeedback)||!configured())return;
-            var tokenInput=E('input',{'type':'password','autocomplete':'off','maxlength':'128','class':'cbi-input-text','aria-label':_('New device credential')});
+            var tokenInput=E('input',{'type':'password','autocomplete':'off','maxlength':'68','class':'cbi-input-text','aria-label':_('New device credential')});
             var modalFeedback=feedbackNode();
             var cancel=E('button',{'type':'button','class':'cbi-button','click':function(){tokenInput.value='';ui.hideModal();setActionFeedback(tokenFeedback,_('Credential replacement cancelled.'),'cancelled');}},_('Cancel'));
             var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
-                if(!/^[a-zA-Z0-9_-]{43,128}$/.test(tokenInput.value)){setActionFeedback(modalFeedback,_('Paste the complete new device credential.'),'error');return Promise.resolve();}
+                if(!validDeviceToken(tokenInput.value)){setActionFeedback(modalFeedback,_('Paste the complete new device credential.'),'error');return Promise.resolve();}
                 var token=tokenInput.value;tokenInput.value='';cancel.disabled=true;tokenButton.disabled=true;tokenInput.disabled=true;
                 return runManaged(submit,[modalFeedback,tokenFeedback],function(){return afterAppliedSettings(function(){return setToken(token);}).finally(function(){token='';});},_('Saving the new credential…'),function(result){return result.restart_required?_('Credential saved; restart telemetry.'):_('Credential saved. The next upload will use it.');})
                     .then(function(result){if(result.ok)ui.hideModal();})
@@ -841,8 +847,8 @@ return view.extend({
             var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
                 if(!freshConfigAllowed(feedback))return Promise.resolve();
                 var firstBinding=!configured();
-                if(firstBinding&&uci.get('nicx-telemetry','main','enabled')!=='0'){setActionFeedback(feedback,_('Disable telemetry and Save & Apply before first binding.'),'error');return Promise.resolve();}
-                if(!validOrigin(origin.value.trim())||!validDeviceId(device.value)||!/^nxd_[0-9a-f]{64}$/.test(secret.value)){setActionFeedback(feedback,_('Enter a valid origin, device ID and replacement token.'),'error');return Promise.resolve();}
+                if(firstBinding&&uci.get('nicx-telemetry','main','enabled')!=='0'){setActionFeedback(feedback,actionError('v2_binding_requires_disabled'),'error');return Promise.resolve();}
+                if(!validOrigin(origin.value.trim())||!validDeviceId(device.value)||!validDeviceToken(secret.value)){setActionFeedback(feedback,_('Enter a valid origin, device ID and replacement token.'),'error');return Promise.resolve();}
                 var token=secret.value;secret.value='';cancel.disabled=true;bindButton.disabled=true;
                 return runManaged(submit,[feedback,bindFeedback],function(){return afterAppliedSettings(function(){return bindV2(origin.value.trim(),device.value,token,'');}).finally(function(){token='';});},_('Verifying and binding existing device…'),function(result){return result.restart_required?_('Binding saved; restart telemetry.'):_('Existing device binding saved.');})
                   .then(function(result){if(result.ok){return applyV2Binding(result,bindFeedback,firstBinding).then(function(){ui.hideModal();});}})
@@ -879,7 +885,7 @@ return view.extend({
                     setActionFeedback(feedback,_('Saved connection changed or telemetry is enabled. Disable telemetry, apply settings and reopen this action.'),'error');return;
                 }
                 var predecessor=previous.value.trim(),successor=next.value.trim();
-                if(!validDeviceId(predecessor)||(!repair&&(!validDeviceId(successor)||predecessor===successor||(savedId!==predecessor&&savedId!==successor)||!/^nxd_[0-9a-f]{64}$/.test(secret.value)))||!consent.checked){
+                if(!validDeviceId(predecessor)||(!repair&&(!validDeviceId(successor)||predecessor===successor||(savedId!==predecessor&&savedId!==successor)||!validDeviceToken(secret.value)))||!consent.checked){
                     setActionFeedback(feedback,_('Enter the exact predecessor ID, required successor details, and confirm abandonment of the old RAM observations.'),'error');return;
                 }
                 // Capture the submitted immutable values before asynchronous UCI
