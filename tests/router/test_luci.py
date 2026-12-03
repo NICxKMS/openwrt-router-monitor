@@ -1,5 +1,9 @@
 """Validate actionable local UI errors without a router or browser deployment."""
+import hashlib
 import json
+import os
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,8 +12,38 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 VIEW = ROOT/'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources/view/nicx-telemetry.js'
 
+# The retired local snapshot UI remains testable as an immutable historical
+# oracle, not as a shipped runtime or a V2 compatibility path.
+@contextmanager
+def historical_view():
+    data = subprocess.check_output(
+        ['git', '--no-replace-objects', 'show',
+         '6af0490758eff5f786550f6dbb7bdbb3aa001006:' + VIEW.relative_to(ROOT).as_posix()],
+        cwd=ROOT, env=dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0'), timeout=10,
+    )
+    if hashlib.sha256(data).hexdigest() != '65cf1abf01c64c09f07474f3f6801591d61db13845d8b068cf4993106cb435d8':
+        raise ValueError('historical LuCI source digest mismatch')
+    with tempfile.TemporaryDirectory(prefix='nicx-historical-luci-') as directory:
+        view = Path(directory) / 'view.js'
+        view.write_bytes(data)
+        yield view
+
 @unittest.skipUnless(shutil.which('node'), 'requires host Node for LuCI source evaluation')
 class LuciCopy(unittest.TestCase):
+    def test_stock_configuration_allows_fresh_disabled_v2_setup(self):
+        import shlex
+        config = ROOT/'openwrt/nicx-telemetry/files/etc/config/nicx-telemetry'
+        options = {}
+        for line in config.read_text().splitlines():
+            fields = shlex.split(line, comments=True)
+            if fields and fields[0] == 'option':
+                self.assertEqual(len(fields), 3)
+                self.assertNotIn(fields[1], options)
+                options[fields[1]] = fields[2]
+        self.assertEqual({key: options.get(key) for key in (
+            'protocol_version', 'enabled', 'endpoint', 'device_id')},
+            {'protocol_version': '2', 'enabled': '0', 'endpoint': '', 'device_id': ''})
+
     def test_v2_schedule_preview_counts_distinct_deadlines(self):
         script=r'''
 const source=require('fs').readFileSync(process.argv[1],'utf8');
@@ -65,7 +99,9 @@ const running=fields({running:true,queue_maintenance_failed:true,scope_discard:{
 if(running.scopeDiscard!=='3 / 1 / 2 / 0'||!running.queueMaintenance.includes('paused'))throw Error('local discard/maintenance not visible');
 const health=new Function('rpc','ui','E','_',prefix+';return healthState;')({declare:()=>()=>{}},{},()=>{},s=>s);
 const stopped=health({running:false,legacy_snapshot_lock:true,enrolled:true},{});
-if(!stopped.detail.includes('approved reboot'))throw Error('legacy lock recovery missing');
+if(stopped.title!=='Native V2 status unavailable')throw Error('stale legacy status accepted');
+const disabled=health({running:false,protocol_version:2,native:true,enrolled:true},{enabled:'0'});
+if(disabled.title!=='Monitoring disabled')throw Error('native disabled state missing');
 """
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
@@ -90,7 +126,7 @@ const run=new Function('rpc','ui','E','_',prefix+';return runAction;')({declare:
 '''
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
-    def test_snapshot_polling_reconciles_new_requests_without_regression(self):
+    def test_historical_snapshot_polling_reconciles_new_requests_without_regression(self):
         script=r'''
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 const prefix=source.slice(0,source.indexOf('return view.extend('));
@@ -106,9 +142,10 @@ if(accept(oldDone,{...oldDone,state:'retrying',updated_uptime_s:19},false))throw
 if(!accept({...ownNew,boot_id:'before'}, {...oldDone,boot_id:'after'}, true))throw Error('router reboot must reset uptime ordering');
 if(accept({...ownNew,boot_id:'before'}, {...oldDone,boot_id:'before'}, true))throw Error('older status in the same boot must be ignored');
 '''
-        subprocess.check_call(['node','-e',script,str(VIEW)])
+        with historical_view() as view:
+            subprocess.check_call(['node','-e',script,str(view)])
 
-    def test_enrollment_and_snapshot_actions_track_submitted_origin_and_router_boot(self):
+    def test_historical_enrollment_and_snapshot_actions_track_submitted_origin_and_router_boot(self):
         script=r'''
 const source=require('fs').readFileSync(process.argv[1],'utf8');
 String.prototype.format=function(...values){return this.replace(/%s/g,()=>values.shift());};
@@ -164,6 +201,75 @@ const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','windo
     throw Error('submitted, committed and displayed origins differ');
 })().catch(error=>{console.error(error);process.exitCode=1});
 '''
+        with historical_view() as view:
+            subprocess.check_call(['node','-e',script,str(view)])
+
+    def test_native_enrollment_retains_submitted_origin_and_action_state(self):
+        script=r'''
+const source=require('fs').readFileSync(process.argv[1],'utf8');
+String.prototype.format=function(...values){return this.replace(/%s/g,()=>values.shift());};
+const elements=[], saved={protocol_version:'2',enabled:'0'}, displayed={};
+function element(tag,attrs,contents){
+  const node={tag,attrs,contents,textContent:contents,value:attrs.value,disabled:false,dataset:{},style:{},
+    classList:new Set(),setAttribute(){},removeAttribute(){}};
+  node.classList.remove=node.classList.delete;
+  elements.push(node);
+  return node;
+}
+class FormMap {
+  section(){return {tab(){},taboption:()=>({value(){},depends(){}})};}
+  lookupOption(key){return [{getUIElement:()=>({setValue:value=>displayed[key]=value})}];}
+  render(){return Promise.resolve({});}
+}
+let respond, sent, nextStatus, pollStatus;
+const rpc={declare:({method})=>(...args)=>{
+  if(method==='enroll'){sent=args;return new Promise(resolve=>respond=resolve);}
+  if(method==='status')return Promise.resolve(nextStatus);
+}};
+const uci={get:(_config,_section,key)=>saved[key]||({diagnostics_enabled:'1',enabled:'1'}[key]||''),set:()=>{throw Error('Unexpected staged identity write');},unload(){},load:()=>Promise.resolve(),changes:()=>Promise.resolve({})};
+const ui={showModal(){},hideModal(){}};
+const poll={add:callback=>pollStatus=callback};
+const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','window',source)(
+  {extend:x=>x},{Map:FormMap},rpc,ui,poll,uci,element,text=>text,{resource:path=>path},{confirm:()=>true});
+(async()=>{
+  nextStatus={running:false,protocol_version:2,native:true,enrolled:false};
+  await view.render([null,nextStatus]);
+  if(elements.some(node=>node.contents==='Snapshot: Memory'))throw Error('retired snapshot action still rendered');
+  const enroll=elements.find(node=>node.contents==='Enroll router');
+  if(enroll.disabled)throw Error('fresh disabled V2 enrollment unavailable');
+  enroll.attrs.click();
+  const origin=elements.find(node=>node.attrs.type==='url');
+  origin.value='https://before.workers.dev';
+  const submit=elements.find(node=>node.contents==='Enroll');
+  await submit.attrs.click();
+  if(sent||!elements.some(node=>node.textContent==='Enter a device name before enrolling.'))throw Error('empty name submitted or feedback absent');
+  elements.find(node=>node.attrs['aria-label']==='Device name').value='Fixture router';
+  elements.find(node=>node.attrs['aria-label']==='One-use enrollment token').value='nxe_'+'a'.repeat(64);
+  const enrollment=submit.attrs.click();
+  await Promise.resolve();await Promise.resolve();
+  origin.value='https://edited.workers.dev';
+  saved.endpoint=sent[0];saved.device_id='device';respond({ok:true,device_id:'device'});
+  await enrollment;
+  if(sent[3]!==2||sent[2]!=='Fixture router'||sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
+    throw Error('submitted, committed and displayed origins differ');
+  if(enroll.disabled)throw Error('verified enrollment did not restore registered action');
+})().catch(error=>{console.error(error);process.exitCode=1});
+'''
+        subprocess.check_call(['node','-e',script,str(VIEW)])
+
+    def test_native_origin_and_credential_grammar(self):
+        script=r"""
+const source=require('fs').readFileSync(process.argv[1],'utf8');
+const prefix=source.slice(0,source.indexOf('return view.extend('));
+const {origin,enroll,token,error}=new Function('rpc','ui','E','_',prefix+';return {origin:validOrigin,enroll:validEnrollmentToken,token:validDeviceToken,error:actionError};')({declare:()=>()=>{}},{},()=>{},s=>s);
+for(const x of ['https://router.nicx.me','https://a-b.example','https://a.123.x','https://'+('a'.repeat(63))+'.com'])if(!origin(x))throw Error('valid origin rejected');
+for(const x of ['http://router.nicx.me','https://router.nicx.me/','https://router.nicx.me:443','https://a.-b.com','https://a.b-.com','https://a..com','https://a.com.','https://a.123','https://a.localhost','https://'+('a'.repeat(64))+'.com','https://a.com\n'])if(origin(x))throw Error('invalid origin accepted');
+const a='a'.repeat(64);
+if(!enroll('nxe_'+a)||!token('nxd_'+a))throw Error('valid V2 token rejected');
+for(const x of [a,'nxe_'+a.toUpperCase(),'nxe_'+a+'\n','nxd_'+a])if(enroll(x))throw Error('invalid enrollment accepted');
+for(const x of [a,'nxd_'+a.toUpperCase(),'nxd_'+a+'\n','nxe_'+a])if(token(x))throw Error('invalid device token accepted');
+if(!error('v2_fresh_configuration_required').includes('Fresh V2 configuration required'))throw Error('native stale-config error not mapped');
+"""
         subprocess.check_call(['node','-e',script,str(VIEW)])
 
     def test_health_uses_monotonic_freshness_and_never_invents_success(self):
@@ -172,7 +278,7 @@ const source=require('fs').readFileSync(process.argv[1],'utf8');
 String.prototype.format=function(...values){return this.replace(/%s/g,()=>values.shift());};
 const prefix=source.slice(0,source.indexOf('return view.extend('));
 const {healthState:health,agedStatus}=new Function('rpc','ui','E','_',prefix+';return {healthState,agedStatus};')({declare:()=>()=>{}},{},()=>{},s=>s);
-const good={running:true,router_uptime_s:'1000.5',status_uptime_s:'995',last_success_uptime_s:'980',successful_uploads:4,effective_upload_interval:30,clock_synced:true,queue_bytes:1024,queue_limit_bytes:1048576};
+const good={running:true,protocol_version:2,native:true,router_uptime_s:'1000.5',status_uptime_s:'995',last_ack_uptime_ms:980000,successful_uploads:4,effective_upload_interval:30,clock_synced:true,queue_bytes:1024,queue_limit_bytes:1048576};
 function check(status,tone,title,config={}){
  const result=health(status,config);
  if(result.tone!==tone||result.title!==title)throw Error(JSON.stringify(result));
@@ -181,14 +287,21 @@ check(good,'good','Recent acknowledged upload');
 check(agedStatus(good,1000,121000),'warn','Agent status is stale');
 if(good.router_uptime_s!=='1000.5')throw Error('mutated original status');
 check({...good,status_uptime_s:'900'},'warn','Agent status is stale');
-check({...good,last_success_uptime_s:'800'},'warn','Uploads are overdue');
+check({...good,last_ack_uptime_ms:800000},'warn','Uploads are overdue');
 check({...good,last_error:'authentication_rejected'},'bad','Credential attention required');
 check({...good,queue_bytes:900000},'warn','Upload buffer under pressure');
 check({...good,adaptive_sampling:true},'warn','Collection reduced');
-check({...good,last_success_uptime_s:'',successful_uploads:0},'unknown','Waiting for first acknowledgment');
+check({...good,last_ack_uptime_ms:0,successful_uploads:0},'unknown','Waiting for first acknowledgment');
 check({...good,router_uptime_s:undefined},'unknown','Agent running · freshness unverified');
-check({running:false,enrolled:true},'unknown','Monitoring disabled',{enabled:'0'});
+check({running:false,protocol_version:2,native:true,enrolled:true},'unknown','Monitoring disabled',{enabled:'0'});
+check({running:false,protocol_version:2,enrolled:true},'unknown','Monitoring disabled',{enabled:'0'});
+check({running:false,protocol_version:2,enrolled:false},'unknown','Not connected yet');
+check({running:false,protocol_version:2,native:false,enrolled:false},'unknown','Native V2 status unavailable');
+check({running:true,protocol_version:2},'unknown','Native V2 status unavailable');
+
 check(null,'unknown','Status unavailable');
+check({...good,protocol_version:1,native:false},'unknown','Native V2 status unavailable');
+check({...good,last_ack_uptime_ms:0,last_success_uptime_s:'980'},'unknown','Waiting for first acknowledgment');
 if(health(good,{}).age!==20.5)throw Error('wrong monotonic age');
 """
         subprocess.check_call(['node','-e',script,str(VIEW)])
