@@ -5,7 +5,6 @@ LIB=${NICX_LIB:-/usr/lib/nicx-telemetry}
 STATE=${NICX_STATE:-/tmp/nicx-telemetry}
 CONFIG_DIR=${NICX_CONFIG_DIR:-/etc/nicx-telemetry}
 credential="$CONFIG_DIR/token"
-queue_limit=1572864
 
 load_privacy_salt() {
     local file="$CONFIG_DIR/privacy-salt" salt
@@ -64,22 +63,7 @@ saved_log_consent() {
     rc=$?;[ "$rc" = 1 ]
 }
 load_config() {
-    adaptive_sampling=$(uget adaptive_sampling);[ "$adaptive_sampling" = 0 ] || adaptive_sampling=1
     enabled=$(uget enabled); endpoint=$(uget endpoint); device_id=$(uget device_id)
-    sample_interval=$(clamp "$(uget sample_interval)" 5 300 10)
-    upload_interval=$(clamp "$(uget upload_interval)" 15 900 60)
-    wifi_interval=$(clamp "$(uget wifi_interval)" 15 900 30)
-    process_interval=$(clamp "$(uget process_interval)" 30 1800 60)
-    detail_interval=$(clamp "$(uget detail_interval)" 60 3600 300)
-    buffer_kb=$(clamp "$(uget buffer_kb)" 1024 2048 2048)
-    # Reserve 512 KiB for immutable pending batch, log staging and temporary bodies.
-    queue_limit=$((buffer_kb * 1024 - 524288))
-    logs_enabled=$(uget logs_enabled); log_severity=$(clamp "$(uget log_severity)" 0 7 5)
-    privacy_addresses=0; diagnostics_enabled=$(uget diagnostics_enabled)
-    [ "$logs_enabled" = 0 ] || logs_enabled=1
-    local_sample_interval=$sample_interval;local_upload_interval=$upload_interval
-    local_wifi_interval=$wifi_interval;local_process_interval=$process_interval;local_detail_interval=$detail_interval
-    local_logs_enabled=$logs_enabled
 }
 valid_endpoint() {
     # HTTPS origin only: no user info, path, query, IP literals, shell syntax or redirects.
@@ -122,53 +106,4 @@ https() {
         --max-filesize 16384 --max-redirs 0 --config "$STATE/auth" \
         --header "Content-Type: ${transport_content_type:-application/json}" --output "$STATE/response" \
         --write-out '%{http_code}' "$@" 2> "$STATE/transport-error"
-}
-uptime_now() { read -r uptime rest < /proc/uptime; }
-clock_now() {
-    observed_at=null;clock_synced=false
-    # An explicitly running NTP peer alone does not prove synchronization.
-    # BusyBox ntpd emits an ntp HOTPLUG event after sync; the shipped hook records it in RAM.
-    if [ -f /tmp/nicx-telemetry-clock-synced ] && [ "$(date +%s)" -gt 1735689600 ];then
-        clock_synced=true;observed_at="\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
-    fi
-}
-
-snapshot_create() (
-    snapshot_id=$1;snapshot_kind=$2
-    uptime_now;json_init;json_add_string request_id "$snapshot_id";json_add_string kind "$snapshot_kind"
-    read -r router_boot < /proc/sys/kernel/random/boot_id
-    json_add_string boot_id "$router_boot"
-    json_add_string state queued;json_add_string reason '';json_add_double requested_uptime_s "$uptime";json_add_double updated_uptime_s "$uptime"
-    snapshot_meta=$(mktemp "$STATE/snapshot-state.XXXXXX") || exit 1
-    if ! json_dump > "$snapshot_meta" || ! mv "$snapshot_meta" "$STATE/snapshot-status.json";then
-        rm -f "$snapshot_meta"
-        exit 1
-    fi
-)
-snapshot_mark() (
-    next_state=$1;next_reason=$2;expected_id=$3
-    [ -n "$expected_id" ] && [ -r "$STATE/snapshot-status.json" ] || exit 0
-    parse_json_file "$STATE/snapshot-status.json" || exit 0
-    json_get_vars request_id kind state requested_uptime_s
-    [ "$request_id" = "$expected_id" ] || exit 0
-    # Confirmed acknowledgments survive service restarts and duplicate-batch replay.
-    case "$state" in uploaded|failed)exit 0;;esac
-    uptime_now;json_init;json_add_string request_id "$request_id";json_add_string kind "$kind"
-    read -r router_boot < /proc/sys/kernel/random/boot_id
-    json_add_string boot_id "$router_boot"
-    json_add_string state "$next_state";json_add_string reason "$next_reason"
-    json_add_double requested_uptime_s "$requested_uptime_s";json_add_double updated_uptime_s "$uptime"
-    snapshot_meta=$(mktemp "$STATE/snapshot-state.XXXXXX") || exit 1
-    json_dump > "$snapshot_meta";mv "$snapshot_meta" "$STATE/snapshot-status.json"
-)
-pending_snapshot_id() {
-    if [ -r "$STATE/snapshot.pending" ];then jsonfilter -i "$STATE/snapshot.pending" -e '@.request_id' 2>/dev/null
-    elif [ -r "$STATE/pending" ];then jsonfilter -i "$STATE/pending" -e '@.diagnostics.request_id' 2>/dev/null;fi
-}
-attach_snapshot_status() {
-    IFS= read -r status_base < "$1"
-    if [ -s "$STATE/snapshot-status.json" ];then
-        IFS= read -r snapshot_metadata < "$STATE/snapshot-status.json"
-        printf '%s,"snapshot":%s}\n' "${status_base%\}}" "$snapshot_metadata"
-    else printf '%s\n' "$status_base";fi
 }
