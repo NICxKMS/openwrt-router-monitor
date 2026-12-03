@@ -160,15 +160,34 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         p=self.bin/name;p.write_text(body);p.chmod(0o755)
 
     def shell(self,body):
+        """Historical shell assertions require an explicitly selected reference."""
+        self.assertNotEqual(self.lib, LIB, 'historical shell fixture not selected')
+        self.assertEqual(self.env['NICX_LIB'], str(self.lib))
+        return self._shell(body)
+
+    def current_shell(self,body):
+        """Current-source assertion; never substitute the historical library."""
+        self.assertEqual(self.lib, LIB)
+        self.assertEqual(self.env['NICX_LIB'], str(LIB))
+        return self._shell(body)
+
+    def _shell(self,body):
         env = self.env.copy()
-        if self.lib == LIB:
-            reference = self.state / 'historical-shell-library'
-            if not reference.exists():
-                materialize_library(ROOT, reference)
-            env['NICX_LIB'] = str(reference)
         result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=env,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
+
+    def test_current_fixture_never_implicitly_materializes_historical_shell(self):
+        from unittest.mock import patch
+        self.assertEqual(self.lib, LIB)
+        self.assertEqual(self.rpc_path, ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry')
+        with patch.object(self, '_shell', return_value='current') as run:
+            with self.assertRaisesRegex(AssertionError, 'historical shell fixture not selected'):
+                self.shell('fixture-only')
+            run.assert_not_called()
+            self.assertEqual(self.current_shell('fixture-only'), 'current')
+            run.assert_called_once_with('fixture-only')
+        self.assertFalse((self.state/'historical-shell-library').exists())
 
     def test_process_cpu_direct_scan_rank_and_failure_reset(self):
         proc=self.state/'proc';proc.mkdir()
@@ -2159,7 +2178,7 @@ print('200',end='')
                     self.assertEqual((config/'token').read_text().splitlines(),bound)
                     if fault=='kill_before_commit':
                         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
-                        self.shell('load_config; make_curl_config "$STATE/auth" && exit 99; exit 0')
+                        self.current_shell('load_config; make_curl_config "$STATE/auth" && exit 99; exit 0')
                     else:
                         self.assertEqual(json.loads((self.state/'uci.json').read_text())['device_id'],device)
                     self.assertTrue(self.rpc('recover_v2',{})['ok'])
