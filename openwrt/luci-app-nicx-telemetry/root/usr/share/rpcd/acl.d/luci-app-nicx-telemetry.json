@@ -6,7 +6,7 @@
       "uci": ["nicx-telemetry"]
     },
     "write": {
-      "ubus": {"nicx.telemetry": ["test", "snapshot", "enroll", "restart", "set_token", "bind_v2", "recover_v2"]},
+      "ubus": {"nicx.telemetry": ["test", "enroll", "restart", "set_token", "bind_v2", "recover_v2"]},
       "uci": ["nicx-telemetry"]
     }
   }
