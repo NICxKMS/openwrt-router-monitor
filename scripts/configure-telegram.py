@@ -36,14 +36,20 @@ def private_chats(updates):
                    if isinstance(update, dict) and isinstance(update.get('message'), dict)
                    and update['message'].get('chat', {}).get('type') == 'private'})
 
+def validate_chat_id(chat_id):
+    if not isinstance(chat_id, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", chat_id) or int(chat_id) > 9007199254740991:
+        raise RuntimeError("A private Telegram chat ID must be a positive safe integer.")
+    return chat_id
+
 def store_secrets(token, chat_id, owner_id, runner=subprocess.run):
+    validate_chat_id(chat_id)
     cli = ROOT / 'apps/worker/node_modules/wrangler/bin/wrangler.js'
     node = shutil.which('node')
     if not node or not cli.is_file():
         raise RuntimeError('Install the project dependencies and sign into Cloudflare first.')
     environment = dict(os.environ, WRANGLER_SEND_METRICS='false',
                        WRANGLER_WRITE_LOGS='false', WRANGLER_LOG_SANITIZE='true')
-    secrets = {'TELEGRAM_BOT_TOKEN': token, 'TELEGRAM_CHAT_ID': chat_id, 'TELEGRAM_OWNER_ID': owner_id}
+    secrets = {'V2_TELEGRAM_BOT_TOKEN': token, 'V2_TELEGRAM_CHAT_ID': chat_id, 'V2_TELEGRAM_OWNER_ID': owner_id}
     print('Saving the Telegram configuration in Cloudflare…', flush=True)
     result = runner([node, str(cli), 'secret', 'bulk'], cwd=ROOT / 'apps/worker',
                     input=json.dumps(secrets) + '\n', text=True, capture_output=True,
@@ -53,17 +59,15 @@ def store_secrets(token, chat_id, owner_id, runner=subprocess.run):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--owner-id', help='Your Supabase Auth user UUID; not a password')
-    parser.add_argument('--chat-id', help='Existing private chat ID; omit to detect after sending /start')
+    parser.add_argument('--owner-id', required=True, help='Explicit production Supabase Auth owner UUID')
+    parser.add_argument('--chat-id', help='Private chat ID for the new bot; omit to detect after sending /start')
+    parser.add_argument('--confirm-fresh-v2', action='store_true',
+                        help='Confirm authorized production V2 setup with a fresh bot token, not copied V1 settings')
     args = parser.parse_args()
-    owner = args.owner_id
-    state = ROOT / '.setup-state.json'
-    if not owner and state.is_file():
-        owner = json.loads(state.read_text()).get('owner_id')
-    if not owner:
-        owner = input('Supabase owner user ID: ').strip()
-    owner = str(uuid.UUID(owner))
-    token = getpass.getpass('Telegram bot token (hidden; never paste into chat): ').strip()
+    if not args.confirm_fresh_v2:
+        parser.error('Explicit fresh V2 production configuration approval is required')
+    owner = str(uuid.UUID(args.owner_id))
+    token = getpass.getpass('Fresh V2 Telegram bot token (hidden; never paste into chat): ').strip()
     if not re.fullmatch(r'[0-9]{5,20}:[A-Za-z0-9_-]{20,100}', token):
         raise RuntimeError('That is not a Telegram bot token. Copy it from BotFather.')
     print('Checking the bot…', flush=True)
@@ -81,14 +85,13 @@ def main():
             chat = input('Choose your private chat ID: ').strip()
             if chat not in chats:
                 raise RuntimeError('Choose one of the detected private chats.')
-    if not re.fullmatch(r'[0-9]{1,20}', chat):
-        raise RuntimeError('A private Telegram chat ID must contain only digits.')
+    validate_chat_id(chat)
     confirmation = telegram(token, 'getChat', {'chat_id': chat})
     if confirmation.get('type') != 'private':
         raise RuntimeError('Choose a private chat for personal router alerts.')
     store_secrets(token, chat, owner)
     token = ''
-    print('Telegram configured for your owner account. No token was stored in project files. Cloud alerts will use this private chat.')
+    print('V2 Telegram secrets configured for the production owner. No token was stored in project files. Delivery remains disabled until the separately approved production V2_TELEGRAM_ENABLED=1 runtime gate and fresh device notification policy are enabled.')
 
 if __name__ == '__main__':
     try:

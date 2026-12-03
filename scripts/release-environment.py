@@ -1,46 +1,190 @@
 #!/usr/bin/env python3
-"""Read-only deployment preflight: target identity, schema, and installed agent series."""
+"""V2 deployment readiness contracts; live entrypoint remains fenced."""
+import hashlib
 import json
+import uuid
 import os
 from pathlib import Path
+from datetime import datetime
 import re
 import subprocess
-import tempfile
 from urllib.parse import unquote, urlsplit
-from urllib.request import Request
 from release_version import ReleaseVersion
+from schema_identity import canonical_bytes, catalog_reference
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check_agents(release, devices):
-    if release.channel == "beta":
-        # Imported snapshots deliberately have no credentials and cannot send.
-        devices = [device for device in devices if device.get("has_credential") is not False]
-    if release.channel == "stable" and not devices:
-        raise ValueError("Production requires accepted telemetry from an installed router")
-    for device in devices:
-        if not device["fresh"] or not release.compatible_with_apk(device.get("version")):
-            raise ValueError(f"Every active router needs fresh telemetry from compatibility series {release.series}")
+def canonical_device_id(value):
+    if not isinstance(value, str) or str(uuid.UUID(value)) != value:
+        raise ValueError("Expected canonical device UUID")
+    return value
 
 
-def check_schema(paths, rows):
-    # The first deployments used hosted migration names rather than local timestamps.
-    actual = set()
+def expected_devices(entries):
+    """Require a nonempty operator-approved exact installed identity map."""
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 5:
+        raise ValueError("Expected a nonempty bounded device inventory")
+    result = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"device_id", "version", "source_commit", "build_id"}:
+            raise ValueError("Invalid expected device identity")
+        device = canonical_device_id(entry["device_id"])
+        if device in result:
+            raise ValueError("Duplicate expected device identity")
+        if (not isinstance(entry["version"], str)
+                or not isinstance(entry["source_commit"], str)
+                or not re.fullmatch(r"[a-f0-9]{40}", entry["source_commit"])
+                or not isinstance(entry["build_id"], str)
+                or not re.fullmatch(r"[a-f0-9]{32}", entry["build_id"])):
+            raise ValueError("Invalid expected device inventory")
+        result[device] = entry
+    return result
+
+
+def check_agents(release, expected, rows):
+    """Validate ordinary V2 update witnesses, never authorize a cutover."""
+    release.require_native_package_release()
+    inventory = expected_devices(expected)
+    if not isinstance(rows, list) or len(rows) != len(inventory):
+        raise ValueError("Expected exact active device inventory")
+    witnessed = set()
     for row in rows:
-        name = row["name"] or ""
-        version = row["version"]
-        matches = [
-            p for p in paths if version == p.split("_", 1)[0]
-            or name == "nicx_" + p
-            or (p.split("_", 1)[0] in {f"20261125000{i}" for i in range(1, 7)}
-                and name == "nicx_monitor_" + p.split("_", 1)[1])
-        ]
-        if len(matches) != 1 or matches[0] in actual:
-            raise ValueError("Unrecognized or duplicate migration history; verify the target schema")
-        actual.add(matches[0])
-    if actual != set(paths):
-        raise ValueError("Target database schema differs from the release; apply and verify required migrations separately")
+        if not isinstance(row, dict):
+            raise ValueError("Invalid V2 readiness witness")
+        device = canonical_device_id(row.get("device_id"))
+        if device not in inventory or device in witnessed:
+            raise ValueError("Unexpected or duplicate active device")
+        witnessed.add(device)
+        fields = ("expected", "device_exists", "credential_exists", "credential_active",
+                  "recent_active_receipt", "fresh_stored_core", "candidate_ready")
+        if any(row.get(field) is not True for field in fields):
+            raise ValueError("Every expected device needs current accepted V2 telemetry")
+        producer = row.get("active_producer_key")
+        if (not isinstance(producer, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", producer)
+                or int(producer) > 9223372036854775807):
+            raise ValueError("Invalid active V2 producer identity")
+        exact = inventory[device]
+        if (not release.compatible_with_apk(row.get("version"))
+                or any(row.get(field) != exact[field] for field in ("version", "source_commit", "build_id"))):
+            raise ValueError("Every expected device needs the verified compatible installed identity")
+    if witnessed != set(inventory):
+        raise ValueError("Expected exact active device inventory")
+
+
+def check_catalog_witness(source_commit, rows, postgres_major, applied_files):
+    """Offline comparison only. Caller must independently obtain the ledger
+    and catalog from the approved target in the same read-only snapshot."""
+    expected, reference = catalog_reference(source_commit, ROOT)
+    if type(postgres_major) is not int or postgres_major != reference["postgres_major"]:
+        raise ValueError("Selected V2 schema/catalog reference requires requalification")
+    if canonical_bytes(applied_files) != canonical_bytes(expected["files"]):
+        raise ValueError("Applied V2 schema ledger differs from selected source order")
+    if not isinstance(rows, list) or not rows or len(rows) > 4096:
+        raise ValueError("Invalid V2 catalog witness")
+    keys = set()
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {"kind", "key", "value"}
+                or not isinstance(row["kind"], str) or not isinstance(row["key"], str)):
+            raise ValueError("Invalid V2 catalog row")
+        key = (row["kind"], row["key"])
+        if key in keys:
+            raise ValueError("Duplicate V2 catalog object")
+        keys.add(key)
+    if hashlib.sha256(canonical_bytes(rows)).hexdigest() != reference["catalog_sha256"]:
+        raise ValueError("Selected V2 catalog differs from reviewed reference")
+
+
+def first_cutover_parameters(import_identity):
+    """Exact typed arguments from an independently verified local import.
+    This does not verify archive contents or prove that a fresh key was issued."""
+    fields = ("device_id", "owner_id", "archive_id", "frozen_at",
+              "manifest_bytes", "manifest_sha256")
+    if not isinstance(import_identity, dict) or set(import_identity) != set(fields):
+        raise ValueError("Invalid first-cutover import identity")
+    for field in fields[:3]:
+        canonical_device_id(import_identity[field])
+    stamp = import_identity["frozen_at"]
+    if not isinstance(stamp, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00(?::00)?)", stamp):
+        raise ValueError("Expected exact UTC import freeze timestamp")
+    # Validate calendar and clock fields without changing the supplied text.
+    datetime.fromisoformat(stamp.replace("Z", "+00:00") + (":00" if stamp.endswith("+00") else ""))
+    length = import_identity["manifest_bytes"]
+    if type(length) is not int or not 1 <= length <= 262144:
+        raise ValueError("Invalid first-cutover manifest length")
+    digest = import_identity["manifest_sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError("Invalid first-cutover manifest digest")
+    return tuple(import_identity[field] for field in fields)
+
+
+def check_first_cutover_witness(rows, phase, import_identity):
+    """Check SQL result for the independently verified typed import identity.
+    No generic readiness bypass; not deployment/rotation authorization."""
+    if phase not in ("staged_revoked", "bound_before_registration"):
+        raise ValueError("Unknown first-cutover phase")
+    fields = ("identity_matches", "archive_matches", "exact_single_device",
+              "no_prior_v2_state", "staged_revoked", "newly_bound",
+              "staged_ready", "bound_before_registration")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise ValueError("Expected exactly one first-cutover witness")
+    row = rows[0]
+    parameters = first_cutover_parameters(import_identity)
+    identity_fields = tuple(import_identity.keys())
+    if set(row) != set(fields) | set(identity_fields) or any(type(row[field]) is not bool for field in fields):
+        raise ValueError("Invalid first-cutover witness fields")
+    returned = {field: row[field] for field in identity_fields}
+    actual = first_cutover_parameters(returned)
+    # Compare equivalent UTC spellings without dropping microsecond precision.
+    def normalized(values):
+        stamp = values[3]
+        instant = datetime.fromisoformat(stamp.replace("Z", "+00:00") + (":00" if stamp.endswith("+00") else ""))
+        return (*values[:3], instant, *values[4:])
+    if normalized(actual) != normalized(parameters):
+        raise ValueError("First-cutover witness import identity mismatch")
+    expected = dict.fromkeys(fields, True)
+    if phase == "staged_revoked":
+        expected.update(newly_bound=False, bound_before_registration=False)
+    else:
+        expected.update(staged_revoked=False, staged_ready=False)
+    if {field: row[field] for field in fields} != expected:
+        raise ValueError("First-cutover device or fresh-state witness mismatch")
+
+
+def check_readiness_witness(release, source_commit, *, phase, catalog_rows,
+                            postgres_major, applied_files, import_identity=None,
+                            cutover_rows=None, expected=None, agent_rows=None):
+    """Validate the offline SQL witness contract for exactly one lifecycle phase.
+
+    The caller must independently establish target/ACL/profile, actual ledger,
+    freeze/backup/archive/queue/capacity, credential and rollout prerequisites
+    as applicable. This function does not authorize activation, connect to a
+    provider, or establish the provenance of externally collected rows.
+    """
+    release.require_native_package_release()
+    if not isinstance(source_commit, str) or not re.fullmatch(r"[a-f0-9]{40}", source_commit):
+        raise ValueError("Expected exact release source commit")
+    if phase in ("staged_revoked", "bound_before_registration"):
+        if expected is not None or agent_rows is not None:
+            raise ValueError("First-cutover witness cannot substitute an ordinary inventory")
+        first_cutover_parameters(import_identity)
+        check_catalog_witness(source_commit, catalog_rows, postgres_major, applied_files)
+        check_first_cutover_witness(cutover_rows, phase, import_identity)
+    elif phase in ("ordinary", "post_install"):
+        if cutover_rows is not None:
+            raise ValueError("Accepted telemetry cannot substitute a first-cutover witness")
+        if phase == "post_install":
+            first_cutover_parameters(import_identity)
+            inventory = expected_devices(expected)
+            if set(inventory) != {import_identity["device_id"]}:
+                raise ValueError("Post-install inventory must match the original imported device")
+        elif import_identity is not None:
+            raise ValueError("Ordinary readiness does not accept a first-cutover identity")
+        check_catalog_witness(source_commit, catalog_rows, postgres_major, applied_files)
+        check_agents(release, expected, agent_rows)
+    else:
+        raise ValueError("Unknown readiness witness phase")
 
 
 def database_env(uri, project, ca):
@@ -71,68 +215,17 @@ def database_env(uri, project, ca):
     return env
 
 
-def database_state(env):
-    sql = """
-    select jsonb_build_object(
-      'migrations',(select coalesce(jsonb_agg(jsonb_build_object('version',version,'name',name)),'[]') from supabase_migrations.schema_migrations),
-      'devices',(select coalesce(jsonb_agg(jsonb_build_object(
-        'version',b.inventory->>'agent_version',
-        'has_credential',exists(select 1 from private.device_credentials c where c.device_id=d.id),
-        'fresh',exists(select 1 from public.device_latest l join public.metric_samples s
-          on s.device_id=l.device_id and s.boot_id=l.boot_id and s.seq=l.seq
-          where l.device_id=d.id and l.boot_id=d.last_boot_id
-            and s.received_at>=now()-interval '10 minutes'
-            and s.effective_at between now()-interval '10 minutes' and now()+interval '5 minutes')
-      )),'[]') from public.devices d left join public.boot_sessions b
-      on b.device_id=d.id and b.boot_id=d.last_boot_id where d.revoked_at is null));
-    """
-    result = subprocess.run(["psql", "-X", "-w", "-At", "-v", "ON_ERROR_STOP=1", "-c", sql],
-                            env=env, capture_output=True, text=True, timeout=30)
-    if result.returncode:
-        raise ValueError("Read-only database preflight failed; check TLS, credentials and schema")
-    return json.loads(result.stdout)
-
-
 def main():
     release = ReleaseVersion.parse(os.environ["RELEASE_TAG"])
-    release.require_legacy_web_release()
-    if release.channel != os.environ["CHANNEL"]:
-        raise ValueError("Release and deployment channel mismatch")
-    config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
-    target = config if release.channel == "stable" else config["previews"]
-    url = target["vars"]["SUPABASE_URL"]
-    project = urlsplit(url).hostname.split(".")[0]
-    if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url) or (release.channel == "beta" and url == config["vars"]["SUPABASE_URL"]):
-        raise ValueError("Invalid or non-isolated database target")
-    dashboard = Path(os.environ["RUNNER_TEMP"]) / "bundle/dashboard"
-    javascript = list(dashboard.rglob("*.js"))
-    other_url = (config["previews"] if release.channel == "stable" else config)["vars"]["SUPABASE_URL"]
-    if not any(url.encode() in p.read_bytes() for p in javascript) or any(other_url.encode() in p.read_bytes() for p in javascript):
-        raise ValueError("Release dashboard database target mismatch")
-    fingerprint = (Path(os.environ["RUNNER_TEMP"]) / "release/SIGNING_KEY_SHA256").read_text().strip()
-    if fingerprint != os.environ.get("SIGNING_KEY_SHA256"):
-        raise ValueError("Release signing fingerprint does not match trusted firmware key")
-    key = os.environ.get("SUPABASE_SECRET_KEY", "")
-    if not re.fullmatch(r"sb_secret_[A-Za-z0-9_-]+", key):
-        raise ValueError("Expected a target-project secret key")
-    # No redirects: avoid forwarding credentials to a different host.
-    from urllib.request import build_opener, HTTPRedirectHandler
-    class NoRedirect(HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
-            return None
-    try:
-        with build_opener(NoRedirect()).open(Request(url + "/rest/v1/devices?select=id&limit=0", headers={"apikey": key}), timeout=15) as response:
-            if response.status != 200:
-                raise ValueError("Target API credential check failed")
-    except OSError:
-        raise ValueError("Target API credential check failed") from None
-    with tempfile.TemporaryDirectory() as scratch:
-        ca = Path(scratch) / "root.crt"
-        ca.write_text(os.environ["SUPABASE_DB_CA"])
-        state = database_state(database_env(os.environ["SUPABASE_DB_URL"], project, ca))
-    check_schema([p.stem for p in sorted((ROOT / "supabase/migrations").glob("*.sql"))], state["migrations"])
-    check_agents(release, state["devices"])
-    print(f"Verified {release.channel} schema and {len(state['devices'])} active router(s) for series {release.series}; exact PATCH equality is not required")
+    # Publication eligibility is not activation readiness. No direct invocation
+    # may reach a provider before separately qualified actual cutover gates.
+    release.require_official_release()
+    release.require_native_package_release()
+    # The ordinary-update witness contract above is source preparation only.
+    # Exact selected catalog/ledger/ACL, first-cutover prerequisites and
+    # post-binding verification must be accepted together before activation.
+    # Do not add an empty-device or first-release readiness bypass.
+    raise ValueError("Release environment blocked: exact V2 catalog and cutover gates not qualified")
 
 
 if __name__ == "__main__":

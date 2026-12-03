@@ -1,29 +1,21 @@
-# Security and privacy model
+# V2 security and privacy model
 
-The router makes only outbound HTTPS requests and retains its normal firewall/offload behavior. Telemetry failure does not restart dnsmasq, netifd, Wi-Fi, firewall or other networking services. The agent is a local read-only observer; procd may restart only that agent.
+The native router agent is a bounded local observer using verified outbound HTTPS. It does not change networking or driver settings. The browser authenticates with Supabase Auth; a device credential is not a user session.
 
 ## Trust boundaries
 
-Browser users authenticate with Supabase Auth. Every user-facing relation has owner RLS; frontend data reads use the browser key and user's session. Public anonymous read/write access is denied. The Worker verifies user tokens through Supabase Auth before using service-role privileges, and checks device ownership for each management operation. Device authentication uses a separate random bearer credential; possession allows writing only that device's monitoring data/config reads. An owner can revoke or rotate it.
+Use the target project's browser publishable key for owner-scoped reads and an opaque modern backend secret only in the matching Worker environment. Do not expose backend secrets or device credentials in frontend bundles, command arguments, logs or artifacts. Credentials are random and only their hashes belong in database credential records. Privileged operations require the correct role and owner/device binding; credential changes are revision-checked. Do not replace the existing device identity at cutover.
 
-Device and enrollment tokens are SHA-256 hashed in PostgreSQL. High-entropy random tokens do not need a slow password hash. Browser passwords are handled by Supabase Auth. Private credential tables are in an unexposed private schema; privileged SQL functions use fixed search paths and explicit service-role-only grants. Enrollment is single-use, expires in ten minutes, and is transactionally limited per owner. Device writes use atomic per-device request limits and unique batch/sample keys. Replayed identical batches do not duplicate stored samples or bandwidth totals.
+The selected SQL, grants, RLS and exact target readiness must be validated together. Producer identity, actual stored observations and committed receipts are distinct from HTTP health. The ordinary readiness gate refuses missing, extra, stale or mismatched device witnesses. The first cutover has its own reviewed preactivation and post-binding checks; no empty-device bypass.
 
-The service-role key is powerful. It exists only in Worker secrets or ignored local development files. It must never appear in `VITE_` variables, frontend bundles, firmware, UCI or router logs. The preflight script detects common accidental browser-key assignments, but is not a substitute for secret handling. Local token files are owner-only mode600; status never returns their contents. Curl receives authorization through a private temporary configuration file rather than command arguments.
+## Data minimization and recovery
 
-## Data minimization
+Do not collect DNS query history, browsing domains, credentials, private keys, arbitrary command lines or full configuration. Unsupported or unidentifiable values remain absent. Local opt-ins govern sensitive diagnostic collection. Redaction is defense in depth, not assurance that exported logs contain no private information. Imported telemetry retains original provenance and bounded owner-only access; settings, salts and credentials are excluded.
 
-No DNS query history, browsing domains, credentials, full configuration files, VPN private keys or arbitrary process command lines are collected. Client identifiers use a device-local secret salt where tools are available. If safe identification is unavailable, identifiers are omitted. Address inclusion is a local opt-in; server log redaction remains defense in depth. Regex redaction cannot recognize every possible personal datum, so avoid sharing free-text logs/snapshots publicly even after redaction.
+Use bounded request parsing, typed schema validation, exact allowed origins, owner-scoped reads and rate/retention limits. Resource safeguards are not a provider SLA. Preview must not inherit production secrets, routes or notification scheduling.
 
-The agent reads only allowlisted diagnostic sources, with time/output limits. It never enables debug logging, writes debugfs, changes Wi-Fi settings or mounts debugfs to manufacture a missing capability. Installed firmware/driver variations are reported as unsupported or unavailable. Memory attribution to ath11k is never guessed from total RAM differences.
+For cutover, rotate a fresh credential for the same owner/device and independently verify old credentials cannot authorize V2. Reconcile legacy object deletion obligations before retiring their consumer. Do not infer an object is safe to delete from a failed request. Keep verified offline recovery backups. RAM buffering cannot guarantee capture of a final crash or power failure.
 
-## Resource and abuse protection
+See [release policy](releases.md) for authorization and deferred physical/hosted gates.
 
-Worker request bodies are bounded while streaming, without trusting Content-Length. JSON has strict wire fields, bounded arrays, recursive depth/size checks, numerical ranges and unknown-config rejection. API browser origins must match APP_ORIGIN. Static CSP permits only local scripts and configured Supabase HTTPS/WebSockets; no external scripts or fonts. The default Supabase hostname wildcard can be narrowed to your project after setup. Styles allow inline declarations because chart/UI primitives use them. Diagnostic exports are private gzip files with size/budget checks and owner-only reads.
-
-Cloudflare's edge limiter is approximate and local to a location; database limits are atomic globally for each credential. A distributed attacker can still exhaust a free Worker request allowance before application validation. Free plans do not provide a monitoring SLA. Token revocation, cloud usage visibility, application storage budgets and bounded retention limit consequences; they do not eliminate provider outages.
-
-## Removal and recovery
-
-Revocation stops ingestion but preserves existing records. Deletion cascades device tables and queues private Storage deletion; the minute Worker cron drains that queue. Keep it running until deletion tasks complete. A provider outage can delay physical object removal. Removing the whole Supabase account/project requires separate account actions and backup decisions.
-
-RAM queues are lost at power failure/reboot. Kernel panic/OOM may stop logs before they are read or uploaded. No guarantee of final crash-log capture is possible without an independent persistent crash facility; the monitor does not enable one or write logs continuously to flash. On suspected token disclosure, revoke/rotate it and install the new token through local LuCI. On service-key disclosure, rotate the Supabase key, update the Worker secret and review project logs/policies.
+Historical V1 design and prior measurements are preserved at Git commit `6af0490758eff5f786550f6dbb7bdbb3aa001006`, path `docs/security.md`. They are regression context, not active V2 operating instructions.

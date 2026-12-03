@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nicx-telemetry
 # Buildroot development default; official packaging supplies an explicit V2 tag.
-PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_beta1)
+PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_alpha0)
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 

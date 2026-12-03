@@ -1,7 +1,9 @@
 import {existsSync,readFileSync} from 'node:fs';
 import {loadDashboardEnv} from '../apps/dashboard/build-env.ts';
 import {actualV1,standaloneAcl,pinnedSql,selectedV2,selectedSql} from '../tests/database/fixture-lineage.mjs';
-const required=['apps/worker/wrangler.jsonc','supabase/migrations/202611250001_core.sql','supabase/migrations/202611250002_storage.sql','supabase/migrations/202611250003_cron.sql','openwrt/nicx-telemetry/Makefile','openwrt/luci-app-nicx-telemetry/Makefile'];
+// Historical SQL is verified through the explicit immutable lineage below,
+// not treated as an active install prerequisite.
+const required=['apps/worker/wrangler.jsonc','apps/worker/src/v2.ts','apps/dashboard/src/App.tsx','openwrt/nicx-telemetry/src/daemon-main.c','openwrt/nicx-telemetry/Makefile','openwrt/luci-app-nicx-telemetry/Makefile'];
 let failed=false;
 // Keep immutable installed-lineage fixtures and the selected native schema
 // available independently. This validates source files, not hosted readiness.

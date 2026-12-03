@@ -1,0 +1,7 @@
+{
+  "catalog_query_sha256": "53ae3a7343faa98bbc15a18933a4a2f49ea8799a1fd91e321d8ecf3e13c4026d",
+  "catalog_sha256": "f92c88067bab3964dd733f7a4a9b119ae573fe7b01d56e3e37985fccd9a4c522",
+  "postgres_major": 17,
+  "reference_source_commit": "ba0b9789fb0f9a5270f83c885fe74c6538e84ea1",
+  "schema_sha256": "7b4fc8d4e595054819b556353ddb4b747e9318ffd436c0262594c807279fa459"
+}

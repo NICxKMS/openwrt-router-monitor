@@ -51,6 +51,38 @@ def schema_identity(source_commit, root=ROOT):
             "schema_sha256": hashlib.sha256(canonical_bytes(identity)).hexdigest()}
 
 
+# Qualified against the preserved original schema source and a fresh PG17.12
+# catalog rehearsal. Changing these pins requires independent review and CI.
+REVIEWED_CATALOG_SCHEMA_SOURCE = "ba0b9789fb0f9a5270f83c885fe74c6538e84ea1"
+REVIEWED_CATALOG_REFERENCE_SHA256 = "4f3140db78874f2c4a622ba8a54580f5e8d98f61c9bba2d6d1c407c0484a41cb"
+
+def catalog_reference(source_commit, root=ROOT):
+    """Read only committed catalog inputs; verify against reviewed pins.
+
+    This is a source qualification check, not independent attestation of an
+    arbitrary untrusted checkout. Protected source review and exact CI remain
+    separate mandatory prerequisites for official publication.
+    """
+    selected = schema_identity(source_commit, root)
+    def read(path):
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "show", source_commit + ":" + path],
+            cwd=root, stderr=subprocess.DEVNULL, timeout=15)
+    reference = json.loads(read("scripts/v2-catalog-reference.json"))
+    if (not isinstance(reference, dict)
+            or set(reference) != {"postgres_major", "reference_source_commit", "schema_sha256", "catalog_query_sha256", "catalog_sha256"}
+            or type(reference["postgres_major"]) is not int or reference["postgres_major"] != 17
+            or reference["reference_source_commit"] != REVIEWED_CATALOG_SCHEMA_SOURCE
+            or hashlib.sha256(canonical_bytes(reference)).hexdigest() != REVIEWED_CATALOG_REFERENCE_SHA256
+            or reference["schema_sha256"] != selected["schema_sha256"]
+            or reference["catalog_query_sha256"] != hashlib.sha256(read("scripts/v2-catalog.sql")).hexdigest()):
+        raise ValueError("Selected V2 schema/catalog source requires qualification")
+    historical = schema_identity(REVIEWED_CATALOG_SCHEMA_SOURCE, root)
+    if historical["schema_sha256"] != selected["schema_sha256"] or historical["files"] != selected["files"]:
+        raise ValueError("Selected V2 schema differs from qualified historical source")
+    return selected, reference
+
+
 def require_schema_identity(value, source_commit, root=ROOT):
     expected = schema_identity(source_commit, root)
     if not isinstance(value, dict) or canonical_bytes(value) != canonical_bytes(expected):

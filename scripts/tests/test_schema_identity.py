@@ -76,3 +76,23 @@ class SchemaIdentityTest(unittest.TestCase):
         for item in value["files"]:
             data = subprocess.check_output(["git", "show", commit + ":" + item["path"]], cwd=root)
             self.assertEqual(item["sha256"], hashlib.sha256(data).hexdigest())
+
+    def test_catalog_reference_is_commit_pinned_and_matches_historical_schema(self):
+        root=identity.ROOT
+        commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
+        selected,reference=identity.catalog_reference(commit)
+        self.assertEqual(selected["schema_sha256"],reference["schema_sha256"])
+        self.assertEqual(reference["reference_source_commit"],identity.REVIEWED_CATALOG_SCHEMA_SOURCE)
+        self.assertEqual(hashlib.sha256(identity.canonical_bytes(reference)).hexdigest(),identity.REVIEWED_CATALOG_REFERENCE_SHA256)
+        query=subprocess.check_output(["git","show",commit+":scripts/v2-catalog.sql"],cwd=root)
+        historical=identity.schema_identity(identity.REVIEWED_CATALOG_SCHEMA_SOURCE)
+        for altered in ({**reference,"catalog_sha256":"0"*64},{**reference,"reference_source_commit":"a"*40}):
+            with patch.object(identity,"schema_identity",return_value=selected), patch.object(identity.subprocess,"check_output",return_value=json.dumps(altered).encode()):
+                with self.assertRaisesRegex(ValueError,"requires qualification"):
+                    identity.catalog_reference(commit)
+        with patch.object(identity,"schema_identity",return_value=selected), patch.object(identity.subprocess,"check_output",side_effect=[json.dumps(reference).encode(),query+b"changed"]):
+            with self.assertRaisesRegex(ValueError,"requires qualification"):
+                identity.catalog_reference(commit)
+        with patch.object(identity,"schema_identity",side_effect=[selected,{**historical,"files":[]}]), patch.object(identity.subprocess,"check_output",side_effect=[json.dumps(reference).encode(),query]):
+            with self.assertRaisesRegex(ValueError,"historical source"):
+                identity.catalog_reference(commit)

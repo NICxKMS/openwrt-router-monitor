@@ -1,7 +1,7 @@
 name: Router monitor
 on:
   push:
-    branches: [main]
+    branches: [main, beta-integration/v2]
   pull_request:
 concurrency:
   group: nicx-monitor-${{ github.workflow }}-${{ github.ref }}
@@ -30,6 +30,7 @@ jobs:
       - name: Ensure YAML parser for workflow contract tests
         run: python3 -c "import yaml" || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
       - run: python3 -B -m unittest discover -s scripts/tests -v
+      - run: node --test scripts/tests/cloud-smoke.test.mjs
       - name: Check project configuration
         run: pnpm preflight
       - name: Check native Preview configuration
@@ -40,6 +41,10 @@ jobs:
         run: pnpm typecheck
       - name: Pinned historical Worker and shared regression oracles
         run: pnpm test:historical:worker
+      - name: Pinned historical dashboard regression oracle
+        run: pnpm test:historical:dashboard
+        env:
+          NICX_HISTORICAL_DEPS_ONLINE: '1'
       - name: V2 embedded database tests
         run: pnpm test:database
       - name: Prepare router test tools
@@ -52,7 +57,8 @@ jobs:
           bash scripts/install-ci-test-packages.sh "${packages[@]}"
           sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
           echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
-      - run: pnpm test:router
+      - name: Current native management and pinned historical router fixtures
+        run: pnpm test:router
         env:
           NICX_BUSYBOX: /usr/bin/busybox
       - run: python3 tests/router/export_sample.py > "$RUNNER_TEMP/nicx-agent-fixture.json"
@@ -96,19 +102,22 @@ jobs:
           NICX_PG_BIN: /usr/lib/postgresql/17/bin
           NICX_PG_SHARE: /usr/share/postgresql/17
       - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Current V2 browser and accessibility fixtures
+        run: pnpm test:browser
+      - name: Pinned historical dashboard browser oracle
+        run: pnpm test:historical:browser
+        env:
+          NICX_HISTORICAL_DEPS_ONLINE: '1'
       - name: LuCI control center browser fixtures
         run: node tests/router/luci-browser.cjs
       - name: Native LuCI offline health and accessibility fixtures
         run: node tests/browser/luci-native-health.cjs
       - name: Native LuCI cadence, binding and recovery fixtures
         run: node tests/browser/luci-presets.cjs
-      - name: V2 browser and accessibility fixture
-        run: pnpm test:browser:v2
-      - name: Build V2 and default release artifacts
+      - name: Build the pure V2 release artifacts
         run: |
           set -euo pipefail
-          # The workspace typecheck already checked both applications.
-          VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard exec vite build
+          # Both applications were typechecked above; only one active UI.
           pnpm --filter @nicx/dashboard exec vite build
           pnpm --filter @nicx/worker build
         env:

@@ -19,7 +19,9 @@ import sys
 import tempfile
 
 from release_version import ReleaseVersion
-from schema_identity import ROOT, require_schema_identity
+from apk_identity import (NATIVE_STATIC, NATIVE_BINARIES, LUCI_STATIC,
+                          check_payload, verify_apk_pair as verify_test_pair)
+from schema_identity import ROOT, require_schema_identity, schema_identity
 
 MAX_ARTIFACT = 96 * 1024 * 1024
 BUNDLE = "monitor-candidate.tar.gz"
@@ -63,40 +65,12 @@ def unique_object(pairs):
     return value
 
 
-def verify_test_pair(directory, packages, apk, test_key, fingerprint):
-    """Verify the exact two APKs under one explicitly supplied public key."""
-    apk = apk.resolve(strict=True)
-    regular(test_key, 16384)
-    env = {name: os.environ[name] for name in
-           ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if name in os.environ}
-    with tempfile.TemporaryDirectory(prefix="nicx-beta-test-key-") as work:
-        keys = Path(work)
-        key = keys / "monitor-test.pem"
-        shutil.copyfile(test_key, key)
-        der = subprocess.check_output(
-            ["openssl", "pkey", "-pubin", "-in", str(key), "-outform", "DER"],
-            env=env, stderr=subprocess.DEVNULL, timeout=15)
-        if hashlib.sha256(der).hexdigest() != fingerprint:
-            raise ValueError("Local candidate signing fingerprint mismatch")
-        paths = [str(directory / name) for name in packages]
-        subprocess.run(
-            [str(apk), "--network=no", "--keys-dir", str(keys), "verify", *paths],
-            check=True, env=env, capture_output=True, timeout=30)
-        for name, expected in packages.items():
-            report = subprocess.check_output(
-                [str(apk), "--network=no", "adbdump", str(directory / name)],
-                text=True, env=env, stderr=subprocess.DEVNULL, timeout=30)
-            fields = re.findall(r"^  (name|version|arch): (.+)$", report, re.M)
-            if len(fields) != 3 or dict(fields) != expected:
-                raise ValueError("Local candidate APK name, version or architecture mismatch")
 
-
-def verify(directory, commit, tag, apk, test_key):
-    packages = expected_packages(tag)
+def read_manifest(directory, names):
+    """Validate the exact existing manifest; never regenerate input digests."""
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("Expected a private local candidate directory")
     directory = directory.resolve(strict=True)
-    names = set(packages) | {BUNDLE, SCHEMA, "SOURCE_COMMIT", "SIGNING_KEY_SHA256"}
     if {p.name for p in directory.iterdir()} != names | {"SHA256SUMS"}:
         raise ValueError("Unexpected or missing local candidate files")
     for name in names | {"SHA256SUMS"}:
@@ -115,6 +89,14 @@ def verify(directory, commit, tag, apk, test_key):
         raise ValueError("Incomplete local candidate checksum manifest")
     if any(digest(directory / name) != checksum for name, checksum in manifest.items()):
         raise ValueError("Local candidate checksum mismatch")
+    return manifest
+
+
+def verify(directory, commit, tag, apk, test_key):
+    packages = expected_packages(tag)
+    names = set(packages) | {BUNDLE, SCHEMA, "SOURCE_COMMIT", "SIGNING_KEY_SHA256"}
+    manifest = read_manifest(directory, names)
+    directory = directory.resolve(strict=True)
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or (directory / "SOURCE_COMMIT").read_text() != commit + "\n":
         raise ValueError("Local candidate source mismatch")
     fingerprint = (directory / "SIGNING_KEY_SHA256").read_text().strip()
@@ -127,12 +109,12 @@ def verify(directory, commit, tag, apk, test_key):
     result = json.loads(subprocess.check_output(
         [sys.executable, "-B", str(ROOT / "scripts/monitor-bundle.py"),
          "inspect-local-beta", str(directory / BUNDLE), "--source-commit",
-         commit, "--release-tag", tag], cwd=ROOT, stderr=subprocess.DEVNULL,
+         commit, "--release-tag", tag], cwd=ROOT, stderr=subprocess.PIPE,
         timeout=60))
     if (result.get("bundle_sha256") != manifest[BUNDLE]
             or result.get("metadata", {}).get("schema_sha256") != schema["schema_sha256"]):
         raise ValueError("Local candidate bundle or schema mismatch")
-    verify_test_pair(directory, packages, apk, test_key, fingerprint)
+    verify_test_pair(directory, packages, apk, test_key, fingerprint, commit)
     # Recheck exact artifacts after local external verification; callers must
     # also hold the agreed freeze and preserve independent build provenance.
     if any(digest(directory / name) != checksum for name, checksum in manifest.items()):
@@ -143,6 +125,76 @@ def verify(directory, commit, tag, apk, test_key):
             "scope": "offline artifact identity only; no release or deployment readiness"}
 
 
+def assemble(destination, package_directory, bundle, commit, tag, apk, test_key):
+    """Assemble an existing test-key package pair and matching candidate bundle.
+
+    The input directory is exactly the output of build-monitor-apks.sh.
+    Keep the original APK hashes rather than bless changed input bytes.
+    No build, signing, network access or publication occurs here.
+    """
+    packages = expected_packages(tag)
+    # build-monitor-apks.sh records only the two APKs in SHA256SUMS;
+    # the source and public fingerprint are separate bounded metadata.
+    if package_directory.is_symlink() or not package_directory.is_dir():
+        raise ValueError("Expected original local APK build directory")
+    package_directory = package_directory.resolve(strict=True)
+    names = set(packages) | {"SOURCE_COMMIT", "SIGNING_KEY_SHA256"}
+    if {p.name for p in package_directory.iterdir()} != names | {"SHA256SUMS"}:
+        raise ValueError("Unexpected original APK build files")
+    for name in names | {"SHA256SUMS"}:
+        regular(package_directory / name, SMALL.get(name, MAX_ARTIFACT))
+    original = {}
+    for line in (package_directory / "SHA256SUMS").read_text().splitlines():
+        fields = line.split(maxsplit=1)
+        if len(fields) != 2:
+            raise ValueError("Invalid original APK checksum entry")
+        checksum, name = fields
+        name = name.removeprefix("*").removeprefix("./")
+        if name not in packages or name in original or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+            raise ValueError("Invalid original APK checksum entry")
+        original[name] = checksum
+    if set(original) != set(packages) or any(
+            digest(package_directory / name) != checksum for name, checksum in original.items()):
+        raise ValueError("Original APK build checksum mismatch")
+    if not re.fullmatch(r"[a-f0-9]{40}", commit) or (
+            package_directory / "SOURCE_COMMIT").read_text() != commit + "\n":
+        raise ValueError("Original APK build source mismatch")
+    identity = schema_identity(commit)
+    regular(bundle, MAX_ARTIFACT)
+    if bundle.name != BUNDLE:
+        raise ValueError("Expected candidate-only web bundle name")
+    bundle_hash = digest(bundle)
+    # Require a new, private directory outside the checkout; do not mutate
+    # the original build or overwrite an existing candidate, even on failure.
+    if destination.is_symlink() or destination.exists():
+        raise FileExistsError("Local candidate destination already exists")
+    destination = destination.resolve()
+    if destination.is_relative_to(ROOT.resolve()) or destination.is_relative_to(package_directory):
+        raise ValueError("Local candidate destination must be separate from source and APK build")
+    destination.mkdir(mode=0o700)
+    try:
+        for name in names:
+            target = destination / name
+            shutil.copyfile(package_directory / name, target)
+            target.chmod(0o600)
+        shutil.copyfile(bundle, destination / BUNDLE)
+        (destination / BUNDLE).chmod(0o600)
+        (destination / SCHEMA).write_text(json.dumps(identity, indent=2, sort_keys=True) + "\n")
+        (destination / SCHEMA).chmod(0o600)
+        if any(digest(destination / name) != checksum for name, checksum in original.items()) or digest(
+                destination / BUNDLE) != bundle_hash:
+            raise ValueError("Local build input changed during assembly")
+        manifest = {name: digest(destination / name) for name in names | {BUNDLE, SCHEMA}}
+        (destination / "SHA256SUMS").write_text("".join(
+            f"{manifest[name]}  {name}\n" for name in sorted(manifest)))
+        (destination / "SHA256SUMS").chmod(0o600)
+        return verify(destination, commit, tag, apk, test_key)
+    except BaseException:
+        # Only this invocation's exclusively created private directory.
+        shutil.rmtree(destination)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -150,10 +202,19 @@ def main():
     parser.add_argument("--release-tag", required=True)
     parser.add_argument("--apk-bin", type=Path, required=True)
     parser.add_argument("--test-monitor-key", type=Path, required=True)
+    parser.add_argument("--assemble-from", type=Path, help="Original local APK build directory")
+    parser.add_argument("--candidate-bundle", type=Path, help="Existing candidate-only web bundle")
     args = parser.parse_args()
+    if (args.assemble_from is None) != (args.candidate_bundle is None):
+        parser.error("Supply both --assemble-from and --candidate-bundle, or neither")
     try:
-        print(json.dumps(verify(args.directory, args.source_commit, args.release_tag,
-                                args.apk_bin, args.test_monitor_key), sort_keys=True))
+        if args.assemble_from is None:
+            result = verify(args.directory, args.source_commit, args.release_tag,
+                            args.apk_bin, args.test_monitor_key)
+        else:
+            result = assemble(args.directory, args.assemble_from, args.candidate_bundle,
+                              args.source_commit, args.release_tag, args.apk_bin, args.test_monitor_key)
+        print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, subprocess.SubprocessError):
         print("Local Beta artifact inspection failed; check exact inputs and test signature", file=sys.stderr)
         return 1

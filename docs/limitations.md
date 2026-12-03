@@ -1,14 +1,14 @@
 # Compatibility and explicit limitations
 
-## Firmware matrix
+## Firmware and environment matrix
 
-| Environment | Evidence | Still required |
+| Environment | Evidence boundary | Remaining validation |
 | --- | --- | --- |
-| Existing JIDU6111 community6.18.60 source/SDK |Beta 4 signatures accepted, packages installed and fresh telemetry verified; earlier release 2 snapshot receipts and initial resource observations verified |Controlled forwarding/Wi-Fi tests, unique memory attribution and long-term quota observation |
-| Native BusyBox ash/awk1.37 host |75 router/host checks and actual host jshn sample generation |This is not the AArch64 router's RAM/CPU/forwarding measurement |
-| Other OpenWrt snapshots |Runtime detection and userspace-only recipes |Build against matching feeds and test capabilities; no blanket compatibility guarantee |
-| Hosted Supabase PostgreSQL17 |Migrations, RLS catalog, private Storage bucket, Realtime publication, successful Cron execution |Storage HTTP archive delivery, live subscriber and recipient delivery tests (Telegram deferred) |
-| Local embedded PostgreSQL |Real roles/RLS/functions and correctness tests |Multi-connection lock races and provider behavior |
+| JIDU6111 Stable kernel 6.18.60 | Earlier signed packages and real telemetry verified; historical recovery evidence only | Exact V2 Beta package contents, dependency and loader checks, then owner-approved hardware installation |
+| Development firmware feed | Earlier offline matching-feed and AArch64 loader rehearsals | Repeat with exact integrated V2 Beta pair |
+| Host and emulated targets | Native local fixture and sanitizer evidence, not router performance | Exact final regression, controlled physical forwarding/Wi-Fi and memory measurements |
+| Disposable PostgreSQL 17 | Local schema, transaction, concurrency and migration rehearsals | Exact integrated selected-schema rehearsal, then approved live readiness |
+| Hosted Supabase and Cloudflare | Prior release observations are historical | Approved live schema/ledger, owner isolation, credential and producer readiness, and applicable notification-delivery checks; deferred provider measurements, physical testing and 72-hour soak before Stable |
 
 ## Requested capabilities that remain unavailable or narrower
 
@@ -26,7 +26,7 @@ The core monitoring pipeline is implemented, but the full original specification
 - Alerts cover offline/maintenance gaps, configured common/derived thresholds, repeated reachability failures, monthly quota, reboot/OOM/ath11k log events. Statistical memory-leak classification and every package-specific anomaly rule are not implemented.
 - Telegram supports one configured owner-bound destination; email and per-user destination provisioning are not implemented. Notification delivery is at least once, with bounded retries.
 - Logs use bounded server-side pagination (50 rows/page), grouping and export, not an unbounded browser log stream. Query results can have missing intervals because buffering and severity filtering deliberately drop data under pressure.
-- No automatic bulk old-log archive export, provider billing API collection, percentile sketches, partitioning, native C agent or installable PWA is implemented. These require demonstrated benefits before adding complexity.
+- No automatic bulk old-log archive export, provider billing API collection, percentile sketches, partitioning or installable PWA is claimed. These require demonstrated benefits before adding complexity.
 
 ## Operational limits
 
@@ -54,10 +54,9 @@ including older rollups or detail stripped under storage pressure. The summed du
 interval overlaps, clock alignment and range-edge clipping are not resolved.
 The sample average remains available independently.
 
-## Experimental V2 reliability boundary
+## Native V2 reliability boundary
 
-Native PostgreSQL 18.6 concurrency and targeted host BusyBox SIGKILL tests
-now pass (e817ad8). This does not establish hosted PostgREST, whole-loop or
+Earlier local PostgreSQL concurrency and targeted host interruption tests provide historical regression evidence; exact final V2 qualification is still required. This does not establish hosted PostgREST, whole-loop or
 actual-device failure behavior. Consent opt-out on restart cannot recall
 previously submitted private data; it preserves non-private observations
 with unchanged identities rather than deleting entire mixed batches.
@@ -90,7 +89,7 @@ Never sum combined and role ledgers; they overlap. A shared index within
 one sweep is rejected, but the backend cannot prove topology, detect all
 layered-interface overlap, or attest kernel/offload counter correctness.
 A role change requires a new baseline; missing measurements are not zero.
-The experimental V2 dashboard supports separate revisioned calendars and
+The V2 dashboard supports separate revisioned calendars and
 quotas for WAN and USB WAN, inheriting the combined calendar until an
 explicit override is saved. Combined quota is not inherited by uplinks.
 Arbitrary additional uplinks remain unsupported. Existing aggregate-only history is not
@@ -107,8 +106,7 @@ stale evidence or missing proof excludes otherwise valid traffic bytes
 from calendar attribution. This does not authenticate NTP or prove
 clock truth. Concurrent or delayed hotplug events, small undetected
 wall adjustments and unusually delayed registration may affect
-attribution; actual hardware validation is required. Legacy log
-timestamp behavior is unchanged. Retained uncertain durations are
+attribution; actual hardware validation is required. Retained uncertain durations are
 interval sums, not unique wall-clock coverage or selected-month gaps.
 
 ### V2 unique wall coverage limitations
@@ -133,7 +131,7 @@ privacy proof. Failure markers can themselves be lost under pressure;
 partial sources do not establish measurement completeness. Native host
 output and synthetic browser fixtures do not replace actual wireless,
 routing, filesystem and process-accounting validation on the router.
-The stricter experimental wire requires coordinated agent/Worker
+The stricter V2 wire requires coordinated agent/Worker
 deployment. No new storage layout or sustained performance claim.
 
 ### V2 rich collector checkpoint
@@ -165,3 +163,23 @@ loss paths. The opt-in outbox is database-only and disabled by default.
 Provider delivery, owner settings and delivery status, ordering and capacity
 policy remain open. The mixed PGlite benchmark is synthetic, not a hosted
 capacity or real-time runtime measurement.
+
+## Cutover limits
+
+The initial Beta is a coordinated protocol-2 transition, not a mixed-version
+rollout. Only retained telemetry and necessary logical device identity are
+eligible for the private local-only import. Original timestamps, exact totals,
+source coverage and owner association must be preserved; unsupported or
+unrepresentable records require explicit reconciliation. Existing settings,
+preferences and credentials are not transferred. Fresh V2 credential binding
+and freezing legacy writers and reconciling all storage/deletion, object-reference and notification obligations are mandatory before activation; verify no unresolved pending or in-flight obligations.
+Physical router testing, hosted testing, provider measurements and the
+72-hour soak are deferred until after initial Beta installation, not passed.
+The official release fence remains until the exact coherent candidate is
+independently accepted.
+
+The disposable local developer launcher (DEV-39) is separately unqualified
+for full startup. Current selected-schema and synthetic seed/health mock
+tests do not prove real service lifecycle or browser sign-in. Full
+startup remains fenced; this limitation is not proof of a production
+runtime defect, nor a waiver of integrated release acceptance.

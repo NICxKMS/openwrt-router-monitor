@@ -81,11 +81,17 @@ class ReleaseActivationTest(unittest.TestCase):
                        "release-current.py", "release-environment.py",
                        "SIGNING_KEY_SHA256", "SUPABASE_DB_CA", "cloud-smoke.mjs"):
             self.assertIn(marker, self.deploy_job)
-        # Every release path still encounters the independent temporary fence.
+        # Every publication path checks exact source and independent trust; activation remains separate.
         self.assertLess(self.verify_job.index("release_version.py --official-release"),
                         self.verify_job.index("gh api"))
         self.assertIn("git merge-base --is-ancestor", self.verify_job)
         self.assertIn("branch=main&event=push&head_sha=$commit&status=success", self.verify_job)
+        for job in (self.verify_job,self.deploy_job):
+            self.assertLess(job.index("release_source.py"),job.index("release-deploy.py"))
+            self.assertLess(job.index("release_trust.py"),job.index("release-deploy.py"))
+            self.assertIn('--apk-bin "$RUNNER_TEMP/apk.static"',job)
+            self.assertNotIn("--trusted-public-key",job)
+            self.assertNotIn("--trusted-fingerprint",job)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash are required for deployment shell fixtures")
     def test_actual_shell_preflight_rejects_publication_branch_and_unconfirmed_dispatch(self):
@@ -95,7 +101,7 @@ class ReleaseActivationTest(unittest.TestCase):
         block = self.deploy_job[start:].split("        run: |\n", 1)[1]
         lines = []
         for line in block.splitlines():
-            if line.startswith("          gh api "):
+            if line.startswith("          python3 -B scripts/release_source.py "):
                 break
             self.assertTrue(line.startswith("          "))
             lines.append(line[10:])

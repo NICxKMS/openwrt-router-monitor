@@ -1,130 +1,64 @@
-# Implementation and acceptance checklist
+# Native V2 implementation and acceptance checklist
 
-Statuses describe evidence, not intent. A checked implementation item does not imply cloud or hardware acceptance.
+Status describes the exact release candidate, not earlier development passes.
+The prior V1 acceptance record and transitional V2 checkpoints remain in Git
+history and [verification](verification.md); they do not qualify this release.
+Target: `v2.0.0-beta.1` / `2.0.0_beta1-r1`. Only the initial Beta publication tag is eligible; exact source, CI, trust
+and independent artifact acceptance remain mandatory. Live activation is fenced.
 
-- [x] Phase 1: inspect workspace, review official cloud limits and local firmware source, record architecture.
-- [x] Phase 2: workspace, shared schema and semantic utilities, schema tests.
-- [x] Phase 3: migrations, enrollment/credential RPCs, RLS, historical queries, PostgreSQL tests.
-- [x] Phase 4: Worker ingestion, management, validation, rate limits, errors, tests.
-- [x] Phase 5: installable shell agent, bounded queue, TLS, procd, fixture tests.
-- [x] Phase 6: local and actual-router ingestion through Worker/PostgreSQL/dashboard confirmed.
-- [ ] Phase 7: modular capability-aware collectors and diagnostics.
-- [x] Phase 8: authenticated responsive dashboard, all requested sections, historical queries, exports, Realtime/polling.
-- [ ] Phase 9: log pipeline, rollups/retention, cloud alert evaluation and notifications.
-- [x] Phase 10: OpenWrt Makefiles, LuCI controls, rpcd ACLs, build verification.
-- [ ] Phase 11: security review, automated checks, host measurements, actual-router benchmark harness.
-- [x] Phase 12: deployment automation, CI, reproducible documentation.
+## Required before initial Beta qualification
 
-## Acceptance requiring external access
-- [x] Supabase Free Mumbai project provisioned; migrations, RLS, private bucket, latest publication and scheduled maintenance verified. Owner Auth/live Realtime delivery are separate checks.
-- [x] Modern backend secret configured; Worker/assets deployed to router.nicx.me; HTTPS/CSP and real database credential rejection verified.
-- [x] Actual JIDU6111 package install and enrollment confirmed by user; real samples independently verified in PostgreSQL.
-- [x] Actual LuCI enrollment, Save & Apply and Test connection confirmed by user; memory/packages snapshots verified separately; the Beta 4 credential replacement and local Test connection succeeded and new samples were independently observed.
-- [ ] Outage/reboot/retry/alert tests with actual services.
-- [ ] Actual RAM, CPU, upload data, routing and Wi-Fi impact measured.
-- [ ] Free-tier usage observed over representative workload, retention adjusted to measured row sizes.
+- [ ] Native agent only: remove old active runtime, settings conversion,
+  protocol flags and obsolete package dependencies. Verify retained native
+  collector, procd, UCI and RPC/ACL parity with the LuCI component.
+- [ ] Pure V2 Worker and dashboard: remove V1 API, maintenance, feature switches,
+  UI and active dependencies. Verify current protocol, owner isolation, consent,
+  scoped metrics, control plane, fresh settings and accessible archive view.
+- [ ] Selected seven SQL files in manifest order: exact source/schema identity,
+  bounded accounting, PostgreSQL 17 local transaction/concurrency tests,
+  access/privilege and retention invariants, no accidental historical SQL install.
+- [ ] Same-device local-only migration rehearsal: original UUID/owner,
+  all available privacy-permitted telemetry and exact totals; format-2
+  imported history with original precision/provenance, no duplicated device,
+  old credential, settings or preferences. Verify counts, idempotence,
+  rejection, rollback and unresolved storage/object reconciliation.
+- [ ] Component drafts reviewed and integrated within the file cap, no
+  lost fixes or immutable historical objects; canonical unit, historical,
+  browser, native, database, preflight, typecheck and build checks pass on
+  the exact coherent candidate. A green component PR is not final acceptance.
+- [ ] Firmware-matched native AArch64/noarch APK pair with exact version,
+  package inventory/dependencies, ELF/ABI, target loader checks, signature
+  verification with an isolated local test key, offline install and rollback.
+- [ ] Exact same-source candidate-only web bundle and selected schema identity,
+  isolated Preview config dry-run, strict checksum manifest and candidate
+  verifier. Test-key artifacts are not firmware-trusted official assets.
+- [ ] Independent acceptance and explicit owner approval of promotion,
+  official signing and publication, with protected main push CI and
+  immutable source/tag/channel/asset verification. Publication alone does
+  not authorize deployment.
 
-## Current evidence
-- 142 application/shared/Worker/dashboard tests pass, including review regression cases.
-- 42 PostgreSQL integration tests plus one schema test; exported host-agent sample enabled, no skips.
-- 75 router/host checks pass with native BusyBox and independently built jshn; Beta 4 APK signatures verified and packages installed on the real router.
-- 16 desktop/mobile browser checks pass with clearly labeled test-only fixtures.
-- Phase 6 now has actual physical-router→Worker→PostgreSQL→dashboard acceptance, plus the local tests.
-- Phase 7 has real package dependencies, memory and interface detail; optional hardware counters remain unavailable; see limitations.md for optional collectors. Phase 9 has logs/retention/cloud alerts; recipient delivery is deferred. Phase 11 now has an initial actual-router CPU/RSS/buffer observation; controlled routing/Wi-Fi and peak/HTTPS attribution remain pending.
-- User confirmed router192.168.50.1, JIDU6111, SNAPSHOT r0+38470-c3af7ee2f2, kernel6.18.60, APK and171524 KiB free overlay. SSH password works in user terminal; agent SSH key is not authorized.
-- Owner Auth user exists, public signup is disabled and one actual router is enrolled. No production fixture telemetry inserted.
+## Separate authorized cutover
 
-User confirmed both nicx-telemetry and luci-app-nicx-telemetry installed successfully after the coreutils-stat feed fix. Enrollment/live telemetry independently verified afterward.
+- [ ] Preserve coherent recovery backups and original signed recovery pair;
+  establish cutover boundary, reconcile legacy storage deletion and notification obligations,
+  stop old producers/maintenance, apply selected schema and import telemetry.
+- [ ] Verify same-device/owner binding; rotate a fresh V2 credential and
+  reject the previous credential. Owner manually installs the approved
+  package pair with fresh disabled settings, then authorizes activation.
+- [ ] Verify initial active producer and accepted telemetry on the same
+  logical device, explicit counter/boot baseline and cutover gap.
+  No automatic mixed-version fallback or reverse settings migration.
 
-Cloud first real acceptance: owner signed in, one device enrolled, enrollment code consumed,4 actual samples received at2026-11-25T10:01:29Z. User confirmed dashboard observations and successful LuCI Test connection. No fixture records were inserted into this project.
+## Deferred until after initial Beta installation
 
-Live checks also confirmed synchronized clock, successfuluploadcounter, zero droppeditems, credentialdirectory700/token+salt600, actual memory/packages snapshots stored and a clearly labeled local acceptance log received. Immediate/in-flight/completed feedback is deployed in LuCI and the dashboard. A real release2 memory snapshot UUID was confirmed stored and the local state advanced to uploaded. Telegram setup is deferred by the owner.
+- [ ] Actual router failure/recovery, controlled network/Wi-Fi forwarding,
+  process-tree CPU/RAM/buffer and TLS costs.
+- [ ] Hosted schema/owner/credential/readiness, notification delivery and
+  provider allocation/usage measurements.
+- [ ] 72-hour soak and sustained correctness, storage churn, resource
+  utilization and retention validation before Stable.
 
-## November 29 cutover
-
-Production schema and separate offline data migration completed after verified local backup and rollback rehearsal. The matching Worker and dashboard are deployed. Physical-router package signatures, installation, live uploads and timezone detection are verified. See verification.md and deployment-state.json for exact evidence and remaining acceptance gates. Full process-tree performance, sustained provider usage, isolated Beta hosting and controlled outage tests are not yet verified.
-
-## Experimental V2 reliability gates (not deployment acceptance)
-
-- [x] Native PostgreSQL fixture verifies actual credential-lock races for
-  registration, upload/recovery, credential rotation, maintenance, and
-  rebatching a non-private subset without duplicate WAN accounting.
-- [x] Native host fault injection interrupts selected/pending publication,
-  producer identity initialization, acknowledgment removal, privacy purge
-  and singleton isolation; same-boot recovery is verified.
-- [ ] Whole main-loop, real PostgREST and physical router failure injection;
-  per-stream loss/coverage, clock provenance and per-uplink accounting.
-- [ ] Sustained native storage, WAL/vacuum and actual-router performance
-  measurements, provider advisors, migration and authorized Beta soak.
-
-### V2 coverage checkpoint
-
-- [x] Per-stream bounded RAM loss categories, replay-idempotent rejected
-  receipts and fenced discards, strict health wire validation, isolated
-  historical/live readback and specialized dashboard display.
-- [x] Reported attributed WAN interval duration/count visible without
-  claiming completeness or inventing missing observations.
-- [ ] Unique wall-clock coverage, per-uplink accounting, comprehensive
-  unavailable/partial/reader and crash-exact ordinary loss tracking,
-  real hardware measurements.
-
-### V2 independent uplink checkpoint
-
-- [x] Fixed WAN/USB role deltas survive partial aggregate observations.
-- [x] Scoped atomic overlap admission, exact receipts, boundary and
-  unallocated accounting, owner queries, bounded retention and UI scope.
-- [x] Native lock-race and synthetic scoped-ingestion regression tests.
-- [ ] Stronger clock/boot provenance, unique coverage, arbitrary uplink
-  discovery if required, long-term scoped ledger/WAL/vacuum measurements
-  and physical-router validation.
-
-### V2 clock checkpoint
-
-- [x] Boot-bound expiring NTP evidence and clock epoch continuity.
-- [x] Typed traffic clock projection, database consistency checks and
-  exact-byte preservation on clock downgrade.
-- [x] Retained unallocated interval durations exposed separately.
-- [ ] Unique wall-clock coverage and gap bounds, physical-router NTP
-  cadence/ordering/clock discontinuity validation, external attestation
-  limitations and hosted acceptance.
-
-### V2 wall-coverage checkpoint
-
-- [x] Bounded directional wall-time union per scope, overlap handling
-  across boots, bucket-boundary clipping, explicit storage limitations.
-- [x] Elapsed-period denominator and unconfirmed-time reporting with
-  owner-only reads and byte totals unchanged.
-- [x] Static native 400-day billing bucket allocation and read benchmark.
-- [ ] Sustained churn, WAL/vacuum, physical device and hosted validation;
-  distinguish specific causes of unconfirmed measurement gaps.
-
-### V2 collector quality checkpoint
-
-- [x] Bounded typed Wi-Fi, connectivity, process CPU, conntrack and
-  filesystem ingress projections and native payload contract tests.
-- [x] Recognized sensitive dynamic-key removal and typed timestamp
-  preservation; explicit failed slow-attempt observations.
-- [x] Structured live/history details for the five typed collectors.
-- [ ] Remaining rich collector contracts, comprehensive privacy audit,
-  actual-device source quality, whole-runtime failure and accessibility
-  validation, sustained storage and deployment acceptance.
-
-### V2 richer collectors
-
-- [x] Typed SQM, CAKE, routing, services and process-memory projections and structured views, local tests.
-- [x] Targeted keyboard-scroll and axe checks; explicit oversized SQM/CAKE fallback.
-- [ ] Remaining rich/core/structural/diagnostic contracts, populated physical-device validation, full accessibility and byte-budget audit.
-
-### V2 pressure/hardware and billing WAL checkpoint
-
-- [x] All twelve rich periodic collector families have dedicated typed contracts and structured live/history detail views.
-- [x] Slow periodic envelope-budget fallback with original source time and explicit reason; local test.
-- [x] Native billing-only WAL/vacuum benchmark and exact byte/interval assertions.
-- [ ] Core/event/diagnostic privacy, failure-marker atomicity, full budget audit, mixed-ingest churn, hardware and hosted validation.
-
-### V2 typed core/structural, failure journal and notification outbox
-
-- [x] Typed detail for all periodic streams and six structural kinds; local contracts and core round-trip tests.
-- [x] Journal-first slow failure loss accounting, replay and duplicate-marker regression tests.
-- [x] Opt-in local incident notification outbox, ownership and lease/retry/cleanup tests.
-- [ ] Diagnostic snapshot privacy, full runtime loss accounting, provider integration and delivery ambiguity, full mixed native storage/WAL, device and hosted acceptance.
+These deferred checks have not passed. Do not consume hosted test resources
+during preparation or claim physical or deployment readiness from local
+fixtures. See [release policy](releases.md), [limitations](limitations.md),
+and historical [test evidence](verification.md).
