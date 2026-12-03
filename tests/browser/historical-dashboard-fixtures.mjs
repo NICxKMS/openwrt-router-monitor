@@ -11,8 +11,10 @@ const manifest=JSON.parse(readFileSync(new URL('./historical-dashboard-fixtures.
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const allowed=/^(?:package\.json|pnpm-workspace\.yaml|tsconfig\.base\.json|apps\/worker\/package\.json|apps\/dashboard\/(?:package\.json|build-env\.ts|headers\.template|index\.html|tsconfig\.json|vite(?:st)?\.config\.ts|src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:ts|tsx|css))|packages\/shared\/(?:package\.json|tsconfig\.json|src\/(?:v2\/)?[a-z0-9-]+\.ts)|tests\/browser\/(?:playwright\.config\.ts|dashboard\.spec\.ts|action-feedback\.spec\.ts))$/;
 const mode=process.argv[2]??'--unit';
-if(process.argv.length>3||!['--verify-only','--unit','--browser','--all'].includes(mode))
- throw new Error('Usage: node tests/browser/historical-dashboard-fixtures.mjs [--verify-only|--unit|--browser|--all]');
+const project=process.argv[3];
+if(process.argv.length>4||!['--verify-only','--unit','--browser','--all'].includes(mode)||
+   (project!==undefined&&(!['--browser','--all'].includes(mode)||!['--project=desktop','--project=mobile'].includes(project))))
+ throw new Error('Usage: node tests/browser/historical-dashboard-fixtures.mjs [--verify-only|--unit|--browser|--all] [--project=desktop|--project=mobile]');
 if(!/^[a-f0-9]{40}$/.test(manifest.commit)||!Array.isArray(manifest.files)||!manifest.files.length||manifest.files.length>160||!(/^[a-f0-9]{64}$/).test(manifest.lockfile_sha256))
  throw new Error('Invalid historical dashboard manifest');
 const seen=new Set();
@@ -70,7 +72,7 @@ try{
   if(readFileSync(join(fixture,'pnpm-lock.yaml'),'utf8')!==installed)throw new Error('Historical fixture lock changed');
   const args=selected==='--unit'
   ?[join(fixture,'node_modules/vitest/vitest.mjs'),'run','--root',join(fixture,app),'--config',join(fixture,app,'vitest.config.ts'),...files.filter(x=>/\.test\.tsx?$/.test(x.path)).map(x=>join(fixture,x.path))]
-  :[join(fixture,'node_modules/@playwright/test/cli.js'),'test','-c',join(fixture,'tests/browser/playwright.config.ts'),'--workers=1','--output',join(fixture,'test-results')];
+  :[join(fixture,'node_modules/@playwright/test/cli.js'),'test','-c',join(fixture,'tests/browser/playwright.config.ts'),'--workers=1','--output',join(fixture,'test-results'),...(project?[project]:[])];
   const run=spawnSync(process.execPath,args,{cwd:selected==='--unit'?join(fixture,app):fixture,stdio:'inherit',env,timeout:240000});
   if(run.error)throw run.error;
   if(run.status!==0){process.exitCode=run.status??1;break;}

@@ -113,6 +113,10 @@ jobs:
   native:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, runtime]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -120,17 +124,27 @@ jobs:
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
       - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: native-${{ matrix.shard }}
       - name: Prepare router test tools
+        env:
+          NATIVE_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          packages=(busybox-static libjson-c-dev libcurl4-openssl-dev zlib1g-dev libssl-dev openssl)
+          packages=(busybox-static libjson-c-dev libssl-dev openssl)
+          if [[ "$NATIVE_SHARD" = runtime ]]; then
+            packages+=(libcurl4-openssl-dev zlib1g-dev)
+          fi
           if ! cmake --help | grep -F -- '--install' >/dev/null; then
             packages+=(cmake)
           fi
           bash scripts/install-ci-test-packages.sh "${packages[@]}"
           sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
           echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
-      - run: pnpm test:native
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
+      - run: pnpm test:native --shard ${{ matrix.shard }}
         env:
           NICX_HOST_COMPILE_JOBS: '4'
           NICX_HOST_COMPILE_TIMINGS: '1'
@@ -191,13 +205,26 @@ jobs:
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
       - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: browser
       - name: Prepare pinned Chromium and system dependencies
         run: bash scripts/install-ci-browser.sh
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
       - name: Current V2 browser and accessibility fixtures
         run: pnpm test:browser --project=${{ matrix.project }}
   historical-dashboard:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: desktop
+            mode: --all
+          - project: mobile
+            mode: --browser
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -205,12 +232,19 @@ jobs:
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
       - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: browser
       - name: Prepare pinned Chromium and system dependencies
         run: bash scripts/install-ci-browser.sh
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
       - name: Pinned historical dashboard unit and browser oracles
-        run: pnpm test:historical:dashboard:all
+        run: node tests/browser/historical-dashboard-fixtures.mjs "$HISTORICAL_MODE" "--project=$HISTORICAL_PROJECT"
         env:
           NICX_HISTORICAL_DEPS_ONLINE: '1'
+          HISTORICAL_MODE: ${{ matrix.mode }}
+          HISTORICAL_PROJECT: ${{ matrix.project }}
   luci-browser:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -221,8 +255,13 @@ jobs:
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
       - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: browser
       - name: Prepare pinned Chromium and system dependencies
         run: bash scripts/install-ci-browser.sh
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
       - name: LuCI control center browser fixtures
         run: node tests/router/luci-browser.cjs
       - name: Native LuCI offline health and accessibility fixtures

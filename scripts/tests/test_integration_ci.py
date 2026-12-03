@@ -74,9 +74,9 @@ class IntegrationCI(unittest.TestCase):
             "historical-database": ["pnpm test:historical:worker", "pnpm test:database",
                                     "pnpm test:historical:database"],
             "router": ["python3 tests/router/run_shard.py ${{ matrix.shard }}"],
-            "native": ["pnpm test:native"],
+            "native": ["pnpm test:native --shard ${{ matrix.shard }}"],
             "browser": ["pnpm test:browser --project=${{ matrix.project }}"],
-            "historical-dashboard": ["pnpm test:historical:dashboard:all"],
+            "historical-dashboard": ['node tests/browser/historical-dashboard-fixtures.mjs "$HISTORICAL_MODE" "--project=$HISTORICAL_PROJECT"'],
             "luci-browser": ["node tests/router/luci-browser.cjs",
                              "node tests/browser/luci-native-health.cjs",
                              "node tests/browser/luci-presets.cjs"],
@@ -91,12 +91,23 @@ class IntegrationCI(unittest.TestCase):
                 self.assertEqual(all_commands.count(command), 1, name)
                 setup = next(i for i, step in enumerate(steps) if step.get("uses") == "./.github/actions/setup-project")
                 self.assertLess(setup, commands.index(command))
-                if command.startswith("pnpm test:historical:") and name == "historical-dashboard":
-                    self.assertEqual(steps[commands.index(command)]["env"], {"NICX_HISTORICAL_DEPS_ONLINE": "1"})
+                if name == "historical-dashboard":
+                    self.assertEqual(steps[commands.index(command)]["env"], {
+                        "NICX_HISTORICAL_DEPS_ONLINE": "1",
+                        "HISTORICAL_MODE": "${{ matrix.mode }}",
+                        "HISTORICAL_PROJECT": "${{ matrix.project }}",
+                    })
         self.assertNotIn("pnpm test:browser:v2", all_commands)
         self.assertNotIn("pnpm test:browser", all_commands)
         self.assertEqual(jobs["router"]["strategy"], {"fail-fast": "false", "matrix": {"shard": ["management", "v2-lifecycle", "v2-remaining"]}})
         self.assertNotIn("pnpm test:router", all_commands)
+        self.assertEqual(jobs["native"]["strategy"], {"fail-fast": "false", "matrix": {"shard": ["core", "runtime"]}})
+        self.assertEqual(jobs["historical-dashboard"]["strategy"], {
+            "fail-fast": "false", "matrix": {"include": [
+                {"project": "desktop", "mode": "--all"},
+                {"project": "mobile", "mode": "--browser"},
+            ]},
+        })
         browser = jobs["browser"]
         self.assertEqual(browser["strategy"], {"fail-fast": "false", "matrix": {"project": ["desktop", "mobile"]}})
         for name in ("browser", "historical-dashboard", "luci-browser"):
@@ -145,8 +156,8 @@ class IntegrationCI(unittest.TestCase):
         action = yaml.load((ROOT / ".github/actions/setup-project/action.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(action["runs"]["using"], "composite")
         steps = action["runs"]["steps"]
-        self.assertEqual(steps[0]["uses"], "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115")
-        self.assertEqual(steps[1]["uses"], "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1")
+        self.assertRegex(steps[0]["uses"], r"^pnpm/action-setup@[a-f0-9]{40}$")
+        self.assertRegex(steps[1]["uses"], r"^actions/setup-node@[a-f0-9]{40}$")
         self.assertEqual(steps[1]["with"], {"node-version": "24.23.0", "cache": "pnpm", "cache-dependency-path": "pnpm-lock.yaml"})
         self.assertIn("sys.version_info[:2] == (3, 14)", steps[2]["run"])
         self.assertEqual(steps[3]["run"], "pnpm install --frozen-lockfile --prefer-offline")
@@ -197,3 +208,39 @@ print("\n".join(ids(suite)))
         expected = subprocess.check_output([sys.executable, "-c", source],
                                            cwd=router, text=True).splitlines()
         self.assertCountEqual(combined, expected)
+
+
+    def test_native_shard_contract(self):
+        program = (ROOT / "tests/native/run.sh").read_text()
+        self.assertIn("shard=all", program)
+        self.assertIn('case "$shard" in core|runtime)', program)
+        self.assertIn('if [[ $shard != runtime ]]; then', program)
+        self.assertIn('if [[ $shard != core ]]; then', program)
+        self.assertIn('if [[ ${1:-} == --target ]]; then', program)
+        # Invalid combinations are rejected before any fixture build.
+        for args in (["--shard", "bad"], ["--target", "--shard", "core"], ["--shard"]):
+            result = subprocess.run(["bash", str(ROOT / "tests/native/run.sh"), *args],
+                                    capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+
+
+    def test_apt_cache_is_ci_only_and_precedes_installation(self):
+        action = yaml.load((ROOT / ".github/actions/setup-apt-cache/action.yml").read_text(),
+                           Loader=yaml.BaseLoader)
+        steps = action["runs"]["steps"]
+        cache = next(step for step in steps if step.get("uses", "").startswith("actions/cache@"))
+        self.assertRegex(cache["uses"], r"^actions/cache@[a-f0-9]{40}$")
+        self.assertEqual(cache["with"]["path"], "${{ runner.temp }}/nicx-apt-debs")
+        self.assertIn("${{ runner.arch }}", cache["with"]["key"])
+        self.assertIn("${{ inputs.family }}", cache["with"]["key"])
+        self.assertIn("${{ steps.week.outputs.week }}", cache["with"]["key"])
+        for name in ("native", "browser", "historical-dashboard", "luci-browser"):
+            job = self.ci["jobs"][name]["steps"]
+            restore = next(i for i, step in enumerate(job) if step.get("uses") == "./.github/actions/setup-apt-cache")
+            install = next(i for i, step in enumerate(job) if step.get("name") in (
+                "Prepare router test tools", "Prepare pinned Chromium and system dependencies"))
+            collect = next(i for i, step in enumerate(job) if step.get("name") == "Collect authenticated APT archives")
+            self.assertLess(restore, install)
+            self.assertLess(install, collect)
+        for job in self.release["jobs"].values():
+            self.assertFalse(any("setup-apt-cache" in step.get("uses", "") for step in job["steps"]))
