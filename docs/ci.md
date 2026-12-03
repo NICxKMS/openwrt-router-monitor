@@ -34,7 +34,7 @@ Matrix fail-fast is disabled so independent fixture outcomes remain visible.
 
 The project setup action is shared with release verification and activation.
 CI uses frozen pnpm installs and conditional installation of required system
-packages. Playwright 1.65.1's Linux dependency dry-run reports missing
+packages. The current pinned Playwright version's Linux dependency dry-run reports missing
 packages with a nonzero exit status; the complete dependency installation
 is followed by a second dry-run. The Chromium headless shell is used.
 
