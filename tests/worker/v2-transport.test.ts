@@ -48,3 +48,19 @@ it('never accepts a router credential as an owner session',async()=>{
   await expect(new Database(env,f).user(token)).rejects.toMatchObject({status:401});
  expect(f).not.toHaveBeenCalled();
 });
+
+it('rejects obsolete or malformed backend keys before any transport call',async()=>{
+ const f=vi.fn<Fetcher>();
+ const legacyOnly={...env,SUPABASE_SECRET_KEY:undefined,SUPABASE_SERVICE_ROLE_KEY:'fixture.legacy.jwt'};
+ for(const bad of [legacyOnly,{...env,SUPABASE_SECRET_KEY:'fixture.legacy.jwt'},
+  {...env,SUPABASE_SECRET_KEY:'sb_publishable_fixture'},{...env,SUPABASE_SECRET_KEY:'sb_secret_'},
+  {...env,SUPABASE_SECRET_KEY:'sb_secret_fixture '}]){
+   await expect(new Database(bad,f).v2Rpc('maintenance',{})).rejects.toMatchObject({status:503});
+   await expect(new Database(bad,f).user('fixture.owner.session.jwt')).rejects.toMatchObject({status:503});
+ }
+ expect(f).not.toHaveBeenCalled();
+ const h=new Headers({Authorization:'Bearer stale-fixture'});
+ applySupabaseAuth(h,{...legacyOnly,SUPABASE_SECRET_KEY:'sb_secret_fixture'});
+ expect(h.get('apikey')).toBe('sb_secret_fixture');
+ expect(h.get('Authorization')).toBeNull();
+});

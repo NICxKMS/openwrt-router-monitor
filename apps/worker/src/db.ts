@@ -3,7 +3,6 @@ export type Fetcher = (input:RequestInfo|URL,init?:RequestInit)=>Promise<Respons
 export interface Env {
   SUPABASE_URL:string;
   SUPABASE_SECRET_KEY?:string;
-  SUPABASE_SERVICE_ROLE_KEY?:string;
   APP_ORIGIN:string;
   PREVIEW_FALLBACK_ORIGIN?:string;
   DEV_LOOPBACK_SUPABASE?:string;
@@ -75,12 +74,16 @@ export class Database {
 
 }
 
-export function backendKey(env:Env):string{return env.SUPABASE_SECRET_KEY??env.SUPABASE_SERVICE_ROLE_KEY??'';}
+export function backendKey(env:Env):string{
+  // The pure V2 deployment accepts only a modern server-side API key.
+  // Do not fall back to a legacy role JWT or pass a backend key as bearer.
+  const key=env.SUPABASE_SECRET_KEY;
+  return typeof key==='string'&&/^sb_secret_[A-Za-z0-9_-]+$/.test(key)?key:'';
+}
 export function applySupabaseAuth(headers:Headers,env:Env,userToken?:string):void{
   const key=backendKey(env);if(!key)throw new ApiError(503,'backend_not_configured');
   headers.set('apikey',key);
   // Opaque modern keys belong only in apikey. Authorization carries actual JWTs.
   if(userToken)headers.set('Authorization','Bearer '+userToken);
-  else if(!key.startsWith('sb_secret_'))headers.set('Authorization','Bearer '+key);
   else headers.delete('Authorization');
 }
