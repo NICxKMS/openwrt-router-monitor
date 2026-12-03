@@ -20,8 +20,18 @@ static bool check(int fd,const char *dir,const char *data,size_t len){
     memset(&c,0xa5,sizeof c);memcpy(&original,&c,sizeof c);
     bool ok=nv_load_configuration(dir,&c);
     if(ok){
-        for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)assert(nv_validate(i+1,&c.policies[i]));
-        if(c.local.enabled)assert(c.local.protocol_v2&&nv_origin_valid(c.local.origin)&&nv_uuid(c.local.device));
+        if(c.local.enabled){
+            for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)assert(nv_validate(i+1,&c.policies[i]));
+            assert(c.local.protocol_v2&&nv_origin_valid(c.local.origin)&&nv_uuid(c.local.device));
+        }else{
+            // Master disable is a stop-only snapshot; no collection policies
+            // are consumed or validated in that branch.
+            assert(!c.local.private_allowed&&!c.local.protocol_v2&&!c.local.origin[0]&&!c.local.device[0]);
+            for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){
+                const struct nv_policy *p=&c.policies[i];
+                assert(!p->enabled&&!p->publish_s&&!p->sample_s&&!p->points);
+            }
+        }
         assert(!(c.local.private_allowed&~NV_PRIVATE_MASK));
         if(!c.local.enabled)assert(!c.local.private_allowed);
     }else assert(!memcmp(&c,&original,sizeof c));
@@ -47,6 +57,8 @@ int main(void){
         int n=snprintf(data,sizeof data,"%s%s",base,suffix[i]);assert(n>0&&(size_t)n<sizeof data);
         assert(!check(fd,path,data,(size_t)n));
     }
+    int disabled=snprintf(data,sizeof data,"%s option enabled '0'\n option log_severity 'invalid'\n option v2_cpu_publish '-1'\n",base);
+    assert(disabled>0&&(size_t)disabled<sizeof data&&check(fd,path,data,(size_t)disabled));
     memset(data,'x',sizeof data);assert(!check(fd,path,data,sizeof data));
     memcpy(data,base,sizeof base);assert(!check(fd,path,data,sizeof base));
     for(unsigned i=0;i<1024;i++){

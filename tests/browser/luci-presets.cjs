@@ -231,12 +231,22 @@ async function main(){
   await page.getByText(/no predecessor scope retirement reported/).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   // Saved V2 never enables V1 snapshot controls even with old V1 status.
-  await page.evaluate(async()=>{window.fixture.status={...window.fixture.status,protocol_version:1};await window.fixture.render();});
+  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.evaluate(()=>{window.fixture.status={...window.fixture.status,protocol_version:1};});
+  await page.getByRole('button',{name:'Refresh status',exact:true}).click();
   await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
-  await page.getByText(/V2 snapshots are requested from the dashboard/).waitFor();
+  await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
+  assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
+  await page.evaluate(async()=>{await window.fixture.render();});
+  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
+  assert.equal(await page.getByText(/V2 snapshots are requested from the dashboard/).isVisible(),false);
+  assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await page.evaluate(async()=>{window.fixture.status=null;await window.fixture.render();});
   await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
-  await page.getByText(/V2 snapshots are requested from the dashboard/).waitFor();
+  await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
+  assert.equal(await page.getByText(/V2 snapshots are requested from the dashboard/).isVisible(),false);
+  assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await openConnection();
   await recover.click();dialog=page.getByRole('dialog');
   const a11y=await new AxeBuilder({page}).include('dialog').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();

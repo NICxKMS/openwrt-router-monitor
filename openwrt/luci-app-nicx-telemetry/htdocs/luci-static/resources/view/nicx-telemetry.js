@@ -1027,7 +1027,9 @@ return view.extend({
         ]);
         var cloudDiagnostic=E('p',{'class':'cbi-value-description'},_('For V2, enable Allow requested snapshots and Allow V2 dashboard diagnostic requests in Privacy & diagnostics, Save & Apply, restart telemetry, and request a snapshot from the dashboard Diagnostics page.'));
         function updateDiagnosticProtocol(protocol){
-            var v2=String(protocol)==='2';
+            // A stale status after a saved V2 transition must not reveal V1
+            // controls. Treat either saved or observed V2 as cloud-only.
+            var v2=String(uci.get('nicx-telemetry','main','protocol_version'))==='2'||String(protocol)==='2';
             localDiagnostic.style.display=v2?'none':'';
             cloudDiagnostic.style.display=v2?'':'none';
             if(v2){snapshotBusy=false;ownSnapshotActive=false;}
