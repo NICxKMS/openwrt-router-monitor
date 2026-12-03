@@ -8,36 +8,13 @@ export type QuotaInvestigation={scope:TrafficScope;start:string;end:string;revis
 export type ViewIntent={page:ViewPage;billing?:QuotaInvestigation;detail?:string;stream?:string;range?:HistoryRange;tier?:ResolutionChoice;compare?:boolean;notice?:string};
 const overview=(detail?:string):ViewIntent=>({page:'Overview',...(detail?{detail}:{})});
 const history=(stream:string):ViewIntent=>({page:'History',stream});
-const legacy:Record<string,ViewIntent>={
- 'Overview':overview(),'CPU & system':overview('cpu'),'Memory':overview('memory'),'Network':{page:'Usage'},'Wi-Fi':overview('wifi'),
- 'Internet & ISP':overview('connectivity'),'DNS & adblock':overview('services'),'Logs':{page:'Logs'},'Diagnostics':{page:'Diagnostics'},
- 'Firmware comparison':{page:'History',compare:true},'Alerts':{page:'Alerts'},'Settings':{page:'Settings'}
-};
-const sections:Record<string,Record<string,ViewIntent>>={
- 'CPU & system':{'Processor utilization':history('cpu'),'CPU cores':overview('cpu'),'Top tasks by CPU':overview('process_cpu'),'Network interrupt distribution':overview('hardware'),'Thermal zones':overview('temperature'),'Filesystem capacity':overview('filesystem'),'Firewall & connection tracking':overview('conntrack')},
- 'Memory':{'Available memory':history('memory'),'Service and process memory':overview('process_memory'),'Top processes (RSS)':overview('process_memory'),'Linux RAM accounting':overview('memory'),'Firmware memory reservations':overview('hardware'),'Kernel memory categories':overview('memory'),'Memory pressure & VM counters':overview('pressure')},
- 'Network':{'Billing cycle':{page:'Usage'},'Daily internet usage':{page:'Usage'},'Internet speed (Rx & Tx)':{...history('traffic'),notice:'Traffic history shows observed bytes. Historical rate comparison is not available here.'},'SQM and queue disciplines':overview('sqm')},
- 'Wi-Fi':{'Associated stations':overview('wifi'),'Radios and channel state':overview('wifi'),'Wireless & acceleration capabilities':overview('structural')},
- 'Internet & ISP':{'Internet reachability':overview('connectivity'),'WAN link speed (Rx & Tx)':{...history('traffic'),notice:'Traffic history shows observed bytes, not historical link speed.'}},
- 'DNS & adblock':{'DNS resolver health':overview('connectivity'),'Ad blocking (AdBlock Fast)':overview('services'),'All monitored router services':overview('services')},
- 'Alerts':{'Alerts':{page:'Alerts'},'Threshold rules':{page:'Alerts'}}
-};
 const invalid=():ViewIntent=>({...overview(),notice:'Invalid or unsupported bookmark. Showing Overview instead.'});
 const date=(s:string|null)=>s!==null&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
 export function parseViewHash(hash:string,now=new Date()):ViewIntent{
  if(!hash||hash==='#')return overview();
  if(hash.length>1024)return invalid();
  try{
-  if(!hash.startsWith('#v2/')){
-   const [page,section,...extra]=hash.slice(1).split('/').map(decodeURIComponent);
-   if(extra.length||!Object.hasOwn(legacy,page))return invalid();
-   if(section!==undefined){
-    const map=Object.hasOwn(sections,page)?sections[page]:{};
-    if(Object.hasOwn(map,section))return {...map[section],notice:map[section].notice??'Legacy bookmark mapped to the corresponding V2 view.'};
-    return {...legacy[page],notice:'Legacy subsection is not available as a direct link. Showing the corresponding V2 page.'};
-   }
-   return legacy[page];
-  }
+  if(!hash.startsWith('#v2/'))return invalid();
   const [name,query='',...extra]=hash.slice(4).split('?');
   if(extra.length||!viewPages.includes(name as ViewPage))return invalid();
   const page=name as ViewPage,params=new URLSearchParams(query);

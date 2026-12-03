@@ -347,6 +347,10 @@
       "sha256": "1798c68839a9088da7928181275de7f09af7244dbeea8f7c8b709c7dd77d3f73"
     },
     {
+      "path": "apps/worker/package.json",
+      "sha256": "b7f2fe0219954676e01388c0552cc6a7add1865d253cb045d5a821418bf0cfaa"
+    },
+    {
       "path": "package.json",
       "sha256": "367fd8a157573cfc6c10cf1c0df943e33427a1e9fe5bf78956772e9c87cb0893"
     },
