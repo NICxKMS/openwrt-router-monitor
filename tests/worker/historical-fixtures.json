@@ -1,0 +1,162 @@
+{
+  "commit": "172135bbaf5bce6951de134feae9e705be05e7f6",
+  "purpose": "Offline V1 and transitional Worker/shared reference; not active runtime or release inputs.",
+  "files": [
+    {
+      "path": "apps/worker/package.json",
+      "sha256": "b7f2fe0219954676e01388c0552cc6a7add1865d253cb045d5a821418bf0cfaa"
+    },
+    {
+      "path": "apps/worker/src/app.ts",
+      "sha256": "54f5e7379102737cf278ca47bb53fb351f5b3ac33e09eb20469070f662526335"
+    },
+    {
+      "path": "apps/worker/src/db.ts",
+      "sha256": "8acd62407b17ca138827ab91e343efc721c5e5a5cad270ee7854de623d9ef80b"
+    },
+    {
+      "path": "apps/worker/src/scheduled.ts",
+      "sha256": "9dbcb6789c4f3f1b72f97fcbb6b140764eb6c6f58ec5c1490e926c58192149cf"
+    },
+    {
+      "path": "apps/worker/src/security.ts",
+      "sha256": "50d03f052b5b925bd2b7a068c0e865905fff2b8f41a4d6f4a906da800bdb63ad"
+    },
+    {
+      "path": "apps/worker/src/storage-wire.ts",
+      "sha256": "26f70318b49078d029bff943abf84ebfc380a3e58f70c93cf86b0f15790d1b66"
+    },
+    {
+      "path": "apps/worker/src/v2-archive.ts",
+      "sha256": "174f6501ed12375389f86d6504b686155d7c1ea94051ecc236f77f519950d769"
+    },
+    {
+      "path": "apps/worker/src/v2-canonical.ts",
+      "sha256": "4bc029962d64d38cb2349ac4dfd15414b1d5b7042bf0df42d39918b3fe7cc09e"
+    },
+    {
+      "path": "apps/worker/src/v2-notifications.ts",
+      "sha256": "a215215956c5523ba58bf7f1e2758e8d0079d436852df4ba63425356ca2d1f12"
+    },
+    {
+      "path": "apps/worker/src/v2-telegram.ts",
+      "sha256": "9fbe60611d43f46e1e55ceb119634529c7267d0ab002ea77424184d5fd5926e6"
+    },
+    {
+      "path": "apps/worker/src/v2.ts",
+      "sha256": "e90c2b8fff44cbfe4846c2d4c3ed45171edfe26e6d9c5769037208e30b977db7"
+    },
+    {
+      "path": "packages/shared/package.json",
+      "sha256": "2a7336bfd011b5b542597ff850dafcb964ffded8a472973cf24cd2fc5d96eae9"
+    },
+    {
+      "path": "packages/shared/src/index.ts",
+      "sha256": "f9d58cba0221c654bf2d1d5371d1674d773410698512a088461d61245458e1ea"
+    },
+    {
+      "path": "packages/shared/src/v2/alerts.ts",
+      "sha256": "003ca89a735ed966203bd5236d810361d888cd9ab6fc9dd2f83fe85f518cd54c"
+    },
+    {
+      "path": "packages/shared/src/v2/archive.ts",
+      "sha256": "d4faa0beea686dd739d46aa511083b9a21dcba64a20cfd63440d93440af54bee"
+    },
+    {
+      "path": "packages/shared/src/v2/billing.ts",
+      "sha256": "2420fdfc6af2128bf9551bcdf965bc2fa8676c786fd938362a366c64f354656d"
+    },
+    {
+      "path": "packages/shared/src/v2/collector-detail.ts",
+      "sha256": "4bf85c159131446aa81c85d0d321522c87407322401a92c1e9c09730cc515dfd"
+    },
+    {
+      "path": "packages/shared/src/v2/coverage.ts",
+      "sha256": "bb233151eda341da740049b666c0811beef015ce7cc897221140e23c3e6f70b7"
+    },
+    {
+      "path": "packages/shared/src/v2/diagnostics.ts",
+      "sha256": "30a3c3f39ed0b284314fde66e191a068c91085c167708ab84a12b0aeb6aa92d4"
+    },
+    {
+      "path": "packages/shared/src/v2/labels.ts",
+      "sha256": "4035c00b919fc3e8c19f504ea31803727badb2a2c35455714ebd21660da4a7c8"
+    },
+    {
+      "path": "packages/shared/src/v2/scheduler.ts",
+      "sha256": "950d6cc8278795f14930076a1e48dc6091f196d872534371b138fc4ae35f7a53"
+    },
+    {
+      "path": "packages/shared/src/v2/streams.ts",
+      "sha256": "d6d276b464046200229a5837b30963fcac0f9cf5629885675c830ad199428a95"
+    },
+    {
+      "path": "packages/shared/src/v2/wire.ts",
+      "sha256": "92ff59c7d964d4409dfce4f133af94dd60c0166b89d19f62626ed6a7c402caa5"
+    },
+    {
+      "path": "supabase/migrations/202611250001_core.sql",
+      "sha256": "0e2ae54040b271d2a1b5bd80691fac87dfb2a9a22efc3a8f73550765e5fe8588"
+    },
+    {
+      "path": "tests/shared/schema.test.ts",
+      "sha256": "a130426491be629b122c5a5d0b7099a0525fea41c3d9727bc00bebdcae79f815"
+    },
+    {
+      "path": "tests/shared/v2-scheduler.test.ts",
+      "sha256": "64ef1a2ec5b9107e51c1cac14ef0da3646a1f43758d7c1b4a066c0334d2d4653"
+    },
+    {
+      "path": "tests/worker/api.test.ts",
+      "sha256": "9dad3b84a725b89618ce9a82a34b34c36c5e4ac490d6b1ab4a414ea640bdbe92"
+    },
+    {
+      "path": "tests/worker/archive.test.ts",
+      "sha256": "6d0a3ee57ddae5502abd37e948f9af3c1ffe11ed70b6ae2f8f45d3f3666e33c3"
+    },
+    {
+      "path": "tests/worker/postgres.test.ts",
+      "sha256": "edc3a2a1d818c2a273e507b05bb702bb9265f64ca06c5253cee1c19834396903"
+    },
+    {
+      "path": "tests/worker/scheduled.test.ts",
+      "sha256": "69a5b92f771e8b38c9fccf46c060ecc48056972d8ae3e29d54ce5f30b666fedd"
+    },
+    {
+      "path": "tests/worker/v2-notification-integration.test.ts",
+      "sha256": "1cb3253db4ee2dc08fdfc881a6caff1e1d0c050bfee6ea279e319aaa60a26862"
+    },
+    {
+      "path": "v2/schema/compact-billing.sql",
+      "sha256": "da6f3c2653800c5bb221e5e1df8c4c300e7400b7f44c5389cc5ad092f1887607"
+    },
+    {
+      "path": "v2/schema/compact-control.sql",
+      "sha256": "dcc12355bf013d2790c16a127c266fce20a7f6b1ce0dd1c9b0fa6f6fe1c43cb9"
+    },
+    {
+      "path": "v2/schema/compact-history.sql",
+      "sha256": "9ca25abfdaeaf1627ebf46e26dae7b766a1310393b9f59738f6457519f9333bf"
+    },
+    {
+      "path": "v2/schema/compact-ingest.sql",
+      "sha256": "600d6c92b1fb4cbce783f573e4521af5905fa00fdd2f375199b18e42b57900c3"
+    },
+    {
+      "path": "v2/schema/compact-live.sql",
+      "sha256": "0978f553c34a27e5dda6329264e7ecc94319668a516b3a822bdd4fb7d959da40"
+    },
+    {
+      "path": "v2/schema/compact-reclaim.sql",
+      "sha256": "a985ad70fe2b91be82f217b89c715388c8db69ca4d0caeb22c3e0ed7376ad270"
+    },
+    {
+      "path": "v2/schema/compact-runtime.sql",
+      "sha256": "cfff8cc7f5cb75a06d9cce51ccb774c2590c4ec3b807dd8967c9a5d38e0eb17e"
+    },
+    {
+      "path": "vitest.config.ts",
+      "sha256": "9673b54c57baee5eb199e86a7a90f73bf1912034e4d4f6beb033676b0be3f1b0"
+    }
+  ]
+}

@@ -60,6 +60,12 @@ async function main(){
       return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
      }
     }
+    if(window.fixture.conversionRejected&&['enroll','bind_v2','recover_v2'].includes(method))return Promise.resolve({ok:false,error:'v2_binding_requires_disabled'});
+    if(window.fixture.conversionSuccess&&method==='recover_v2'&&!args[0]){
+     saved.protocol_version='2';
+     if(window.fixture.conversionSuccess==='unexpected-active')saved.enabled='1';
+     return Promise.resolve({ok:true,device_id:saved.device_id,endpoint:saved.endpoint});
+    }
     if(window.fixture.conflict&&['enroll','set_token','bind_v2','recover_v2'].includes(method))return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
     if(method==='get'){
      if(window.fixture.remoteMapping)return Promise.resolve(window.fixture.remoteMapping);
@@ -276,7 +282,52 @@ async function main(){
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
   assert.equal(await page.getByLabel('Uplink accounting mode').isVisible(),false);
-  await page.evaluate(async()=>{window.fixture.saved.protocol_version='2';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
+  // Legacy-to-V2 conversion must begin from saved disabled telemetry.
+  // No action, credential transmission or config write while legacy is active.
+  await page.evaluate(async()=>{window.fixture.saved.enabled='1';window.fixture.conflict=false;await window.fixture.render();});
+  await openConnection();
+  const conversionMessage=/Before converting a legacy connection to V2, disable telemetry in Settings and Save & Apply/;
+  const conversionCalls=()=>page.evaluate(()=>window.fixture.calls.filter(x=>['enroll','bind_v2','recover_v2'].includes(x)).length);
+  const beforeConversion=await conversionCalls();
+  await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
+  await page.getByText(conversionMessage).first().waitFor();
+  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
+  assert.equal(await conversionCalls(),beforeConversion);
+  await page.getByRole('button',{name:'Re-enroll router (new identity)'}).click();
+  dialog=page.getByRole('dialog');
+  await dialog.getByLabel('Telemetry protocol').selectOption('2');
+  await dialog.getByLabel('Device name').fill('Fixture conversion');
+  await dialog.getByLabel('One-use enrollment token').fill('nxe_'+'d'.repeat(64));
+  await dialog.getByRole('button',{name:'Enroll',exact:true}).click();
+  await dialog.getByText(conversionMessage).waitFor();
+  assert.equal(await conversionCalls(),beforeConversion);
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  // A committed disabled setting allows the attempt, but the native RPC is
+  // authoritative if the saved state changed after local verification.
+  await page.evaluate(async()=>{window.fixture.saved.enabled='0';window.fixture.conversionRejected=true;await window.fixture.render();});
+  await openConnection();
+  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
+  await page.getByText(conversionMessage).first().waitFor();
+  assert.equal(await conversionCalls(),beforeConversion+1);
+  assert.equal(await page.evaluate(()=>window.fixture.saved.enabled),'0');
+  assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
+  // Successful conversion is still disabled and verified from the reloaded
+  // fixture config. A backend success with unexpected active state is not
+  // silently accepted, and further connection actions are fenced.
+  await page.evaluate(async()=>{window.fixture.conversionRejected=false;window.fixture.conversionSuccess='disabled';await window.fixture.render();});
+  await openConnection();
+  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
+  await page.getByText('Saved V2 binding recovered.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.saved.protocol_version),'2');
+  assert.equal(await page.evaluate(()=>window.fixture.saved.enabled),'0');
+  await page.evaluate(async()=>{window.fixture.saved.protocol_version='1';window.fixture.saved.enabled='0';window.fixture.conversionSuccess='unexpected-active';await window.fixture.render();});
+  await openConnection();
+  await page.getByRole('button',{name:'Recover saved V2 binding',exact:true}).click();
+  await page.getByText(/Binding saved, but verification of local settings failed/).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).isDisabled(),true);
+  assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
+  console.log(name+': disabled V2 conversion guard, authoritative rejection, verified disabled recovery and unexpected-active fence PASS');
+  await page.evaluate(async()=>{window.fixture.conversionSuccess=false;window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
   await nav.getByRole('button',{name:'Settings',exact:true}).click();
   const mode=page.getByLabel('Uplink accounting mode'), add=page.getByRole('button',{name:'Add uplink identity'});
   const row=i=>page.getByLabel('Logical interface for uplink '+i,{exact:true});

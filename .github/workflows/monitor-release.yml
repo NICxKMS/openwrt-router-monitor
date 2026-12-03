@@ -1,17 +1,26 @@
-name: Deploy monitor release
+name: Verify or explicitly activate monitor release
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      activate:
+        description: Activate the exact published release at the selected tag (requires separate approval)
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
   checks: read
   actions: read
 jobs:
   verify:
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.activate == true)
     runs-on: ubuntu-26.04
     outputs:
       channel: ${{ steps.release.outputs.channel }}
       commit: ${{ steps.release.outputs.commit }}
+      release_id: ${{ steps.release.outputs.release_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -21,17 +30,27 @@ jobs:
         name: Verify published release and protected source
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           python3 -B scripts/release_version.py --official-release "$RELEASE_TAG"
+          test "$GITHUB_REF_TYPE" = tag
+          test "$RELEASE_TAG" = "$GITHUB_REF_NAME"
           commit=$(git rev-parse HEAD)
           test "$commit" = "$GITHUB_SHA"
           git merge-base --is-ancestor "$commit" origin/main
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$commit&status=success" --jq '.workflow_runs[] | select(.conclusion=="success") | .id' > "$RUNNER_TEMP/checks"
           test -s "$RUNNER_TEMP/checks"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" | jq '{release:.}' > "$RUNNER_TEMP/published.json"
-          jq -e --slurpfile event "$GITHUB_EVENT_PATH" '.release.id == $event[0].release.id and .release.prerelease == $event[0].release.prerelease and .release.tag_name == $event[0].release.tag_name and .release.immutable == true and .release.draft == false' "$RUNNER_TEMP/published.json"
+          jq -e --arg tag "$RELEASE_TAG" '.release.tag_name == $tag and .release.immutable == true and .release.draft == false' "$RUNNER_TEMP/published.json"
+          if [[ "$GITHUB_EVENT_NAME" = release ]]; then
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" '.release.id == $event[0].release.id and .release.prerelease == $event[0].release.prerelease and .release.tag_name == $event[0].release.tag_name' "$RUNNER_TEMP/published.json"
+          else
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            jq -e '.inputs.activate == "true" or .inputs.activate == true' "$GITHUB_EVENT_PATH" >/dev/null
+          fi
+          release_id=$(jq -er '.release.id | select(type == "number" and . > 0 and floor == .) | tostring' "$RUNNER_TEMP/published.json")
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
           mkdir "$RUNNER_TEMP/release"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern 'nicx-telemetry-*.apk' --pattern 'luci-app-nicx-telemetry-*.apk' --pattern 'monitor-bundle.tar.gz' --pattern SHA256SUMS --pattern SOURCE_COMMIT --pattern SIGNING_KEY_SHA256 --dir "$RUNNER_TEMP/release"
           channel=$(python3 scripts/release-deploy.py "$RUNNER_TEMP/published.json" "$RUNNER_TEMP/release" "$commit")
@@ -46,6 +65,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm preflight && pnpm typecheck && pnpm test
   deploy:
+    # Publication only verifies artifacts. Activation is a distinct, explicitly
+    # approved operation for either channel; never run this job on release.published.
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.activate == true
     needs: verify
     concurrency:
       group: monitor-release-${{ needs.verify.outputs.channel }}
@@ -67,12 +89,20 @@ jobs:
       - name: Download and revalidate release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
           CHANNEL: ${{ needs.verify.outputs.channel }}
+          RELEASE_ID: ${{ needs.verify.outputs.release_id }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
         run: |
           set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF_TYPE" = tag
+          test "$RELEASE_TAG" = "$GITHUB_REF_NAME"
+          jq -e '.inputs.activate == "true" or .inputs.activate == true' "$GITHUB_EVENT_PATH" >/dev/null
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" | jq '{release:.}' > "$RUNNER_TEMP/published.json"
-          jq -e --slurpfile event "$GITHUB_EVENT_PATH" '.release.id == $event[0].release.id and .release.prerelease == $event[0].release.prerelease and .release.tag_name == $event[0].release.tag_name and .release.immutable == true and .release.draft == false' "$RUNNER_TEMP/published.json"
+          jq -e --arg tag "$RELEASE_TAG" --arg id "$RELEASE_ID" '.release.tag_name == $tag and (.release.id | tostring) == $id and .release.immutable == true and .release.draft == false' "$RUNNER_TEMP/published.json"
           mkdir "$RUNNER_TEMP/release"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --pattern monitor-bundle.tar.gz --pattern SHA256SUMS --pattern SOURCE_COMMIT --pattern SIGNING_KEY_SHA256 --dir "$RUNNER_TEMP/release"
           test "$(python3 scripts/release-deploy.py "$RUNNER_TEMP/published.json" "$RUNNER_TEMP/release" "$(git rev-parse HEAD)")" = "$CHANNEL"
@@ -80,7 +110,7 @@ jobs:
       - name: Refuse superseded releases
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python3 scripts/release-current.py "$RELEASE_TAG"
@@ -92,7 +122,7 @@ jobs:
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           SUPABASE_DB_CA: ${{ vars.SUPABASE_DB_CA }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
           SIGNING_KEY_SHA256: ${{ vars.SIGNING_KEY_SHA256 }}
         run: python3 scripts/release-environment.py
       - name: Deploy exact release bundle
@@ -101,7 +131,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           WRANGLER_SEND_METRICS: 'false'
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"

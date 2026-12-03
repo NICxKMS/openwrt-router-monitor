@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {agentCoverageSchema} from './coverage';
-import {validateDiagnosticSnapshot} from './diagnostics';
+import {diagnosticKind,validateDiagnosticSnapshot} from './diagnostics';
 import {validateCollectorDetail,collectionFailure,validateCoreDetail,validateStructuralDetail,fixedUplinkCountersSchema,dynamicUplinkCountersSchema} from './collector-detail';
 import {uplinkScopeIdsSchema} from './billing';
 import {jsonObject,jsonStorageBytes,MAX_BODY_BYTES} from '../index';
@@ -32,7 +32,7 @@ export const observationSchema=z.discriminatedUnion('stream',[
  typed({...base,stream:z.literal('structural'),detail:typed({kind:z.enum(structuralKinds),payload:jsonObject})}),
  typed({...base,stream:z.literal('logs'),detail:typed({...logFields,severity:z.number().int().min(4).max(7)})}),
  typed({...base,stream:z.literal('critical'),detail:typed({...logFields,severity:z.number().int().min(0).max(3)})}),
- typed({...base,stream:z.literal('diagnostics'),detail:typed({kind:z.enum(['system','ppe','edma']),request_id:z.uuid(),snapshot:jsonObject})}),
+ typed({...base,stream:z.literal('diagnostics'),detail:typed({kind:diagnosticKind,request_id:z.uuid(),snapshot:jsonObject})}),
 ]).superRefine((item,ctx)=>{
  const fail=(message:string)=>ctx.addIssue({code:'custom',message});
  if(item.interval_start_ms!==null&&item.interval_start_ms>=item.source_ms)fail('Invalid observation interval');

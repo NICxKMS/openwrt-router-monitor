@@ -454,3 +454,32 @@ it('admits arbitrary immutable uplink IDs and exact combined totals only with co
   {...partial,detail:{...partial.detail,uplinks:{[ids[0]]:{...rows[ids[0]],rx_bytes_delta:'01'}}}},
  ])expect(observationSchema.safeParse(bad).success).toBe(false);
 });
+
+it('validates bounded package inventory coverage, ordering, privacy and byte limits',()=>{
+ const row=(name:string,version='1.2.3-r1')=>({name,version});
+ const snapshot={status:'observed',started_uptime_s:1,finished_uptime_s:2,rows:[row('a'),row('b','2:1.2-r1')],total_rows:2};
+ const diagnostic=(value:unknown)=>({...base,stream:'diagnostics',interval_start_ms:null,detail:{kind:'packages',request_id:id,snapshot:value}});
+ const valid=(value:unknown)=>observationSchema.safeParse(diagnostic(value)).success;
+ const shortRows=Array.from({length:256},(_,i)=>row('p'+String(i).padStart(3,'0'),'1'));
+ for(const value of [snapshot,{...snapshot,rows:[],total_rows:0},
+  {...snapshot,status:'observed_partial',total_rows:3},{...snapshot,status:'observed_partial',total_rows:null},
+  {status:'unavailable_or_oversize'},{...snapshot,rows:shortRows,total_rows:256}])expect(valid(value)).toBe(true);
+ for(const value of [{...snapshot,metadata:'private'}, {...snapshot,rows:[{...row('a'),description:'private'},row('b')]},
+  {...snapshot,rows:[row('b'),row('a')]},{...snapshot,rows:[row('a'),row('a')]},
+  {...snapshot,rows:[row('a/b'),row('b')]},{...snapshot,rows:[row('a','x y'),row('b')]},
+  {...snapshot,rows:[row('a'.repeat(129)),row('b')]},{...snapshot,finished_uptime_s:0},
+  {...snapshot,total_rows:null},{...snapshot,status:'observed_partial'},{...snapshot,total_rows:1025},
+  {...snapshot,rows:[...shortRows,row('z')],total_rows:257},
+  {...snapshot,rows:shortRows.map(r=>({...r,version:'v'.repeat(128)})),total_rows:256},
+  {status:'unavailable_or_oversize',rows:[]}])expect(valid(value)).toBe(false);
+ const privateRows={...snapshot,rows:[row('a','1.2.3.4'),row('b'),row('c','nxd_'+'a'.repeat(64))],total_rows:3};
+ const original=diagnostic(privateRows);
+ expect(observationSchema.safeParse(original).success).toBe(true);
+ const clean=sanitizeCollectorDetail('diagnostics',original.detail);
+ expect(clean.snapshot).toEqual({...privateRows,status:'observed_partial',rows:[row('b')]});
+ expect(observationSchema.safeParse({...original,detail:clean}).success).toBe(true);
+ expect(sanitizeCollectorDetail('diagnostics',clean)).toEqual(clean);
+ const unknown=diagnostic({...privateRows,status:'observed_partial',total_rows:null});
+ expect(sanitizeCollectorDetail('diagnostics',unknown.detail).snapshot).toEqual({...privateRows,status:'observed_partial',rows:[row('b')],total_rows:null});
+ expect(sanitizeCollectorDetail('diagnostics',diagnostic(snapshot).detail)).toEqual(diagnostic(snapshot).detail);
+});

@@ -65,6 +65,9 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
   await next();
  });
+ // Protocol liveness only. Schema identity and installed producer readiness
+ // are separately verified by the release preflight; never query DB here.
+ app.get('/health',c=>c.json({ok:true,schema_version:2}));
  app.route('/',legacyArchiveRoutes(fetcher));
  // Project-level allocation is not an ordinary device-owner read.
  app.get('/usage',async c=>{

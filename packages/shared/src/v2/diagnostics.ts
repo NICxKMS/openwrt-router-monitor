@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import {collectorDetails} from './collector-detail';
-export const diagnosticKind=z.enum(['system','ppe','edma']);
+import {jsonStorageBytes} from '../index';
+export const diagnosticKind=z.enum(['system','ppe','edma','packages']);
 export const diagnosticJob=z.object({id:z.uuid(),kind:diagnosticKind,expires_at:z.iso.datetime({offset:true})}).strict();
 export const diagnosticRequests=z.array(diagnosticJob.extend({
  created_at:z.iso.datetime({offset:true}),status:z.enum(['pending','claimed','expired','completed','cancelled','failed']),
@@ -56,10 +57,28 @@ const snapshot=<T extends Record<string,z.ZodType>>(sources:T,edma:boolean)=>obj
  sources:obj(Object.fromEntries(Object.entries(sources).map(([k,v])=>[k,source(v,edma)]))),
 }).refine(v=>v.finished_uptime_s>=v.started_uptime_s,'Diagnostic time moved backwards');
 const unavailable=obj({status:z.literal('unavailable_or_oversize')});
+// Bounded installed inventory, never arbitrary APK metadata or commands.
+export const packageInventorySnapshot=z.union([unavailable,obj({
+ status:z.enum(['observed','observed_partial']),
+ started_uptime_s:uptime,finished_uptime_s:uptime,
+ rows:z.array(obj({
+  name:z.string().regex(/^[A-Za-z0-9_.+~-]{1,128}$/),
+  version:z.string().regex(/^[A-Za-z0-9_.+~:-]{1,128}$/),
+ })).max(256),
+ total_rows:z.number().int().min(0).max(1024).nullable(),
+}).superRefine((v,c)=>{
+ if(v.finished_uptime_s<v.started_uptime_s||
+    !v.rows.every((row,i)=>i===0||v.rows[i-1].name<row.name)||
+    (v.status==='observed'?v.total_rows!==v.rows.length:v.total_rows!==null&&v.total_rows<=v.rows.length)||
+    jsonStorageBytes(v)>12000)
+  c.addIssue({code:'custom',message:'Inconsistent or oversized package inventory'});
+})]);
+export type PackageInventorySnapshot=z.infer<typeof packageInventorySnapshot>;
 export const diagnosticSnapshots={
  system:z.union([unavailable,collectorDetails.hardware]),
  ppe:z.union([unavailable,snapshot(ppeSources,false)]),
  edma:z.union([unavailable,snapshot(edmaSources,true)]),
+ packages:packageInventorySnapshot,
 };
 export function validateDiagnosticSnapshot(kind:z.infer<typeof diagnosticKind>,value:unknown){
  return diagnosticSnapshots[kind].safeParse(value).success;

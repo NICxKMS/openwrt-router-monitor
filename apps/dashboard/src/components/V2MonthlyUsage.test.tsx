@@ -226,3 +226,32 @@ it('keeps the exact V2 ledger and unallocated bytes separate from verified archi
  expect(screen.queryByRole('region',{name:'V1 to V2 cutover context'})).toBeNull();
  expect(vi.mocked(ownerApi).mock.calls.length).toBe(calls);
 });
+
+it('reads the original incident scope and pinned cycle revision without persisting a billing preference',async()=>{
+ const scope='uplink:'+'a'.repeat(32),revision='9007199254740993',start='2026-11-08T00:00:00.000Z',end='2026-12-08T00:00:00.000Z';
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const p=new URLSearchParams(path.split('?')[1]);
+  expect(p.get('scope')).toBe(scope);
+  expect(p.get('mode')).toBe('billing_cycle');
+  if(p.has('reference')){expect(p.get('reference')).toBe(start);expect(p.get('revision')).toBe(revision);}
+  return {...summary('billing_cycle'),scope,policy_scope:scope,policy_revision:revision,start_at:start,end_at:end};
+ });
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialBilling={{scope,revision,start,end}}/>);
+ await screen.findByRole('region',{name:'Original incident billing context'});
+ await screen.findByRole('button',{name:'Export usage JSON'});
+ expect(screen.getByLabelText('Traffic scope')).toHaveProperty('value',scope);
+ expect(localStorage.getItem('nicx-v2-usage:'+device)).toBeNull();
+ expect(screen.queryByRole('button',{name:'Edit billing settings'})).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Open current billing period'}));
+ await waitFor(()=>expect(new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)?.[0].split('?')[1]).has('reference')).toBe(false));
+ expect(screen.queryByRole('region',{name:'Original incident billing context'})).toBeNull();
+});
+it('rejects a shape-valid retained period that does not match the original incident bounds',async()=>{
+ const scope='wan',revision='2',start='2026-11-08T00:00:00.000Z',end='2026-12-08T00:00:00.000Z';
+ vi.mocked(ownerApi).mockResolvedValue({...summary('billing_cycle'),scope,policy_scope:scope,policy_revision:revision,start_at:'2026-11-08T00:00:00.000001Z',end_at:end});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialBilling={{scope,revision,start,end}}/>);
+ await screen.findByText('Retained billing period does not match the original incident cycle.');
+ expect(screen.queryByRole('button',{name:'Export usage JSON'})).toBeNull();
+ expect(screen.getByRole('button',{name:'Open current billing period'})).toBeTruthy();
+ expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
+});

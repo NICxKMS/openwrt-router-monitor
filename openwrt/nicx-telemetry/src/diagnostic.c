@@ -53,7 +53,7 @@ static struct json_object *system_snapshot(const struct nv_job *token,const void
     if(v)json_object_put(v);
     return detail;
 }
-static struct json_object *qualcomm_snapshot(const struct nv_job *token,const void *data,size_t n,uint64_t now){
+static struct json_object *bounded_snapshot(const struct nv_job *token,const void *data,size_t n,uint64_t now){
     if(n!=sizeof(struct nv_diag_reply))return NULL;
     const struct nv_diag_reply *r=data;
     if(r->source_ms<token->slot||r->source_ms>now||!r->length||r->length>NV_DIAG_SNAPSHOT_BYTES||
@@ -65,7 +65,7 @@ static bool publish(struct nv_diagnostic *d,bool capture,const void *data,size_t
     if(d->stop)return nv_spool_fail_event(d->q,21,d->token.seq,NV_FAILED);
     if(!authorized(d))return nv_spool_fail_event(d->q,21,d->token.seq,NV_PRIVACY);
     struct json_object *v=NULL;
-    if(capture&&data)v=d->job.kind==NV_DIAG_SYSTEM?system_snapshot(&d->token,data,n,now):qualcomm_snapshot(&d->token,data,n,now);
+    if(capture&&data)v=d->job.kind==NV_DIAG_SYSTEM?system_snapshot(&d->token,data,n,now):bounded_snapshot(&d->token,data,n,now);
     const char *snapshot=v?json_object_to_json_string_ext(v,JSON_C_TO_STRING_PLAIN):unavailable;
     const char *kind=nv_diag_name(d->job.kind);
     if(!kind){if(v)json_object_put(v);return false;}
@@ -115,6 +115,9 @@ bool nv_diagnostic_start(struct nv_diagnostic *d,const struct nv_diagnostic_job 
     if(job->kind==NV_DIAG_SYSTEM){
         char *args[]={(char *)d->helper,"hardware",(char *)d->proc,(char *)d->net,"/sys/devices/system/cpu/cpufreq",NULL};
         started=nv_child_start(&d->child,d->helper,args,&d->token,sizeof(struct nv_hardware),done,d);
+    }else if(job->kind==NV_DIAG_PACKAGES){
+        char *args[]={(char *)d->helper,"packages",NULL};
+        started=nv_child_start(&d->child,d->helper,args,&d->token,sizeof(struct nv_diag_reply),done,d);
     }else{
         char *args[]={(char *)d->helper,"qualcomm",(char *)nv_diag_name(job->kind),(char *)d->debug_root,NULL};
         started=nv_child_start(&d->child,d->helper,args,&d->token,sizeof(struct nv_diag_reply),done,d);

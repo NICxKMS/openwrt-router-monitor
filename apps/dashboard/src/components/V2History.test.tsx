@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {mergeHistory,historyScalar,observedSpacing} from './V2History';
+import {mergeHistory,historyScalar,observedSpacing,stepViewport} from './V2History';
 const base={reset_required:false,revision:'10',retention_epoch:'2',has_more:false};
 const point=(seq:number,at:string)=>({producer_key:'1',seq,effective_at:at,values:{cpu_pct:seq}});
 describe('V2 bounded history deltas',()=>{
@@ -54,4 +54,16 @@ it('rich tiers preserve independent numeric fields, missing and zero without inv
  expect(historyScalar(row,'wifi','weighted')).toBeNull();
  expect(historyScalar({bucket:'2026-12-01',mean:null,secondary_mean:0},'wifi','primary')).toBeNull();
  expect(historyScalar({values:{rx_bytes_delta:'20'}},'wifi','primary')).toBeNull();
+});
+
+it('bounds local viewport zoom and pan, including edges and reset',()=>{
+ let v=stepViewport({start:0,end:1},'in');
+ expect(v).toEqual({start:.25,end:.75});
+ expect(stepViewport(v,'left')).toEqual({start:0,end:.5});
+ expect(stepViewport(v,'right')).toEqual({start:.5,end:1});
+ for(let i=0;i<20;i++)v=stepViewport(v,'in');
+ expect(v.end-v.start).toBe(1/16);
+ for(let i=0;i<30;i++)v=stepViewport(v,'right');
+ expect(v.end).toBe(1);
+ expect(stepViewport(v,'reset')).toEqual({start:0,end:1});
 });

@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {redact,sensitiveDetailKey} from '../index';
+import type {PackageInventorySnapshot} from './diagnostics';
 import {uplinkScopeIdSchema,uplinkScopeIdsSchema,maxConcurrentUplinks} from './billing';
 
 // Fixed collector shapes: no arbitrary names, SSIDs, addresses, DNS
@@ -363,6 +364,15 @@ export function sanitizeCollectorDetail(stream:string,detail:Record<string,unkno
   const p=inventory.parse(detail.payload);
   const safe=(v:string)=>{const r=redact(v);return r.length<=256?r:'[description omitted after redaction]';};
   return {...detail,payload:{...p,agent_version:redact(p.agent_version)===p.agent_version?p.agent_version:'redacted',model:safe(p.model),kernel:safe(p.kernel),version:safe(p.version),revision:safe(p.revision),target:safe(p.target),description:safe(p.description)}};
+ }
+ if(stream==='diagnostics'&&detail.kind==='packages'){
+  // This detail was strictly validated by the wire schema. Do not turn
+  // a private label into a fake package name/version or claim completeness.
+  const snapshot=detail.snapshot as PackageInventorySnapshot;
+  if(snapshot.status==='unavailable_or_oversize')return detail;
+  const rows=snapshot.rows.filter(r=>redact(r.name)===r.name&&redact(r.version)===r.version);
+  if(rows.length===snapshot.rows.length)return detail;
+  return {...detail,snapshot:{...snapshot,status:'observed_partial',rows}};
  }
  // Clock proofs and strict numeric/UUID metadata must survive redaction.
  const cleaned=cleanDetail(detail,new Map()) as Record<string,unknown>;

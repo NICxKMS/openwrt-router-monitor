@@ -1,4 +1,5 @@
-import {lazy,Suspense,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+import {incidentView,quotaInvestigation,type ViewIntent} from '../lib/v2-view-intent';
 import {useAction} from './Actions';
 import {alertMetricSchema,alertRuleMetrics,alertRuleSchema,maxAlertRules,validIncidentContext,type AlertRule,type AlertRuleInput} from '@nicx/shared/v2/alerts';
 import {db,ownerApi} from '../lib/client';
@@ -77,20 +78,29 @@ function IncidentEvidence({a}:{a:Incident}){
   {a.event_boot_id&&<p className="small muted">Boot: <code>{a.event_boot_id}</code> · {a.event_time_quality==='receipt_inferred'?'Receipt-inferred time':a.event_time_quality==='estimated'?'Estimated event time':a.event_time_quality==='synchronized'?'Synchronized event time':'Event time unknown'}</p>}
  </>;
 }
-export default function V2Alerts({id,refresh}:{id:string;refresh:number}){
+export default function V2Alerts({id,refresh,onInvestigate,returnIncident}:{id:string;refresh:number;onInvestigate?:(view:ViewIntent,id:string)=>void;returnIncident?:string}){
  const [notificationsOpen,setNotificationsOpen]=useState(false),[rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState(''),[editor,setEditor]=useState<'new'|AlertRule|null>(null),[confirm,setConfirm]=useState<string|null>(null);
  const [unconfirmed,setUnconfirmed]=useState<AlertRuleInput>();
  const guard=useRef(false);
  const reload=()=>setRev(v=>v+1);
  const rules=useQuery<AlertRule[]>(async signal=>{const r=await db2().from('alert_rules').select(ruleSelect).eq('device_id',id).order('metric').order('rule_id').limit(maxAlertRules+1).abortSignal(signal);return {data:r.error?null:readRules(r.data),error:r.error};},[id],[refresh,rev]);
  const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select(incidentSelect).eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(100).abortSignal(signal);if(!r.error&&(!Array.isArray(r.data)||r.data.length>100||r.data.some(a=>!alertMetricSchema.safeParse(a.metric).success)))throw Error('Unexpected incident list');return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev],true);
+ const returned=useRef(''),missingReturn=useRef<HTMLParagraphElement>(null);
+ const returnUnavailable=!!returnIncident&&!!q.data&&!q.data.some(a=>a.id===returnIncident);
+ useEffect(()=>{
+  if(!returnIncident||!q.data||returned.current===returnIncident)return;
+  const element=document.getElementById('v2-incident-'+returnIncident);
+  const target=element??missingReturn.current;
+  if(target){returned.current=returnIncident;target.focus();}
+ },[returnIncident,q.data]);
  async function mutate(path:string,method:string,key:string){
   if(guard.current)return;guard.current=true;setBusy(key);setError('');
   try{const r=await ownerApi('/api/v2/devices/'+id+path,undefined,method);if(r.ok!==true)throw Error('Action was not confirmed. Refresh before retrying.');setConfirm(null);}
   catch(e){setError(actionError(e));}finally{reload();guard.current=false;setBusy('');}
  }
  return <div className="stack"><Card title="Incidents" description="Latest 100, open first. Missing active receipts, cloud maintenance and reachability failures are distinct; no single warning proves a WAN outage.">
-  <QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><section className="stack" aria-label={"Incident "+a.id} key={a.id}><IncidentEvidence a={a}/>{a.acknowledged_at?<p>Acknowledged</p>:<Button disabled={!!busy||!!editor} onClick={()=>void mutate('/alerts/'+a.id+'/ack','POST',a.id)}>Acknowledge</Button>}</section>)}</QueryState>
+  {returnUnavailable&&<p ref={missingReturn} tabIndex={-1} role="status" className="notice">The original incident is no longer in the latest 100 retained incidents for this router.</p>}
+  <QueryState {...q}>{!q.data?.length?<p>No retained incidents.</p>:q.data.map(a=><section className="stack" aria-label={"Incident "+a.id} id={"v2-incident-"+a.id} tabIndex={-1} key={a.id}><IncidentEvidence a={a}/>{onInvestigate&&incidentView(a.metric,a.opened_at)&&<Button disabled={!!busy||!!editor} onClick={()=>{const quota=a.metric==='billing_quota'?quotaInvestigation(a.billing_scope,a.quota_cycle_start,a.quota_cycle_end,a.quota_policy_revision):null;const view=incidentView(a.metric,a.opened_at,Date.now(),quota);if(view)onInvestigate(view,a.id);}}>Investigate incident</Button>}{a.acknowledged_at?<p>Acknowledged</p>:<Button disabled={!!busy||!!editor} onClick={()=>void mutate('/alerts/'+a.id+'/ack','POST',a.id)}>Acknowledge</Button>}</section>)}</QueryState>
   {error&&<p role="alert">{error}</p>}
  </Card><Card title="Threshold rules" description="Independent rules, including multiple rules for a metric. Changes or deletion close existing rule incidents without implying the measurement recovered.">
   <QueryState {...rules}><p>{rules.data?.length??0} of {maxAlertRules} rules</p>

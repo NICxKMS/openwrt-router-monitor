@@ -1,7 +1,9 @@
+import {useState,type ReactNode} from 'react';
 import {intervalMbps} from '../lib/v2-live';
 import {collectorDetails,coreDetails,structuralDetails} from '@nicx/shared/v2/collector-detail';
 import V2ClientNames from './V2ClientNames';
 import {V2Coverage} from './V2Coverage';
+import {SelectionPicker,type SelectionOpen} from './V2SelectedHistory';
 
 const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):typeof v==='boolean'?v?'Yes':'No':String(v);
 function RawText({detail}:{detail:unknown}){
@@ -12,6 +14,43 @@ function Raw({detail}:{detail:unknown}){
 }
 function Table({caption,columns,rows}:{caption:string;columns:string[];rows:unknown[][]}){
  return <div role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table><caption>{caption}</caption><thead><tr>{columns.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=>j===0?<th key={j} scope="row">{fmt(v)}</th>:<td key={j}>{fmt(v)}</td>)}</tr>)}</tbody></table></div>;
+}
+type SortOption<T>={id:string;label:string;value:(row:T)=>string|number|null|undefined;descending?:boolean};
+function LocalBrowse<T>({rows,label,search,sorts,defaultSort,band,bandLabel="Client band",render}:{rows:T[];label:string;search:(row:T)=>string;sorts:SortOption<T>[];defaultSort?:string;band?:(row:T)=>string;bandLabel?:string;render:(rows:T[])=>ReactNode}){
+ const [text,setText]=useState(''),[selected,setSelected]=useState('default'),[filter,setFilter]=useState('all');
+ const mode=sorts.find(s=>s.id===(selected==='default'?defaultSort:selected))??sorts[0];
+ const query=text.trim().toLocaleLowerCase();
+ const bands=band?[...new Set(rows.map(band))].sort():[];
+ const active=bands.includes(filter)?filter:'all';
+ const visible=rows.filter(r=>(!query||search(r).toLocaleLowerCase().includes(query))&&(!band||active==='all'||band(r)===active)).map((row,index)=>({row,index})).sort((a,b)=>{
+  const x=mode.value(a.row),y=mode.value(b.row);
+  if(x==null||y==null)return (x==null?1:0)-(y==null?1:0)||a.index-b.index;
+  const order=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y));
+  return (mode.descending?-order:order)||a.index-b.index;
+ }).map(r=>r.row);
+ return <div className="stack"><div className="two-col"><label>Search {label}<input className="input" value={text} maxLength={128} onChange={e=>setText(e.target.value)}/></label>
+  <label>Sort {label}<select value={mode.id} onChange={e=>setSelected(e.target.value)}>{sorts.map(s=><option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+  {band&&<label>{bandLabel}<select value={active} onChange={e=>setFilter(e.target.value)}><option value="all">All bands</option>{bands.map(b=><option key={b}>{b}</option>)}</select></label>}</div>
+  <p role="status" className="small muted">{visible.length} of {rows.length} reported {label}. Local filters only; unknown sort values last.</p>
+  {visible.length?render(visible):<p>No matching reported {label}.</p>}</div>;
+}
+function GroupBrowser({groups}:{groups:NonNullable<ReturnType<typeof collectorDetails.process_memory.parse>>['process_groups']}){
+ const [expanded,setExpanded]=useState<string[]>([]);
+ const counts=new Map<string,number>();
+ const items=groups.map(g=>{
+  const base=JSON.stringify([g.kind,g.name,g.package]);
+  const occurrence=counts.get(base)??0;counts.set(base,occurrence+1);
+  return {...g,identity:JSON.stringify([base,occurrence])};
+ });
+ const complete=items.length>0&&items.every(g=>g.pss_kb!==null&&g.pss_count===g.count);
+ return <LocalBrowse label="process groups" rows={items} search={g=>[g.name,g.package??'',...g.members.map(m=>m.name)].join(' ')} defaultSort={complete?'pss':'rss'} sorts={[{id:'rss',label:'RSS (largest first)',value:g=>g.rss_kb,descending:true},...(complete?[{id:'pss',label:'PSS (largest first)',value:(g:typeof items[number])=>g.pss_kb,descending:true}]:[]),{id:'name',label:'Group name',value:g=>g.name}]} render={rows=><>
+    <Bars label="Measured group PSS (first eight displayed groups)" unit="KiB" rows={rows.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:g.pss_kb}))}/><Table caption="Reported process and service groups (KiB)" columns={['Group','Kind','Package','Tasks','PSS measured','RSS','PSS']} rows={rows.map(g=>[g.name,g.kind,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
+    {rows.filter(g=>g.members.length>0).map(g=><LazyMemberTable key={g.identity} name={g.name} count={g.count} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])} open={expanded.includes(g.identity)} onToggle={open=>setExpanded(previous=>open?[...new Set([...previous,g.identity])]:previous.filter(x=>x!==g.identity))}/>)}
+   </>}/>;
+}
+function radioBand(f:number|undefined){return f===undefined?'Unknown band':f>=2400&&f<=2500?'2.4 GHz':f>=4900&&f<5925?'5 GHz':f>=5925&&f<=7125?'6 GHz':'Other band';}
+function LazyMemberTable({name,count,rows,open,onToggle}:{name:string;count:number;rows:unknown[][];open:boolean;onToggle:(open:boolean)=>void}){
+ return <details open={open} onToggle={e=>{if(e.currentTarget.open!==open)onToggle(e.currentTarget.open);}}><summary>{name} reported members ({rows.length}/{count})</summary>{open&&<Table caption={name+' member memory (KiB)'} columns={['Task','PID','RSS','PSS','USS']} rows={rows}/>}</details>;
 }
 // Small snapshot charts reuse already loaded, schema-validated detail.
 function Bars({label,rows,max,unit}:{label:string;rows:{name:string;value:number|null|undefined}[];max?:number;unit:string}){
@@ -28,7 +67,7 @@ export function V2StructuralDetail({kind,payload}:{kind:string;payload:unknown})
   const r=structuralDetails.package_dependencies.safeParse(payload);
   if(r.success){const p=r.data;return <div className="stack">
    {p.package_dependency_omitted===null?<p>Package graph source unavailable; completeness unknown.</p>:<p>{p.package_dependencies.length} reported running packages · {p.package_dependency_omitted} omitted.</p>}
-   {p.package_dependencies.length>0&&<Table caption="Reported running package dependencies" columns={['Package','Running dependencies','Resolved packages','Unresolved references','Limited']} rows={p.package_dependencies.map(x=>[x.package,x.running_dependencies.join(', ')||'None reported',x.resolved_package_count,x.unresolved_references,x.limited])}/>}
+   {p.package_dependencies.length>0&&<LocalBrowse rows={p.package_dependencies} label="running packages" search={x=>[x.package,...x.running_dependencies].join(" ")} sorts={[{id:"name",label:"Package name",value:x=>x.package},{id:"dependencies",label:"Resolved dependencies",value:x=>x.resolved_package_count,descending:true}]} render={rows=><Table caption="Reported running package dependencies" columns={['Package','Running dependencies','Resolved packages','Unresolved references','Limited']} rows={rows.map(x=>[x.package,x.running_dependencies.join(', ')||'None reported',x.resolved_package_count,x.unresolved_references,x.limited])}/>}/>}
    <p className="small muted">Dependency links may overlap across services. They are not additive memory totals.</p><Raw detail={payload}/></div>;}
  }
  if(kind==='inventory'){
@@ -53,7 +92,7 @@ export function V2StructuralDetail({kind,payload}:{kind:string;payload:unknown})
  }
  return <div className="stack"><p>Structured configuration view unavailable for this retained payload.</p><Raw detail={payload}/></div>;
 }
-export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}}:{stream:string;detail:unknown;labels?:Record<string,string>;device?:string;clientNames?:Record<string,string>}){
+export function V2CollectorDetail({stream,detail,labels={},device,clientNames={},onSelectedHistory}:{stream:string;detail:unknown;labels?:Record<string,string>;device?:string;clientNames?:Record<string,string>;onSelectedHistory?:SelectionOpen}){
  if(detail===null||detail===undefined)return <p>No retained detail for this observation.</p>;
  if(typeof detail==='object'&&'collection_failure' in detail&&detail.collection_failure===true)return <p className="notice warn">{'reason' in detail&&detail.reason==='byte_budget'?'Collection exceeded its payload budget. No measurements were retained for this attempt.':'Collection failed. No measurements were reported for this attempt.'}</p>;
  if(stream==='structural'&&typeof detail==='object'&&'kind' in detail&&typeof detail.kind==='string'&&'payload' in detail)return <V2StructuralDetail kind={detail.kind} payload={detail.payload}/>;
@@ -89,9 +128,11 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
    if(device)return <V2ClientNames key={device} device={device} clients={w.radios.flatMap(x=>x.clients.map(c=>c.client_id))} render={names=><V2CollectorDetail stream={stream} detail={detail} labels={labels} clientNames={names}/>}/>;
 
    return <div className="stack">{!w.available?<p>Wi-Fi source unavailable.</p>:<>
-    <Table caption="Wireless interfaces" columns={['Interface','Stations','Signal samples','Signal (dBm)','Frequency (MHz)','Width (MHz)','Channel busy (%)','Survey window (s)','Noise (dBm)']} rows={w.radios.map(x=>[x.name,x.stations_available?x.stations:null,x.signal_samples,x.signal_avg_dbm,x.frequency,x.width_mhz,x.survey.interval_busy_pct,x.survey.window_s,x.survey.noise_dbm])}/>
+    <LocalBrowse label="wireless interfaces" rows={w.radios} search={x=>x.name+" "+radioBand(x.survey.frequency??x.frequency)} band={x=>radioBand(x.survey.frequency??x.frequency)} bandLabel="Radio band" sorts={[{id:"name",label:"Interface name",value:x=>x.name},{id:"busy",label:"Highest reported channel busy first",value:x=>x.survey.interval_busy_pct,descending:true},{id:"stations",label:"Most reported stations first",value:x=>x.stations_available?x.stations:null,descending:true}]} render={rows=><Table caption="Wireless interfaces" columns={['Interface','Stations','Signal samples','Signal (dBm)','Frequency (MHz)','Width (MHz)','Channel busy (%)','Survey window (s)','Noise (dBm)']} rows={rows.map(x=>[x.name,x.stations_available?x.stations:null,x.signal_samples,x.signal_avg_dbm,x.frequency,x.width_mhz,x.survey.interval_busy_pct,x.survey.window_s,x.survey.noise_dbm])}/>}/>
     <Bars label="Reported channel utilization" unit="%" max={100} rows={w.radios.map(x=>({name:x.name,value:x.survey.interval_busy_pct}))}/>
-    {w.radios.map(x=><section className="stack" key={x.name}><strong>{x.name} clients</strong>{!x.stations_available?<p>Station enumeration unavailable.</p>:x.clients.length?<Table caption={x.name+' pseudonymous clients (reported subset)'} columns={['Client ID','Signal (dBm)','Rx (Mbps)','Tx (Mbps)','Rx PHY','Tx PHY','Connected (s)','Rx total (B)','Tx total (B)','Retries','Failed','Interval (s)','Rx Δ (B)','Tx Δ (B)','Retries Δ','Failed Δ']} rows={x.clients.map(c=>[(clientNames[c.client_id]?clientNames[c.client_id]+' · ':'')+c.client_id.slice(0,12),c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps,c.rx_phy,c.tx_phy,c.connected_s,c.rx_bytes,c.tx_bytes,c.tx_retries,c.tx_failed,c.interval_s,c.rx_bytes_delta,c.tx_bytes_delta,c.tx_retries_delta,c.tx_failed_delta])}/>:<p>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>}{x.stations_available&&(x.clients_complete===false||(x.clients_complete===undefined&&x.stations!==undefined&&x.clients.length<x.stations))&&<p>Client list incomplete: {x.clients.length} of {fmt(x.stations)} stations reported individually.</p>}</section>)}
+    {w.radios.map(x=>!x.stations_available?<p key={x.name}>{x.name}: Station enumeration unavailable.</p>:!x.clients.length?<p key={x.name}>{x.stations===0?'No stations reported.':'No client detail reported.'}</p>:null)}
+    {w.radios.some(x=>x.clients.length>0)&&<LocalBrowse label="Wi-Fi clients" rows={w.radios.flatMap(x=>x.clients.map(c=>({...c,radio:x.name,band:radioBand(x.survey.frequency??x.frequency),label:clientNames[c.client_id]??c.client_id.slice(0,12)})))} search={x=>[x.label,x.client_id,x.radio,x.band].join(' ')} band={x=>x.band} sorts={[{id:'weak',label:'Weakest signal first',value:x=>x.signal_dbm},{id:'strong',label:'Strongest signal first',value:x=>x.signal_dbm,descending:true},{id:'name',label:'Client name',value:x=>x.label}]} render={rows=><Table caption="Pseudonymous clients (reported subset)" columns={['Client ID','Radio','Band','Signal (dBm)','Rx (Mbps)','Tx (Mbps)','Rx PHY','Tx PHY','Connected (s)','Rx total (B)','Tx total (B)','Retries','Failed','Interval (s)','Rx Δ (B)','Tx Δ (B)','Retries Δ','Failed Δ']} rows={rows.map(c=>[(clientNames[c.client_id]?clientNames[c.client_id]+' · ':'')+c.client_id.slice(0,12),c.radio,c.band,c.signal_dbm,c.rx_rate_mbps,c.tx_rate_mbps,c.rx_phy,c.tx_phy,c.connected_s,c.rx_bytes,c.tx_bytes,c.tx_retries,c.tx_failed,c.interval_s,c.rx_bytes_delta,c.tx_bytes_delta,c.tx_retries_delta,c.tx_failed_delta])}/>}/>}
+    {w.radios.filter(x=>x.stations_available&&(x.clients_complete===false||(x.clients_complete===undefined&&x.stations!==undefined&&x.clients.length<x.stations))).map(x=><p key={x.name}>Client list incomplete: {x.clients.length} of {fmt(x.stations)} stations reported individually.</p>)}
     {w.client_detail_omitted&&<p className="notice warn">Client detail omitted to fit the observation byte budget. Radio summaries and known station counts are retained.</p>}
     {w.interfaces_complete===false&&<p>Interface list was truncated.</p>}<p>Country: {fmt(w.country)} · PHY details: {fmt(w.phy_detail_reported)} of limit {fmt(w.phy_detail_limit)}. Client rows are a bounded pseudonymous subset, not complete history.</p>
    </>}<Raw detail={detail}/></div>;
@@ -108,7 +149,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
   const r=collectorDetails.process_cpu.safeParse(detail);
   if(r.success){const c=r.data.process_cpu_coverage;return <div className="stack">
    {c&&<p>{c.status==='baseline_unavailable'?'Task CPU baseline unavailable.':c.status==='no_comparable_tasks'?'No comparable task identities in the interval.':c.active===0?'No positive CPU deltas among comparable tasks.':'Task CPU coverage is a measured subset.'} {c.matched} of {c.scanned} scanned tasks comparable; {c.active} active; {c.reported} ranked.{c.limited?' Scan limit reached.':''}</p>}
-   {r.data.processes_cpu.length?<Table caption="Top reported tasks · share of total CPU capacity" columns={['Task','PID','CPU (%)']} rows={r.data.processes_cpu.map(x=>[x.name,x.pid,x.cpu_pct])}/>:!c&&<p>No ranked tasks reported; baseline or activity may be missing.</p>}<Raw detail={detail}/></div>;}
+   {r.data.processes_cpu.length?<LocalBrowse label="CPU tasks" rows={r.data.processes_cpu} search={x=>x.name+" "+x.pid} sorts={[{id:"cpu",label:"Highest CPU share first",value:x=>x.cpu_pct,descending:true},{id:"name",label:"Task name",value:x=>x.name},{id:"pid",label:"PID",value:x=>x.pid}]} render={rows=><Table caption="Top reported tasks · share of total CPU capacity" columns={['Task','PID','CPU (%)']} rows={rows.map(x=>[x.name,x.pid,x.cpu_pct])}/>}/>:!c&&<p>No ranked tasks reported; baseline or activity may be missing.</p>}<Raw detail={detail}/></div>;}
  }
  if(stream==='conntrack'){
   const r=collectorDetails.conntrack.safeParse(detail);
@@ -120,7 +161,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
  }
  if(stream==='sqm'){
   const r=collectorDetails.sqm.safeParse(detail);
-  if(r.success)return <div className="stack">{r.data.qdisc_incomplete&&<p>Some supported queues could not be reported.</p>}{r.data.qdiscs===null?<p>Queue measurements unavailable ({r.data.qdisc_status}).</p>:r.data.qdiscs.length===0?<p>No supported shapers reported.</p>:<Table caption="Kernel queue disciplines" columns={['Interface','Discipline','Handle','Attachment','Rate (bit/s)','Rate mode','Capacity estimate (bit/s)','Backlog (B)','Backlog packets','Bytes','Packets','Drops','Overlimits','Requeues','ECN marks','Average tin delay (ms)','Peak tin delay (ms)']} rows={r.data.qdiscs.map(q=>[q.interface,q.kind,q.handle,q.attachment,q.bandwidth_bps,q.rate_mode,q.capacity_estimate_bps,q.backlog_bytes,q.backlog_packets,q.bytes,q.packets,q.drops,q.overlimits,q.requeues,q.ecn_marks,q.max_tin_avg_delay_ms,q.max_tin_peak_delay_ms])}/>}<Raw detail={detail}/></div>;
+  if(r.success)return <div className="stack">{r.data.qdisc_incomplete&&<p>Some supported queues could not be reported.</p>}{r.data.qdiscs===null?<p>Queue measurements unavailable ({r.data.qdisc_status}).</p>:r.data.qdiscs.length===0?<p>No supported shapers reported.</p>:<Table caption="Kernel queue disciplines" columns={['Interface','Discipline','Handle','Attachment','Rate (bit/s)','Rate mode','Capacity estimate (bit/s)','Backlog (B)','Backlog packets','Bytes','Packets','Drops','Overlimits','Requeues','ECN marks','Average tin delay (ms)','Peak tin delay (ms)']} rows={r.data.qdiscs.map(q=>[q.interface,q.kind,q.handle,q.attachment,q.bandwidth_bps,q.rate_mode,q.capacity_estimate_bps,q.backlog_bytes,q.backlog_packets,q.bytes,q.packets,q.drops,q.overlimits,q.requeues,q.ecn_marks,q.max_tin_avg_delay_ms,q.max_tin_peak_delay_ms])}/>} {onSelectedHistory&&r.data.qdiscs&&<SelectionPicker options={{stream:'sqm',selectors:r.data.qdiscs.map(({interface:iface,kind,handle,attachment})=>({interface:iface,kind,handle,attachment}))}} onOpen={onSelectedHistory}/>}<Raw detail={detail}/></div>;
  }
  if(stream==='cake_tins'){
   const r=collectorDetails.cake_tins.safeParse(detail);
@@ -144,15 +185,15 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
  }
  if(stream==='process_memory'){
   const r=collectorDetails.process_memory.safeParse(detail);
-  if(r.success){const a=r.data.process_accounting;return <div className="stack">{'reason' in a?<p>Process memory scan unavailable.</p>:<>
+  if(r.success){const a=r.data.process_accounting,groups=r.data.process_groups,complete=groups.length>0&&groups.every(g=>g.pss_kb!==null&&g.pss_count===g.count);return <div className="stack">{'reason' in a?<p>Process memory scan unavailable.</p>:<>
    <p>{a.scanned} of {a.observed} observed tasks scanned; PSS measured for {a.pss_measured}; {a.omitted} tasks not scanned. RSS can double-count shared pages.</p><p>Measured task PSS: {fmt(a.measured_pss_kb)} KiB · reported task RSS: {fmt(a.rss_kb)} KiB. These describe the scanned task set, not all router RAM or separate additive categories.</p>{a.scanned===0?<p>No task memory samples were scanned. Reported zero scanned-set RSS is not zero router process memory.</p>:a.pss_measured<a.scanned?<p>PSS coverage is incomplete; measured PSS is a subset, not total task or package memory.</p>:null}
-   <Bars label="Measured group PSS (reported subset)" unit="KiB" rows={r.data.process_groups.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:g.pss_kb}))}/><Table caption="Reported process and service groups (KiB)" columns={['Group','Kind','Package','Tasks','PSS measured','RSS','PSS']} rows={r.data.process_groups.map(g=>[g.name,g.kind,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
+   <p className="small muted">{complete?'PSS ranking is comparable across the reported groups.':'PSS coverage differs across groups; rank by RSS instead (shared pages may be counted more than once).'}</p>
+   <GroupBrowser groups={groups}/>
    <p>Omitted group tasks: {fmt(r.data.process_group_omitted_count)}; omitted RSS {fmt(r.data.process_group_omitted_rss_kb)} KiB, omitted PSS {fmt(r.data.process_group_omitted_pss_kb)} KiB. Group totals include measured children even when member details are truncated.</p>
-   {r.data.process_groups.filter(g=>g.members.length>0).map((g,i)=><details key={i}><summary>{g.name} reported members ({g.members.length}/{g.count})</summary><Table caption={g.name+' member memory (KiB)'} columns={['Task','PID','RSS','PSS','USS']} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])}/></details>)}
-   <Table caption="Largest reported individual tasks (KiB)" columns={['Task','PID','RSS','PSS','USS','Anonymous PSS','File PSS','Shared PSS','Swap PSS','Private huge pages','Swap']} rows={r.data.processes.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb,m.pss_anon_kb,m.pss_file_kb,m.pss_shmem_kb,m.swap_pss_kb,m.private_hugetlb_kb,m.swap_kb])}/>
+   <LocalBrowse label="memory tasks" rows={r.data.processes} search={x=>x.name+" "+x.pid} sorts={[{id:"rss",label:"Largest reported RSS first",value:x=>x.rss_kb,descending:true},...(r.data.processes.every(x=>x.pss_kb!==null)?[{id:"pss",label:"Largest measured PSS first",value:(x:typeof r.data.processes[number])=>x.pss_kb,descending:true}]:[]),{id:"name",label:"Task name",value:x=>x.name},{id:"pid",label:"PID",value:x=>x.pid}]} render={rows=><Table caption="Largest reported individual tasks (KiB)" columns={['Task','PID','RSS','PSS','USS','Anonymous PSS','File PSS','Shared PSS','Swap PSS','Private huge pages','Swap']} rows={rows.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb,m.pss_anon_kb,m.pss_file_kb,m.pss_shmem_kb,m.swap_pss_kb,m.private_hugetlb_kb,m.swap_kb])}/>}/>
   </>}{r.data.service_resources&&<><p>Verified procd parent cgroups: {r.data.service_resources.reported_services} of {r.data.service_resources.discovered_services} discovered services. Charged memory includes descendants of the verified cgroups; it is not additive with process PSS or dependency-group totals. Unverified or omitted services: {r.data.service_resources.omitted_or_unverified}. A missing controller or partial instance coverage is not zero service memory.</p>
    <p>Agent cgroup membership: {r.data.service_resources.agent_membership_verified?'Verified':'Not verified'}. Service mapping limit: {r.data.service_resources.mapping_limit_reached?'Reached':'Not reported reached'}.</p>
-   {r.data.service_resources.rows.length?<Table caption="Service cgroup resources" columns={['Service','CPU (%)','Core-equivalent (%)','Charged memory (reported bytes)','Memory coverage','Memory / verified instances','OOM kills']} rows={r.data.service_resources.rows.map(g=>[g.name,g.cpu_pct,g.core_equivalent_pct,g.memory_bytes,g.memory_state==='active'?'Active · verified instances':g.memory_state==='partial'?'Partial · measured subset':g.memory_state==='inactive'?'Controller inactive':'Unavailable',g.memory_instances+' / '+g.verified_instances,g.oom_kill])}/>:<p>No verified service cgroup rows reported.</p>}</>}{r.data.service_resources_omitted&&<p>Some service cgroups omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
+   {r.data.service_resources.rows.length?<Table caption="Service cgroup resources" columns={['Service','CPU (%)','Core-equivalent (%)','Charged memory (reported bytes)','Memory coverage','Memory / verified instances','OOM kills']} rows={r.data.service_resources.rows.map(g=>[g.name,g.cpu_pct,g.core_equivalent_pct,g.memory_bytes,g.memory_state==='active'?'Active · verified instances':g.memory_state==='partial'?'Partial · measured subset':g.memory_state==='inactive'?'Controller inactive':'Unavailable',g.memory_instances+' / '+g.verified_instances,g.oom_kill])}/>:<p>No verified service cgroup rows reported.</p>}{onSelectedHistory&&<SelectionPicker options={{stream:'process_memory',selectors:r.data.service_resources.rows.map(g=>g.name)}} onOpen={onSelectedHistory}/>}</>}{r.data.service_resources_omitted&&<p>Some service cgroups omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
  }
  if(stream==='pressure'){
   const r=collectorDetails.pressure.safeParse(detail);

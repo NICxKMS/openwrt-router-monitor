@@ -4,7 +4,7 @@
 
 Every official release carries both monitor APKs and the dashboard and Worker built from the same commit. Release artifacts are built and labeled with the same release version, but installed router packages and the deployed web application do **not** need matching PATCH numbers. Matching `MAJOR.MINOR` is the compatibility contract in either direction. For example, router 1.1.2 and web 1.1.5 may coexist, as may router 1.1.5 and web 1.1.2. PATCH changes must preserve mutual telemetry protocol, database and router-capability compatibility throughout that series. Use a new minor or major series for an incompatible coordinated upgrade. GitHub Latest is for release discovery. Production eligibility also requires verified compatibility with the installed router package.
 
-Use GitHub draft releases to assemble and verify assets before publication. Keep historical Stable releases and one active verified Beta. Keep superseded Beta releases while they are needed for an active deployment, promotion or recovery. GitHub release immutability prevents asset replacement and tag reuse, including reuse after an immutable release is deleted.
+Use GitHub draft releases to assemble and verify assets before publication. Publishing a release does not authorize activating it. Keep historical Stable releases and one active verified Beta. Keep superseded Beta releases while they are needed for an active deployment, promotion or recovery. GitHub release immutability prevents asset replacement and tag reuse, including reuse after an immutable release is deleted.
 
 ## Prepare and publish a release
 
@@ -29,7 +29,32 @@ scripts/prepare-monitor-release.sh "$tag" "$SDK" "$OUTPUT" "$SIGNING_PRIVATE_KEY
 
 Use a new output directory outside the checkout. Omit `--draft` to build only. The helper builds both noarch APKs, verifies their signatures locally, builds the web bundle for the tag's channel, and checksums the two APKs, bundle, signing fingerprint and source commit. `v1.1.1-beta.1` maps to APK `1.1.1_beta1-r1`, while `v1.1.1` maps to `1.1.1-r1`. Do not reuse an existing release tag or modify a published release. Check actual APK ordering and router trust before installing any new series.
 
-Review the GitHub draft, then publish it from GitHub (or use `gh release edit "$tag" --draft=false` with your operator login). The `Deploy monitor release` workflow uses the `release.published` event. It does not run on draft creation, tag pushes, PRs or ordinary main pushes. It checks the immutable release's asset digests, exact tag commit, successful main CI, channel flags and bundle provenance. It deploys the exact Worker/dashboard bundle from the release without rebuilding it. The release is still published if deployment fails; inspect the Actions run and fix the environment or publish a corrected higher version as appropriate. Rerunning the most recent release is allowed; rerunning a superseded version in the same channel is rejected. A failed post-deployment smoke check requires operator investigation; it is not an automatic rollback.
+Review the GitHub draft and publish only after approval. The
+`Verify or explicitly activate monitor release` workflow uses
+`release.published` for **artifact verification only**. Neither Beta nor
+Stable publication starts a deployment job or requests hosted database or
+Worker credentials. The verification checks protected-main ancestry, exact
+main CI, immutable published assets, channel flags and bundle provenance.
+The temporary all-tag official fence above still blocks both channels.
+
+Activation is a separate, explicitly approved workflow dispatch at the exact
+published **tag** (not a branch), with the boolean `activate` confirmation
+set to true. It requires the same verification and revalidates the immutable
+release ID and exact assets before checking compatibility, schema and target
+credentials in the channel-specific protected environment.
+Never dispatch against an intermediate stack layer. An activation failure
+does not change publication status or automatically roll back. Superseded
+releases remain ineligible for ordinary activation; investigate failures
+before approving a corrected release or separately authorized recovery.
+
+For the first native V2 Beta, actual physical router testing, hosted
+testing (including provider quota/CPU/egress measurements), and the 72-hour
+soak are explicitly deferred, not passed. Local regression, offline
+migration/rollback, exact signed-target compatibility, artifact and CI gates
+remain mandatory. Initial Beta publication alone is not a hosted test or
+Preview setup. Those deferred checks remain required before Stable promotion
+or production cutover. Do not send synthetic Beta data or consume hosted
+test resources while the deferral applies.
 
 ## Environments
 
@@ -38,7 +63,7 @@ Review the GitHub draft, then publish it from GitHub (or use `gh release edit "$
 | Beta prerelease | preview | nicx-router-monitor (native Preview: beta) | https://beta.router.nicx.me |
 | Stable release | production | nicx-router-monitor | https://router.nicx.me |
 
-Preview is a persistent named native Cloudflare Worker Preview under the same Worker as Production. The release workflow uses `wrangler preview --name beta --ignore-base-config` with a temporary configuration pointing at the verified release bundle and `no_bundle: true`. Production uses `wrangler deploy`. Preview uses the custom hostname beta.router.nicx.me through Preview routing on router.nicx.me. The account URL https://beta-nicx-router-monitor.nicx.workers.dev is an explicitly allowed fallback. A stable release must first enable the Preview routing flag on the production custom domain; DNS and TLS issuance may take time. Do not disable certificate verification. Its variables, secret, and rate-limit namespace are independent. Native Previews do not run Worker Cron Triggers; Beta database telemetry maintenance is intentionally disabled for the point-in-time testing snapshot; its cron-log cleanup may remain enabled. Production retains its existing Worker and database cron jobs. Scheduled Worker logic is covered by tests, not invoked automatically in Preview. Do not configure external notification destinations in Preview. The temporary Preview deployment configuration contains only Beta bindings, no production routes or triggers. The copied Beta snapshot has no live router credentials and is not continually synchronized. Keep both Supabase projects separate, and keep release immutability enabled. Configure the preview environment with a tag-only policy for `v*-beta.*`; production uses a tag-only `v*` policy and the workflow additionally rejects prerelease flags/tags. No production secrets are repository-wide. The previous manual Development Preview workflow is retired.
+Preview is a persistent named native Cloudflare Worker Preview under the same Worker as Production. The release workflow uses `wrangler preview --name beta --ignore-base-config` with a temporary configuration pointing at the verified release bundle and `no_bundle: true`. Production uses `wrangler deploy`. Preview uses the custom hostname beta.router.nicx.me through Preview routing on router.nicx.me. The account URL https://beta-nicx-router-monitor.nicx.workers.dev is an explicitly allowed fallback. A stable release must first enable the Preview routing flag on the production custom domain; DNS and TLS issuance may take time. Do not disable certificate verification. Its variables, secret, and rate-limit namespace are independent. Native Previews do not run Worker Cron Triggers; Beta database telemetry maintenance is intentionally disabled for the point-in-time testing snapshot; its cron-log cleanup may remain enabled. Production retains its existing Worker and database cron jobs. Scheduled Worker logic is covered by tests, not invoked automatically in Preview. Do not configure external notification destinations in Preview. The temporary Preview deployment configuration contains only Beta bindings, no production routes or triggers. The copied Beta snapshot has no live router credentials and is not continually synchronized. Keep both Supabase projects separate, and keep release immutability enabled. Configure protected environment approval and tag-only policies: preview accepts `v*-beta.*`; production accepts Stable tags only. The workflow also verifies exact release/channel flags. Do not rely on the confirmation input alone as approval. No production secrets are repository-wide. The previous manual Development Preview workflow is retired.
 
 For **each** GitHub environment, configure:
 
@@ -47,9 +72,9 @@ For **each** GitHub environment, configure:
 
 Set secrets via GitHub Settings → Environments or `gh secret set NAME --env ENVIRONMENT` with private input. Never paste keys or database passwords into chat or commit them. If this setup is incomplete, deployment fails before calling Cloudflare. The first Beta deployment also needs its own backend secret and database schema; it must not use Production credentials.
 
-The preflight checks exact schema migration identities (including the already verified historical Supabase migration aliases) and the accepted agent inventory for active, non-revoked routers. Production requires at least one router with recent accepted telemetry and all active routers within the release's MAJOR.MINOR series. Preview can be empty for initial testing; credential-free frozen imports are not treated as active agents. Every credential-bearing Preview router and every non-revoked Production router whose version is unknown, stale, or outside the series blocks deployment. PATCH, beta suffix and APK revision are not compared for compatibility. This deliberately uses the most recent boot inventory, not an unverified operator version claim. If changing to an incompatible minor/major series, coordinate the schema and router upgrade separately; the workflow never runs one-time data transformations or applies schema changes. Database state must be prepared before release publication.
+The preflight checks exact schema migration identities (including the already verified historical Supabase migration aliases) and the accepted agent inventory for active, non-revoked routers. Production requires at least one router with recent accepted telemetry and all active routers within the release's MAJOR.MINOR series. Preview can be empty for initial testing; credential-free frozen imports are not treated as active agents. Every credential-bearing Preview router and every non-revoked Production router whose version is unknown, stale, or outside the series blocks deployment. PATCH, beta suffix and APK revision are not compared for compatibility. This deliberately uses the most recent boot inventory, not an unverified operator version claim. If changing to an incompatible minor/major series, coordinate the schema and router upgrade separately; the workflow never runs one-time data transformations or applies schema changes. Database state must be prepared before separately authorized activation; artifact-only publication does not establish hosted readiness.
 
-The normal development loop remains PR → CI → merge to main → prepare a draft → publish. The published release automatically deploys its web bundle; it does not install packages or reboot a router. For a compatible web-only change you can leave the installed router package untouched. Preserve historical stable releases and only one active Preview deployment; old Beta assets can be retained for audit/recovery. Keep tags unique even when cleaning old prereleases.
+The normal development loop remains PR → CI → merge to main → prepare a draft → publish. The published release verifies its assets only. Separately approved tag-scoped activation deploys the verified web bundle; neither action installs packages or reboots a router. For a compatible web-only change you can leave the installed router package untouched. Preserve historical stable releases and only one active Preview deployment; old Beta assets can be retained for audit/recovery. Keep tags unique even when cleaning old prereleases.
 
 ## Coordinated 1.1 billing cutover
 

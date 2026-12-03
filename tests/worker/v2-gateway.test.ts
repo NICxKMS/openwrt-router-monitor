@@ -22,6 +22,29 @@ describe('experimental V2 gateway',()=>{
   expect((await createApp(f).fetch(request('telemetry',batch),{...env,EXPERIMENTAL_V2:undefined})).status).toBe(404);
   expect(f).not.toHaveBeenCalled();
  });
+ it('reports minimal gated V2 health without backend access and rejects anonymous credential check',async()=>{
+  const f=vi.fn<Fetcher>(),app=createApp(f);
+  const base='https://router.nicx.me/api/v2/';
+  const get=(origin?:string,url=base+'health')=>new Request(url,{headers:origin?{Origin:origin}:{}});
+  const disabled=await app.fetch(get(),{...env,EXPERIMENTAL_V2:undefined});
+  expect(disabled.status).toBe(404);
+  const enabled=await app.fetch(get(env.APP_ORIGIN),env);
+  expect(enabled.status).toBe(200);expect(await enabled.json()).toEqual({ok:true,schema_version:2});
+  expect(enabled.headers.get('Cache-Control')).toBe('no-store');
+  expect(enabled.headers.get('Access-Control-Allow-Origin')).toBe(env.APP_ORIGIN);
+  expect((await app.fetch(get('https://foreign.invalid'),env)).status).toBe(403);
+  expect((await app.fetch(get(undefined,'http://router.nicx.me/api/v2/health'),env)).status).toBe(400);
+  const preview={...env,APP_ORIGIN:'https://beta.router.nicx.me',PREVIEW_FALLBACK_ORIGIN:'https://beta-fixture.workers.dev'};
+  for(const origin of [preview.APP_ORIGIN,preview.PREVIEW_FALLBACK_ORIGIN]){
+   const r=await app.fetch(get(origin),preview);
+   expect(r.status).toBe(200);expect(r.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+   expect(await r.json()).toEqual({ok:true,schema_version:2});
+  }
+  expect((await app.fetch(get(env.APP_ORIGIN),preview)).status).toBe(403);
+  const noAuth=await app.fetch(new Request(base+'credential-check',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),env);
+  expect(noAuth.status).toBe(401);expect(noAuth.headers.get('Cache-Control')).toBe('no-store');
+  expect(f).not.toHaveBeenCalled();
+ });
  it('registers with scoped schema headers and never passes the raw token',async()=>{
   const f=vi.fn<Fetcher>(async(url,init)=>{
    expect(String(url)).toBe(env.SUPABASE_URL+'/rest/v1/rpc/confirm_registration');
@@ -222,15 +245,15 @@ describe('experimental V2 gateway',()=>{
 
 it('runs the actual gateway against the isolated SQL transaction, including lost-ack replay',async()=>{
  const {PGlite}=await import('@electric-sql/pglite');
- const {readFileSync}=await import('node:fs');
+ const {selectedV2,selectedSql}=await import('../database/fixture-lineage.mjs');
  const db=new PGlite();
  const owner='00000000-0000-4000-8000-000000000099';
  const q=async(sql:string,params:unknown[]=[]) => (await db.query(sql,params)).rows as Record<string,unknown>[];
  let loseAck=false;
  try{
   await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;");
-  for(const name of ['compact-runtime.sql','compact-billing.sql','compact-live.sql','compact-history.sql','compact-control.sql','compact-ingest.sql','compact-reclaim.sql'])
-   await db.exec(readFileSync(new URL('../../v2/schema/'+name,import.meta.url),'utf8'));
+  for(const name of selectedV2)
+   await db.exec(selectedSql(name));
   await q('insert into auth.users values($1)',[owner]);
   await q("insert into monitor_v2.devices values($1,$2,'fixture')",[device,owner]);
   await q('insert into monitor_v2.credentials(device_id,token_hash) values($1,$2)',[device,await sha256(token)]);
@@ -372,6 +395,51 @@ it('authenticates owner requests and active-device polling with allowlisted kind
  expect((await app.fetch(request(path,{id,kind:'shell'},'fixture.owner.session.jwt'),env)).status).toBe(400);
  const poll={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000};
  expect(await (await app.fetch(request('diagnostic-poll',poll),env)).json()).toEqual({request:job});
+});
+
+it('accepts package jobs and canonical results without private labels or extra backend calls',async()=>{
+ const owner=crypto.randomUUID(),id=crypto.randomUUID();
+ const job={id,kind:'packages',expires_at:'2026-12-02T12:00:00Z'};
+ const snapshot={status:'observed',started_uptime_s:20,finished_uptime_s:21,total_rows:3,rows:[
+  {name:'a',version:'1.2.3.4'},{name:'busybox',version:'1:1.37-r1'},{name:'c',version:'nxd_'+'a'.repeat(64)}]};
+ const clean={...snapshot,status:'observed_partial',rows:[snapshot.rows[1]]};
+ const item={stream:'diagnostics',seq:1,source_ms:30000,interval_start_ms:null,policy_revision:1,observed_at:null,status:'valid',detail:{kind:'packages',request_id:id,snapshot}};
+ const body={...batch,items:[item]};
+ const ack={schema_version:2,device_id:device,batch_id:batchId,items:[{stream:'diagnostics',seq:1,status:'stored'}]};
+ let result:unknown={kind:'packages',request_id:id,snapshot:clean};
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  const path=String(url);
+  if(path.endsWith('/auth/v1/user'))return Response.json({id:owner});
+  const args=JSON.parse(String(init?.body));
+  if(path.endsWith('/request_diagnostic')){expect(args.p_kind).toBe('packages');return Response.json(job);}
+  if(path.endsWith('/poll_diagnostic'))return Response.json({request:job});
+  if(path.endsWith('/diagnostic_result'))return Response.json(result);
+  expect(path.endsWith('/ingest')).toBe(true);
+  expect(args.p_batch.items[0].detail.snapshot).toEqual(clean);
+  return Response.json(ack);
+ });
+ const app=createApp(f),path='devices/'+device+'/diagnostic-requests';
+ const auth='fixture.owner.session.jwt';
+ expect((await app.fetch(request(path,{id,kind:'packages'},auth),env)).status).toBe(200);
+ expect(await (await app.fetch(request('diagnostic-poll',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000}),env)).json()).toEqual({request:job});
+ f.mockClear();
+ for(const gzip of [false,true]){
+  const r=await app.fetch(request('telemetry',body,token,gzip),env);
+  expect(r.status).toBe(200);expect(await r.json()).toEqual(ack);
+ }
+ expect(f).toHaveBeenCalledTimes(2);
+ f.mockClear();
+ for(const bad of [{...snapshot,total_rows:4},{...snapshot,rows:[...snapshot.rows].reverse()},{...snapshot,private:'fixture'},
+  {...snapshot,rows:Array.from({length:256},(_,i)=>({name:'p'+String(i).padStart(3,'0'),version:'v'.repeat(128)})),total_rows:256}]){
+  const r=await app.fetch(request('telemetry',{...body,items:[{...item,detail:{...item.detail,snapshot:bad}}]}),env);
+  expect(r.status).toBe(400);
+ }
+ expect(f).not.toHaveBeenCalled();
+ const read=(authorization?:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/'+path+'/'+id,{headers:authorization?{Authorization:'Bearer '+authorization}:{}}),env);
+ expect((await read()).status).toBe(401);expect((await read(token)).status).toBe(401);expect(f).not.toHaveBeenCalled();
+ expect(await (await read(auth)).json()).toEqual({result});
+ result={kind:'packages',request_id:id,snapshot:{...clean,total_rows:1}};
+ expect((await read(auth)).status).toBe(503);
 });
 
 it('provisions and rotates V2 credentials with client-held identity and only hashes in SQL',async()=>{
