@@ -1,5 +1,6 @@
 """Verify immutable historical fixture inputs without executing their contents."""
 import hashlib
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -48,3 +49,12 @@ class HistoricalCollectors(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     materialize(ROOT, dest, pins)
             self.assertEqual(target.read_bytes(), b'existing fixture')
+
+    def test_missing_reference_fails_with_full_checkout_guidance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / 'reference'
+            with patch('historical_collectors.subprocess.check_output',
+                       side_effect=subprocess.CalledProcessError(128, ['git'])):
+                with self.assertRaisesRegex(ValueError, 'full Git checkout'):
+                    materialize(ROOT, dest, {'first.awk': '0' * 64})
+            self.assertFalse(dest.exists())

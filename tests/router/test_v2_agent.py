@@ -13,13 +13,18 @@ import test_envelope
 from historical_collectors import materialize_library
 
 class V2Agent(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not (test_envelope.STAGING/'bin/jshn').exists():
+            raise unittest.SkipTest('native jshn required')
+        cls._historical = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._historical.cleanup)
+        cls.reference_lib = materialize_library(
+            test_envelope.ROOT, Path(cls._historical.name) / 'library')
+
     def setUp(self):
-        if not (test_envelope.STAGING/'bin/jshn').exists(): self.skipTest('native jshn required')
         self.fixture=test_envelope.Envelope('test_live_host_collectors_produce_bounded_sample')
-        self._historical = tempfile.TemporaryDirectory()
-        self.addCleanup(self._historical.cleanup)
-        self.fixture.reference_lib = materialize_library(
-            test_envelope.ROOT, Path(self._historical.name) / 'library')
+        self.fixture.reference_lib = self.reference_lib
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.state=self.fixture.state

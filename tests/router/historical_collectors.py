@@ -60,10 +60,16 @@ def materialize(repo, destination, pins=PINS):
     env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     sources = {}
     for name, digest in pins.items():
-        data = subprocess.check_output(
-            ["git", "--no-replace-objects", "show", REVISION + ":" + PREFIX + name],
-            cwd=repo, env=env, timeout=10,
-        )
+        try:
+            data = subprocess.check_output(
+                ["git", "--no-replace-objects", "show", REVISION + ":" + PREFIX + name],
+                cwd=repo, env=env, timeout=10, stderr=subprocess.PIPE,
+            )
+        except subprocess.CalledProcessError as error:
+            raise ValueError(
+                f"Historical fixture {REVISION}:{name} unavailable; use a full Git checkout "
+                "with the preserved integration history (see benchmarks/README.md)."
+            ) from error
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("historical collector digest mismatch: " + name)
         sources[name] = data

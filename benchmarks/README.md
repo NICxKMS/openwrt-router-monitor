@@ -5,12 +5,12 @@ Physical JIDU6111 measurements are recorded in [the initial short-run report](ji
 Copy `router-benchmark.sh` to `/tmp` on the router after installing the packages. Run comparable observation windows with telemetry stopped and enabled. The script itself is read-only and never changes routing, offload, Wi-Fi, services, debugfs, packages or credentials. Stop/start telemetry yourself in LuCI between runs; do not stop network services. Save results off the router before reboot.
 
 ```sh
-sh /tmp/router-benchmark.sh 120 baseline v1 > /tmp/baseline.csv
+sh /tmp/router-benchmark.sh 120 baseline native > /tmp/baseline.csv
 # Enable telemetry in LuCI; wait for startup to finish.
-sh /tmp/router-benchmark.sh 120 telemetry v1 > /tmp/telemetry.csv
+sh /tmp/router-benchmark.sh 120 telemetry native > /tmp/telemetry.csv
 ```
 
-For a historical shell V2 run, use the third argument `v2` (including the stopped baseline). It measures `v2/spool`, selected V2 state and the entire RAM namespace, identifies the running protocol from the process command line without printing it, and rejects mismatched or reset CPU windows. Missing allocation reads remain blank. This does not make a host fixture a physical-device benchmark.
+The current physical benchmark supports only native V2. Historical `v1` and `v2` arguments are rejected; consult the original historical source and reports for prior shell measurements.
 
 For the **native C agent**, use `native` for both stopped and running
 windows. It recognizes the fixed daemon executable, PID and start time,
@@ -34,15 +34,19 @@ Repeat under idle, active Ethernet forwarding and active Wi-Fi forwarding using 
 
 The agent RSS column sums currently alive descendants using VmRSS from proc status, counts shared pages more than once and can miss short-lived processes. Optional PSS is reported only when every captured process has a readable smaps_rollup value. Missing or raced reads stay blank, not zero. The CPU tree estimate includes the observed processes and their reaped children, and is suppressed for restarts or nonmonotonic counters. Whole-system CPU and available-memory differences are the useful comparison. Interface byte counters are exact decimal captures but include all router traffic, so they do not isolate telemetry traffic. Measure actual HTTPS traffic with an external capture or existing read-only accounting; do not label the WAN total as upload overhead. Clock-tick metadata is reported only if available; CPU percentages use the ratio of tick deltas and do not require a guessed frequency.
 
+## Historical host fixture prerequisites
+
+Historical shell/AWK benchmarks are regression evidence, not measurements of the current native daemon. They need a full Git checkout containing immutable revision `6af0490758eff5f786550f6dbb7bdbb3aa001006`, an ancestor of the integration trunk, and the explicit compatible baseline for each command. CI checks out full history (`fetch-depth: 0`). For shallow/single-branch clones, fetch the complete integration history from the trusted repository (or its preserved `archive/beta-premerge31-20261203/pr-29` ref) before running. Verify the revision is locally present with `git cat-file -t 6af0490758eff5f786550f6dbb7bdbb3aa001006`. The materializer verifies every pinned blob and fails closed if history is unavailable; it never fetches implicitly or falls back to current runtime files.
+
 ## Host batch-sealing comparison
 
 Run `python3 benchmarks/benchmark-batch.py 7fdecff` with the same native
 jshn/BusyBox environment used by router tests. This compares the previous
-agent with the working tree on six sample records, with and without 100
+agent with the pinned historical shell reference on six sample records, with and without 100
 critical logs, ten paired runs by default, alternating order. It checks
 selected records for equality. It includes shell startup and batch staging,
 not transport. Baseline must be a trusted local commit compatible with the
-current test libraries; it executes that revision's agent.sh with working-tree common.sh, collectors and test helpers, so the baseline isolates batch staging rather than a complete historical checkout. On WSL2,
+current test libraries; it executes that revision's agent.sh with pinned historical common.sh and collectors with current test helpers, so the baseline isolates batch staging rather than a complete historical checkout. On WSL2,
 the initial paired run measured 20.74 vs 9.81 ms without logs and 141.66 vs
 31.96 ms with 100 logs. These are fixture elapsed times, not target hardware
 CPU or RAM measurements.
