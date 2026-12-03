@@ -45,10 +45,18 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertIn("SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY", check.stderr)
         self.assertNotIn("missing-sdk-for-test", check.stderr)
         script = helper.read_text()
-        import re
+        import shutil
         import tempfile
         self.assertNotRegex(script, r'\$\{?sdk\}?/(?:private|public)-key\.pem')
         with tempfile.TemporaryDirectory() as directory:
+            # Exercise the real helper in its own clean committed source tree.
+            # CI tooling may create untracked files in the parent checkout.
+            fixture=Path(directory)/'source';scripts=fixture/'scripts';scripts.mkdir(parents=True)
+            shutil.copyfile(helper,scripts/helper.name)
+            shutil.copyfile(root/'scripts/release_version.py',scripts/'release_version.py')
+            subprocess.run(['git','init','-q',str(fixture)],check=True,capture_output=True)
+            subprocess.run(['git','-C',str(fixture),'add','scripts'],check=True,capture_output=True)
+            subprocess.run(['git','-C',str(fixture),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c','commit.gpgsign=false','commit','-qm','fixture'],check=True,capture_output=True)
             sdk=Path(directory)/'sdk';sdk.mkdir()
             (sdk/'private-key.pem').write_text('not a real key')
             (sdk/'public-key.pem').write_text('not a real key')
@@ -56,7 +64,7 @@ class ReleaseVersionTests(unittest.TestCase):
             (sdk/'staging_dir/host/bin').mkdir(parents=True)
             tool=sdk/'staging_dir/host/bin/apk';tool.write_text('#!/bin/sh\nexit 99\n');tool.chmod(0o700)
             out=Path(directory)/'out'
-            check=subprocess.run(['sh',str(helper),str(sdk),'v2.0.0-beta.1',str(out),str(sdk/'missing-private'),str(sdk/'missing-public')],capture_output=True,text=True)
+            check=subprocess.run(['sh',str(scripts/helper.name),str(sdk),'v2.0.0-beta.1',str(out),str(sdk/'missing-private'),str(sdk/'missing-public')],capture_output=True,text=True)
             self.assertNotEqual(check.returncode,0)
             self.assertFalse(out.exists())
             self.assertIn('SDK, config and signing key pair must be prepared first.',check.stderr)
