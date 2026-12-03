@@ -84,9 +84,10 @@ async function run(){
   await page.getByText('Local status unavailable. Last successful readings are retained; they are not live.',{exact:true}).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,protocol_version:1,native:false,last_success_uptime_s:980,successful_uploads:1}));
   assert.equal(await summary.isVisible(),false);
-  await page.getByRole('progressbar',{name:'RAM queue occupancy'}).waitFor();
+  await page.getByRole('heading',{name:'Native V2 status unavailable'}).waitFor();
+  assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).isVisible(),false);
   assert.deepEqual(errors,[]);
-  console.log(name+': bounded native queue metadata and policy/timing, unknown/future attempts, pressure, credential, stale, offline, keyboard, axe and legacy isolation PASS');
+  console.log(name+': bounded native queue metadata and policy/timing, unknown/future attempts, pressure, credential, stale, offline, keyboard, axe and legacy status rejected PASS');
   await context.close();
  }
  }finally{await browser.close();}
