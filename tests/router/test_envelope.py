@@ -2420,6 +2420,7 @@ if [ -s "$STATE/pending" ];then echo retained;else echo removed;fi
             if path.name!='qualcomm-snapshot.sh':(fixture_lib/path.name).symlink_to(path)
         original=(self.lib/'qualcomm-snapshot.sh').read_text()
         (fixture_lib/'qualcomm-snapshot.sh').write_text(original.replace('/sys/kernel/debug/ppe',str(fixture_root)))
+        self.lib=fixture_lib
         self.env['NICX_LIB']=str(fixture_lib)
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":false}')

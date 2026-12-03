@@ -2186,6 +2186,7 @@ collect_qualcomm_snapshot edma "$STATE/fixture-edma"
             if path.name!='qualcomm-snapshot.sh':(lib/path.name).symlink_to(path)
         source=(self.fixture.lib/'qualcomm-snapshot.sh').read_text()
         (lib/'qualcomm-snapshot.sh').write_text(source.replace('/sys/kernel/debug/ppe',str(fixture)))
+        self.fixture.lib=lib
         self.fixture.env['NICX_LIB']=str(lib)
         self.shell(r"""
 remote_v2_diagnostics=1
