@@ -15,9 +15,11 @@ function downloadPart(name:string,parts:string[]){
 export default function V2DeviceExport({id,disabled,onLock}:{id:string;disabled:boolean;onLock:(v:boolean)=>void}){
  const [state,setState]=useState<ExportState|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const running=useRef<AbortController|null>(null);
+ const lock=useRef(onLock);lock.current=onLock;
  useEffect(()=>()=>{
-  running.current?.abort();running.current=null;
- },[]);
+  const controller=running.current;running.current=null;
+  if(controller){controller.abort();lock.current(false);}
+ },[id]);
  useEffect(()=>{
   const hidden=()=>{if(document.visibilityState!=='visible')running.current?.abort();};
   document.addEventListener('visibilitychange',hidden);return()=>document.removeEventListener('visibilitychange',hidden);
@@ -33,7 +35,9 @@ export default function V2DeviceExport({id,disabled,onLock}:{id:string;disabled:
   try{
    const picker=savePicker();
    if(stream){if(!picker)throw new Error('This browser does not support streaming file saves. Use bounded download parts.');
-    const handle=await picker.call(window,{suggestedName:name,types:[{description:'Router export JSON Lines',accept:{'application/x-ndjson':['.jsonl']}}]});
+    let handle;
+    try{handle=await picker.call(window,{suggestedName:name,types:[{description:'Router export JSON Lines',accept:{'application/x-ndjson':['.jsonl']}}]});}
+    catch(e){if(e instanceof DOMException&&e.name==='AbortError'){if(running.current===controller)setNotice('Export cancelled. No new part was started.');return;}throw e;}
     controller.signal.throwIfAborted();writable=await handle.createWritable();
    }
    const result=await writeDeviceExportPart(start,async(args,signal)=>{
@@ -50,7 +54,7 @@ export default function V2DeviceExport({id,disabled,onLock}:{id:string;disabled:
    if(writable)try{await writable.abort();}catch{}
    if(running.current===controller)setError(controller.signal.aborted?'Export cancelled. No new part is confirmed; any incomplete file must be discarded.':actionError(e));
   }finally{
-   if(running.current===controller){running.current=null;setBusy(false);onLock(false);}
+   if(running.current===controller){running.current=null;setBusy(false);lock.current(false);}
   }
  }
  return <section className="stack" aria-label="Export retained router data">

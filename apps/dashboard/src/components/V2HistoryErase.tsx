@@ -1,3 +1,4 @@
+import {formatV2Time} from '../lib/v2-format';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {actionError} from '../lib/async';
@@ -40,7 +41,7 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
   {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing history deletion…':'Review history deletion'}</button>}
   {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm history deletion" className="notice warn">
    <p>Delete telemetry history for <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Billing and device access will remain.</p>
-   <p className="small">Confirmation expires {new Date(intent.expires_at).toLocaleString()}.</p>
+   <p className="small">Confirmation expires {formatV2Time(intent.expires_at)}.</p>
    <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
     <label>Type the full device ID to confirm history deletion <Input value={confirmation} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirmation(e.target.value)}/></label>
     <Button type="submit" variant="destructive" disabled={busy||uncertain||confirmation!==id}>Permanently delete telemetry history</Button>

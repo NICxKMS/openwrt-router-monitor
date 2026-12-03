@@ -18,7 +18,7 @@ struct nv_spool_item {
     unsigned code;
     uint64_t seq,revision,source,due;
     uint32_t length,cost,check,allocated;
-    bool pinned;
+    bool pinned,isolated;
 };
 struct nv_spool_state {
     size_t count;

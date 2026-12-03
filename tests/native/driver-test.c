@@ -18,6 +18,14 @@ static struct nv_driver d;
 static struct uloop_timeout check,watchdog;
 static unsigned stage;
 static const unsigned streams[]={1,2,4,5,12,16,17};
+static enum nv_start_result (*real_start)(void *,const struct nv_job *);
+static enum nv_start_result one_attempt(void *arg,const struct nv_job *job){
+    assert(job->seq==1);
+    // Advance the fixture's next collection cursor beyond its watchdog
+    // horizon; real scheduler boundary arithmetic is tested separately.
+    r.schedule[job->code-1].next_ordinal++;
+    return real_start(arg,job);
+}
 static bool complete(void){
     if(nv_runtime_active(&r))return false;
     for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)if(!q.state.highwater[streams[i]-1])return false;
@@ -78,8 +86,6 @@ int main(int argc,char **argv){
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){p[i]=nv_default(i+1);p[i].enabled=false;}
     for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)p[streams[i]-1].enabled=true;
     uint64_t now;assert(nv_boot_ms(&now));
-    // Avoid an ordinary phase boundary during the short fixture.
-    if(now%10000>=8000){usleep((useconds_t)((10010-now%10000)*1000));assert(nv_boot_ms(&now));}
     assert(nv_runtime_open(&r,rt,boot,producer,p,now,true));
     assert(nv_spool_open(&q,sp,device,boot,producer,true));
     // Independent ledgers, saturation and identity mismatches.
@@ -97,6 +103,7 @@ int main(int argc,char **argv){
         .helper=argv[1],.ubus_socket="/no-such-fixture-ubus",.net_class="/sys/class/net",.offload={NV_ON,NV_UNKNOWN}};
     assert(!uloop_init());
     assert(nv_driver_init(&d,&r,&q,&src));
+    real_start=d.loop.ops.start;d.loop.ops.start=one_attempt;
     // Unsupported rich streams cannot be enabled on this incomplete driver.
     p[6].enabled=true;assert(!nv_driver_reload(&d,p,src.offload));p[6].enabled=false;
     check.cb=poll;watchdog.cb=expire;

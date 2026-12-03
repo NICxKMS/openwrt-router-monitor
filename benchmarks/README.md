@@ -383,8 +383,7 @@ PostgreSQL 18.6: each variant 43,167 observations, 1,080 uploads,
 58,101,528 -> 58,408,544 bytes (+0.53%), first reclaim elapsed
 244.274 -> 287.980 ms including psql, final-cohort ingest p95
 14.521 -> 14.480 ms. Retained WAL segments 83,886,080 bytes in both.
-WAL
-includes fixture resets/aging. Actual provider storage, long-term
+WAL includes fixture resets/aging. Actual provider storage, long-term
 steady-state quota, real multi-day soak and full 400-day mixed
 retention are not established. Regenerated fixtures may differ.
 

@@ -66,6 +66,18 @@ static const char boot[]="12345678-1234-4123-8123-123456789abc";
 static const char proof[]="12345678-1234-4123-8123-123456789abc 11111111-1111-4111-8111-111111111111 10000 1800000000\n";
 static const char epoch[]="11111111-1111-4111-8111-111111111111";
 
+// Only this fixture controls time; production clock acquisition is unchanged.
+static bool fixed_clock;
+static uint64_t fixed_ms;
+static time_t fixed_wall;
+int __real_clock_gettime(clockid_t clock,struct timespec *ts);
+int __wrap_clock_gettime(clockid_t clock,struct timespec *ts){
+    if(!fixed_clock)return __real_clock_gettime(clock,ts);
+    if(clock==CLOCK_REALTIME)*ts=(struct timespec){.tv_sec=fixed_wall};
+    else if(clock==CLOCK_BOOTTIME)*ts=(struct timespec){.tv_sec=(time_t)(fixed_ms/1000),.tv_nsec=(long)(fixed_ms%1000)*1000000L};
+    else return __real_clock_gettime(clock,ts);
+    return 0;
+}
 static void clock_tests(void) {
     struct nv_clock c;
     assert(nv_clock_evaluate(proof,proof,boot,20000,20001,20003,1800000010,&c));
@@ -96,11 +108,14 @@ static void clock_tests(void) {
     int fd=mkstemp(path);
     assert(fd>=0);
     uint64_t now;struct timespec wall;
+    fixed_clock=true;fixed_ms=20000;fixed_wall=1800000010;
     assert(nv_boot_ms(&now)&&!clock_gettime(CLOCK_REALTIME,&wall));
     char buf[128];int n=snprintf(buf,sizeof buf,"%s %s %" PRIu64 " %" PRIu64 "\n",boot,epoch,now,(uint64_t)wall.tv_sec);
     assert(n>0&&(size_t)n<sizeof buf&&write(fd,buf,(size_t)n)==n);
     assert(!close(fd));
-    assert(nv_clock_at(path,boot,now,&c));
+    assert(nv_clock_at(path,boot,now,&c)&&c.source_ms==now&&!strcmp(c.epoch,epoch));
+    fixed_ms+=1001;assert(!nv_clock_at(path,boot,now,&c));
+    fixed_clock=false;
     assert(!chmod(path,0666));
     assert(!nv_clock_at(path,boot,now,&c));
     assert(!unlink(path));

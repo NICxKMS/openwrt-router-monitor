@@ -178,6 +178,8 @@ bool nv_runtime_open(struct nv_runtime *r,int dirfd,const char *boot,const char 
         if(exists){if(!nv_init(&r->schedule[i],i+1,&a->policy,start))goto bad;}
         else if(!nv_init_open(&r->schedule[i],i+1,&a->policy,start))goto bad;
         r->schedule[i].last_now=now;
+        // The restart offset skips only collection, not publication boundaries.
+        r->schedule[i].last_publication_window=now/((uint64_t)a->policy.publish_s*1000);
     }
     if(changed){if(s.revision>=REV_MAX)goto bad;s.revision++;}
     s.session_gap=exists;s.watermark=now;

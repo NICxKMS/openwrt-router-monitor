@@ -52,8 +52,15 @@ class NotificationRaces(base.PostgreSQLRaces):
     def test_delivery_completion_expiry_after_row_lock(self):
         self.lease()
         d=base.literal(self.device)
-        self.sql(f"update monitor_v2.notification_outbox set lease_until=clock_timestamp()+interval '500 milliseconds' where device_id={d}")
-        _,finished=self.race(f"select 1 from monitor_v2.notification_outbox where device_id={d} for update",self.finish(),before_release=lambda _:time.sleep(.65))
+        self.sql(f"update monitor_v2.notification_outbox set lease_until=clock_timestamp()+interval '3 seconds' where device_id={d}")
+        live=f"select lease_until>clock_timestamp() from monitor_v2.notification_outbox where device_id={d}"
+        def wait_for_expiry(_):
+            self.assertEqual(self.sql(live),'t','lease must be live after waiter blocks')
+            deadline=time.monotonic()+5
+            while self.sql(live)=='t':
+                self.assertLess(time.monotonic(),deadline,'lease did not expire')
+                time.sleep(.02)
+        _,finished=self.race(f"select 1 from monitor_v2.notification_outbox where device_id={d} for update",self.finish(),before_release=wait_for_expiry)
         self.assertEqual(finished,'f')
         self.assertEqual(self.sql(self.authorize()),'f')
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox where device_id={d} and delivered_at is not null"),'0')

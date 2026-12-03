@@ -97,13 +97,19 @@ int main(void){
     assert(!unlinkat(d,"scheduler-state.new",AT_REMOVEDIR));
     assert(nv_runtime_complete(&r,&w.jobs[0],false)&&r.state.row[0].failed==2);
     nv_runtime_close(&r);
+    // Restart immediately before a publication boundary preserves that window.
+    assert(nv_runtime_open(&r,d,boot,producer,NULL,119999,false));
+    uint64_t boundary_pub=r.state.row[0].publication;
+    assert(nv_runtime_dispatch(&r,120000,false,&w));
+    assert(r.state.row[0].publication==boundary_pub+1);
+    nv_runtime_close(&r);
     // One-byte corruption, even if a field would otherwise be valid.
     int fd=openat(d,"scheduler-state",O_RDWR|O_CLOEXEC);assert(fd>=0);
     unsigned char byte;assert(pread(fd,&byte,1,120)==1);
     byte^=1;assert(pwrite(fd,&byte,1,120)==1&&!close(fd));
-    assert(!nv_runtime_open(&r,d,boot,producer,p,91000,false));
+    assert(!nv_runtime_open(&r,d,boot,producer,p,120001,false));
     assert(!unlinkat(d,"scheduler-state",0));
-    assert(!nv_runtime_open(&r,d,boot,producer,p,91000,false));
+    assert(!nv_runtime_open(&r,d,boot,producer,p,120001,false));
     assert(!unlinkat(d,"scheduler.lock",0));
     assert(!close(d)&&!rmdir(path));
     puts("PASS atomic runtime transaction, active-lane fencing, reload/seal generations, SIGKILL/restart and corruption");

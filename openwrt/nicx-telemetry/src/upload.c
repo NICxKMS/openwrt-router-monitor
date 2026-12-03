@@ -36,8 +36,12 @@ static bool consent(struct nv_upload *u){
     uint32_t current=0;
     u->permitted=u->ops.consent&&u->ops.consent(u->arg,&current)&&!(current&~NV_PRIVATE_MASK);
     if(!u->permitted){current=0;cancel_inflight(u);}
-    u->allowed&=current;
-    if(!nv_spool_withdraw(u->q,NV_PRIVATE_MASK&~u->allowed))return false;
+    // Failed reads withdraw all effective consent, but do not erase the
+    // last confirmed owner opt-in. A successful read can recover from
+    // transient read failure; a confirmed opt-out still needs reload.
+    if(u->permitted)u->allowed&=current;
+    uint32_t effective=u->permitted?u->allowed:0;
+    if(!nv_spool_withdraw(u->q,NV_PRIVATE_MASK&~effective))return false;
     if(u->q->state.withdraw_mask&&u->sender.busy&&u->route==NV_ROUTE_TELEMETRY)
         cancel_inflight(u);
     return true;

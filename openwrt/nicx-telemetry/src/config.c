@@ -94,8 +94,8 @@ static enum nv_flag offload_flag(struct uci_context *ctx,struct uci_section *s,c
     // OpenWrt defaults absent flags to disabled when defaults exists.
     if(!o)return NV_OFF;
     if(o->type!=UCI_TYPE_STRING)return NV_UNKNOWN;
-    if(!strcmp(o->v.string,"1"))return NV_ON;
-    if(!strcmp(o->v.string,"0"))return NV_OFF;
+    if(!strcmp(o->v.string,"1")||!strcmp(o->v.string,"yes")||!strcmp(o->v.string,"on")||!strcmp(o->v.string,"true"))return NV_ON;
+    if(!strcmp(o->v.string,"0")||!strcmp(o->v.string,"no")||!strcmp(o->v.string,"off")||!strcmp(o->v.string,"false"))return NV_OFF;
     return NV_UNKNOWN;
 }
 bool nv_load_offload(const char *dir,struct nv_offload *out){

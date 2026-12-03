@@ -1,3 +1,4 @@
+import {formatV2Time} from '../lib/v2-format';
 import {useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {useV2Query} from '../lib/query';
@@ -61,7 +62,7 @@ export default function V2NotificationSettings({id}:{id:string}){
         <dt>Failed or unconfirmed</dt><dd>{status.failed_or_unconfirmed}</dd>
         <dt>Suppressed since opt-in</dt><dd>{status.suppressed_count}</dd>
       </dl>
-      <p className="small muted">Status as of {new Date(status.observed_at).toLocaleString()}. Provider acceptance is not a read receipt. An unconfirmed attempt may have reached the provider; retries may duplicate or arrive out of order. Counts cover retained transitions, not lifetime delivery.</p>
+      <p className="small muted">Status as of {formatV2Time(status.observed_at)}. Provider acceptance is not a read receipt. An unconfirmed attempt may have reached the provider; retries may duplicate or arrive out of order. Counts cover retained transitions, not lifetime delivery.</p>
       {!status.enabled?<Button disabled={unavailable||status.revoked} onClick={()=>void save(true)}>Enable notification queue</Button>:<>
         <Button disabled={unavailable||confirmDisable} onClick={()=>setConfirmDisable(true)}>Disable notification queue</Button>
         {confirmDisable&&<section className="notice warn" aria-label="Confirm notification opt-out"><p>Turning off the queue discards its retained delivery state and suppression count. It cannot recall a message already in flight. Alert rules and detection are unchanged.</p><Button variant="destructive" disabled={unavailable} onClick={()=>void save(false)}>Confirm disable notifications</Button><Button disabled={busy} onClick={()=>setConfirmDisable(false)}>Cancel</Button></section>}

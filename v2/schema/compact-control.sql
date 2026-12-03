@@ -179,14 +179,9 @@ begin
   return jsonb_build_object('ok',true,'device_id',p_device,'scope','history','retention_epoch',intent.completed_epoch::text);
  end if;
  if intent.expires_at<=clock_timestamp() then raise exception 'erase confirmation changed or expired' using errcode='40001';end if;
- -- Bound the atomic maintenance transaction even if a legacy import or
- -- anomalous retained population exceeds the normal admission envelope.
- if (select count(*) from (select 1 from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.device_id=p_device limit 500001) s)>500000
- or (select count(*) from (select 1 from monitor_v2.observation_blocks b join monitor_v2.receipts r using(id) where r.device_id=p_device limit 100001) s)>100000
- or (select count(*) from (select 1 from monitor_v2.metric_rollups where device_id=p_device limit 50001) s)>50000
- or (select count(*) from (select 1 from monitor_v2.structural_versions where device_id=p_device limit 20001) s)>20000
- or (select count(*) from (select 1 from monitor_v2.diagnostic_requests where device_id=p_device limit 20001) s)>20000
- then raise exception 'history erase exceeds atomic safety limit' using errcode='22023';end if;
+ -- Delete the admitted population atomically, including high-volume devices.
+ -- The project storage budget bounds admitted data; do not impose a second
+ -- history-row limit that can leave an owner unable to erase their history.
  -- Advance floors before deleting anything. Latest pointers can survive
  -- raw retention, so include their identities too. Never lower old floors.
  insert into monitor_v2.stream_watermarks(producer_key,stream_id,pruned_seq)

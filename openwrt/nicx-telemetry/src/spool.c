@@ -68,7 +68,7 @@ static bool state_ok(const struct nv_spool *q,const struct nv_spool_state *s){
     if(s->pending){
         if(!nv_uuid(s->batch)||!s->batch_length||s->batch_length>NV_BATCH_BYTES||!strcmp(s->batch,s->last_batch))return false;
     }else if(s->batch[0]||s->batch_length||s->batch_check||s->sent_ms||s->withdraw_mask||s->recover_poison||s->review_required)return false;
-    size_t bytes=0,ordinary=0;unsigned caps[NV_STREAM_COUNT]={0};
+    size_t bytes=0,ordinary=0;unsigned caps[NV_STREAM_COUNT]={0};bool isolated=false;
     for(unsigned i=0;i<NV_STREAM_COUNT;i++){
         if(s->highwater[i]>NV_MAX_TIME)return false;
         for(unsigned j=0;j<NV_LOSS_REASONS;j++)if(s->loss[i][j]>NV_LOSS_MAX)return false;
@@ -80,11 +80,12 @@ static bool state_ok(const struct nv_spool *q,const struct nv_spool_state *s){
         if(!d||!a->seq||a->seq>s->highwater[a->code-1]||!a->revision||a->revision>NV_MAX_TIME||
            a->source>NV_WIRE_TIME_MAX||a->due<a->source||a->due>NV_WIRE_TIME_MAX||
            !a->length||a->length>a->cost||a->cost>d->max_bytes||a->allocated!=allocated(q->page,a->length))return false;
+        if(a->isolated)isolated=true;
         if(a->pinned&&(!s->pending||a->source>s->sent_ms||a->due>s->sent_ms||++caps[a->code-1]>d->max_points))return false;
         for(size_t j=0;j<i;j++)if(same_id(a,&s->item[j]))return false;
         bytes+=a->allocated;if(priority(a->code)<4)ordinary+=a->allocated;
     }
-    return bytes<=NV_SPOOL_BYTES&&ordinary<=NV_SPOOL_BYTES-NV_SPOOL_RESERVE;
+    return isolated==(s->isolation_limit!=0)&&bytes<=NV_SPOOL_BYTES&&ordinary<=NV_SPOOL_BYTES-NV_SPOOL_RESERVE;
 }
 static void encode(const struct nv_spool *q,const struct nv_spool_state *s,unsigned char data[INDEX_BYTES]){
     memset(data,0,INDEX_BYTES);unsigned char *p=data;
@@ -100,7 +101,7 @@ static void encode(const struct nv_spool *q,const struct nv_spool_state *s,unsig
     for(size_t i=0;i<s->count;i++){
         const struct nv_spool_item *a=&s->item[i];
         put(&p,a->code);put(&p,a->seq);put(&p,a->revision);put(&p,a->source);put(&p,a->due);
-        put(&p,a->length);put(&p,a->cost);put(&p,a->check);put(&p,a->allocated);put(&p,a->pinned);
+        put(&p,a->length);put(&p,a->cost);put(&p,a->check);put(&p,a->allocated);put(&p,(a->pinned?1u:0u)|(a->isolated?2u:0u));
     }
     uint32_t crc=checksum(data,INDEX_BYTES-4);
     for(unsigned i=0;i<4;i++)data[INDEX_BYTES-4+i]=(unsigned char)(crc>>(i*8));
@@ -126,7 +127,13 @@ static bool decode(const struct nv_spool *q,const unsigned char data[INDEX_BYTES
         uint64_t code=get(&p);if(code<1||code>NV_STREAM_COUNT)return false;a->code=(unsigned)code;
         a->seq=get(&p);a->revision=get(&p);a->source=get(&p);a->due=get(&p);
         if(!read32(&p,&a->length)||!read32(&p,&a->cost)||!read32(&p,&a->check)||!read32(&p,&a->allocated))return false;
-        uint64_t pinned=get(&p);if(pinned>1)return false;a->pinned=pinned!=0;
+        uint64_t flags=get(&p);if(flags>3)return false;a->pinned=(flags&1)!=0;a->isolated=(flags&2)!=0;
+    }
+    // Earlier unreleased indexes stored only the pinned bit. If a split
+    // was in progress, conservatively isolate every remaining old row.
+    if(v.isolation_limit){
+        bool marked=false;for(size_t i=0;i<v.count;i++)marked|=v.item[i].isolated;
+        if(!marked)for(size_t i=0;i<v.count;i++)v.item[i].isolated=true;
     }
     if(!state_ok(q,&v))return false;
     *s=v;return true;
@@ -243,7 +250,11 @@ bool nv_spool_open(struct nv_spool *q,int dir,const char *device,const char *boo
         int fd=openat(q->dirfd,".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);if(fd<0)goto bad;
         DIR *d=fdopendir(fd);if(!d){close(fd);goto bad;}
         bool empty=true;struct dirent *e;
-        while((e=readdir(d)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,"..")&&strcmp(e->d_name,"spool.lock")){empty=false;break;}
+        for(;;){
+            errno=0;e=readdir(d);
+            if(!e){if(errno)empty=false;break;}
+            if(strcmp(e->d_name,".")&&strcmp(e->d_name,"..")&&strcmp(e->d_name,"spool.lock")){empty=false;break;}
+        }
         closedir(d);
         if(!empty||!commit(q,&q->state))goto bad;
     }else{
@@ -334,6 +345,10 @@ static bool observation(unsigned code,uint64_t seq,uint64_t revision,uint64_t so
 static void remove_row(struct nv_spool_state *s,size_t i){
     if(i+1<s->count)memmove(&s->item[i],&s->item[i+1],(s->count-i-1)*sizeof s->item[0]);
     s->count--;
+    if(s->isolation_limit){
+        for(size_t j=0;j<s->count;j++)if(s->item[j].isolated)return;
+        s->isolation_limit=0;
+    }
 }
 static size_t usage(const struct nv_spool_state *s,bool ordinary){
     size_t total=0;
@@ -386,10 +401,9 @@ enum nv_spool_result nv_spool_put(struct nv_spool *q,unsigned code,uint64_t seq,
         s.loss[victim-1][NV_EVICTED]=sat(s.loss[victim-1][NV_EVICTED],1);
         remove_row(&s,best);
     }
-    if(s.count!=q->state.count){
-        struct nv_spool_state old=q->state;
-        if(!commit(q,&s)||!delete_retired(q,&old))return NV_SPOOL_ERROR;
-    }
+    // Stage at most one payload in replacement headroom. Until the new
+    // index commits, every old row and its payload remain intact.
+    struct nv_spool_state old=q->state;bool evicted=s.count!=old.count;
     char file[32];
     if(!name(file,code,seq)||!write_new(q->dirfd,file,json,len)){q->poisoned=true;return NV_SPOOL_ERROR;}
     s.item[s.count++]=(struct nv_spool_item){.code=code,.seq=seq,.revision=revision,.source=source,.due=due,
@@ -399,12 +413,13 @@ enum nv_spool_result nv_spool_put(struct nv_spool *q,unsigned code,uint64_t seq,
         if(unlinkat(q->dirfd,file,0))q->poisoned=true;
         return NV_SPOOL_ERROR;
     }
+    if(evicted&&!delete_retired(q,&old))return NV_SPOOL_ERROR;
     return NV_SPOOL_STORED;
 }
 static void pick(struct nv_spool_state *s,size_t i,uint64_t now,unsigned limit,
     unsigned counts[NV_STREAM_COUNT],unsigned *n,size_t *cost,size_t selected[NV_SPOOL_ITEMS]){
     struct nv_spool_item *a=&s->item[i];
-    if(a->pinned||a->due>now||a->source>now||*n>=limit||
+    if(a->pinned||(s->isolation_limit&&!a->isolated)||a->due>now||a->source>now||*n>=limit||
        counts[a->code-1]>=nv_stream(a->code)->max_points||*cost+a->cost+2>NV_BATCH_BYTES)return;
     a->pinned=true;counts[a->code-1]++;selected[(*n)++]=i;*cost+=a->cost+2;
 }
@@ -562,7 +577,10 @@ bool nv_spool_receipt(struct nv_spool *q,const char *json,size_t len){
         remove_row(&s,i-1);
     }
     purge_rows(&s,s.withdraw_mask,NV_PRIVACY);
-    s.isolation_limit=0;s.quarantine_streak=0;
+    // A clean subset does not prove the remaining fenced observations.
+    // Try each remaining member alone before allowing fresh mixed batches.
+    if(s.isolation_limit)s.isolation_limit=1;
+    s.quarantine_streak=0;
     clear_pending(&s);
     // One commit settles exact identities, counters and pending state.
     // Crash after commit leaves only unindexed files; no double counting.
@@ -640,7 +658,10 @@ enum nv_fence_result nv_spool_resolve_fence(struct nv_spool *q,const char *json,
         purge_rows(&s,s.withdraw_mask,NV_PRIVACY);
     }else if(pinned>1){
         s.isolation_limit=(uint32_t)((pinned+1)/2);
-        for(size_t i=0;i<s.count;i++)s.item[i].pinned=false;
+        for(size_t i=0;i<s.count;i++){
+            if(s.item[i].pinned)s.item[i].isolated=true;
+            s.item[i].pinned=false;
+        }
     }else{
         if(s.quarantine_streak>=3){
             // Stop on repeated fenced singleton failures. Preserve all
@@ -649,7 +670,7 @@ enum nv_fence_result nv_spool_resolve_fence(struct nv_spool *q,const char *json,
             return commit(q,&s)?NV_FENCE_REVIEW:NV_FENCE_INVALID;
         }
         s.quarantine_streak++;
-        s.isolation_limit=0;
+        if(s.isolation_limit)s.isolation_limit=1;
         if(pinned){
             unsigned code=s.item[index].code;
             s.loss[code-1][NV_QUARANTINED]=sat(s.loss[code-1][NV_QUARANTINED],1);

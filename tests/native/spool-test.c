@@ -91,7 +91,15 @@ int main(void){
     size_t reserved=NV_SPOOL_RESERVE/q.page;
     for(size_t i=0;i<reserved;i++)assert(critical(&q,130000+i)==NV_SPOOL_STORED);
     assert(nv_spool_allocated(&q)==NV_SPOOL_BYTES);
-    assert(memory(&q,4+pages+9,140000,180000)==NV_SPOOL_STORED);
+    uint64_t replacement=4+pages+9;
+    size_t old_count=q.state.count;uint32_t old_loss=q.state.loss[1][NV_EVICTED];
+    assert(!mkdirat(d,"spool-state.new",0700));
+    assert(memory(&q,replacement,140000,180000)==NV_SPOOL_ERROR);
+    assert(q.state.count==old_count&&q.state.loss[1][NV_EVICTED]==old_loss);
+    assert(!unlinkat(d,"spool-state.new",AT_REMOVEDIR));
+    nv_spool_close(&q);assert(nv_spool_open(&q,d,device,boot,producer,false));
+    assert(q.state.count==old_count&&q.state.loss[1][NV_EVICTED]==old_loss);
+    assert(memory(&q,replacement,140000,180000)==NV_SPOOL_STORED);
     assert(q.state.loss[1][NV_EVICTED]==11&&q.state.item[0].pinned);
     // Interrupted event reservation cannot be reused.
     uint64_t first;assert(nv_spool_reserve_event(&q,19,&first)&&first==1);

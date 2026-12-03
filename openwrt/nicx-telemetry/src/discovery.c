@@ -63,14 +63,16 @@ static struct role_result query(struct ubus_context *ctx,const char *path){
     if(rc||a.bad||!a.seen)return (struct role_result){0};
     return a.role;
 }
-bool nv_discover_links(const char *socket_path,int netfd,struct nv_links *out){
+bool nv_discover_links_timed(const char *socket_path,int netfd,const char *proof,const char *boot,struct nv_link_reply *out){
     if(!socket_path||socket_path[0]!='/'||strnlen(socket_path,108)>=108||!out)return false;
     const char *const paths[]={"network.interface.wan","network.interface.usbwan","network.interface.lan"};
     struct ubus_context *ctx=ubus_connect(socket_path);
     if(!ctx){
         struct nv_links unavailable={0};
         if(!nv_boot_ms(&unavailable.source_ms))return false;
-        *out=unavailable;return true;
+        *out=(struct nv_link_reply){.links=unavailable};
+        if(proof&&boot)out->clock_valid=nv_clock_at(proof,boot,unavailable.source_ms,&out->clock);
+        return true;
     }
     struct role_result before[3],after[3];
     struct nv_link_selection selection[3]={0};size_t count=0;bool complete=true;
@@ -85,6 +87,10 @@ bool nv_discover_links(const char *socket_path,int netfd,struct nv_links *out){
     struct nv_links result;
     bool ok=nv_capture_links(netfd,selection,count,complete,&result);
     if(ok){
+        struct nv_link_reply captured={0};
+        // Capture bounded clock evidence now, before the possibly slow
+        // second ubus sweep. Do not move the counter observation time.
+        if(proof&&boot)captured.clock_valid=nv_clock_at(proof,boot,result.source_ms,&captured.clock);
         for(unsigned i=0;i<3;i++){
             after[i]=query(ctx,paths[i]);
             bool same=before[i].status!=ROLE_FAILED&&before[i].status==after[i].status&&
@@ -97,8 +103,13 @@ bool nv_discover_links(const char *socket_path,int netfd,struct nv_links *out){
                 result.rows[j]=result.rows[result.count-1];result.count--;break;
             }
         }
-        *out=result;
+        captured.links=result;*out=captured;
     }
     ubus_free(ctx);
     return ok;
+}
+bool nv_discover_links(const char *socket_path,int netfd,struct nv_links *out){
+    struct nv_link_reply result;
+    if(!out||!nv_discover_links_timed(socket_path,netfd,NULL,NULL,&result))return false;
+    *out=result.links;return true;
 }

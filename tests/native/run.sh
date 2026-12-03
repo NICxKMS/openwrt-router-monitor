@@ -15,7 +15,7 @@ source "$tests/host-compile.sh"
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1
 host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
-host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -Wl,--wrap=clock_gettime -o "$out/foundation"
 "$out/foundation"
 host_cc "${flags[@]}" "${san[@]}" -- "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
 "$out/governor"
@@ -96,7 +96,7 @@ if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
   hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -Wl,--wrap=clock_gettime -o "$out/foundation-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$tests/config-loop.c" -luci -lubox -o "$out/config-target"
   em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:/usr/lib)
   "${em[@]}" "$out/foundation-target"
@@ -172,7 +172,7 @@ for name,data in cases.items():
  d=p/name;d.mkdir();(d/'nicx-telemetry').write_bytes(data)
 d=p/'bad-symlink';d.mkdir();(d/'nicx-telemetry').symlink_to(p/'good/nicx-telemetry')
 d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
-(p/'good'/'firewall').write_text("config defaults\n option flow_offloading '1'\n")
+(p/'good'/'firewall').write_text("config defaults\n option flow_offloading 'yes'\n option flow_offloading_hw 'off'\n")
 (p/'reload'/'firewall').write_text("config defaults\n option flow_offloading 'invalid'\n list flow_offloading_hw '1'\n")
 
 PY

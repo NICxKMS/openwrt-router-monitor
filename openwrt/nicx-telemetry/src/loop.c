@@ -33,10 +33,17 @@ bool nv_loop_kick(struct nv_loop *l){
     l->kicked=true;
     return l->in_tick||arm(l);
 }
-static bool complete(struct nv_loop *l,const struct nv_job *job,bool published){
+bool nv_loop_can_complete(struct nv_loop *l,const struct nv_job *job){
     if(!l||!l->running||!job||!job->code||job->code>NV_PERIODIC_COUNT)return false;
     struct nv_inflight *a=&l->active[job->code-1];
     if(!match(&a->job,job))return false; // stale callback is harmless
+    uint64_t now;
+    if(a->cancelling&&(!nv_boot_ms(&now)||now>=a->deadline)){fail(l);return false;}
+    return true;
+}
+static bool complete(struct nv_loop *l,const struct nv_job *job,bool published){
+    if(!nv_loop_can_complete(l,job))return false;
+    struct nv_inflight *a=&l->active[job->code-1];
     if(!nv_runtime_complete(l->runtime,job,published)){fail(l);return false;}
     *a=(struct nv_inflight){0};
     return true;

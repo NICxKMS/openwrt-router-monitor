@@ -47,7 +47,7 @@ export function createV2TelegramTransport(env:Env,fetcher:Fetcher=fetch):Notific
   if(!token||!botToken.test(token)||token===env.TELEGRAM_BOT_TOKEN||!chat||!chatId.test(chat)||
     !Number.isSafeInteger(Number(chat))||!z.uuid().safeParse(owner).success||!owner)return;
   let previousSend:number|undefined;
-  return {ownerId:owner,async send(message,signal):Promise<NotificationOutcome>{
+  return {ownerId:owner.toLowerCase(),async send(message,signal):Promise<NotificationOutcome>{
     // Only structured incident fields; never send logs, payloads, tokens,
     // names, addresses, or arbitrary text to the external provider.
     const text=[

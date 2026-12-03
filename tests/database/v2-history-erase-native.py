@@ -53,18 +53,18 @@ class HistoryErase(base.PostgreSQLRaces):
         self.race(self.erase(i),base.rpc('reclaim',self.device,100))
         self.assertEqual(self.observations(),0)
     def test_history_populated_atomic_cost(self):
-        # Synthetic SQL sizing fixture: 180k observations and 9k receipts,
+        # Synthetic SQL sizing fixture: 520k observations and 26k receipts,
         # not wire-replayed production data or a full export soak.
         d=base.literal(self.device)
         self.sql(f"""insert into monitor_v2.receipts(device_id,producer_key,batch_id,fingerprint,disposition,received_at)
           select {d},p.id,gen_random_uuid(),decode(repeat('ab',32),'hex'),'{{}}',now()
-          from monitor_v2.producers p cross join generate_series(1,9000) n where p.device_id={d};
+          from monitor_v2.producers p cross join generate_series(1,26000) n where p.device_id={d};
           insert into monitor_v2.observation_blocks(id,first_effective_at,last_effective_at,items)
           select id,now(),now(),'[]' from monitor_v2.receipts where device_id={d};
           insert into monitor_v2.observations(producer_key,seq,source_ms,policy_revision,effective_at,receipt_key,stream_id,clock_quality,status,fingerprint)
           select producer_key,row_number() over(order by id,n),row_number() over(order by id,n)*1000,1,now(),id,1,1,1,decode(repeat('ab',32),'hex')
           from monitor_v2.receipts cross join generate_series(1,20) n where device_id={d}""",role=False)
-        self.assertEqual(self.observations(),180000)
+        self.assertEqual(self.observations(),520000)
         owner_sql=f"set role authenticated;set request.jwt.claim.sub={base.literal(self.owner)};"
         page_query=lambda after,snapshot: owner_sql+f"select monitor_v2.device_export_page({d},'observations',{after},{snapshot},100)"
         start=time.monotonic()
@@ -73,26 +73,26 @@ class HistoryErase(base.PostgreSQLRaces):
         self.assertEqual(len(first['rows']),100)
         self.assertTrue(first['has_more'])
         cursor=first['next']
-        cursor[-1]='179900'
+        cursor[-1]='519900'
         snapshot=base.literal(json.dumps(first['snapshot']))
         start=time.monotonic()
         last=json.loads(self.sql(page_query(base.literal(json.dumps(cursor)),snapshot),role=False))
         last_ms=(time.monotonic()-start)*1000
         self.assertEqual(len(last['rows']),100)
-        self.assertEqual(last['rows'][-1]['seq'],'180000')
+        self.assertEqual(last['rows'][-1]['seq'],'520000')
         self.assertFalse(last['has_more'])
         print(f'Populated export: first/deep 100-row page {first_ms:.1f}/{last_ms:.1f} ms; {len(json.dumps(first).encode())}/{len(json.dumps(last).encode())} JSON bytes; local psql startup included',flush=True)
         i=self.intent()
         started=time.monotonic()
         result=json.loads(self.sql(self.erase(i)))
         elapsed=time.monotonic()-started
-        print(f'Populated history erase: 180000 observations, 9000 blocks; {elapsed:.3f}s including local psql startup',flush=True)
+        print(f'Populated history erase: 520000 observations, 26000 blocks; {elapsed:.3f}s including local psql startup',flush=True)
         self.assertEqual(result['scope'],'history')
         self.assertEqual(self.observations(),0)
         stale=json.loads(self.sql(page_query(base.literal(json.dumps(first['next'])),snapshot),role=False))
         self.assertTrue(stale['reset_required'])
-        self.assertEqual(self.sql(f'select count(*) from monitor_v2.receipts where device_id={d}',role=False),'9000')
-        self.assertEqual(self.sql(f'select max(w.pruned_seq) from monitor_v2.stream_watermarks w join monitor_v2.producers p on p.id=w.producer_key where p.device_id={d}',role=False),'180000')
+        self.assertEqual(self.sql(f'select count(*) from monitor_v2.receipts where device_id={d}',role=False),'26000')
+        self.assertEqual(self.sql(f'select max(w.pruned_seq) from monitor_v2.stream_watermarks w join monitor_v2.producers p on p.id=w.producer_key where p.device_id={d}',role=False),'520000')
 if __name__=='__main__':
     suite=unittest.TestSuite(HistoryErase(n) for n in dir(HistoryErase) if n.startswith('test_history_'))
     raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

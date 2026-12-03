@@ -147,6 +147,7 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
     await runScheduled(disabled,provider);
     expect(await f.status()).toMatchObject({pending:1});
     expect(await (await app.fetch(f.request(),config)).json()).toMatchObject({delivery_available:true});
+    expect(await (await app.fetch(f.request(),{...config,V2_TELEGRAM_OWNER_ID:f.owner.toUpperCase()})).json()).toMatchObject({delivery_available:true});
     await runScheduled(config,provider);
     expect(await f.status()).toMatchObject({pending:0,provider_accepted:1});
     expect(provider.mock.calls.filter(([input])=>new URL(String(input)).origin==='https://api.telegram.org')).toHaveLength(1);

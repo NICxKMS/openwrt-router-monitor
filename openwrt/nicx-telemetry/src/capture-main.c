@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
-_Static_assert(sizeof(struct nv_links)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
+_Static_assert(sizeof(struct nv_link_reply)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
 static bool reply(const void *p,size_t len){
     const char *s=p;
     while(len){
@@ -33,9 +33,9 @@ int main(int argc,char **argv){
         return ok&&reply(&result,sizeof result)?0:1;
     }
 #ifndef NV_CAPTURE_NO_UBUS
-    if(argc==4&&!strcmp(argv[1],"traffic")){
-        int fd=directory(argv[3]);struct nv_links links={0};
-        bool ok=nv_discover_links(argv[2],fd,&links);
+    if(argc==6&&!strcmp(argv[1],"traffic")){
+        int fd=directory(argv[3]);struct nv_link_reply links={0};
+        bool ok=nv_discover_links_timed(argv[2],fd,*argv[4]?argv[4]:NULL,argv[5],&links);
         if(fd>=0)close(fd);
         return ok&&reply(&links,sizeof links)?0:1;
     }
