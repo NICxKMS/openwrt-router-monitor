@@ -13,7 +13,7 @@ const invalid=()=>new ArchiveReadError(503,'Archive verification failed. No arch
 export async function readArchiveReply(response:Response):Promise<unknown>{
  if(!response.ok){
   await response.body?.cancel().catch(()=>{});
-  throw new ArchiveReadError(response.status,response.status===404?'No accessible legacy archive or page.':response.status===401||response.status===403?'Archive access is no longer authorized.':response.status===409?'Archive association changed. Reopen it to verify the new manifest.':'Legacy archive is temporarily unavailable.');
+  throw new ArchiveReadError(response.status,response.status===404?'No accessible imported archive or page.':response.status===401||response.status===403?'Archive access is no longer authorized.':response.status===409?'Archive association changed. Reopen it to verify the new manifest.':'Imported archive is temporarily unavailable.');
  }
  const length=response.headers.get('Content-Length');
  if(length!==null&&(!/^\d+$/.test(length)||Number(length)>maxReplyBytes)){await response.body?.cancel().catch(()=>{});throw invalid();}
@@ -37,7 +37,7 @@ export async function verifiedManifest(raw:unknown,owner:string,device:string):P
   const reply=archiveManifestReplySchema.parse(raw);
   if(reply.v2_device_id!==device)throw invalid();
   const manifest=archiveManifestSchema.parse(await verifyArchiveContent(reply.content,reply.manifest_bytes,reply.manifest_sha256));
-  if(manifest.archive_id!==reply.archive_id||manifest.owner_id!==owner)throw invalid();
+  if(manifest.archive_id!==reply.archive_id||manifest.owner_id!==owner||manifest.device_id!==device)throw invalid();
   return {reply,manifest};
  }catch{throw invalid();}
 }
