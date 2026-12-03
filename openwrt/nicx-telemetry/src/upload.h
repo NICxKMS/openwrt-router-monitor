@@ -4,6 +4,12 @@
 #include "retry.h"
 #include "control-wire.h"
 struct nv_upload_ops {
+    /* Local package/scope fence, independent of owner consent.
+     * False stops transport without withdrawing or reassigning queued data. */
+    bool (*scope_current)(void *arg);
+    /* Token-free identity proof, refreshed by the production daemon.
+     * False pauses outgoing requests, not offline collection. */
+    bool (*environment_ready)(void *arg);
     /* Read committed local consent. On failure consent is denied until a
      * successful read; confirmed opt-outs stay withdrawn until reload. */
     bool (*consent)(void *arg,uint32_t *allowed);

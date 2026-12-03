@@ -1248,6 +1248,28 @@ cat "$STATE/dropped"
         self.assertEqual(status['protocol_version'], 2)
         self.assertTrue(status['native'])
 
+    def test_current_channel_status_reports_mismatched_saved_origin_without_network(self):
+        # Use the exact current RPC and package-shaped fixture; no credential,
+        # transport, live service or host configuration is used.
+        self.write_tool('uci', '''#!/bin/sh
+case "$3" in
+  *.protocol_version) echo 2;;
+  *.enabled) echo 0;;
+  *.endpoint) echo https://router.nicx.me;;
+  *.device_id) echo 11111111-1111-4111-8111-111111111111;;
+  *) exit 1;;
+esac
+''')
+        self.write_tool('curl', '#!/bin/sh\nexit 99\n')
+        status=self.rpc('status', {})
+        self.assertEqual(status['release_channel'], 'beta')
+        self.assertEqual(status['target_environment'], 'beta')
+        self.assertEqual(status['expected_origin'], 'https://beta.router.nicx.me')
+        self.assertEqual(status['channel_state'], 'switch_required')
+        self.assertFalse(status['running'])
+        self.assertFalse(status['enrolled'])
+        self.assertFalse(status['destination_identity_verified'])
+
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"
 last_success=100.5;retry_delay=0;upload_pid=''
@@ -1694,9 +1716,28 @@ print('200',end='')
 
     def rpc(self, method, payload):
         rpc=self.rpc_path
+        env=self.env.copy()
+        if rpc == ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry':
+            # A private package-shaped fixture with exact current helpers.
+            # It is owned by the test process, as installed metadata is
+            # owned by root in the production init/rpcd context.
+            import shutil
+            package=Path(self.temp.name)/'current-package'
+            if not package.exists():
+                package.mkdir()
+                for name in ('common.sh','channel.sh'):
+                    shutil.copyfile(LIB/name,package/name)
+                (package/'version').write_text('2.0.0_beta1-r1\n')
+                (package/'version').chmod(0o644)
+                # Token-free identity probe is an explicit local fixture,
+                # never a request to the real canonical host.
+                probe=package/'nicx-http'
+                probe.write_text('#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --environment ] && [ "$2" = beta ] && printf 1\n')
+                probe.chmod(0o755)
+            env['NICX_LIB']=str(package)
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         result=subprocess.run(shell+[str(rpc),'call',method],input=json.dumps(payload)+'\n',
-                              env=self.env,text=True,capture_output=True,timeout=15)
+                              env=env,text=True,capture_output=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stderr)
         return json.loads(result.stdout)
 
@@ -1770,11 +1811,13 @@ print('201',end='')
         prior={'endpoint':'https://old.workers.dev','device_id':'22222222-2222-4222-8222-222222222222','enabled':'1'}
         if self.rpc_path == ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry':
             prior['protocol_version'] = '2'
+            prior['endpoint'] = 'https://beta.router.nicx.me'
         (self.state/'uci.json').write_text(json.dumps(prior))
         with (config/'token').open('w') as token_file:
             token_file.write('a'*64+'\n')
         (config/'token').chmod(0o600)
-        return config,prior,{'endpoint':'https://fixture.workers.dev','enrollment_token':'e'*64,'name':'Fixture'}
+        origin='https://beta.router.nicx.me' if self.rpc_path == ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry' else 'https://fixture.workers.dev'
+        return config,prior,{'endpoint':origin,'enrollment_token':'e'*64,'name':'Fixture'}
 
     def fake_agent(self):
         process=subprocess.Popen(['sh','-c',r'''exec 9>> "$NICX_STATE/agent.lock"
@@ -1865,7 +1908,7 @@ print('201',end='')
 import os,sys,json
 from pathlib import Path
 a=sys.argv[1:]
-assert a[-1]=='https://fixture.workers.dev/api/v2/credential-check'
+assert a[-1]=='https://beta.router.nicx.me/api/v2/credential-check'
 assert json.loads(Path(a[a.index('--data-binary')+1][1:]).read_text())=={'device_id':'11111111-1111-4111-8111-111111111111'}
 assert 'nxd_'+'d'*64 in Path(a[a.index('--config')+1]).read_text()
 assert 'nxd_'+'d'*64 not in ' '.join(a)
@@ -1945,7 +1988,7 @@ print('200',end='')
         bind={'endpoint':endpoint,'device_id':device,'token':token}
         conflict={'ok':False,'error':'v2_active_scope_conflict'}
         self.assertEqual(self.rpc('bind_v2',{**bind,'device_id':prior['device_id']}),conflict)
-        self.assertEqual(self.rpc('bind_v2',{**bind,'endpoint':prior['endpoint']}),conflict)
+        self.assertEqual(self.rpc('bind_v2',{**bind,'endpoint':'https://router.nicx.me'}),conflict)
         self.assertEqual(self.rpc('enroll',{**payload,'protocol_version':2,'enrollment_token':'nxe_'+'e'*64}),conflict)
         self.assertFalse((self.state/'credential-check-called').exists())
         self.assertFalse((self.state/'service-calls').exists())
@@ -2201,7 +2244,7 @@ with (root/'agent.lock').open('a') as lock:
 import sys,json
 from pathlib import Path
 a=sys.argv[1:]
-assert a[-1]=='https://fixture.workers.dev/api/v2/credential-check'
+assert a[-1]=='https://beta.router.nicx.me/api/v2/credential-check'
 assert json.loads(Path(a[a.index('--data-binary')+1][1:]).read_text())=={'device_id':'11111111-1111-4111-8111-111111111111'}
 assert 'nxd_'+'d'*64 in Path(a[a.index('--config')+1]).read_text()
 Path(a[a.index('--output')+1]).write_text('{"ok":true,"protocol_version":2}')

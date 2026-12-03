@@ -99,11 +99,37 @@ make_curl_config() {
     [ "${#secret}" -ge 43 ] && [ "${#secret}" -le 128 ] || { unset secret;return 1; }
     printf 'header = "Authorization: Bearer %s"\n' "$secret" > "$1" && chmod 600 "$1"
 }
+# Re-read installed identity and committed endpoint at the request boundary.
+# No credentials, state or configuration are changed by this policy check.
+channel_rpc_error() {
+    if [ ! -r "$LIB/channel.sh" ];then
+        printf '%s\n' v2_channel_metadata_unavailable;return
+    fi
+    . "$LIB/channel.sh"
+    if ! channel_read_version "$LIB/version";then
+        printf '%s\n' v2_channel_metadata_unavailable;return
+    fi
+    channel_request_error "$1" "$(uget endpoint)" "$(uget device_id)" "$(uget enabled)" "$2" "$3" "$4"
+}
+# Verify the fixed destination without credentials or inherited environment.
+# The same native helper is used by the daemon's asynchronous identity gate.
+channel_identity_ready() {
+    local environment
+    case "$1" in
+        https://beta.router.nicx.me) environment=beta;;
+        https://router.nicx.me) environment=production;;
+        *) return 1;;
+    esac
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C timeout 15 "$LIB/nicx-http" --environment "$environment" >/dev/null 2>&1
+}
 https() {
     # Credentials reside in a private config file, never curl arguments.
     valid_endpoint "$endpoint" || return 1
+    [ -z "$(channel_rpc_error "$rpc_method" "$endpoint" "$device_id" "$replace_device_id")" ] || return 1
+    channel_identity_ready "$endpoint" || return 1
+    [ -z "$(channel_rpc_error "$rpc_method" "$endpoint" "$device_id" "$replace_device_id")" ] || return 1
     exec curl --disable --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 20 \
-        --max-filesize 16384 --max-redirs 0 --config "$STATE/auth" \
+        --max-filesize 16384 --max-redirs 0 --proxy '' --noproxy '*' --config "$STATE/auth" \
         --header "Content-Type: ${transport_content_type:-application/json}" --output "$STATE/response" \
         --write-out '%{http_code}' "$@" 2> "$STATE/transport-error"
 }
