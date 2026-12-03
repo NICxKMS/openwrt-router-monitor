@@ -26,6 +26,7 @@ NATIVE_STATIC = {
     "etc/init.d/nicx-telemetry": 0o755,
     "lib/upgrade/keep.d/nicx-telemetry": 0o644,
     "usr/lib/nicx-telemetry/common.sh": 0o644,
+    "usr/lib/nicx-telemetry/channel.sh": 0o644,
     "usr/libexec/rpcd/nicx.telemetry": 0o755,
 }
 NATIVE_BINARIES = {
@@ -104,6 +105,18 @@ def check_payload(root, package, commit, version):
         raise ValueError("Missing local candidate credential directory")
 
 
+def check_luci_pair_dependency(report, version):
+    """Require the signed LuCI package to depend on exactly its native version."""
+    sections = re.findall(r"^  depends: # ([0-9]+) items\n((?:    - [^\n]+\n)+)", report, re.M)
+    if len(sections) != 1:
+        raise ValueError("Expected one APK dependency section")
+    count, rows = sections[0]
+    dependencies = [line.removeprefix("    - ") for line in rows.splitlines()]
+    native = [dep for dep in dependencies if re.match(r"^nicx-telemetry(?:[<>=~]|$)", dep)]
+    if len(dependencies) != int(count) or native != ["nicx-telemetry=" + version]:
+        raise ValueError("LuCI requires the exact matching native APK version")
+
+
 def verify_apk_pair(directory, packages, apk, public_key, fingerprint, source_commit=None):
     """Verify two APKs under an independently supplied public key. Caller establishes trust."""
     apk = apk.resolve(strict=True)
@@ -132,6 +145,8 @@ def verify_apk_pair(directory, packages, apk, public_key, fingerprint, source_co
             fields = re.findall(r"^  (name|version|arch): (.+)$", report, re.M)
             if len(fields) != 3 or dict(fields) != expected:
                 raise ValueError("Local candidate APK name, version or architecture mismatch")
+            if expected["name"] == "luci-app-nicx-telemetry":
+                check_luci_pair_dependency(report, expected["version"])
             if source_commit is not None:
                 root = scratch / ("payload-" + expected["name"])
                 root.mkdir()

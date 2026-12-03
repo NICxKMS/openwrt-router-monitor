@@ -193,3 +193,14 @@ class ReleaseDeployTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "superseded"):
             current.check("v1.1.3-beta.2", rows)
         current.check("v1.1.2", rows)
+
+    def test_alpha_and_beta_share_supersession_environment(self):
+        rows = [
+            {"tag_name": "v2.0.0-alpha.12", "prerelease": True, "draft": False},
+            {"tag_name": "v2.0.0-beta.1", "prerelease": True, "draft": False},
+            {"tag_name": "v2.0.0", "prerelease": False, "draft": False},
+        ]
+        current.check("v2.0.0-beta.1", rows)
+        current.check("v2.0.0", rows)
+        with self.assertRaisesRegex(ValueError, "superseded"):
+            current.check("v2.0.0-alpha.12", rows)

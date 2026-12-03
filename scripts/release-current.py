@@ -5,7 +5,7 @@ from release_version import ReleaseVersion
 
 
 def key(version):
-    return (*map(int, version.version.split(".")), int(version.beta or 0))
+    return (*map(int, version.version.split(".")), {"alpha": 0, "beta": 1, "stable": 2}[version.channel], int(version.alpha or version.beta or 0))
 
 
 def check(tag, releases):
@@ -18,9 +18,9 @@ def check(tag, releases):
             version = ReleaseVersion.parse(item["tag_name"])
         except ValueError:
             continue
-        if item["prerelease"] != (version.channel == "beta"):
+        if item["prerelease"] != (version.environment == "beta"):
             raise ValueError("Published release flag disagrees with its tag")
-        if version.channel == chosen.channel:
+        if version.environment == chosen.environment:
             found |= item["tag_name"] == tag
             if key(version) > key(chosen):
                 raise ValueError("Release superseded; publish a new version instead of rerunning an older one")

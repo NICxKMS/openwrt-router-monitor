@@ -134,3 +134,44 @@ class ReleaseVersionTests(unittest.TestCase):
         for apk in ("1.0.9-r1", "1.2.0-r1", "2.1.4-r1", "1.10.4-r1", "unknown", "", "1.1.4_beta0-r1", None):
             with self.subTest(apk=apk):
                 self.assertFalse(web.compatible_with_apk(apk))
+
+    def test_v2_stage_and_environment_are_distinct(self):
+        for tag, channel, env, deploy, apk in (
+            ("v2.0.0-alpha.1", "alpha", "beta", "beta", "2.0.0_alpha1-r1"),
+            ("v2.0.0-beta.1", "beta", "beta", "beta", "2.0.0_beta1-r1"),
+            ("v2.0.0", "stable", "production", "stable", "2.0.0-r1"),
+        ):
+            with self.subTest(tag=tag):
+                version = ReleaseVersion.parse(tag)
+                version.require_native_package_release()
+                self.assertEqual((version.channel, version.environment, version.deployment_channel,
+                                  version.apk_version), (channel, env, deploy, apk))
+                self.assertEqual(version.compatible_with_apk("2.0.0_alpha0-r1"), env == "beta")
+                self.assertEqual(version.compatible_with_apk("2.0.1_beta2-r1"), env == "beta")
+                self.assertEqual(version.compatible_with_apk("2.0.0-r1"), env == "production")
+                if channel != "beta":
+                    with self.assertRaisesRegex(ValueError, "Official release blocked"):
+                        version.require_official_release()
+        for tag in ("v2.0.0-alpha.0", "v2.0.0-alpha.01", "v2.0.0-ALPHA.1"):
+            with self.assertRaises(ValueError):
+                ReleaseVersion.parse(tag)
+
+    def test_recipe_pair_is_bound_to_the_same_version(self):
+        root = Path(__file__).resolve().parents[2]
+        native = (root / "openwrt/nicx-telemetry/Makefile").read_text()
+        luci = (root / "openwrt/luci-app-nicx-telemetry/Makefile").read_text()
+        self.assertIn('PACKAGE_VERSION="$(PKG_VERSION)-r$(PKG_RELEASE)"', native)
+        self.assertIn("LUCI_EXTRA_DEPENDS:=nicx-telemetry (=$(PKG_VERSION)-r$(PKG_RELEASE))", luci)
+
+    def test_signed_luci_metadata_requires_exact_native_dependency(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from apk_identity import check_luci_pair_dependency
+        # Actual apk-tools adbdump dependency-section format.
+        def report(dep):
+            return "info:\n  depends: # 3 items\n    - libc\n    - luci-base\n    - " + dep + "\npaths: # 1 items\n"
+        version = "2.0.0_beta1-r1"
+        check_luci_pair_dependency(report("nicx-telemetry=" + version), version)
+        for dep in ("nicx-telemetry", "nicx-telemetry>=2.0.0_beta1-r1",
+                    "nicx-telemetry=2.0.0-r1", "nicx-telemetry=2.0.0_alpha1-r1"):
+            with self.assertRaisesRegex(ValueError, "exact matching"):
+                check_luci_pair_dependency(report(dep), version)

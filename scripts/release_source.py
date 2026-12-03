@@ -36,8 +36,11 @@ def verify_source(commit, tag):
     preview.validate(json.loads(read("apps/worker/wrangler.jsonc")))
     paths = git("ls-tree", "-r", commit, "--",
                 "openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry").decode().splitlines()
-    if (len(paths) != 1 or not paths[0].startswith("100644 blob ")
-            or paths[0].split("\t",1)[-1] != "openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/common.sh"):
+    expected = {"openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/" + name
+                for name in ("common.sh", "channel.sh")}
+    if (len(paths) != len(expected)
+            or any(not path.startswith("100644 blob ") for path in paths)
+            or {path.split("\t", 1)[-1] for path in paths} != expected):
         raise ValueError("Native V2 source contains unexpected legacy runtime files")
     return identity
 

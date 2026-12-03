@@ -19,8 +19,9 @@ remain mandatory. Stable, other prereleases and live activation stay fenced.
 Do not use protocol-1 helpers or label native packages with an earlier major.
 Source-only tests are not evidence that live readiness has passed.
 
-Stable uses immutable GitHub releases tagged `vMAJOR.MINOR.PATCH`; Beta uses
-immutable prereleases tagged `vMAJOR.MINOR.PATCH-beta.N`. Never reuse a tag or
+Stable uses immutable GitHub releases tagged `vMAJOR.MINOR.PATCH`; Alpha and
+Beta use prerelease identities `vMAJOR.MINOR.PATCH-alpha.N` and
+`vMAJOR.MINOR.PATCH-beta.N` (N >= 1). Never reuse a tag or
 replace published assets. Compatible PATCH updates within the V2 MAJOR.MINOR
 series must preserve mutual package/web/protocol/schema compatibility.
 The first V2 release is incompatible with V1 and switches all active components
@@ -137,7 +138,7 @@ Never dispatch an intermediate commit or a local candidate bundle.
 
 | Channel | GitHub environment | Cloudflare target | Origin |
 | --- | --- | --- | --- |
-| Beta | preview | nicx-router-monitor, named Preview beta | https://beta.router.nicx.me |
+| Alpha / Beta | preview | nicx-router-monitor, named Preview beta | https://beta.router.nicx.me |
 | Stable | production | nicx-router-monitor | https://router.nicx.me |
 
 The named Preview has separate Supabase bindings, backend credentials and
@@ -147,6 +148,49 @@ production secrets, inherited resource bindings or scheduled triggers belong
 in the temporary Preview configuration. Preview must not send notifications.
 Actual routing and provider configuration require separate verification;
 source configuration validation is not live proof.
+
+Alpha and Beta use the same persistent Beta database and named Preview;
+neither is a disposable test deployment. Stable targets Production. Use the
+exact signed package version marker and paired LuCI version, not an editable
+channel or origin, to select the destination. The canonical router origin
+is the custom domain in the table; the Preview fallback is for independently
+verified web/health routing, never automatic router fallback. Same-environment
+compatible upgrades preserve configuration, credentials and queues.
+A cross-environment mismatch blocks uploading until an explicitly approved
+destination binding with the original UUID/owner and destination-specific
+credential. The token-free environment marker proves routing identity only,
+not data readiness. Preserve or privately reconcile source queues; never
+reuse source credentials or send source queued observations to the new
+environment. Do not auto-enable after an unverified switch.
+
+### Persistent Beta maintenance (separately authorized provider setup)
+
+Cloudflare [Preview isolation](https://developers.cloudflare.com/workers/previews/resources/)
+does not deliver Cron Triggers to Preview handlers. Use
+[Supabase Cron](https://supabase.com/docs/guides/cron) in the verified Beta
+project only to execute the existing bounded `monitor_v2.maintenance()`
+database function every five minutes. This needs no additional Worker,
+public maintenance API or HTTP credential. Production keeps its existing
+Worker scheduler. Preview notifications remain disabled. Do not set up
+a parallel legacy maintenance or notification job.
+
+The operator must independently confirm the Beta project URL/ref, selected
+V2 schema/catalog, database role and active jobs before provisioning. In the
+separately approved provider window, enable pg_cron only if missing, use a
+dedicated named job `nicx-v2-beta-maintenance` with schedule
+`*/5 * * * *` and SQL `select monitor_v2.maintenance();` in that project's
+database. Use a trusted role with required schema/function privileges;
+do not grant access to anon/authenticated. Inventory existing jobs first;
+reject unexpected conflicts or legacy jobs rather than overwrite them.
+Verify a single active job, successful execution and advancing
+`monitor_v2.maintenance_cursor.last_run_at`; a successful scheduler run
+alone is not sufficient. Inspect health and failure visibility. Keep Cron
+run detail retention bounded (for example seven days of this job's completed
+runs, via approved provider retention procedure), and avoid broad deletion
+of unrelated job records. Record actual configuration and rollback
+instructions (disable only this named job) in private cutover evidence.
+No provider changes are performed by source build, CI, or release publishing.
+
 
 Configure protected environments with tag-only channel rules and approval.
 The deployment path uses matching environment-scoped `CLOUDFLARE_API_TOKEN`,
@@ -250,6 +294,40 @@ original coherent application/database/package/configuration snapshot, not
 a supported V2-to-V1 settings translator or reverse migration. Do not delete
 historical data or restore revoked credentials without an explicit recovery
 plan and verified authorization.
+
+## Eventual Stable cutover: one-time Beta usage interval only
+
+This is a later, independently qualified and separately authorized operation,
+not a prerequisite for the initial V2 Beta publication. Use the private local
+migration utility outside the repository, not a release hook, CI workflow,
+runtime synchronization service or automatic reverse migration. Retain the
+same logical device UUID and ownership.
+
+Before first Beta ingestion, privately capture the exact native-history
+baseline (ideally no prior native V2 observations, while preserving the
+separate imported V1 archive) and a verified backup. Record the UTC
+preactivation time, first accepted receipt identity/time and boot/producer.
+Do not infer the beginning of usage from the oldest retained record:
+retention can remove receipts and coarsen rollups. If earlier snapshot and
+new observations are mixed in aggregates, refuse an estimated split without
+independent exact lineage evidence.
+
+Record the actual first accepted prerelease-use boundary and the frozen
+Stable cutover end in UTC, including source/receipt provenance. Freeze Beta
+writers and reconcile pending/in-flight uploads at the source or preserve
+them privately with attribution. Transfer only retained telemetry attributable
+to actual Alpha/Beta usage in that interval, including attributable counters,
+rollups, usage and diagnostic history, preserving gaps and known precision.
+Exclude the imported V1 archive, unrelated prior Beta snapshots and
+out-of-interval data. Do not count pre-interval cumulative totals as new
+usage, copy credentials or replay source queues into Production. Refuse
+ambiguous aggregate overlaps or destination conflicts; independently verify
+coverage, exact known totals, identity, capacity, checksums and idempotence
+before binding Stable. Preserve the V1 rollback/history separately; this
+operation does not restore V1 records deleted from Production. Do not reset
+or delete Beta history. Require destination readiness and fresh Production
+credential before enabling the Stable package. Full Stable-specific
+qualification is required before that release, not before first Beta.
 
 ## Deferred acceptance
 

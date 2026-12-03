@@ -396,3 +396,16 @@ class MonitorBundleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_prerelease_stages_share_beta_database_but_not_artifact_identity(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
+        alpha = bundle.official_metadata(commit, "v2.0.0-alpha.1")
+        beta = bundle.official_metadata(commit, "v2.0.0-beta.1")
+        stable = bundle.official_metadata(commit, "v2.0.0")
+        self.assertEqual(alpha["supabase_url"], beta["supabase_url"])
+        self.assertNotEqual(alpha["supabase_url"], stable["supabase_url"])
+        self.assertEqual(alpha["channel"], "alpha")
+        self.make_archive(metadata=alpha)
+        with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+            bundle.inspect_release_bundle(self.archive, commit, "v2.0.0-beta.1")
+        self.assertEqual(bundle.build_environment(self.root, alpha["supabase_url"], "fixture", "alpha")["VITE_MONITOR_CHANNEL"], "alpha")

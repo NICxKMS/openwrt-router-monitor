@@ -15,7 +15,8 @@ cd "$(dirname "$0")/.."
 python3 -B scripts/release_version.py --official-release "$tag"
 commit=$(git rev-parse HEAD)
 [[ -z "$(git status --porcelain)" ]]
-case "$tag" in *-beta.*) channel=beta;; *) channel=stable;; esac
+channel=$(python3 -B scripts/release_version.py --official-release --channel "$tag")
+deployment_channel=$(python3 -B scripts/release_version.py --official-release --deployment-channel "$tag")
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 [[ "$repo" == NICxKMS/openwrt-router-monitor ]]
 git fetch origin main
@@ -36,12 +37,12 @@ sh scripts/build-monitor-apks.sh "$sdk" "$tag" "$output" "$private" "$public"
 python3 -B scripts/monitor-bundle.py build "$output/monitor-bundle.tar.gz" --source-commit "$commit" --channel "$channel" --release-tag "$tag"
 python3 -B scripts/schema_identity.py --source-commit "$commit" > "$output/SCHEMA_IDENTITY.json"
 (cd "$output"; sha256sum ./*.apk monitor-bundle.tar.gz SOURCE_COMMIT SIGNING_KEY_SHA256 SCHEMA_IDENTITY.json > SHA256SUMS; sha256sum -c SHA256SUMS)
-test "$(python3 -B scripts/release-deploy.py --prepared "$tag" "$output" "$commit" --apk-bin "$scratch/apk.static")" = "$channel"
+test "$(python3 -B scripts/release-deploy.py --prepared "$tag" "$output" "$commit" --apk-bin "$scratch/apk.static")" = "$deployment_channel"
 echo "Release assets verified: $output"
 if [[ $# == 6 ]]; then
   # Use the authenticated operator, not GITHUB_TOKEN, so publication triggers artifact verification.
   flags=()
-  if [[ "$channel" == beta ]]; then flags+=(--prerelease); fi
+  if [[ "$deployment_channel" == beta ]]; then flags+=(--prerelease); fi
   gh release create "$tag" --repo "$repo" --target "$commit" --draft "${flags[@]}" --title "$tag" --generate-notes "$output"/*.apk "$output"/{monitor-bundle.tar.gz,SOURCE_COMMIT,SIGNING_KEY_SHA256,SCHEMA_IDENTITY.json,SHA256SUMS}
   echo "Review the draft before publication. Publication verifies artifacts only; activation is separately authorized."
 fi
