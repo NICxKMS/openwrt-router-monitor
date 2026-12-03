@@ -63,7 +63,89 @@ def unique_object(pairs):
     return value
 
 
-def verify_test_pair(directory, packages, apk, test_key, fingerprint):
+NATIVE_STATIC = {
+    "etc/config/nicx-telemetry": 0o644,
+    "etc/hotplug.d/ntp/90-nicx-telemetry": 0o644,
+    "etc/init.d/nicx-telemetry": 0o755,
+    "lib/upgrade/keep.d/nicx-telemetry": 0o644,
+    "usr/lib/nicx-telemetry/common.sh": 0o644,
+    "usr/libexec/rpcd/nicx.telemetry": 0o755,
+}
+NATIVE_BINARIES = {
+    "usr/lib/nicx-telemetry/" + name: 0o755
+    for name in ("nicx-daemon", "nicx-capture", "nicx-http")
+}
+LUCI_STATIC = {
+    "www/luci-static/resources/nicx-telemetry.css": 0o644,
+    "www/luci-static/resources/view/nicx-telemetry.js": 0o644,
+    "usr/share/luci/menu.d/luci-app-nicx-telemetry.json": 0o644,
+    "usr/share/rpcd/acl.d/luci-app-nicx-telemetry.json": 0o644,
+}
+
+
+def check_payload(root, package, commit, version):
+    """Check an already signature-verified, privately extracted APK.
+    Compare shipped static files to immutable source, not working-tree files.
+    This is not ELF/ABI, dependency, installation or runtime qualification.
+    """
+    if package == "nicx-telemetry":
+        static = NATIVE_STATIC
+        prefix = "openwrt/nicx-telemetry/files/"
+        modes = {**static, **NATIVE_BINARIES,
+                 "usr/lib/nicx-telemetry/version": 0o644}
+        metadata = {"lib/apk/packages/nicx-telemetry." + name: 0o644
+                    for name in ("list", "conffiles", "conffiles_static")}
+    elif package == "luci-app-nicx-telemetry":
+        static = LUCI_STATIC
+        prefix = "openwrt/luci-app-nicx-telemetry/"
+        modes = dict(static)
+        metadata = {"lib/apk/packages/luci-app-nicx-telemetry.list": 0o644}
+    else:
+        raise ValueError("Unexpected local candidate package")
+    expected = {**modes, **metadata}
+    seen = set()
+    allowed_dirs = {str(parent) for name in expected for parent in Path(name).parents
+                    if str(parent) != "."}
+    if package == "nicx-telemetry":
+        allowed_dirs.add("etc/nicx-telemetry")
+    if not stat.S_ISDIR(root.lstat().st_mode):
+        raise ValueError("Invalid local candidate payload root")
+    for current, dirs, files in os.walk(root, followlinks=False):
+        here = Path(current)
+        for name in dirs:
+            path = here / name
+            if (not stat.S_ISDIR(path.lstat().st_mode)
+                    or str(path.relative_to(root)) not in allowed_dirs):
+                raise ValueError("Unexpected local candidate payload directory")
+            if str(path.relative_to(root)) == "etc/nicx-telemetry" and stat.S_IMODE(path.lstat().st_mode) != 0o700:
+                raise ValueError("Unsafe local candidate credential directory mode")
+        for name in files:
+            path = here / name
+            rel = str(path.relative_to(root))
+            info = path.lstat()
+            if (rel not in expected or rel in seen or not stat.S_ISREG(info.st_mode)
+                    or stat.S_IMODE(info.st_mode) != expected[rel]
+                    or not 0 < info.st_size <= MAX_ARTIFACT or info.st_nlink != 1):
+                raise ValueError("Unexpected or unsafe local candidate payload")
+            seen.add(rel)
+            if rel in static:
+                source = prefix + ("htdocs/" + rel[4:] if package != "nicx-telemetry"
+                                   and rel.startswith("www/") else "root/" + rel
+                                   if package != "nicx-telemetry" else rel)
+                data = subprocess.check_output(
+                    ["git", "--no-replace-objects", "show", commit + ":" + source],
+                    cwd=ROOT, stderr=subprocess.DEVNULL, timeout=15)
+                if path.read_bytes() != data:
+                    raise ValueError("Local candidate static payload differs from source")
+            elif rel == "usr/lib/nicx-telemetry/version" and path.read_bytes() != (version + "\n").encode("ascii"):
+                raise ValueError("Local candidate payload version mismatch")
+    if seen != set(expected):
+        raise ValueError("Incomplete local candidate payload")
+    if package == "nicx-telemetry" and not (root / "etc/nicx-telemetry").is_dir():
+        raise ValueError("Missing local candidate credential directory")
+
+
+def verify_test_pair(directory, packages, apk, test_key, fingerprint, source_commit=None):
     """Verify the exact two APKs under one explicitly supplied public key."""
     apk = apk.resolve(strict=True)
     regular(test_key, 16384)
@@ -89,6 +171,14 @@ def verify_test_pair(directory, packages, apk, test_key, fingerprint):
             fields = re.findall(r"^  (name|version|arch): (.+)$", report, re.M)
             if len(fields) != 3 or dict(fields) != expected:
                 raise ValueError("Local candidate APK name, version or architecture mismatch")
+            if source_commit is not None:
+                root = keys / ("payload-" + expected["name"])
+                root.mkdir()
+                subprocess.run([str(apk), "--network=no", "--keys-dir", str(keys),
+                                "extract", "--no-chown", "--destination", str(root),
+                                str(directory / name)], check=True, env=env,
+                               capture_output=True, timeout=30)
+                check_payload(root, expected["name"], source_commit, expected["version"])
 
 
 def verify(directory, commit, tag, apk, test_key):
@@ -132,7 +222,7 @@ def verify(directory, commit, tag, apk, test_key):
     if (result.get("bundle_sha256") != manifest[BUNDLE]
             or result.get("metadata", {}).get("schema_sha256") != schema["schema_sha256"]):
         raise ValueError("Local candidate bundle or schema mismatch")
-    verify_test_pair(directory, packages, apk, test_key, fingerprint)
+    verify_test_pair(directory, packages, apk, test_key, fingerprint, commit)
     # Recheck exact artifacts after local external verification; callers must
     # also hold the agreed freeze and preserve independent build provenance.
     if any(digest(directory / name) != checksum for name, checksum in manifest.items()):

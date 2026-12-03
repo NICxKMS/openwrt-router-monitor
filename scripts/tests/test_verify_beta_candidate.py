@@ -125,6 +125,77 @@ class LocalBetaCandidateTest(unittest.TestCase):
                 self.verify()
             check.assert_not_called()
 
+    def payload_fixture(self, package):
+        root = self.root / package
+        root.mkdir()
+        if package == "nicx-telemetry":
+            static = candidate.NATIVE_STATIC
+            prefix = "openwrt/nicx-telemetry/files/"
+            modes = {**static, **candidate.NATIVE_BINARIES,
+                     "usr/lib/nicx-telemetry/version":0o644,
+                     **{"lib/apk/packages/nicx-telemetry."+n:0o644
+                        for n in ("list","conffiles","conffiles_static")}}
+            (root/"etc/nicx-telemetry").mkdir(parents=True,mode=0o700)
+        else:
+            static = candidate.LUCI_STATIC
+            prefix = "openwrt/luci-app-nicx-telemetry/"
+            modes = {**static,"lib/apk/packages/luci-app-nicx-telemetry.list":0o644}
+        for rel, mode in modes.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if rel in static:
+                source = prefix + ("htdocs/" + rel[4:] if package != "nicx-telemetry"
+                    and rel.startswith("www/") else "root/"+rel if package != "nicx-telemetry" else rel)
+                data = subprocess.check_output(["git","show",self.commit+":"+source],cwd=candidate.ROOT)
+            elif rel.endswith("/version"):
+                data = b"2.0.0_beta1-r1\n"
+            else:
+                data = b"synthetic"
+            path.write_bytes(data)
+            path.chmod(mode)
+        return root
+
+    def test_exact_static_payload_rejects_legacy_extra_source_drift_and_bad_modes(self):
+        root = self.payload_fixture("nicx-telemetry")
+        check = lambda: candidate.check_payload(root,"nicx-telemetry",self.commit,"2.0.0_beta1-r1")
+        check()
+        extra = root/"usr/lib/nicx-telemetry/agent-v2.sh"
+        extra.write_bytes(b"retired")
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+        extra.unlink()
+        init = root/"etc/init.d/nicx-telemetry"
+        old = init.read_bytes()
+        init.write_bytes(old+b"\n")
+        with self.assertRaisesRegex(ValueError,"differs from source"):
+            check()
+        init.write_bytes(old)
+        init.chmod(0o4755)
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+        init.chmod(0o755)
+        path = root/"usr/lib/nicx-telemetry/nicx-daemon"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"Incomplete"):
+            check()
+        path.symlink_to(init)
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+
+    def test_luci_requires_all_four_source_assets_and_no_scratch(self):
+        root = self.payload_fixture("luci-app-nicx-telemetry")
+        check = lambda: candidate.check_payload(root,"luci-app-nicx-telemetry",self.commit,"2.0.0_beta1-r1")
+        check()
+        scratch = root/"www/luci-static/resources/nicx-telemetry.css.o"
+        scratch.write_bytes(b"scratch")
+        with self.assertRaisesRegex(ValueError,"Unexpected or unsafe"):
+            check()
+        scratch.unlink()
+        path = root/"www/luci-static/resources/nicx-telemetry.css"
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,"Incomplete"):
+            check()
+
     def test_exact_key_fingerprint_and_signed_apk_metadata(self):
         apk = self.root / "apk"
         apk.touch()
