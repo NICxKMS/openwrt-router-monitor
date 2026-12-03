@@ -98,6 +98,10 @@ jobs:
   router:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [management, v2-lifecycle, v2-remaining]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -123,7 +127,7 @@ jobs:
           sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
           echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
       - name: Current native management and pinned historical router fixtures
-        run: pnpm test:router
+        run: python3 tests/router/run_shard.py ${{ matrix.shard }}
         env:
           NICX_BUSYBOX: /usr/bin/busybox
   native:
@@ -146,16 +150,17 @@ jobs:
       - name: Prepare router test tools
         run: |
           set -euo pipefail
-          packages=(busybox-static libjson-c-dev)
+          packages=(busybox-static libjson-c-dev libcurl4-openssl-dev zlib1g-dev libssl-dev openssl)
           if ! cmake --help | grep -F -- '--install' >/dev/null; then
             packages+=(cmake)
           fi
           bash scripts/install-ci-test-packages.sh "${packages[@]}"
           sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
           echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
-      - name: Install native compiler dependencies
-        run: bash scripts/install-ci-test-packages.sh libcurl4-openssl-dev zlib1g-dev libssl-dev openssl
       - run: pnpm test:native
+        env:
+          NICX_HOST_COMPILE_JOBS: '4'
+          NICX_HOST_COMPILE_TIMINGS: '1'
   postgres:
     runs-on: ubuntu-26.04
     timeout-minutes: 20

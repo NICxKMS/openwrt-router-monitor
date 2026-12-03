@@ -72,7 +72,7 @@ class IntegrationCI(unittest.TestCase):
                             "pnpm test", "pnpm typecheck"],
             "historical-database": ["pnpm test:historical:worker", "pnpm test:database",
                                     "pnpm test:historical:database"],
-            "router": ["pnpm test:router"],
+            "router": ["python3 tests/router/run_shard.py ${{ matrix.shard }}"],
             "native": ["pnpm test:native"],
             "browser": ["pnpm test:browser --project=${{ matrix.project }}"],
             "historical-dashboard": ["pnpm test:historical:dashboard", "pnpm test:historical:browser"],
@@ -93,6 +93,8 @@ class IntegrationCI(unittest.TestCase):
                     self.assertEqual(steps[commands.index(command)]["env"], {"NICX_HISTORICAL_DEPS_ONLINE": "1"})
         self.assertNotIn("pnpm test:browser:v2", all_commands)
         self.assertNotIn("pnpm test:browser", all_commands)
+        self.assertEqual(jobs["router"]["strategy"], {"fail-fast": "false", "matrix": {"shard": ["management", "v2-lifecycle", "v2-remaining"]}})
+        self.assertNotIn("pnpm test:router", all_commands)
         browser = jobs["browser"]
         self.assertEqual(browser["strategy"], {"fail-fast": "false", "matrix": {"project": ["desktop", "mobile"]}})
         for name in ("browser", "historical-dashboard", "luci-browser"):
@@ -106,6 +108,9 @@ class IntegrationCI(unittest.TestCase):
             self.assertIn("scripts/build-test-jshn.sh", steps[tools]["run"])
             self.assertIn("NICX_TEST_STAGING", steps[tools]["run"])
             self.assertLess(tools, len(steps) - 1)
+            if name == "native":
+                for package in ("libcurl4-openssl-dev", "zlib1g-dev", "libssl-dev", "openssl"):
+                    self.assertIn(package, steps[tools]["run"])
         historical = jobs["historical-database"]["steps"]
         export = next(i for i, step in enumerate(historical) if "export_sample.py" in step.get("run", ""))
         database = next(i for i, step in enumerate(historical) if step.get("run") == "pnpm test:historical:database")
@@ -132,3 +137,34 @@ class IntegrationCI(unittest.TestCase):
             checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
             self.assertEqual(checkout["with"]["fetch-depth"], "0")
             self.assertEqual(checkout["with"]["persist-credentials"], "false")
+
+
+    def test_router_partition_inventory(self):
+        import sys
+        router = ROOT / "tests/router"
+        command = [sys.executable, str(router / "run_shard.py")]
+        groups = [
+            subprocess.check_output([*command, name, "--list"], text=True).splitlines()
+            for name in ("management", "v2-lifecycle", "v2-remaining")
+        ]
+        self.assertTrue(all(groups))
+        combined = [case for group in groups for case in group]
+        self.assertEqual(len(combined), len(set(combined)))
+        # Independent discovery, in a separate process, prevents test module
+        # names from colliding with the contract suite's own modules.
+        source = r"""
+import unittest
+def ids(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from ids(item)
+        else:
+            yield item.id()
+loader = unittest.TestLoader()
+suite = loader.discover(".")
+assert not loader.errors, loader.errors
+print("\n".join(ids(suite)))
+"""
+        expected = subprocess.check_output([sys.executable, "-c", source],
+                                           cwd=router, text=True).splitlines()
+        self.assertCountEqual(combined, expected)
