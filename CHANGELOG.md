@@ -2,6 +2,20 @@
 
 Version the web platform with semantic versions and the OpenWrt packages with `PKG_VERSION` plus `PKG_RELEASE`. Database migrations are append-only. Package release numbers may advance independently of the web version.
 
+## v2.0.0-beta.1 — unreleased
+
+- Coordinated native V2 runtime, selected protocol-2 API/schema, dashboard
+  and LuCI; retire V1 active paths rather than support mixed versions.
+- Preserve existing device and owner with retained imported telemetry
+  history, fresh V2 credentials and fresh settings.
+- Exact-source package and web candidate checks, separate publication
+  and activation, and historical regression oracles.
+
+These are the target release scope; final integration and independent
+qualification are pending. Physical/hosted testing and soak are deferred.
+
+## Historical releases
+
 ## 0.1.0 — 2026-11-25
 
 Initial working platform: authenticated Worker ingestion, private PostgreSQL history, retention and alerts, responsive dashboard, and installable OpenWrt agent/LuCI packages. Actual JIDU6111 telemetry and logs have reached the hosted dashboard. See the acceptance checklist for remaining validation and optional collectors.

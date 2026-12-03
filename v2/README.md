@@ -1,16 +1,8 @@
-# V2 implementation — isolated database and scheduling checkpoint
+# Native V2 architecture and release boundary
 
-This is the isolated foundation retained in draft PR #12, the bottom
-layer of the native V2 Beta integration stack targeting beta-integration/v2.
-The remaining layers follow in order #17, #11, #16, #18, #19, #20 and #21.
-Earlier optimization-only results are historical evidence, not validation
-of the current stack. Use GitHub's current base/head revisions and checks
-for each layer; only the coherent integration tip is a release candidate.
-Do not deploy intermediate layers or apply their experimental schema.
+The target is one coordinated native V2 runtime, Worker/API, selected database schema, dashboard and LuCI. Component PRs target the approved temporary integration branch. No mixed V1/V2 deployment, feature flag or settings conversion is supported by the target release. The current source may still contain transitional callers until integration is complete; only the exact accepted tree is a release candidate.
 
-This checkpoint is an isolated implementation, not a deployable V2 runtime.
-The experimental Worker gateway is implemented but disabled by default.
-The experimental procd router runtime and separate V2 dashboard workspace are opt-in; no existing deployment or live migration invokes V2.
+Historical tests, prototypes and immutable source references remain isolated regression evidence. Do not load historical SQL into the active selected schema or deploy intermediate components. See [release policy](../docs/releases.md) and [acceptance checklist](../docs/implementation-checklist.md).
 
 ## Selected compact candidate
 
@@ -44,7 +36,7 @@ rate-aware caps and actual steady-state resource budgets need validation.
 
 Shared stream registry, strict V2 observation envelope and reference
 monotonic scheduler implement independent count/interval policies and
-coalesced publication previews. The experimental BusyBox agent uses a registry-parity-tested native schedule, RAM spool and background transport. Full collector parity and resource safety remain release gates. Limits and defaults are provisional until hardware tests.
+coalesced publication previews. The native AArch64 agent uses a registry-parity-tested schedule, RAM spool and bounded transport. Full collector parity and resource safety remain release gates. Limits and defaults are provisional until hardware tests.
 
 ## Validation
 
@@ -71,12 +63,11 @@ See ../benchmarks/README.md for measured storage and ../docs/limitations.md for 
 Daily admission uses separate charged-JSON pools (64 MiB ordinary, 24 MiB
 WAN-containing, 8 MiB control). Cached V2 relation allocation at 160 MiB
 or stale measurement sheds ordinary observations explicitly; at 320 MiB
-new batches retry. Exact replays remain available. The existing Worker
-cron invokes one bounded V2 maintenance cycle only when EXPERIMENTAL_V2=1.
+new batches retry. Exact replays remain available. The target production Worker invokes one bounded V2 maintenance cycle; Preview has no scheduled triggers.
 These are provisional pressure safeguards, not guaranteed physical project
 limits; see ../docs/limitations.md and ../benchmarks/README.md.
 
-Experimental diagnostic lifecycle: owner creates one bounded job at a
+Diagnostic lifecycle: owner creates one bounded job at a
 time; active producer claims it and submits a matching snapshot before
 ten-minute expiry. Remote diagnostics are disabled by default and require
 both diagnostics_enabled=1 and v2_remote_diagnostics=1 on the router.
@@ -96,17 +87,14 @@ expected_revision. Matching retry returns the same revision; a stale
 change cannot overwrite a newer one. Dashboard keeps unconfirmed
 replacement in memory. No server plaintext device credential or
 routine flash journal. Reboot/expiry/orphan rebind and local interrupted
-commit/confirmation recovery remain V2-19. This is a matched experimental
-V2 contract, not a deployed migration. Other controls include CPU/memory/temperature threshold incidents, offline
+commit/confirmation recovery remain a release regression gate. This is a matched V2 contract, not a deployed migration. Other controls include CPU/memory/temperature threshold incidents, offline
 detection, incident acknowledgment and diagnostic cancellation. LuCI
 supports V2 enrollment, credential tests, local independent cadence
-controls and remote diagnostic consent. The separate V2 workspace
+controls and remote diagnostic consent. The V2 workspace
 exposes overview, history, event logs, usage, diagnostics, alerts and
-credential settings. Run pnpm test:browser:v2 for its isolated desktop
-and mobile fixture walkthrough; pnpm test:browser remains V1.
-Both server and frontend experimental flags remain unset in production.
+credential settings. Use the current V2 browser fixture walkthrough and isolated historical browser oracle. The canonical command wiring is an integration gate.
 
-Experimental upload recovery uses an authenticated, credential-lock-serialized
+Upload recovery uses an authenticated, credential-lock-serialized
 RPC: a committed batch returns its exact receipt; an uncommitted batch is
 fenced before smaller resealing is permitted. No timeout is proof of noncommit.
 Confirmed noncommitted singleton rejection records explicit loss; three
@@ -115,7 +103,7 @@ transport until restart. Recovery fences retain nine days, maximum 256 per devic
 See ../docs/limitations.md for limitations and release gates.
 
 Registration requires a fresh server challenge and compare-and-set confirmation.
-Update the experimental router and Worker together; old V2 agents cannot
+Update the native router and Worker together; old V2 agents cannot
 register with this contract. Diagnostic status includes terminal capture and
 capacity failures; history uses bounded revision deltas for complete ranges.
 Hosted trust and resource validation remain separate release gates.
@@ -267,7 +255,7 @@ producer identities to bypass the ceiling. Owner-confirmed linked successor is s
 revision-fenced permanent retirement, new UUID/credential and separate
 ledger, old replay fences preserved. Both devices consume existing
 five-device limit. No automatic merged total or cap reset. Measured
-long-term project capacity remains V2-17/22.
+long-term project capacity remains a release validation gate.
 These limits are experimental, not hosted quota guarantees.
 
 ### Existing-device binding and recovery
@@ -286,7 +274,5 @@ pass; no actual power-loss or hosted/physical acceptance claim.
 
 Native SQL regression includes actual integrated V1/V2 synthetic
 archive/transfer/restore and rollback. The private offline utility stays
-outside Git and has been tested with the fixture. Preserve legacy data
-in separate verified V1 archive; fresh exact V2 ledger, compatible
-billing settings and disabled rule drafts. Actual source/external objects,
+outside Git and has been tested with the fixture. Preserve the same logical device and privacy-permitted retained telemetry in the verified format-2 imported history, with a fresh V2 ledger, settings and credential. Historical billing boundaries remain provenance, not imported settings. Do not import rule drafts or preferences. Actual source/external objects,
 archive access and live migration/cutover are not authorized.

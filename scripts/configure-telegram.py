@@ -43,7 +43,7 @@ def store_secrets(token, chat_id, owner_id, runner=subprocess.run):
         raise RuntimeError('Install the project dependencies and sign into Cloudflare first.')
     environment = dict(os.environ, WRANGLER_SEND_METRICS='false',
                        WRANGLER_WRITE_LOGS='false', WRANGLER_LOG_SANITIZE='true')
-    secrets = {'TELEGRAM_BOT_TOKEN': token, 'TELEGRAM_CHAT_ID': chat_id, 'TELEGRAM_OWNER_ID': owner_id}
+    secrets = {'V2_TELEGRAM_BOT_TOKEN': token, 'V2_TELEGRAM_CHAT_ID': chat_id, 'V2_TELEGRAM_OWNER_ID': owner_id}
     print('Saving the Telegram configuration in Cloudflare…', flush=True)
     result = runner([node, str(cli), 'secret', 'bulk'], cwd=ROOT / 'apps/worker',
                     input=json.dumps(secrets) + '\n', text=True, capture_output=True,
@@ -53,17 +53,15 @@ def store_secrets(token, chat_id, owner_id, runner=subprocess.run):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--owner-id', help='Your Supabase Auth user UUID; not a password')
-    parser.add_argument('--chat-id', help='Existing private chat ID; omit to detect after sending /start')
+    parser.add_argument('--owner-id', required=True, help='Explicit production Supabase Auth owner UUID')
+    parser.add_argument('--chat-id', help='Private chat ID for the new bot; omit to detect after sending /start')
+    parser.add_argument('--confirm-fresh-v2', action='store_true',
+                        help='Confirm authorized production V2 setup with a fresh bot token, not copied V1 settings')
     args = parser.parse_args()
-    owner = args.owner_id
-    state = ROOT / '.setup-state.json'
-    if not owner and state.is_file():
-        owner = json.loads(state.read_text()).get('owner_id')
-    if not owner:
-        owner = input('Supabase owner user ID: ').strip()
-    owner = str(uuid.UUID(owner))
-    token = getpass.getpass('Telegram bot token (hidden; never paste into chat): ').strip()
+    if not args.confirm_fresh_v2:
+        parser.error('Explicit fresh V2 production configuration approval is required')
+    owner = str(uuid.UUID(args.owner_id))
+    token = getpass.getpass('Fresh V2 Telegram bot token (hidden; never paste into chat): ').strip()
     if not re.fullmatch(r'[0-9]{5,20}:[A-Za-z0-9_-]{20,100}', token):
         raise RuntimeError('That is not a Telegram bot token. Copy it from BotFather.')
     print('Checking the bot…', flush=True)
@@ -88,7 +86,7 @@ def main():
         raise RuntimeError('Choose a private chat for personal router alerts.')
     store_secrets(token, chat, owner)
     token = ''
-    print('Telegram configured for your owner account. No token was stored in project files. Cloud alerts will use this private chat.')
+    print('V2 Telegram secrets configured for the production owner. No token was stored in project files. Cloud alerts will use this private chat.')
 
 if __name__ == '__main__':
     try:

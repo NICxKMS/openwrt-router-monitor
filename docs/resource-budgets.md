@@ -1,6 +1,8 @@
 # Resource budgets and retention
 
-All data-volume calculations below are **estimates**, not router measurements or provider billing. Run `pnpm estimate 1 2087` (router count and assumed logical row bytes; defaults shown). The estimate applies the per-router 30,000-row cap and separates retained bytes from cumulative monthly logical writes. The Settings view uses an illustrative 2 KiB per stored row: retained raw-row storage is bounded by retention and the row cap, while 30-day cumulative logical row writes estimate write volume, not retained storage or network traffic. Replace assumed row sizes with observed PostgreSQL relation/index sizes after several days. The hosted baseline observed on initial setup was about12.4 MB database/0.44 MB application relations with no routers or telemetry; this is a database measurement, not a forecast of steady state.
+Resource figures are estimates or exact-scope local measurements, not provider billing. The obsolete V1 row-estimate command is retired: its single sample cadence, 30,000-row cap and assumed raw row size do not describe the native V2 storage layout. See the selected V2 schema and [V2 architecture](../v2/README.md) for current independent cadences, bounded batches, retention and allocation pressure. Use exact current mixed workload evidence in [benchmarks](../benchmarks/README.md); remeasure on the integrated candidate, then observe actual provider usage after authorized Beta installation.
+
+The sections below preserve historical V1 measurements and design rationale for comparison only; none is an active V2 policy or a validated V2 forecast.
 
 ## Requests and network
 

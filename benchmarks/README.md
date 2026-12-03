@@ -1,16 +1,19 @@
 # Measurement evidence
 
-Physical JIDU6111 measurements are recorded in [the initial short-run report](jidu6111-2026-11-25.md) and [the Beta 4 field observation](jidu6111-2026-11-29.md). They are limited observations under normal household traffic, not controlled forwarding benchmarks. The shell agent fixture tests and host timings remain separate evidence.
+Historical physical JIDU6111 measurements are recorded in [the initial short-run report](jidu6111-2026-11-25.md) and [the Beta 4 field observation](jidu6111-2026-11-29.md). They are limited observations under normal household traffic, not controlled forwarding benchmarks. The shell agent fixture tests and host timings remain separate evidence.
 
 Copy `router-benchmark.sh` to `/tmp` on the router after installing the packages. Run comparable observation windows with telemetry stopped and enabled. The script itself is read-only and never changes routing, offload, Wi-Fi, services, debugfs, packages or credentials. Stop/start telemetry yourself in LuCI between runs; do not stop network services. Save results off the router before reboot.
 
 ```sh
-sh /tmp/router-benchmark.sh 120 baseline v1 > /tmp/baseline.csv
+sh /tmp/router-benchmark.sh 120 baseline native > /tmp/baseline.csv
 # Enable telemetry in LuCI; wait for startup to finish.
-sh /tmp/router-benchmark.sh 120 telemetry v1 > /tmp/telemetry.csv
+sh /tmp/router-benchmark.sh 120 telemetry native > /tmp/telemetry.csv
 ```
 
-For a historical shell V2 run, use the third argument `v2` (including the stopped baseline). It measures `v2/spool`, selected V2 state and the entire RAM namespace, identifies the running protocol from the process command line without printing it, and rejects mismatched or reset CPU windows. Missing allocation reads remain blank. This does not make a host fixture a physical-device benchmark.
+The current script supports native V2 only. Earlier shell measurements
+remain historical evidence at their recorded revisions, not current
+runtime qualification. No physical benchmark is required before the first
+Beta installation; obtain separate device authorization first.
 
 For the **native C agent**, use `native` for both stopped and running
 windows. It recognizes the fixed daemon executable, PID and start time,
@@ -34,20 +37,20 @@ Repeat under idle, active Ethernet forwarding and active Wi-Fi forwarding using 
 
 The agent RSS column sums currently alive descendants using VmRSS from proc status, counts shared pages more than once and can miss short-lived processes. Optional PSS is reported only when every captured process has a readable smaps_rollup value. Missing or raced reads stay blank, not zero. The CPU tree estimate includes the observed processes and their reaped children, and is suppressed for restarts or nonmonotonic counters. Whole-system CPU and available-memory differences are the useful comparison. Interface byte counters are exact decimal captures but include all router traffic, so they do not isolate telemetry traffic. Measure actual HTTPS traffic with an external capture or existing read-only accounting; do not label the WAN total as upload overhead. Clock-tick metadata is reported only if available; CPU percentages use the ratio of tick deltas and do not require a guessed frequency.
 
-## Host batch-sealing comparison
+## Historical shell batch-sealing comparison
 
 Run `python3 benchmarks/benchmark-batch.py 7fdecff` with the same native
 jshn/BusyBox environment used by router tests. This compares the previous
-agent with the working tree on six sample records, with and without 100
+agent with the hash-pinned historical shell reference on six sample records, with and without 100
 critical logs, ten paired runs by default, alternating order. It checks
 selected records for equality. It includes shell startup and batch staging,
 not transport. Baseline must be a trusted local commit compatible with the
-current test libraries; it executes that revision's agent.sh with working-tree common.sh, collectors and test helpers, so the baseline isolates batch staging rather than a complete historical checkout. On WSL2,
+pinned test libraries; it executes that revision's agent.sh with the historical reference library and current test harness, so the comparison isolates batch staging rather than a complete historical checkout. On WSL2,
 the initial paired run measured 20.74 vs 9.81 ms without logs and 141.66 vs
 31.96 ms with 100 logs. These are fixture elapsed times, not target hardware
 CPU or RAM measurements.
 
-## Host queue-trimming comparison
+## Historical shell queue-trimming comparison
 
 Run `python3 benchmarks/benchmark-queue.py c46e0db` with the same
 BusyBox test shell. The script builds a fresh 240-file fixture for each
@@ -61,7 +64,7 @@ The WSL2 fixture measured old/new medians of 4.76/4.60 ms for one
 eviction, 53.93/8.71 ms for 60 and 97.60/10.37 ms for 120. These are local
 elapsed times, not physical router CPU or memory measurements.
 
-## Host collector comparison
+## Historical shell collector comparison
 
 Run `python3 benchmarks/benchmark-collectors.py ecd0ced` with the native
 BusyBox/jshn test environment. Ten alternating paired runs compare the
@@ -75,7 +78,7 @@ medians were 9.33/5.69 ms for the process fallback and 105.11/59.83 ms for
 router CPU, memory or forwarding benchmarks.
 
 
-## Host log import comparison
+## Historical shell log import comparison
 
 Run `python3 benchmarks/benchmark-logs.py 3a5c42d` with the same native
 BusyBox/jshn test environment. Ten alternating paired runs import one, 12
@@ -173,6 +176,8 @@ or hosted resource measurements. No hosted resources are contacted.
 
 ## Historical snapshot key-first reconstruction
 
+This is an offline historical V1 database measurement, not active V2 qualification.
+
 `node benchmarks/benchmark-historical-snapshot.mjs 20` loads 25,920 synthetic
 four-core samples with sparse Wi-Fi, process and memory reports in a disposable
 PGlite database. It compares the previous and new actual snapshot functions
@@ -183,7 +188,7 @@ key/value pairs; the replacement ranks keys and source identities before
 fetching only winning values. Results depend on JSON payload size, sparsity
 and database plans; these are local timings, not hosted measurements.
 
-## APK dependency projection cache
+## Historical APK dependency projection cache
 
 Run `python3 benchmarks/benchmark-package-dependencies.py --runs 20` with
 NICX_BUSYBOX set to the native test shell. The baseline and new collector
@@ -196,7 +201,7 @@ The small fixture intentionally bypasses the cache. Larger stable databases
 save parsing work but still require a full streaming digest; changed inputs
 cost more. These are not router measurements.
 
-## Bounded process CPU scan
+## Historical bounded process CPU scan
 
 Run `python3 benchmarks/benchmark-process-cpu.py 91c0432 --runs 20` with
 NICX_BUSYBOX set to the native test shell. Synthetic proc stat files and
@@ -207,7 +212,11 @@ baseline bytes. Twenty paired host runs measured old/new medians of
 4.23/4.13 ms (64 tasks), 8.27/7.58 ms (256), and 13.43/11.90 ms (512).
 Results exclude actual kernel procfs costs and are not router measurements.
 
-## Chart series preparation
+## Historical chart series preparation
+
+The chart harness was retired with the V1 dashboard. The following command is
+recorded for reproduction at the historical revision containing that harness,
+not for execution in the current checkout.
 
 Run `node --import tsx benchmarks/benchmark-chart-series.mjs a7ac055 100`
 from the repository root. The benchmark extracts the previous pure series

@@ -106,36 +106,82 @@ class MonitorBundleTest(unittest.TestCase):
         bundle.unpack(self.archive, self.destination, self.revision)
         self.assertEqual((self.destination / "dashboard" / ("a" * 120 + ".js")).read_bytes(), b"valid")
 
-    def test_release_bundle_cannot_cross_channels(self):
-        worker = self.root / "worker.js"
-        dashboard = self.root / "dashboard"
-        dashboard.mkdir()
-        worker.write_text("export default {};")
-        (dashboard / "index.html").write_text("index")
-        config = json.loads((bundle.ROOT / "apps/worker/wrangler.jsonc").read_text())
-        bundle.pack(self.archive, worker, dashboard, self.revision, "v1.1.5-beta.2", bundle.database_for_build(config, "beta"))
-        bundle.unpack(self.archive, self.destination, self.revision, "v1.1.5-beta.2")
-        with self.assertRaisesRegex(ValueError, "target mismatch"):
-            bundle.unpack(self.archive, self.root / "stable", self.revision, "v1.1.5")
-
-    def test_v2_tag_cannot_use_legacy_web_builder_or_unpacker(self):
+    def test_v2_release_identity_cannot_cross_channels_or_use_candidate(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
         tag = "v2.0.0-beta.1"
+        expected = bundle.official_metadata(commit, tag)
+        self.assertEqual(expected["protocol"], 2)
+        self.assertNotIn("candidate_only", expected)
+        self.make_archive(metadata=expected)
+        self.assertEqual(bundle.inspect_release_bundle(self.archive, commit, tag)["metadata"], expected)
+        for wrong in ("v2.0.0", "v2.0.0-beta.2"):
+            with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+                bundle.inspect_release_bundle(self.archive, commit, wrong)
+        self.make_archive(metadata=bundle.local_beta_metadata(commit, tag))
+        with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+            bundle.inspect_release_bundle(self.archive, commit, tag)
+
+    def test_non_initial_publication_builder_and_unpacker_remain_fenced(self):
         worker = self.root / "worker.js"
         dashboard = self.root / "dashboard"
         dashboard.mkdir()
         worker.write_text("export default {};")
         (dashboard / "index.html").write_text("fixture")
-        with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-            bundle.pack(self.archive, worker, dashboard, self.revision, tag, "https://fixture.supabase.co")
-        self.assertFalse(self.archive.exists())
+        for tag in ("v1.1.5", "v2.0.0-beta.2", "v2.0.0"):
+            reason = "require a V2" if tag.startswith("v1.") else "Official release blocked"
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(ValueError, reason):
+                    bundle.pack(self.archive, worker, dashboard, self.revision, tag, "https://fixture.supabase.co")
+                self.assertFalse(self.archive.exists())
+                with patch.object(bundle.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        bundle.build(self.archive, self.revision, "beta", tag)
+                    run.assert_not_called()
+                self.make_archive()
+                with self.assertRaisesRegex(ValueError, reason):
+                    bundle.unpack(self.archive, self.destination, self.revision, tag)
+                self.assertFalse(self.destination.exists())
+                self.archive.unlink()
         with patch.object(bundle.subprocess, "run") as run:
-            with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-                bundle.build(self.archive, self.revision, "beta", tag)
+            with self.assertRaisesRegex(ValueError, "explicit V2 release tag"):
+                bundle.build(self.archive, self.revision, "beta")
             run.assert_not_called()
-        self.make_archive()
-        with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-            bundle.unpack(self.archive, self.destination, self.revision, tag)
-        self.assertFalse(self.destination.exists())
+
+    def test_initial_beta_release_archive_requires_exact_source_target_and_tag(self):
+        commit = subprocess.check_output(["git","rev-parse","HEAD"],cwd=bundle.ROOT,text=True).strip()
+        tag = "v2.0.0-beta.1"
+        worker = self.root/"worker.js"
+        worker.write_bytes(b"fixture worker")
+        dashboard = self.root/"dashboard"
+        dashboard.mkdir()
+        (dashboard/"index.html").write_bytes(b"fixture dashboard")
+        expected = bundle.official_metadata(commit,tag)
+        with self.assertRaisesRegex(ValueError,"database target"):
+            bundle.pack(self.archive,worker,dashboard,commit,tag,"https://wrong.invalid")
+        bundle.pack(self.archive,worker,dashboard,commit,tag,expected["supabase_url"])
+        self.assertEqual(bundle.inspect_release_bundle(self.archive,commit,tag)["metadata"],expected)
+        bundle.unpack(self.archive,self.destination,commit,tag)
+        self.assertEqual((self.destination/"worker.js").read_bytes(),worker.read_bytes())
+        with patch.object(bundle,"verify_source",side_effect=ValueError("source not qualified")), \
+                patch.object(bundle.subprocess,"run") as run:
+            with self.assertRaisesRegex(ValueError,"source not qualified"):
+                bundle.build(self.root/"fresh"/"monitor-bundle.tar.gz",commit,"beta",tag)
+            run.assert_not_called()
+
+    def test_candidate_and_official_output_refuse_dangling_alias(self):
+        for local,name in ((True,"monitor-candidate.tar.gz"),(False,"monitor-bundle.tar.gz")):
+            path=self.root/name
+            target=self.root/"unintended.tar.gz"
+            path.symlink_to(target)
+            with self.subTest(local=local), patch.object(bundle,"local_beta_metadata",return_value={}), \
+                    patch.object(bundle,"official_metadata",return_value={}), \
+                    patch.object(bundle,"verify_source"), patch.object(bundle.subprocess,"run") as run:
+                with self.assertRaisesRegex(FileExistsError,"symlink"):
+                    bundle.build(path,self.revision,"beta","v2.0.0-beta.1",local_beta=local)
+                run.assert_not_called()
+            self.assertTrue(path.is_symlink())
+            self.assertFalse(target.exists())
+            path.unlink()
 
     def test_local_beta_metadata_uses_exact_committed_schema_and_target(self):
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
@@ -160,6 +206,129 @@ class MonitorBundleTest(unittest.TestCase):
         for version in ("v1.1.5-beta.1", "v2.0.0", "v3.0.0-beta.1"):
             with self.assertRaisesRegex(ValueError, "local V2.0 Beta"):
                 bundle.inspect_local_beta(self.archive, commit, version)
+
+    def test_candidate_writer_matches_inspector_and_never_release_unpack(self):
+        worker = self.root / "worker.js"
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        worker.write_text("export default {};")
+        (dashboard / "index.html").write_text("fixture")
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
+        tag = "v2.0.0-beta.1"
+        metadata = bundle.local_beta_metadata(commit, tag)
+        bundle.write_bundle(self.archive, worker, dashboard, metadata)
+        self.assertEqual(bundle.inspect_local_beta(self.archive, commit, tag)["metadata"], metadata)
+        with self.assertRaisesRegex(ValueError, "Local candidate"):
+            bundle.unpack(self.archive, self.destination, commit, tag)
+        self.assertFalse(self.destination.exists())
+
+    def test_candidate_cli_requires_explicit_tag_and_candidate_name(self):
+        tag = "v2.0.0-beta.1"
+        with patch.object(sys, "argv", ["monitor-bundle.py", "build-local-beta", str(self.archive),
+                                         "--source-commit", self.revision, "--release-tag", tag]), patch.object(bundle, "build") as build:
+            self.assertEqual(bundle.main(), 0)
+            build.assert_called_once_with(self.archive, self.revision, "beta", tag, local_beta=True)
+        with patch.object(bundle, "local_beta_metadata", return_value={}), patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "candidate-only archive name"):
+                bundle.build(self.archive, self.revision, "beta", tag, local_beta=True)
+            run.assert_not_called()
+        with patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "explicit Beta tag"):
+                bundle.build(self.archive, self.revision, "stable", tag, local_beta=True)
+            run.assert_not_called()
+
+    def test_candidate_build_refuses_output_in_checkout_before_build(self):
+        tag = "v2.0.0-beta.1"
+        with patch.object(bundle, "local_beta_metadata", return_value={}), patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "outside the source checkout"):
+                bundle.build(bundle.ROOT / "monitor-candidate.tar.gz", self.revision, "beta", tag, local_beta=True)
+            run.assert_not_called()
+        target = self.root / "monitor-candidate.tar.gz"
+        target.write_bytes(b"previous")
+        with patch.object(bundle, "local_beta_metadata", return_value={}), patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaises(FileExistsError):
+                bundle.build(target, self.revision, "beta", tag, local_beta=True)
+            run.assert_not_called()
+        self.assertEqual(target.read_bytes(), b"previous")
+
+    def test_local_preview_checks_exact_built_bytes_and_dry_run_only(self):
+        worker = self.root / "index.js"
+        worker.write_text("fixture Worker")
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        (dashboard / "index.html").write_text("fixture dashboard")
+        config = {"vars":{"APP_ORIGIN":"https://prod.invalid"},
+                  "previews":{"vars":{"APP_ORIGIN":"https://preview.invalid"},
+                              "ratelimits":[{"namespace_id":"2"}]},
+                  "assets":{"binding":"ASSETS","directory":"../dashboard/dist"}}
+        expected = {"vars":config["previews"]["vars"],
+                    "ratelimits":config["previews"]["ratelimits"],
+                    "no_bundle":True,"main":str(self.root/"worker.js"),
+                    "assets":dict(config["assets"],directory=str(dashboard))}
+        for mutation in (None, {"routes":[]}, {"triggers":{}},
+                         {"vars":config["vars"]}, {"no_bundle":False},
+                         {"main":str(worker)}, {"ratelimits":[]}):
+            def run(args, **kwargs):
+                self.assertTrue(kwargs["check"])
+                if "preview-config.py" in str(args[2]):
+                    (self.root/"preview-wrangler.json").write_text(json.dumps({**expected,**(mutation or {})}))
+                else:
+                    self.assertEqual(args[:6], ["pnpm","--filter","@nicx/worker","exec","wrangler","deploy"])
+                    self.assertIn("--dry-run",args)
+                    self.assertEqual(args[args.index("--config")+1],str(self.root/"preview-wrangler.json"))
+                    output=self.root/"preview-worker"
+                    output.mkdir(exist_ok=True)
+                    (output/"worker.js").write_bytes(worker.read_bytes())
+            with patch.object(bundle.subprocess,"run",side_effect=run) as called:
+                if mutation is None:
+                    bundle.check_local_preview(self.root,worker,dashboard,config,{})
+                    self.assertEqual(called.call_count,2)
+                else:
+                    with self.assertRaisesRegex(ValueError,"not isolated"):
+                        bundle.check_local_preview(self.root,worker,dashboard,config,{})
+                    self.assertEqual(called.call_count,1)
+                self.assertEqual((self.root/"worker.js").read_bytes(),worker.read_bytes())
+
+    def test_preview_dry_run_must_preserve_worker_bytes(self):
+        worker=self.root/"index.js"
+        worker.write_bytes(b"exact Worker")
+        dashboard=self.root/"dashboard"
+        dashboard.mkdir()
+        (dashboard/"index.html").write_text("fixture")
+        config={"previews":{"vars":{"APP_ORIGIN":"https://preview.invalid"},
+                           "ratelimits":[{"namespace_id":"2"}]},
+                "assets":{"binding":"ASSETS"}}
+        def run(args,**kwargs):
+            if "preview-config.py" in str(args[2]):
+                (self.root/"preview-wrangler.json").write_text(json.dumps({
+                    **config["previews"],"no_bundle":True,"main":str(self.root/"worker.js"),
+                    "assets":dict(config["assets"],directory=str(dashboard))}))
+            else:
+                output=self.root/"preview-worker"
+                output.mkdir()
+                (output/"worker.js").write_bytes(b"different Worker")
+        with patch.object(bundle.subprocess,"run",side_effect=run):
+            with self.assertRaisesRegex(ValueError,"changed the verified Worker"):
+                bundle.check_local_preview(self.root,worker,dashboard,config,{})
+
+    def test_candidate_writer_refuses_nonregular_source_and_existing_output(self):
+        worker = self.root / "worker.js"
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        worker.write_text("worker")
+        (dashboard / "index.html").write_text("fixture")
+        link = self.root / "worker-link"
+        link.symlink_to(worker)
+        with self.assertRaisesRegex(ValueError, "not regular"):
+            bundle.write_bundle(self.archive, link, dashboard, {})
+        (dashboard / "alias.js").symlink_to(worker)
+        with self.assertRaisesRegex(ValueError, "regular files"):
+            bundle.write_bundle(self.archive, worker, dashboard, {})
+        (dashboard / "alias.js").unlink()
+        self.archive.write_bytes(b"existing")
+        with self.assertRaises(FileExistsError):
+            bundle.write_bundle(self.archive, worker, dashboard, {})
+        self.assertEqual(self.archive.read_bytes(), b"existing")
 
     def test_local_candidate_cannot_enter_ordinary_unpack(self):
         tag = "v2.0.0-beta.1"

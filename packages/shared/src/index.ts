@@ -67,14 +67,3 @@ export function csv(rows:unknown[][]):string {
     return '"'+text.replaceAll('"','""')+'"';
   }).join(',')).join('\r\n')+'\r\n';
 }
-export function estimateUsage(input:{routers:number;sampleInterval:number;uploadInterval:number;rawDays:number;rowBytes:number;viewers:number}) {
-  const effectiveUploadInterval=Math.min(input.uploadInterval,input.sampleInterval*10);
-  const requestsPerDay=Math.ceil(86400/effectiveUploadInterval)*input.routers;
-  const samplesPerDay=Math.ceil(86400/input.sampleInterval);
-  const retainedRowsPerRouter=Math.min(30000,Math.ceil(86400*input.rawDays/input.sampleInterval));
-  return {estimated:true,effectiveUploadInterval,requestsPerDay,requestsPerMonth:requestsPerDay*30,
-    samplesPerDayPerRouter:samplesPerDay,retainedRowsPerRouter,rawCoverageDays:retainedRowsPerRouter*input.sampleInterval/86400,
-    rawDatabaseBytes:retainedRowsPerRouter*input.routers*input.rowBytes,
-    monthlyRawRowBytes:samplesPerDay*input.routers*30*input.rowBytes,
-    realtimeMessagesPerMonth:requestsPerDay*30*input.viewers,workerDailyLimit:100000,databaseLimitBytes:500_000_000,storageLimitBytes:1_000_000_000};
-}
