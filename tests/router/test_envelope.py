@@ -169,11 +169,15 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         """Current-source assertion; never substitute the historical library."""
         self.assertEqual(self.lib, LIB)
         self.assertEqual(self.env['NICX_LIB'], str(LIB))
-        return self._shell(body)
+        return self._shell(body, current=True)
 
-    def _shell(self,body):
+    def _shell(self,body,*,current=False):
         env = self.env.copy()
-        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=env,text=True,capture_output=True)
+        # Current management assertions use only the retained helper and
+        # jshn; historical assertions continue to use their pinned agent.
+        prelude = ('. "$NICX_LIB/common.sh"; . "$NICX_JSHN"; '
+                   if current else '. "$NICX_LIB/agent.sh"; ')
+        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c',prelude+'init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=env,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
@@ -217,8 +221,12 @@ v2_configuration_error
                 self.shell('fixture-only')
             run.assert_not_called()
             self.assertEqual(self.current_shell('fixture-only'), 'current')
-            run.assert_called_once_with('fixture-only')
+            run.assert_called_once_with('fixture-only', current=True)
         self.assertFalse((self.state/'historical-shell-library').exists())
+        self.assertEqual(self.current_shell('printf "%s" "$LIB"'), str(LIB))
+        self.assertEqual(self.current_shell(
+            'if command -v collect_sample >/dev/null 2>&1; then echo unexpected; else echo absent; fi'
+        ).strip(), 'absent')
 
     def test_process_cpu_direct_scan_rank_and_failure_reset(self):
         proc=self.state/'proc';proc.mkdir()
