@@ -67,6 +67,25 @@ class AptCacheTest(unittest.TestCase):
         target.mkdir()
         stale = target / "old_1_amd64.deb"
         stale.write_bytes(b"old")
-        with patch.object(cache, "ARCHIVES", self.root), patch.object(cache, "MAX_BYTES", len(self.payload)-1):
+        second = self.root / "second_1_amd64.deb"
+        second.write_bytes(self.payload)
+        # Both archives are individually valid and fit the cap; only one fits
+        # the aggregate cap. Mock authentication to isolate the budget logic.
+        with patch.object(cache, "ARCHIVES", self.root), \
+             patch.object(cache, "MAX_BYTES", len(self.payload)), \
+             patch.object(cache, "valid_archive", return_value=True) as valid:
             cache.collect(target)
-        self.assertEqual(list(target.iterdir()), [])
+        self.assertEqual([p.name for p in target.iterdir()], [self.path.name])
+        self.assertEqual((target / self.path.name).read_bytes(), self.payload)
+        valid.assert_called_once_with(self.path)
+
+    def test_restore_obeys_aggregate_budget(self):
+        second = self.root / "second_1_amd64.deb"
+        second.write_bytes(self.payload)
+        with patch.object(cache, "MAX_BYTES", len(self.payload)), \
+             patch.object(cache, "valid_archive", return_value=True) as valid, \
+             patch.object(cache.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as command:
+            cache.restore(self.root)
+        valid.assert_called_once_with(self.path)
+        self.assertEqual(command.call_count, 2)
+        self.assertEqual(command.call_args.args[0][-2:], [str(self.path), str(cache.ARCHIVES / self.path.name)])
