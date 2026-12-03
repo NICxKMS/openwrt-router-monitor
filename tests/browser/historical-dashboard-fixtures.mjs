@@ -1,5 +1,5 @@
 // Preserve the pre-retirement dashboard test oracle without shipping V1.
-// Only pinned Git blobs and frozen historical dependencies installed from the local cache are used.
+// Only pinned Git blobs and frozen historical dependencies are used. Local runs are offline by default; CI can explicitly fetch missing registry packages.
 import {readFileSync,mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -43,9 +43,12 @@ try{
  }
  writeFileSync(join(fixture,'pnpm-lock.yaml'),lockfile,{flag:'wx'});
  const app='apps/dashboard';
- // A genuine local workspace with real node_modules. Offline/frozen means a
- // cache miss fails closed rather than changing historical dependency versions.
- const install=spawnSync('pnpm',['install','--offline','--frozen-lockfile','--ignore-scripts'],{cwd:fixture,stdio:'inherit',timeout:120000});
+ // A genuine local workspace with real node_modules. The default remains
+ // offline. On a cold CI runner allow normal registry fetches explicitly;
+ // the historical lock and integrity checks never change.
+ const online=process.env.NICX_HISTORICAL_DEPS_ONLINE;
+ if(online!==undefined&&online!=='0'&&online!=='1')throw new Error('Invalid NICX_HISTORICAL_DEPS_ONLINE setting');
+ const install=spawnSync('pnpm',['install',online==='1'?'--prefer-offline':'--offline','--frozen-lockfile','--ignore-scripts'],{cwd:fixture,stdio:'inherit',timeout:120000});
  if(install.error)throw install.error;
  if(install.status!==0)throw new Error('Historical frozen dependency install failed');
  // pnpm may add its own lockfile document header. Verify the project
