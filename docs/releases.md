@@ -174,6 +174,9 @@ public maintenance API or HTTP credential. Production keeps its existing
 Worker scheduler. Preview notifications remain disabled. Do not set up
 a parallel legacy maintenance or notification job.
 
+Generate the non-executing target/job contract with
+`python3 -B scripts/preview-config.py --maintenance-plan`. It is a plan,
+not authenticated provider evidence or authorization to schedule a job.
 The operator must independently confirm the Beta project URL/ref, selected
 V2 schema/catalog, database role and active jobs before provisioning. In the
 separately approved provider window, enable pg_cron only if missing, use a
