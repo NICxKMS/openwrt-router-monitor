@@ -40,6 +40,38 @@ static bool authorize(void *arg,uint32_t *allowed){
     if((current.private_allowed&NV_LOG_MASK)!=NV_LOG_MASK)nv_log_reader_stop(&d->logs);
     *allowed=current.private_allowed;return true;
 }
+#ifdef NV_DAEMON_FIXTURE
+/* Exercise the real authorization callback, including an opt-out observed
+ * between reader ticks. These directories contain only committed fixture UCI. */
+bool nv_daemon_fixture_consent(const char *allowed_path,const char *withdrawn_path){
+    struct nv_daemon_paths paths={.config=allowed_path};
+    struct daemon_state d={.paths=&paths};
+    struct nv_local_settings cfg;
+    if(!nv_load_settings(allowed_path,&cfg))return false;
+    memcpy(d.scope.origin,cfg.origin,sizeof d.scope.origin);
+    memcpy(d.scope.spool.device,cfg.device,sizeof d.scope.spool.device);
+    nv_log_reader_init(&d.logs);d.logs.enabled=true;
+    struct nv_log_event event;
+    const char message[]="fixture: ordinary event";
+    if(nv_log_parse_event(1,5,false,message,sizeof message-1,&event)!=NV_LOG_SAFE)return false;
+    nv_log_add(&d.logs.buffer,&event,1000,5);
+    uint32_t allowed=0;
+    if(d.logs.buffer.count!=1||!authorize(&d,&allowed)||(allowed&NV_LOG_MASK)!=NV_LOG_MASK||
+       !d.logs.enabled||d.logs.buffer.count!=1)return false;
+    // Uninterrupted consent leaves the reader's pending group unchanged.
+    if(!authorize(&d,&allowed)||d.logs.buffer.count!=1||!d.logs.enabled)return false;
+    paths.config=withdrawn_path;
+    if(!authorize(&d,&allowed)||(allowed&NV_LOG_MASK)||d.logs.enabled||d.logs.buffer.count)return false;
+    // Consent is restored and reloaded before the next reader tick.
+    paths.config=allowed_path;
+    if(!authorize(&d,&allowed)||(allowed&NV_LOG_MASK)!=NV_LOG_MASK||d.logs.buffer.count)return false;
+    d.logs.enabled=true;
+    if(nv_log_parse_event(2,5,false,message,sizeof message-1,&event)!=NV_LOG_SAFE)return false;
+    nv_log_add(&d.logs.buffer,&event,2000,5);
+    bool ok=d.logs.buffer.count==1&&d.logs.buffer.rows[0].count==1;
+    nv_log_reader_stop(&d.logs);return ok;
+}
+#endif
 static void settled(void *arg){
     struct daemon_state *d=arg;
     if(d->driver.loop.running&&!nv_loop_kick(&d->driver.loop)){

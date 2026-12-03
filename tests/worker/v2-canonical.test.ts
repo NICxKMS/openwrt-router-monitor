@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {canonicalizeV2Batch} from '../../apps/worker/src/v2-canonical';
 import {canonicalOracle} from './v2-canonical-oracle';
-import {canonicalFixtures} from './v2-canonical-fixtures';
+import {canonicalFixtures,envelope} from './v2-canonical-fixtures';
 import {jsonStorageBytes,MAX_BODY_BYTES} from '../../packages/shared/src/index';
 const evaluate=(f:(v:unknown)=>unknown,v:unknown)=>{try{return {accepted:true,result:f(v)}}catch{return {accepted:false}}};
 describe('V2 canonicalization differential',()=>{
@@ -65,4 +65,13 @@ it('matches the old two-pass generic detail redaction including forbidden and co
  let nested:Record<string,unknown>={value:'secret=x'};for(let i=0;i<10;i++)nested={nested};cases.push(nested);
  for(const item of fixtures.rich.items)if(item.detail)cases.push(item.detail);
  for(const detail of cases)expect(sanitizeCollectorDetail('wifi',detail)).toEqual(sanitizeJson(oldKeys(detail)));
+});
+
+it('preserves a dotted APK version with a hash suffix in typed package metadata',()=>{
+ const pkg='dnsmasq-full-1.2.3.4~abcd-r1';
+ const body=envelope([{seq:1,source_ms:10000,policy_revision:1,observed_at:null,status:'valid',stream:'structural',interval_start_ms:null,
+  detail:{kind:'package_dependencies',payload:{package_dependencies:[{package:pkg,running_dependencies:[],resolved_package_count:0,unresolved_references:0,limited:false}],package_dependency_omitted:0}}}]);
+ const actual=canonicalizeV2Batch(body);
+ expect(actual).toEqual(canonicalOracle(body));
+ expect(actual.items[0].detail).toEqual(body.items[0].detail);
 });

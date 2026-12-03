@@ -155,10 +155,8 @@ enum nv_qparse nv_qdisc_parse(const void *attrs,size_t len,const char *name,uint
     bool cake=kind.len==5&&!memcmp(kind.data,"cake",5),fq=kind.len==9&&!memcmp(kind.data,"fq_codel",9);
     if(!cake&&!fq)return NV_QPARSE_IGNORE;
     if(!stats.data)return NV_QPARSE_INVALID;
-    if(!nv_route_name(name,16))return NV_QPARSE_OMITTED;
     struct nv_qdisc_row r={.kind=cake?NV_QDISC_CAKE:NV_QDISC_FQ_CODEL,.handle=TC_H_MAJ(handle)>>16,
         .parent=parent,.attachment=parent==TC_H_ROOT?NV_ATTACH_ROOT:parent?NV_ATTACH_PARENT:NV_ATTACH_UNKNOWN};
-    memcpy(r.name,name,strlen(name)+1);
     if(!statistics(stats,&r,&app))return NV_QPARSE_INVALID;
     if(cake){
         if(opts.data&&!cake_options(opts,&r))return NV_QPARSE_INVALID;
@@ -166,10 +164,23 @@ enum nv_qparse nv_qdisc_parse(const void *attrs,size_t len,const char *name,uint
     }else if(app.data||xstats.data){
         if(!fq_stats(app.data?app:xstats,&r))return NV_QPARSE_INVALID;
     }
+    if(!nv_route_name(name,16))return NV_QPARSE_OMITTED;
+    memcpy(r.name,name,strlen(name)+1);
     *out=r;return NV_QPARSE_ROW;
 }
 static bool same(const struct nv_qdisc_row *a,const struct nv_qdisc_row *b){
     return a->handle==b->handle&&a->kind==b->kind&&a->parent==b->parent&&!strcmp(a->name,b->name);
+}
+bool nv_qdisc_collect_row(struct nv_qdiscs *out,const struct nv_qdisc_row *row){
+    if(!out||!row||out->count>NV_QDISC_MAX||out->tin_count>NV_CAKE_QUEUES)return false;
+    for(unsigned i=0;i<out->count;i++)if(same(&out->row[i],row))return false;
+    if(out->count<NV_QDISC_MAX)out->row[out->count++]=*row;
+    else out->incomplete=true;
+    if(row->tin_count){
+        out->tin_total++;
+        if(out->tin_count<NV_CAKE_QUEUES)out->tin[out->tin_count++]=*row;
+    }
+    return true;
 }
 bool nv_capture_qdiscs(struct nv_qdiscs *out){
     if(!out)return false;
@@ -212,15 +223,7 @@ bool nv_capture_qdiscs(struct nv_qdiscs *out){
             enum nv_qparse r=nv_qdisc_parse(cur+NLMSG_LENGTH(sizeof t),len-NLMSG_LENGTH(sizeof t),name,t.tcm_handle,t.tcm_parent,&row);
             if(r==NV_QPARSE_INVALID)goto done;
             if(r==NV_QPARSE_OMITTED)out->incomplete=true;
-            if(r==NV_QPARSE_ROW){
-                for(unsigned i=0;i<out->count;i++)if(same(&out->row[i],&row))goto done;
-                if(out->count<NV_QDISC_MAX)out->row[out->count++]=row;
-                else out->incomplete=true;
-                if(row.tin_count){
-                    out->tin_total++;
-                    if(out->tin_count<NV_CAKE_QUEUES)out->tin[out->tin_count++]=row;
-                }
-            }
+            if(r==NV_QPARSE_ROW&&!nv_qdisc_collect_row(out,&row))goto done;
             cur+=aligned;left-=aligned;
         }
         if(left)goto done;

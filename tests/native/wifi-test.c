@@ -24,7 +24,36 @@ static void emit(struct nv_wifi *w,const struct nv_wifi *old){
     assert(nv_wire_wifi(&m,w,old,b,sizeof b,&n));
     assert(fwrite(b,1,n,stdout)==n&&putchar('\n')!=EOF);
 }
+static void interface_fixtures(void){
+    struct nv_wifi w={.interfaces_complete=true};
+    struct fixture ap={0},p2p={0},partial={0},reg={0};
+    uint32_t index=4,type=NL80211_IFTYPE_AP,freq=5180;
+    attr(&ap,NL80211_ATTR_IFINDEX,&index,4);
+    attr(&ap,NL80211_ATTR_IFNAME,"phy0-ap0",9);
+    attr(&ap,NL80211_ATTR_IFTYPE,&type,4);
+    attr(&ap,NL80211_ATTR_WIPHY_FREQ,&freq,4);
+    type=NL80211_IFTYPE_P2P_DEVICE;
+    attr(&p2p,NL80211_ATTR_IFTYPE,&type,4);
+    assert(nv_wifi_parse_interface(p2p.b,p2p.n,&w)&&w.radios==0);
+    assert(nv_wifi_parse_interface(ap.b,ap.n,&w)&&w.radios==1&&w.interfaces_complete);
+    assert(nv_wifi_parse_interface(p2p.b,p2p.n,&w)&&w.radios==1&&w.radio[0].index==4);
+    attr(&partial,NL80211_ATTR_IFINDEX,&index,4);
+    assert(!nv_wifi_parse_interface(partial.b,partial.n,&w)&&w.radios==1);
+    char country[3]={0};
+    attr(&reg,NL80211_ATTR_REG_ALPHA2,"IN",3);
+    assert(nv_wifi_parse_country(reg.b,reg.n,country)&&!strcmp(country,"IN"));
+    memset(country,0,sizeof country);reg=(struct fixture){0};
+    attr(&reg,NL80211_ATTR_REG_ALPHA2,"00",3);
+    assert(nv_wifi_parse_country(reg.b,reg.n,country)&&!country[0]);
+    reg=(struct fixture){0};attr(&reg,NL80211_ATTR_REG_ALPHA2,"IN",2);
+    assert(nv_wifi_parse_country(reg.b,reg.n,country)&&!country[0]);
+    struct nv_wifi_radio *r=&w.radio[0];
+    r->survey_frequency=5180;assert(nv_wifi_survey_matches(r));
+    r->survey_frequency=5200;assert(!nv_wifi_survey_matches(r));
+    r->frequency=0;assert(!nv_wifi_survey_matches(r));
+}
 int main(void){
+    interface_fixtures();
     char salt[65];memset(salt,'a',64);salt[64]=0;
     unsigned char mac[]={2,0,0,0,0,1},got[6];
     char id[33];assert(nv_wifi_client_id(salt,mac,id));

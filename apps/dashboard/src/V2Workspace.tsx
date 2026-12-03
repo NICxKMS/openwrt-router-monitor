@@ -232,6 +232,13 @@ export default function V2Workspace({session}:{session:Session}){
  const [credentialLock,setCredentialLock]=useState<string|null>(null);
  const credentialsLocked=credentialLock!==null;
  const selected=devices.data?.find(d=>d.id===(credentialLock??selection))??devices.data?.[0],id=credentialLock??selected?.id??'';
+ // Persist the displayed identity, not its position in a name-sorted response.
+ // The functional update preserves a user selection made after this render.
+ useEffect(()=>{
+  if(!devices.isCurrent||!devices.data||credentialsLocked)return;
+  const list=devices.data;
+  setSelection(previous=>list.some(d=>d.id===previous)?previous:(list[0]?.id??''));
+ },[devices.isCurrent,devices.data,credentialsLocked]);
  const pages=['Overview','History','Logs','Usage','Diagnostics','Alerts','Settings'];
  const activePage=id?page:'Settings';
  const [theme,setTheme]=useState<'light'|'dark'>(()=>readPreference<string>('theme','dark')==='light'?'light':'dark');

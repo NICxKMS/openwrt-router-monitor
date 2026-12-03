@@ -144,7 +144,7 @@ node --import tsx "$tests/inventory-validate.mts" < "$out/inventory.jsonl"
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
 bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
 scope_sources=("$src/scope.c" "$src/credential.c" "$src/clock.c" "$src/core.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$tests/scope-test.c")
-host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${scope_sources[@]}" "${json_libs[@]}" -lm -o "$out/scope"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${scope_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=nv_boot_ms -o "$out/scope"
 "$out/scope"
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
@@ -260,11 +260,11 @@ if [[ ${1:-} == --target ]]; then
   cmp "$out/inventory.jsonl" "$out/inventory-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${upload_sources[@]}" -lubox -ljson-c -lm -o "$out/upload-target"
   bash "$tests/http-fixture.sh" target "$out/upload-target" "$out/http-helper-target" upload
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${scope_sources[@]}" -ljson-c -lm -o "$out/scope-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${scope_sources[@]}" -ljson-c -lm -Wl,--wrap=nv_boot_ms -o "$out/scope-target"
   "${em[@]}" "$out/scope-target"
   daemon_sources=("$src/event.c" "$src/log-reader.c" "$src/inventory.c" "$src/daemon.c" "$src/scope.c" "$src/config.c" "$src/driver.c" "$src/structural.c" "$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/child.c" "$src/health.c" "$src/governor.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/qdisc.c" "$src/loop.c")
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$src/daemon-main.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_DAEMON_FIXTURE "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'

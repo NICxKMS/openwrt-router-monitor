@@ -53,6 +53,12 @@ def launch():
 p = None
 try:
     config()
+    allowed=root/"consent-allowed";withdrawn=root/"consent-withdrawn"
+    allowed.mkdir();withdrawn.mkdir()
+    snapshot=(root/"config"/"nicx-telemetry").read_text()
+    (allowed/"nicx-telemetry").write_text(snapshot.replace("option logs_enabled '0'","option logs_enabled '1'"))
+    (withdrawn/"nicx-telemetry").write_text(snapshot)
+    subprocess.run([*sys.argv[1:],"consent",str(allowed),str(withdrawn)],check=True,timeout=5)
     p = launch()
     s = wait_for(p, lambda x: x["running"] and x["policy_revision"] == 1)
     producer = s["producer_id"]

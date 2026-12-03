@@ -3,6 +3,7 @@
 #include "service-roots.h"
 #include "routing.h"
 #include "services.h"
+#include "clock.h"
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <assert.h>
@@ -10,6 +11,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 
 static unsigned calls,role_calls[3];
 static bool slow;
@@ -104,6 +109,27 @@ int main(int argc,char **argv){
     assert(svc.flag[2]==NV_SERVICE_MISSING&&svc.adblock==NV_ADBLOCK_TRANSITION&&svc.flag[10]==NV_SERVICE_UNKNOWN);
     assert(nv_capture_services("/no-fixture-service-bus",net,&svc)&&!svc.query_ok&&svc.flag[0]==NV_SERVICE_UNKNOWN&&svc.flag[1]==NV_SERVICE_UNKNOWN);
     puts("PASS native private procd service states, missing/stopped/unknown and transition");
+    // Disposable local bus fixture: a listening socket whose test peer
+    // deliberately supplies no response. No running router bus is touched.
+    struct sockaddr_un addr={.sun_family=AF_UNIX};
+    int z=snprintf(addr.sun_path,sizeof addr.sun_path,"%s.stall",argv[2]);
+    assert(z>0&&(size_t)z<sizeof addr.sun_path);
+    int listener=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    assert(listener>=0&&!bind(listener,(struct sockaddr *)&addr,sizeof addr)&&!listen(listener,4));
+    uint64_t start,finish;
+    assert(nv_boot_ms(&start));
+    assert(nv_capture_routing(addr.sun_path,net,net,&r)&&!r.route_ok&&r.link_ok&&r.link_total==1);
+    assert(nv_boot_ms(&finish)&&finish>=start+1500&&finish<start+4500);
+    int peer=accept(listener,NULL,NULL);assert(peer>=0&&!close(peer));
+    assert(waitpid(-1,NULL,WNOHANG)==-1&&errno==ECHILD);
+    assert(nv_boot_ms(&start));
+    assert(nv_capture_services(addr.sun_path,net,&svc)&&!svc.query_ok&&svc.flag[0]==NV_SERVICE_UNKNOWN&&svc.flag[1]==NV_SERVICE_UNKNOWN);
+    assert(svc.firewall==NV_NFT_UNKNOWN&&svc.flag[9]==NV_SERVICE_UNKNOWN);
+    assert(nv_boot_ms(&finish)&&finish>=start+1500&&finish<start+4500);
+    peer=accept(listener,NULL,NULL);assert(peer>=0&&!close(peer));
+    assert(waitpid(-1,NULL,WNOHANG)==-1&&errno==ECHILD);
+    assert(!close(listener)&&!unlink(addr.sun_path));
+    puts("PASS stalled private bus deadline, worker reaping and independent link/firewall sources");
     assert(!close(net));
     puts("PASS private procd service roots, real proc fixture and RSS-only capture");
     puts("PASS native ubus double-sweep mapping change, missing LAN, surviving exact USB counters");

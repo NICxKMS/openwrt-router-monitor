@@ -29,6 +29,18 @@ static void parsers(void){
     assert(nv_dns_reply(reply,NV_DNS_QUERY+sizeof answer-1,1234)==NV_DNS_UNKNOWN);
     reply[NV_DNS_QUERY+1]=29;assert(nv_dns_reply(reply,NV_DNS_QUERY+sizeof answer,1234)==NV_DNS_UNKNOWN);
     reply[7]=0;reply[3]=0x83;assert(nv_dns_reply(reply,NV_DNS_QUERY,1234)==NV_DNS_FAILED);
+    // An ordinary alias response must resolve the actual question.
+    unsigned char aliases[128]={0};nv_dns_query(aliases,1234);
+    aliases[2]=0x81;aliases[3]=0x80;aliases[7]=2;
+    const unsigned char cname[]={0xc0,0x0c,0,5,0,1,0,0,0,1,0,8,5,'a','l','i','a','s',0xc0,0x14};
+    const unsigned char target[]={5,'a','l','i','a','s',0xc0,0x14,0,1,0,1,0,0,0,1,0,4,192,0,2,10};
+    memcpy(aliases+NV_DNS_QUERY,cname,sizeof cname);
+    memcpy(aliases+NV_DNS_QUERY+sizeof cname,target,sizeof target);
+    assert(nv_dns_reply(aliases,NV_DNS_QUERY+sizeof cname+sizeof target,1234)==NV_DNS_OK);
+    aliases[7]=1;
+    memcpy(aliases+NV_DNS_QUERY,target,sizeof target);
+    assert(nv_dns_reply(aliases,NV_DNS_QUERY+sizeof target,1234)==NV_DNS_FAILED);
+
 }
 int main(void){
     parsers();

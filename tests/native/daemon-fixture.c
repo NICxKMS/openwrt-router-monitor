@@ -2,9 +2,15 @@
 #include "daemon.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 
 int main(int argc,char **argv){
+    if(argc==4&&!strcmp(argv[1],"consent")){
+        assert(nv_daemon_fixture_consent(argv[2],argv[3]));
+        puts("PASS daemon authorization callback withdraws buffered logs before re-enable and retains uninterrupted consent");
+        return 0;
+    }
     assert(argc==2);
     umask(077);
     char config[512],state[512],credentials[512],proc[512];

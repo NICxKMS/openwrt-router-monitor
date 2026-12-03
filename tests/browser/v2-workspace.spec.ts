@@ -768,3 +768,58 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  expect(liveReads).toBe(afterManual+5);
  expect(errors).toEqual([]);
 });
+
+test('router renames preserve initial selection and do not undo a later selection',async({page})=>{
+ const owner='00000000-0000-4000-8000-000000000001',a='10000000-0000-4000-8000-000000000001',b='10000000-0000-4000-8000-000000000002';
+ const now=new Date().toISOString();
+ const user={id:owner,aud:'authenticated',role:'authenticated',email:'fixture@example.test',app_metadata:{provider:'email'},user_metadata:{},created_at:now};
+ const token=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',Buffer.from(JSON.stringify({sub:owner,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600,iat:Math.floor(Date.now()/1000)})).toString('base64url'),'fixture-signature'].join('.');
+ const devices=[{id:a,name:'Alpha'},{id:b,name:'Beta'}];
+ let hold:Promise<void>|null=null,release=()=>{},renames=0,reads=0;
+ await page.route('https://fixture.supabase.co/**',async route=>{
+  const p=new URL(route.request().url()).pathname;
+  let data:unknown=[];
+  if(p.endsWith('/token'))data={access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:3600,user};
+  else if(p.endsWith('/user'))data=user;
+  else if(p.endsWith('/devices')){reads++;data=[...devices].sort((x,y)=>x.name.localeCompare(y.name));}
+  else if(p.endsWith('/rpc/owner_overview'))data={device_id:route.request().postDataJSON().p_device,observed_at:now,heartbeat_ms:60000,live:null,cadence:null,maintenance:{status:'never_run',last_run_at:null,gap_started_at:null,gap_detected_at:null}};
+  await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
+ });
+ await page.route('**/api/v2/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  let data:unknown={daily_used:0,daily_limit:64,lifetime_used:1,lifetime_limit:32768,next_day_at:now,storage_status:'available',revoked:false,revision:'1'};
+  if(path.endsWith('/name')){
+   const row=devices.find(d=>path.endsWith('/'+d.id+'/name'))!;
+   const body=request.postDataJSON();expect(body.expected).toBe(row.name);
+   renames++;if(hold)await hold;
+   row.name=body.name;data={device_id:row.id,name:row.name};
+  }
+  await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
+ });
+ await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
+ await page.goto('/');
+ await page.getByLabel('Email address').fill('fixture@example.test');
+ await page.getByLabel('Password',{exact:true}).fill('fixture-password');
+ await page.getByRole('button',{name:/sign in/i}).click();
+ const router=page.getByRole('combobox',{name:'Router',exact:true});
+ await expect(router).toHaveValue(a);
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ async function rename(name:string){
+  await page.getByRole('button',{name:'Rename router',exact:true}).click();
+  await page.getByLabel('Router name',{exact:true}).fill(name);
+  await page.getByRole('button',{name:'Save router name',exact:true}).click();
+ }
+ await rename('Zulu');
+ await expect(router).toContainText('Zulu');
+ await expect(router).toHaveValue(a);
+ await expect(router.locator('option').first()).toHaveAttribute('value',b);
+ hold=new Promise<void>(resolve=>{release=resolve;});
+ await rename('Aaron');
+ await expect.poll(()=>renames).toBe(2);
+ await router.selectOption(b);
+ const previousReads=reads;
+ release();hold=null;
+ await expect.poll(()=>reads).toBeGreaterThan(previousReads);
+ await expect(router).toContainText('Aaron');
+ await expect(router).toHaveValue(b);
+});

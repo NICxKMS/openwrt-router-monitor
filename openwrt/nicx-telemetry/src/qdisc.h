@@ -30,5 +30,6 @@ struct nv_qdiscs {
 };
 enum nv_qparse {NV_QPARSE_IGNORE,NV_QPARSE_ROW,NV_QPARSE_INVALID,NV_QPARSE_OMITTED};
 enum nv_qparse nv_qdisc_parse(const void *attrs,size_t len,const char *name,uint32_t handle,uint32_t parent,struct nv_qdisc_row *out);
+bool nv_qdisc_collect_row(struct nv_qdiscs *out,const struct nv_qdisc_row *row);
 bool nv_capture_qdiscs(struct nv_qdiscs *out);
 #endif

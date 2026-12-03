@@ -65,7 +65,7 @@ const taskName=z.string().regex(/^[A-Za-z0-9_.:+@-]{1,80}$/).refine(v=>redact(v)
 // with an explicit release suffix in these exact metadata fields.
 const packageName=z.string().regex(/^[A-Za-z0-9_.:+@~-]{1,160}$/).refine(v=>{
  if(redact(v)===v)return true;
- const match=/^([A-Za-z0-9][A-Za-z0-9_.+-]*)-([0-9]+(?:\.[0-9]+){3,}-r[0-9]+)$/.exec(v);
+ const match=/^([A-Za-z0-9][A-Za-z0-9_.+-]*)-([0-9]+(?:\.[0-9]+){3,}(?:[a-z])?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:~[a-fA-F0-9]+)?-r[0-9]+)$/.exec(v);
  return !!match&&redact(match[1])===match[1]&&redact(v,false)===v;
 });
 const counter=uint.nullable();
