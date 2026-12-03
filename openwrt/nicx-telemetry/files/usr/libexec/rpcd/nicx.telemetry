@@ -176,7 +176,12 @@ native_scope_allows_binding() {
 # predecessor while that config can still roll back.
 native_binding_rollback_clear() {
     local snapshot="${NICX_RPCD_SNAPSHOT_DIR:-/var/run/rpcd/snapshot-files}/nicx-telemetry"
-    [ ! -e "$snapshot" ] && [ ! -L "$snapshot" ]
+    # rpcd's UCI apply and get run synchronously in the same event loop
+    # (OpenWrt rpcd 469d7852). After committing the binding, a successful
+    # read also fences an apply that began before the commit but has not
+    # finished writing its snapshot. Fail closed if rpcd cannot answer.
+    timeout 3 ubus -t 2 call uci get '{"config":"nicx-telemetry","section":"main","option":"device_id"}' >/dev/null 2>&1 &&
+        [ ! -e "$snapshot" ] && [ ! -L "$snapshot" ]
 }
 native_binding_preflight() {
     retire_scope=0

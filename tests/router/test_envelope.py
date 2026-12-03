@@ -1829,6 +1829,32 @@ print('200',end='')
         (self.state/'uci.json').write_text(snapshot.read_text())
         snapshot.unlink()
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        # Model the completion of a queued rpcd apply at the synchronous
+        # read barrier; retirement must wait for the backend to settle.
+        self.write_tool('ubus', '''#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['NICX_STATE'])
+settings=json.loads((root/'uci.json').read_text())
+assert sys.argv[1:6]==['-t','2','call','uci','get']
+assert json.loads(sys.argv[6])==dict(config='nicx-telemetry',section='main',option='device_id')
+if os.environ.get('NICX_TEST_RPCD_BUSY')=='1' and settings['device_id']=='11111111-1111-4111-8111-111111111111':
+    (root/'snapshot-files/nicx-telemetry').write_text((root/'prior-config').read_text())
+if os.environ.get('NICX_TEST_RPCD_BUSY')=='fail':
+    sys.exit(1)
+print(json.dumps({'value':settings['device_id']}))
+''')
+        (self.state/'prior-config').write_text(json.dumps(prior))
+        self.env['NICX_TEST_RPCD_BUSY']='fail'
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),conflict)
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.env['NICX_TEST_RPCD_BUSY']='1'
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),
+                         {'ok':False,'error':'v2_binding_recovery_required'})
+        self.env.pop('NICX_TEST_RPCD_BUSY')
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertTrue(snapshot.exists())
+        (self.state/'uci.json').write_text(snapshot.read_text());snapshot.unlink()
         # A killed recovery after committing config, before retiring scope,
         # must preserve predecessor bytes and remain explicitly recoverable.
         self.env['NICX_UCI_FAULT']='kill_after_commit'
