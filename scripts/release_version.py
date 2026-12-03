@@ -3,9 +3,10 @@ from dataclasses import dataclass
 import re
 from typing import Optional
 
-NUMBER = r"(?:0|[1-9][0-9]*)"
-APK_VERSION = re.compile(rf"({NUMBER})\.({NUMBER})\.({NUMBER})(?:(?:_(alpha)({NUMBER}))|(?:_(beta)([1-9][0-9]*)))?-r([1-9][0-9]*|0)")
-TAG = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-(alpha|beta)\.([1-9][0-9]*))?")
+NUMBER = r"(?:0|[1-9][0-9]{0,8})"
+POSITIVE = r"[1-9][0-9]{0,8}"
+APK_VERSION = re.compile(rf"({NUMBER})\.({NUMBER})\.({NUMBER})(?:(?:_(alpha)({NUMBER}))|(?:_(beta)({POSITIVE})))?-r({NUMBER})")
+TAG = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-(alpha|beta)\.({POSITIVE}))?")
 
 
 @dataclass(frozen=True)
@@ -35,14 +36,14 @@ class ReleaseVersion:
             raise ValueError("Official release blocked: only the initial V2 Beta is in scope")
 
     def compatible_with_apk(self, installed: str) -> bool:
-        """Both directions of PATCH compatibility; beta suffix and APK revision are independent."""
+        """PATCH compatibility within the same V2 environment and supported APK revision."""
         match = APK_VERSION.fullmatch(installed) if isinstance(installed, str) else None
         if match is None or f"{match[1]}.{match[2]}" != self.series:
             return False
         # Historical V1 compatibility fixtures retain their original semantics.
         # Native V2 inventory must never qualify a package for the other environment.
         installed_environment = "beta" if match[4] or match[6] else "production"
-        return self.version.split(".", 1)[0] != "2" or installed_environment == self.environment
+        return self.version.split(".", 1)[0] != "2" or (match[8] == "1" and installed_environment == self.environment)
 
     @property
     def channel(self) -> str:

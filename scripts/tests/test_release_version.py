@@ -114,7 +114,7 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertLess(prepare.index("release_trust.py --check-public-key"),prepare.index("sh scripts/build-monitor-apks.sh"))
         self.assertLess(prepare.index("release-deploy.py --prepared"),prepare.index("gh release create"))
 
-    def test_rejects_versions_outside_the_two_channels(self):
+    def test_rejects_noncanonical_versions(self):
         for tag in ("1.2.3", "v01.2.3", "v1.2.3-beta.0", "v1.2.3-beta.01",
                     "v1.2.3-rc.1", "v1.2.3+r1", "v1.2.3\n"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
@@ -149,10 +149,12 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.assertEqual(version.compatible_with_apk("2.0.0_alpha0-r1"), env == "beta")
                 self.assertEqual(version.compatible_with_apk("2.0.1_beta2-r1"), env == "beta")
                 self.assertEqual(version.compatible_with_apk("2.0.0-r1"), env == "production")
+                self.assertFalse(version.compatible_with_apk("2.0.0_beta1-r2"))
+                self.assertFalse(version.compatible_with_apk("2.0.0_beta1000000000-r1"))
                 if channel != "beta":
                     with self.assertRaisesRegex(ValueError, "Official release blocked"):
                         version.require_official_release()
-        for tag in ("v2.0.0-alpha.0", "v2.0.0-alpha.01", "v2.0.0-ALPHA.1"):
+        for tag in ("v2.0.0-alpha.0", "v2.0.0-alpha.01", "v2.0.0-ALPHA.1", "v2.0.1000000000", "v2.0.0-beta.1000000000"):
             with self.assertRaises(ValueError):
                 ReleaseVersion.parse(tag)
 
