@@ -193,12 +193,18 @@ installation occur during preparation.
 - Before activation, freeze legacy producers and reconcile all outstanding
   legacy storage deletion and notification queues, object references and
   obligations through the authorized cutover procedure. Verify the queues
-  have no unresolved pending or in-flight obligations. Record an explicit
-  disposition for obsolete notifications rather than replaying them into V2.
-  Preserve evidence that pending obligations were fulfilled or explicitly
-  resolved; do not discard unresolved records or re-enable a legacy
-  consumer. Verify that no V1 producer, ingestion endpoint or maintenance
-  trigger remains active. Unresolved obligations block activation.
+  have no unresolved pending or in-flight obligations. For the deployed V1
+  lineage, the offline frozen-source gate refuses undelivered notifications
+  with fewer than eight attempts or any active lease at the frozen timestamp.
+  Record owner-approved dispositions before proceeding, regardless of device
+  revocation or later retry eligibility. Preserve terminal notification history
+  and queue counts/fingerprints in the full private rollback backup; do not
+  replay obsolete notifications into V2. Retire legacy notification writers and
+  senders as well as ingestion and maintenance, and preserve evidence that
+  pending obligations were fulfilled or explicitly resolved. Do not discard
+  unresolved records or re-enable a legacy consumer. Verify that no V1 producer,
+  ingestion endpoint or maintenance trigger remains active. Unresolved
+  obligations block activation.
 - Verify a new V2 boot/counter baseline, explicit cutover gap and actual
   accepted telemetry for the original device under the approved activation
   procedure. Keep imported history distinct from new observations. Record
