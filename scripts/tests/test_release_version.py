@@ -25,6 +25,24 @@ class ReleaseVersionTests(unittest.TestCase):
                 ReleaseVersion.parse(tag).require_legacy_web_release()
         self.assertEqual(ReleaseVersion.parse("v2.0.0-beta.1").apk_version, "2.0.0_beta1-r1")
 
+    def test_native_package_identity_and_buildroot_defaults(self):
+        root = Path(__file__).resolve().parents[2]
+        for tag in ("v1.1.2", "v1.1.2-beta.4", "v3.0.0-beta.1"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "require a V2"):
+                ReleaseVersion.parse(tag).require_native_package_release()
+        for tag in ("v2.0.0-beta.1", "v2.1.3"):
+            ReleaseVersion.parse(tag).require_native_package_release()
+        for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+            recipe = (root / "openwrt" / name / "Makefile").read_text()
+            self.assertIn("PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_beta1)", recipe)
+            self.assertIn("PKG_RELEASE:=1", recipe)
+        helper = root / "scripts/build-monitor-apks.sh"
+        check = subprocess.run(["sh", str(helper), "/missing-sdk-for-test", "v1.1.2", "/unused-output"],
+                               capture_output=True, text=True, check=False)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("Native V2 packages require a V2 release tag", check.stderr)
+        self.assertNotIn("missing-sdk-for-test", check.stderr)
+
     def test_official_release_blocks_both_protocols_and_channels(self):
         root = Path(__file__).resolve().parents[2]
         for tag in ("v1.1.5", "v1.1.5-beta.2", "v2.0.0", "v2.0.0-beta.1", "v3.0.0"):

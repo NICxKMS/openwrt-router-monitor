@@ -1,7 +1,7 @@
 name: Router monitor
 on:
   push:
-    branches: [main]
+    branches: [main, beta-integration/v2]
   pull_request:
 concurrency:
   group: nicx-monitor-${{ github.workflow }}-${{ github.ref }}
@@ -40,6 +40,8 @@ jobs:
         run: pnpm typecheck
       - name: Pinned historical Worker and shared regression oracles
         run: pnpm test:historical:worker
+      - name: Pinned historical dashboard regression oracle
+        run: pnpm test:historical:dashboard
       - name: V2 embedded database tests
         run: pnpm test:database
       - name: Prepare router test tools

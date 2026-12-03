@@ -4,11 +4,11 @@
 set -eu
 [ "$#" -eq 3 ] || [ "$#" -eq 5 ] || { echo "Usage: $0 PREPARED_SDK vMAJOR.MINOR.PATCH[-beta.N] NEW_OUTPUT_DIRECTORY [SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY]" >&2;exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-sdk=$(CDPATH= cd -- "$1" && pwd -P)
 tag=$2
+version=$(python3 -B "$repo/scripts/release_version.py" --native-package-release "$tag")
+sdk=$(CDPATH= cd -- "$1" && pwd -P)
 [ -z "$(git -C "$repo" status --porcelain --untracked-files=normal)" ] || { echo "Commit source changes before building a traceable candidate." >&2;exit 1; }
 source_commit=$(git -C "$repo" rev-parse HEAD)
-version=$(python3 -B "$repo/scripts/release_version.py" "$tag")
 apk="$sdk/staging_dir/host/bin/apk"
 private_key=$(realpath "${4:-$sdk/private-key.pem}")
 public_key=$(realpath "${5:-$sdk/public-key.pem}")
