@@ -4,7 +4,7 @@ import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/reac
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 const auth=vi.hoisted(()=>({getSession:vi.fn(),onAuthStateChange:vi.fn(),signInWithPassword:vi.fn()}));
 const workspace=vi.hoisted(()=>({loads:0}));
-vi.mock('./AuthenticatedWorkspace',()=>{workspace.loads++;return {default:()=> <div>Authenticated workspace fixture</div>};});
+vi.mock('./V2Workspace',()=>{workspace.loads++;return {default:()=> <div>Authenticated workspace fixture</div>};});
 vi.mock('./lib/client',()=>({configured:true,apiUrl:'',db:{auth},ownerApi:vi.fn()}));
 import App from './App';
 import {PageBoundary} from './components/PageBoundary';
