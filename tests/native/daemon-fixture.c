@@ -67,7 +67,7 @@ static int fixture_capture(int argc,char **argv){
         for(unsigned i=0;i<NV_CGROUP_ROWS;i++){
             struct nv_cgroup_row *m=&r->cgroups.row[i];
             (void)snprintf(m->name,sizeof m->name,"fixture-service-%03u-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",i);
-            m->source_ms=r->memory.source_ms;m->dev=1;m->ino=i+1;m->state=NV_CG_ACTIVE;
+            m->source_ms=m->cpu_ms=r->memory.source_ms;m->dev=1;m->ino=i+1;m->state=NV_CG_ACTIVE;
             m->present=(1u<<NV_CGROUP_FIELDS)-1;m->verified=2;m->memory_instances=2;
             for(unsigned j=0;j<NV_CGROUP_FIELDS;j++)m->v[j]=NV_JSON_INT_MAX;
         }
@@ -90,7 +90,8 @@ static int seed(const char *root){
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){policy[i]=nv_default(i+1);policy[i].enabled=i==1;}
     policy[1].sample_s=5;
     struct nv_scope scope;uint64_t now;
-    assert(nv_boot_ms(&now)&&now>700000); /* saturation uses the fixture-only boot clock */
+    assert(!setenv("NICX_FIXTURE_BOOT_OFFSET","1",1));
+    assert(nv_boot_ms(&now)&&now>700000); /* fixture clock, never host age */
     uint64_t first=(now-650000)/5000*5000;
     assert(nv_scope_open(&scope,fd,"https://fixture.invalid","12345678-1234-4123-8123-123456789abc",
         "11111111-1111-4111-8111-111111111111",policy,first));

@@ -363,6 +363,12 @@ if [[ ${1:-} == --target ]]; then
   daemon_sources=("$src/qualcomm.c" "$src/diagnostic.c" "$src/event.c" "$src/log-reader.c" "$src/inventory.c" "$src/daemon.c" "$src/scope.c" "$src/config.c" "$src/driver.c" "$src/structural.c" "$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/child.c" "$src/health.c" "$src/governor.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/loop.c")
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$src/daemon-main.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_DAEMON_FIXTURE "${daemon_sources[@]}" "$tests/daemon-fixture.c" "${fixture_clock[@]}" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
+  # Exercise seed creation even when the host has just booted.
+  seed_root=$(mktemp -d /dev/shm/nicx-seed.XXXXXX)
+  if ! timeout 15 "${em[@]}" "$out/daemon-fixture-target" --seed "$seed_root"; then
+    rm -rf -- "$seed_root"; exit 1
+  fi
+  rm -rf -- "$seed_root"
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   python3 "$tests/daemon-online-fixture.py" "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
   python3 "$tests/daemon-online-fixture.py" --rotate "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"

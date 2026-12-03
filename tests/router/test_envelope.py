@@ -1509,6 +1509,9 @@ elif args[2]=='commit':
         import signal
         os.kill(os.getppid(),signal.SIGKILL)
         sys.exit(1)
+    if fault=='snapshot_on_commit':
+        snapshot=Path(os.environ['NICX_RPCD_SNAPSHOT_DIR'])/'nicx-telemetry'
+        snapshot.write_text(json.dumps(settings))
     settings.update(staged);config.write_text(json.dumps(settings))
     if fault=='kill_after_commit':
         import signal
@@ -1811,6 +1814,21 @@ print('200',end='')
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         self.assertEqual((config/'token').read_text().splitlines(),[token,endpoint,new])
         self.assertEqual(self.rpc('recover_v2',{}),conflict)
+        # A rollback snapshot that appears during commit must also fence
+        # retirement. Recovery may continue only after the snapshot clears.
+        self.env['NICX_UCI_FAULT']='snapshot_on_commit'
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),
+                         {'ok':False,'error':'v2_binding_recovery_required'})
+        self.env.pop('NICX_UCI_FAULT')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text())['device_id'],new)
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertEqual((config/'token').read_text().splitlines(),[token,endpoint,new])
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),conflict)
+        # Simulate rpcd restoring its predecessor config before clearing the
+        # snapshot. The retained successor credential permits explicit retry.
+        (self.state/'uci.json').write_text(snapshot.read_text())
+        snapshot.unlink()
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         # A killed recovery after committing config, before retiring scope,
         # must preserve predecessor bytes and remain explicitly recoverable.
         self.env['NICX_UCI_FAULT']='kill_after_commit'
@@ -1890,7 +1908,8 @@ with (root/'agent.lock').open('a') as lock:
     fcntl.flock(lock,fcntl.LOCK_EX)
     def stop(*_):
         settings=json.loads((root/'uci.json').read_text())
-        active=root/'native-v2/active';active.mkdir(mode=0o700,parents=True)
+        ns=root/'native-v2';ns.mkdir(mode=0o700)
+        active=ns/'active';active.mkdir(mode=0o700)
         boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         manifest=active/'scope'
         manifest.write_text('nicx-native-v2\n'+settings['endpoint']+'\n'+settings['device_id']+'\n'+boot+'\n33333333-3333-3333-3333-333333333333\n')
