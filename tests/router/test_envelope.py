@@ -1788,6 +1788,17 @@ print('200',end='')
         (self.state/'uci.json').write_text(json.dumps({**prior,'enabled':'1'}))
         self.assertEqual(self.rpc('bind_v2',confirmed),conflict)
         (self.state/'uci.json').write_text(json.dumps(prior))
+        # A disabled setting may still be the unconfirmed result of an
+        # rpcd apply. Its predecessor snapshot must fence replacement.
+        snapshots=self.state/'snapshot-files';snapshots.mkdir()
+        self.env['NICX_RPCD_SNAPSHOT_DIR']=str(snapshots)
+        snapshot=snapshots/'nicx-telemetry';snapshot.write_text('fixture predecessor enabled=1')
+        original_token=(config/'token').read_bytes()
+        self.assertEqual(self.rpc('bind_v2',confirmed),conflict)
+        self.assertEqual((config/'token').read_bytes(),original_token)
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        snapshot.unlink()
         self.assertFalse((self.state/'check-called').exists())
         self.env['NICX_DENY_BIND']='1'
         self.assertEqual(self.rpc('bind_v2',confirmed),{'ok':False,'error':'v2_binding_verification_failed'})
@@ -1869,29 +1880,45 @@ a=sys.argv[1:]
 Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':True,'protocol_version':2}))
 print('200',end='')
 """)
-        # The preflight and verification see no active journal. Simulate
-        # the old daemon publishing its bound state while UCI is staged.
-        uci=self.bin/'uci'
-        text=uci.read_text()
-        mark="    staged[key]=value;delta.write_text(json.dumps(staged))"
-        assert text.count(mark)==1
-        uci.write_text(text.replace(mark,mark+"""
-    if key=='protocol_version':
-        ns=root/'native-v2';ns.mkdir(mode=0o700)
-        active=ns/'active';active.mkdir(mode=0o700)
+        # A real fixture process owns the agent lock and only publishes
+        # its competing journal in response to the service stop request.
+        agent_code = r"""
+import fcntl,json,os,signal
+from pathlib import Path
+root=Path(os.environ['NICX_STATE'])
+with (root/'agent.lock').open('a') as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    def stop(*_):
+        settings=json.loads((root/'uci.json').read_text())
+        active=root/'native-v2/active';active.mkdir(mode=0o700,parents=True)
         boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         manifest=active/'scope'
-        manifest.write_text('nicx-native-v2\\n'+settings['endpoint']+'\\n'+settings['device_id']+'\\n'+boot+'\\n33333333-3333-3333-3333-333333333333\\n')
+        manifest.write_text('nicx-native-v2\n'+settings['endpoint']+'\n'+settings['device_id']+'\n'+boot+'\n33333333-3333-3333-3333-333333333333\n')
         manifest.chmod(0o600)
         spool=active/'spool';spool.mkdir(mode=0o700)
         (spool/'pending-body').write_bytes(b'old producer bytes')
-"""))
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM,stop)
+    (root/'fake-agent-pid').write_text(str(os.getpid()))
+    while True:signal.pause()
+"""
+        agent=subprocess.Popen(['python3','-c',agent_code],env=self.env)
+        def cleanup():
+            if agent.poll() is None:agent.kill()
+            agent.wait(timeout=5)
+        self.addCleanup(cleanup)
+        deadline=time.monotonic()+5
+        while not (self.state/'fake-agent-pid').exists() and time.monotonic()<deadline:
+            time.sleep(.01)
+        self.assertIsNone(agent.poll())
+        self.assertTrue((self.state/'fake-agent-pid').exists())
         result=self.rpc('bind_v2',{'endpoint':payload['endpoint'],'device_id':device,'token':token})
         self.assertEqual(result,{'ok':False,'error':'v2_active_scope_conflict'})
         self.assertEqual((config/'token').read_text(),'a'*64+'\n')
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         self.assertEqual((self.state/'native-v2/active/spool/pending-body').read_bytes(),b'old producer bytes')
-        self.assertEqual((self.state/'service-calls').read_text().splitlines(),['start'])
+        self.assertEqual(agent.wait(timeout=5),0)
+        self.assertEqual((self.state/'service-calls').read_text().splitlines(),['stop','start'])
         self.assertEqual(list(config.glob('token.*')),[])
 
     def test_v2_binding_sigkill_before_publish_and_on_both_sides_of_config_commit(self):

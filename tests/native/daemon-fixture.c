@@ -54,8 +54,15 @@ static int fixture_capture(int argc,char **argv){
         }
         r->cgroups.attempted=true;r->cgroups.cores=4;r->cgroups.count=NV_CGROUP_ROWS;r->cgroups.discovered=NV_SERVICE_ROOTS;
         for(unsigned i=0;i<4;i++)r->cgroups.cpu[i]=(int32_t)i;
-        // Remain live across a short HTTPS hold; finish within collector deadline.
-        usleep(200000);
+        // Wait for the sampler to observe this live helper during the
+        // actual HTTPS hold. Never use an elapsed sleep as evidence.
+        char ready[512];int n=snprintf(ready,sizeof ready,"%s/https-overlap-ready",argv[2]);
+        assert(n>0&&(size_t)n<sizeof ready);
+        uint64_t start,now;assert(nv_boot_ms(&start));
+        while(access(ready,F_OK)!=0){
+            assert(nv_boot_ms(&now)&&now>=start&&now-start<2500);
+            usleep(10000);
+        }
         assert(nv_boot_ms(&r->memory.source_ms));r->cgroups.source_ms=r->memory.source_ms;
         for(unsigned i=0;i<NV_CGROUP_ROWS;i++){
             struct nv_cgroup_row *m=&r->cgroups.row[i];
@@ -83,7 +90,7 @@ static int seed(const char *root){
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){policy[i]=nv_default(i+1);policy[i].enabled=i==1;}
     policy[1].sample_s=5;
     struct nv_scope scope;uint64_t now;
-    assert(nv_boot_ms(&now)&&now>700000);
+    assert(nv_boot_ms(&now)&&now>700000); /* saturation uses the fixture-only boot clock */
     uint64_t first=(now-650000)/5000*5000;
     assert(nv_scope_open(&scope,fd,"https://fixture.invalid","12345678-1234-4123-8123-123456789abc",
         "11111111-1111-4111-8111-111111111111",policy,first));

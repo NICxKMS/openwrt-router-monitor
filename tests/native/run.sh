@@ -21,8 +21,11 @@ flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wfor
 san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
 source "$tests/host-compile.sh"
+fixture_clock=("$tests/fixture-clock.c" -Wl,--wrap=clock_gettime -Wl,--wrap=timerfd_settime)
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1
+host_cc "${flags[@]}" "${san[@]}" -DNV_FIXTURE_CLOCK_TEST -- "${fixture_clock[@]}" -o "$out/fixture-clock"
+"$out/fixture-clock"
 sh "$tests/procd-fixture.sh" "$repo/openwrt/nicx-telemetry/files/etc/init.d/nicx-telemetry"
 host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
 host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -Wl,--wrap=clock_gettime -o "$out/foundation"
@@ -359,7 +362,7 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/scope-target"
   daemon_sources=("$src/qualcomm.c" "$src/diagnostic.c" "$src/event.c" "$src/log-reader.c" "$src/inventory.c" "$src/daemon.c" "$src/scope.c" "$src/config.c" "$src/driver.c" "$src/structural.c" "$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/child.c" "$src/health.c" "$src/governor.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/loop.c")
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$src/daemon-main.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_DAEMON_FIXTURE "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_DAEMON_FIXTURE "${daemon_sources[@]}" "$tests/daemon-fixture.c" "${fixture_clock[@]}" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   python3 "$tests/daemon-online-fixture.py" "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
   python3 "$tests/daemon-online-fixture.py" --rotate "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
@@ -370,9 +373,10 @@ if [[ ${1:-} == --target ]]; then
     : "${NICX_TARGET_ROOT:?}"
     export NICX_FIXTURE_CA="$NICX_TARGET_ROOT/etc/ssl/certs/ca-certificates.crt"
     test -s "$NICX_FIXTURE_CA"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${capture_sources[@]}" "$src/adguard.c" "$src/discovery.c" "$src/service-roots.c" "$src/routing-ubus.c" "$src/services-ubus.c" "$src/log-feed.c" "$src/event.c" -DNV_LOG_PARSE_ONLY -lubus -lubox -lmbedcrypto -ljson-c -lcurl -lm "${fixture_clock[@]}" -o "$out/capture-fixture-clock-target"
     python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
     python3 "$tests/daemon-online-fixture.py" --saturation --withdraw "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
-    python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target" --source-capture "${em[@]}" "$out/capture-target"
+    python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target" --source-capture "${em[@]}" "$out/capture-fixture-clock-target"
   fi
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'

@@ -171,13 +171,20 @@ native_scope_allows_binding() {
 # Explicit local replacement of an existing identity is not token rotation.
 # It requires the disabled agent and a predecessor-specific confirmation.
 # A retry after the token/UCI commit may already see the new saved ID.
+# rpcd snapshots an affected config before applying it and removes the
+# snapshot only on confirmation or after restoring it. Never retire a
+# predecessor while that config can still roll back.
+native_binding_rollback_clear() {
+    local snapshot="${NICX_RPCD_SNAPSHOT_DIR:-/var/run/rpcd/snapshot-files}/nicx-telemetry"
+    [ ! -e "$snapshot" ] && [ ! -L "$snapshot" ]
+}
 native_binding_preflight() {
     retire_scope=0
     if [ -z "$replace_device_id" ];then
         native_scope_allows_binding "$endpoint" "$device_id"
         return $?
     fi
-    native_uuid "$replace_device_id" && [ "$replace_device_id" != "$device_id" ] &&
+    native_binding_rollback_clear && native_uuid "$replace_device_id" && [ "$replace_device_id" != "$device_id" ] &&
       [ "$(uget enabled)" = 0 ] && [ "$(uget endpoint)" = "$endpoint" ] || return 1
     local saved_id
     saved_id=$(uget device_id)
@@ -256,6 +263,14 @@ v2_commit_binding() {
     # recovery. After atomic rename no sender can discover old records.
     local scope_replaced=0
     if [ "$retire_scope" = 1 ];then
+        # Check again after commit: an apply may have begun during binding.
+        # If rollback already restored the predecessor, keep its journal
+        # too. The verified token remains the explicit recovery record.
+        if ! native_binding_rollback_clear || [ "$(uget enabled)" != 0 ] ||
+            [ "$(uget endpoint)" != "$endpoint" ] || [ "$(uget device_id)" != "$device_id" ] ||
+            [ "$(uget protocol_version)" != 2 ];then
+            reply_error v2_binding_recovery_required;return
+        fi
         if ! mv -T "$root_state/native-v2/active" "$STATE/retired-native-scope";then
             reply_error v2_binding_recovery_required;return
         fi
