@@ -305,6 +305,23 @@ async function main(){
    await page.getByText(/Fresh V2 configuration required/).first().waitFor();
    assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   }
+  // Match the native preflight for an unconfigured V2 device: no identity
+  // operation or connection test while enabled, and no credential prompt.
+  await page.evaluate(async()=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='1';window.fixture.saved.device_id='';await window.fixture.render();});
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  const preflightCount=await oldConfigCalls();
+  for(const label of ['Bind existing V2 device','Recover saved V2 binding','Enroll router']){
+   await page.getByRole('button',{name:label,exact:true}).click();
+   assert.equal(await page.getByRole('dialog').count(),0);
+  }
+  assert.equal(await oldConfigCalls(),preflightCount);
+  await page.getByText(/Disable telemetry in Settings and Save & Apply before initial binding/).first().waitFor();
+  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  const testCount=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length);
+  await page.getByRole('button',{name:'Test connection',exact:true}).click();
+  await page.getByText(/Disable telemetry in Settings and Save & Apply before initial binding/).first().waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length),testCount);
+  assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   // Fresh configuration, disabled, binds the original ID without enrollment.
   for(const mode of ['disabled','unexpected-active']){
    await page.evaluate(async value=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.device_id='';window.fixture.freshBind=value;await window.fixture.render();},mode);

@@ -712,6 +712,14 @@ return view.extend({
             }
             return true;
         }
+        function bindingConfigAllowed(feedback){
+            if(!freshConfigAllowed(feedback))return false;
+            if(!configured()&&String(uci.get('nicx-telemetry','main','enabled'))!=='0'){
+                setActionFeedback(feedback,actionError('v2_binding_requires_disabled'),'error');
+                return false;
+            }
+            return true;
+        }
         function syncActions(){uplinks.update();syncPresets();actionButtons.forEach(function(button){button.disabled=!writable||busy||configurationUnverified||(button===tokenButton&&!configured())||((button===successorButton||button===successorRecoveryButton)&&!successorAllowed());});}
         function afterAppliedSettings(operation) {
             // The form can be clean after Save while server-side UCI deltas are still pending.
@@ -732,7 +740,7 @@ return view.extend({
         function actionRow(label, operation, pending, success) {
             var feedback = feedbackNode();
             var button = E('button', {'type':'button', 'class':'cbi-button cbi-button-action', 'click':function() {
-                if(!freshConfigAllowed(feedback)||(label===_('Restart telemetry')&&!canChange(feedback)))return;
+                if(label===_('Restart telemetry')?(!freshConfigAllowed(feedback)||!canChange(feedback)):!bindingConfigAllowed(feedback))return;
                 return runManaged(button, feedback, label===_('Restart telemetry')?function(){return afterAppliedSettings(operation);}:operation, pending, success);
             }}, label);
             actionButtons.push(button);
@@ -740,7 +748,7 @@ return view.extend({
         }
         var enrollFeedback = feedbackNode();
         var enrollButton = E('button', {'type':'button','class':'cbi-button cbi-button-action','click':function() {
-            if(!canChange(enrollFeedback)||!freshConfigAllowed(enrollFeedback))return;
+            if(!canChange(enrollFeedback)||!bindingConfigAllowed(enrollFeedback))return;
             var endpointInput = E('input', {'class':'cbi-input-text','type':'url','value':uci.get('nicx-telemetry','main','endpoint') || 'https://router.nicx.me', 'aria-label':_('Worker HTTPS origin')});
             var nameInput = E('input', {'class':'cbi-input-text','type':'text','value':'','maxlength':'64','placeholder':'Home router','aria-label':_('Device name')});
             var tokenInput = E('input', {'class':'cbi-input-text','type':'password','autocomplete':'off','maxlength':'68','aria-label':_('One-use enrollment token')});
@@ -751,8 +759,7 @@ return view.extend({
             var submit = E('button', {'type':'button','class':'cbi-button cbi-button-positive','click':function() {
                 var submittedOrigin = endpointInput.value.trim(), submittedName = nameInput.value.trim();
                 var firstBinding=!configured();
-                if(!freshConfigAllowed(modalFeedback))return Promise.resolve();
-                if(firstBinding&&uci.get('nicx-telemetry','main','enabled')!=='0'){setActionFeedback(modalFeedback,actionError('v2_binding_requires_disabled'),'error');return Promise.resolve();}
+                if(!bindingConfigAllowed(modalFeedback))return Promise.resolve();
                 if (!submittedName.trim()) {
                     setActionFeedback(modalFeedback,_('Enter a device name before enrolling.'),'error');
                     if (nameInput.focus) nameInput.focus();
@@ -838,16 +845,15 @@ return view.extend({
         }
         var bindFeedback=feedbackNode();
         var bindButton=E('button',{'type':'button','class':'cbi-button','click':function(){
-            if(!canChange(bindFeedback)||!freshConfigAllowed(bindFeedback))return;
+            if(!canChange(bindFeedback)||!bindingConfigAllowed(bindFeedback))return;
             var origin=E('input',{'class':'cbi-input-text','type':'url','value':uci.get('nicx-telemetry','main','endpoint')||'','aria-label':_('Existing device Worker origin')});
             var device=E('input',{'class':'cbi-input-text','type':'text','maxlength':'36','aria-label':_('Existing device ID')});
             var secret=E('input',{'class':'cbi-input-text','type':'password','autocomplete':'off','maxlength':'68','aria-label':_('Replacement V2 token')});
             var feedback=feedbackNode();
             var cancel=E('button',{'type':'button','class':'cbi-button','click':function(){secret.value='';ui.hideModal();}},_('Cancel'));
             var submit=E('button',{'type':'button','class':'cbi-button cbi-button-positive','click':function(){
-                if(!freshConfigAllowed(feedback))return Promise.resolve();
+                if(!bindingConfigAllowed(feedback))return Promise.resolve();
                 var firstBinding=!configured();
-                if(firstBinding&&uci.get('nicx-telemetry','main','enabled')!=='0'){setActionFeedback(feedback,actionError('v2_binding_requires_disabled'),'error');return Promise.resolve();}
                 if(!validOrigin(origin.value.trim())||!validDeviceId(device.value)||!validDeviceToken(secret.value)){setActionFeedback(feedback,_('Enter a valid origin, device ID and replacement token.'),'error');return Promise.resolve();}
                 var token=secret.value;secret.value='';cancel.disabled=true;bindButton.disabled=true;
                 return runManaged(submit,[feedback,bindFeedback],function(){return afterAppliedSettings(function(){return bindV2(origin.value.trim(),device.value,token,'');}).finally(function(){token='';});},_('Verifying and binding existing device…'),function(result){return result.restart_required?_('Binding saved; restart telemetry.'):_('Existing device binding saved.');})
@@ -858,7 +864,7 @@ return view.extend({
         }},_('Bind existing V2 device'));
         var recoveryFeedback=feedbackNode();
         var recoveryButton=E('button',{'type':'button','class':'cbi-button','click':function(){
-            if(!canChange(recoveryFeedback)||!freshConfigAllowed(recoveryFeedback))return;
+            if(!canChange(recoveryFeedback)||!bindingConfigAllowed(recoveryFeedback))return;
             var firstBinding=!configured();
             return runManaged(recoveryButton,[recoveryFeedback],function(){return afterAppliedSettings(function(){return recoverV2('');});},_('Verifying saved V2 credential and recovering configuration…'),function(result){return result.restart_required?_('Binding recovered; restart telemetry.'):_('Saved V2 binding recovered.');}).then(function(result){return applyV2Binding(result,recoveryFeedback,firstBinding);});
         }},_('Recover saved V2 binding'));
