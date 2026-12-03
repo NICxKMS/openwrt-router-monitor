@@ -106,36 +106,46 @@ class MonitorBundleTest(unittest.TestCase):
         bundle.unpack(self.archive, self.destination, self.revision)
         self.assertEqual((self.destination / "dashboard" / ("a" * 120 + ".js")).read_bytes(), b"valid")
 
-    def test_release_bundle_cannot_cross_channels(self):
-        worker = self.root / "worker.js"
-        dashboard = self.root / "dashboard"
-        dashboard.mkdir()
-        worker.write_text("export default {};")
-        (dashboard / "index.html").write_text("index")
-        config = json.loads((bundle.ROOT / "apps/worker/wrangler.jsonc").read_text())
-        bundle.pack(self.archive, worker, dashboard, self.revision, "v1.1.5-beta.2", bundle.database_for_build(config, "beta"))
-        bundle.unpack(self.archive, self.destination, self.revision, "v1.1.5-beta.2")
-        with self.assertRaisesRegex(ValueError, "target mismatch"):
-            bundle.unpack(self.archive, self.root / "stable", self.revision, "v1.1.5")
-
-    def test_v2_tag_cannot_use_legacy_web_builder_or_unpacker(self):
+    def test_v2_release_identity_cannot_cross_channels_or_use_candidate(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
         tag = "v2.0.0-beta.1"
+        expected = bundle.official_metadata(commit, tag)
+        self.assertEqual(expected["protocol"], 2)
+        self.assertNotIn("candidate_only", expected)
+        self.make_archive(metadata=expected)
+        self.assertEqual(bundle.inspect_release_bundle(self.archive, commit, tag)["metadata"], expected)
+        for wrong in ("v2.0.0", "v2.0.0-beta.2"):
+            with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+                bundle.inspect_release_bundle(self.archive, commit, wrong)
+        self.make_archive(metadata=bundle.local_beta_metadata(commit, tag))
+        with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+            bundle.inspect_release_bundle(self.archive, commit, tag)
+
+    def test_official_builder_and_unpacker_remain_fenced(self):
         worker = self.root / "worker.js"
         dashboard = self.root / "dashboard"
         dashboard.mkdir()
         worker.write_text("export default {};")
         (dashboard / "index.html").write_text("fixture")
-        with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-            bundle.pack(self.archive, worker, dashboard, self.revision, tag, "https://fixture.supabase.co")
-        self.assertFalse(self.archive.exists())
+        for tag in ("v1.1.5", "v2.0.0-beta.1", "v2.0.0"):
+            reason = "require a V2" if tag.startswith("v1.") else "Official release blocked"
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(ValueError, reason):
+                    bundle.pack(self.archive, worker, dashboard, self.revision, tag, "https://fixture.supabase.co")
+                self.assertFalse(self.archive.exists())
+                with patch.object(bundle.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        bundle.build(self.archive, self.revision, "beta", tag)
+                    run.assert_not_called()
+                self.make_archive()
+                with self.assertRaisesRegex(ValueError, reason):
+                    bundle.unpack(self.archive, self.destination, self.revision, tag)
+                self.assertFalse(self.destination.exists())
+                self.archive.unlink()
         with patch.object(bundle.subprocess, "run") as run:
-            with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-                bundle.build(self.archive, self.revision, "beta", tag)
+            with self.assertRaisesRegex(ValueError, "explicit V2 release tag"):
+                bundle.build(self.archive, self.revision, "beta")
             run.assert_not_called()
-        self.make_archive()
-        with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-            bundle.unpack(self.archive, self.destination, self.revision, tag)
-        self.assertFalse(self.destination.exists())
 
     def test_local_beta_metadata_uses_exact_committed_schema_and_target(self):
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()

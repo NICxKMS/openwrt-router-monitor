@@ -108,22 +108,47 @@ def local_beta_metadata(source_commit, release_tag):
             "schema_sha256": schema["schema_sha256"]}
 
 
+def official_metadata(source_commit, release_tag):
+    """Expected V2 release metadata; source identity, not approval."""
+    version = ReleaseVersion.parse(release_tag)
+    version.require_native_package_release()
+    schema = schema_identity(source_commit, ROOT)
+    raw = subprocess.check_output(
+        ["git", "--no-replace-objects", "show", source_commit + ":apps/worker/wrangler.jsonc"],
+        cwd=ROOT, stderr=subprocess.DEVNULL, timeout=15)
+    database = database_for_build(json.loads(raw), version.channel)
+    return {"protocol": 2, "source_commit": source_commit, "release_tag": release_tag,
+            "channel": version.channel, "supabase_url": database,
+            "schema_sha256": schema["schema_sha256"]}
+
+
+def inspect_release_bundle(archive_path, source_commit, release_tag):
+    """Offline immutable release metadata validation only; no extraction."""
+    expected = official_metadata(source_commit, release_tag)
+    return inspect_bundle_identity(archive_path, expected, "Release bundle provenance mismatch")
+
+
 def inspect_local_beta(archive_path, source_commit, release_tag):
     """Verify local-only bundle provenance and limits without unpack/deploy."""
+    expected = local_beta_metadata(source_commit, release_tag)
+    result = inspect_bundle_identity(archive_path, expected, "Local Beta bundle provenance mismatch")
+    result["scope"] = "offline bundle identity only; no release or deployment readiness"
+    return result
+
+
+def inspect_bundle_identity(archive_path, expected, mismatch):
     if (archive_path.is_symlink() or not archive_path.is_file()
             or archive_path.stat().st_size > MAX_BYTES):
-        raise ValueError("Invalid local Beta bundle")
-    expected = local_beta_metadata(source_commit, release_tag)
+        raise ValueError("Invalid monitoring bundle")
     with archive_path.open("rb") as source:
         with bounded_bundle(source) as archive:
             _, metadata = bundle_members(archive)
             # JSON equality via serialization distinguishes booleans from ints.
             if json.dumps(metadata, sort_keys=True) != json.dumps(expected, sort_keys=True):
-                raise ValueError("Local Beta bundle provenance mismatch")
+                raise ValueError(mismatch)
         source.seek(0)
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    return {"metadata": expected, "bundle_sha256": digest,
-            "scope": "offline bundle identity only; no release or deployment readiness"}
+    return {"metadata": expected, "bundle_sha256": digest}
 
 
 def unpack(archive_path, destination, expected_commit, expected_tag=None):
@@ -139,11 +164,11 @@ def unpack(archive_path, destination, expected_commit, expected_tag=None):
             raise ValueError("Bundle source commit differs from the approved source")
         if expected_tag is not None:
             version = ReleaseVersion.parse(expected_tag)
-            version.require_legacy_web_release()
-            config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
-            if (metadata.get("release_tag") != expected_tag or metadata.get("channel") != version.channel
-                or metadata.get("supabase_url") != database_for_build(config, version.channel)):
-                raise ValueError("Bundle version or deployment target mismatch")
+            version.require_native_package_release()
+            version.require_official_release()
+            expected = official_metadata(expected_commit, expected_tag)
+            if json.dumps(metadata, sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise ValueError("Release bundle provenance mismatch")
         destination.mkdir(mode=0o700)
         try:
             for path, member in files.items():
@@ -159,8 +184,12 @@ def unpack(archive_path, destination, expected_commit, expected_tag=None):
 def pack(destination, worker, dashboard, source_commit, release_tag=None, database=None):
     provenance = {"source_commit": source_commit}
     if release_tag is not None:
-        ReleaseVersion.parse(release_tag).require_legacy_web_release()
-        provenance.update(release_tag=release_tag, channel=ReleaseVersion.parse(release_tag).channel, supabase_url=database)
+        version = ReleaseVersion.parse(release_tag)
+        version.require_native_package_release()
+        version.require_official_release()
+        provenance = official_metadata(source_commit, release_tag)
+        if database != provenance["supabase_url"]:
+            raise ValueError("Release database target differs from committed source")
     write_bundle(destination, worker, dashboard, provenance)
 
 
@@ -221,6 +250,10 @@ def build_environment(scratch, supabase_url, publishable_key, channel="stable"):
 
 def database_for_build(config, channel):
     production = config["vars"]["SUPABASE_URL"]
+    if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", production):
+        raise ValueError("Invalid Production Supabase target")
+    if channel not in ("stable", "beta"):
+        raise ValueError("Expected Stable or Beta channel")
     if channel == "stable":
         return production
     database = config.get("previews", {}).get("vars", {}).get("SUPABASE_URL", "")
@@ -241,8 +274,12 @@ def build(destination, source_commit, channel, release_tag=None, *, local_beta=F
             raise ValueError("Local candidate output must be outside the source checkout")
         if destination.exists():
             raise FileExistsError("Local candidate output already exists")
-    elif release_tag is not None:
-        ReleaseVersion.parse(release_tag).require_legacy_web_release()
+    else:
+        if release_tag is None:
+            raise ValueError("Official bundle build requires an explicit V2 release tag")
+        version = ReleaseVersion.parse(release_tag)
+        version.require_native_package_release()
+        version.require_official_release()
     key = os.environ.get("VITE_SUPABASE_ANON_KEY", "")
     if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
         raise ValueError(f"Set VITE_SUPABASE_ANON_KEY to the {channel} browser publishable key")
@@ -297,7 +334,7 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("archive", type=Path)
         command.add_argument("--source-commit", required=True)
-        command.add_argument("--release-tag")
+        command.add_argument("--release-tag", required=True)
         if name == "unpack":
             command.add_argument("destination", type=Path)
         else:
@@ -306,6 +343,10 @@ def main():
     candidate.add_argument("archive", type=Path)
     candidate.add_argument("--source-commit", required=True)
     candidate.add_argument("--release-tag", required=True)
+    official = commands.add_parser("inspect-release", help="Offline release identity only; does not extract or deploy")
+    official.add_argument("archive", type=Path)
+    official.add_argument("--source-commit", required=True)
+    official.add_argument("--release-tag", required=True)
     inspect = commands.add_parser("inspect-local-beta", help="Offline candidate identity only; does not extract or deploy")
     inspect.add_argument("archive", type=Path)
     inspect.add_argument("--source-commit", required=True)
@@ -316,6 +357,8 @@ def main():
             raise ValueError("Expected an exact source commit")
         if args.command == "inspect-local-beta":
             print(json.dumps(inspect_local_beta(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "inspect-release":
+            print(json.dumps(inspect_release_bundle(args.archive, args.source_commit, args.release_tag), sort_keys=True))
         elif args.command == "build-local-beta":
             build(args.archive, args.source_commit, "beta", args.release_tag, local_beta=True)
         elif args.command == "unpack":
