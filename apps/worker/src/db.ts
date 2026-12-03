@@ -44,7 +44,7 @@ export class Database {
     // requirement even when an explicitly configured local DB is allowed.
     const url=new URL(this.env.SUPABASE_URL);
     if(url.protocol!=='https:'||url.username||url.password||url.pathname!=='/'||url.search||url.hash||
-       !/^[0-9a-f-]{36}$/i.test(archiveId)||!(/^(manifest|(?:daily|buckets|diagnostics|historical_imports)-[0-9]{6})\.json$/).test(name))
+       !/^[0-9a-f-]{36}$/i.test(archiveId)||!(/^(manifest|(?:daily|buckets|diagnostics|historical_imports|raw_samples|rollups|logs|boots|latest|diagnostic_observations)-[0-9]{6})\.json$/).test(name))
       throw new ApiError(503,'archive_unavailable');
     return this.request('/storage/v1/object/authenticated/router-diagnostics/legacy-v1/'+archiveId+'/'+name,{method:'GET'});
   }

@@ -7,18 +7,18 @@ import {archiveManifestReplySchema,archivePageReplySchema,archiveManifestSchema,
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const encode=(x:unknown)=>JSON.stringify(x)+'\n';
 const env:Env={SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1'};
-function fixture(lineage='effective_zone_history_imports_day31'){
- const owner=randomUUID(),device=randomUUID(),source=randomUUID(),archive=randomUUID();
+function fixture(lineage='effective_zone_history_imports_day31',telemetry?:{section:string;row:unknown}){
+ const owner=randomUUID(),device=randomUUID(),source=device,archive=randomUUID();
  const row={day:'2026-11-30',interface_name:'eth0',role:'wan',rx_bytes:'9007199254740993',tx_bytes:'0',coverage_s:null,
   cutover_at:'2026-12-01 08:03:49.967341+00',recovered_rx_bytes:'9007199254741016',recovered_tx_bytes:'123.25',rx_adjustment:'-23',tx_adjustment:'-123.25'};
- const data={archive_id:archive,section:'historical_imports',page:0,rows:[row]};
+ const data={archive_id:archive,section:telemetry?.section??'historical_imports',page:0,rows:[telemetry?.row??row]};
  const page=encode(data);
  const absent={state:'present',rows:0,pages:[]};
- const manifest=encode({version:1,archive_id:archive,owner_id:owner,device_id:source,frozen_at:'2026-12-02T08:03:49.998633+00:00',
+ const manifest=encode({version:2,archive_id:archive,owner_id:owner,device_id:source,frozen_at:'2026-12-02T08:03:49.998633+00:00',
   source_lineage:lineage,billing_timezone:'Asia/Kolkata',billing_day:8,
-  billing_source_policy:{lineage,raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},
-  precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:absent,buckets:absent,diagnostics:absent,
-   historical_imports:{state:'present',rows:1,pages:[{page:0,rows:1,bytes:Buffer.byteLength(page),sha256:hash(page)}]}}});
+  billing_source_policy:{lineage,raw_day:'8',raw_zone:'Asia/Kolkata'},
+  precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:absent,buckets:absent,diagnostics:absent,raw_samples:absent,rollups:absent,logs:absent,boots:absent,latest:absent,diagnostic_observations:absent,
+   historical_imports:absent,[data.section]:{state:'present',rows:1,pages:[{page:0,rows:1,bytes:Buffer.byteLength(page),sha256:hash(page)}]}}});
  const association={archive_id:archive,v2_device_id:device,owner_id:owner,source_device_id:source,frozen_at:'2026-12-02T08:03:49.998633Z',
   manifest_bytes:Buffer.byteLength(manifest),manifest_sha256:hash(manifest)};
  const state={allowed:true,active:true,eraseAfterRead:false,corrupt:false,oversized:false,missing:false,redirect:false,foreignBinding:false,storageCalls:0};
@@ -44,7 +44,7 @@ function fixture(lineage='effective_zone_history_imports_day31'){
   return new Response(body);
  });
  const app=createApp(f);
- const path='/api/v2/devices/'+device+'/legacy-archive',suffix='/'+archive+'/historical_imports/0?manifest_sha256='+association.manifest_sha256;
+ const path='/api/v2/devices/'+device+'/legacy-archive',suffix='/'+archive+'/'+data.section+'/0?manifest_sha256='+association.manifest_sha256;
  const get=(s='',auth='fixture.owner.session.jwt')=>app.fetch(new Request('https://fixture.invalid'+path+s,{headers:{Authorization:'Bearer '+auth}}),env);
  return {get,manifest,page,state,association,archive,suffix,data,f,app,path};
 }
@@ -98,4 +98,38 @@ describe('immutable legacy archive owner reads',()=>{
   expect(archivePageSchema.safeParse({...x.data,rows:[{...x.data.rows[0],object_path:'private'}]}).success).toBe(false);
   await expect(verifyArchiveContent(x.page.trim(),Buffer.byteLength(x.page),hash(x.page))).rejects.toThrow('archive_size_mismatch');
  });
+});
+
+it('serves all six imported telemetry sections without rounding original records',async()=>{
+ const at='2026-11-30T12:34:56.123456+00:00',boot_id=randomUUID(),id=randomUUID();
+ const common={boot_id,seq:1,observed_at:null,received_at:at,uptime_s:1,cpu_pct:0,load1:null,mem_total_kb:1,mem_available_kb:0,temp_c:null,rx_bytes_delta:0,tx_bytes_delta:null,elapsed_s:1,detail:{cpu:{cores:{cpu0:0}},token:'[redacted]'},interfaces:[]};
+ const rows={
+  raw_samples:{...common,effective_at:at,mem_free_kb:0,cached_kb:null,slab_kb:null,sreclaimable_kb:null,sunreclaim_kb:null},
+  rollups:{resolution_s:60,bucket:at,sample_count:1,cpu_min:0,cpu_max:0,cpu_sum:0,cpu_count:1,mem_available_min:0,mem_available_max:0,mem_available_sum:0,mem_available_count:1,temp_min:null,temp_max:null,temp_sum:null,temp_count:0,rx_bytes:0,tx_bytes:null,coverage_s:1,rx_delta_count:1,tx_delta_count:null},
+  logs:{id,boot_id,seq:1,observed_at:null,received_at:at,uptime_s:1,severity:5,service:'fixture',message:'sanitized log',count:1,first_at:null,last_at:null},
+  boots:{boot_id,first_seen_at:at,last_seen_at:at,inventory:{model:'fixture'},discarded_through_seq:-1,discarded_log_through_seq:-1,uptime_origin_at:null},
+  latest:common,
+  diagnostic_observations:{id,boot_id,created_at:at,payload:{fixture:true}},
+ };
+ for(const [section,record] of Object.entries(rows)){
+  // Simulate exact source JSONB numeric text beyond JS safe integer.
+  const text=JSON.stringify(record).replace('"seq":1','"seq":9007199254740993').replace('"rx_bytes":0','"rx_bytes":12345678901234567890.125');
+  const x=fixture('effective_zone_history_asof_day31',{section,row:{at,record:text}});
+  const response=await x.get(x.suffix);expect(response.status).toBe(200);
+  const reply=archivePageReplySchema.parse(await response.json());expect(reply.content).toBe(x.page);
+  const page=archivePageSchema.parse(await verifyArchiveContent(reply.content,reply.page_bytes,reply.page_sha256));
+  expect(page.rows[0]).toEqual({at,record:text});
+ }
+});
+it('rejects unsafe historical records, timestamp mismatch and unrelated settings',async()=>{
+ const at='2026-11-30T12:34:56.123456+00:00',archive_id=randomUUID(),id=randomUUID(),boot_id=randomUUID();
+ const diag={id,boot_id,created_at:at,payload:{fixture:true}};
+ const validate=(record:unknown,t=at)=>archivePageSchema.safeParse({archive_id,page:0,section:'diagnostic_observations',rows:[{at:t,record:JSON.stringify(record)}]}).success;
+ expect(validate(diag)).toBe(true);
+ for(const value of [{...diag,object_path:'private'},{...diag,config:{}},{...diag,payload:{token:'unredacted'}},{...diag,payload:{nested:['nxd_'+'a'.repeat(64)]}},{...diag,payload:{x:'192.0.2.1'}},{...diag,id:'bad'}])expect(validate(value)).toBe(false);
+ expect(validate(diag,'2026-11-30T12:34:57.123456+00:00')).toBe(false);
+ const x=fixture(),manifest=JSON.parse(x.manifest);
+ expect(archiveManifestSchema.safeParse({...manifest,version:1}).success).toBe(false);
+ expect(archiveManifestSchema.safeParse({...manifest,billing_source_policy:{...manifest.billing_source_policy,raw_quota:'250'}}).success).toBe(false);
+ expect(archiveManifestSchema.safeParse({...manifest,sections:{...manifest.sections,raw_samples:{state:'absent_in_source',rows:null,pages:[]}}}).success).toBe(false);
 });
