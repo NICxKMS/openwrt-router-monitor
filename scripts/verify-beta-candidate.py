@@ -152,7 +152,9 @@ def verify_test_pair(directory, packages, apk, test_key, fingerprint, source_com
     env = {name: os.environ[name] for name in
            ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if name in os.environ}
     with tempfile.TemporaryDirectory(prefix="nicx-beta-test-key-") as work:
-        keys = Path(work)
+        scratch = Path(work)
+        keys = scratch / "keys"
+        keys.mkdir()
         key = keys / "monitor-test.pem"
         shutil.copyfile(test_key, key)
         der = subprocess.check_output(
@@ -172,7 +174,7 @@ def verify_test_pair(directory, packages, apk, test_key, fingerprint, source_com
             if len(fields) != 3 or dict(fields) != expected:
                 raise ValueError("Local candidate APK name, version or architecture mismatch")
             if source_commit is not None:
-                root = keys / ("payload-" + expected["name"])
+                root = scratch / ("payload-" + expected["name"])
                 root.mkdir()
                 subprocess.run([str(apk), "--network=no", "--keys-dir", str(keys),
                                 "extract", "--no-chown", "--destination", str(root),

@@ -215,6 +215,41 @@ class MonitorBundleTest(unittest.TestCase):
             run.assert_not_called()
         self.assertEqual(target.read_bytes(), b"previous")
 
+    def test_local_preview_checks_exact_built_bytes_and_dry_run_only(self):
+        worker = self.root / "index.js"
+        worker.write_text("fixture Worker")
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        (dashboard / "index.html").write_text("fixture dashboard")
+        config = {"vars":{"APP_ORIGIN":"https://prod.invalid"},
+                  "previews":{"vars":{"APP_ORIGIN":"https://preview.invalid"},
+                              "ratelimits":[{"namespace_id":"2"}]},
+                  "assets":{"binding":"ASSETS","directory":"../dashboard/dist"}}
+        expected = {"vars":config["previews"]["vars"],
+                    "ratelimits":config["previews"]["ratelimits"],
+                    "no_bundle":True,"main":str(self.root/"worker.js"),
+                    "assets":dict(config["assets"],directory=str(dashboard))}
+        for mutation in (None, {"routes":[]}, {"triggers":{}},
+                         {"vars":config["vars"]}, {"no_bundle":False},
+                         {"main":str(worker)}, {"ratelimits":[]}):
+            def run(args, **kwargs):
+                self.assertTrue(kwargs["check"])
+                if "preview-config.py" in str(args[2]):
+                    (self.root/"preview-wrangler.json").write_text(json.dumps({**expected,**(mutation or {})}))
+                else:
+                    self.assertEqual(args[:6], ["pnpm","--filter","@nicx/worker","exec","wrangler","deploy"])
+                    self.assertIn("--dry-run",args)
+                    self.assertEqual(args[args.index("--config")+1],str(self.root/"preview-wrangler.json"))
+            with patch.object(bundle.subprocess,"run",side_effect=run) as called:
+                if mutation is None:
+                    bundle.check_local_preview(self.root,worker,dashboard,config,{})
+                    self.assertEqual(called.call_count,2)
+                else:
+                    with self.assertRaisesRegex(ValueError,"not isolated"):
+                        bundle.check_local_preview(self.root,worker,dashboard,config,{})
+                    self.assertEqual(called.call_count,1)
+                self.assertEqual((self.root/"worker.js").read_bytes(),worker.read_bytes())
+
     def test_candidate_writer_refuses_nonregular_source_and_existing_output(self):
         worker = self.root / "worker.js"
         dashboard = self.root / "dashboard"
