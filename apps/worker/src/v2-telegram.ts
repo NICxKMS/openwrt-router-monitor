@@ -55,7 +55,7 @@ export function createV2TelegramTransport(env:Env,fetcher:Fetcher=fetch):Notific
       'Metric: '+message.metric+(message.value===null?'':' · '+message.value),
       'Device: '+message.deviceId,
       ...(message.ruleId?['Rule: '+message.ruleId]:[]),
-      ...(message.billingScope?['Scope: '+message.billingScope,'Proven usage: '+message.quotaLowerBoundBytes+' bytes / '+message.quotaLimitBytes+' bytes']:[]),
+      ...(message.billingScope?['Scope: '+message.billingScope,'Current quota evidence (at claim): '+message.quotaLowerBoundBytes+' bytes / '+message.quotaLimitBytes+' bytes']:[]),
       ...(message.eventBootId?['Boot: '+message.eventBootId,'Time quality: '+message.eventTimeQuality]:[]),
       'Occurred: '+message.createdAt,
       'Event: '+message.idempotencyKey,

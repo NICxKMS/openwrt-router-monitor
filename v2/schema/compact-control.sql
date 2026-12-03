@@ -726,7 +726,7 @@ begin
    if (case r.operator when 'gt' then val>r.threshold else val<r.threshold end) then
     r.breach_ms:=coalesce(r.breach_ms,o.source_ms);
     if o.source_ms-r.breach_ms>=r.duration_s*1000
-      and (r.last_notified_at is null or o.effective_at>=r.last_notified_at+r.cooldown_s*interval '1 second') then
+      and (r.cooldown_s=0 or r.last_notified_at is null or o.effective_at>=r.last_notified_at+r.cooldown_s*interval '1 second') then
      insert into monitor_v2.alert_incidents(device_id,metric,rule_id,opened_at,value) values(p_device,r.metric,r.rule_id,p_now,val)
       on conflict do nothing;
      -- V1 cooldown is measured from the most recent eligible breach, not

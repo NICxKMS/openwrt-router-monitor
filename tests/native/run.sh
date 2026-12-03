@@ -413,7 +413,7 @@ d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
 
 PY
   timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/config-fault-test.c" -luci -lm -o "$out/config-fault-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" -DNDEBUG "$tests/config-fault-test.c" -luci -lm -o "$out/config-fault-target"
   "${em[@]}" "$out/config-fault-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/uplink-config-test.c" -luci -lm -o "$out/uplink-config-target"
   "${em[@]}" "$out/uplink-config-target"

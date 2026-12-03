@@ -1,7 +1,7 @@
 import {Hono} from 'hono';
 import {z} from 'zod';
 import {archiveAssociationSchema,archiveHashSchema,archiveManifestSchema,archivePageSchema,archiveSectionSchema,maxArchiveBytes,verifyArchiveContent,type ArchiveAssociation,type ArchiveManifest} from '@nicx/shared/v2/archive';
-import {Database,applySupabaseAuth,type Env,type Fetcher} from './db';
+import {Database,type Env,type Fetcher} from './db';
 import {ApiError,bearer} from './security';
 
 const unavailable=()=>new ApiError(503,'archive_unavailable');
@@ -19,14 +19,11 @@ async function association(db:Database,owner:string,device:string,archive?:strin
  if(!parsed.success||parsed.data.owner_id!==owner||parsed.data.v2_device_id!==device||(archive!==undefined&&parsed.data.archive_id!==archive))throw unavailable();
  return parsed.data;
 }
-async function object(env:Env,fetcher:Fetcher,archiveId:string,name:string,bytes:number,hash:string){
+async function object(db:Database,archiveId:string,name:string,bytes:number,hash:string){
  // The only allowed path parts come from validated UUID and fixed generated
  // names; never accept a storage path or signed URL supplied by a client.
- let url:URL;
- try{url=new URL(env.SUPABASE_URL);if(url.protocol!=='https:'||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw unavailable();}catch{throw unavailable();}
- const headers=new Headers();applySupabaseAuth(headers,env);
  let response:Response;
- try{response=await fetcher(url.origin+'/storage/v1/object/authenticated/router-diagnostics/legacy-v1/'+archiveId+'/'+name,{headers,method:'GET',redirect:'manual',signal:AbortSignal.timeout(12000)});}catch{throw unavailable();}
+ try{response=await db.archiveObject(archiveId,name);}catch{throw unavailable();}
  const declared=response.headers.get('Content-Length');
  if(!response.ok||!response.body||bytes<1||bytes>maxArchiveBytes||
   (declared!==null&&(!/^\d+$/.test(declared)||Number(declared)!==bytes))){
@@ -46,8 +43,8 @@ async function object(env:Env,fetcher:Fetcher,archiveId:string,name:string,bytes
   return {content,value:await verifyArchiveContent(content,bytes,hash)};
  }catch{throw unavailable();}
 }
-async function readManifest(env:Env,fetcher:Fetcher,a:ArchiveAssociation){
- const raw=await object(env,fetcher,a.archive_id,'manifest.json',a.manifest_bytes,a.manifest_sha256);
+async function readManifest(db:Database,a:ArchiveAssociation){
+ const raw=await object(db,a.archive_id,'manifest.json',a.manifest_bytes,a.manifest_sha256);
  const p=archiveManifestSchema.safeParse(raw.value);
  if(!p.success||p.data.archive_id!==a.archive_id||p.data.owner_id!==a.owner_id||p.data.device_id!==a.source_device_id||instant(p.data.frozen_at)!==instant(a.frozen_at))throw unavailable();
  return {content:raw.content,manifest:p.data};
@@ -66,7 +63,7 @@ export function legacyArchiveRoutes(fetcher:Fetcher){
   const db=new Database(c.env,fetcher),owner=await db.user(bearer(c.req.header('Authorization')));
   const device=input(z.uuid(),c.req.param('id'));
   const a=await association(db,owner.id,device);
-  const result=await readManifest(c.env,fetcher,a);
+  const result=await readManifest(db,a);
   await recheck(db,a);
   c.header('Cache-Control','no-store');
   return c.json({...binding(a),content:result.content});
@@ -79,11 +76,11 @@ export function legacyArchiveRoutes(fetcher:Fetcher){
   const root=input(archiveHashSchema,c.req.query('manifest_sha256'));
   const a=await association(db,owner.id,device,archive);
   if(root!==a.manifest_sha256)throw new ApiError(409,'archive_changed');
-  const {manifest}=await readManifest(c.env,fetcher,a);
+  const {manifest}=await readManifest(db,a);
   const pages:ArchiveManifest['sections'][typeof section]['pages']=manifest.sections[section].pages;
   const descriptor=pages[page];
   if(!descriptor)throw new ApiError(404,'archive_page_not_found');
-  const raw=await object(c.env,fetcher,archive,section+'-'+String(page).padStart(6,'0')+'.json',descriptor.bytes,descriptor.sha256);
+  const raw=await object(db,archive,section+'-'+String(page).padStart(6,'0')+'.json',descriptor.bytes,descriptor.sha256);
   const p=archivePageSchema.safeParse(raw.value);
   if(!p.success||p.data.archive_id!==archive||p.data.section!==section||p.data.page!==page||p.data.rows.length!==descriptor.rows)throw unavailable();
   await recheck(db,a);

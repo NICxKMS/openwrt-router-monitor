@@ -167,3 +167,11 @@ it('V2-only mode uses eight external requests at full two-item notification capa
  },{ownerId:owner,send:async()=>{providerCalls++;return 'accepted';}});
  expect({dbCalls,providerCalls,total:dbCalls+providerCalls}).toEqual({dbCalls:6,providerCalls:2,total:8});
 });
+
+it('reports invalid enabled V2 Telegram configuration without leasing work',async()=>{
+ const calls:string[]=[];
+ await expect(runScheduled({...env,EXPERIMENTAL_V2:'1',V2_ONLY_MAINTENANCE:'1',V2_TELEGRAM_ENABLED:'1'},async input=>{
+  calls.push(new URL(String(input)).pathname);return Response.json({});
+ })).rejects.toThrow('v2_telegram_configuration_invalid');
+ expect(calls).toEqual(['/rest/v1/rpc/maintenance']);
+});
