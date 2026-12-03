@@ -50,6 +50,12 @@ not a supported mixed-version runtime.
    official assets using the verified firmware trust chain and approved
    release tooling; verify the immutable draft before publication.
 
+Before building either package or web artifacts, check out the reviewed,
+exact integrated source and ensure the working tree is clean. Set `COMMIT`
+to its full commit SHA (for example, `COMMIT=$(git rev-parse HEAD)` after
+checking that HEAD is the intended reviewed commit). Use that same value
+for the web build and candidate assembly; do not switch source between them.
+
 For a prepared dedicated SDK and a clean checkout, the package-only command
 `scripts/build-monitor-apks.sh "$SDK" v2.0.0-beta.1 "$OUTPUT" "$TEST_PRIVATE_KEY" "$TEST_PUBLIC_KEY"` builds the
 two versioned recipes, with output outside the checkout. It does not publish
@@ -71,7 +77,7 @@ mkdir -m 700 "$WEB"
 python3 scripts/monitor-bundle.py build-local-beta "$WEB/monitor-candidate.tar.gz" \
   --source-commit "$COMMIT" --release-tag v2.0.0-beta.1
 ```
- This invokes the local build and Wrangler dry-run only, validates the
+This invokes the local build and Wrangler dry-run only, validates the
 pure V2 Preview configuration and produces explicitly candidate-only bytes.
 The ordinary release extractor rejects this archive. Do not upload or activate
 it. Test builds using a synthetic publishable key are not production artifacts.
