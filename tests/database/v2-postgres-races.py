@@ -173,7 +173,7 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(result['items'][0]['status'],'stored')
         self.assertEqual(self.sql(f"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where device_id={d}"),'123')
 
-    def test_actual_v1_schema_offline_transfer_archive_and_rollback(self):
+    def test_actual_v1_schema_offline_binding_and_rollback(self):
         """Real V1 migrations and V2 schema, synthetic data only.
 
         This is a rehearsal, not a private migration utility. The isolated
@@ -287,7 +287,10 @@ class PostgreSQLRaces(unittest.TestCase):
             placeholder=hashlib.sha256(uuid.uuid4().bytes).hexdigest()
             archive_id=uid()
             # This synthetic manifest binds the frozen source telemetry
-            # witness, not a private production archive or import script.
+            # witness, not a format-2 archive or proof of imported page contents.
+            # The private local producer and its offline archive rehearsal
+            # are separately qualified before deployment; this test covers
+            # frozen source rollback, ownership and fresh V2 binding.
             manifest=json.dumps({k:v for k,v in frozen.items() if k in {
                 'public.metric_samples','public.metric_rollups','public.system_logs','public.boot_sessions',
                 'public.device_latest','public.diagnostics','public.bandwidth_daily',

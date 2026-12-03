@@ -14,18 +14,18 @@ function download(name:string,parts:string[],type:string){
 }
 // React renders the validated string as text, not HTML and not a parsed
 // number. In particular, uint64 and decimal values keep their original text.
-export function ImportedRecordText({record}:{record:string}){
- return <pre aria-label="Exact original telemetry record" tabIndex={0}>{record}</pre>;
+export function ImportedRecordText({record,rowNumber}:{record:string;rowNumber:number}){
+ return <pre aria-label={`Exact original telemetry record, row ${rowNumber}`} tabIndex={0}>{record}</pre>;
 }
 function rows(v:VerifiedPage){
  const fields=Object.keys(v.page.rows[0]);
- function value(row:VerifiedPage['page']['rows'][number],key:string){
+ function value(row:VerifiedPage['page']['rows'][number],key:string,rowNumber:number){
   if(key==='object'&&'object' in row)return row.object.state==='inline_payload_private'?'Original inline payload retained privately. No browser payload.':<>Verified private copy: {row.object.bytes} bytes · SHA-256 <code>{row.object.sha256}</code>. No browser payload.</>;
   const x=(row as Record<string,unknown>)[key];
-  if(key==='record'&&typeof x==='string')return <ImportedRecordText record={x}/>;
+  if(key==='record'&&typeof x==='string')return <ImportedRecordText record={x} rowNumber={rowNumber}/>;
   return x===null?'Unknown (null)':String(x);
  }
- return <div className="table-wrap" role="region" aria-label="Imported records scroll area" tabIndex={0}><table aria-label="Imported records"><thead><tr>{fields.map(key=><th scope="col" key={key}>{key==='object'?'Private diagnostic object metadata':fieldLabels[key]??key}</th>)}</tr></thead><tbody>{v.page.rows.map((row,i)=><tr key={i}>{fields.map(key=><td key={key}>{value(row,key)}</td>)}</tr>)}</tbody></table></div>;
+ return <div className="table-wrap" role="region" aria-label="Imported records scroll area" tabIndex={0}><table aria-label="Imported records"><thead><tr>{fields.map(key=><th scope="col" key={key}>{key==='object'?'Private diagnostic object metadata':fieldLabels[key]??key}</th>)}</tr></thead><tbody>{v.page.rows.map((row,i)=><tr key={i}>{fields.map(key=><td key={key}>{value(row,key,i+1)}</td>)}</tr>)}</tbody></table></div>;
 }
 export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;device:string;onFrozenAt?:(value:string|null)=>void}){
  const [root,setRoot]=useState<VerifiedManifest|null>(null),[page,setPage]=useState<VerifiedPage|null>(null),[section,setSection]=useState<ArchiveSection>('daily'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[offset,setOffset]=useState(0),[exportDone,setExportDone]=useState(false);
