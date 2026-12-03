@@ -78,7 +78,7 @@ host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${qdisc_sources[@]}" "$
 "$out/qdisc" > "$out/qdisc.jsonl"
 node --import tsx "$tests/qdisc-validate.mts" < "$out/qdisc.jsonl"
 wifi_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$src/wifi.c" "$tests/wifi-test.c")
-host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${wifi_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/wifi"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -DNDEBUG -- "${wifi_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/wifi"
 "$out/wifi" > "$out/wifi.jsonl"
 node --import tsx "$tests/wifi-validate.mts" < "$out/wifi.jsonl"
 
@@ -202,7 +202,7 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/qdisc-target" > "$out/qdisc-target.jsonl"
   node --import tsx "$tests/qdisc-validate.mts" < "$out/qdisc-target.jsonl"
   cmp "$out/qdisc.jsonl" "$out/qdisc-target.jsonl"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${wifi_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/wifi-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNDEBUG "${wifi_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/wifi-target"
   "${em[@]}" "$out/wifi-target" > "$out/wifi-target.jsonl"
   node --import tsx "$tests/wifi-validate.mts" < "$out/wifi-target.jsonl"
   cmp "$out/wifi.jsonl" "$out/wifi-target.jsonl"
