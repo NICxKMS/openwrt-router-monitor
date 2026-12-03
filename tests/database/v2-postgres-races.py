@@ -173,7 +173,8 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(result['items'][0]['status'],'stored')
         self.assertEqual(self.sql(f"select sum(rx_bytes)::text from monitor_v2.traffic_unallocated where device_id={d}"),'123')
 
-    def test_actual_v1_schema_offline_binding_and_rollback(self):
+    # Stable fixture name also used by the separate private archive rehearsal.
+    def test_actual_v1_schema_offline_transfer_archive_and_rollback(self):
         """Real V1 migrations and V2 schema, synthetic data only.
 
         This is a rehearsal, not a private migration utility. The isolated
