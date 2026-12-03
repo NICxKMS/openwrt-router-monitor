@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -53,6 +54,10 @@ def local_url(port):
 
 
 def supabase_config(directory, project, ports, dashboard):
+    if (len(ports) != 5 or any(type(port) is not int or not 1024 <= port <= 65535
+                               for port in (*ports, dashboard))
+            or len(set((*ports, dashboard))) != 6):
+        raise ValueError("Expected distinct disposable loopback ports")
     config = (ROOT / "supabase/config.toml").read_text()
     values = {"54321": ports[0], "54322": ports[1], "54320": ports[2]}
     config = re.sub(r"54321|54322|54320", lambda match: str(values[match[0]]), config)
@@ -63,9 +68,20 @@ def supabase_config(directory, project, ports, dashboard):
         raise ValueError("Expected one local API schema configuration")
     config += f"\n[studio]\nport = {ports[3]}\n\n[inbucket]\nport = {ports[4]}\n"
     config += "\n[analytics]\nenabled = false\n"
-    source = directory / "supabase"
-    source.mkdir()
-    (source / "config.toml").write_text(config)
+    parsed = tomllib.loads(config)
+    if (parsed.get("project_id") != project
+            or parsed.get("api", {}).get("schemas") != ["monitor_v2"]
+            or parsed["api"].get("port") != ports[0]
+            or parsed.get("db", {}).get("major_version") != 17
+            or parsed["db"].get("port") != ports[1]
+            or parsed["db"].get("shadow_port") != ports[2]
+            or parsed.get("studio", {}).get("port") != ports[3]
+            or parsed.get("inbucket", {}).get("port") != ports[4]
+            or parsed.get("auth", {}).get("site_url") != local_url(dashboard)
+            or parsed["auth"].get("enable_signup") is not False
+            or parsed["auth"].get("additional_redirect_urls") != []
+            or parsed.get("analytics", {}).get("enabled") is not False):
+        raise ValueError("Disposable V2 database configuration differs from reviewed contract")
     # Historical SQL is never an active local V2 migration input.
     selected = ("compact-runtime.sql", "compact-billing.sql", "compact-live.sql",
                 "compact-history.sql", "compact-control.sql", "compact-ingest.sql",
@@ -73,6 +89,9 @@ def supabase_config(directory, project, ports, dashboard):
     lineage = json.loads((ROOT / "tests/database/fixture-lineage.json").read_text())
     if lineage.get("selected_v2") != list(selected):
         raise ValueError("Unexpected selected V2 schema order")
+    source = directory / "supabase"
+    source.mkdir()
+    (source / "config.toml").write_text(config)
     migration_dir = source / "migrations"
     migration_dir.mkdir()
     for index, name in enumerate(selected, 1):

@@ -39,6 +39,46 @@ class DevStackTest(unittest.TestCase):
             self.assertNotIn("account_id", worker)
             self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", worker["vars"])
 
+    def test_database_config_rejects_drift_before_writing_local_files(self):
+        base = (stack.ROOT / "supabase/config.toml").read_text()
+        ports = (44001, 44002, 44003, 44004, 44005)
+        for before, after in (("major_version = 17", "major_version = 16"),
+                              ("enable_signup = false", "enable_signup = true"),
+                              ("additional_redirect_urls = []", 'additional_redirect_urls = ["https://fixture.invalid"]'),
+                              ("shadow_port = 54320", "shadow_port = 12345")):
+            with self.subTest(field=before), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "supabase").mkdir()
+                (root / "supabase/config.toml").write_text(base.replace(before, after))
+                scratch = root / "session"
+                scratch.mkdir()
+                with patch.object(stack, "ROOT", root):
+                    with self.assertRaisesRegex(ValueError, "differs from reviewed contract"):
+                        stack.supabase_config(scratch, "jidu-dev-random", ports, 44006)
+                self.assertFalse((scratch / "supabase").exists())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for bad in (ports[:4], (*ports[:4], ports[0]), (*ports[:4], True)):
+                with self.assertRaisesRegex(ValueError, "distinct disposable loopback ports"):
+                    stack.supabase_config(root, "jidu-dev-random", bad, 44006)
+            with self.assertRaisesRegex(ValueError, "distinct disposable loopback ports"):
+                stack.supabase_config(root, "jidu-dev-random", ports, ports[0])
+            self.assertFalse((root / "supabase").exists())
+
+    def test_failed_cleanup_retains_owned_session_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for groups, database in ((False, True), (True, False), (False, False)):
+                with self.subTest(groups=groups, database=database):
+                    session = Path(directory) / "session"
+                    session.mkdir(exist_ok=True)
+                    (session / "project-id").write_text("jidu-dev-abcd1234abcd")
+                    with patch.object(stack, "stop_recorded_groups", return_value=groups), \
+                         patch.object(stack, "stop_database", return_value=database), \
+                         patch.object(stack.subprocess, "run") as process:
+                        self.assertFalse(stack.stop_session(session, "jidu-dev-abcd1234abcd", {}))
+                        process.assert_not_called()
+                    self.assertEqual((session / "project-id").read_text(), "jidu-dev-abcd1234abcd")
+
     def test_modern_key_required_and_legacy_launcher_remains_blocked(self):
         self.assertEqual(stack.modern_backend({"SECRET_KEY": "sb_secret_fixture"}), "sb_secret_fixture")
         for value in ({}, {"SERVICE_ROLE_KEY": "fixture.jwt"}, {"SECRET_KEY": "fixture.jwt"}):
