@@ -3,8 +3,14 @@
 set -eu
 . "${1:?init script}"
 trace=
+diagnostics=0
 running=0 signal_rc=0
 record() { trace="$trace$*;"; }
+logger() {
+    [ "$1" = -t ] && [ "$2" = nicx-telemetry ] || exit 1
+    case "$3" in *"requires fresh V2 configuration"*"keep telemetry disabled"*) ;; *) exit 1;; esac
+    diagnostics=$((diagnostics+1))
+}
 config_load() { [ "$1" = nicx-telemetry ]; }
 procd_open_instance() { record "open $*"; }
 procd_set_param() { record "param $*"; }
@@ -28,17 +34,16 @@ if reload_service; then exit 1; fi
 [ "$trace" = 'signal nicx-telemetry native HUP;' ]
 trace=; running=0; signal_rc=0; reload_service
 case "$trace" in 'stop;open native;'*) ;; *) exit 1;; esac
-trace=; fixture_protocol=1; reload_service
-case "$trace" in 'stop;open legacy;param command /usr/lib/nicx-telemetry/agent.sh;'*';close;') ;; *) exit 1;; esac
-trace=; fixture_protocol=9
-if reload_service; then exit 1; fi
-[ "$trace" = 'stop;' ]
-trace=; if start_service; then exit 1; fi
-[ -z "$trace" ]
-trace=; fixture_enabled=0; start_service
+for fixture_protocol in 1 '' 9; do
+    trace=; diagnostics=0; if reload_service; then exit 1; fi
+    [ "$trace" = 'stop;' ] && [ "$diagnostics" = 1 ]
+    trace=; diagnostics=0; if start_service; then exit 1; fi
+    [ -z "$trace" ] && [ "$diagnostics" = 1 ]
+done
+trace=; diagnostics=0; fixture_enabled=0; start_service
 [ -z "$trace" ]
 reload_service
-[ "$trace" = 'stop;' ]
+[ "$trace" = 'stop;' ] && [ "$diagnostics" = 0 ]
 trace=; service_triggers
 [ "$trace" = 'trigger nicx-telemetry;' ]
-echo 'PASS procd instance selection, in-place reload, disable, transition, failure and trigger'
+echo 'PASS procd native-only selection, in-place reload, disable, explicit diagnostic for refused legacy/absent/invalid protocol and trigger'

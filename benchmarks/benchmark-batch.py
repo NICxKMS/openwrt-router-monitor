@@ -24,7 +24,7 @@ def main():
         parser.error('Native test jshn required; set NICX_TEST_STAGING')
     previous = subprocess.check_output(
         ['git', 'show', f'{args.baseline}:{(LIB / "agent.sh").relative_to(ROOT)}'], cwd=ROOT)
-    fixture = Envelope()
+    fixture = Envelope('test_live_host_collectors_produce_bounded_sample')
     fixture.setUp()
     try:
         (fixture.state / 'old-agent.sh').write_bytes(previous)

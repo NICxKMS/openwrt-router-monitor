@@ -7,10 +7,12 @@ from pathlib import Path
 import statistics
 import subprocess
 import tempfile
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-LIB = ROOT / 'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
+sys.path.insert(0, str(ROOT / 'tests/router'))
+from historical_collectors import PREFIX, REVISION, materialize_library
 
 
 def main():
@@ -21,7 +23,7 @@ def main():
     if not 1 <= args.runs <= 100:
         parser.error('--runs must be between 1 and 100')
     old = subprocess.check_output(
-        ['git', 'show', f'{args.baseline}:{(LIB / "common.sh").relative_to(ROOT)}'], cwd=ROOT)
+        ['git', 'show', f'{args.baseline}:{PREFIX}common.sh'], cwd=ROOT)
     shell = [os.environ['NICX_BUSYBOX'], 'ash'] if os.environ.get('NICX_BUSYBOX') else ['sh']
     for count in (1, 60, 120):
         durations = {'old': [], 'new': []}
@@ -30,13 +32,14 @@ def main():
             for variant in (('old', 'new') if i % 2 == 0 else ('new', 'old')):
                 with tempfile.TemporaryDirectory() as directory:
                     state = Path(directory)
+                    lib = materialize_library(ROOT, state / 'reference')
                     queue = state / 'queue'
                     queue.mkdir()
                     (state / 'old.sh').write_bytes(old)
                     for kind in ('l', 's', 'c'):
                         for seq in range(1, 81):
                             (queue / f'{seq:010}.{kind}').write_bytes(b'x' * 4096)
-                    env = dict(os.environ, NICX_STATE=directory, NICX_LIB=str(LIB))
+                    env = dict(os.environ, NICX_STATE=directory, NICX_LIB=str(lib))
                     body = ('. "$NICX_STATE/old.sh"; ' if variant == 'old' else '. "$NICX_LIB/common.sh"; ')
                     body += (f'init_state;initial=$(queue_bytes);queue_limit=$((initial-{count}*4096));'
                              'trim_queue || exit 41;test "$(queue_bytes)" -le "$queue_limit" || exit 42;cat "$STATE/dropped"')
