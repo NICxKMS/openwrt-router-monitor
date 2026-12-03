@@ -61,7 +61,7 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           python3 scripts/monitor-bundle.py unpack "$RUNNER_TEMP/release/monitor-bundle.tar.gz" "$RUNNER_TEMP/bundle" --source-commit "$commit" --release-tag "$RELEASE_TAG"
       - uses: ./.github/actions/setup-project
-      - run: pnpm preflight && pnpm typecheck && pnpm test
+      - run: pnpm preflight && pnpm typecheck && pnpm test --maxWorkers=4
   deploy:
     # Publication only verifies artifacts. Activation is a distinct, explicitly
     # approved operation for either channel; never run this job on release.published.

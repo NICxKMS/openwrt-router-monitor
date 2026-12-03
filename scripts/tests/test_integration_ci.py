@@ -70,16 +70,13 @@ class IntegrationCI(unittest.TestCase):
             "application": ["python3 -B -m unittest discover -s scripts/tests -v",
                             "node --test scripts/tests/cloud-smoke.test.mjs",
                             "pnpm preflight", "python3 -B scripts/preview-config.py --check",
-                            "pnpm test", "pnpm typecheck"],
+                            "pnpm test --maxWorkers=4", "pnpm typecheck"],
             "historical-database": ["pnpm test:historical:worker", "pnpm test:database",
                                     "pnpm test:historical:database"],
-            "router": ["python3 tests/router/run_shard.py ${{ matrix.shard }}"],
+            "router": ['python3 tests/router/run_shard.py ${{ matrix.shard }} --workers "$NICX_TEST_WORKERS"'],
             "native": ["pnpm test:native --shard ${{ matrix.shard }}"],
-            "browser": ["pnpm test:browser --project=${{ matrix.project }}"],
+            "browser": ['pnpm test:browser --project=${{ matrix.project }} --workers="$NICX_TEST_WORKERS" --fully-parallel'],
             "historical-dashboard": ['pnpm run "$HISTORICAL_SCRIPT" "--project=$HISTORICAL_PROJECT"'],
-            "luci-browser": ["node tests/router/luci-browser.cjs",
-                             "node tests/browser/luci-native-health.cjs",
-                             "node tests/browser/luci-presets.cjs"],
         }
         all_commands = [step.get("run", "") for name, job in jobs.items()
                         if name != "verify" for step in job["steps"]]
@@ -113,8 +110,18 @@ class IntegrationCI(unittest.TestCase):
         for name in ("browser", "historical-dashboard", "luci-browser"):
             commands = [step.get("run", "") for step in jobs[name]["steps"]]
             chromium = commands.index("bash scripts/install-ci-browser.sh")
-            for command in inventory[name]:
-                self.assertLess(chromium, commands.index(command))
+            if name == "luci-browser":
+                script = next(step["run"] for step in jobs[name]["steps"]
+                              if step.get("name") == "Run independent LuCI browser fixtures concurrently")
+                self.assertLess(chromium, commands.index(script))
+                for path in ("tests/router/luci-browser.cjs", "tests/browser/luci-native-health.cjs",
+                             "tests/browser/luci-presets.cjs"):
+                    self.assertEqual(script.count("node " + path + " &"), 1)
+                self.assertIn('wait "$pid" || failed=1', script)
+                self.assertIn('exit "$failed"', script)
+            else:
+                for command in inventory[name]:
+                    self.assertLess(chromium, commands.index(command))
         for name in ("router", "native", "historical-database"):
             steps = jobs[name]["steps"]
             tools = next(i for i, step in enumerate(steps) if step.get("name") == "Prepare router test tools")
@@ -176,8 +183,9 @@ class IntegrationCI(unittest.TestCase):
         files = ["v2-postgres-races", "v2-notification-native", "v2-lifecycle-native",
                  "v2-history-erase-native", "v2-history-cache-native", "v2-daily-usage-native",
                  "v2-owner-labels-native", "v2-overview-native", "v2-release-readiness-native"]
-        self.assertEqual([line for line in program.splitlines() if line.startswith("python3 ")],
-                         [f"python3 tests/database/{name}.py" for name in files])
+        self.assertEqual([line.strip() for line in program.splitlines() if line.strip().startswith("tests/database/")],
+                         [f"tests/database/{name}.py" for name in files])
+        self.assertIn('xargs -0 -n 1 -P "$workers" python3', program)
 
     def test_router_partition_inventory(self):
         import sys
@@ -252,3 +260,27 @@ print("\n".join(ids(suite)))
         self.assertIn("sha(projectLock)", source)
         self.assertIn("...(browserProject?[browserProject]:[])", source)
         self.assertEqual(source.count("const browserProject="), 1)
+
+
+    def test_four_core_resource_budget(self):
+        self.assertEqual(self.ci["env"]["NICX_TEST_WORKERS"], "4")
+        self.assertIn("pnpm test --maxWorkers=4",
+                      " ".join(step.get("run", "") for step in self.release["jobs"]["verify"]["steps"]))
+        jshn = (ROOT / "scripts/build-test-jshn.sh").read_text()
+        self.assertIn('--parallel "$workers"', jshn)
+        scripts = json.loads((ROOT / "package.json").read_text())["scripts"]
+        self.assertIn("--test-concurrency=4", scripts["test:database"])
+        self.assertIn("--test-concurrency=4", scripts["test:historical:database"])
+
+    def test_router_worker_partition_is_complete(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("router_shards", ROOT / "tests/router/run_shard.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for size in (1, 2, 3, 4, 5, 351):
+            identities = [f"test_{i}" for i in range(size)]
+            for workers in range(1, 5):
+                groups = module.split_cases(identities, workers)
+                self.assertEqual(len(groups), min(size, workers))
+                self.assertTrue(all(groups))
+                self.assertCountEqual([test for group in groups for test in group], identities)

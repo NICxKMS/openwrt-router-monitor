@@ -30,6 +30,27 @@ Matrix fail-fast is disabled so independent fixture outcomes remain visible.
   unit tests, historical mobile; all three LuCI browser checks.
   Historical source and dependency locks remain pinned.
 
+## Per-runner parallelism
+
+CI sets `NICX_TEST_WORKERS=4` to match the measured four vCPUs. Current
+and historical Playwright use up to four workers with independent tests
+in a file eligible for parallel execution. The current V2 browser file
+contains three tests per project, so at most three workers can run those
+tests simultaneously. Vitest uses four file workers in CI and release
+verification; tests that share state within a file remain ordered.
+Node embedded SQL tests use four file processes; each database file retains
+its own sequential cases. Native PG17 runs up to four independent,
+private socket-only clusters at once. Each router shard dispatches up to
+four independent unittest processes and retains every discovered case.
+The three independent LuCI browser scripts run together. Native host
+compilation and the pinned libubox build use four parallel compiler jobs.
+
+Independent checks must all succeed; parallel execution does not waive
+a test or shorten its assertions. Setup, signing, migration and deployment
+steps with ordering constraints remain sequential. Local defaults remain
+conservative for shell/PG fixture runners and libubox; embedded Node SQL
+tests have an explicit four-file limit.
+
 ## Dependency preparation
 
 The project setup action is shared with release verification and activation.

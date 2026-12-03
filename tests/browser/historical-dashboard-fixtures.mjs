@@ -60,6 +60,8 @@ try{
  const docs=installed.split(/^---\n/m);
  const projectLock=docs.length===3&&docs[0]===''?docs[2]:installed;
  if(sha(projectLock)!==manifest.lockfile_sha256)throw new Error('Historical install changed the dependency lock');
+ const workers=process.env.NICX_TEST_WORKERS??'1';
+ if(!/^[1-4]$/.test(workers))throw new Error('Invalid NICX_TEST_WORKERS');
  const env={...process.env};
  for(const k of Object.keys(env))if(k.startsWith('VITE_')||k==='NICX_DEV_ENV_DIR'||k==='NICX_PROFILE')delete env[k];
  Object.assign(env,{CI:'1',VITE_EXPERIMENTAL_V2:'0',VITE_MONITOR_CHANNEL:'stable'});
@@ -71,8 +73,8 @@ try{
   }
   if(readFileSync(join(fixture,'pnpm-lock.yaml'),'utf8')!==installed)throw new Error('Historical fixture lock changed');
   const args=selected==='--unit'
-  ?[join(fixture,'node_modules/vitest/vitest.mjs'),'run','--root',join(fixture,app),'--config',join(fixture,app,'vitest.config.ts'),...files.filter(x=>/\.test\.tsx?$/.test(x.path)).map(x=>join(fixture,x.path))]
-  :[join(fixture,'node_modules/@playwright/test/cli.js'),'test','-c',join(fixture,'tests/browser/playwright.config.ts'),'--workers=1','--output',join(fixture,'test-results'),...(browserProject?[browserProject]:[])];
+  ?[join(fixture,'node_modules/vitest/vitest.mjs'),'run',...(process.env.NICX_TEST_WORKERS?['--maxWorkers='+workers]:[]),'--root',join(fixture,app),'--config',join(fixture,app,'vitest.config.ts'),...files.filter(x=>/\.test\.tsx?$/.test(x.path)).map(x=>join(fixture,x.path))]
+  :[join(fixture,'node_modules/@playwright/test/cli.js'),'test','-c',join(fixture,'tests/browser/playwright.config.ts'),'--workers='+workers,...(workers==='1'?[]:['--fully-parallel']),'--output',join(fixture,'test-results'),...(browserProject?[browserProject]:[])];
   const run=spawnSync(process.execPath,args,{cwd:selected==='--unit'?join(fixture,app):fixture,stdio:'inherit',env,timeout:240000});
   if(run.error)throw run.error;
   if(run.status!==0){process.exitCode=run.status??1;break;}

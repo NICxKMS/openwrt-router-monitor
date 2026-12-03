@@ -8,6 +8,8 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+env:
+  NICX_TEST_WORKERS: '4'
 # Standard public-repository runner: 4 vCPU, 16 GB RAM; no paid larger runner.
 jobs:
   application:
@@ -29,7 +31,7 @@ jobs:
       - name: Check native Preview configuration
         run: python3 -B scripts/preview-config.py --check
       - name: Run application unit tests
-        run: pnpm test
+        run: pnpm test --maxWorkers=4
       - name: Check TypeScript
         run: pnpm typecheck
       - name: Build the pure V2 release artifacts
@@ -107,7 +109,7 @@ jobs:
           sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
           echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
       - name: Current native management and pinned historical router fixtures
-        run: python3 tests/router/run_shard.py ${{ matrix.shard }}
+        run: python3 tests/router/run_shard.py ${{ matrix.shard }} --workers "$NICX_TEST_WORKERS"
         env:
           NICX_BUSYBOX: /usr/bin/busybox
   native:
@@ -213,7 +215,7 @@ jobs:
       - name: Collect authenticated APT archives
         run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
       - name: Current V2 browser and accessibility fixtures
-        run: pnpm test:browser --project=${{ matrix.project }}
+        run: pnpm test:browser --project=${{ matrix.project }} --workers="$NICX_TEST_WORKERS" --fully-parallel
   historical-dashboard:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -262,12 +264,20 @@ jobs:
         run: bash scripts/install-ci-browser.sh
       - name: Collect authenticated APT archives
         run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
-      - name: LuCI control center browser fixtures
-        run: node tests/router/luci-browser.cjs
-      - name: Native LuCI offline health and accessibility fixtures
-        run: node tests/browser/luci-native-health.cjs
-      - name: Native LuCI cadence, binding and recovery fixtures
-        run: node tests/browser/luci-presets.cjs
+      - name: Run independent LuCI browser fixtures concurrently
+        run: |
+          set -euo pipefail
+          node tests/router/luci-browser.cjs &
+          pids=("$!")
+          node tests/browser/luci-native-health.cjs &
+          pids+=("$!")
+          node tests/browser/luci-presets.cjs &
+          pids+=("$!")
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
   verify:
     name: Required repository checks
     runs-on: ubuntu-26.04
