@@ -8,6 +8,7 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+# Standard public-repository runner: 4 vCPU, 16 GB RAM; no paid larger runner.
 jobs:
   application:
     runs-on: ubuntu-26.04
@@ -18,14 +19,7 @@ jobs:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-project
       - name: Ensure YAML parser for workflow contract tests
         run: python3 -c "import yaml" || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
       - run: python3 -B -m unittest discover -s scripts/tests -v
@@ -66,14 +60,7 @@ jobs:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-project
       - name: Pinned historical Worker and shared regression oracles
         run: pnpm test:historical:worker
       - name: V2 embedded database tests
@@ -108,14 +95,7 @@ jobs:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-project
       - name: Prepare router test tools
         run: |
           set -euo pipefail
@@ -139,14 +119,7 @@ jobs:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-project
       - name: Prepare router test tools
         run: |
           set -euo pipefail
@@ -168,16 +141,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-          # Pinned historical test inputs require immutable local Git objects.
-          fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
+          fetch-depth: 1
+      - name: Verify Ubuntu runner and system Python
+        run: |
+          nproc
+          free -h
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
       - name: Install native PostgreSQL 17 test binaries
         run: |
           set -euo pipefail
@@ -204,7 +173,7 @@ jobs:
         run: |
           set -eu
           "$NICX_PG_BIN/postgres" --version | grep -E '^postgres \(PostgreSQL\) 17\.'
-          pnpm test:v2:postgres
+          bash tests/database/run-native.sh
         env:
           NICX_PG_BIN: /usr/lib/postgresql/17/bin
           NICX_PG_SHARE: /usr/share/postgresql/17
@@ -221,15 +190,9 @@ jobs:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - uses: ./.github/actions/setup-project
+      - name: Prepare pinned Chromium and system dependencies
+        run: bash scripts/install-ci-browser.sh
       - name: Current V2 browser and accessibility fixtures
         run: pnpm test:browser --project=${{ matrix.project }}
   historical-dashboard:
@@ -241,21 +204,11 @@ jobs:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps --only-shell chromium
-      - name: Pinned historical dashboard regression oracle
-        run: pnpm test:historical:dashboard
-        env:
-          NICX_HISTORICAL_DEPS_ONLINE: '1'
-      - name: Pinned historical dashboard browser oracle
-        run: pnpm test:historical:browser
+      - uses: ./.github/actions/setup-project
+      - name: Prepare pinned Chromium and system dependencies
+        run: bash scripts/install-ci-browser.sh
+      - name: Pinned historical dashboard unit and browser oracles
+        run: pnpm test:historical:dashboard:all
         env:
           NICX_HISTORICAL_DEPS_ONLINE: '1'
   luci-browser:
@@ -267,15 +220,9 @@ jobs:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - uses: ./.github/actions/setup-project
+      - name: Prepare pinned Chromium and system dependencies
+        run: bash scripts/install-ci-browser.sh
       - name: LuCI control center browser fixtures
         run: node tests/router/luci-browser.cjs
       - name: Native LuCI offline health and accessibility fixtures
@@ -286,6 +233,7 @@ jobs:
     name: Required repository checks
     runs-on: ubuntu-26.04
     timeout-minutes: 2
+    # Deliberately report non-success of a mandatory dependency, even on cancellation.
     if: ${{ always() }}
     needs:
       - application

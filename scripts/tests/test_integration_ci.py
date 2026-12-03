@@ -65,6 +65,7 @@ class IntegrationCI(unittest.TestCase):
         runner = "node tests/browser/historical-dashboard-fixtures.mjs"
         self.assertEqual(scripts["test:historical:dashboard"], runner + " --unit")
         self.assertEqual(scripts["test:historical:browser"], runner + " --browser")
+        self.assertEqual(scripts["test:historical:dashboard:all"], runner + " --all")
         inventory = {
             "application": ["python3 -B -m unittest discover -s scripts/tests -v",
                             "node --test scripts/tests/cloud-smoke.test.mjs",
@@ -75,7 +76,7 @@ class IntegrationCI(unittest.TestCase):
             "router": ["python3 tests/router/run_shard.py ${{ matrix.shard }}"],
             "native": ["pnpm test:native"],
             "browser": ["pnpm test:browser --project=${{ matrix.project }}"],
-            "historical-dashboard": ["pnpm test:historical:dashboard", "pnpm test:historical:browser"],
+            "historical-dashboard": ["pnpm test:historical:dashboard:all"],
             "luci-browser": ["node tests/router/luci-browser.cjs",
                              "node tests/browser/luci-native-health.cjs",
                              "node tests/browser/luci-presets.cjs"],
@@ -88,7 +89,8 @@ class IntegrationCI(unittest.TestCase):
             for command in expected:
                 self.assertEqual(commands.count(command), 1, name)
                 self.assertEqual(all_commands.count(command), 1, name)
-                self.assertLess(commands.index("pnpm install --frozen-lockfile"), commands.index(command))
+                setup = next(i for i, step in enumerate(steps) if step.get("uses") == "./.github/actions/setup-project")
+                self.assertLess(setup, commands.index(command))
                 if command.startswith("pnpm test:historical:") and name == "historical-dashboard":
                     self.assertEqual(steps[commands.index(command)]["env"], {"NICX_HISTORICAL_DEPS_ONLINE": "1"})
         self.assertNotIn("pnpm test:browser:v2", all_commands)
@@ -99,7 +101,7 @@ class IntegrationCI(unittest.TestCase):
         self.assertEqual(browser["strategy"], {"fail-fast": "false", "matrix": {"project": ["desktop", "mobile"]}})
         for name in ("browser", "historical-dashboard", "luci-browser"):
             commands = [step.get("run", "") for step in jobs[name]["steps"]]
-            chromium = commands.index("pnpm exec playwright install --with-deps --only-shell chromium")
+            chromium = commands.index("bash scripts/install-ci-browser.sh")
             for command in inventory[name]:
                 self.assertLess(chromium, commands.index(command))
         for name in ("router", "native", "historical-database"):
@@ -118,7 +120,7 @@ class IntegrationCI(unittest.TestCase):
         self.assertEqual(historical[database]["env"]["NICX_AGENT_SAMPLE"], "${{ runner.temp }}/nicx-agent-fixture.json")
         postgres = jobs["postgres"]["steps"]
         install = next(i for i, step in enumerate(postgres) if step.get("name") == "Install native PostgreSQL 17 test binaries")
-        races = next(i for i, step in enumerate(postgres) if "pnpm test:v2:postgres" in step.get("run", ""))
+        races = next(i for i, step in enumerate(postgres) if "bash tests/database/run-native.sh" in step.get("run", ""))
         self.assertLess(install, races)
         self.assertIn("postgresql-17", postgres[install]["run"])
         self.assertEqual(postgres[races]["env"]["NICX_PG_BIN"], "/usr/lib/postgresql/17/bin")
@@ -135,9 +137,36 @@ class IntegrationCI(unittest.TestCase):
             if name == "verify":
                 continue
             checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
-            self.assertEqual(checkout["with"]["fetch-depth"], "0")
+            self.assertEqual(checkout["with"]["fetch-depth"], "1" if name == "postgres" else "0")
             self.assertEqual(checkout["with"]["persist-credentials"], "false")
 
+
+    def test_shared_toolchain_and_postgres_inventory(self):
+        action = yaml.load((ROOT / ".github/actions/setup-project/action.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(action["runs"]["using"], "composite")
+        steps = action["runs"]["steps"]
+        self.assertEqual(steps[0]["uses"], "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115")
+        self.assertEqual(steps[1]["uses"], "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1")
+        self.assertEqual(steps[1]["with"], {"node-version": "24.23.0", "cache": "pnpm", "cache-dependency-path": "pnpm-lock.yaml"})
+        self.assertIn("sys.version_info[:2] == (3, 14)", steps[2]["run"])
+        self.assertEqual(steps[3]["run"], "pnpm install --frozen-lockfile --prefer-offline")
+        for step in steps:
+            self.assertNotIn("if", step)
+            self.assertNotIn("continue-on-error", step)
+        for job in self.release["jobs"].values():
+            self.assertEqual(sum(step.get("uses") == "./.github/actions/setup-project" for step in job["steps"]), 1)
+        postgres = self.ci["jobs"]["postgres"]["steps"]
+        self.assertFalse(any("pnpm" in step.get("run", "") or
+                             "setup-project" in step.get("uses", "") for step in postgres))
+        scripts = json.loads((ROOT / "package.json").read_text())["scripts"]
+        self.assertEqual(scripts["test:v2:postgres"], "bash tests/database/run-native.sh")
+        program = (ROOT / "tests/database/run-native.sh").read_text()
+        self.assertIn("set -euo pipefail", program)
+        files = ["v2-postgres-races", "v2-notification-native", "v2-lifecycle-native",
+                 "v2-history-erase-native", "v2-history-cache-native", "v2-daily-usage-native",
+                 "v2-owner-labels-native", "v2-overview-native", "v2-release-readiness-native"]
+        self.assertEqual([line for line in program.splitlines() if line.startswith("python3 ")],
+                         [f"python3 tests/database/{name}.py" for name in files])
 
     def test_router_partition_inventory(self):
         import sys

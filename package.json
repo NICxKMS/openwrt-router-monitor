@@ -12,7 +12,7 @@
     "dev:worker": "pnpm --filter @nicx/worker dev",
     "test": "vitest run",
     "test:v2": "pnpm test:worker:v2 && vitest run apps/dashboard/src/components/V2*.test.tsx && pnpm test:database",
-    "test:v2:postgres": "python3 tests/database/v2-postgres-races.py && python3 tests/database/v2-notification-native.py && python3 tests/database/v2-lifecycle-native.py && python3 tests/database/v2-history-erase-native.py && python3 tests/database/v2-history-cache-native.py && python3 tests/database/v2-daily-usage-native.py && python3 tests/database/v2-owner-labels-native.py && python3 tests/database/v2-overview-native.py && python3 tests/database/v2-release-readiness-native.py",
+    "test:v2:postgres": "bash tests/database/run-native.sh",
     "test:native": "bash tests/native/run.sh",
     "test:router": "python3 -m unittest discover -s tests/router -v",
     "test:database": "node --test tests/database/v2-compact.test.mjs tests/database/v2-device-export.test.mjs tests/database/v2-history-erase.test.mjs tests/database/v2-lifecycle.test.mjs tests/database/v2-fixture-lineage.test.mjs",
@@ -24,7 +24,8 @@
     "test:worker:v2": "vitest run tests/shared/v2-*.test.ts tests/worker/v2-*.test.ts --exclude tests/shared/v2-scheduler.test.ts",
     "test:historical:worker": "node tests/worker/historical-fixtures.mjs",
     "test:historical:dashboard": "node tests/browser/historical-dashboard-fixtures.mjs --unit",
-    "test:historical:browser": "node tests/browser/historical-dashboard-fixtures.mjs --browser"
+    "test:historical:browser": "node tests/browser/historical-dashboard-fixtures.mjs --browser",
+    "test:historical:dashboard:all": "node tests/browser/historical-dashboard-fixtures.mjs --all"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
