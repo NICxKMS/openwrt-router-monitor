@@ -45,7 +45,7 @@ describe('V2 independent stream policy',()=>{
     expect(windowSlots('wifi',{...balanced.wifi,enabled:false},0)).toEqual([]);
   });
 
-  it('keeps all 21 native C scheduler registry codes aligned with shared policy',()=>{
+  it('keeps native C scheduler registry codes aligned with shared policy',()=>{
     const source=readFileSync(new URL('../../openwrt/nicx-telemetry/src/schedule.c',import.meta.url),'utf8');
     const header=readFileSync(new URL('../../openwrt/nicx-telemetry/src/schedule.h',import.meta.url),'utf8');
     const registry=source.match(/const struct nv_definition nv_registry\[NV_STREAM_COUNT\] = \{([\s\S]*?)\};/)?.[1];
