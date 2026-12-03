@@ -30,6 +30,12 @@ HISTORICAL_SNAPSHOT_CASES = frozenset({
 })
 
 HISTORICAL_SHELL_CASES = frozenset({
+    'test_agent_refuses_second_owner_before_first_publishes_pid',
+    'test_critical_log_survives_notice_storm',
+    'test_critical_log_evicts_full_notice_group_map',
+    'test_log_reader_counts_failed_publication_without_reusing_stale_chunk',
+    'test_log_drop_counter_rename_failure_does_not_stop_reader',
+    'test_log_stream_spool_is_bounded_and_redacted',
     'test_process_cpu_direct_scan_rank_and_failure_reset',
     'test_process_cpu_coverage_distinguishes_baseline_zero_and_activity',
     'test_package_graph_cache_matches_content_and_running_owners',
@@ -154,7 +160,13 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         p=self.bin/name;p.write_text(body);p.chmod(0o755)
 
     def shell(self,body):
-        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=self.env,text=True,capture_output=True)
+        env = self.env.copy()
+        if self.lib == LIB:
+            reference = self.state / 'historical-shell-library'
+            if not reference.exists():
+                materialize_library(ROOT, reference)
+            env['NICX_LIB'] = str(reference)
+        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=env,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
 
@@ -2490,7 +2502,7 @@ test ! -e "$STATE/queue/0000000001.c.new" || exit 41
         (self.state/'logs').mkdir()
         data=('Wed Nov 25 10:00:00 2026 daemon.notice daemon: storm\n'*100)+ 'Wed Nov 25 10:00:01 2026 kern.crit kernel: OOM killed worker\n__NICX_TICK__\n'
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(LIB/'logs.awk')],input=data,text=True,capture_output=True)
+        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(self.lib/'logs.awk')],input=data,text=True,capture_output=True)
         self.assertEqual(r.returncode,0,r.stderr)
         rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
         self.assertTrue(any('OOM' in row['message'] for row in rows))
@@ -2572,7 +2584,7 @@ kill -0 "$child" 2>/dev/null && exit 1
         (self.state/'logs').mkdir()
         data=''.join(f'Wed Nov 25 10:00:00 2026 daemon.notice daemon: storm{i}\n' for i in range(12))+ 'Wed Nov 25 10:00:01 2026 kern.crit kernel: OOM killed worker\n__NICX_TICK__\n'
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(LIB/'logs.awk')],input=data,text=True,capture_output=True)
+        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(self.lib/'logs.awk')],input=data,text=True,capture_output=True)
         self.assertEqual(r.returncode,0,r.stderr)
         rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
         self.assertEqual(len(rows),12)
@@ -2584,7 +2596,7 @@ kill -0 "$child" 2>/dev/null && exit 1
         data=('Wed Nov 25 10:00:00 2026 daemon.err test: first\n'*3+'__NICX_TICK__\n'+
               'Wed Nov 25 10:00:05 2026 daemon.err test: second\n'*2+'__NICX_TICK__\n')
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(LIB/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
+        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(self.lib/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual((self.state/'log-dropped').read_text().strip(),'3')
         self.assertFalse((self.state/'logs/current.tmp').exists())
@@ -2596,7 +2608,7 @@ kill -0 "$child" 2>/dev/null && exit 1
         self.write_tool('mv', '#!/bin/sh\ncase "$1" in */log-dropped.new) if [ ! -e "'+str(self.state)+'/failed-once" ];then : > "'+str(self.state)+'/failed-once";exit 1;fi;;esac\nexec /bin/mv "$@"\n')
         data='Wed Nov 25 10:00:00 2026 daemon.err test: first\n__NICX_TICK__\nWed Nov 25 10:00:05 2026 daemon.err test: second\n__NICX_TICK__\n'
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(LIB/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
+        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(self.lib/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertTrue((self.state/'failed-once').exists())
         self.assertTrue((self.state/'log-dropped').exists())
@@ -2606,7 +2618,7 @@ kill -0 "$child" 2>/dev/null && exit 1
     def test_log_stream_spool_is_bounded_and_redacted(self):
         data='Wed Nov 25 10:00:00 2026 daemon.err hostapd: peer 10.1.2.3 aa:bb:cc:dd:ee:ff failed\n'*1000+'__NICX_TICK__\n'
         (self.state/'logs').mkdir()
-        r=subprocess.run(([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']) + ['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(LIB/'logs.awk')],input=data,text=True,capture_output=True)
+        r=subprocess.run(([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']) + ['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(self.lib/'logs.awk')],input=data,text=True,capture_output=True)
         self.assertEqual(r.returncode,0,r.stderr)
         paths=list((self.state/'logs').glob('*.ready'))
         self.assertEqual(len(paths),1)
