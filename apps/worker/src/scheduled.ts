@@ -7,10 +7,21 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTra
   // cannot access the isolated backend or deliver any notification.
   if(env.PREVIEW_FALLBACK_ORIGIN)return;
   const db=new Database(env,fetcher);
-  await db.v2Rpc('maintenance',{});
-  const transport=notificationTransport??createV2TelegramTransport(env,fetcher);
-  if(env.V2_TELEGRAM_ENABLED==='1'&&!transport)throw new Error('v2_telegram_configuration_invalid');
-  // At most seven additional requests: claim, two authorizations, two
-  // sends and two completions. Never call legacy queues or storage cleanup.
-  await drainV2Notifications(v2NotificationQueue(db),transport);
+  // A failed maintenance RPC must not starve the independently bounded
+  // notification drain. Preserve the first failure for scheduler visibility.
+  let maintenanceFailed=false,maintenanceError:unknown;
+  try{await db.v2Rpc('maintenance',{});}catch(error){maintenanceFailed=true;maintenanceError=error;}
+  try{
+    const transport=notificationTransport??createV2TelegramTransport(env,fetcher);
+    if(env.V2_TELEGRAM_ENABLED==='1'&&!transport)throw new Error('v2_telegram_configuration_invalid');
+    // At most seven additional requests: claim, two authorizations, two
+    // sends and two completions. Legacy obligations are reconciled before
+    // activation; no V1 consumer or destination is re-enabled here.
+    await drainV2Notifications(v2NotificationQueue(db),transport);
+  }catch(error){
+    if(!maintenanceFailed)throw error;
+    // Do not emit private transport/response details.
+    console.warn(JSON.stringify({event:'v2_notification_drain_failed_after_maintenance'}));
+  }
+  if(maintenanceFailed)throw maintenanceError;
 }

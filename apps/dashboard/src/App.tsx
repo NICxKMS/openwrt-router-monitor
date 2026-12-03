@@ -8,8 +8,9 @@ import { assertResult, withTimeout } from './lib/async';
 import { Brand } from './components/Brand';
 import { PageBoundary } from './components/PageBoundary';
 
-// Build-time selection avoids downloading or bundling the other protocol's workspace.
-const AuthenticatedWorkspace = lazy(() => import.meta.env.VITE_EXPERIMENTAL_V2==='1' ? import('./V2Workspace') : import('./AuthenticatedWorkspace'));
+// The V2-only Worker requires V2 by default. Explicit 0 is reserved for
+// the historical dashboard fixture until that source is retired in the stack.
+const AuthenticatedWorkspace = lazy(() => import.meta.env.VITE_EXPERIMENTAL_V2==='0' ? import('./AuthenticatedWorkspace') : import('./V2Workspace'));
 
 export default function App() {
   return (

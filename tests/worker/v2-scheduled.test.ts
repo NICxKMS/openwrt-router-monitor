@@ -18,12 +18,52 @@ it('V2-only cutover scheduler never touches legacy RPCs or old storage',async()=
  expect(calls).toEqual(['/rest/v1/rpc/maintenance','/rest/v1/rpc/claim_notifications']);
 });
 
-it('V2-only mode fails closed if maintenance fails',async()=>{
+it('reports maintenance failure without claiming when notifications are disabled',async()=>{
  const fetcher=vi.fn(async()=>Response.json({code:'PGRST202'},{status:404}));
  await expect(runScheduled(env,fetcher)).rejects.toThrow();
  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+
+it('drains authorized notifications despite maintenance failure and still reports the first failure',async()=>{
+ const calls:string[]=[];
+ const row={device_id:crypto.randomUUID(),incident_id:crypto.randomUUID(),event:'opened',lease_id:crypto.randomUUID(),attempts:1,metric:'cpu',value:90,created_at:'2026-12-01T00:00:00Z'};
+ const send=vi.fn(async()=>{calls.push('send');return 'accepted' as const;});
+ const fetcher:Parameters<typeof runScheduled>[1]=async(input,init)=>{
+  const name=new URL(String(input)).pathname.split('/').at(-1)!;
+  calls.push(name);
+  expect(new Headers(init?.headers).get('Content-Profile')).toBe('monitor_v2');
+  if(name==='maintenance')return Response.json({code:'PGRST202'},{status:404});
+  if(name==='claim_notifications')return Response.json([row]);
+  if(name==='authorize_notification')return Response.json(true);
+  expect(name).toBe('finish_notification');
+  expect(JSON.parse(String(init?.body)).p_ok).toBe(true);
+  return Response.json(true);
+ };
+ await expect(runScheduled(env,fetcher,{ownerId:crypto.randomUUID(),send})).rejects.toThrow('backend_rpc_unavailable');
+ expect(calls).toEqual(['maintenance','claim_notifications','authorize_notification','send','finish_notification']);
+ expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('preserves the first failure when both steps fail and never sends after a failed claim',async()=>{
+ const calls:string[]=[],send=vi.fn();
+ const log=vi.spyOn(console,'warn').mockImplementation(()=>{});
+ try{
+  await expect(runScheduled(env,async(input)=>{
+   const name=new URL(String(input)).pathname.split('/').at(-1)!;calls.push(name);
+   return name==='maintenance'?Response.json({code:'PGRST202'},{status:404}):Response.json({code:'42501'},{status:403});
+  },{ownerId:crypto.randomUUID(),send})).rejects.toThrow('backend_rpc_unavailable');
+  expect(calls).toEqual(['maintenance','claim_notifications']);
+  expect(send).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalledWith(JSON.stringify({event:'v2_notification_drain_failed_after_maintenance'}));
+ }finally{log.mockRestore();}
+});
+
+it('reports a notification claim failure after successful maintenance',async()=>{
+ const send=vi.fn();
+ await expect(runScheduled(env,async(input)=>String(input).endsWith('/maintenance')?Response.json({busy:false}):Response.json({code:'42501'},{status:403}),{ownerId:crypto.randomUUID(),send})).rejects.toThrow('forbidden');
+ expect(send).not.toHaveBeenCalled();
+});
 
 it('V2-only mode uses eight external requests at full two-item notification capacity',async()=>{
  const owner=crypto.randomUUID();
