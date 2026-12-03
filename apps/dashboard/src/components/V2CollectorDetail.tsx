@@ -34,10 +34,23 @@ function LocalBrowse<T>({rows,label,search,sorts,defaultSort,band,bandLabel="Cli
   <p role="status" className="small muted">{visible.length} of {rows.length} reported {label}. Local filters only; unknown sort values last.</p>
   {visible.length?render(visible):<p>No matching reported {label}.</p>}</div>;
 }
+function GroupBrowser({groups}:{groups:NonNullable<ReturnType<typeof collectorDetails.process_memory.parse>>['process_groups']}){
+ const [expanded,setExpanded]=useState<string[]>([]);
+ const counts=new Map<string,number>();
+ const items=groups.map(g=>{
+  const base=JSON.stringify([g.kind,g.name,g.package]);
+  const occurrence=counts.get(base)??0;counts.set(base,occurrence+1);
+  return {...g,identity:JSON.stringify([base,occurrence])};
+ });
+ const complete=items.length>0&&items.every(g=>g.pss_kb!==null&&g.pss_count===g.count);
+ return <LocalBrowse label="process groups" rows={items} search={g=>[g.name,g.package??'',...g.members.map(m=>m.name)].join(' ')} defaultSort={complete?'pss':'rss'} sorts={[{id:'rss',label:'RSS (largest first)',value:g=>g.rss_kb,descending:true},...(complete?[{id:'pss',label:'PSS (largest first)',value:(g:typeof items[number])=>g.pss_kb,descending:true}]:[]),{id:'name',label:'Group name',value:g=>g.name}]} render={rows=><>
+    <Bars label="Measured group PSS (first eight displayed groups)" unit="KiB" rows={rows.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:g.pss_kb}))}/><Table caption="Reported process and service groups (KiB)" columns={['Group','Kind','Package','Tasks','PSS measured','RSS','PSS']} rows={rows.map(g=>[g.name,g.kind,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
+    {rows.filter(g=>g.members.length>0).map(g=><LazyMemberTable key={g.identity} name={g.name} count={g.count} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])} open={expanded.includes(g.identity)} onToggle={open=>setExpanded(previous=>open?[...new Set([...previous,g.identity])]:previous.filter(x=>x!==g.identity))}/>)}
+   </>}/>;
+}
 function radioBand(f:number|undefined){return f===undefined?'Unknown band':f>=2400&&f<=2500?'2.4 GHz':f>=4900&&f<5925?'5 GHz':f>=5925&&f<=7125?'6 GHz':'Other band';}
-function LazyMemberTable({name,count,rows}:{name:string;count:number;rows:unknown[][]}){
- const [open,setOpen]=useState(false);
- return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>{name} reported members ({rows.length}/{count})</summary>{open&&<Table caption={name+' member memory (KiB)'} columns={['Task','PID','RSS','PSS','USS']} rows={rows}/>}</details>;
+function LazyMemberTable({name,count,rows,open,onToggle}:{name:string;count:number;rows:unknown[][];open:boolean;onToggle:(open:boolean)=>void}){
+ return <details open={open} onToggle={e=>{if(e.currentTarget.open!==open)onToggle(e.currentTarget.open);}}><summary>{name} reported members ({rows.length}/{count})</summary>{open&&<Table caption={name+' member memory (KiB)'} columns={['Task','PID','RSS','PSS','USS']} rows={rows}/>}</details>;
 }
 // Small snapshot charts reuse already loaded, schema-validated detail.
 function Bars({label,rows,max,unit}:{label:string;rows:{name:string;value:number|null|undefined}[];max?:number;unit:string}){
@@ -175,10 +188,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
   if(r.success){const a=r.data.process_accounting,groups=r.data.process_groups,complete=groups.length>0&&groups.every(g=>g.pss_kb!==null&&g.pss_count===g.count);return <div className="stack">{'reason' in a?<p>Process memory scan unavailable.</p>:<>
    <p>{a.scanned} of {a.observed} observed tasks scanned; PSS measured for {a.pss_measured}; {a.omitted} tasks not scanned. RSS can double-count shared pages.</p><p>Measured task PSS: {fmt(a.measured_pss_kb)} KiB · reported task RSS: {fmt(a.rss_kb)} KiB. These describe the scanned task set, not all router RAM or separate additive categories.</p>{a.scanned===0?<p>No task memory samples were scanned. Reported zero scanned-set RSS is not zero router process memory.</p>:a.pss_measured<a.scanned?<p>PSS coverage is incomplete; measured PSS is a subset, not total task or package memory.</p>:null}
    <p className="small muted">{complete?'PSS ranking is comparable across the reported groups.':'PSS coverage differs across groups; rank by RSS instead (shared pages may be counted more than once).'}</p>
-   <LocalBrowse label="process groups" rows={groups} search={g=>[g.name,g.package??'',...g.members.map(m=>m.name)].join(' ')} defaultSort={complete?'pss':'rss'} sorts={[{id:'rss',label:'RSS (largest first)',value:g=>g.rss_kb,descending:true},...(complete?[{id:'pss',label:'PSS (largest first)',value:(g:typeof groups[number])=>g.pss_kb,descending:true}]:[]),{id:'name',label:'Group name',value:g=>g.name}]} render={rows=><>
-    <Bars label="Measured group PSS (first eight displayed groups)" unit="KiB" rows={rows.slice(0,8).map((g,i)=>({name:g.name+' #'+(i+1),value:g.pss_kb}))}/><Table caption="Reported process and service groups (KiB)" columns={['Group','Kind','Package','Tasks','PSS measured','RSS','PSS']} rows={rows.map(g=>[g.name,g.kind,g.package,g.count,g.pss_count,g.rss_kb,g.pss_kb])}/>
-    {rows.filter(g=>g.members.length>0).map((g,i)=><LazyMemberTable key={g.kind+':'+g.name+':'+g.package+':'+i} name={g.name} count={g.count} rows={g.members.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb])}/>)}
-   </>}/>
+   <GroupBrowser groups={groups}/>
    <p>Omitted group tasks: {fmt(r.data.process_group_omitted_count)}; omitted RSS {fmt(r.data.process_group_omitted_rss_kb)} KiB, omitted PSS {fmt(r.data.process_group_omitted_pss_kb)} KiB. Group totals include measured children even when member details are truncated.</p>
    <LocalBrowse label="memory tasks" rows={r.data.processes} search={x=>x.name+" "+x.pid} sorts={[{id:"rss",label:"Largest reported RSS first",value:x=>x.rss_kb,descending:true},...(r.data.processes.every(x=>x.pss_kb!==null)?[{id:"pss",label:"Largest measured PSS first",value:(x:typeof r.data.processes[number])=>x.pss_kb,descending:true}]:[]),{id:"name",label:"Task name",value:x=>x.name},{id:"pid",label:"PID",value:x=>x.pid}]} render={rows=><Table caption="Largest reported individual tasks (KiB)" columns={['Task','PID','RSS','PSS','USS','Anonymous PSS','File PSS','Shared PSS','Swap PSS','Private huge pages','Swap']} rows={rows.map(m=>[m.name,m.pid,m.rss_kb,m.pss_kb,m.uss_kb,m.pss_anon_kb,m.pss_file_kb,m.pss_shmem_kb,m.swap_pss_kb,m.private_hugetlb_kb,m.swap_kb])}/>}/>
   </>}{r.data.service_resources&&<><p>Verified procd parent cgroups: {r.data.service_resources.reported_services} of {r.data.service_resources.discovered_services} discovered services. Charged memory includes descendants of the verified cgroups; it is not additive with process PSS or dependency-group totals. Unverified or omitted services: {r.data.service_resources.omitted_or_unverified}. A missing controller or partial instance coverage is not zero service memory.</p>

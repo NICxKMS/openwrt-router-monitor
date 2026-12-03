@@ -30,6 +30,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
  const producerA='9007199254740993',producerB='9007199254740994';
  let erased=false,eraseAttempts:unknown[]=[];
+ const otherDevice='10000000-0000-4000-8000-000000000099';let showOther=false;
  let exportReads=0;let routerName='V2 fixture router';const clientId='a'.repeat(32);let clientName:string|null='Fixture phone';
  const eraseChallenge='50000000-0000-4000-8000-000000000003';
  let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
@@ -78,7 +79,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   else if(path.includes('/rest/v1/')){
    paths.push(path);
    expect(r.headers()[r.method()==='POST'?'content-profile':'accept-profile']).toBe('monitor_v2');
-   if(path.endsWith('/devices')){const p=new URL(r.url()).searchParams;data=p.get('id')?(erased?null:{id:device}):erased?[]:[{id:device,name:routerName}];}
+   if(path.endsWith('/devices')){const p=new URL(r.url()).searchParams;data=p.get('id')?(erased?null:{id:device}):erased?[]:[{id:device,name:routerName},...(showOther?[{id:otherDevice,name:'Other fixture router'}]:[])];}
    else if(path.endsWith('/client_names')){
     expect(new URL(r.url()).searchParams.get('device_id')).toBe('eq.'+device);
     data=clientName===null?[]:[{client_id:clientId,name:clientName}];
@@ -93,8 +94,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     }else throw new Error('Unexpected device_live read');
    }
    else if(path.endsWith('/rpc/owner_overview')){
-    expect(r.postDataJSON()).toEqual({p_device:device});
-    data={device_id:device,observed_at:now,heartbeat_ms:60000,router_timezone:structureZone&&structureProducer===producerB?{zone:structureZone,producer_key:producerB,source_ms:10000,effective_at:now}:null,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,policy_revision:2,values:{mem_total_kb:100,mem_available_kb:100}},
+    const requested=r.postDataJSON().p_device;expect([device,...(showOther?[otherDevice]:[])]).toContain(requested);
+    data={device_id:requested,observed_at:now,heartbeat_ms:60000,router_timezone:structureZone&&structureProducer===producerB?{zone:structureZone,producer_key:producerB,source_ms:10000,effective_at:now}:null,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,policy_revision:2,values:{mem_total_kb:100,mem_available_kb:100}},
     traffic:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{rx_bytes_delta:maxCounter,tx_bytes_delta:'0'},interval_start_ms:9000,policy_revision:1},
     pressure:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:new Date(Date.parse(now)-241000).toISOString(),status:1,clock_quality:2,values:null,policy_revision:1,selective:{psi_some_avg10:0,psi_full_avg10:null}},
     wifi:{revision:'2',producer_key:producerA,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null},
@@ -206,6 +207,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   }else if(path.endsWith('/monthly-usage')){
    usageReads++;
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
+   if(path.includes(otherDevice)){expect(url.searchParams.get('scope')).toBe('combined');expect(url.searchParams.get('reference')).toBeNull();expect(url.searchParams.get('revision')).toBeNull();}
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
    if(url.searchParams.get('scope')===retainedScope)data={...data as object,policy_scope:retainedScope,policy_revision:'3',timezone:'UTC',billing_start_day:25,quota_gb:75,current:{...totals,rx_bytes_exact:maxCounter,tx_bytes_exact:'0'}};
@@ -757,6 +759,30 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('pressure');
  await page.getByRole('button',{name:'Return to incident'}).click();
  await expect(incidentRegion).toBeFocused();
+ // The original incident may no longer be retained in the bounded list.
+ await incidentRegion.getByRole('button',{name:'Investigate incident'}).click();
+ const originalIncidents=alertIncidents;
+ alertIncidents=alertIncidents.filter(x=>x.id!=='70000000-0000-4000-8000-000000000002');
+ await page.getByRole('button',{name:'Return to incident'}).click();
+ const unavailable=page.getByText('The original incident is no longer in the latest 100 retained incidents for this router.');
+ await expect(unavailable).toBeFocused();
+ alertIncidents=originalIncidents;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await expect(incidentRegion).toBeVisible();
+ // A router change must clear both the quota selection and its explanatory notice.
+ await page.getByRole('region',{name:'Incident '+quotaIncident}).getByRole('button',{name:'Investigate incident'}).click();
+ await expect(page.getByText(/Selected the incident billing scope, cycle and policy revision/)).toBeVisible();
+ showOther=true;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ const routerPicker=page.getByRole('combobox',{name:'Router',exact:true});
+ await expect(routerPicker).toContainText('Other fixture router');
+ const otherUsage=page.waitForRequest(r=>r.url().includes(otherDevice+'/monthly-usage'));
+ await routerPicker.selectOption(otherDevice);await otherUsage;
+ await expect(page.getByText(/Selected the incident billing scope, cycle and policy revision/)).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Original incident billing context'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Return to incident'})).toHaveCount(0);
+ await routerPicker.selectOption(device);showOther=false;
+ await page.getByRole('button',{name:'Alerts',exact:true}).click();
  // Legacy aliases and browser back/forward operate on view context only.
  await page.evaluate(()=>{location.hash='#Memory/'+encodeURIComponent('Available memory');});
  await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('memory');

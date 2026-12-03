@@ -1,4 +1,5 @@
 import importlib.util
+import gzip
 import io
 import hashlib
 import json
@@ -90,6 +91,21 @@ class MonitorBundleTest(unittest.TestCase):
                 bundle.pack(self.archive, worker, dashboard, self.revision)
             self.assertFalse(self.archive.exists())
 
+    def test_decompression_budget_is_checked_before_tar_parser(self):
+        # Exercise the stream limit with ordinary bytes and a reduced
+        # test-only budget.
+        with patch.object(bundle, "MAX_BYTES", 64), patch.object(bundle, "MAX_MEMBERS", 3):
+            limit = bundle.MAX_BYTES + bundle.MAX_MEMBERS * 4096 + tarfile.RECORDSIZE * 2
+            self.archive.write_bytes(gzip.compress(b"x" * (limit + 1)))
+            with patch.object(bundle.tarfile, "open") as parser:
+                with self.assertRaisesRegex(ValueError, "decompressed archive budget"):
+                    bundle.unpack(self.archive, self.destination, self.revision)
+                parser.assert_not_called()
+            self.assertFalse(self.destination.exists())
+        self.make_archive(extra=[("dashboard/" + "a" * 120 + ".js", b"valid")])
+        bundle.unpack(self.archive, self.destination, self.revision)
+        self.assertEqual((self.destination / "dashboard" / ("a" * 120 + ".js")).read_bytes(), b"valid")
+
     def test_release_bundle_cannot_cross_channels(self):
         worker = self.root / "worker.js"
         dashboard = self.root / "dashboard"
@@ -124,7 +140,11 @@ class MonitorBundleTest(unittest.TestCase):
     def test_local_beta_metadata_uses_exact_committed_schema_and_target(self):
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
         tag = "v2.0.0-beta.1"
-        expected = bundle.local_beta_metadata(commit, tag)
+        with patch.object(bundle.subprocess, "check_output", wraps=subprocess.check_output) as read:
+            expected = bundle.local_beta_metadata(commit, tag)
+        commands=[call.args[0] for call in read.call_args_list]
+        self.assertIn(["git", "--no-replace-objects", "show", commit+":apps/worker/wrangler.jsonc"], commands)
+        self.assertTrue(all(command[:2]==["git", "--no-replace-objects"] for command in commands))
         self.assertTrue(expected["candidate_only"])
         self.assertEqual(expected["protocol"], 2)
         self.assertEqual(expected["source_commit"], commit)

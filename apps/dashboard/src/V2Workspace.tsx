@@ -367,7 +367,10 @@ export default function V2Workspace({session}:{session:Session}){
  });
  // A return context can never be used for a different owner or router.
  const currentInvestigation=investigation?.device===id&&investigation.owner===session.user.id?investigation:null;
- useEffect(()=>{if(investigation&&!currentInvestigation)setInvestigation(null);if(returnIncident&&returnIncident.device!==id)setReturnIncident(null);},[id,session.user.id,investigation,returnIncident]);
+ useEffect(()=>{
+  if(investigation&&!currentInvestigation){setInvestigation(null);setIntent({page});writeBookmark({page},true);}
+  if(returnIncident&&returnIncident.device!==id)setReturnIncident(null);
+ },[id,session.user.id,investigation,returnIncident,page]);
  function navigate(next:ViewPage){if(next===activePage){content.current?.focus();return;}openView({page:next});}
  function investigate(next:ViewIntent,incident:string){
   if(!id||!openView(next,{keepInvestigation:true}))return;
@@ -390,12 +393,12 @@ export default function V2Workspace({session}:{session:Session}){
  return <DisplayZoneContext value={displayZone}><main className="stack v2-workspace">
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button disabled={signoutPending} aria-busy={signoutPending} onClick={()=>void signOut()}>{signoutPending?'Signing out…':'Sign out'}</Button></div>{signoutPending&&<p role="status">Signing out securely…</p>}{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
-  <QueryState {...devices}><label>Router <select value={id} disabled={signoutPending} onChange={e=>{if(e.target.value===id)return;if(allowLeave()){setCredentialLock(null);setError('');setInvestigation(null);setReturnIncident(null);setSelectedHistory(null);setSelection(e.target.value);}else e.target.value=id;}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
+  <QueryState {...devices}><label>Router <select value={id} disabled={signoutPending} onChange={e=>{if(e.target.value===id)return;if(allowLeave()){setCredentialLock(null);setError('');setInvestigation(null);setReturnIncident(null);setSelectedHistory(null);if(investigation){setIntent({page});writeBookmark({page},true);}setSelection(e.target.value);}else e.target.value=id;}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
   <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'fallback; router timezone unavailable'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone comes from the last accepted overview for this router. A newly selected router is read once if needed, without background overview polling on other pages. If unavailable, the displayed fallback is not a router setting.</p></form></details>
   {!!id&&activePage!=='Overview'&&!zoneOverride&&routerZone?.id!==id&&<RouterZoneSeed key={id} id={id} refresh={manualRefresh} onRouterZone={onRouterZone}/>}
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={signoutPending||(!id&&p!=='Settings')} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
   <section id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'} inert={signoutPending||undefined}>
-  {intent.notice&&<p className="notice">{intent.notice}</p>}
+  {intent.notice&&(!investigation||currentInvestigation)&&<p className="notice">{intent.notice}</p>}
   {currentInvestigation&&<Button onClick={backToIncident}>Return to incident</Button>}
   <PageBoundary key={id+page+':'+routeEpoch}><Suspense fallback={<p role="status">Loading view…</p>}>
    {(!id||page==='Settings')?<Credentials key={id} id={id} registerLeaveCheck={registerLeaveCheck} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={refreshAll} onLock={holdCredential}/>:<div key={id+page}>

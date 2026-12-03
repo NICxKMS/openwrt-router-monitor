@@ -226,7 +226,7 @@ create function monitor_v2.selected_detail_history(
  p_limit integer default 120,p_snapshot bigint default null,p_epoch bigint default null,
  p_after_at timestamptz default null,p_after_producer bigint default null,p_after_seq bigint default null,p_generation bigint default null)
  returns jsonb language plpgsql stable security invoker set search_path=pg_catalog as $$
-declare page jsonb; projected jsonb; sc smallint; s jsonb;
+declare page jsonb; projected jsonb; sc smallint; s jsonb; selector_name text;
 begin
  if p_stream is null or p_stream not in ('process_memory','sqm') or p_limit is null or p_limit not between 1 and 240
   or p_selectors is null or jsonb_typeof(p_selectors)<>'array' or octet_length(p_selectors::text)>1024
@@ -239,6 +239,7 @@ begin
   if p_stream='process_memory' then
    if jsonb_typeof(s)<>'string' or s#>>'{}' !~ '^[A-Za-z0-9_.+@-]{1,80}$' or s#>>'{}' in ('.','..')
    then raise exception 'invalid selected service' using errcode='22023';end if;
+   selector_name:=s#>>'{}';
   else
    if jsonb_typeof(s)<>'object' then raise exception 'invalid selected queue' using errcode='22023';end if;
    if (select count(*) from jsonb_object_keys(s))<>4
@@ -246,7 +247,19 @@ begin
        and jsonb_typeof(s->'handle')='string' and s->>'handle'~'^[0-9a-fA-F]{1,8}:$'
        and s->>'kind' in ('cake','fq_codel') and s->>'attachment' in ('root','parent','unknown'),false)
    then raise exception 'invalid selected queue' using errcode='22023';end if;
+   selector_name:=s->>'interface';
   end if;
+  -- Match the shared safeName redaction boundary on the restricted
+  -- ASCII alphabets above. Do not echo identifiers that would be redacted.
+  if selector_name collate "C" ~* '\m(nxd_|nxe_)[a-f0-9]{64}\M'
+     or selector_name collate "C" ~ '\msb_secret_[A-Za-z0-9_-]+\M'
+     or selector_name collate "C" ~ '\meyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\M'
+     or selector_name collate "C" ~ '\m([0-9]{1,3}\.){3}[0-9]{1,3}\M'
+     or selector_name collate "C" ~* '\m([a-f0-9]{2}:){5}[a-f0-9]{2}\M'
+     or selector_name collate "C" ~* '(?<![A-Za-z0-9_])([a-f0-9]{0,4}:){2,}[a-f0-9:.]{0,39}'
+     or selector_name collate "C" ~* '\m(password|passwd|secret|token|psk|api[_-]?key|private[_-]?key|preshared[_-]?key):.'
+     or selector_name collate "C" ~* '\m(set-cookie|cookie):'
+  then raise exception 'invalid selected identifier' using errcode='22023';end if;
  end loop;
  sc:=monitor_v2.stream_code(p_stream);
  -- Reuse the exact owner, snapshot, range, cursor and generation checks.

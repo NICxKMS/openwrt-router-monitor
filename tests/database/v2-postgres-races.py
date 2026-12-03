@@ -814,6 +814,13 @@ class PostgreSQLRaces(unittest.TestCase):
             ('process_memory',['a','a'],120),('process_memory',['a/b'],120),('process_memory',['.'],120),
             ('process_memory',['a'],241),('sqm',[{**a,'extra':'x'}],120),('cpu',['a'],120)]:
             project(stream,sel,limit,error='invalid selected')
+        for name in ('192.0.2.1','sb_secret_fixture','eyJfixture.fixture.fixture',
+                     'nxd_'+'0'*64,'NXE_'+'F'*64):
+            project('process_memory',[name],error='invalid selected')
+        for name in ('192.0.2.1','::1','aa:bb:cc:dd:ee:ff','token:fixture','cookie:'):
+            project('sqm',[{**a,'interface':name}],error='invalid selected')
+        self.assertEqual(project('process_memory',['dnsmasq'])['selectors'],['dnsmasq'])
+        self.assertEqual(project('sqm',[a])['selectors'],[a])
         project('process_memory',['network'],actor=uid(),error='device not owned')
         query=f"select monitor_v2.selected_detail_history({d},'process_memory','[\"network\"]',now()-interval '1 minute',now())"
         self.sql('set role anon;'+query,role=False,error='permission denied')

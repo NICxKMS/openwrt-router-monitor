@@ -15,7 +15,8 @@ class SchemaIdentityTest(unittest.TestCase):
     def fixture(self, selected=None, changed=None):
         commit = "a" * 40
         def read(args, **kwargs):
-            self.assertEqual(args[0], "git")
+            self.assertEqual(args[:2], ["git", "--no-replace-objects"])
+            args=args[1:]
             if args[1:3] == ["cat-file", "-t"]:
                 self.assertEqual(args[3], commit)
                 return b"commit\n"

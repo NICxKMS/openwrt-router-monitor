@@ -2,6 +2,7 @@
 """Build or unpack the fixed Worker and dashboard bytes for a production promotion."""
 
 import argparse
+from contextlib import contextmanager
 import gzip
 import hashlib
 import io
@@ -31,6 +32,27 @@ def bundle_path(name):
     if name in {"bundle.json", "worker.js"} or (len(path.parts) > 1 and path.parts[0] == "dashboard"):
         return path
     raise ValueError(f"Unexpected bundle file: {name!r}")
+
+
+@contextmanager
+def bounded_bundle(source):
+    """Bound decompression before TAR interprets any metadata records."""
+    # Allow regular headers, padding, extended pathname records and TAR
+    # record alignment, independently of the regular payload budget.
+    budget = MAX_BYTES + MAX_MEMBERS * 4096 + tarfile.RECORDSIZE * 2
+    with tempfile.TemporaryFile() as decoded, gzip.GzipFile(fileobj=source) as compressed:
+        remaining = budget
+        while True:
+            chunk = compressed.read(min(1024 * 1024, remaining + 1))
+            if len(chunk) > remaining:
+                raise ValueError("Monitoring bundle exceeds decompressed archive budget")
+            if not chunk:
+                break
+            decoded.write(chunk)
+            remaining -= len(chunk)
+        decoded.seek(0)
+        with tarfile.open(fileobj=decoded, mode="r:") as archive:
+            yield archive
 
 
 def bundle_members(archive):
@@ -77,7 +99,7 @@ def local_beta_metadata(source_commit, release_tag):
     schema = schema_identity(source_commit, ROOT)
     # Read configuration at the same immutable source as the selected schema.
     raw = subprocess.check_output(
-        ["git", "show", source_commit + ":apps/worker/wrangler.jsonc"],
+        ["git", "--no-replace-objects", "show", source_commit + ":apps/worker/wrangler.jsonc"],
         cwd=ROOT, stderr=subprocess.DEVNULL, timeout=15)
     database = database_for_build(json.loads(raw), "beta")
     return {"candidate_only": True, "protocol": 2,
@@ -93,7 +115,7 @@ def inspect_local_beta(archive_path, source_commit, release_tag):
         raise ValueError("Invalid local Beta bundle")
     expected = local_beta_metadata(source_commit, release_tag)
     with archive_path.open("rb") as source:
-        with tarfile.open(fileobj=source, mode="r:gz") as archive:
+        with bounded_bundle(source) as archive:
             _, metadata = bundle_members(archive)
             # JSON equality via serialization distinguishes booleans from ints.
             if json.dumps(metadata, sort_keys=True) != json.dumps(expected, sort_keys=True):
@@ -107,7 +129,7 @@ def inspect_local_beta(archive_path, source_commit, release_tag):
 def unpack(archive_path, destination, expected_commit, expected_tag=None):
     if destination.exists():
         raise ValueError("Bundle extraction needs a new destination")
-    with tarfile.open(archive_path, "r:gz") as archive:
+    with archive_path.open("rb") as source, bounded_bundle(source) as archive:
         files, metadata = bundle_members(archive)
         # A local rehearsal bundle must never enter the ordinary deployment
         # extraction path, even through an untagged compatibility call.

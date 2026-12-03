@@ -29,7 +29,7 @@ def schema_identity(source_commit, root=ROOT):
     if not isinstance(source_commit, str) or not re.fullmatch(r"[a-f0-9]{40}", source_commit):
         raise ValueError("Expected an exact source commit")
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.DEVNULL, timeout=15)
+        return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=root, stderr=subprocess.DEVNULL, timeout=15)
     if git("cat-file", "-t", source_commit).strip() != b"commit":
         raise ValueError("Expected a commit object")
     # Read only the approved manifest and seven known source paths. Do not

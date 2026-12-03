@@ -34,14 +34,13 @@ it('requires HTTPS or the explicit loopback development exception',async()=>{
  expect(f).toHaveBeenCalledTimes(1);
 });
 it('never follows redirected V2 RPCs and preserves owner JWT on owner reads',async()=>{
- const f=vi.fn<Fetcher>(async(input,init)=>{
-  expect(init?.redirect).toBe('manual');
-  expect(String(input)).toBe(env.SUPABASE_URL+'/rest/v1/rpc/diagnostic_status');
-  expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture.owner.session.jwt');
-  return new Response(null,{status:302,headers:{Location:'https://foreign.invalid'}});
- });
+ const f=vi.fn<Fetcher>(async()=>new Response(null,{status:302,headers:{Location:'https://foreign.invalid'}}));
  await expect(new Database(env,f).v2Rpc('diagnostic_status',{p_device:'fixture'},'fixture.owner.session.jwt')).rejects.toMatchObject({status:503});
  expect(f).toHaveBeenCalledTimes(1);
+ const [input,init]=f.mock.calls[0];
+ expect(init?.redirect).toBe('manual');
+ expect(String(input)).toBe(env.SUPABASE_URL+'/rest/v1/rpc/diagnostic_status');
+ expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture.owner.session.jwt');
 });
 it('never accepts a router credential as an owner session',async()=>{
  const f=vi.fn<Fetcher>();

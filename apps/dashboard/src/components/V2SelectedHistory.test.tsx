@@ -50,6 +50,25 @@ it('reads only on request, retains partial memory separately, and sends exact cu
  expect(rpc).toHaveBeenLastCalledWith('selected_detail_history',{p_device:'fixture-device',p_stream:'process_memory',p_selectors:selection.selectors,p_from:from,p_to:to,p_limit:120,p_snapshot:'12',p_epoch:'1',p_generation:'9007199254740993',p_after_at:at,p_after_producer:row.producer_key,p_after_seq:1});
  expect(screen.queryByRole('table')).toBeNull();
 });
+it('retains the exact prior cursor after a failed or hidden continuation',async()=>{
+ let pendingSignal:AbortSignal|undefined;
+ rpc.mockReturnValueOnce(reply(response)).mockReturnValueOnce({abortSignal:()=>Promise.resolve({data:null,error:{message:'fixture read failed'}})})
+  .mockReturnValueOnce({abortSignal:(signal:AbortSignal)=>{pendingSignal=signal;return new Promise(()=>{});}})
+  .mockReturnValueOnce(reply({...response,has_more:false,cursor:{at:'2026-12-02T10:01:00Z',producer:row.producer_key,seq:2},rows:[{...response.rows[0],seq:2,effective_at:'2026-12-02T10:01:00Z'}]}));
+ render(<V2SelectedHistory device="fixture-device" selection={selection} onBack={()=>{}}/>);dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ const next=await screen.findByRole('button',{name:'Next comparison page'});
+ fireEvent.click(next);await screen.findByRole('alert');
+ expect(screen.getByRole('table')).toBeTruthy();expect(next).toHaveProperty('disabled',false);
+ fireEvent.click(next);
+ const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden');
+ fireEvent(document,new Event('visibilitychange'));
+ expect(pendingSignal?.aborted).toBe(true);
+ expect(screen.getByRole('table')).toBeTruthy();
+ visibility.mockReturnValue('visible');fireEvent(document,new Event('visibilitychange'));
+ fireEvent.click(next);await screen.findByText(/End of retained rows/);
+ expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[2]);expect(rpc.mock.calls[2]).toEqual(rpc.mock.calls[3]);
+});
 it('displays exact cumulative queue bytes, distinct applied/capacity and measured zero delay',async()=>{
  rpc.mockReturnValue(reply(queueResponse));
  render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();

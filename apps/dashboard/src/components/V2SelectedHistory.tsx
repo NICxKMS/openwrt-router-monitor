@@ -101,13 +101,13 @@ export default function V2SelectedHistory({device,selection,onBack}:{device:stri
  async function read(next=false){
   if(request.current||document.visibilityState!=='visible')return;
   let target:Range;
-  if(next&&range&&page?.has_more&&page.cursor)target=range;
+  if(next){if(!range||!page?.has_more||!page.cursor)return;target=range;}
   else {
    const from=Date.parse(draft.from+'Z'),to=Date.parse(draft.to+'Z');
    if(!Number.isFinite(from)||!Number.isFinite(to)||from>=to||to-from>3*86400000||to>Date.now()){setError('Choose a completed positive UTC range of at most three days.');return;}
    target={from:new Date(from).toISOString(),to:new Date(to).toISOString()};
   }
-  const prior=next?page:null,controller=new AbortController();request.current=controller;setBusy(true);setError('');setPage(null);setRange(null);
+  const prior=next?page:null,controller=new AbortController();request.current=controller;setBusy(true);setError('');if(!next){setPage(null);setRange(null);}
   try{
    const cursor=prior?.cursor;
    const args={p_device:device,p_stream:selection.stream,p_selectors:selection.selectors,p_from:target.from,p_to:target.to,p_limit:120,...(prior&&cursor?{p_snapshot:prior.revision,p_epoch:prior.retention_epoch,p_generation:prior.generation,p_after_at:cursor.at,p_after_producer:cursor.producer,p_after_seq:cursor.seq}:{})};
@@ -115,7 +115,7 @@ export default function V2SelectedHistory({device,selection,onBack}:{device:stri
    if(controller.signal.aborted||request.current!==controller)return;
    if(r.error)throw r.error;
    const parsed=validateSelectedPage(r.data,selection,target,prior);
-   if(parsed.reset_required){setError('Retention or producer generation changed. Read the first page again.');return;}
+   if(parsed.reset_required){setPage(null);setRange(null);setError('Retention or producer generation changed. Read the first page again.');return;}
    setRange(target);setPage(parsed);
   }catch(e){if(request.current===controller&&!controller.signal.aborted)setError(actionError(e));}
   finally{controller.abort();if(request.current===controller){request.current=null;setBusy(false);}}

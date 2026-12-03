@@ -16,6 +16,12 @@ it('preserves exact selected service and queue values, missing and reset states'
  expect(selectedHistorySchema.safeParse({...servicePage,rows:[],cursor:null}).success).toBe(true);
  expect(selectedHistorySchema.safeParse({...servicePage,rows:[{...row,selected:[{...service,memory_state:'partial',verified_instances:2},null]}]}).success).toBe(true);
 });
+it('shares the SQL identifier redaction boundary',()=>{
+ for(const name of ['192.0.2.1','sb_secret_fixture','eyJfixture.fixture.fixture','nxd_'+'0'.repeat(64),'NXE_'+'F'.repeat(64)])expect(selectedServiceNames.safeParse([name]).success).toBe(false);
+ for(const name of ['192.0.2.1','::1','aa:bb:cc:dd:ee:ff','token:fixture','cookie:'])expect(selectedQueueIdentities.safeParse([{...queue,interface:name}]).success).toBe(false);
+ expect(selectedServiceNames.safeParse(['dnsmasq']).success).toBe(true);
+ expect(selectedQueueIdentities.safeParse([queue]).success).toBe(true);
+});
 it('rejects malformed selectors, unbounded pages, extra details and rounded counters',()=>{
  for(const x of [[],['a','b','c'],['a','a'],['a/b'],['.'],['a'.repeat(81)]])expect(selectedServiceNames.safeParse(x).success).toBe(false);
  for(const x of [[],[queue,queue],[{...queue,extra:'x'}],[{...queue,interface:'..'}],[{...queue,handle:'invalid'}]])expect(selectedQueueIdentities.safeParse(x).success).toBe(false);

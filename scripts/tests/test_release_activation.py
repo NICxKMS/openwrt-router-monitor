@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,6 +20,35 @@ class ReleaseActivationTest(unittest.TestCase):
             "github.event_name == 'workflow_dispatch' && "
             "github.ref_type == 'tag' && inputs.activate == true"
         )
+
+    def assert_required_activation_steps(self, workflow):
+        # BaseLoader preserves GitHub expressions and YAML booleans as text.
+        jobs = yaml.load(workflow, Loader=yaml.BaseLoader)["jobs"]
+        deploy = jobs["deploy"]
+        self.assertEqual(deploy.get("needs"), "verify")
+        self.assertEqual(deploy.get("if"), self.dispatch_gate)
+        self.assertIn(deploy.get("continue-on-error", "false"), ("false", "False"))
+        steps = deploy["steps"]
+        required = ["Download and revalidate release", "Refuse superseded releases",
+                    "Verify target environment and database", "Deploy exact release bundle"]
+        indexes=[]
+        for name in required:
+            matches=[(i,step) for i,step in enumerate(steps) if step.get("name")==name]
+            self.assertEqual(len(matches),1)
+            index,step=matches[0];indexes.append(index)
+            self.assertIn(step.get("if","success()"),("success()", "${{ success() }}"))
+            self.assertIn(step.get("continue-on-error","false"),("false","False"))
+        self.assertEqual(indexes,sorted(indexes))
+        self.assertIn("release-environment.py", steps[indexes[2]]["run"])
+        self.assertIn("wrangler deploy", steps[indexes[3]]["run"])
+
+    def test_required_activation_checks_and_failure_propagation(self):
+        self.assert_required_activation_steps(self.workflow)
+        for name in ("Verify target environment and database","Deploy exact release bundle"):
+            for override in ("if: ${{ false }}","continue-on-error: true"):
+                with self.subTest(step=name,override=override), self.assertRaises(AssertionError):
+                    self.assert_required_activation_steps(self.workflow.replace(
+                        "      - name: "+name+"\n","      - name: "+name+"\n        "+override+"\n",1))
 
     def test_published_event_has_only_verification_job(self):
         self.assertIn("  release:\n    types: [published]", self.workflow)

@@ -196,10 +196,16 @@ it('offers PSS ranking when group coverage is comparable and mounts member table
  const details=screen.getByText('hostapd reported members (1/1)').closest('details')!;
  details.open=true;fireEvent(details,new Event('toggle'));
  expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
- details.open=false;fireEvent(details,new Event('toggle'));
- expect(screen.queryByRole('table',{name:'hostapd member memory (KiB)',hidden:true})).toBeNull();
  fireEvent.change(screen.getByLabelText('Sort process groups'),{target:{value:'rss'}});
  expect(rows()[0].textContent).toContain('dnsmasq');
+ expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Search process groups'),{target:{value:'dnsmasq'}});
+ expect(screen.queryByRole('table',{name:'hostapd member memory (KiB)'})).toBeNull();
+ fireEvent.change(screen.getByLabelText('Search process groups'),{target:{value:''}});
+ expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
+ const restored=screen.getByText('hostapd reported members (1/1)').closest('details')!;
+ restored.open=false;fireEvent(restored,new Event('toggle'));
+ expect(screen.queryByRole('table',{name:'hostapd member memory (KiB)',hidden:true})).toBeNull();
 });
 
 it('filters wireless radios by reported band and ranks only known station counts',()=>{
