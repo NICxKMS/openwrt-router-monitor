@@ -155,6 +155,27 @@ class LocalBetaCandidateTest(unittest.TestCase):
             path.chmod(mode)
         return root
 
+    def test_native_recipe_installs_only_the_verified_static_and_binary_payload(self):
+        recipe = (candidate.ROOT / "openwrt/nicx-telemetry/Makefile").read_text()
+        body = recipe.split("define Package/nicx-telemetry/install\n", 1)[1].split("\nendef", 1)[0]
+        installed = {}
+        for line in body.splitlines():
+            parts = line.strip().split()
+            if len(parts) == 3 and parts[0] in ("$(INSTALL_DATA)", "$(INSTALL_BIN)") and parts[1].startswith("./files/"):
+                rel = parts[1].removeprefix("./files/")
+                self.assertEqual(parts[2], "$(1)/" + rel)
+                self.assertNotIn(rel, installed)
+                installed[rel] = 0o644 if parts[0] == "$(INSTALL_DATA)" else 0o755
+        self.assertEqual(installed, candidate.NATIVE_STATIC)
+        binary_line = next(line for line in body.splitlines() if "$(PKG_BUILD_DIR)/bin/" in line)
+        self.assertEqual(binary_line.strip().split(), ["$(INSTALL_BIN)", *[
+            "$(PKG_BUILD_DIR)/bin/" + Path(name).name for name in candidate.NATIVE_BINARIES
+        ], "$(1)/usr/lib/nicx-telemetry/"])
+        self.assertNotIn("$(CP)", body)
+        self.assertNotIn("agent.sh", body)
+        self.assertNotIn("agent-v2.sh", body)
+        self.assertIn("chmod 700 $(1)/etc/nicx-telemetry", body)
+
     def test_exact_static_payload_rejects_legacy_extra_source_drift_and_bad_modes(self):
         root = self.payload_fixture("nicx-telemetry")
         check = lambda: candidate.check_payload(root,"nicx-telemetry",self.commit,"2.0.0_beta1-r1")
