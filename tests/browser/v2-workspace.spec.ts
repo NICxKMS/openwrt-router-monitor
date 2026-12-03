@@ -1125,13 +1125,16 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  inventory='one';
  await page.clock.fastForward(180000);
  expect(deviceReads).toBe(paused);
+ const resumeLive=liveReads;
  await page.getByRole('button',{name:'Resume auto-refresh'}).click();
  await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
  expect(deviceReads).toBe(paused+1);
  // An off-grid manual refresh should not delay the next live poll by
  // nearly two minutes. Run the simulated clock through timer deadlines.
  await expect(page.getByRole('heading',{name:'Router live state'})).toBeVisible();
- await expect(page.getByRole('heading',{name:liveReads+'%',exact:true})).toBeVisible();
+ await expect.poll(()=>liveReads).toBe(resumeLive+1);
+ await expect(page.getByRole('heading',{name:(resumeLive+1)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(resumeLive+1);
  await page.clock.fastForward(30000);
  const manual=liveReads;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
