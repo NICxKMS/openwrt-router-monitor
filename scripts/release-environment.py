@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """V2 deployment readiness contracts; live entrypoint remains fenced."""
+import hashlib
 import json
 import uuid
 import os
 from pathlib import Path
+from datetime import datetime
 import re
 import subprocess
-import tempfile
 from urllib.parse import unquote, urlsplit
 from release_version import ReleaseVersion
+from schema_identity import canonical_bytes, schema_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,6 +70,79 @@ def check_agents(release, expected, rows):
             raise ValueError("Every expected device needs the verified compatible installed identity")
     if witnessed != set(inventory):
         raise ValueError("Expected exact active device inventory")
+
+
+def check_catalog_witness(source_commit, rows, postgres_major, applied_files):
+    """Offline comparison only. Caller must independently obtain the ledger
+    and catalog from the approved target in the same read-only snapshot."""
+    expected = schema_identity(source_commit)
+    reference = json.loads((ROOT / "scripts/v2-catalog-reference.json").read_text())
+    query = (ROOT / "scripts/v2-catalog.sql").read_bytes()
+    if (type(postgres_major) is not int or postgres_major != reference["postgres_major"]
+            or expected["schema_sha256"] != reference["schema_sha256"]
+            or hashlib.sha256(query).hexdigest() != reference["catalog_query_sha256"]):
+        raise ValueError("Selected V2 schema/catalog reference requires requalification")
+    if canonical_bytes(applied_files) != canonical_bytes(expected["files"]):
+        raise ValueError("Applied V2 schema ledger differs from selected source order")
+    if not isinstance(rows, list) or not rows or len(rows) > 4096:
+        raise ValueError("Invalid V2 catalog witness")
+    keys = set()
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {"kind", "key", "value"}
+                or not isinstance(row["kind"], str) or not isinstance(row["key"], str)):
+            raise ValueError("Invalid V2 catalog row")
+        key = (row["kind"], row["key"])
+        if key in keys:
+            raise ValueError("Duplicate V2 catalog object")
+        keys.add(key)
+    if hashlib.sha256(canonical_bytes(rows)).hexdigest() != reference["catalog_sha256"]:
+        raise ValueError("Selected V2 catalog differs from reviewed reference")
+
+
+def first_cutover_parameters(import_identity):
+    """Exact typed arguments from an independently verified local import.
+    This does not verify archive contents or prove that a fresh key was issued."""
+    fields = ("device_id", "owner_id", "archive_id", "frozen_at",
+              "manifest_bytes", "manifest_sha256")
+    if not isinstance(import_identity, dict) or set(import_identity) != set(fields):
+        raise ValueError("Invalid first-cutover import identity")
+    for field in fields[:3]:
+        canonical_device_id(import_identity[field])
+    stamp = import_identity["frozen_at"]
+    if not isinstance(stamp, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00(?::00)?)", stamp):
+        raise ValueError("Expected exact UTC import freeze timestamp")
+    # Validate calendar and clock fields without changing the supplied text.
+    datetime.fromisoformat(stamp.replace("Z", "+00:00") + (":00" if stamp.endswith("+00") else ""))
+    length = import_identity["manifest_bytes"]
+    if type(length) is not int or not 1 <= length <= 262144:
+        raise ValueError("Invalid first-cutover manifest length")
+    digest = import_identity["manifest_sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError("Invalid first-cutover manifest digest")
+    return tuple(import_identity[field] for field in fields)
+
+
+def check_first_cutover_witness(rows, phase):
+    """Check SQL result for the independently verified typed import identity.
+    No generic readiness bypass; not deployment/rotation authorization."""
+    if phase not in ("staged_revoked", "bound_before_registration"):
+        raise ValueError("Unknown first-cutover phase")
+    fields = ("identity_matches", "archive_matches", "exact_single_device",
+              "no_prior_v2_state", "staged_revoked", "newly_bound",
+              "staged_ready", "bound_before_registration")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise ValueError("Expected exactly one first-cutover witness")
+    row = rows[0]
+    if set(row) != set(fields) or any(type(row[field]) is not bool for field in fields):
+        raise ValueError("Invalid first-cutover witness fields")
+    expected = dict.fromkeys(fields, True)
+    if phase == "staged_revoked":
+        expected.update(newly_bound=False, bound_before_registration=False)
+    else:
+        expected.update(staged_revoked=False, staged_ready=False)
+    if row != expected:
+        raise ValueError("First-cutover device or fresh-state witness mismatch")
 
 
 def database_env(uri, project, ca):

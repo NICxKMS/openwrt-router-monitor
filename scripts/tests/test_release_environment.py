@@ -61,6 +61,56 @@ class ReleaseEnvironmentTest(unittest.TestCase):
             self.assertIn(marker, query)
         self.assertNotIn("public.devices", query)
 
+    def test_catalog_witness_rejects_source_ledger_and_catalog_drift(self):
+        import hashlib
+        import json
+        from scripts.schema_identity import canonical_bytes
+        rows = [{"kind":"schema","key":"monitor_v2","value":{"acl":[]}}]
+        files = [{"path":"v2/schema/compact-runtime.sql","sha256":"a"*64}]
+        query = b"fixture read-only catalog query"
+        reference = {"postgres_major":17,"schema_sha256":"b"*64,
+                     "catalog_sha256":hashlib.sha256(canonical_bytes(rows)).hexdigest(),
+                     "catalog_query_sha256":hashlib.sha256(query).hexdigest()}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/"scripts").mkdir()
+            (root/"scripts/v2-catalog-reference.json").write_text(json.dumps(reference))
+            (root/"scripts/v2-catalog.sql").write_bytes(query)
+            with patch.object(gate, "ROOT", root), patch.object(gate,"schema_identity",return_value={"schema_sha256":"b"*64,"files":files}):
+                gate.check_catalog_witness("c"*40, rows, 17, files)
+                for actual, major, ledger in (([],17,files),(rows,18,files),(rows,17,[]),
+                    (rows+rows,17,files),([{"kind":"schema","key":"monitor_v2","value":{"acl":["changed"]}}],17,files)):
+                    with self.assertRaises(ValueError):
+                        gate.check_catalog_witness("c"*40,actual,major,ledger)
+                (root/"scripts/v2-catalog.sql").write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    gate.check_catalog_witness("c"*40,rows,17,files)
+
+    def test_first_cutover_requires_exact_identity_and_distinct_fresh_phases(self):
+        identity = {"device_id":"00000000-0000-4000-8000-000000000001",
+                    "owner_id":"00000000-0000-4000-8000-000000000002",
+                    "archive_id":"00000000-0000-4000-8000-000000000003",
+                    "frozen_at":"2026-12-03T10:00:00.123456Z","manifest_bytes":123,"manifest_sha256":"a"*64}
+        self.assertEqual(gate.first_cutover_parameters(identity),tuple(identity.values()))
+        for field, bad in (("owner_id","bad"),("frozen_at","2026-02-30T10:00:00Z"),
+                           ("frozen_at","2026-12-03T10:00:00"),("manifest_bytes",True),
+                           ("manifest_bytes",262145),("manifest_sha256","bad")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.first_cutover_parameters({**identity,field:bad})
+        staged = dict(identity_matches=True,archive_matches=True,exact_single_device=True,
+                      no_prior_v2_state=True,staged_revoked=True,newly_bound=False,
+                      staged_ready=True,bound_before_registration=False)
+        bound = {**staged,"staged_revoked":False,"newly_bound":True,
+                 "staged_ready":False,"bound_before_registration":True}
+        gate.check_first_cutover_witness([staged],"staged_revoked")
+        gate.check_first_cutover_witness([bound],"bound_before_registration")
+        for rows, phase in (([],"staged_revoked"),([staged,staged],"staged_revoked"),
+            ([bound],"staged_revoked"),([staged],"bound_before_registration"),
+            ([{**bound,"no_prior_v2_state":False}],"bound_before_registration"),
+            ([{**staged,"identity_matches":1}],"staged_revoked"),([staged],"ordinary")):
+            with self.assertRaises(ValueError):
+                gate.check_first_cutover_witness(rows,phase)
+
     def test_cross_project_and_unsafe_connection_rejected(self):
         project = "abcdefghijklmnopqrst"
         prefix = f"postgresql://postgres.{project}:password@aws-0-example.pooler.supabase.com:5432/postgres"
