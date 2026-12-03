@@ -7,6 +7,17 @@ import sys
 import time
 
 ROOT = pathlib.Path(sys.argv[1])
+def incompressible():
+    random = 0xa135b792
+    out = bytearray()
+    for _ in range(80000):
+        random ^= (random << 13) & 0xffffffff
+        random ^= random >> 17
+        random ^= (random << 5) & 0xffffffff
+        out.append(random & 255)
+    return bytes(out)
+
+RANDOM_BODY = incompressible()
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *_args):
@@ -54,7 +65,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             reply = b"x" * 32769
         elif body == b"slow":
             time.sleep(2)
-        elif body != b"ok" and not gz:
+        elif body not in (b"ok", RANDOM_BODY) and not gz:
             status = 400
         self.send_response(status)
         for key, val in headers:

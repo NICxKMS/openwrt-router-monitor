@@ -29,3 +29,24 @@ describe('owner overview',()=>{
   o.live=null;expect(receiptFreshness(o)).toBe('Not registered');
  });
 });
+
+
+it('binds reported router timezone and selected scalar values to the current producer',()=>{
+ const o=fixture(),pk=o.live!.active_producer_key;
+ const zone={zone:'Asia/Kolkata',producer_key:pk,source_ms:1000,effective_at:ago(1000)};
+ o.router_timezone=zone;
+ o.live!.summary.agent_health={revision:'2',producer_key:pk,source_ms:2000,effective_at:ago(1000),
+  status:2,clock_quality:2,values:null,interval_start_ms:null,policy_revision:7,
+  selective:{queue_record_count:2,queue_oldest_age_ms:1000,queue_allocated_kb:16,adaptive_active:false}};
+ expect(overviewSchema.safeParse(o).success).toBe(true);
+ expect(overviewSchema.safeParse({...o,router_timezone:{...zone,producer_key:'3'}}).success).toBe(false);
+ const h=o.live!.summary.agent_health;
+ h.selective!.queue_record_count=0;
+ expect(overviewSchema.safeParse(o).success).toBe(false);
+ h.selective!.queue_oldest_age_ms=null;
+ expect(overviewSchema.safeParse(o).success).toBe(true);
+ h.producer_key='3';
+ expect(overviewSchema.safeParse(o).success).toBe(false);
+ h.selective=null;expect(overviewSchema.safeParse(o).success).toBe(true);
+ h.interval_start_ms=2000;expect(overviewSchema.safeParse(o).success).toBe(false);
+});

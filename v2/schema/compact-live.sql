@@ -102,6 +102,12 @@ begin
  structure_revision=device_live.structure_revision+case when active_boot is distinct from p_boot then 1 else 0 end,
  last_active_receipt_at=null,registered_at=ts,
  summary=case when active_boot is distinct from p_boot then '{}'::jsonb else device_live.summary end;
+ -- Registration is credential/challenge-fenced; only a newly accepted
+ -- distinct boot is a reboot event. Receipt time is not exact boot time.
+ if active_boot is not null and active_boot is distinct from p_boot then
+  insert into monitor_v2.alert_incidents(device_id,metric,event_boot_id,event_time_quality,opened_at,resolved_at)
+  values(p_device,'reboot',p_boot,'receipt_inferred',ts,ts);
+ end if;
  return jsonb_build_object('active',true,'producer_key',pk::text);
 end $$;
 revoke execute on function monitor_v2.register_producer(text,uuid,uuid,uuid,bigint,boolean) from public,anon,authenticated;
@@ -317,6 +323,7 @@ begin
  perform 1 from monitor_v2.credentials c join monitor_v2.devices d on d.id=c.device_id
  where d.id=p_device and d.owner_id=p_owner for update of c;
  if not found then raise exception 'device not owned' using errcode='42501';end if;
+ -- Expiry must reflect the time after waiting for the credential lock.
  ts:=clock_timestamp();
  update monitor_v2.diagnostic_requests set cancelled_at=coalesce(cancelled_at,ts)
  where device_id=p_device and id=p_id and completed_at is null and failed_at is null and (cancelled_at is not null or expires_at>ts);

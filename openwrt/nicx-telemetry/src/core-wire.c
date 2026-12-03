@@ -186,7 +186,7 @@ static bool interval_clock(const struct nv_meta *meta,const struct nv_traffic *t
     return drift>=-2000&&drift<=2000;
 }
 static const char *role_name(enum nv_role r){
-    switch(r){case NV_WAN:return "wan";case NV_USBWAN:return "usbwan";case NV_LAN:return "lan";}
+    switch(r){case NV_WAN:return "wan";case NV_USBWAN:return "usbwan";case NV_LAN:return "lan";default:return NULL;}
     return NULL;
 }
 // Optional names are not needed for exact billing. Exclude address-like
@@ -206,17 +206,22 @@ static bool publish_name(const char *s){
 static enum wire_result traffic_one(const struct nv_meta *meta,const struct nv_links *links,const struct nv_traffic *t,
     const struct nv_clock *old,bool detail,char *out,size_t capacity,size_t *len){
     bool wall=interval_clock(meta,t,old);
-    bool combined=t->combined_valid,interval=t->interval_valid;
+    bool combined=t->combined_valid,interval=t->interval_valid,dynamic=links->uplinks.enabled;
     struct builder b={.ok=true};J *o=base(&b,3,meta,interval,t->start_ms,combined&&detail?"valid":interval?"partial":"unavailable",wall);
     str(&b,o,"interval_start_at",wall?old->observed_at:NULL);
     J *v=object(&b),*d=object(&b),*uplinks=object(&b);
-    counter(&b,v,"rx_bytes_delta",combined,t->rx);counter(&b,v,"tx_bytes_delta",combined,t->tx);
+    counter(&b,v,"rx_bytes_delta",dynamic?t->rx_valid:combined,t->rx);counter(&b,v,"tx_bytes_delta",dynamic?t->tx_valid:combined,t->tx);
+    if(dynamic){
+        J *ids=array(&b);
+        for(size_t i=0;i<links->uplinks.count;i++)append(&b,ids,json_object_new_string(links->uplinks.scopes[i].id));
+        field(&b,d,"uplink_scope_ids",ids,true);
+    }
     for(size_t i=0;i<t->count;i++){
         const struct nv_link *r=&links->rows[i];const struct nv_link_delta *delta=&t->rows[i];
         if(r->role==NV_LAN||!delta->valid)continue;
         J *u=object(&b);integer(&b,u,"ifindex",true,r->ifindex);
         counter(&b,u,"rx_bytes_delta",true,delta->rx);counter(&b,u,"tx_bytes_delta",true,delta->tx);
-        field(&b,uplinks,role_name(r->role),u,true);
+        field(&b,uplinks,dynamic?links->uplinks.scopes[r->role-NV_UPLINK0].id:role_name(r->role),u,true);
     }
     field(&b,d,"uplinks",uplinks,true);
     J *proof=NULL;
@@ -229,7 +234,7 @@ static enum wire_result traffic_one(const struct nv_meta *meta,const struct nv_l
         bool safe=true;
         for(size_t i=0;i<t->count;i++)if(!publish_name(links->rows[i].name)||
             (t->rows[i].valid&&(t->rows[i].rx>NV_JSON_INT_MAX||t->rows[i].tx>NV_JSON_INT_MAX)))safe=false;
-        if(safe){
+        if(safe&&!dynamic){
             J *rows=array(&b);
             for(size_t i=0;i<t->count;i++){
                 const struct nv_link *r=&links->rows[i];const struct nv_link_delta *delta=&t->rows[i];
@@ -256,24 +261,29 @@ static enum wire_result traffic_one(const struct nv_meta *meta,const struct nv_l
 bool nv_wire_traffic(const struct nv_meta *meta,const struct nv_links *links,const struct nv_traffic *t,
     const struct nv_clock *old,char *out,size_t capacity,size_t *len){
     if(!meta_ok(meta)||!links||!t||t->count!=links->count||t->count>NV_LINK_MAX||
-       t->end_ms!=meta->source_ms||links->source_ms!=meta->source_ms||
+       !nv_uplink_config_valid(&links->uplinks)||t->end_ms!=meta->source_ms||links->source_ms!=meta->source_ms||
        (t->combined_valid&&!t->interval_valid)||(t->interval_valid&&!t->sample_interval_valid)||
        (t->sample_interval_valid&&(t->start_ms>=t->end_ms||t->end_ms-t->start_ms>3600000)))return false;
-    bool uplink=false;uint64_t rx=0,tx=0;bool overflow=false,missing=false;
+    bool uplink=false;uint64_t rx=0,tx=0;bool rx_overflow=false,tx_overflow=false,missing=false;size_t observed=0;
     for(size_t i=0;i<t->count;i++){
         const struct nv_link *r=&links->rows[i];const struct nv_link_delta *delta=&t->rows[i];
-        if(!role_name(r->role)||!r->ifindex||r->ifindex>2147483647||
+        if(!nv_link_role_valid(&links->uplinks,r->role)||!r->ifindex||r->ifindex>2147483647||
            strnlen(r->name,sizeof r->name)==sizeof r->name)return false;
         for(size_t j=0;j<i;j++)if(r->role==links->rows[j].role||r->ifindex==links->rows[j].ifindex)return false;
         if(delta->valid&&!t->sample_interval_valid)return false;
         if(r->role==NV_LAN)continue;
         if(!delta->valid){missing=true;continue;}
-        uplink=true;
-        if(rx>UINT64_MAX-delta->rx||tx>UINT64_MAX-delta->tx)overflow=true;
-        else{rx+=delta->rx;tx+=delta->tx;}
+        uplink=true;observed++;
+        if(rx>UINT64_MAX-delta->rx)rx_overflow=true;else rx+=delta->rx;
+        if(tx>UINT64_MAX-delta->tx)tx_overflow=true;else tx+=delta->tx;
     }
-    if(uplink!=t->interval_valid||(t->combined_valid&&
-       (overflow||missing||!links->discovery_complete||rx!=t->rx||tx!=t->tx)))return false;
+    if(uplink!=t->interval_valid)return false;
+    if(links->uplinks.enabled){
+        bool membership=observed==links->uplinks.count&&observed>0;
+        bool rv=membership&&!rx_overflow,tv=membership&&!tx_overflow;
+        if(t->rx_valid!=rv||t->tx_valid!=tv||t->combined_valid!=(rv&&tv)||
+           (rv?rx!=t->rx:t->rx!=0)||(tv?tx!=t->tx:t->tx!=0))return false;
+    }else if(t->combined_valid&&(rx_overflow||tx_overflow||missing||!links->discovery_complete||rx!=t->rx||tx!=t->tx))return false;
     enum wire_result result=traffic_one(meta,links,t,old,true,out,capacity,len);
     return result==WIRE_OK||(result==WIRE_SIZE&&traffic_one(meta,links,t,old,false,out,capacity,len)==WIRE_OK);
 }

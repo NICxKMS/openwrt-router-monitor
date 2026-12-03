@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {redact,sensitiveDetailKey} from '../index';
+import {uplinkScopeIdSchema,uplinkScopeIdsSchema,maxConcurrentUplinks} from './billing';
 
 // Fixed collector shapes: no arbitrary names, SSIDs, addresses, DNS
 // targets, command lines or private application response bodies.
@@ -192,12 +193,16 @@ const cpuData=obj({cpu_pct:pct.nullable(),cores:z.record(cpuKey,pct.nullable()).
  modes:z.partialRecord(modes,pct),core_modes:z.record(cpuKey,z.array(pct).length(10)).refine(v=>Object.keys(v).length<=16),
  scheduler:z.partialRecord(z.enum(['ctxt','intr','softirq','procs_running','procs_blocked','processes']),uint),
  window_s:n.positive().nullable(),observed_cores:count.max(64),core_limit:z.literal(16)});
+const uplinkCounterDetail=obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint});
+export const fixedUplinkCountersSchema=obj({wan:uplinkCounterDetail.optional(),usbwan:uplinkCounterDetail.optional()});
+export const dynamicUplinkCountersSchema=z.record(uplinkScopeIdSchema,uplinkCounterDetail)
+ .refine(rows=>Object.keys(rows).length<=maxConcurrentUplinks,{message:'Too many observed uplinks'});
 export const coreDetails={
  cpu:z.union([obj({cpu:cpuData}),obj({detail_omitted:z.literal('byte_budget')})]),
  memory:obj({mem_total_kb:nullableCount.optional(),mem_available_kb:nullableCount.optional(),mem_free_kb:count.optional(),cached_kb:count.optional(),slab_kb:count.optional(),sreclaimable_kb:count.optional(),sunreclaim_kb:count.optional(),detail_omitted:z.literal('byte_budget').optional()}),
  traffic:obj({interfaces:z.array(obj({name:iface,role:z.enum(['wan','usbwan','lan']),rx_bytes:uint,tx_bytes:uint,rx_delta:nullableCount,tx_delta:nullableCount,elapsed_s:n.positive().nullable(),reset:z.boolean()})).max(3).optional(),
  rx_bytes_delta:nullableCount.optional(),tx_bytes_delta:nullableCount.optional(),elapsed_s:n.positive().nullable().optional(),uplink_elapsed_s:n.positive().nullable().optional(),
- uplinks:obj({wan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional(),usbwan:obj({ifindex:count.positive().max(2147483647),rx_bytes_delta:uint,tx_bytes_delta:uint}).optional()}).optional(),
+ uplinks:z.union([fixedUplinkCountersSchema,dynamicUplinkCountersSchema]).optional(),uplink_scope_ids:uplinkScopeIdsSchema.optional(),
  clock_proof:obj({start_epoch:z.uuid(),end_epoch:z.uuid(),start_sync_ms:count.max(1e13),end_sync_ms:count.max(1e13)}).nullable().optional(),detail_omitted:z.literal('byte_budget').optional()}),
  temperature:obj({}),
 } as const;

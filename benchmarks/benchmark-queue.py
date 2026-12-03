@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare queue trimming on local fixtures. No router or cloud access."""
+"""Compare historical shell queue trimming on local fixtures. No native C, router or cloud measurements."""
 import argparse
 import json
 import os

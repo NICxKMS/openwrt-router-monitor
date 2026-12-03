@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Database } from './db';
+import {alertMetricSchema,incidentContextShape,validIncidentContext} from '@nicx/shared/v2/alerts';
 
 export const V2_NOTIFICATION_BATCH_LIMIT = 2;
 export const V2_NOTIFICATION_TIMEOUT_MS = 5_000;
@@ -9,10 +10,11 @@ const claimRow = z.object({
   event: z.enum(['opened', 'resolved']),
   lease_id: z.uuid(),
   attempts: z.number().int().min(1).max(5),
-  metric: z.enum(['cpu', 'memory', 'temperature', 'offline', 'cloud_gap']),
+  metric: alertMetricSchema,
   value: z.number().finite().nullable(),
   created_at: z.iso.datetime({ offset: true }),
-}).strict();
+  ...incidentContextShape,
+}).strict().refine(validIncidentContext,{message:'Invalid incident context'});
 export type NotificationClaim = z.infer<typeof claimRow>;
 export type NotificationOutcome = 'accepted' | 'rejected' | 'unknown';
 export interface NotificationMessage {
@@ -23,6 +25,12 @@ export interface NotificationMessage {
   readonly metric: NotificationClaim['metric'];
   readonly value: number | null;
   readonly createdAt: string;
+  readonly ruleId?:string;
+  readonly billingScope?:string;
+  readonly quotaLowerBoundBytes?:string;
+  readonly quotaLimitBytes?:string;
+  readonly eventBootId?:string;
+  readonly eventTimeQuality?:NotificationClaim['event_time_quality'];
 }
 export interface NotificationTransport {
   readonly ownerId: string;
@@ -51,6 +59,9 @@ async function sendBounded(transport: NotificationTransport, row: NotificationCl
       metric: row.metric,
       value: row.value,
       createdAt: row.created_at,
+      ...(row.rule_id?{ruleId:row.rule_id}:{}),
+      ...(row.billing_scope?{billingScope:row.billing_scope,quotaLowerBoundBytes:row.quota_lower_bound_bytes,quotaLimitBytes:row.quota_limit_bytes}:{}),
+      ...(row.event_boot_id?{eventBootId:row.event_boot_id,eventTimeQuality:row.event_time_quality}:{}),
     };
     const deadline = new Promise<'unknown'>(resolve => {
       timer = setTimeout(() => {

@@ -226,7 +226,8 @@ begin
   delete from monitor_v2.notification_outbox where device_id=p_device;
   delete from monitor_v2.notification_enabled where device_id=p_device;
   update monitor_v2.alert_incidents set resolved_at=statement_timestamp() where device_id=p_device and resolved_at is null;
-  update monitor_v2.alert_rules set producer_key=null,last_ms=null,breach_ms=null where device_id=p_device;
+  update monitor_v2.alert_rules set producer_key=null,last_ms=null,breach_ms=null,policy_revision=null,last_notified_at=null where device_id=p_device;
+  delete from monitor_v2.probe_alert_state where device_id=p_device;
   update monitor_v2.diagnostic_requests set cancelled_at=statement_timestamp()
    where device_id=p_device and completed_at is null and cancelled_at is null and failed_at is null and expires_at>statement_timestamp();
  end if;
@@ -303,31 +304,59 @@ grant execute on function monitor_v2.check_credential(text,uuid) to service_role
 revoke execute on function monitor_v2.issue_enrollment(uuid,text,text),monitor_v2.enroll_device(text,text,uuid),monitor_v2.change_credential(uuid,uuid,text) from public,anon,authenticated;
 grant execute on function monitor_v2.issue_enrollment(uuid,text,text),monitor_v2.enroll_device(text,text,uuid),monitor_v2.change_credential(uuid,uuid,text) to service_role;
 
--- Threshold state uses monotonic observation time, not receipt time.
--- One rule per metric, with explicit hysteresis and maximum coverage gap.
+-- Explicit rule identity supports multiple rules per source metric.
+-- Private continuity state is reset on producer/policy changes.
 create table monitor_v2.alert_rules(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
- metric text not null check(metric in ('cpu','memory','temperature')),
- enabled boolean not null,threshold double precision not null check(threshold between 0 and 200),
- hysteresis double precision not null check(hysteresis between 0 and 50),
- duration_s integer not null check(duration_s between 0 and 3600),
- max_gap_s integer not null check(max_gap_s between 10 and 600),
- producer_key bigint, last_ms bigint, breach_ms bigint,
- primary key(device_id,metric),
- check(metric='temperature' or threshold<=100),check(hysteresis<=threshold)
+ rule_id uuid not null default gen_random_uuid(),
+ default_rule boolean not null default false,
+ metric text not null check(metric in ('cpu','memory','temperature','mem_available_kb','latency_ms','loss_pct','memory_psi_full_avg10','conntrack_pct')),
+ enabled boolean not null,operator text not null default 'gt' check(operator in ('gt','lt')),
+ threshold double precision not null check(threshold between -9007199254740991 and 9007199254740991),
+ hysteresis double precision not null check(hysteresis between 0 and 9007199254740991),
+ duration_s integer not null check(duration_s between 0 and 86400),
+ max_gap_s integer not null check(max_gap_s between 10 and 10800),
+ cooldown_s integer not null default 0 check(cooldown_s between 0 and 604800),
+ producer_key bigint, last_ms bigint, breach_ms bigint, policy_revision bigint,
+ last_notified_at timestamptz,
+ primary key(device_id,rule_id)
 );
+create unique index alert_default_rule on monitor_v2.alert_rules(device_id,metric) where default_rule;
 create table monitor_v2.alert_incidents(
  device_id uuid not null references monitor_v2.devices(id) on delete cascade,
- id uuid not null default gen_random_uuid(),metric text not null check(metric in ('cpu','memory','temperature','offline','cloud_gap')),
+ id uuid not null default gen_random_uuid(),
+ metric text not null check(metric in ('cpu','memory','temperature','mem_available_kb','latency_ms','loss_pct','memory_psi_full_avg10','conntrack_pct','offline','cloud_gap','reachability_ipv4','reachability_ipv6','reachability_dns','reboot','oom','allocation_failure','ath11k','billing_quota')),
+ rule_id uuid, billing_scope text, event_boot_id uuid,
+ event_time_quality text check(event_time_quality in ('receipt_inferred','estimated','synchronized')),
+ quota_cycle_start timestamptz,quota_cycle_end timestamptz,
+ quota_policy_revision text check(quota_policy_revision~'^[1-9][0-9]{0,18}$'),
+ quota_lower_bound_bytes text check(quota_lower_bound_bytes~'^(0|[1-9][0-9]{0,39})$'),
+ quota_limit_bytes text check(quota_limit_bytes~'^[1-9][0-9]{0,39}$'),
  opened_at timestamptz not null,resolved_at timestamptz,acknowledged_at timestamptz,
- value double precision,primary key(device_id,id)
+ value double precision,primary key(device_id,id),
+ check(billing_scope is null or (metric='billing_quota' and (billing_scope in ('combined','wan','usbwan') or billing_scope~'^uplink:[0-9a-f]{32}$'))),
+ check(event_boot_id is null or metric in ('reboot','oom','allocation_failure','ath11k')),
+ check((event_boot_id is null)=(event_time_quality is null)),
+ check((metric='billing_quota')=(billing_scope is not null)),
+ check((metric='billing_quota')=(quota_cycle_start is not null and quota_cycle_end is not null and quota_policy_revision is not null and quota_lower_bound_bytes is not null and quota_limit_bytes is not null)),
+ check(quota_lower_bound_bytes is null or (quota_lower_bound_bytes::numeric>=quota_limit_bytes::numeric and quota_cycle_end>quota_cycle_start))
 );
-create unique index alert_one_open on monitor_v2.alert_incidents(device_id,metric) where resolved_at is null;
+create unique index alert_one_open on monitor_v2.alert_incidents(device_id,metric,rule_id,billing_scope,event_boot_id) nulls not distinct where resolved_at is null;
+create table monitor_v2.probe_alert_state(
+ device_id uuid not null references monitor_v2.devices(id) on delete cascade,
+ family text not null check(family in ('ipv4','ipv6','dns')),producer_key bigint not null,
+ source_ms bigint not null,policy_revision bigint not null,
+ failures smallint not null check(failures between 0 and 2),
+ primary key(device_id,family)
+);
+alter table monitor_v2.probe_alert_state enable row level security;
+revoke all on monitor_v2.probe_alert_state from public,anon,authenticated,service_role;
+grant select,insert,update,delete on monitor_v2.probe_alert_state to service_role;
 create index alert_history on monitor_v2.alert_incidents(device_id,opened_at desc);
 alter table monitor_v2.alert_rules enable row level security;
 alter table monitor_v2.alert_incidents enable row level security;
 revoke all on monitor_v2.alert_rules,monitor_v2.alert_incidents from public,anon,authenticated,service_role;
-grant select(device_id,metric,enabled,threshold,hysteresis,duration_s,max_gap_s) on monitor_v2.alert_rules to authenticated;
+grant select(device_id,rule_id,default_rule,metric,enabled,operator,threshold,hysteresis,duration_s,max_gap_s,cooldown_s) on monitor_v2.alert_rules to authenticated;
 grant select on monitor_v2.alert_incidents to authenticated;
 grant select,insert,update,delete on monitor_v2.alert_rules,monitor_v2.alert_incidents to service_role;
 create policy alert_rules_owner on monitor_v2.alert_rules for select to authenticated using(exists(select 1 from monitor_v2.devices d where d.id=alert_rules.device_id));
@@ -411,6 +440,11 @@ begin
  perform 1 from monitor_v2.notification_enabled e join monitor_v2.credentials c using(device_id)
  where e.device_id=new.device_id and not c.revoked for update of e;
  if not found then return new;end if;
+ if new.event_boot_id is not null and (
+    new.opened_at<statement_timestamp()-interval '5 minutes' or
+    not exists(select 1 from monitor_v2.device_live l join monitor_v2.producers p on p.id=l.active_producer_key
+               where l.device_id=new.device_id and p.boot_id=new.event_boot_id))
+ then return new;end if;
  if tg_op='INSERT' then event_name:='opened';at_time:=new.opened_at;
  elsif old.resolved_at is null and new.resolved_at is not null then event_name:='resolved';at_time:=new.resolved_at;
  else return new;end if;
@@ -454,7 +488,10 @@ begin
   update monitor_v2.notification_outbox n set lease_id=gen_random_uuid(),lease_until=ts+interval '2 minutes',attempts=n.attempts+1
   from chosen x where (n.device_id,n.incident_id,n.event)=(x.device_id,x.incident_id,x.event) returning n.*
  )
- select coalesce(jsonb_agg(jsonb_build_object('device_id',n.device_id,'incident_id',n.incident_id,'event',n.event,'lease_id',n.lease_id,'attempts',n.attempts,'metric',a.metric,'value',a.value,'created_at',n.created_at) order by n.created_at,n.device_id,n.incident_id,n.event),'[]'::jsonb) into result
+ select coalesce(jsonb_agg(jsonb_build_object('device_id',n.device_id,'incident_id',n.incident_id,'event',n.event,'lease_id',n.lease_id,'attempts',n.attempts,'metric',a.metric,'value',a.value,'created_at',n.created_at)
+ ||jsonb_strip_nulls(jsonb_build_object('rule_id',a.rule_id,'billing_scope',a.billing_scope,
+    'quota_lower_bound_bytes',a.quota_lower_bound_bytes,'quota_limit_bytes',a.quota_limit_bytes,
+    'event_boot_id',a.event_boot_id,'event_time_quality',a.event_time_quality)) order by n.created_at,n.device_id,n.incident_id,n.event),'[]'::jsonb) into result
  from leased n join monitor_v2.alert_incidents a on (a.device_id,a.id)=(n.device_id,n.incident_id);
  return result;
 end $$;
@@ -516,19 +553,43 @@ end $$;
 revoke execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function monitor_v2.set_notification_enabled(uuid,uuid,boolean),monitor_v2.queue_notification(),monitor_v2.claim_notifications(uuid,integer),monitor_v2.finish_notification(uuid,uuid,text,uuid,boolean),monitor_v2.reclaim_notifications(uuid,timestamptz) to service_role;
 
-create function monitor_v2.set_alert_rule(p_owner uuid,p_device uuid,p_metric text,p_enabled boolean,p_threshold double precision,p_hysteresis double precision,p_duration integer,p_gap integer) returns jsonb
+create function monitor_v2.set_alert_rule(p_owner uuid,p_device uuid,p_metric text,p_enabled boolean,p_threshold double precision,p_hysteresis double precision,p_duration integer,p_gap integer,p_rule uuid default null,p_operator text default 'gt',p_cooldown integer default 0) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare r monitor_v2.alert_rules%rowtype; rid uuid;
+begin
+ if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
+ perform 1 from monitor_v2.credentials where device_id=p_device for update;
+ if not found then raise exception 'credential not found' using errcode='22023';end if;
+ select * into r from monitor_v2.alert_rules where device_id=p_device and
+  (case when p_rule is null then default_rule and metric=p_metric else rule_id=p_rule end);
+ if found then
+  if r.metric is distinct from p_metric then raise exception 'rule metric is immutable' using errcode='22023';end if;
+  if (r.enabled,r.threshold,r.hysteresis,r.duration_s,r.max_gap_s,r.operator,r.cooldown_s) is not distinct from (p_enabled,p_threshold,p_hysteresis,p_duration,p_gap,p_operator,p_cooldown) then
+   return jsonb_build_object('ok',true,'rule_id',r.rule_id);end if;
+  rid:=r.rule_id;
+ else
+  if (select count(*) from monitor_v2.alert_rules where device_id=p_device)>=64 then raise exception 'alert rule quota' using errcode='P0001';end if;
+  rid:=coalesce(p_rule,gen_random_uuid());
+ end if;
+ insert into monitor_v2.alert_rules(device_id,rule_id,default_rule,metric,enabled,operator,threshold,hysteresis,duration_s,max_gap_s,cooldown_s)
+ values(p_device,rid,coalesce(r.default_rule,p_rule is null),p_metric,p_enabled,p_operator,p_threshold,p_hysteresis,p_duration,p_gap,p_cooldown)
+ on conflict(device_id,rule_id) do update set enabled=excluded.enabled,operator=excluded.operator,threshold=excluded.threshold,hysteresis=excluded.hysteresis,duration_s=excluded.duration_s,max_gap_s=excluded.max_gap_s,cooldown_s=excluded.cooldown_s,producer_key=null,last_ms=null,breach_ms=null,policy_revision=null,last_notified_at=null;
+ update monitor_v2.alert_incidents set resolved_at=statement_timestamp() where device_id=p_device and rule_id=rid and resolved_at is null;
+ return jsonb_build_object('ok',true,'rule_id',rid);
+end $$;
+create function monitor_v2.delete_alert_rule(p_owner uuid,p_device uuid,p_rule uuid) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 begin
  if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then raise exception 'device not owned' using errcode='42501';end if;
  perform 1 from monitor_v2.credentials where device_id=p_device for update;
- if exists(select 1 from monitor_v2.alert_rules where device_id=p_device and metric=p_metric and
- (enabled,threshold,hysteresis,duration_s,max_gap_s)=(p_enabled,p_threshold,p_hysteresis,p_duration,p_gap)) then return jsonb_build_object('ok',true);end if;
- insert into monitor_v2.alert_rules(device_id,metric,enabled,threshold,hysteresis,duration_s,max_gap_s)
- values(p_device,p_metric,p_enabled,p_threshold,p_hysteresis,p_duration,p_gap)
- on conflict(device_id,metric) do update set enabled=excluded.enabled,threshold=excluded.threshold,hysteresis=excluded.hysteresis,duration_s=excluded.duration_s,max_gap_s=excluded.max_gap_s,producer_key=null,last_ms=null,breach_ms=null;
- update monitor_v2.alert_incidents set resolved_at=statement_timestamp() where device_id=p_device and metric=p_metric and resolved_at is null;
+ if not found then raise exception 'credential not found' using errcode='22023';end if;
+ if p_rule is null then raise exception 'invalid rule identity' using errcode='22023';end if;
+ update monitor_v2.alert_incidents set resolved_at=statement_timestamp() where device_id=p_device and rule_id=p_rule and resolved_at is null;
+ delete from monitor_v2.alert_rules where device_id=p_device and rule_id=p_rule;
  return jsonb_build_object('ok',true);
 end $$;
+revoke execute on function monitor_v2.delete_alert_rule(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.delete_alert_rule(uuid,uuid,uuid) to service_role;
 create function monitor_v2.create_successor(p_owner uuid,p_device uuid,p_expected bigint,p_successor uuid,p_hash text) returns jsonb
 language plpgsql security invoker set search_path=pg_catalog as $$
 declare c monitor_v2.credentials%rowtype; link monitor_v2.device_successors%rowtype;
@@ -570,14 +631,17 @@ begin
  insert into monitor_v2.credentials(device_id,token_hash) values(p_successor,p_hash);
  insert into monitor_v2.device_successors values(p_device,p_successor,p_expected,ts);
  -- Copy current explicit calendars only; never copy predecessor ledgers.
+ insert into monitor_v2.traffic_scope_catalog(device_id,scope,first_received_at)
+ select p_successor,sc.scope,ts from monitor_v2.traffic_scope_catalog sc
+ where sc.device_id=p_device and exists(select 1 from monitor_v2.billing_policies b where b.device_id=p_device and b.scope=sc.scope);
  insert into monitor_v2.billing_policies(device_id,revision,start_day,timezone,effective_at,quota_gb,scope)
  select p_successor,row_number() over(order by scope),start_day,timezone,ts,quota_gb,scope
  from (select distinct on(scope) scope,start_day,timezone,quota_gb
        from monitor_v2.billing_policies where device_id=p_device order by scope,revision desc) latest;
  -- Copy rule settings only. No inherited incidents, leases, or notification
  -- opt-in; alert evaluation starts at the new producer's first sample.
- insert into monitor_v2.alert_rules(device_id,metric,enabled,threshold,hysteresis,duration_s,max_gap_s)
- select p_successor,metric,enabled,threshold,hysteresis,duration_s,max_gap_s
+ insert into monitor_v2.alert_rules(device_id,rule_id,default_rule,metric,enabled,operator,threshold,hysteresis,duration_s,max_gap_s,cooldown_s)
+ select p_successor,rule_id,default_rule,metric,enabled,operator,threshold,hysteresis,duration_s,max_gap_s,cooldown_s
  from monitor_v2.alert_rules where device_id=p_device;
  return jsonb_build_object('ok',true,'predecessor_id',p_device,'successor_id',p_successor);
 end $$;
@@ -592,38 +656,184 @@ begin
  if not found then raise exception 'alert not found' using errcode='22023';end if;
  return jsonb_build_object('ok',true);
 end $$;
+-- Only a current producer's accepted fresh observations can change live
+-- incidents. Explicit missing measurements reset continuity, never recover.
+create function monitor_v2.record_kernel_events(p_device uuid,p_producer bigint,p_receipt bigint) returns void
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare boot uuid; o record; flags smallint; kind text; mask smallint;
+begin
+ select boot_id into boot from monitor_v2.producers where device_id=p_device and id=p_producer;
+ if not found then return;end if;
+ for o in select a.effective_at,a.clock_quality,b.items->a.detail_offset as detail
+  from monitor_v2.observations a join monitor_v2.observation_blocks b on b.id=a.receipt_key
+  where a.receipt_key=p_receipt and a.producer_key=p_producer and a.stream_id in (19,20) and a.status=1
+  order by a.source_ms,a.seq loop
+  if o.detail->>'service' is distinct from 'kernel' or jsonb_typeof(o.detail->'message') is distinct from 'string' then continue;end if;
+  -- Different classes: an allocation failure is not an OOM kill. OOM
+  -- invocation and actual kill both indicate an OOM event, not necessarily a kill.
+  foreach kind in array array['oom','allocation_failure','ath11k'] loop
+   mask:=case kind when 'oom' then 1 when 'allocation_failure' then 2 else 4 end;
+   if not (case kind
+      when 'oom' then o.detail->>'message' ~* '(out of memory|oom-kill|invoked oom-killer)'
+      when 'allocation_failure' then o.detail->>'message' ~* 'page allocation failure'
+      else o.detail->>'message' ~* 'ath11k.*(crash|restart|failed to start)' end) then continue;end if;
+   update monitor_v2.boot_anchors set event_flags=event_flags|mask
+    where device_id=p_device and boot_id=boot and (event_flags&mask)=0 returning event_flags into flags;
+   if found then
+    insert into monitor_v2.alert_incidents(device_id,metric,event_boot_id,event_time_quality,opened_at,resolved_at)
+    values(p_device,kind,boot,case o.clock_quality when 2 then 'synchronized' else 'estimated' end,o.effective_at,o.effective_at);
+   end if;
+  end loop;
+ end loop;
+end $$;
+revoke execute on function monitor_v2.record_kernel_events(uuid,bigint,bigint) from public,anon,authenticated;
+grant execute on function monitor_v2.record_kernel_events(uuid,bigint,bigint) to service_role;
+
 create function monitor_v2.evaluate_alerts(p_device uuid,p_producer bigint,p_receipt bigint,p_now timestamptz) returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
-declare r monitor_v2.alert_rules%rowtype; o record; val double precision;
+declare r monitor_v2.alert_rules%rowtype; o record; val double precision; sc smallint;
+ probe_family text; probe jsonb; ps monitor_v2.probe_alert_state%rowtype; failures smallint; advanced boolean;
+ cadence jsonb; sample_ms double precision; publish_ms double precision; freshness interval;
 begin
+ if exists(select 1 from monitor_v2.observations where receipt_key=p_receipt and stream_id in (19,20)) then
+  perform monitor_v2.record_kernel_events(p_device,p_producer,p_receipt);
+ end if;
  if not exists(select 1 from monitor_v2.device_live where device_id=p_device and active_producer_key=p_producer) then return;end if;
  update monitor_v2.alert_incidents set resolved_at=p_now where device_id=p_device and metric='offline' and resolved_at is null;
+ select v.payload into cadence from monitor_v2.structural_latest l join monitor_v2.structural_versions v on v.id=l.structural_id
+ where l.device_id=p_device and l.kind='cadence' and l.producer_key=p_producer;
  for r in select * from monitor_v2.alert_rules where device_id=p_device and enabled loop
-  if r.producer_key is distinct from p_producer then r.last_ms:=null;r.breach_ms:=null;end if;
-  for o in select source_ms,effective_at,status,cpu_pct,mem_total_kb,mem_available_kb,temp_c
-   from monitor_v2.observations where receipt_key=p_receipt and stream_id=monitor_v2.stream_code(r.metric)
-   order by source_ms,seq loop
+  sc:=case r.metric when 'mem_available_kb' then 2 when 'latency_ms' then 6 when 'loss_pct' then 6 when 'memory_psi_full_avg10' then 4 when 'conntrack_pct' then 12 else monitor_v2.stream_code(r.metric) end;
+  if r.producer_key is distinct from p_producer then r.last_ms:=null;r.breach_ms:=null;r.policy_revision:=null;end if;
+  for o in select a.*,b.items->a.detail_offset as detail from monitor_v2.observations a
+   left join monitor_v2.observation_blocks b on b.id=a.receipt_key and a.detail_offset is not null
+   where a.receipt_key=p_receipt and a.stream_id=sc order by a.source_ms,a.seq loop
    if r.last_ms is not null and o.source_ms<=r.last_ms then continue;end if;
-   -- Stale backlog must not create or resolve a current incident.
-   if o.effective_at<p_now-interval '5 minutes' or o.effective_at>p_now+interval '5 seconds' then continue;end if;
-   if r.last_ms is null or o.source_ms-r.last_ms>r.max_gap_s*1000 then r.breach_ms:=null;end if;
-   r.last_ms:=o.source_ms;
-   val:=case r.metric when 'cpu' then o.cpu_pct when 'memory' then 100*(1-o.mem_available_kb::float8/nullif(o.mem_total_kb,0)) when 'temperature' then o.temp_c end;
+   publish_ms:=case when monitor_v2.bounded_count(cadence->'revision')=o.policy_revision then monitor_v2.bounded_number(cadence#>array['streams',monitor_v2.stream_name(sc),'publish_ms'],15000,3600000) end;
+   freshness:=greatest(300000,coalesce(publish_ms,0)+60000)*interval '1 millisecond';
+   if o.effective_at<p_now-freshness or o.effective_at>p_now+interval '5 seconds' then continue;end if;
+   if r.last_ms is null or o.source_ms-r.last_ms>r.max_gap_s*1000 or r.policy_revision is distinct from o.policy_revision then r.breach_ms:=null;end if;
+   r.last_ms:=o.source_ms;r.policy_revision:=o.policy_revision;
+   val:=case r.metric when 'cpu' then o.cpu_pct
+    when 'memory' then 100*(1-o.mem_available_kb::float8/nullif(o.mem_total_kb,0))
+    when 'mem_available_kb' then o.mem_available_kb::float8 when 'temperature' then o.temp_c
+    when 'latency_ms' then case when o.detail#>'{connectivity,ipv4,available}'='true'::jsonb and o.detail#>'{connectivity,ipv4,reachable}'='true'::jsonb then monitor_v2.bounded_number(o.detail#>'{connectivity,ipv4,latency_ms}',0,9007199254740991) end
+    when 'loss_pct' then case when o.detail#>'{connectivity,ipv4,available}'='true'::jsonb then monitor_v2.bounded_number(o.detail#>'{connectivity,ipv4,loss_pct}',0,100) end
+    when 'memory_psi_full_avg10' then (select secondary from monitor_v2.rich_history_gauges(4,o.status,o.detail))
+    when 'conntrack_pct' then (select secondary from monitor_v2.rich_history_gauges(12,o.status,o.detail))
+   end;
    if o.status not in (1,2) or val is null then r.breach_ms:=null;continue;end if;
-   if val>=r.threshold then
+   if (case r.operator when 'gt' then val>r.threshold else val<r.threshold end) then
     r.breach_ms:=coalesce(r.breach_ms,o.source_ms);
-    if o.source_ms-r.breach_ms>=r.duration_s*1000 then
-     insert into monitor_v2.alert_incidents(device_id,metric,opened_at,value) values(p_device,r.metric,p_now,val)
-      on conflict(device_id,metric) where resolved_at is null do nothing;
+    if o.source_ms-r.breach_ms>=r.duration_s*1000
+      and (r.last_notified_at is null or o.effective_at>=r.last_notified_at+r.cooldown_s*interval '1 second') then
+     insert into monitor_v2.alert_incidents(device_id,metric,rule_id,opened_at,value) values(p_device,r.metric,r.rule_id,p_now,val)
+      on conflict do nothing;
+     -- V1 cooldown is measured from the most recent eligible breach, not
+     -- receipt time. Do not emit duplicate opening transitions.
+     r.last_notified_at:=least(o.effective_at,p_now);
     end if;
    else
     r.breach_ms:=null;
-    if val<=r.threshold-r.hysteresis then update monitor_v2.alert_incidents set resolved_at=p_now where device_id=p_device and metric=r.metric and resolved_at is null;end if;
+    if (case r.operator when 'gt' then val<=r.threshold-r.hysteresis else val>=r.threshold+r.hysteresis end) then
+     update monitor_v2.alert_incidents set resolved_at=p_now where device_id=p_device and rule_id=r.rule_id and resolved_at is null;
+    end if;
    end if;
   end loop;
-  update monitor_v2.alert_rules set producer_key=p_producer,last_ms=r.last_ms,breach_ms=r.breach_ms where device_id=p_device and metric=r.metric;
+  -- No write on a receipt containing no newer eligible sample for this rule.
+  update monitor_v2.alert_rules set producer_key=p_producer,last_ms=r.last_ms,breach_ms=r.breach_ms,policy_revision=r.policy_revision,last_notified_at=r.last_notified_at
+  where device_id=p_device and rule_id=r.rule_id and (producer_key,last_ms,breach_ms,policy_revision,last_notified_at) is distinct from (p_producer,r.last_ms,r.breach_ms,r.policy_revision,r.last_notified_at);
+ end loop;
+ -- No connectivity observation means no probe-state lookups or writes.
+ if not exists(select 1 from monitor_v2.observations where receipt_key=p_receipt and stream_id=6) then return;end if;
+ foreach probe_family in array array['ipv4','ipv6','dns'] loop
+  select * into ps from monitor_v2.probe_alert_state x where x.device_id=p_device and x.family=probe_family;
+  advanced:=false;
+  for o in select a.*,b.items->a.detail_offset as detail from monitor_v2.observations a
+   left join monitor_v2.observation_blocks b on b.id=a.receipt_key and a.detail_offset is not null
+   where a.receipt_key=p_receipt and a.stream_id=6 order by a.source_ms,a.seq loop
+   if ps.producer_key=p_producer and o.source_ms<=ps.source_ms then continue;end if;
+   publish_ms:=case when monitor_v2.bounded_count(cadence->'revision')=o.policy_revision then monitor_v2.bounded_number(cadence#>'{streams,connectivity,publish_ms}',15000,3600000) end;
+   sample_ms:=case when monitor_v2.bounded_count(cadence->'revision')=o.policy_revision then monitor_v2.bounded_number(cadence#>'{streams,connectivity,sample_ms}',1000,3600000) end;
+   if o.effective_at<p_now-greatest(300000,coalesce(publish_ms,0)+60000)*interval '1 millisecond' or o.effective_at>p_now+interval '5 seconds' then continue;end if;
+   failures:=case when ps.producer_key=p_producer and ps.policy_revision=o.policy_revision and o.source_ms-ps.source_ms<=3*coalesce(sample_ms,30000) then ps.failures else 0 end;
+   probe:=o.detail#>array['connectivity',probe_family];
+   if o.status not in (1,2) or probe->'available' is distinct from 'true'::jsonb or jsonb_typeof(probe->'reachable') is distinct from 'boolean' then
+    failures:=0;
+   elsif probe->'reachable'='true'::jsonb then
+    failures:=0;
+    update monitor_v2.alert_incidents set resolved_at=p_now where device_id=p_device and metric='reachability_'||probe_family and resolved_at is null;
+   else
+    failures:=least(2,failures+1);
+    if failures=2 then
+     insert into monitor_v2.alert_incidents(device_id,metric,opened_at) values(p_device,'reachability_'||probe_family,p_now) on conflict do nothing;
+    end if;
+   end if;
+   ps.producer_key:=p_producer;ps.source_ms:=o.source_ms;ps.policy_revision:=o.policy_revision;ps.failures:=failures;advanced:=true;
+  end loop;
+  -- At most one durable state write per family per receipt, including
+  -- multi-point windows and replay; incident transitions remain ordered.
+  if advanced then
+   insert into monitor_v2.probe_alert_state values(p_device,probe_family,ps.producer_key,ps.source_ms,ps.policy_revision,ps.failures)
+   on conflict(device_id,family) do update set producer_key=excluded.producer_key,source_ms=excluded.source_ms,policy_revision=excluded.policy_revision,failures=excluded.failures;
+  end if;
  end loop;
 end $$;
+-- Quota evaluation is not on the ingest path. Check one bounded page of
+-- independent policy scopes on the selected reclaim device per invocation.
+-- Old scopes/calendars stay discoverable; no inherited or summed quotas.
+create function monitor_v2.maintain_quota_alerts(p_device uuid,p_now timestamptz) returns void
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare cursor_scope text; next_scope text; policy record; bounds jsonb; totals jsonb;
+ start_at timestamptz; end_at timestamptz; observed numeric; proven numeric; threshold numeric; prior numeric; seen integer:=0;
+begin
+ select quota_scope_cursor into cursor_scope from monitor_v2.credentials where device_id=p_device and not revoked for update;
+ if not found then return;end if;
+ -- Use the (device,scope,revision DESC) index. At most five distinct
+ -- scopes per call; next invocation wraps, with no lifetime scope cap.
+ for policy in select distinct on(scope) scope,revision,start_day,timezone,quota_gb
+  from monitor_v2.billing_policies where device_id=p_device and effective_at<=p_now and (cursor_scope is null or scope>cursor_scope)
+  order by scope,revision desc limit 5 loop
+  seen:=seen+1;next_scope:=policy.scope;
+  if policy.quota_gb is null then
+   update monitor_v2.alert_incidents set resolved_at=p_now where device_id=p_device and metric='billing_quota' and billing_scope=policy.scope and resolved_at is null;
+   continue;
+  end if;
+  bounds:=monitor_v2.billing_bounds(p_now,policy.start_day,policy.timezone);
+  start_at:=(bounds->>'start_at')::timestamptz;end_at:=(bounds->>'end_at')::timestamptz;
+  update monitor_v2.alert_incidents set resolved_at=p_now where device_id=p_device and metric='billing_quota' and billing_scope=policy.scope and resolved_at is null
+   and (quota_cycle_start,quota_cycle_end) is distinct from (start_at,end_at);
+  totals:=monitor_v2.traffic_summary(p_device,start_at,end_at,policy.scope);
+  -- This is a lower bound of exact allocated bytes only. Never assign
+  -- ambiguous boundary/unallocated bytes to a cycle or infer zero usage.
+  observed:=case when totals->>'rx_bytes_exact' is not null or totals->>'tx_bytes_exact' is not null
+    then coalesce((totals->>'rx_bytes_exact')::numeric,0)+coalesce((totals->>'tx_bytes_exact')::numeric,0) end;
+  select max(quota_lower_bound_bytes::numeric) into prior from monitor_v2.alert_incidents
+    where device_id=p_device and metric='billing_quota' and billing_scope=policy.scope
+      and quota_cycle_start=start_at and quota_cycle_end=end_at;
+  proven:=greatest(observed,prior);threshold:=policy.quota_gb::numeric*1000000000;
+  if proven>=threshold then
+   update monitor_v2.alert_incidents set quota_policy_revision=policy.revision::text,quota_lower_bound_bytes=proven::text,quota_limit_bytes=threshold::text
+    where device_id=p_device and metric='billing_quota' and billing_scope=policy.scope and resolved_at is null
+    and (quota_policy_revision,quota_lower_bound_bytes,quota_limit_bytes) is distinct from (policy.revision::text,proven::text,threshold::text);
+   if not exists(select 1 from monitor_v2.alert_incidents where device_id=p_device and metric='billing_quota' and billing_scope=policy.scope and resolved_at is null) then
+    insert into monitor_v2.alert_incidents(device_id,metric,billing_scope,opened_at,quota_cycle_start,quota_cycle_end,quota_policy_revision,quota_lower_bound_bytes,quota_limit_bytes)
+    values(p_device,'billing_quota',policy.scope,p_now,start_at,end_at,policy.revision::text,proven::text,threshold::text) on conflict do nothing;
+   end if;
+  elsif prior is not null and threshold>prior then
+   -- An explicit raised limit above all retained proof can close a breach.
+   -- Missing telemetry alone never closes a proven unchanged-cycle breach.
+   update monitor_v2.alert_incidents set resolved_at=p_now where device_id=p_device and metric='billing_quota' and billing_scope=policy.scope and resolved_at is null;
+  end if;
+ end loop;
+ -- If fewer than five scopes remain, the next call starts at the beginning.
+ -- With exactly five, avoid wasting a complete cron when at the end.
+ if seen<5 or not exists(select 1 from monitor_v2.billing_policies where device_id=p_device and scope>next_scope and effective_at<=p_now) then next_scope:=null;end if;
+ update monitor_v2.credentials set quota_scope_cursor=next_scope where device_id=p_device and quota_scope_cursor is distinct from next_scope;
+end $$;
+revoke execute on function monitor_v2.maintain_quota_alerts(uuid,timestamptz) from public,anon,authenticated;
+grant execute on function monitor_v2.maintain_quota_alerts(uuid,timestamptz) to service_role;
+
 create function monitor_v2.maintain_alerts(p_device uuid,p_now timestamptz) returns void
 language plpgsql security invoker set search_path=pg_catalog as $$
 begin
@@ -631,15 +841,15 @@ begin
  if exists(select 1 from monitor_v2.device_live l join monitor_v2.credentials c using(device_id)
   where l.device_id=p_device and not c.revoked and coalesce(l.last_active_receipt_at,l.registered_at)<p_now-interval '3 minutes') then
   insert into monitor_v2.alert_incidents(device_id,metric,opened_at) values(p_device,'offline',p_now)
-   on conflict(device_id,metric) where resolved_at is null do nothing;
+   on conflict do nothing;
  end if;
  delete from monitor_v2.alert_incidents a using (
   select id from monitor_v2.alert_incidents where device_id=p_device and resolved_at is not null
    and (resolved_at<p_now-interval '90 days' or id in(select id from monitor_v2.alert_incidents where device_id=p_device and resolved_at is not null order by opened_at desc,id desc offset 1000 limit 500)) order by resolved_at limit 500
  ) v where a.device_id=p_device and a.id=v.id;
 end $$;
-revoke execute on function monitor_v2.set_alert_rule(uuid,uuid,text,boolean,double precision,double precision,integer,integer),monitor_v2.ack_alert(uuid,uuid,uuid),monitor_v2.evaluate_alerts(uuid,bigint,bigint,timestamptz),monitor_v2.maintain_alerts(uuid,timestamptz) from public,anon,authenticated;
-grant execute on function monitor_v2.set_alert_rule(uuid,uuid,text,boolean,double precision,double precision,integer,integer),monitor_v2.ack_alert(uuid,uuid,uuid),monitor_v2.evaluate_alerts(uuid,bigint,bigint,timestamptz),monitor_v2.maintain_alerts(uuid,timestamptz) to service_role;
+revoke execute on function monitor_v2.set_alert_rule(uuid,uuid,text,boolean,double precision,double precision,integer,integer,uuid,text,integer),monitor_v2.ack_alert(uuid,uuid,uuid),monitor_v2.evaluate_alerts(uuid,bigint,bigint,timestamptz),monitor_v2.maintain_alerts(uuid,timestamptz) from public,anon,authenticated;
+grant execute on function monitor_v2.set_alert_rule(uuid,uuid,text,boolean,double precision,double precision,integer,integer,uuid,text,integer),monitor_v2.ack_alert(uuid,uuid,uuid),monitor_v2.evaluate_alerts(uuid,bigint,bigint,timestamptz),monitor_v2.maintain_alerts(uuid,timestamptz) to service_role;
 -- Owner-visible retained device export, without additional persistent data.
 -- Each page is a read-only statement snapshot, not an MVCC backup across
 -- requests. Telemetry revision/retention changes require restart. Mutable
@@ -685,11 +895,12 @@ begin
  when 'latest_structures' then source:='monitor_v2.structural_latest t';columns:='t.device_id,t.kind,t.structural_id,t.producer_key,t.seq,t.source_ms,t.effective_at,t.commit_revision';keys:=array['kind'];types:=array['text'];
  when 'rollups' then source:='monitor_v2.metric_rollups t';columns:='t.device_id,t.stream_id,t.resolution,t.bucket,t.commit_revision,t.sample_count,t.valid_status_count,t.gauge_min,t.gauge_max,t.gauge_sum,t.gauge_count,t.secondary_min,t.secondary_max,t.secondary_sum,t.secondary_count,t.cpu_duration_ms,t.cpu_weighted_sum,t.rx_sum,t.tx_sum,t.rx_count,t.tx_count,t.rx_interval_ms,t.tx_interval_ms';keys:=array['stream_id','resolution','bucket'];types:=array['smallint','text','timestamptz'];
  when 'billing_buckets' then source:='monitor_v2.traffic_buckets t';columns:='t.device_id,t.bucket,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms,t.rx_wall,t.tx_wall,t.rx_wall_limited,t.tx_wall_limited';keys:=array['scope','bucket'];types:=array['text','timestamptz'];
- when 'billing_boundaries' then source:='monitor_v2.traffic_boundary t';columns:='t.device_id,t.boot_id,t.boot_key,t.start_ms,t.start_at,t.end_at,t.duration_ms,t.rx_bytes,t.tx_bytes,t.wan_rx_bytes,t.wan_tx_bytes,t.usbwan_rx_bytes,t.usbwan_tx_bytes';keys:=array['boot_key','start_ms','duration_ms','start_at','end_at'];types:=array['bigint','bigint','bigint','timestamptz','timestamptz'];
+ when 'billing_boundaries' then source:='monitor_v2.traffic_boundary t';columns:='t.device_id,t.boot_id,t.boot_key,t.start_ms,t.start_at,t.end_at,t.duration_ms,t.rx_bytes,t.tx_bytes,t.wan_rx_bytes,t.wan_tx_bytes,t.usbwan_rx_bytes,t.usbwan_tx_bytes,(select jsonb_object_agg(c.scope,jsonb_build_object(''rx_bytes'',v.rx_bytes::text,''tx_bytes'',v.tx_bytes::text)) from unnest(t.dynamic_scopes) v join monitor_v2.traffic_scope_catalog c on c.device_id=t.device_id and c.scope_key=v.scope_key) as dynamic_scopes';keys:=array['boot_key','start_ms','duration_ms','start_at','end_at'];types:=array['bigint','bigint','bigint','timestamptz','timestamptz'];
  when 'billing_unallocated' then source:='monitor_v2.traffic_unallocated t';columns:='t.device_id,t.received_day,t.scope,t.rx_bytes,t.tx_bytes,t.rx_count,t.tx_count,t.rx_covered_ms,t.tx_covered_ms';keys:=array['scope','received_day'];types:=array['text','date'];
+ when 'billing_scopes' then source:='monitor_v2.traffic_scope_catalog t';columns:='t.device_id,t.scope,t.first_received_at';keys:=array['scope'];types:=array['text'];
  when 'billing_policies' then source:='monitor_v2.billing_policies t';columns:='t.device_id,t.revision,t.start_day,t.timezone,t.effective_at,t.quota_gb,t.scope';keys:=array['revision'];types:=array['bigint'];
- when 'alert_rules' then source:='monitor_v2.alert_rules t';columns:='t.device_id,t.metric,t.enabled,t.threshold,t.hysteresis,t.duration_s,t.max_gap_s';keys:=array['metric'];types:=array['text'];
- when 'alert_incidents' then source:='monitor_v2.alert_incidents t';columns:='t.device_id,t.id,t.metric,t.opened_at,t.resolved_at,t.acknowledged_at,t.value';keys:=array['id'];types:=array['uuid'];
+ when 'alert_rules' then source:='monitor_v2.alert_rules t';columns:='t.device_id,t.rule_id,t.default_rule,t.metric,t.enabled,t.operator,t.threshold,t.hysteresis,t.duration_s,t.max_gap_s,t.cooldown_s';keys:=array['rule_id'];types:=array['uuid'];
+ when 'alert_incidents' then source:='monitor_v2.alert_incidents t';columns:='t.device_id,t.id,t.metric,t.rule_id,t.billing_scope,t.event_boot_id,t.event_time_quality,t.quota_cycle_start,t.quota_cycle_end,t.quota_policy_revision,t.quota_lower_bound_bytes,t.quota_limit_bytes,t.opened_at,t.resolved_at,t.acknowledged_at,t.value';keys:=array['id'];types:=array['uuid'];
  when 'diagnostic_requests' then source:='monitor_v2.diagnostic_requests t';columns:='t.device_id,t.id,t.kind,t.created_at,t.expires_at,t.producer_key,t.claimed_ms,t.completed_at,t.result_seq,t.cancelled_at,t.failed_at,t.failure_reason';keys:=array['id'];types:=array['uuid'];
  else raise exception 'invalid export section' using errcode='22023';
  end case;
@@ -781,3 +992,37 @@ begin
 end $$;
 revoke execute on function monitor_v2.rename_device(uuid,uuid,text,text),monitor_v2.set_client_name(uuid,uuid,text,text,text) from public,anon,authenticated;
 grant execute on function monitor_v2.rename_device(uuid,uuid,text,text),monitor_v2.set_client_name(uuid,uuid,text,text,text) to service_role;
+
+-- Read-only owner projection of a verified frozen V1 archive. Registration
+-- is an offline migration operation (service only), never a browser mutation.
+-- No path, raw backup, payload, credentials or numeric history in this table.
+create table monitor_v2.legacy_archives(
+ v2_device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
+ archive_id uuid not null unique,
+ owner_id uuid not null references auth.users(id),
+ source_device_id uuid not null,
+ frozen_at timestamptz not null check(isfinite(frozen_at)),
+ manifest_bytes integer not null check(manifest_bytes between 1 and 262144),
+ manifest_sha256 text not null check(manifest_sha256~'^[a-f0-9]{64}$'),
+ unique(owner_id,source_device_id)
+);
+alter table monitor_v2.legacy_archives enable row level security;
+revoke all on monitor_v2.legacy_archives from public,anon,authenticated,service_role;
+grant select,insert on monitor_v2.legacy_archives to service_role;
+create function monitor_v2.legacy_archive_access(p_owner uuid,p_device uuid,p_archive uuid default null)
+returns jsonb language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare a monitor_v2.legacy_archives%rowtype;
+begin
+ if not exists(select 1 from monitor_v2.devices where id=p_device and owner_id=p_owner) then
+  raise exception 'device not owned' using errcode='42501';
+ end if;
+ select * into a from monitor_v2.legacy_archives
+ where v2_device_id=p_device and owner_id=p_owner and (p_archive is null or archive_id=p_archive);
+ if not found then return null;end if;
+ return jsonb_build_object('archive_id',a.archive_id,'v2_device_id',a.v2_device_id,
+ 'owner_id',a.owner_id,'source_device_id',a.source_device_id,
+ 'frozen_at',to_char(a.frozen_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+ 'manifest_bytes',a.manifest_bytes,'manifest_sha256',a.manifest_sha256);
+end $$;
+revoke execute on function monitor_v2.legacy_archive_access(uuid,uuid,uuid) from public,anon,authenticated;
+grant execute on function monitor_v2.legacy_archive_access(uuid,uuid,uuid) to service_role;

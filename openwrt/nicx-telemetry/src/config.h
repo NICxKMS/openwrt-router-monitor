@@ -16,6 +16,7 @@ struct nv_local_settings {
     unsigned log_severity,adguard_port;
     bool adguard_enabled;
     struct nv_probe_config probes;
+    struct nv_uplink_config uplinks;
     char origin[NV_ORIGIN_BYTES],device[37];
 };
 struct nv_configuration {

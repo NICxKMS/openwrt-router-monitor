@@ -50,3 +50,12 @@ it('defers a page without advancing its cursor when the part byte budget is exha
  expect(next.state.section).toBe(3);
  expect(load.mock.calls[2][0]).toEqual(load.mock.calls[3][0]);
 });
+
+it('includes opaque billing identities and nested exact dynamic boundary values',async()=>{
+ const scope='uplink:'+ 'a'.repeat(32),rows={billing_scopes:[{scope,first_received_at:'2026-12-01T00:00:00Z'}],billing_boundaries:[{dynamic_scopes:{[scope]:{rx_bytes:'18446744073709551615',tx_bytes:'0'}}}]};
+ const lines:string[]=[];
+ await writeDeviceExportPart(beginDeviceExport(device),async args=>readPage(args,{rows:rows[args.p_section as keyof typeof rows]??[]}),async v=>{lines.push(v);},new AbortController().signal);
+ const parsed=lines.map(x=>JSON.parse(x));
+ expect(parsed[0].sections).toContain('billing_scopes');
+ for(const [section,value] of Object.entries(rows))expect(parsed.find(x=>x.section===section).rows).toEqual(value);
+});

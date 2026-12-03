@@ -174,9 +174,21 @@ int main(int argc,char **argv){
         free(scratch);return ok&&reply(&result,sizeof result)?0:1;
     }
 #ifndef NV_CAPTURE_NO_UBUS
-    if(argc==6&&!strcmp(argv[1],"traffic")){
+    if(argc>=6&&!strcmp(argv[1],"traffic")){
+        struct nv_uplink_config config={0};
+        if(argc!=6){
+            if(argc<7||argc>7+2*NV_UPLINK_MAX||strcmp(argv[6],"--scopes")||(argc-7)%2)return 2;
+            config.enabled=true;config.count=(size_t)(argc-7)/2;
+            for(size_t i=0;i<config.count;i++){
+                struct nv_uplink_scope *row=&config.scopes[i];
+                if(strlen(argv[7+2*i])>=sizeof row->interface||strlen(argv[8+2*i])>=sizeof row->id)return 2;
+                memcpy(row->interface,argv[7+2*i],strlen(argv[7+2*i])+1);
+                memcpy(row->id,argv[8+2*i],strlen(argv[8+2*i])+1);
+            }
+        }
+        if(!nv_uplink_config_valid(&config))return 2;
         int fd=directory(argv[3]);struct nv_link_reply links={0};
-        bool ok=nv_discover_links_timed(argv[2],fd,*argv[4]?argv[4]:NULL,argv[5],&links);
+        bool ok=nv_discover_scoped_links_timed(argv[2],fd,&config,*argv[4]?argv[4]:NULL,argv[5],&links);
         if(fd>=0)close(fd);
         return ok&&reply(&links,sizeof links)?0:1;
     }

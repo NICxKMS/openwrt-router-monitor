@@ -68,5 +68,6 @@ if [[ $scenario == upload ]];then
   exit 0
 fi
 timeout 30 "${em[@]}" "$testbin" "$t/helper" good
+python3 "$(dirname "$0")/http-ipc-fault.py" "$t/helper"
 wrapper "$t/other.pem"
 timeout 15 "${em[@]}" "$testbin" "$t/helper" bad-tls

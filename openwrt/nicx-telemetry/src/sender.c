@@ -94,7 +94,7 @@ static bool spawn(struct nv_sender *s){
     if(sockets[0]<3||sockets[1]<3){close(sockets[0]);close(sockets[1]);return false;}
     // Account IPC separately from userspace copies and cap each
     // endpoint's queued sends before the helper is started.
-    if(!bounded_send_buffer(sockets[0],NV_BATCH_BYTES+sizeof(struct nv_http_request))||
+    if(!bounded_send_buffer(sockets[0],NV_HTTP_INLINE_BYTES+sizeof(struct nv_http_request))||
        !bounded_send_buffer(sockets[1],NV_RECEIPT_BYTES+sizeof(struct nv_http_reply))){
         close(sockets[0]);close(sockets[1]);return false;
     }
@@ -118,22 +118,41 @@ bool nv_sender_init(struct nv_sender *s,const char *exe){
     *s=(struct nv_sender){.io={.fd=-1},.deadline={.cb=timed_out},.exe=exe};
     return true;
 }
+static bool submit(struct nv_sender *s,const struct nv_credential *credential,enum nv_route route,
+    const char *body,int fd,size_t len,uint32_t crc,bool gzip,bool hint,nv_sender_done done,void *arg);
 bool nv_sender_submit(struct nv_sender *s,const struct nv_credential *credential,enum nv_route route,
     const char *body,size_t len,bool gzip,nv_sender_done done,void *arg){
     return nv_sender_submit_hint(s,credential,route,body,len,gzip,false,done,arg);
 }
 bool nv_sender_submit_hint(struct nv_sender *s,const struct nv_credential *credential,enum nv_route route,
     const char *body,size_t len,bool gzip,bool hint,nv_sender_done done,void *arg){
-    if(!s||!s->exe||!nv_sender_idle(s)||!credential||!body||!len||len>NV_BATCH_BYTES||!done)return false;
+    return submit(s,credential,route,body,-1,len,0,gzip,hint,done,arg);
+}
+bool nv_sender_submit_file(struct nv_sender *s,const struct nv_credential *credential,int fd,
+    size_t len,uint32_t crc,bool gzip,bool hint,nv_sender_done done,void *arg){
+    if(fd<0)return false;
+    return submit(s,credential,NV_ROUTE_TELEMETRY,NULL,fd,len,crc,gzip,hint,done,arg);
+}
+static bool submit(struct nv_sender *s,const struct nv_credential *credential,enum nv_route route,
+    const char *body,int fd,size_t len,uint32_t crc,bool gzip,bool hint,nv_sender_done done,void *arg){
+    if(!s||!s->exe||!nv_sender_idle(s)||!credential||(fd<0&&!body)||!len||len>NV_BATCH_BYTES||!done)return false;
     uint32_t id=s->sequence==UINT32_MAX?1:s->sequence+1;
-    struct nv_http_request r={.id=id,.route=(uint32_t)route,.length=(uint32_t)len,.gzip=gzip,.want_hint=hint,.credential=*credential};
+    struct nv_http_request r={.id=id,.route=(uint32_t)route,.length=(uint32_t)len,.gzip=gzip,.want_hint=hint,.file_body=fd>=0,.body_crc=crc,.credential=*credential};
     if(!nv_http_request_valid(&r)){nv_secret_clear(&r,sizeof r);return false;}
     if(!s->alive&&!spawn(s)){nv_secret_clear(&r,sizeof r);return false;}
     struct iovec iov[]={{&r,sizeof r},{(void *)body,len}};
-    struct msghdr msg={.msg_iov=iov,.msg_iovlen=2};
+    struct msghdr msg={.msg_iov=iov,.msg_iovlen=fd>=0?1u:2u};
+    union {struct cmsghdr align;unsigned char bytes[CMSG_SPACE(sizeof(int))];} control={0};
+    if(fd>=0){
+        msg.msg_control=control.bytes;msg.msg_controllen=sizeof control.bytes;
+        struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
+        c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;c->cmsg_len=CMSG_LEN(sizeof fd);
+        memcpy(CMSG_DATA(c),&fd,sizeof fd);
+    }
+    size_t sent=sizeof r+(fd>=0?0:len);
     ssize_t n;do{n=sendmsg(s->io.fd,&msg,MSG_DONTWAIT|MSG_NOSIGNAL);}while(n<0&&errno==EINTR);
     nv_secret_clear(&r,sizeof r);
-    if(n!=(ssize_t)(sizeof r+len)){stop(s,NV_HTTP_LOCAL);return false;}
+    if(n!=(ssize_t)sent){stop(s,NV_HTTP_LOCAL);return false;}
     s->sequence=id;s->request_id=id;s->busy=true;s->done=done;s->arg=arg;
     // From this point the request may have reached the server. Even a
     // local timer registration failure must report ambiguous completion.

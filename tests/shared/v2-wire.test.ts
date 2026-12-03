@@ -417,3 +417,40 @@ it('does not count pressure timestamps or invalid rows as measured data',()=>{
  expect(observationSchema.safeParse({...base,status:'partial',detail:zero}).success).toBe(true);
  expect(observationSchema.safeParse({...base,status:'unavailable',detail:zero}).success).toBe(false);
 });
+
+
+it('accepts measured queue metadata as an optional pair without inventing age',()=>{
+ for(const fields of [{queue_record_count:0,queue_oldest_age_ms:null},
+  {queue_record_count:2,queue_oldest_age_ms:1000},{queue_record_count:null,queue_oldest_age_ms:null},
+  {queue_record_count:1,queue_oldest_age_ms:null}])
+  expect(agentCoverageSchema.safeParse({...coverageDetail,...fields}).success).toBe(true);
+ for(const fields of [{queue_record_count:1},{queue_oldest_age_ms:null},
+  {queue_record_count:0,queue_oldest_age_ms:1},{queue_record_count:null,queue_oldest_age_ms:1},
+  {queue_record_count:2,queue_oldest_age_ms:-1},{queue_record_count:2,queue_oldest_age_ms:0.5}])
+  expect(agentCoverageSchema.safeParse({...coverageDetail,...fields}).success).toBe(false);
+});
+
+
+it('admits arbitrary immutable uplink IDs and exact combined totals only with complete membership',()=>{
+ const ids=['a','b','c','d'].map(x=>'uplink:'+x.repeat(32));
+ const rows=Object.fromEntries(ids.map((x,i)=>[x,{ifindex:i+1,rx_bytes_delta:i===0?'9007199254740993':'1',tx_bytes_delta:'2'}]));
+ const complete={...traffic,values:{rx_bytes_delta:'9007199254740996',tx_bytes_delta:'8'},detail:{uplink_scope_ids:ids,uplinks:rows}};
+ const partial={...complete,status:'partial',values:{rx_bytes_delta:null,tx_bytes_delta:null},detail:{...complete.detail,uplinks:{[ids[0]]:rows[ids[0]]}}};
+ const empty={...partial,status:'unavailable',interval_start_ms:null,detail:{...partial.detail,uplinks:{}}};
+ const overflow={...complete,status:'partial',values:{rx_bytes_delta:null,tx_bytes_delta:'8'},detail:{...complete.detail,uplinks:{...rows,[ids[0]]:{...rows[ids[0]],rx_bytes_delta:'18446744073709551615'}}}};
+ for(const good of [complete,partial,empty,overflow,{...empty,detail:{uplink_scope_ids:[],uplinks:{}}}])expect(observationSchema.safeParse(good).success).toBe(true);
+ for(const bad of [
+  {...partial,values:{rx_bytes_delta:'9007199254740993',tx_bytes_delta:'2'}},
+  {...overflow,status:'valid'},
+  {...empty,status:'partial',values:{rx_bytes_delta:'0',tx_bytes_delta:'0'},interval_start_ms:0,detail:{uplink_scope_ids:[],uplinks:{}}},
+  {...complete,values:{rx_bytes_delta:null,tx_bytes_delta:'8'}},
+  {...complete,detail:{...complete.detail,uplink_scope_ids:[ids[0],ids[0]]}},
+  {...complete,detail:{...complete.detail,uplink_scope_ids:[...ids,'uplink:'+'e'.repeat(32)]}},
+  {...complete,detail:{...complete.detail,uplinks:{...rows,[ids[1]]:{...rows[ids[1]],ifindex:1}}}},
+  {...partial,detail:{...partial.detail,uplinks:{wan:rows[ids[0]]}}},
+  {...partial,detail:{...partial.detail,uplinks:{['uplink:'+'f'.repeat(32)]:rows[ids[0]]}}},
+  {...partial,detail:{uplinks:partial.detail.uplinks}},
+  {...partial,detail:{uplink_scope_ids:ids}},
+  {...partial,detail:{...partial.detail,uplinks:{[ids[0]]:{...rows[ids[0]],rx_bytes_delta:'01'}}}},
+ ])expect(observationSchema.safeParse(bad).success).toBe(false);
+});

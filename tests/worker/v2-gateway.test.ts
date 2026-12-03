@@ -46,6 +46,82 @@ describe('experimental V2 gateway',()=>{
   const r=await createApp(async()=>Response.json({code:'P0001',message},{status:400})).fetch(request('register',{schema_version:2,device_id:device,boot_id:boot,producer_id:producer,uptime_ms:60000,challenge:batchId}),env);
   expect(r.status).toBe(429);expect(await r.json()).toEqual({error});
  });
+ it('exposes on-demand allocation only to the configured admin, not as provider billing',async()=>{
+  const owner=crypto.randomUUID(),ts='2026-12-02T00:00:00Z';
+  const status={database_bytes:'9007199254740993',v2_allocated_bytes:'153532083',
+   allocation_measured_at:ts,observed_at:ts,last_maintenance_at:ts,provider_usage_available:false};
+  let result:unknown=status;
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   if(String(url).endsWith('/auth/v1/user'))return Response.json({id:owner});
+   expect(String(url)).toMatch(/resource_usage$/);
+   expect(new Headers(init?.headers).get('Content-Profile')).toBe('monitor_v2');
+   expect(JSON.parse(String(init?.body))).toEqual({});
+   return Response.json(result);
+  });
+  const app=createApp(f),url='https://router.nicx.me/api/v2/usage';
+  const get=(auth='fixture.owner.session.jwt')=>new Request(url,{headers:{Authorization:'Bearer '+auth}});
+  expect((await app.fetch(get(token),env)).status).toBe(401);expect(f).not.toHaveBeenCalled();
+  expect((await app.fetch(get(),env)).status).toBe(403);expect(f).toHaveBeenCalledTimes(1);
+  expect((await app.fetch(get(),{...env,ADMIN_USER_ID:crypto.randomUUID()})).status).toBe(403);expect(f).toHaveBeenCalledTimes(2);
+  const admin={...env,ADMIN_USER_ID:owner};
+  const r=await app.fetch(get(),admin);expect(r.status).toBe(200);expect(await r.json()).toEqual(status);
+  expect(f).toHaveBeenCalledTimes(4);
+  result={...status,v2_allocated_bytes:null,allocation_measured_at:null,last_maintenance_at:null};
+  expect((await app.fetch(get(),admin)).status).toBe(200);
+  for(const invalid of [{...status,database_bytes:123},{...status,provider_usage_available:true},{...status,allocation_measured_at:null},{...status,unexpected:'private'}]){
+   result=invalid;expect((await app.fetch(get(),admin)).status).toBe(503);
+  }
+ });
+ it('rejects malformed exact decimal revisions and backend counters without throwing',async()=>{
+  const owner=crypto.randomUUID(),auth='fixture.owner.session.jwt',ts='2026-12-02T00:00:00Z';
+  const invalid=['abc','1.5','1e2','', '00','01','-1','+1',' 1','1 ','9223372036854775808','9'.repeat(3000)];
+  let value:unknown='1';
+  const f=vi.fn<Fetcher>(async(url,init)=>{
+   const path=new URL(String(url)).pathname;
+   if(path.endsWith('/auth/v1/user'))return Response.json({id:owner});
+   if(path.endsWith('/credential_status'))return Response.json({revision:value,revoked:false});
+   if(path.endsWith('/change_credential_cas')){
+    const body=JSON.parse(String(init?.body));
+    expect(body.p_expected).toBe('9007199254740993');
+    return Response.json({ok:true,revision:value});
+   }
+   if(path.endsWith('/resource_usage'))return Response.json({database_bytes:value,v2_allocated_bytes:value,
+    allocation_measured_at:ts,observed_at:ts,last_maintenance_at:ts,provider_usage_available:false});
+   if(path.endsWith('/notification_status'))return Response.json({device_id:device,enabled:false,revoked:false,suppressed_count:value,
+    observed_at:ts,retained_limit:256,retained:0,pending:0,leased:0,provider_accepted:0,failed_or_unconfirmed:0});
+   throw new Error('unexpected fixture RPC');
+  });
+  const app=createApp(f),admin={...env,ADMIN_USER_ID:owner};
+  const get=(path:string)=>app.fetch(new Request('https://router.nicx.me/api/v2/'+path,{headers:{Authorization:'Bearer '+auth}}),admin);
+  const prefix='devices/'+device+'/';
+  const rotate=(expected_revision:unknown)=>app.fetch(request(prefix+'rotate',{expected_revision,credential_hash:'b'.repeat(64)},auth),admin);
+  for(const bad of [...invalid,'0',123,null]){
+   f.mockClear();
+   const response=await rotate(bad);
+   expect(response.status).toBe(400);expect(await response.json()).toEqual({error:'validation_failed'});
+   expect(f).toHaveBeenCalledTimes(1);expect(String(f.mock.calls[0][0])).toMatch(/auth\/v1\/user$/);
+  }
+  for(const bad of [...invalid,123,null]){
+   value=bad;
+   for(const path of [prefix+'credential-status','usage',prefix+'notifications']){
+    f.mockClear();const response=await get(path);
+    expect(response.status).toBe(503);expect(await response.json()).toEqual({error:'invalid_backend_response'});
+    expect(f).toHaveBeenCalledTimes(2);
+   }
+  }
+  value='0';expect((await get(prefix+'credential-status')).status).toBe(503);
+  for(const path of ['usage',prefix+'notifications'])expect((await get(path)).status).toBe(200);
+  for(const valid of ['9007199254740993','9223372036854775807']){
+   value=valid;
+   for(const [path,field] of [[prefix+'credential-status','revision'],['usage','database_bytes'],[prefix+'notifications','suppressed_count']]){
+    const response=await get(path);expect(response.status).toBe(200);expect((await response.json())[field]).toBe(valid);
+   }
+  }
+  value='9007199254740994';const good=await rotate('9007199254740993');
+  expect(good.status).toBe(200);expect(await good.json()).toEqual({ok:true,revision:value});
+  value='abc';const malformed=await rotate('9007199254740993');
+  expect(malformed.status).toBe(503);expect(await malformed.json()).toEqual({error:'invalid_backend_response'});
+ });
  it('exposes registration capacity only through an authenticated owner RPC',async()=>{
   const owner=crypto.randomUUID(),status={daily_used:64,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,next_day_at:'2026-12-02T00:00:00Z',storage_status:'hard_limit',revoked:false};
   const f:Fetcher=async(url,init)=>{
@@ -519,4 +595,79 @@ it('rejects substituted or stale billing policy replies while allowing exact ide
   {...valid,timezone:'Asia/Kolkata'},{...valid,effective_at:null},{ok:true}]){
   reply=bad;expect((await put()).status).toBe(503);
  }
+});
+
+
+it('validates dynamic uplink bytes and preserves opaque identities through redaction',async()=>{
+ const ids=['a','b','c','d'].map(x=>'uplink:'+x.repeat(32));
+ const row=(ifindex:number,rx_bytes_delta:string,tx_bytes_delta:string)=>({ifindex,rx_bytes_delta,tx_bytes_delta});
+ const item={...batch.items[0],values:{rx_bytes_delta:'18446744073709551615',tx_bytes_delta:'0'},
+  detail:{uplink_scope_ids:ids,uplinks:Object.fromEntries(ids.map((k,i)=>[k,row(i+1,i===0?'18446744073709551615':'0','0')]))}};
+ const expected={...receipt,items:[receipt.items[0]]};
+ const f=vi.fn<Fetcher>(async(_url,init)=>{
+  expect(JSON.parse(String(init?.body)).p_batch.items).toEqual([item]);
+  return Response.json(expected);
+ });
+ const app=createApp(f);
+ expect((await app.fetch(request('telemetry',{...batch,items:[item]},token,true),env)).status).toBe(200);
+ expect(f).toHaveBeenCalledTimes(1);
+ const missing={...item,detail:{...item.detail,uplinks:{[ids[0]]:row(1,'18446744073709551615','0')}}};
+ expect((await app.fetch(request('telemetry',{...batch,items:[missing]}),env)).status).toBe(400);
+ expect(f).toHaveBeenCalledTimes(1);
+});
+
+it('serves bounded owner-only dynamic billing scope discovery with explicit membership and revision',async()=>{
+ const jwt='fixture.owner.session.jwt',a='uplink:'+'a'.repeat(32),b='uplink:'+'b'.repeat(32);
+ const valid={device_id:device,observed_at:'2026-12-02T00:00:00Z',
+  reported_membership:{producer_key:'2',source_ms:20000,effective_at:'2026-12-02T00:00:00Z',scope_ids:[a]},
+  scopes:[{scope:b,first_received_at:'2026-12-01T00:00:00Z',configured:false,policy_revision:'3',
+   policy_scope:b,start_day:25,timezone:'America/New_York',quota_gb:75,policy_effective_at:'2026-12-01T00:00:00Z'}],
+  next:null,has_more:false};
+ let reply:unknown=valid;
+ const f=vi.fn<Fetcher>(async(url,init)=>{
+  expect(String(url)).toMatch(/billing_scope_catalog$/);
+  expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+jwt);
+  expect(JSON.parse(String(init?.body))).toEqual({p_device:device,p_after:a,p_limit:1});
+  return Response.json(reply);
+ });
+ const app=createApp(f),base='https://router.nicx.me/api/v2/devices/'+device+'/billing-scopes?';
+ const get=(query='after='+a+'&limit=1',auth=jwt)=>app.fetch(new Request(base+query,{headers:{Authorization:'Bearer '+auth}}),env);
+ expect((await get(undefined,token)).status).toBe(401);
+ expect((await get('after=wan&limit=1')).status).toBe(400);
+ expect((await get('after='+a+'&limit=101')).status).toBe(400);
+ expect(f).not.toHaveBeenCalled();
+ const r=await get();expect(r.status).toBe(200);expect(await r.json()).toEqual(valid);
+ for(const bad of [{...valid,device_id:boot},{...valid,scopes:[{...valid.scopes[0],scope:a,configured:true,policy_scope:a}]},
+  {...valid,scopes:[{...valid.scopes[0],configured:true}]},
+  {...valid,scopes:[{...valid.scopes[0],policy_scope:'combined'}]},{...valid,has_more:true}]){
+  reply=bad;expect((await get()).status).toBe(503);
+ }
+});
+
+
+it('sets and deletes multiple owner-scoped rules without losing the explicit identity or V1 comparison semantics',async()=>{
+ const owner=crypto.randomUUID(),rule_id=crypto.randomUUID(),auth='fixture.owner.session.jwt';
+ const body={rule_id,metric:'mem_available_kb',enabled:true,operator:'lt',threshold:100000,hysteresis:10000,duration_s:86400,max_gap_s:10800,cooldown_s:604800};
+ const path='https://router.nicx.me/api/v2/devices/'+device+'/alert-rule';
+ const calls:string[]=[];let mismatch=false;
+ const f:Fetcher=async(url,init)=>{
+  const route=String(url);calls.push(route);
+  if(route.endsWith('/auth/v1/user'))return Response.json({id:owner});
+  if(route.endsWith('/set_alert_rule')){
+   expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_metric:body.metric,p_enabled:true,p_threshold:100000,p_hysteresis:10000,p_duration:86400,p_gap:10800,p_rule:rule_id,p_operator:'lt',p_cooldown:604800});
+   return Response.json({ok:true,rule_id:mismatch?crypto.randomUUID():rule_id});
+  }
+  expect(route).toMatch(/delete_alert_rule$/);
+  expect(JSON.parse(String(init?.body))).toEqual({p_owner:owner,p_device:device,p_rule:rule_id});
+  return Response.json({ok:true});
+ };
+ const app=createApp(f);
+ const put=(value:unknown,bearer=auth)=>app.fetch(new Request(path,{method:'PUT',headers:{Authorization:'Bearer '+bearer,'Content-Type':'application/json'},body:JSON.stringify(value)}),env);
+ expect((await put(body,token)).status).toBe(401);expect(calls).toHaveLength(0);
+ expect((await put({...body,duration_s:86401})).status).toBe(400);
+ expect((await put({...body,operator:'gte'})).status).toBe(400);
+ expect(await (await put(body)).json()).toEqual({ok:true,rule_id});
+ mismatch=true;expect((await put(body)).status).toBe(503);
+ const del=await app.fetch(new Request(path+'/'+rule_id,{method:'DELETE',headers:{Authorization:'Bearer '+auth}}),env);
+ expect(del.status).toBe(200);expect(await del.json()).toEqual({ok:true});
 });

@@ -60,6 +60,9 @@ bool nv_spool_reserve_event(struct nv_spool *q,unsigned code,uint64_t *seq);
 /* Stored immutable body survives retries and restart. Never reseal while
  * pending, even on HTTP failure. Returns FULL if no due items/no heartbeat. */
 enum nv_spool_result nv_spool_seal(struct nv_spool *q,const char *batch,uint64_t now,bool heartbeat,unsigned limit);
+/* Caller owns returned read-only, verified tmpfs descriptor; no path or
+ * writable handle crosses the private sender IPC. Close after sendmsg. */
+int nv_spool_open_pending(struct nv_spool *q);
 bool nv_spool_read_pending(struct nv_spool *q,char *out,size_t cap,size_t *len);
 /* Apply only an authenticated server reply on a successful receipt path.
  * Unknown/malformed/partial dispositions leave pending and counters intact. */

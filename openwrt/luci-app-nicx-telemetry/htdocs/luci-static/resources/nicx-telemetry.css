@@ -51,3 +51,10 @@
  .nicx-monitor .nicx-dashboard-link { grid-column:1/-1; }
  .nicx-monitor .nicx-action-grid > .nicx-action p { font-size:.8rem; line-height:1.4; }
 }
+
+/* Bounded native status table: keep horizontal scrolling within its labelled region. */
+.nicx-monitor .nicx-native-table-scroll { overflow-x:auto; max-width:100%; margin:.6rem 0; }
+.nicx-monitor .nicx-native-table { border-collapse:collapse; width:100%; min-width:46rem; text-align:start; font-size:.875rem; }
+.nicx-monitor .nicx-native-table caption { text-align:start; padding:.5rem; font-weight:600; }
+.nicx-monitor .nicx-native-table th,.nicx-monitor .nicx-native-table td { text-align:start; vertical-align:top; padding:.5rem; border-bottom:1px solid var(--nicx-line); }
+.nicx-monitor .nicx-native-table th[scope=row] { white-space:nowrap; }

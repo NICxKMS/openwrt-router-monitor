@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare local V2 batch sealing/queue trimming against a trusted git revision.
+"""Compare historical shell V2 batch sealing/queue trimming against a trusted git revision.
 
 Host synthetic spool, actual shell functions. Does not benchmark collection,
 network, RAM on the physical router, or cloud throughput.

@@ -98,6 +98,25 @@ class MonitorBundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "target mismatch"):
             bundle.unpack(self.archive, self.root / "stable", self.revision, "v1.1.5")
 
+    def test_v2_tag_cannot_use_legacy_web_builder_or_unpacker(self):
+        tag = "v2.0.0-beta.1"
+        worker = self.root / "worker.js"
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        worker.write_text("export default {};")
+        (dashboard / "index.html").write_text("fixture")
+        with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
+            bundle.pack(self.archive, worker, dashboard, self.revision, tag, "https://fixture.supabase.co")
+        self.assertFalse(self.archive.exists())
+        with patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
+                bundle.build(self.archive, self.revision, "beta", tag)
+            run.assert_not_called()
+        self.make_archive()
+        with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
+            bundle.unpack(self.archive, self.destination, self.revision, tag)
+        self.assertFalse(self.destination.exists())
+
     def test_extraction_validates_source(self):
         self.make_archive()
         bundle.unpack(self.archive, self.destination, self.revision)

@@ -9,10 +9,11 @@ export function observationState(o:Overview,stream:string){
  const applied=o.cadence?.streams[stream as keyof NonNullable<Overview['cadence']>['streams']];
  const policy=o.cadence===null?'unknown':applied?'enabled':'disabled';
  const prior=!!observation&&observation.producer_key!==o.live?.active_producer_key;
+ const priorPolicy=!!observation&&o.cadence!==null&&observation.policy_revision!=null&&observation.policy_revision!==o.cadence.revision;
  const age=observation?Date.parse(o.observed_at)-Date.parse(observation.effective_at):NaN;
  const ageMs=Number.isFinite(age)&&age>=0?age:null;
- const freshness=!observation?'never observed':prior?'prior producer observation':ageMs===null||observation.clock_quality===0?'observation clock uncertain':!applied?'freshness threshold unknown':ageMs>2*applied.publish_ms?'stale':'within reported publication window';
- return {observation,applied,policy,prior,ageMs,freshness,quality:observation?quality[observation.status]??'Unknown':'Never observed'};
+ const freshness=!observation?'never observed':prior?'prior producer observation':ageMs===null||observation.clock_quality===0?'observation clock uncertain':priorPolicy?'different policy revision · freshness threshold unknown':!applied?'freshness threshold unknown':ageMs>2*applied.publish_ms?'stale':'within reported publication window';
+ return {observation,applied,policy,prior,priorPolicy,ageMs,freshness,quality:observation?quality[observation.status]??'Unknown':'Never observed'};
 }
 export function ageLabel(age:number|null){
  if(age===null)return 'Age unknown';
@@ -45,4 +46,28 @@ export function intervalMbps(bytes:unknown,seconds:unknown){
  if(ms<1||Math.abs(seconds*1000-ms)>1e-6)return null;
  const m=BigInt(ms),n=(BigInt(b)*8n+m/2n)/m;
  return (n/1000n).toString()+'.'+String(n%1000n).padStart(3,'0');
+}
+
+// A structural pointer can survive a same-boot producer replacement.
+// Its zone is useful as history but is not evidence of the active producer's setting.
+export function currentStructuralZone(entry:unknown,activeProducer:string):unknown{
+ if(!entry||typeof entry!=='object'||!('producer_key' in entry)||entry.producer_key!==activeProducer||!('payload' in entry))return null;
+ const payload=entry.payload;
+ return payload&&typeof payload==='object'&&'zone' in payload?payload.zone:null;
+}
+
+// The timestamp pair uses the same producer monotonic clock. Never use a
+// wall clock delta, heartbeat or configured publication spacing for throughput.
+export function measuredInterval(observation:LiveObservation|undefined){
+ if(!observation||observation.status>2||observation.interval_start_ms==null)return null;
+ const elapsed=observation.source_ms-observation.interval_start_ms;
+ return Number.isSafeInteger(elapsed)&&elapsed>0?elapsed/1000:null;
+}
+export function currentSelective(o:Overview,stream:string){
+ const c=o.live?.summary[stream];
+ return c&&c.producer_key===o.live?.active_producer_key&&(c.status===1||c.status===2)?c.selective??null:null;
+}
+export function reportedQueue(o:Overview){
+ const v=currentSelective(o,'agent_health');
+ return {count:v?.queue_record_count??null,oldestMs:v?.queue_oldest_age_ms??null,allocatedKiB:v?.queue_allocated_kb??null,adaptive:v?.adaptive_active??null};
 }

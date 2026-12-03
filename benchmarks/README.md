@@ -10,7 +10,19 @@ sh /tmp/router-benchmark.sh 120 baseline v1 > /tmp/baseline.csv
 sh /tmp/router-benchmark.sh 120 telemetry v1 > /tmp/telemetry.csv
 ```
 
-For a matched V2 run, use the third argument `v2` (including the stopped baseline). It measures `v2/spool`, selected V2 state and the entire RAM namespace, identifies the running protocol from the process command line without printing it, and rejects mismatched or reset CPU windows. Missing allocation reads remain blank. This does not make a host fixture a physical-device benchmark.
+For a historical shell V2 run, use the third argument `v2` (including the stopped baseline). It measures `v2/spool`, selected V2 state and the entire RAM namespace, identifies the running protocol from the process command line without printing it, and rejects mismatched or reset CPU windows. Missing allocation reads remain blank. This does not make a host fixture a physical-device benchmark.
+
+For the **native C agent**, use `native` for both stopped and running
+windows. It recognizes the fixed daemon executable, PID and start time,
+rejects ambiguous or changing identities, and measures
+`/tmp/nicx-telemetry/native-v2/active/spool`, the active native scope and
+the entire shared telemetry namespace separately. The bounded process
+scan and descendant rechecks add observer overhead to both windows.
+Missing process or allocation readings are not zero; a deleted/unreadable
+named daemon or a mixed shell/native process is not a stopped baseline.
+The host summary withholds native comparison deltas unless the baseline is
+observed stopped and the running window has one continuous native identity.
+Run the physical comparison only after separate device authorization.
 
 On the host:
 

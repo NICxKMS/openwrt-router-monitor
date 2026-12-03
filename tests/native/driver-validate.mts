@@ -32,6 +32,8 @@ assert.equal(c.detail.firewall.flow_offloading_hw,null);
 const temp=batch.items.find(i=>i.stream==='temperature');
 assert.equal(temp.values.temp_c,42);
 assert.equal(batch.items.find(i=>i.stream==='process_cpu').detail.process_cpu_coverage.status,'baseline_unavailable');
-agentCoverageSchema.parse(batch.items.find(i=>i.stream==='agent_health').detail);
+const health=agentCoverageSchema.parse(batch.items.find(i=>i.stream==='agent_health').detail);
+assert(Number.isInteger(health.queue_record_count)&&health.queue_record_count>=0&&health.queue_record_count<=128);
+assert(health.queue_record_count===0?health.queue_oldest_age_ms===null:Number.isInteger(health.queue_oldest_age_ms)&&health.queue_oldest_age_ms>=0);
 console.log('PASS integrated core batch and health through shared schema');
 }
