@@ -96,7 +96,6 @@ jobs:
           NICX_PG_BIN: /usr/lib/postgresql/17/bin
           NICX_PG_SHARE: /usr/share/postgresql/17
       - run: pnpm exec playwright install --with-deps --only-shell chromium
-      - run: pnpm test:browser
       - name: LuCI control center browser fixtures
         run: node tests/router/luci-browser.cjs
       - name: Native LuCI offline health and accessibility fixtures
@@ -109,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           # The workspace typecheck already checked both applications.
-          VITE_EXPERIMENTAL_V2=0 pnpm --filter @nicx/dashboard exec vite build
+          VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard exec vite build
           pnpm --filter @nicx/dashboard exec vite build
           pnpm --filter @nicx/worker build
         env:

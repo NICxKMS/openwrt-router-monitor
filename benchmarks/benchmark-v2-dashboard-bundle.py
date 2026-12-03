@@ -27,7 +27,7 @@ def git(*args):
     return subprocess.check_output(['git', *args], cwd=ROOT)
 
 
-def measure(src, output, env):
+def measure(src, output, env, *, require_v2_only):
     subprocess.run([str(VITE), 'build', '--manifest', '--outDir', str(output)],
                    cwd=src, env=env, check=True, stdout=subprocess.DEVNULL, timeout=60)
     manifest = json.loads((output / '.vite/manifest.json').read_text())
@@ -41,12 +41,11 @@ def measure(src, output, env):
             visit(dep)
 
     visit(next(k for k, v in manifest.items() if v.get('isEntry')))
-    for name in ('AuthenticatedWorkspace', 'V2Workspace'):
-        matches = [k for k in manifest if k.endswith('/' + name + '.tsx')]
-        if name == 'V2Workspace' and not matches:
-            raise RuntimeError('V2 workspace missing from enabled build')
-        for k in matches:
-            visit(k)
+    matches = [k for k in manifest if k.endswith('/V2Workspace.tsx')]
+    if not matches or (require_v2_only and any(k.endswith('/AuthenticatedWorkspace.tsx') for k in manifest)):
+        raise RuntimeError('Expected a V2-only workspace build')
+    for k in matches:
+        visit(k)
 
     def sizes(files):
         files = sorted(files)
@@ -149,10 +148,14 @@ def main():
         parser.error('Untracked shared dependency/configuration files prevent a matched comparison.')
     if not VITE.exists():
         parser.error('Install the repository-pinned dependencies first.')
-    env = {**os.environ, 'VITE_EXPERIMENTAL_V2': '1',
+    env = {**os.environ,
            'VITE_SUPABASE_URL': 'https://fixture.supabase.co',
            'VITE_SUPABASE_ANON_KEY': 'fixture-public-key',
            'VITE_API_URL': 'https://fixture-api.example.test'}
+    env.pop('VITE_EXPERIMENTAL_V2', None)
+    # Only an immutable historical comparison may have the old build switch.
+    # Current native V2 candidates must build without it.
+    historical_env = {**env, 'VITE_EXPERIMENTAL_V2': '1'}
     with tempfile.TemporaryDirectory(prefix='nicx-v2-bundle-') as temp:
         root = Path(temp)
         archive = git('archive', baseline, 'apps/dashboard', 'tsconfig.base.json')
@@ -161,8 +164,8 @@ def main():
         old = root / 'apps/dashboard'
         (old / 'node_modules').symlink_to(DASHBOARD / 'node_modules', target_is_directory=True)
         (root / 'node_modules').symlink_to(ROOT / 'node_modules', target_is_directory=True)
-        before = measure(old, root / 'baseline', env)
-        after = measure(DASHBOARD, root / 'candidate', env)
+        before = measure(old, root / 'baseline', historical_env, require_v2_only=False)
+        after = measure(DASHBOARD, root / 'candidate', env, require_v2_only=True)
         viewer = None
         if args.viewer:
             result = subprocess.check_output(['node', str(ROOT / 'benchmarks/benchmark-v2-viewer.cjs'), *(['--native-pair'] if args.native_pair else []), str(root/'baseline'), str(root/'candidate')], cwd=ROOT, env=env, text=True, timeout=180)

@@ -2,11 +2,10 @@ import {describe,it,expect} from 'vitest';
 import {parseViewHash,viewHash,incidentView,viewPages,quotaInvestigation,exactCycleInstant} from './v2-view-intent';
 const now=new Date('2026-12-02T12:00:00.000Z');
 describe('bounded V2 bookmarks',()=>{
- it('maps all old pages and supported deep links without arbitrary targets',()=>{
-  for(const page of ['Overview','CPU & system','Memory','Network','Wi-Fi','Internet & ISP','DNS & adblock','Logs','Diagnostics','Firmware comparison','Alerts','Settings'])expect(viewPages).toContain(parseViewHash('#'+encodeURIComponent(page),now).page);
-  expect(parseViewHash('#Memory/'+encodeURIComponent('Top processes (RSS)'),now)).toMatchObject({page:'Overview',detail:'process_memory'});
-  expect(parseViewHash('#'+encodeURIComponent('CPU & system')+'/'+encodeURIComponent('Processor utilization'),now)).toMatchObject({page:'History',stream:'cpu'});
-  expect(parseViewHash('#Network/unknown',now)).toMatchObject({page:'Usage',notice:expect.any(String)});
+ it('accepts native bookmarks and rejects legacy page aliases',()=>{
+  for(const page of viewPages)expect(parseViewHash('#v2/'+page,now).page).toBe(page);
+  for(const hash of ['#Memory','#Network','#Memory/'+encodeURIComponent('Available memory')])
+   expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
  });
  it('roundtrips only supported canonical view fields and rejects malformed ranges',()=>{
   const view={page:'History' as const,stream:'memory',range:{from:'2026-12-02T10:00:00.000Z',to:'2026-12-02T11:00:00.000Z'},tier:'raw' as const};
