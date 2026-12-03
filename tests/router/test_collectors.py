@@ -1016,7 +1016,8 @@ sqm.unrelated.interface='secret'
             for action, stratum in (('step',''), ('periodic','16'), ('stratum','0'), ('stratum','invalid'), ('unsync','1')):
                 with self.subTest(action=action, stratum=stratum):
                     subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION='periodic',stratum='3'),check=True)
-                    self.assertTrue(marker.exists())
+                    self.assertFalse(marker.exists())
+                    self.assertTrue(pathlib.Path(str(marker)+".v2").exists())
                     subprocess.run(shell+['-c',script],env=dict(os.environ,ACTION=action,stratum=stratum),check=True)
                     self.assertFalse(marker.exists())
                     self.assertFalse(pathlib.Path(str(marker)+".v2").exists())
