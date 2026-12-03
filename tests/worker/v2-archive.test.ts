@@ -133,3 +133,19 @@ it('rejects unsafe historical records, timestamp mismatch and unrelated settings
  expect(archiveManifestSchema.safeParse({...manifest,billing_source_policy:{...manifest.billing_source_policy,raw_quota:'250'}}).success).toBe(false);
  expect(archiveManifestSchema.safeParse({...manifest,sections:{...manifest.sections,raw_samples:{state:'absent_in_source',rows:null,pages:[]}}}).success).toBe(false);
 });
+
+it('shares diagnostic JSON depth/key/array bounds and rejects an oversized complete page',()=>{
+ const at='2026-11-30T12:34:56.123456+00:00',archive_id=randomUUID(),id=randomUUID(),boot_id=randomUUID();
+ const row=(payload:unknown)=>({at,record:JSON.stringify({id,boot_id,created_at:at,payload})});
+ const page=(rows:unknown[])=>({archive_id,section:'diagnostic_observations',page:0,rows});
+ let deep:unknown='safe';
+ for(let i=0;i<9;i++)deep={nested:deep};
+ for(const payload of [deep,Array(257).fill(0),JSON.parse('{"nested":{"constructor":"invalid"}}')])
+  expect(archivePageSchema.safeParse(page([row(payload)])).success).toBe(false);
+ const large=row({text:'界'.repeat(19000)});
+ expect(archivePageSchema.safeParse(page([large])).success).toBe(true);
+ expect(archivePageSchema.safeParse(page(Array(4).fill(large))).success).toBe(true);
+ expect(archivePageSchema.safeParse(page(Array(5).fill(large))).success).toBe(false);
+ const x=fixture(),reply={...x.association,section:'diagnostic_observations',page:0,page_bytes:maxArchiveBytes,page_sha256:'a'.repeat(64),next_page:null,content:'界'.repeat(100000)};
+ expect(archivePageReplySchema.safeParse(reply).success).toBe(false);
+});

@@ -29,17 +29,17 @@ const gauge = z.number().finite().nonnegative().nullable();
 const duration = z.number().finite().positive().nullable();
 const timestamp = z.iso.datetime({ offset: true }).nullable();
 const uuid = z.uuid();
+export function checkJsonShape(v: unknown, depth=0): boolean {
+  if (depth > 8) return false;
+  if (v === null || typeof v === 'boolean' || typeof v === 'string') return true;
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (Array.isArray(v)) return v.length <= 256 && v.every(x => checkJsonShape(x,depth+1));
+  if (typeof v === 'object') return Object.entries(v).length <= 256 && Object.entries(v).every(([k,x]) => !['__proto__','constructor','prototype'].includes(k) && checkJsonShape(x,depth+1));
+  return false;
+}
 export const jsonObject = z.record(z.string().max(128), z.unknown()).superRefine((value, ctx) => {
   if (jsonStorageBytes(value) > 16384) ctx.addIssue({code:'custom',message:'Diagnostic object too large'});
-  function check(v: unknown, depth: number): boolean {
-    if (depth > 8) return false;
-    if (v === null || typeof v === 'boolean' || typeof v === 'string') return true;
-    if (typeof v === 'number') return Number.isFinite(v);
-    if (Array.isArray(v)) return v.length <= 256 && v.every(x => check(x,depth+1));
-    if (typeof v === 'object') return Object.entries(v).length <= 256 && Object.entries(v).every(([k,x]) => !['__proto__','constructor','prototype'].includes(k) && check(x,depth+1));
-    return false;
-  }
-  if (!check(value,0)) ctx.addIssue({code:'custom',message:'Invalid diagnostic structure'});
+  if (!checkJsonShape(value)) ctx.addIssue({code:'custom',message:'Invalid diagnostic structure'});
 });
 
 const wifiIntervalMax=900;

@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {redact,sensitiveDetailKey} from '../index';
+import {checkJsonShape,redact,sensitiveDetailKey} from '../index';
 
 // Legacy archive values are intentionally not V2 accounting observations.
 // Preserve original textual numeric precision, including signed corrections.
@@ -60,15 +60,16 @@ const importedRecordFields={
 } as const;
 const importedRecordTime={raw_samples:'effective_at',rollups:'bucket',logs:'received_at',boots:'first_seen_at',latest:'received_at',diagnostic_observations:'created_at'} as const;
 type ImportedSection=typeof importedTelemetrySections[number];
-function privateSafe(value:unknown,depth=0):boolean{
- if(depth>12)return false;
+// Structural bounds are shared with V2 diagnostic JSON. This second pass
+// adds only archive-specific privacy rules; its input has already passed
+// the bounded shared shape check.
+function privateSafe(value:unknown):boolean{
  if(typeof value==='string')return redact(value)===value;
  if(value===null||typeof value==='boolean'||typeof value==='number')return true;
- if(Array.isArray(value))return value.length<=256&&value.every(v=>privateSafe(v,depth+1));
+ if(Array.isArray(value))return value.every(privateSafe);
  if(typeof value!=='object')return false;
- const entries=Object.entries(value);
- return entries.length<=256&&entries.every(([k,v])=>!['__proto__','constructor','prototype'].includes(k)&&
-  redact(k)===k&&(sensitiveDetailKey(k)?v==='[redacted]':privateSafe(v,depth+1)));
+ return Object.entries(value).every(([k,v])=>redact(k)===k&&
+  (sensitiveDetailKey(k)?v==='[redacted]':privateSafe(v)));
 }
 function importedRecord(section:ImportedSection){
  const keys=importedRecordFields[section].split(' ').sort();
@@ -84,7 +85,7 @@ function importedRecord(section:ImportedSection){
     else if(k.endsWith('_at')||k==='bucket'){
      if(v!==null&&!utcText.safeParse(v).success)throw new Error('record time');
     }else if(['detail','inventory','payload','interfaces'].includes(k)){
-     if(!privateSafe(v))throw new Error('record privacy');
+     if(!checkJsonShape(v)||!privateSafe(v))throw new Error('record structure or privacy');
     }else if(k==='service'||k==='message'){
      if(typeof v!=='string'||!privateSafe(v))throw new Error('record text');
     }else if(v!==null&&typeof v!=='number'&&!(typeof v==='string'&&['NaN','Infinity','-Infinity'].includes(v)))throw new Error('record scalar');
@@ -104,13 +105,17 @@ export const archivePageSchema=z.discriminatedUnion('section',[
  z.object({...pageBase,section:z.literal('boots'),rows:z.array(importedRecord('boots')).min(1).max(maxArchiveRows)}).strict(),
  z.object({...pageBase,section:z.literal('latest'),rows:z.array(importedRecord('latest')).min(1).max(maxArchiveRows)}).strict(),
  z.object({...pageBase,section:z.literal('diagnostic_observations'),rows:z.array(importedRecord('diagnostic_observations')).min(1).max(maxArchiveRows)}).strict(),
-]);
+// Bound the complete serialized page as well as individual rows. The
+// producer and verifyArchiveContent also enforce the actual UTF-8 bytes
+// (including any whitespace), not just this canonical serialization.
+]).refine(page=>new TextEncoder().encode(JSON.stringify(page)).byteLength<=maxArchiveBytes,
+ {message:'Archive page exceeds UTF-8 byte limit'});
 export const archiveAssociationSchema=z.object({
  archive_id:z.uuid(),v2_device_id:z.uuid(),source_device_id:z.uuid(),owner_id:z.uuid(),
  frozen_at:utcText,manifest_bytes:size,manifest_sha256:archiveHashSchema,
 }).strict().refine(x=>x.source_device_id===x.v2_device_id);
 const replyBase={archive_id:z.uuid(),v2_device_id:z.uuid(),manifest_sha256:archiveHashSchema,manifest_bytes:size};
-const rawContent=z.string().min(1).max(maxArchiveBytes);
+const rawContent=z.string().min(1).max(maxArchiveBytes).refine(s=>new TextEncoder().encode(s).byteLength<=maxArchiveBytes);
 export const archiveManifestReplySchema=z.object({...replyBase,content:rawContent}).strict();
 export const archivePageReplySchema=z.object({...replyBase,section:archiveSectionSchema,page:pageIndex,page_bytes:size,page_sha256:archiveHashSchema,next_page:pageIndex.nullable(),content:rawContent}).strict().refine(x=>x.next_page===null||x.next_page===x.page+1);
 export type ArchiveManifest=z.infer<typeof archiveManifestSchema>;
