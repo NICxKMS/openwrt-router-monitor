@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {batchV2Schema} from '../../packages/shared/src/v2/wire';
+import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
+const batch=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));
+assert.equal(batch.items.length,3);
+const critical=batch.items.find(x=>x.stream==='critical')!;
+assert.equal(critical.detail.count,2);
+assert.equal(critical.detail.service,'kernel');
+assert.match(critical.detail.message,/Out of memory/);
+const logs=batch.items.filter(x=>x.stream==='logs');
+assert.equal(logs.find(x=>x.detail.count===80)?.detail.message,'interface link up');
+assert.equal(logs.find(x=>x.detail.count===1)?.detail.message_omitted,'byte_budget');
+for(const row of batch.items)assert.deepEqual(sanitizeCollectorDetail(row.stream,row.detail),row.detail);
+console.log('PASS native logs: priority, group count, byte fallback, immutable replay and privacy fence');

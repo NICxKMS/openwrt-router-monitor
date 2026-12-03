@@ -1,0 +1,31 @@
+import {describe,it,expect} from 'vitest';
+import {overviewSchema,receiptFreshness,collectorFreshness} from '../../packages/shared/src/v2/overview';
+const now='2026-12-02T00:00:00Z';
+const ago=(ms:number)=>new Date(Date.parse(now)-ms).toISOString();
+const fixture=()=>overviewSchema.parse({
+ device_id:'10000000-0000-4000-8000-000000000001',observed_at:now,heartbeat_ms:60000,
+ live:{structure_revision:'1',active_producer_key:'9007199254740993',last_active_receipt_at:ago(60000),registered_at:ago(900000),summary:{
+ cpu:{revision:'1',producer_key:'9007199254740993',source_ms:1000,effective_at:ago(300000),status:1,clock_quality:2,values:{cpu_pct:10}}}},
+ cadence:{revision:1,streams:{cpu:{publish_ms:240000,sample_ms:10000,points:24}}},
+ maintenance:{status:'delayed',last_run_at:ago(360000),gap_started_at:null,gap_detected_at:null}
+});
+describe('owner overview',()=>{
+ it('does not confuse cloud delay, independent heartbeat and slow cadence',()=>{
+  const o=fixture();expect(receiptFreshness(o)).toBe('Recently connected');
+  expect(collectorFreshness(o,'cpu',ago(300000))).toBe('5 min ago');
+  expect(collectorFreshness(o,'cpu',ago(481000))).toContain('older than two reported');
+  expect(collectorFreshness(o,'wifi')).toBe('Disabled by reported policy');
+  o.live!.last_active_receipt_at=ago(181000);expect(receiptFreshness(o)).toBe('No recent active receipt');
+  o.live!.last_active_receipt_at=ago(180000);expect(receiptFreshness(o)).toBe('Recently connected');
+ });
+ it('preserves first receipt grace, unknown policy, prior producer and clock uncertainty',()=>{
+  const o=fixture();o.live!.last_active_receipt_at=null;o.live!.registered_at=ago(120000);
+  expect(receiptFreshness(o)).toBe('Awaiting first active upload');
+  o.live!.registered_at=ago(181000);expect(receiptFreshness(o)).toBe('No recent active receipt');
+  o.live!.active_producer_key='9007199254740994';
+  expect(collectorFreshness(o,'cpu',ago(1000))).toContain('prior producer');
+  o.cadence=null;expect(collectorFreshness(o,'wifi')).toContain('unknown');
+  expect(collectorFreshness(o,'cpu',ago(-1000))).toBe('Observation clock uncertain');
+  o.live=null;expect(receiptFreshness(o)).toBe('Not registered');
+ });
+});

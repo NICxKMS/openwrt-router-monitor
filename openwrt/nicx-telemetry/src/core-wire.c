@@ -42,7 +42,7 @@ static void counter(struct builder *b,J *o,const char *k,bool present,uint64_t v
 // Fixed decimal, not exponent notation: JSONB spacing size is bounded
 // by the spaced serialization. Integer formatting is locale independent.
 static J *number(struct builder *b,double v){
-    if(!isfinite(v)||v< -100.0||v>(double)NV_JSON_INT_MAX){b->ok=false;return NULL;}
+    if(!isfinite(v)||v< -200.0||v>(double)NV_JSON_INT_MAX){b->ok=false;return NULL;}
     bool neg=v<0;double magnitude=neg?-v:v;
     uint64_t rounded=(uint64_t)floor(magnitude*1000.0+0.5);
     char text[40];
@@ -425,4 +425,634 @@ bool nv_wire_pressure(const struct nv_meta *meta,const struct nv_pressure *p,con
         if(r!=WIRE_SIZE)return false;
     }
     return false;
+}
+
+bool nv_wire_tasks(const struct nv_meta *meta,const struct nv_tasks *now,const struct nv_tasks *old,char *out,size_t cap,size_t *len){
+    struct nv_task_cpu m;
+    if(!meta_ok(meta)||!now||now->source_ms!=meta->source_ms||!nv_tasks_measure(old,now,&m))return false;
+    struct builder b={.ok=true};
+    const char *status=m.status==NV_TASK_OBSERVED?"observed":m.status==NV_TASK_NO_COMPARABLE?"no_comparable_tasks":"baseline_unavailable";
+    J *o=base(&b,10,meta,false,0,m.status==NV_TASK_OBSERVED?"partial":"unavailable",true),*d=object(&b),*a=array(&b),*c=object(&b);
+    for(size_t i=0;i<m.reported;i++){
+        J *r=object(&b);
+        str(&b,r,"name",m.top[i].name);
+        integer(&b,r,"pid",true,m.top[i].pid);
+        num(&b,r,"cpu_pct",true,m.top[i].pct);
+        append(&b,a,r);
+    }
+    field(&b,d,"processes_cpu",a,true);
+    num(&b,d,"processes_uptime_s",true,(double)now->source_ms/1000);
+    str(&b,c,"status",status);
+    integer(&b,c,"scanned",true,m.scanned);integer(&b,c,"matched",true,m.matched);
+    integer(&b,c,"active",true,m.active);integer(&b,c,"reported",true,m.reported);
+    field(&b,c,"limited",json_object_new_boolean(m.limited),true);
+    field(&b,d,"process_cpu_coverage",c,true);field(&b,o,"detail",d,true);
+    return finish(&b,o,10,out,cap,len)==WIRE_OK;
+}
+
+static bool sum_mem(uint64_t *sum,uint64_t v){
+    if(v>NV_JSON_INT_MAX-*sum)return false;
+    *sum+=v;return true;
+}
+static bool task_mem_ok(const struct nv_task_mem *r){
+    if(!r->pid||!nv_mem_label(r->name,sizeof r->name,false)||
+       !(r->present&(1u<<NV_TASK_RSS))||(r->present&~((1u<<NV_TASK_MEM_FIELDS)-1)))return false;
+    for(unsigned i=0;i<NV_TASK_MEM_FIELDS;i++)if((r->present&(1u<<i))&&r->v[i]>NV_JSON_INT_MAX)return false;
+    return true;
+}
+static size_t lookup_task(const struct nv_mem_capture *m,uint32_t pid){
+    size_t lo=0,hi=m->count;
+    while(lo<hi){size_t mid=lo+(hi-lo)/2;if(m->row[mid].pid<pid)lo=mid+1;else hi=mid;}
+    return lo<m->count&&m->row[lo].pid==pid?lo:m->count;
+}
+struct mem_group {
+    const char *name,*package;
+    bool service,shown;
+    unsigned count,measured;
+    uint64_t rss,pss;
+};
+struct mem_summary{
+    struct mem_group group[NV_MEM_TASKS];
+    size_t group_count,assignment[NV_MEM_TASKS];
+    uint64_t rss,pss;
+    unsigned measured;
+};
+static const struct nv_service_root *root_for(const struct nv_service_roots *roots,const struct nv_task_mem *row){
+    for(size_t i=0;i<roots->count;i++)
+        if(roots->row[i].pid==row->pid&&roots->row[i].start==row->start)return &roots->row[i];
+    return NULL;
+}
+static bool summarize(const struct nv_memory_reply *reply,struct mem_summary *s){
+    const struct nv_mem_capture *m=&reply->memory;const struct nv_service_roots *roots=&reply->roots;
+    if(m->count>NV_MEM_TASKS||m->observed<m->count||m->observed>4096||roots->count>NV_SERVICE_ROOTS)return false;
+    for(size_t i=0;i<roots->count;i++){
+        const struct nv_service_root *r=&roots->row[i];
+        if(r->pid<=1||!nv_mem_label(r->name,sizeof r->name,false)||
+           (r->package[0]&&!nv_mem_label(r->package,sizeof r->package,true)))return false;
+        for(size_t j=0;j<i;j++)if(roots->row[j].pid==r->pid)return false;
+    }
+    for(size_t i=0;i<m->count;i++)
+        if(!task_mem_ok(&m->row[i])||(i&&m->row[i-1].pid>=m->row[i].pid))return false;
+    for(size_t i=0;i<m->count;i++){
+        const struct nv_task_mem *r=&m->row[i],*ancestor=r;
+        const struct nv_service_root *service=NULL;
+        // Identity and birth ordering prevent adoption of a reused parent.
+        // Stop on an absent ancestor, cycle, or unbounded chain.
+        for(unsigned depth=0;depth<32;depth++){
+            service=root_for(roots,ancestor);
+            if(service||ancestor->ppid<=1||ancestor->ppid==ancestor->pid)break;
+            size_t parent=lookup_task(m,ancestor->ppid);
+            if(parent==m->count||m->row[parent].start>ancestor->start)break;
+            ancestor=&m->row[parent];
+        }
+        const char *name=service?service->name:ancestor->name;
+        size_t g=0;
+        while(g<s->group_count&&(s->group[g].service!=(service!=NULL)||strcmp(s->group[g].name,name)))g++;
+        if(g==s->group_count){
+            s->group_count++;s->group[g].name=name;s->group[g].service=service!=NULL;
+            s->group[g].package=service&&service->package[0]?service->package:NULL;
+        }else if(service&&(!service->package[0]||!s->group[g].package||strcmp(s->group[g].package,service->package)))
+            s->group[g].package=NULL;
+        struct mem_group *group=&s->group[g];
+        s->assignment[i]=g;group->count++;
+        if(!sum_mem(&group->rss,r->v[NV_TASK_RSS])||!sum_mem(&s->rss,r->v[NV_TASK_RSS]))return false;
+        if(r->present&(1u<<NV_TASK_PSS)){
+            group->measured++;s->measured++;
+            if(!sum_mem(&group->pss,r->v[NV_TASK_PSS])||!sum_mem(&s->pss,r->v[NV_TASK_PSS]))return false;
+        }
+    }
+    return true;
+}
+static J *task_mem_json(struct builder *b,const struct nv_task_mem *r,bool full){
+    static const char *const names[]={"rss_kb","pss_kb","uss_kb","pss_anon_kb","pss_file_kb","pss_shmem_kb","swap_pss_kb","private_hugetlb_kb","swap_kb"};
+    J *o=object(b);integer(b,o,"pid",true,r->pid);integer(b,o,"ppid",true,r->ppid);str(b,o,"name",r->name);
+    for(unsigned i=0;i<(full?NV_TASK_MEM_FIELDS:3);i++)integer(b,o,names[i],(r->present&(1u<<i))!=0,r->v[i]);
+    return o;
+}
+static enum wire_result memory_detail(const struct nv_meta *meta,const struct nv_memory_reply *reply,
+    struct mem_summary *s,bool members,unsigned groups,unsigned tasks,char *out,size_t cap,size_t *len){
+    const struct nv_mem_capture *m=&reply->memory;
+    struct builder b={.ok=true};
+    J *o=base(&b,11,meta,false,0,m->available?"partial":"unavailable",true),*d=object(&b),*a=object(&b),*g= array(&b),*p=array(&b);
+    if(!m->available)str(&b,a,"reason","scan timed out or unavailable");
+    else{
+        integer(&b,a,"observed",true,m->observed);integer(&b,a,"scanned",true,m->count);
+        integer(&b,a,"pss_measured",true,s->measured);integer(&b,a,"omitted",true,m->observed-m->count);
+        integer(&b,a,"rss_kb",true,s->rss);integer(&b,a,"measured_pss_kb",s->measured!=0,s->pss);
+        uint64_t shown_rss=0,shown_pss=0;unsigned shown_count=0,shown_measured=0,member_count=0;
+        for(size_t i=0;i<s->group_count;i++)s->group[i].shown=false;
+        for(unsigned k=0;k<groups;k++){
+            size_t best=s->group_count;
+            for(size_t i=0;i<s->group_count;i++){
+                const struct mem_group *v=&s->group[i];
+                if(v->shown)continue;
+                if(best==s->group_count||v->rss>s->group[best].rss||
+                   (v->rss==s->group[best].rss&&strcmp(v->name,s->group[best].name)<0))best=i;
+            }
+            if(best==s->group_count)break;
+            struct mem_group *v=&s->group[best];v->shown=true;
+            J *row=object(&b),*list=array(&b);
+            str(&b,row,"name",v->name);str(&b,row,"kind",v->service?"service":"process");str(&b,row,"package",v->package);
+            integer(&b,row,"count",true,v->count);integer(&b,row,"pss_count",true,v->measured);
+            integer(&b,row,"rss_kb",true,v->rss);integer(&b,row,"pss_kb",v->measured!=0,v->pss);
+            unsigned n=0;
+            for(size_t i=0;members&&i<m->count&&n<12&&member_count<64;i++)if(s->assignment[i]==best){
+                append(&b,list,task_mem_json(&b,&m->row[i],false));n++;member_count++;
+            }
+            field(&b,row,"members",list,true);append(&b,g,row);
+            shown_count+=v->count;shown_measured+=v->measured;shown_rss+=v->rss;shown_pss+=v->pss;
+        }
+        integer(&b,d,"process_group_omitted_count",true,m->count-shown_count);
+        integer(&b,d,"process_group_omitted_rss_kb",true,s->rss-shown_rss);
+        integer(&b,d,"process_group_omitted_pss_kb",shown_count==m->count?s->measured!=0:s->measured>shown_measured,s->pss-shown_pss);
+        bool seen[NV_MEM_TASKS]={0};
+        for(unsigned k=0;k<tasks;k++){
+            size_t best=m->count;
+            for(size_t i=0;i<m->count;i++)if(!seen[i]&&(best==m->count||m->row[i].v[NV_TASK_RSS]>m->row[best].v[NV_TASK_RSS]))best=i;
+            if(best==m->count)break;
+            seen[best]=true;append(&b,p,task_mem_json(&b,&m->row[best],true));
+        }
+    }
+    field(&b,d,"process_accounting",a,true);field(&b,d,"process_groups",g,true);field(&b,d,"processes",p,true);
+    num(&b,d,"processes_uptime_s",true,(double)m->source_ms/1000);field(&b,o,"detail",d,true);
+    return finish(&b,o,11,out,cap,len);
+}
+bool nv_wire_task_memory(const struct nv_meta *meta,const struct nv_memory_reply *reply,char *out,size_t cap,size_t *len){
+    if(!meta_ok(meta)||!reply||reply->memory.source_ms!=meta->source_ms)return false;
+    struct mem_summary s={0};
+    if(!summarize(reply,&s))return false;
+    // Reuse the same measurements when trimming display detail, never
+    // perform a second smaps walk. Totals and omitted accounting survive.
+    const unsigned limits[][2]={{32,8},{32,8},{16,8},{8,4},{0,0}};
+    for(unsigned i=0;i<sizeof limits/sizeof limits[0];i++){
+        enum wire_result r=memory_detail(meta,reply,&s,i==0,limits[i][0],limits[i][1],out,cap,len);
+        if(r==WIRE_OK)return true;
+        if(r==WIRE_ERROR)return false;
+    }
+    return false;
+}
+
+static enum wire_result routing_detail(const struct nv_meta *m,const struct nv_routing *r,bool links,char *out,size_t cap,size_t *len){
+    struct builder b={.ok=true};
+    J *o=base(&b,13,m,false,0,r->route_ok||(links&&r->link_ok)?"partial":"unavailable",true),*d=object(&b),*routes=object(&b),*rows=array(&b);
+    str(&b,routes,"status",r->route_ok?"observed":"query_failed");
+    integer(&b,routes,"total_interfaces",true,r->total);
+    static const char *const flags[]={"up","pending","available","default_ipv4","default_ipv6"};
+    for(unsigned i=0;i<r->reported;i++){
+        const struct nv_route_row *v=&r->route[i];J *row=object(&b);
+        str(&b,row,"interface",v->name);str(&b,row,"protocol",nv_route_protocol(v->protocol));
+        for(unsigned k=0;k<5;k++)if(v->present&(1u<<k))field(&b,row,flags[k],json_object_new_boolean((v->flags&(1u<<k))!=0),true);
+        if(v->have_uptime)integer(&b,row,"uptime_s",true,v->uptime);
+        if(v->device[0])str(&b,row,"device",v->device);
+        // WireGuard peer stats require a separate verified read-only
+        // source; never infer them from interface uptime or routes.
+        if(v->protocol==nv_route_protocol_code("wireguard"))str(&b,row,"handshake_status","unavailable");
+        append(&b,rows,row);
+    }
+    field(&b,routes,"rows",rows,true);field(&b,d,"routing_status",routes,true);
+    num(&b,d,"routing_status_uptime_s",true,(double)r->source_ms/1000);
+    if(links){
+        J *l=object(&b);
+        str(&b,l,"status",r->link_ok?"observed":"query_failed");
+        if(r->link_ok){
+            static const char *const names[]={"rx_errors","rx_dropped","rx_fifo","tx_errors","tx_dropped","tx_fifo","collisions","tx_carrier_errors"};
+            J *items=array(&b);integer(&b,l,"total_interfaces",true,r->link_total);
+            for(unsigned i=0;i<r->link_reported;i++){
+                const struct nv_link_error *v=&r->link[i];J *row=object(&b);str(&b,row,"interface",v->name);
+                for(unsigned k=0;k<8;k++)counter(&b,row,names[k],true,v->counts[k]);
+                if(v->ethernet){
+                    field(&b,row,"device_backed_ethernet",json_object_new_boolean(true),true);
+                    if(v->have_carrier)field(&b,row,"carrier",json_object_new_boolean(v->carrier),true);
+                    if(v->have_speed)integer(&b,row,"speed_mbps",true,v->speed);
+                    if(v->duplex)str(&b,row,"duplex",v->duplex==1?"full":"half");
+                }
+                append(&b,items,row);
+            }
+            field(&b,l,"rows",items,true);
+        }
+        field(&b,d,"link_errors",l,true);num(&b,d,"link_errors_uptime_s",true,(double)r->link_ms/1000);
+    }else str(&b,d,"link_errors_omitted","combined_byte_budget");
+    field(&b,o,"detail",d,true);return finish(&b,o,13,out,cap,len);
+}
+bool nv_wire_routing(const struct nv_meta *m,const struct nv_routing *r,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!r||r->link_ms!=m->source_ms||r->source_ms>r->link_ms||
+       r->reported>NV_ROUTE_ROWS||r->link_reported>NV_ROUTE_ROWS||r->reported>r->total||r->link_reported>r->link_total||
+       (!r->route_ok&&(r->total||r->reported))||(!r->link_ok&&(r->link_total||r->link_reported)))return false;
+    for(unsigned i=0;i<r->reported;i++){
+        const struct nv_route_row *v=&r->route[i];
+        if(!nv_route_name(v->name,sizeof v->name)||!nv_route_protocol(v->protocol)||(v->device[0]&&!nv_route_name(v->device,sizeof v->device))||
+           (v->present&~31u)||(v->flags&~v->present)||v->uptime>NV_JSON_INT_MAX)return false;
+    }
+    for(unsigned i=0;i<r->link_reported;i++){
+        const struct nv_link_error *v=&r->link[i];
+        if(!nv_route_name(v->name,sizeof v->name)||v->duplex>2||v->speed>NV_JSON_INT_MAX)return false;
+    }
+    enum wire_result result=routing_detail(m,r,true,out,cap,len);
+    return result==WIRE_OK||(result==WIRE_SIZE&&routing_detail(m,r,false,out,cap,len)==WIRE_OK);
+}
+
+bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!s||m->source_ms!=s->source_ms||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
+    static const char *const nft[]={"nft_unavailable","nft_table_present","nft_query_unknown","nft_table_absent"};
+    static const char *const adblock[]={"procd_status_unavailable","procd_status_success","procd_status_stopped","procd_status_failed","procd_status_transition"};
+    bool known=false;
+    for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
+        if(s->flag[i]>NV_SERVICE_RUNNING)return false;
+        if(s->flag[i]>=NV_SERVICE_STOPPED)known=true;
+    }
+    struct builder b={.ok=true};
+    J *o=base(&b,14,m,false,0,known?"partial":"unavailable",true),*d=object(&b),*v=object(&b),*checks=object(&b);
+    for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
+        if(s->flag[i]==NV_SERVICE_MISSING)continue;
+        bool have=s->flag[i]>=NV_SERVICE_STOPPED;
+        field(&b,v,nv_service_name(i),have?json_object_new_boolean(s->flag[i]==NV_SERVICE_RUNNING):NULL,have);
+    }
+    str(&b,checks,"firewall",nft[s->firewall]);str(&b,checks,"adblock-fast",adblock[s->adblock]);
+    field(&b,d,"services",v,true);field(&b,d,"service_checks",checks,true);
+    num(&b,d,"source_uptime_s",true,(double)s->source_ms/1000);field(&b,o,"detail",d,true);
+    return finish(&b,o,14,out,cap,len)==WIRE_OK;
+}
+
+bool nv_wire_connectivity(const struct nv_meta *m,const struct nv_connectivity *c,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!c||m->source_ms!=c->source_ms)return false;
+    bool known=false;
+    for(unsigned i=0;i<NV_PROBE_COUNT;i++){
+        const struct nv_probe *p=&c->row[i];
+        if(p->source_ms>c->source_ms||p->sent>2||p->received>p->sent||
+           (!p->available&&(p->reachable||p->sent||p->received||p->have_latency||p->have_spread))||
+           (p->available&&i<3&&(p->sent!=2||p->reachable!=(p->received>0)))||
+           (i==3&&(p->sent||p->received||p->have_spread))||
+           (p->have_latency&&(!p->reachable||!isfinite(p->latency_ms)||p->latency_ms<0))||
+           (p->have_spread&&(p->received!=2||!isfinite(p->spread_ms)||p->spread_ms<0)))return false;
+        known|=p->available;
+    }
+    if(c->disabled&&known)return false;
+    struct builder b={.ok=true};
+    J *o=base(&b,6,m,false,0,c->disabled?"skipped":known?"partial":"unavailable",true),*d=object(&b),*v=object(&b);
+    if(c->disabled)str(&b,v,"reason","optional probes disabled");
+    else{
+        const char *const names[]={"ipv4","ipv6","gateway","dns"};
+        for(unsigned i=0;i<NV_PROBE_COUNT;i++){
+            const struct nv_probe *p=&c->row[i];J *row=object(&b);
+            num(&b,row,"observation_uptime_s",true,(double)p->source_ms/1000);
+            field(&b,row,"available",json_object_new_boolean(p->available),true);
+            if(p->available){
+                field(&b,row,"reachable",json_object_new_boolean(p->reachable),true);
+                if(i<3){
+                    integer(&b,row,"packets_sent",true,p->sent);integer(&b,row,"packets_received",true,p->received);
+                    num(&b,row,"loss_pct",true,(double)(p->sent-p->received)*100/p->sent);
+                }
+                if(p->have_latency)num(&b,row,"latency_ms",true,p->latency_ms);
+                if(p->have_spread)num(&b,row,"jitter_ms",true,p->spread_ms);
+            }else str(&b,row,"reason","probe_failed_or_incomplete");
+            field(&b,v,names[i],row,true);
+        }
+        str(&b,v,"interpretation","Reachability hints; ICMP may be filtered; DNS includes local caching; spread is max minus min of two successful replies.");
+    }
+    field(&b,d,"connectivity",v,true);num(&b,d,"connectivity_uptime_s",true,(double)c->source_ms/1000);
+    field(&b,o,"detail",d,true);return finish(&b,o,6,out,cap,len)==WIRE_OK;
+}
+
+static const struct nv_irq_row *old_irq(const struct nv_hardware *old,const struct nv_irq_row *r){
+    if(old&&old->irq.available)for(unsigned i=0;i<old->irq.count;i++)
+        if(old->irq.row[i].irq==r->irq&&!strcmp(old->irq.row[i].action,r->action))return &old->irq.row[i];
+    return NULL;
+}
+static bool hardware_ok(const struct nv_hardware *h){
+    if(!h||h->source_ms>NV_SOURCE_TIME_MAX||h->irq.cpus>NV_IRQ_CPUS||h->irq.count>NV_IRQ_MAX||
+       h->ct.rows>64||h->steering_count>NV_STEER_MAX||h->steering_count>h->steering_seen||h->freq_count>NV_FREQ_MAX||
+       (h->irq.available!=(h->irq.cpus!=0))||(!h->irq.available&&h->irq.count)||
+       (!h->steering_ok&&(h->steering_count||h->steering_seen))||
+       (h->ct.complete&&(!h->ct.available||!h->ct.rows)))return false;
+    for(unsigned i=0;i<h->irq.cpus;i++){
+        if(h->irq.ids[i]>4095)return false;
+        for(unsigned j=0;j<i;j++)if(h->irq.ids[i]==h->irq.ids[j])return false;
+    }
+    for(unsigned i=0;i<h->irq.count;i++){
+        const struct nv_irq_row *r=&h->irq.row[i];
+        if(r->irq>999999999||!nv_irq_action(r->action)||
+           (r->affinity[0]&&!nv_steer_mask(r->affinity,sizeof r->affinity,true))||
+           (r->effective[0]&&!nv_steer_mask(r->effective,sizeof r->effective,true)))return false;
+        for(unsigned j=0;j<i;j++)if(h->irq.row[j].irq==r->irq)return false;
+    }
+    for(unsigned i=0;i<h->steering_count;i++){
+        const struct nv_steer_row *r=&h->steering[i];
+        size_t n=strnlen(r->queue,sizeof r->queue);
+        if(!nv_route_name(r->name,sizeof r->name)||n<4||n>=sizeof r->queue||
+           memcmp(r->queue,r->tx?"tx-":"rx-",3)||!nv_steer_mask(r->mask,sizeof r->mask,false))return false;
+        for(size_t k=3;k<n;k++)if(r->queue[k]<'0'||r->queue[k]>'9')return false;
+    }
+    for(unsigned i=0;i<h->freq_count;i++){
+        if(h->freq[i].id>999999)return false;
+        for(unsigned k=0;k<3;k++)if(h->freq[i].value[k].present&&h->freq[i].value[k].value>NV_JSON_INT_MAX)return false;
+    }
+    for(unsigned i=0;i<NV_CT_EVENTS;i++)if(h->ct.count[i].present&&!h->ct.complete)return false;
+    return true;
+}
+static bool hardware_measured(const struct nv_hardware *h,bool steering,bool extras){
+    if(h->irq.available||(steering&&h->steering_ok))return true;
+    for(unsigned i=0;i<NV_CT_EVENTS;i++)if(h->ct.complete&&h->ct.count[i].present)return true;
+    if(extras){
+        for(unsigned i=0;i<h->freq_count;i++)for(unsigned k=0;k<3;k++)if(h->freq[i].value[k].present)return true;
+        for(unsigned i=0;i<NV_SOFTIRQ_TYPES;i++)if(h->softirq[i].present)return true;
+    }
+    return false;
+}
+static enum wire_result hardware_detail(const struct nv_meta *m,const struct nv_hardware *h,const struct nv_hardware *old,
+    unsigned irq_limit,bool steering,bool extras,char *out,size_t cap,size_t *len){
+    bool window=old&&old->irq.available&&h->irq.available&&h->source_ms>old->source_ms&&h->source_ms-old->source_ms<=7200000;
+    struct builder b={.ok=true};
+    J *o=base(&b,15,m,false,0,hardware_measured(h,steering,extras)?"partial":"unavailable",true),*d=object(&b),*irq=object(&b),*rows=array(&b);
+    unsigned report=h->irq.count<irq_limit?h->irq.count:irq_limit;
+    for(unsigned i=0;i<report;i++){
+        const struct nv_irq_row *r=&h->irq.row[i],*before=old_irq(old,r);
+        J *row=object(&b),*counts=array(&b),*delta=array(&b);
+        integer(&b,row,"irq",true,r->irq);str(&b,row,"action",r->action);
+        for(unsigned k=0;k<h->irq.cpus;k++){
+            char text[21];int n=snprintf(text,sizeof text,"%" PRIu64,r->count[k]);
+            if(n<1||(size_t)n>=sizeof text){b.ok=false;break;}
+            append(&b,counts,json_object_new_string(text));
+            bool have=false;uint64_t value=0;
+            if(window&&before)for(unsigned j=0;j<old->irq.cpus;j++)if(old->irq.ids[j]==h->irq.ids[k]&&r->count[k]>=before->count[j]){
+                value=r->count[k]-before->count[j];have=value<=NV_JSON_INT_MAX;break;
+            }
+            // JSON null is a valid array element; unlike append(), allow it.
+            J *v=have?json_object_new_uint64(value):NULL;
+            if((have&&!v)||!delta||json_object_array_add(delta,v)<0){if(v)json_object_put(v);b.ok=false;}
+        }
+        field(&b,row,"counts",counts,true);field(&b,row,"delta",delta,true);append(&b,rows,row);
+    }
+    field(&b,irq,"irq_rows",rows,true);
+    if(h->irq.available){
+        J *ids=array(&b);
+        for(unsigned i=0;i<h->irq.cpus;i++)append(&b,ids,json_object_new_uint64(h->irq.ids[i]));
+        integer(&b,irq,"irq_omitted",true,(uint64_t)h->irq.omitted+h->irq.count-report);
+        integer(&b,irq,"irq_invalid",true,h->irq.invalid);integer(&b,irq,"irq_cpu_count",true,h->irq.cpus);
+        num(&b,irq,"irq_window_s",window,window?(double)(h->source_ms-old->source_ms)/1000:0);
+        field(&b,irq,"irq_cpu_ids",ids,true);
+    }
+    field(&b,d,"hardware",irq,true);
+    J *ct=NULL;
+    if(h->ct.available){
+        ct=object(&b);J *counts=object(&b);
+        integer(&b,ct,"cpu_rows",true,h->ct.rows);field(&b,ct,"complete",json_object_new_boolean(h->ct.complete),true);
+        if(h->ct.complete)for(unsigned i=0;i<NV_CT_EVENTS;i++)if(h->ct.count[i].present)counter(&b,counts,nv_ct_names[i],true,h->ct.count[i].value);
+        field(&b,ct,"counters",counts,true);
+    }
+    field(&b,d,"conntrack_events",ct,h->ct.available);num(&b,d,"hardware_uptime_s",true,(double)h->source_ms/1000);
+    if(steering){
+        J *s=object(&b),*irqs=array(&b),*queues=array(&b);
+        if(h->steering_ok){
+            for(unsigned i=0;i<h->irq.count;i++){
+                const struct nv_irq_row *r=&h->irq.row[i];
+                J *row=object(&b);integer(&b,row,"irq",true,r->irq);
+                if(r->affinity[0])str(&b,row,"smp_affinity_list",r->affinity);
+                if(r->effective[0])str(&b,row,"effective_affinity_list",r->effective);
+                append(&b,irqs,row);
+            }
+            for(unsigned i=0;i<h->steering_count;i++){
+                const struct nv_steer_row *r=&h->steering[i];J *row=object(&b);
+                str(&b,row,"interface",r->name);str(&b,row,"queue",r->queue);str(&b,row,r->tx?"xps_cpus":"rps_cpus",r->mask);append(&b,queues,row);
+            }
+            integer(&b,s,"queue_files_seen",true,h->steering_seen);integer(&b,s,"queue_files_reported",true,h->steering_count);
+        }else str(&b,s,"reason","unavailable_or_oversize");
+        field(&b,s,"irqs",irqs,true);field(&b,s,"queues",queues,true);field(&b,d,"steering",s,true);
+        num(&b,d,"steering_uptime_s",true,(double)h->source_ms/1000);
+    }else str(&b,d,"steering_omitted","combined_byte_budget");
+    if(extras){
+        J *freq=array(&b),*soft=object(&b);
+        const char *const keys[]={"scaling_cur_freq","scaling_min_freq","scaling_max_freq"};
+        for(unsigned i=0;i<h->freq_count;i++){
+            const struct nv_freq_row *r=&h->freq[i];J *row=object(&b);char name[16];
+            int n=snprintf(name,sizeof name,"policy%u",r->id);
+            if(n<=0||(size_t)n>=sizeof name){b.ok=false;break;}
+            str(&b,row,"policy",name);
+            for(unsigned k=0;k<3;k++)if(r->value[k].present)integer(&b,row,keys[k],true,r->value[k].value);
+            append(&b,freq,row);
+        }
+        for(unsigned i=0;i<NV_SOFTIRQ_TYPES;i++)if(h->softirq[i].present)counter(&b,soft,nv_softirq_names[i],true,h->softirq[i].value);
+        field(&b,d,"cpu_frequency",freq,true);field(&b,d,"cpu_softirq",soft,true);
+        num(&b,d,"diagnostic_uptime_s",true,(double)h->source_ms/1000);
+    }else str(&b,d,"kernel_detail_omitted","combined_byte_budget");
+    field(&b,o,"detail",d,true);
+    return finish(&b,o,15,out,cap,len);
+}
+bool nv_wire_hardware(const struct nv_meta *m,const struct nv_hardware *h,const struct nv_hardware *old,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!hardware_ok(h)||(old&&!hardware_ok(old))||h->source_ms!=m->source_ms)return false;
+    const unsigned limits[]={24,24,16,8,0};
+    for(unsigned i=0;i<sizeof limits/sizeof limits[0];i++){
+        enum wire_result r=hardware_detail(m,h,old,limits[i],i==0,i<2,out,cap,len);
+        if(r==WIRE_OK)return true;
+        if(r==WIRE_ERROR)return false;
+    }
+    return false;
+}
+
+static bool qrow_ok(const struct nv_qdisc_row *r){
+    if(!nv_route_name(r->name,sizeof r->name)||r->handle>65535||r->kind>NV_QDISC_FQ_CODEL||
+       r->attachment>NV_ATTACH_PARENT||r->rate>NV_RATE_AUTORATE||r->tin_count>NV_CAKE_TINS||
+       !r->value[NV_Q_BYTES].present||!r->value[NV_Q_PACKETS].present||
+       (r->kind==NV_QDISC_FQ_CODEL&&r->tin_count))return false;
+    for(unsigned i=NV_Q_BANDWIDTH;i<NV_Q_FIELDS;i++)if(r->value[i].present&&r->value[i].value>NV_JSON_INT_MAX)return false;
+    for(unsigned i=0;i<r->tin_count;i++)for(unsigned k=NV_T_AVG;k<NV_T_FIELDS;k++)
+        if(r->tin[i].value[k].present&&r->tin[i].value[k].value>UINT32_MAX)return false;
+    return true;
+}
+static void qidentity(struct builder *b,J *row,const struct nv_qdisc_row *r){
+    char handle[16];int n=snprintf(handle,sizeof handle,"%x:",r->handle);
+    if(n<=0||(size_t)n>=sizeof handle){b->ok=false;return;}
+    str(b,row,"interface",r->name);str(b,row,"handle",handle);
+}
+static J *qdisc_row(struct builder *b,const struct nv_qdisc_row *r){
+    static const char *const keys[]={"bytes","packets","drops","overlimits","requeues","backlog_bytes","backlog_packets","ecn_marks"};
+    static const char *const attachment[]={"unknown","root","parent"};
+    static const char *const mode[]={"unknown","limited","unlimited","kernel_autorate_ingress"};
+    J *o=object(b);qidentity(b,o,r);
+    str(b,o,"kind",r->kind==NV_QDISC_CAKE?"cake":"fq_codel");str(b,o,"attachment",attachment[r->attachment]);
+    for(unsigned i=0;i<NV_Q_BANDWIDTH;i++)counter(b,o,keys[i],r->value[i].present,r->value[i].value);
+    integer(b,o,"bandwidth_bps",r->value[NV_Q_BANDWIDTH].present,r->value[NV_Q_BANDWIDTH].value);
+    str(b,o,"rate_mode",mode[r->rate]);
+    integer(b,o,"capacity_estimate_bps",r->value[NV_Q_CAPACITY].present,r->value[NV_Q_CAPACITY].value);
+    num(b,o,"max_tin_avg_delay_ms",r->value[NV_Q_AVG].present,(double)r->value[NV_Q_AVG].value/1000);
+    num(b,o,"max_tin_peak_delay_ms",r->value[NV_Q_PEAK].present,(double)r->value[NV_Q_PEAK].value/1000);
+    return o;
+}
+static J *tin_row(struct builder *b,const struct nv_qdisc_row *r){
+    static const char *const keys[]={"packets","bytes","drops","ecn_marks"};
+    static const char *const names3[]={"Bulk","Best Effort","Voice"};
+    static const char *const names4[]={"Bulk","Best Effort","Video","Voice"};
+    J *o=object(b),*a=array(b);qidentity(b,o,r);
+    for(unsigned i=0;i<r->tin_count;i++){
+        J *t=object(b);char name[16];int n=snprintf(name,sizeof name,"Tin %u",i);
+        if(n<=0||(size_t)n>=sizeof name){b->ok=false;break;}
+        str(b,t,"name",r->tin_count==3?names3[i]:r->tin_count==4?names4[i]:name);
+        for(unsigned k=0;k<NV_T_AVG;k++)if(r->tin[i].value[k].present)counter(b,t,keys[k],true,r->tin[i].value[k].value);
+        if(r->tin[i].value[NV_T_AVG].present)num(b,t,"avg_delay_ms",true,(double)r->tin[i].value[NV_T_AVG].value/1000);
+        if(r->tin[i].value[NV_T_PEAK].present)num(b,t,"peak_delay_ms",true,(double)r->tin[i].value[NV_T_PEAK].value/1000);
+        append(b,a,t);
+    }
+    field(b,o,"tins",a,true);return o;
+}
+static enum wire_result qdisc_detail(unsigned code,const struct nv_meta *m,const struct nv_qdiscs *q,bool oversize,char *out,size_t cap,size_t *len){
+    static const char *const status[]={"unavailable","query_failed","observed","oversize"};
+    bool observed=q->status==NV_QDISC_OBSERVED&&!oversize;
+    struct builder b={.ok=true};J *o=base(&b,code,m,false,0,observed?"partial":"unavailable",true),*d=object(&b);
+    if(code==8){
+        J *a=observed?array(&b):NULL;
+        if(observed)for(unsigned i=0;i<q->count;i++)append(&b,a,qdisc_row(&b,&q->row[i]));
+        field(&b,d,"qdiscs",a,observed);str(&b,d,"qdisc_status",status[oversize?NV_QDISC_OVERSIZE:q->status]);
+        if(observed)field(&b,d,"qdisc_incomplete",json_object_new_boolean(q->incomplete),true);
+        num(&b,d,"qdisc_uptime_s",true,(double)q->source_ms/1000);
+    }else{
+        J *t=NULL;
+        if(observed){
+            t=object(&b);J *a=array(&b);
+            for(unsigned i=0;i<q->tin_count;i++)append(&b,a,tin_row(&b,&q->tin[i]));
+            field(&b,t,"queues",a,true);integer(&b,t,"queue_count",true,q->tin_total);integer(&b,t,"reported_count",true,q->tin_count);
+        }
+        field(&b,d,"cake_tins",t,observed);num(&b,d,"cake_tins_uptime_s",true,(double)q->source_ms/1000);
+    }
+    field(&b,o,"detail",d,true);return finish(&b,o,code,out,cap,len);
+}
+bool nv_wire_qdiscs(unsigned code,const struct nv_meta *m,const struct nv_qdiscs *q,char *out,size_t cap,size_t *len){
+    if((code!=8&&code!=9)||!meta_ok(m)||!q||q->source_ms!=m->source_ms||q->status>NV_QDISC_OVERSIZE||
+       q->count>NV_QDISC_MAX||q->tin_count>NV_CAKE_QUEUES||q->tin_count>q->tin_total||
+       (q->status!=NV_QDISC_OBSERVED&&(q->count||q->tin_count||q->tin_total)))return false;
+    for(unsigned i=0;i<q->count;i++)if(!qrow_ok(&q->row[i]))return false;
+    for(unsigned i=0;i<q->tin_count;i++)if(!qrow_ok(&q->tin[i])||!q->tin[i].tin_count)return false;
+    enum wire_result r=qdisc_detail(code,m,q,false,out,cap,len);
+    return r==WIRE_OK||(r==WIRE_SIZE&&qdisc_detail(code,m,q,true,out,cap,len)==WIRE_OK);
+}
+
+/* Wi-Fi snapshots are private typed replies, never raw station dumps. */
+static bool wifi_id(const char id[33]){
+    if(id[32])return false;
+    for(unsigned i=0;i<32;i++)if(!((id[i]>='a'&&id[i]<='f')||(id[i]>='0'&&id[i]<='9')))return false;
+    return true;
+}
+static bool wifi_phy(const char *s,size_t cap){
+    size_t n=strnlen(s,cap);
+    if(n==cap)return false;
+    if(!n)return true;
+    // The capture helper builds the fixed format; reject any other
+    // character here as an independent privacy fence.
+    if(strncmp(s,"HT/MCS",6)&&strncmp(s,"VHT/MCS",7)&&strncmp(s,"HE/MCS",6)&&strncmp(s,"EHT/MCS",7))return false;
+    for(size_t i=0;i<n;i++)if(!strchr("HTVE/MCSN0123456789+MHzGIshort-",s[i]))return false;
+    return true;
+}
+static bool wifi_ok(const struct nv_wifi *w){
+    if(!w||w->radios>NV_WIFI_RADIOS||w->clients>NV_WIFI_CLIENTS||(!w->available&&(w->radios||w->clients))||w->country[2])return false;
+    if(w->country[0]&&(!(w->country[0]>='A'&&w->country[0]<='Z')||!(w->country[1]>='A'&&w->country[1]<='Z')))return false;
+    unsigned total=0;
+    for(unsigned i=0;i<w->radios;i++){
+        const struct nv_wifi_radio *r=&w->radio[i];
+        if(!nv_route_name(r->name,sizeof r->name)||!r->index||r->stations>256||r->signal_samples>r->stations||
+           r->signal_sum>0||r->signal_sum< -(int)(r->signal_samples*127)||r->first!=total||r->clients>r->stations||
+           r->clients>w->clients-total||r->station_ms>w->source_ms||r->survey_ms>w->source_ms||
+           (!r->stations_available&&(r->stations||r->clients||r->signal_samples))||
+           (r->noise_present&&(r->noise< -127||r->noise>0)))return false;
+        for(unsigned j=0;j<i;j++)if(w->radio[j].index==r->index||!strcmp(w->radio[j].name,r->name))return false;
+        for(unsigned j=0;j<r->clients;j++){
+            const struct nv_wifi_station *s=&w->station[r->first+j];
+            if(!wifi_id(s->id)||(s->signal_present&&(s->signal< -127||s->signal>0))||(s->connected.present&&s->connected.value>UINT32_MAX)||s->wide>3||
+               !wifi_phy(s->phy[0],sizeof s->phy[0])||!wifi_phy(s->phy[1],sizeof s->phy[1]))return false;
+            for(unsigned k=0;k<2;k++)if(s->rate[k].present&&s->rate[k].value>1000000)return false;
+            for(unsigned k=0;k<j;k++)if(!strcmp(w->station[r->first+k].id,s->id))return false;
+        }
+        total+=r->clients;
+    }
+    return total==w->clients;
+}
+static const struct nv_wifi_radio *wifi_previous_radio(const struct nv_wifi *old,const struct nv_wifi_radio *r){
+    if(old&&old->available)for(unsigned i=0;i<old->radios;i++){
+        const struct nv_wifi_radio *p=&old->radio[i];
+        if(p->index==r->index&&!strcmp(p->name,r->name))return p;
+    }
+    return NULL;
+}
+static void wifi_delta(struct builder *b,J *o,const struct nv_wifi_station *s,const struct nv_wifi *old,
+    const struct nv_wifi_radio *r,const struct nv_wifi_radio *p){
+    if(!p||!p->stations_available||!s->connected.present||!r->station_ms||!p->station_ms||
+       r->station_ms<=p->station_ms||r->station_ms-p->station_ms>1800000)return;
+    const struct nv_wifi_station *v=NULL;
+    for(unsigned i=0;i<p->clients;i++)if(!strcmp(old->station[p->first+i].id,s->id)){v=&old->station[p->first+i];break;}
+    if(!v||!v->connected.present||v->connected.value<3||s->connected.value<v->connected.value)return;
+    uint64_t dt=r->station_ms-p->station_ms,age=(s->connected.value-v->connected.value)*1000;
+    if((dt>age?dt-age:age-dt)>2000)return;
+    static const char *const names[]={"rx_bytes_delta","tx_bytes_delta","tx_retries_delta","tx_failed_delta"};
+    uint64_t values[NV_WIFI_COUNTERS]={0};unsigned mask=0;
+    for(unsigned i=0;i<NV_WIFI_COUNTERS;i++)if(s->counter[i].present&&v->counter[i].present){
+        // A decrease in any observed counter invalidates the entire
+        // station interval. Never infer a wrap or bridge width changes.
+        if(s->counter[i].value<v->counter[i].value)return;
+        if((s->wide^v->wide)&(1u<<i))continue;
+        values[i]=s->counter[i].value-v->counter[i].value;
+        if(values[i]<=NV_JSON_INT_MAX)mask|=1u<<i;
+    }
+    if(!mask)return;
+    num(b,o,"interval_s",true,(double)dt/1000);
+    for(unsigned i=0;i<NV_WIFI_COUNTERS;i++)if(mask&(1u<<i))counter(b,o,names[i],true,values[i]);
+}
+static enum wire_result wifi_wire(const struct nv_meta *m,const struct nv_wifi *w,const struct nv_wifi *old,bool clients,char *out,size_t cap,size_t *len){
+    struct builder b={.ok=true};J *o=base(&b,7,m,false,0,w->available?"partial":"unavailable",true);
+    J *d=object(&b),*wifi=object(&b),*radios=array(&b);
+    field(&b,wifi,"available",json_object_new_boolean(w->available),true);
+    unsigned phy=0;
+    if(w->available){
+        field(&b,wifi,"interfaces_complete",json_object_new_boolean(w->interfaces_complete),true);
+        if(w->country[0])str(&b,wifi,"country",w->country);
+        for(unsigned i=0;i<w->radios;i++){
+            const struct nv_wifi_radio *r=&w->radio[i],*p=wifi_previous_radio(old,r);
+            J *row=object(&b),*a=array(&b),*survey=object(&b);
+            str(&b,row,"name",r->name);field(&b,row,"stations_available",json_object_new_boolean(r->stations_available),true);
+            if(r->frequency)integer(&b,row,"frequency",true,r->frequency);
+            if(r->width)integer(&b,row,"width_mhz",true,r->width);
+            if(r->stations_available){
+                integer(&b,row,"stations",true,r->stations);integer(&b,row,"signal_samples",true,r->signal_samples);
+                if(r->signal_samples)num(&b,row,"signal_avg_dbm",true,(double)r->signal_sum/r->signal_samples);
+            }
+            if(clients)for(unsigned j=0;j<r->clients;j++){
+                const struct nv_wifi_station *s=&w->station[r->first+j];J *c=object(&b);
+                static const char *const keys[]={"rx_bytes","tx_bytes","tx_retries","tx_failed"};
+                str(&b,c,"client_id",s->id);
+                if(s->signal_present)num(&b,c,"signal_dbm",true,s->signal);
+                for(unsigned k=0;k<NV_WIFI_COUNTERS;k++)if(s->counter[k].present)counter(&b,c,keys[k],true,s->counter[k].value);
+                if(s->connected.present)counter(&b,c,"connected_s",true,s->connected.value);
+                if(s->rate[0].present)num(&b,c,"rx_rate_mbps",true,(double)s->rate[0].value/10);
+                if(s->rate[1].present)num(&b,c,"tx_rate_mbps",true,(double)s->rate[1].value/10);
+                if(phy<NV_WIFI_PHY&&(s->phy[0][0]||s->phy[1][0])){
+                    if(s->phy[0][0])str(&b,c,"rx_phy",s->phy[0]);
+                    if(s->phy[1][0])str(&b,c,"tx_phy",s->phy[1]);
+                    phy++;
+                }
+                wifi_delta(&b,c,s,old,r,p);append(&b,a,c);
+            }
+            if(r->survey_frequency){
+                integer(&b,survey,"frequency",true,r->survey_frequency);
+                if(r->active.present)counter(&b,survey,"active_ms",true,r->active.value);
+                if(r->busy.present)counter(&b,survey,"busy_ms",true,r->busy.value);
+                if(r->noise_present)num(&b,survey,"noise_dbm",true,r->noise);
+                if(p&&p->survey_frequency==r->survey_frequency&&r->survey_ms>p->survey_ms&&p->survey_ms&&r->survey_ms-p->survey_ms<=1800000&&
+                   r->active.present&&r->busy.present&&p->active.present&&p->busy.present&&r->busy.value<=r->active.value&&p->busy.value<=p->active.value&&
+                   r->active.value>p->active.value&&r->busy.value>=p->busy.value){
+                    uint64_t active=r->active.value-p->active.value,busy=r->busy.value-p->busy.value;
+                    if(busy<=active){
+                        num(&b,survey,"window_s",true,(double)(r->survey_ms-p->survey_ms)/1000);
+                        num(&b,survey,"interval_busy_pct",true,100.0*(double)busy/(double)active);
+                    }
+                }
+            }
+            field(&b,row,"clients",a,true);field(&b,row,"survey",survey,true);append(&b,radios,row);
+        }
+        integer(&b,wifi,"phy_detail_limit",true,NV_WIFI_PHY);integer(&b,wifi,"phy_detail_reported",true,phy);
+        if(!clients)str(&b,wifi,"client_detail_omitted","byte_budget");
+    }
+    field(&b,wifi,"radios",radios,true);field(&b,d,"wifi",wifi,true);
+    num(&b,d,"wifi_uptime_s",true,(double)w->source_ms/1000);field(&b,o,"detail",d,true);
+    return finish(&b,o,7,out,cap,len);
+}
+bool nv_wire_wifi(const struct nv_meta *m,const struct nv_wifi *w,const struct nv_wifi *old,char *out,size_t cap,size_t *len){
+    if(!meta_ok(m)||!wifi_ok(w)||(old&&!wifi_ok(old))||w->source_ms!=m->source_ms)return false;
+    enum wire_result r=wifi_wire(m,w,old,true,out,cap,len);
+    return r==WIRE_OK||(r==WIRE_SIZE&&wifi_wire(m,w,old,false,out,cap,len)==WIRE_OK);
 }

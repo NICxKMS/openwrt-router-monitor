@@ -129,9 +129,9 @@ grant execute on function monitor_v2.accumulate_rollups(uuid,bigint) to service_
 -- delta reads. Owner-visible detail reads are a separate bounded endpoint.
 create function monitor_v2.raw_history(p_device uuid,p_stream text,p_from timestamptz,p_to timestamptz,
  p_limit integer default 1000,p_since bigint default null,p_snapshot bigint default null,p_epoch bigint default null,
- p_after_at timestamptz default null,p_after_producer bigint default null,p_after_seq bigint default null) returns jsonb
+ p_after_at timestamptz default null,p_after_producer bigint default null,p_after_seq bigint default null,p_generation bigint default null) returns jsonb
 language plpgsql stable security invoker set search_path=pg_catalog as $$
-declare sc smallint:=monitor_v2.stream_code(p_stream); current_revision bigint; current_epoch bigint; snap bigint; result jsonb;
+declare sc smallint:=monitor_v2.stream_code(p_stream); current_revision bigint; current_epoch bigint; generation bigint; snap bigint; result jsonb;
 begin
  if sc is null or p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>(case when sc in (19,20,21) then interval '7 days' else interval '3 days' end)
   or p_limit is null or p_limit not between 1 and 2160
@@ -141,11 +141,11 @@ begin
   or ((p_after_at is not null or p_after_producer is not null or p_after_seq is not null)
       and (p_after_at is null or p_after_producer is null or p_after_seq is null or p_snapshot is null or p_epoch is null))
   then raise exception 'invalid history request' using errcode='22023';end if;
- select commit_revision,retention_epoch into current_revision,current_epoch from monitor_v2.device_live where device_id=p_device;
+ select commit_revision,retention_epoch,active_producer_key into current_revision,current_epoch,generation from monitor_v2.device_live where device_id=p_device;
  if not found then raise exception 'device not owned or not registered' using errcode='42501';end if;
  snap:=coalesce(p_snapshot,current_revision);
- if (p_epoch is not null and p_epoch<>current_epoch) or snap<0 or snap>current_revision or (p_since is not null and p_since>snap)
- then return jsonb_build_object('reset_required',true,'revision',current_revision::text,'retention_epoch',current_epoch::text);end if;
+ if (p_generation is not null and p_generation<>generation) or (p_epoch is not null and p_epoch<>current_epoch) or snap<0 or snap>current_revision or (p_since is not null and p_since>snap)
+ then return jsonb_build_object('reset_required',true,'revision',current_revision::text,'retention_epoch',current_epoch::text,'generation',generation::text);end if;
  with page as materialized (
   select o.producer_key,o.seq,o.source_ms,o.interval_start_ms,o.effective_at,o.observed_at,o.clock_quality,o.status,
    o.policy_revision,o.receipt_key,o.cpu_pct,o.load1,o.mem_total_kb,o.mem_available_kb,o.temp_c,o.rx_bytes_delta,o.tx_bytes_delta,o.detail_offset
@@ -155,7 +155,7 @@ begin
    and (p_after_at is null or (o.effective_at,o.producer_key,o.seq)>(p_after_at,p_after_producer,p_after_seq))
   order by o.effective_at,o.producer_key,o.seq limit p_limit+1
  ), visible as materialized (select * from page order by effective_at,producer_key,seq limit p_limit)
- select jsonb_build_object('reset_required',false,'revision',snap::text,'retention_epoch',current_epoch::text,
+ select jsonb_build_object('reset_required',false,'revision',snap::text,'retention_epoch',current_epoch::text,'generation',generation::text,
   'stream',p_stream,'from',p_from,'to',p_to,'has_more',(select count(*)>p_limit from page),
   'rows',coalesce(jsonb_agg(jsonb_build_object('producer_key',producer_key::text,'seq',seq,'source_ms',source_ms,
     'interval_start_ms',interval_start_ms,'effective_at',effective_at,'observed_at',observed_at,'clock_quality',clock_quality,
@@ -171,29 +171,37 @@ begin
  into result from visible;
  return result;
 end $$;
-revoke execute on function monitor_v2.raw_history(uuid,text,timestamptz,timestamptz,integer,bigint,bigint,bigint,timestamptz,bigint,bigint) from public,anon;
-grant execute on function monitor_v2.raw_history(uuid,text,timestamptz,timestamptz,integer,bigint,bigint,bigint,timestamptz,bigint,bigint) to authenticated,service_role;
+revoke execute on function monitor_v2.raw_history(uuid,text,timestamptz,timestamptz,integer,bigint,bigint,bigint,timestamptz,bigint,bigint,bigint) from public,anon;
+grant execute on function monitor_v2.raw_history(uuid,text,timestamptz,timestamptz,integer,bigint,bigint,bigint,timestamptz,bigint,bigint,bigint) to authenticated,service_role;
 
 -- Rollup delta queries return a bounded, single snapshot. No pagination of
 -- mutable historical aggregates: clients must choose a suitable resolution.
-create function monitor_v2.rollup_history(p_device uuid,p_stream text,p_resolution text,p_from timestamptz,p_to timestamptz,p_since bigint default null,p_epoch bigint default null) returns jsonb
+create function monitor_v2.rollup_history(p_device uuid,p_stream text,p_resolution text,p_from timestamptz,p_to timestamptz,p_since bigint default null,p_epoch bigint default null,p_generation bigint default null,p_rollup_epoch bigint default null) returns jsonb
 language plpgsql stable security invoker set search_path=pg_catalog as $$
-declare sc smallint:=monitor_v2.stream_code(p_stream);rev bigint;ep bigint;result jsonb; retained_from timestamptz;
+declare sc smallint:=monitor_v2.stream_code(p_stream);rev bigint;ep bigint;rep bigint;generation bigint;result jsonb; retained_from timestamptz;
 begin
  if sc is null or sc not in (1,2,3,4,5,6,7,8,12) or p_resolution is null or p_resolution not in ('hour','day','week','month','year')
   or p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to) or p_from>=p_to or p_to-p_from>interval '12 years'
   or p_from is distinct from date_trunc(p_resolution,p_from,'UTC')
   or p_to is distinct from date_trunc(p_resolution,p_to,'UTC')
   or (p_since is not null and p_epoch is null)
+  or (p_rollup_epoch is not null and (p_generation is null or p_since is null or p_epoch is null))
   then raise exception 'invalid aligned rollup range' using errcode='22023';end if;
- select commit_revision,retention_epoch into rev,ep from monitor_v2.device_live where device_id=p_device;
+ select commit_revision,retention_epoch,rollup_epoch,active_producer_key into rev,ep,rep,generation from monitor_v2.device_live where device_id=p_device;
  if not found then raise exception 'device not owned or not registered' using errcode='42501';end if;
- if (p_epoch is not null and p_epoch<>ep) or (p_since is not null and (p_since<0 or p_since>rev))
- then return jsonb_build_object('reset_required',true,'revision',rev::text,'retention_epoch',ep::text);end if;
+ -- Generation fences device replacement and, conservatively, producer changes.
+ -- The rollup-specific epoch advances on ANY rollup deletion or explicit
+ -- history erase; a matching epoch permits reuse after unrelated raw
+ -- retention only. Legacy/global callers still require the global epoch.
+ if (p_generation is not null and p_generation<>generation)
+  or (p_rollup_epoch is not null and p_rollup_epoch<>rep)
+  or (p_epoch is not null and (p_epoch<0 or p_epoch>ep or (p_epoch<>ep and p_rollup_epoch is null)))
+  or (p_since is not null and (p_since<0 or p_since>rev))
+ then return jsonb_build_object('reset_required',true,'revision',rev::text,'retention_epoch',ep::text,'generation',generation::text,'rollup_epoch',rep::text);end if;
  retained_from:=date_trunc(p_resolution,monitor_v2.tier_cutoff(p_resolution,statement_timestamp()),'UTC');
  if (select count(*) from (select 1 from generate_series(p_from at time zone 'UTC',p_to at time zone 'UTC',monitor_v2.tier_span(p_resolution)) g limit 2162) bounded)>2161 then
   raise exception 'history range exceeds point limit' using errcode='22023';end if;
- select jsonb_build_object('reset_required',false,'revision',rev::text,'retention_epoch',ep::text,
+ select jsonb_build_object('reset_required',false,'revision',rev::text,'retention_epoch',ep::text,'generation',generation::text,'rollup_epoch',rep::text,
   'stream',p_stream,'resolution',p_resolution,'from',p_from,'to',p_to,'retention_floor',retained_from,'range_truncated',p_from<retained_from,
   'rows',coalesce(jsonb_agg(r order by r.bucket),'[]'::jsonb)) into result
  from (
@@ -208,8 +216,8 @@ begin
  ) r;
  return result;
 end $$;
-revoke execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,timestamptz,bigint,bigint) from public,anon;
-grant execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,timestamptz,bigint,bigint) to authenticated,service_role;
+revoke execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,timestamptz,bigint,bigint,bigint,bigint) from public,anon;
+grant execute on function monitor_v2.rollup_history(uuid,text,text,timestamptz,timestamptz,bigint,bigint,bigint,bigint) to authenticated,service_role;
 
 create function monitor_v2.observation_detail(p_device uuid,p_producer bigint,p_stream text,p_seq bigint) returns jsonb
 language sql stable security invoker set search_path=pg_catalog as $$

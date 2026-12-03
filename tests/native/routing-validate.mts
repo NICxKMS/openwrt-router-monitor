@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {observationSchema} from '../../packages/shared/src/v2/wire';
+const rows=readFileSync(0,'utf8').trim().split('\n').map(l=>observationSchema.parse(JSON.parse(l)).detail);
+assert.equal(rows.length,3);
+assert.deepEqual(rows[0].routing_status.rows.map(r=>r.interface),['wan','vpn','wwan']);
+assert.equal(rows[0].routing_status.rows[0].default_ipv4,true);
+assert.equal(rows[0].routing_status.rows[1].handshake_status,'unavailable');
+assert.equal(rows[0].link_errors.rows[0].rx_errors,'9007199254740993');
+assert.equal(rows[0].link_errors.rows[0].tx_carrier_errors,'18446744073709551615');
+assert.equal(rows[0].link_errors.rows[0].speed_mbps,1000);
+assert.equal(rows[1].link_errors_omitted,'combined_byte_budget');
+assert.equal(rows[2].routing_status.status,'query_failed');
+assert.equal(rows[2].link_errors.status,'query_failed');
+console.log('PASS native routing order, exact link errors, explicit unavailable and byte-budget fallback');

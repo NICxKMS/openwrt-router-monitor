@@ -49,7 +49,7 @@ bool nv_wire_health(const struct nv_meta *meta,const struct nv_health *h,const c
     char *out,size_t cap,size_t *len){
     if(!meta||!h||!out||!len||!cap||!meta->revision||meta->revision>NV_MAX_TIME||
        meta->seq>NV_MAX_TIME||meta->source_ms>NV_WIRE_TIME_MAX||
-       h->queue_kb>NV_JSON_INT_MAX||(h->uncertain&~NV_PERIODIC_MASK)||(session&&!nv_uuid(session)))return false;
+       (h->reader.known&&(!nv_uuid(h->reader.epoch)||h->reader.dropped>NV_LOSS_MAX))||h->queue_kb>NV_JSON_INT_MAX||(h->uncertain&~NV_PERIODIC_MASK)||(session&&!nv_uuid(session)))return false;
     uint64_t totals[NV_LOSS_REASONS]={0};
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)for(unsigned j=0;j<NV_LOSS_REASONS;j++){
         if(h->coverage[i][j]>NV_LOSS_MAX)return false;
@@ -70,8 +70,11 @@ bool nv_wire_health(const struct nv_meta *meta,const struct nv_health *h,const c
         writef(&w,"]");comma=true;
     }
     writef(&w,"}},\"local_loss_count\":%" PRIu32 ",\"skipped_slots\":%" PRIu32
-        ",\"server_rejected_count\":%" PRIu32 ",\"reader_dropped_occurrences\":null,\"reader_backlog_discard_uncertain\":true",
+        ",\"server_rejected_count\":%" PRIu32,
         h->local_loss,h->skipped,h->rejected);
+    if(h->reader.known)writef(&w,",\"reader_dropped_occurrences\":%" PRIu32 ",\"reader_epoch\":\"%s\"",h->reader.dropped,h->reader.epoch);
+    else writef(&w,",\"reader_dropped_occurrences\":null");
+    writef(&w,",\"reader_backlog_discard_uncertain\":%s",(!h->reader.known||h->reader.uncertain)?"true":"false");
     if(session)writef(&w,",\"session_epoch\":\"%s\"",session);
     writef(&w,",\"session_gap_uncertain\":%s,\"uncertain_fast_streams\":",h->session_gap?"true":"false");
     uncertainty(&w,h->uncertain,true);writef(&w,",\"uncertain_slow_streams\":");uncertainty(&w,h->uncertain,false);

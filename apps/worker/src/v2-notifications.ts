@@ -9,7 +9,7 @@ const claimRow = z.object({
   event: z.enum(['opened', 'resolved']),
   lease_id: z.uuid(),
   attempts: z.number().int().min(1).max(5),
-  metric: z.enum(['cpu', 'memory', 'temperature', 'offline']),
+  metric: z.enum(['cpu', 'memory', 'temperature', 'offline', 'cloud_gap']),
   value: z.number().finite().nullable(),
   created_at: z.iso.datetime({ offset: true }),
 }).strict();

@@ -20,9 +20,9 @@
 #define INDEX "spool-state"
 #define INDEX_NEW "spool-state.new"
 #define BODY "pending-body"
-#define HEADER_BYTES (8u+108u+72u+8u*(11u+NV_STREAM_COUNT+4u+NV_STREAM_COUNT*NV_LOSS_REASONS))
+#define HEADER_BYTES (8u+108u+72u+8u*(11u+NV_STREAM_COUNT+4u+NV_STREAM_COUNT*NV_LOSS_REASONS)+NV_STRUCT_KINDS*(24u+NV_DIGEST_BYTES))
 #define INDEX_BYTES (HEADER_BYTES+NV_SPOOL_ITEMS*10u*8u+4u)
-static const unsigned char magic[8]={'N','I','C','X','S','P','L',2};
+static const unsigned char magic[8]={'N','I','C','X','S','P','L',3};
 static uint32_t checksum(const void *data,size_t len){
     const unsigned char *p=data;uint32_t v=UINT32_MAX;
     for(size_t i=0;i<len;i++){
@@ -60,6 +60,7 @@ static int priority(unsigned code){
 }
 static bool ready(const struct nv_spool *q){return q&&q->dirfd>=0&&q->lockfd>=0&&!q->poisoned;}
 static bool same_id(const struct nv_spool_item *a,const struct nv_spool_item *b){return a->code==b->code&&a->seq==b->seq;}
+static bool indexed(const struct nv_spool_state *s,unsigned code,uint64_t seq);
 static bool state_ok(const struct nv_spool *q,const struct nv_spool_state *s){
     if(s->count>NV_SPOOL_ITEMS||s->sent_ms>NV_WIRE_TIME_MAX||
        (s->withdraw_mask&~NV_PRIVATE_MASK)||s->isolation_limit>NV_SPOOL_ITEMS||s->quarantine_streak>3||
@@ -85,6 +86,14 @@ static bool state_ok(const struct nv_spool *q,const struct nv_spool_state *s){
         for(size_t j=0;j<i;j++)if(same_id(a,&s->item[j]))return false;
         bytes+=a->allocated;if(priority(a->code)<4)ordinary+=a->allocated;
     }
+    for(unsigned i=0;i<NV_STRUCT_KINDS;i++){
+        const struct nv_struct_witness *w=&s->structural[i];
+        if(!w->seq){
+            const unsigned char empty[NV_DIGEST_BYTES]={0};
+            if(w->source||w->accepted||memcmp(w->digest,empty,sizeof empty))return false;
+        }else if(w->seq>s->highwater[17]||w->source>NV_WIRE_TIME_MAX||(!w->accepted&&!indexed(s,18,w->seq)))return false;
+        for(unsigned j=0;w->seq&&j<i;j++)if(s->structural[j].seq==w->seq)return false;
+    }
     return isolated==(s->isolation_limit!=0)&&bytes<=NV_SPOOL_BYTES&&ordinary<=NV_SPOOL_BYTES-NV_SPOOL_RESERVE;
 }
 static void encode(const struct nv_spool *q,const struct nv_spool_state *s,unsigned char data[INDEX_BYTES]){
@@ -98,6 +107,11 @@ static void encode(const struct nv_spool *q,const struct nv_spool_state *s,unsig
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)put(&p,s->highwater[i]);
     for(unsigned i=0;i<4;i++)put(&p,s->reserved[i]);
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)for(unsigned j=0;j<NV_LOSS_REASONS;j++)put(&p,s->loss[i][j]);
+    for(unsigned i=0;i<NV_STRUCT_KINDS;i++){
+        const struct nv_struct_witness *w=&s->structural[i];
+        put(&p,w->seq);put(&p,w->source);put(&p,w->accepted);
+        memcpy(p,w->digest,NV_DIGEST_BYTES);p+=NV_DIGEST_BYTES;
+    }
     for(size_t i=0;i<s->count;i++){
         const struct nv_spool_item *a=&s->item[i];
         put(&p,a->code);put(&p,a->seq);put(&p,a->revision);put(&p,a->source);put(&p,a->due);
@@ -122,6 +136,13 @@ static bool decode(const struct nv_spool *q,const unsigned char data[INDEX_BYTES
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)v.highwater[i]=get(&p);
     for(unsigned i=0;i<4;i++)v.reserved[i]=get(&p);
     for(unsigned i=0;i<NV_STREAM_COUNT;i++)for(unsigned j=0;j<NV_LOSS_REASONS;j++)if(!read32(&p,&v.loss[i][j]))return false;
+    for(unsigned i=0;i<NV_STRUCT_KINDS;i++){
+        struct nv_struct_witness *w=&v.structural[i];
+        w->seq=get(&p);w->source=get(&p);uint64_t accepted=get(&p);
+        if(accepted>1)return false;
+        w->accepted=accepted!=0;
+        memcpy(w->digest,p,NV_DIGEST_BYTES);p+=NV_DIGEST_BYTES;
+    }
     for(size_t i=0;i<v.count;i++){
         struct nv_spool_item *a=&v.item[i];
         uint64_t code=get(&p);if(code<1||code>NV_STREAM_COUNT)return false;a->code=(unsigned)code;
@@ -343,6 +364,11 @@ static bool observation(unsigned code,uint64_t seq,uint64_t revision,uint64_t so
     json_tokener_free(t);return ok;
 }
 static void remove_row(struct nv_spool_state *s,size_t i){
+    if(s->item[i].code==18)for(unsigned j=0;j<NV_STRUCT_KINDS;j++){
+        struct nv_struct_witness *w=&s->structural[j];
+        if(w->seq==s->item[i].seq&&!w->accepted)*w=(struct nv_struct_witness){0};
+    }
+
     if(i+1<s->count)memmove(&s->item[i],&s->item[i+1],(s->count-i-1)*sizeof s->item[0]);
     s->count--;
     if(s->isolation_limit){
@@ -373,8 +399,9 @@ bool nv_spool_reserve_event(struct nv_spool *q,unsigned code,uint64_t *seq){
     if(!commit(q,&s))return false;
     *seq=s.reserved[i];return true;
 }
-enum nv_spool_result nv_spool_put(struct nv_spool *q,unsigned code,uint64_t seq,uint64_t revision,
-    uint64_t source,uint64_t due,const char *json,size_t len){
+static enum nv_spool_result put_item(struct nv_spool *q,unsigned code,uint64_t seq,uint64_t revision,
+    uint64_t source,uint64_t due,const char *json,size_t len,unsigned kind,const unsigned char *digest){
+    if(digest&&(kind>=NV_STRUCT_KINDS||code!=18))return NV_SPOOL_ERROR;
     if(!ready(q)||!nv_stream(code)||!seq||seq>NV_MAX_TIME||seq<=q->state.highwater[code-1]||
        !revision||revision>NV_MAX_TIME||source>NV_WIRE_TIME_MAX||due<source||due>NV_WIRE_TIME_MAX||
        (code>NV_PERIODIC_COUNT&&seq!=q->state.reserved[code-NV_PERIODIC_COUNT-1]))return NV_SPOOL_ERROR;
@@ -409,12 +436,41 @@ enum nv_spool_result nv_spool_put(struct nv_spool *q,unsigned code,uint64_t seq,
     s.item[s.count++]=(struct nv_spool_item){.code=code,.seq=seq,.revision=revision,.source=source,.due=due,
         .length=(uint32_t)len,.cost=cost,.check=checksum(json,len),.allocated=(uint32_t)bytes};
     s.highwater[code-1]=seq;
+    if(digest){
+        s.structural[kind]=(struct nv_struct_witness){.seq=seq,.source=source};
+        memcpy(s.structural[kind].digest,digest,NV_DIGEST_BYTES);
+    }
+
     if(!commit(q,&s)){
         if(unlinkat(q->dirfd,file,0))q->poisoned=true;
         return NV_SPOOL_ERROR;
     }
     if(evicted&&!delete_retired(q,&old))return NV_SPOOL_ERROR;
     return NV_SPOOL_STORED;
+}
+enum nv_spool_result nv_spool_put(struct nv_spool *q,unsigned code,uint64_t seq,uint64_t revision,
+    uint64_t source,uint64_t due,const char *json,size_t len){
+    return put_item(q,code,seq,revision,source,due,json,len,0,NULL);
+}
+bool nv_spool_structural_needed(const struct nv_spool *q,unsigned kind,const unsigned char digest[NV_DIGEST_BYTES],uint64_t now){
+    if(!ready(q)||kind>=NV_STRUCT_KINDS||!digest||now>NV_WIRE_TIME_MAX)return false;
+    const struct nv_struct_witness *w=&q->state.structural[kind];
+    return !w->seq||memcmp(w->digest,digest,NV_DIGEST_BYTES)||now<w->source||now-w->source>=1800000||
+        (!w->accepted&&!indexed(&q->state,18,w->seq));
+}
+enum nv_spool_result nv_spool_put_structural(struct nv_spool *q,unsigned kind,const unsigned char digest[NV_DIGEST_BYTES],
+    uint64_t seq,uint64_t revision,uint64_t source,const char *json,size_t len){
+    if(!digest||kind>=NV_STRUCT_KINDS)return NV_SPOOL_ERROR;
+    return put_item(q,18,seq,revision,source,source,json,len,kind,digest);
+}
+bool nv_spool_fail_event(struct nv_spool *q,unsigned code,uint64_t seq,enum nv_loss_reason reason){
+    if(!ready(q)||code<=NV_PERIODIC_COUNT||code>NV_STREAM_COUNT||
+       (reason!=NV_FAILED&&reason!=NV_PRIVACY)||!seq||seq!=q->state.reserved[code-NV_PERIODIC_COUNT-1]||
+       seq<=q->state.highwater[code-1])return false;
+    struct nv_spool_state s=q->state;
+    s.highwater[code-1]=seq;
+    s.loss[code-1][reason]=sat(s.loss[code-1][reason],1);
+    return commit(q,&s);
 }
 static void pick(struct nv_spool_state *s,size_t i,uint64_t now,unsigned limit,
     unsigned counts[NV_STREAM_COUNT],unsigned *n,size_t *cost,size_t selected[NV_SPOOL_ITEMS]){
@@ -574,6 +630,8 @@ bool nv_spool_receipt(struct nv_spool *q,const char *json,size_t len){
             unsigned code=old.item[i-1].code;
             s.loss[code-1][NV_REJECTED]=sat(s.loss[code-1][NV_REJECTED],1);
         }
+        if(disposition[i-1]!=3&&old.item[i-1].code==18)
+            for(unsigned j=0;j<NV_STRUCT_KINDS;j++)if(s.structural[j].seq==old.item[i-1].seq)s.structural[j].accepted=true;
         remove_row(&s,i-1);
     }
     purge_rows(&s,s.withdraw_mask,NV_PRIVACY);
@@ -695,4 +753,14 @@ bool nv_spool_withdraw(struct nv_spool *q,uint32_t mask){
     }
     if(s.count==old.count&&s.withdraw_mask==old.withdraw_mask)return true;
     return commit(q,&s)&&delete_retired(q,&old);
+}
+
+bool nv_spool_audit(struct nv_spool *q){
+    if(!ready(q))return false;
+    unsigned char stored[INDEX_BYTES],expected[INDEX_BYTES];
+    encode(q,&q->state,expected);
+    if(!read_file(q->dirfd,INDEX,stored,sizeof stored,0,false)||memcmp(stored,expected,sizeof stored)||!reconcile(q)){
+        q->poisoned=true;return false;
+    }
+    return true;
 }

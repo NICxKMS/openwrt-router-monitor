@@ -8,6 +8,8 @@ create table monitor_v2.device_live(
  structure_revision bigint not null default 1,
  commit_revision bigint not null default 0,
  retention_epoch bigint not null default 0,
+ -- Ordinary raw/billing retention must not invalidate unrelated rollup data.
+ rollup_epoch bigint not null default 0,
  last_receipt_at timestamptz,
  last_active_receipt_at timestamptz,
  registered_at timestamptz not null default statement_timestamp(),
