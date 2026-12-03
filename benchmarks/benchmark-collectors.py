@@ -13,6 +13,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests/router'))
 from test_envelope import Envelope, LIB, STAGING
+from historical_collectors import materialize_library
 
 
 def main():
@@ -30,6 +31,7 @@ def main():
     times = {'old': [], 'new': []}
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        reference = materialize_library(ROOT, root / "reference")
         baseline = root / 'old.awk'
         baseline.write_bytes(old('process-memory.awk'))
         mapping = root / 'services'
@@ -57,7 +59,7 @@ def main():
                     else:
                         raise AssertionError('Fixture did not exercise size fallback')
                 else:
-                    data = run(LIB/'process-memory.awk','-v','max_bytes=10500')
+                    data = run(reference/'process-memory.awk','-v','max_bytes=10500')
                 times[variant].append((time.perf_counter()-start)*1000)
                 outputs[variant] = json.loads(data)
             if outputs['old'] != outputs['new']:
@@ -68,7 +70,7 @@ def main():
     old_collectors = old('collectors.sh')
     for i in range(args.runs):
         for variant in (('old','new') if i%2==0 else ('new','old')):
-            fixture = Envelope()
+            fixture = Envelope('test_live_host_collectors_produce_bounded_sample')
             fixture.setUp()
             try:
                 (fixture.state/'old-collectors.sh').write_bytes(old_collectors)
@@ -85,8 +87,15 @@ cat "$STATE/sample"
                 start = time.perf_counter()
                 data = json.loads(fixture.shell(body))
                 times[variant].append((time.perf_counter()-start)*1000)
-                assert data['mem_available_kb'] == data['detail']['meminfo']['mem_available_kb']
-                assert data['mem_total_kb'] == data['detail']['meminfo']['mem_total_kb']
+                # Later historical samples use an explicit compact marker
+                # instead of duplicating the same memory columns. Check both
+                # representations against the actual collection input.
+                meminfo = data['detail']['meminfo']
+                collected = json.loads((fixture.state/'memory.json').read_text())
+                if meminfo == {'_from_sample_columns': True}:
+                    meminfo = collected
+                for field in ('mem_available_kb', 'mem_total_kb'):
+                    assert data[field] == meminfo[field] == collected[field]
             finally:
                 fixture.doCleanups()
     print(json.dumps({'case':'12 core samples without dirty sparse groups','paired_runs':args.runs,
