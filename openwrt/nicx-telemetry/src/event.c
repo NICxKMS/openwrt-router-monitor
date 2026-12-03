@@ -132,8 +132,9 @@ void nv_log_add(struct nv_log_buffer *b,const struct nv_log_event *e,uint64_t no
     if(e->severity>threshold)return;
     if(b->seen>=100||(e->severity>3&&b->low_seen>=80)){drop(b,1);return;}
     b->seen++;if(e->severity>3)b->low_seen++;
+    uint64_t period=(uint64_t)nv_stream(e->severity<=3?20u:19u)->publish_s*1000;
     unsigned k=b->count;
-    for(unsigned i=0;i<b->count;i++)if(b->rows[i].event.severity==e->severity&&
+    for(unsigned i=0;i<b->count;i++)if(b->rows[i].event.severity==e->severity&&b->rows[i].source/period==now/period&&
         !strcmp(b->rows[i].event.service,e->service)&&!strcmp(b->rows[i].event.message,e->message)){
         b->rows[i].count++;return;
     }
@@ -167,8 +168,7 @@ static bool emit(struct nv_spool *q,const struct nv_log_group *g,uint64_t rev){
     json_object_put(svc);json_object_put(msg);
     if(n<=0)return nv_spool_fail_event(q,code,seq,NV_FAILED);
     uint64_t period=(uint64_t)nv_stream(code)->publish_s*1000;
-    uint64_t due=g->source-g->source%period;
-    if(due<g->source)due+=period;
+    uint64_t due=g->source-g->source%period+period;
     if(due>NV_WIRE_TIME_MAX)due=NV_WIRE_TIME_MAX;
     enum nv_spool_result r=nv_spool_put(q,code,seq,rev,g->source,due,text,(size_t)n);
     return r==NV_SPOOL_STORED||(r==NV_SPOOL_FULL&&nv_spool_fail_event(q,code,seq,NV_FAILED));

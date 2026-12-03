@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -16,7 +18,7 @@ struct response {
     struct nv_http_reply head;
     char body[NV_RECEIPT_BYTES];
     size_t headers;
-    bool limited,retry_seen,retry_invalid;
+    bool limited,retry_seen,retry_invalid,hint_seen,hint_invalid;
 };
 static char body[NV_BATCH_BYTES],compressed[NV_BATCH_BYTES];
 static struct response response;
@@ -34,7 +36,7 @@ static size_t headers(char *p,size_t size,size_t n,void *arg){
     if(len>16384-r->headers){r->limited=true;return 0;}
     r->headers+=len;
     // Reset response-specific fields on interim HTTP status blocks.
-    if(len>=5&&!memcmp(p,"HTTP/",5)){r->retry_seen=false;r->retry_invalid=false;r->head.retry_after=0;}
+    if(len>=5&&!memcmp(p,"HTTP/",5)){r->retry_seen=false;r->retry_invalid=false;r->head.retry_after=0;r->hint_seen=r->hint_invalid=false;r->head.diagnostic_hint=NV_HINT_UNKNOWN;}
     if(len>=12&&!strncasecmp(p,"Retry-After:",12)){
         if(r->retry_seen)r->retry_invalid=true;
         r->retry_seen=true;size_t i=12,end=len;
@@ -50,17 +52,42 @@ static size_t headers(char *p,size_t size,size_t n,void *arg){
         }
         r->head.retry_after=value;
     }
+    if(len>=26&&!strncasecmp(p,"X-Nicx-Diagnostic-Pending:",26)){
+        if(r->hint_seen)r->hint_invalid=true;
+        r->hint_seen=true;size_t i=26,end=len;
+        while(i<end&&(p[i]==' '||p[i]=='\t'))i++;
+        while(end>i&&(p[end-1]==' '||p[end-1]=='\t'||p[end-1]=='\r'||p[end-1]=='\n'))end--;
+        if(end-i!=1||(p[i]!='0'&&p[i]!='1'))r->hint_invalid=true;
+        else r->head.diagnostic_hint=p[i]=='1'?NV_HINT_PENDING:NV_HINT_EMPTY;
+    }
     return len;
 }
+/* zlib's own work area belongs to the same RAM-state budget. A fixed
+ * monotonic arena caps it even if a future zlib version asks for more.
+ * Compression failure always falls back to the unchanged plain body. */
+#define GZIP_WORK_BYTES (160u*1024u)
+struct gzip_work {unsigned char *data;size_t used;};
+static voidpf gzip_alloc(voidpf opaque,uInt count,uInt size){
+    struct gzip_work *w=opaque;
+    if(size&&count>SIZE_MAX/size)return Z_NULL;
+    size_t n=(size_t)count*size,align=_Alignof(max_align_t);
+    size_t start=(w->used+align-1)/align*align;
+    if(start>GZIP_WORK_BYTES||n>GZIP_WORK_BYTES-start)return Z_NULL;
+    if(!w->data){w->data=malloc(GZIP_WORK_BYTES);if(!w->data)return Z_NULL;}
+    void *p=w->data+start;memset(p,0,n);w->used=start+n;return p;
+}
+static void gzip_free(voidpf opaque,voidpf address){(void)opaque;(void)address;}
 static size_t compress_body(size_t len){
     if(len<1024)return 0;
-    z_stream z={0};
+    struct gzip_work w={0};
+    z_stream z={.zalloc=gzip_alloc,.zfree=gzip_free,.opaque=&w};
+    // 4 KiB window: signed zlib-ng uses 156288 bytes with memLevel 3.
     // Low-memory gzip, no on-disk copies or timestamp dependence.
-    if(deflateInit2(&z,Z_BEST_SPEED,Z_DEFLATED,15+16,3,Z_DEFAULT_STRATEGY)!=Z_OK)return 0;
+    if(deflateInit2(&z,Z_BEST_SPEED,Z_DEFLATED,12+16,3,Z_DEFAULT_STRATEGY)!=Z_OK){free(w.data);return 0;}
     z.next_in=(Bytef *)body;z.avail_in=(uInt)len;
     z.next_out=(Bytef *)compressed;z.avail_out=(uInt)len;
     int rc=deflate(&z,Z_FINISH);size_t n=(size_t)z.total_out;
-    deflateEnd(&z);
+    deflateEnd(&z);free(w.data);
     return rc==Z_STREAM_END&&n<len?n:0;
 }
 static void free_headers(struct curl_slist *h){
@@ -82,7 +109,8 @@ static void transfer(CURL *e,const struct nv_http_request *r,const char *ca,stru
     size_t zipped=r->gzip?compress_body(r->length):0;
     response.head.gzip=zipped!=0;
     if(!append(&h,auth)||!append(&h,zipped?"Content-Type: application/gzip":"Content-Type: application/json")||
-       !append(&h,"Expect:")||!append(&h,"Accept: application/json"))goto done;
+       !append(&h,"Expect:")||!append(&h,"Accept: application/json")||
+       (r->want_hint&&!append(&h,"X-Nicx-Diagnostics: 1")))goto done;
     nv_secret_clear(auth,sizeof auth);
     curl_easy_reset(e); // retains the connection/DNS cache but not request options
 #define SET(k,v) do{if(curl_easy_setopt(e,k,v)!=CURLE_OK)goto done;}while(0)
@@ -122,9 +150,10 @@ static void transfer(CURL *e,const struct nv_http_request *r,const char *ca,stru
        curl_easy_getinfo(e,CURLINFO_NUM_CONNECTS,&connections)!=CURLE_OK||connections<0||connections>UINT32_MAX)goto done;
     response.head.error=NV_HTTP_OK;response.head.status=(uint32_t)status;response.head.connections=(uint32_t)connections;
     if(response.retry_invalid)response.head.retry_after=0;
+    if(!r->want_hint||status!=200||response.hint_invalid)response.head.diagnostic_hint=NV_HINT_UNKNOWN;
 done:
     curl_easy_reset(e);free_headers(h);nv_secret_clear(auth,sizeof auth);
-    if(response.head.error!=NV_HTTP_OK){response.head.status=0;response.head.length=0;response.head.retry_after=0;}
+    if(response.head.error!=NV_HTTP_OK){response.head.status=0;response.head.length=0;response.head.retry_after=0;response.head.diagnostic_hint=NV_HINT_UNKNOWN;}
 }
 static bool send_reply(int fd){
     struct iovec iov[]={{&response.head,sizeof response.head},{response.body,response.head.length}};

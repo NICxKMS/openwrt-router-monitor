@@ -34,6 +34,7 @@ bool nv_wire_filesystems(const struct nv_meta *meta,const struct nv_filesystems 
     char *out,size_t capacity,size_t *len);
 bool nv_wire_pressure(const struct nv_meta *meta,const struct nv_pressure *p,const struct nv_pressure *old,char *out,size_t cap,size_t *len);
 bool nv_wire_tasks(const struct nv_meta *meta,const struct nv_tasks *now,const struct nv_tasks *old,char *out,size_t cap,size_t *len);
+bool nv_wire_task_memory_cgroups(const struct nv_meta *meta,const struct nv_memory_reply *reply,const struct nv_cgroups *old,char *out,size_t cap,size_t *len);
 bool nv_wire_task_memory(const struct nv_meta *meta,const struct nv_memory_reply *reply,char *out,size_t cap,size_t *len);
 bool nv_wire_routing(const struct nv_meta *meta,const struct nv_routing *r,char *out,size_t cap,size_t *len);
 bool nv_wire_services(const struct nv_meta *meta,const struct nv_services *s,char *out,size_t cap,size_t *len);

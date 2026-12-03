@@ -23,7 +23,7 @@ describe('V2 explicit owner notification settings',()=>{
     expect(screen.getByText(/Delivery unavailable:/)).toBeTruthy();
     expect(screen.getByText('9007199254740993')).toBeTruthy();
     expect(screen.getByText(/An unconfirmed attempt may have reached/)).toBeTruthy();
-    expect(screen.getByText(/Status as of.*0?5:30:00.*IST/)).toBeTruthy();
+    expect(screen.getByText(/Status as of.*05:30:00.*GMT\+5:30/)).toBeTruthy();
     expect(api).toHaveBeenCalledTimes(1);
     expect(api.mock.calls[0].slice(0,3)).toEqual([path,undefined,'GET']);
   });

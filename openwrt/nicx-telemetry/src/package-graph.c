@@ -11,14 +11,13 @@
 #define DEP_MAX 8192u
 #define DEP_BYTES (384u*1024u)
 struct package {char name[81],version[81];uint32_t first,count;bool running,limited;};
-struct dependency {uint32_t offset;uint16_t target;};
 struct database {
     struct package p[PACKAGE_MAX];
-    struct dependency edge[DEP_MAX];
-    char text[DEP_BYTES];
+    uint16_t edge[DEP_MAX];
     unsigned count,edges,used;
     bool limited;
 };
+_Static_assert(sizeof(struct database)<=200u*1024u,"package graph workspace exceeds cap");
 static bool label(const char *v){return nv_mem_label(v,81,false);}
 static int lookup(const struct database *db,const char *name){
     for(unsigned i=0;i<db->count;i++)if(!strcmp(db->p[i].name,name))return (int)i;
@@ -32,18 +31,28 @@ static bool add_dep(struct database *db,struct package *p,const char *s,size_t l
     memcpy(name,s,n);name[n]=0;
     if(!label(name)){p->limited=true;return true;}
     if(db->edges==DEP_MAX||db->used>DEP_BYTES-n-1){p->limited=true;db->limited=true;return true;}
-    struct dependency *e=&db->edge[db->edges++];
-    e->offset=db->used;e->target=UINT16_MAX;
-    memcpy(db->text+db->used,name,n+1);db->used+=(unsigned)n+1;p->count++;
+    int target=lookup(db,name);
+    db->edge[db->edges++]=target<0?UINT16_MAX:(uint16_t)target;
+    db->used+=(unsigned)n+1;p->count++;
     return true;
 }
-static bool add(struct database *db,const char *name,const char *version,const char *deps){
+static bool add(struct database *db,const char *name,const char *version,const char *deps,bool resolve,unsigned *cursor){
     if(!name[0]&&!version[0]&&!deps[0])return true;
     if(!label(name)||!nv_mem_label(version,81,true)){db->limited=true;return true;}
-    if(lookup(db,name)>=0)return false;
-    if(db->count==PACKAGE_MAX){db->limited=true;return true;}
-    struct package *p=&db->p[db->count++];
-    memcpy(p->name,name,strlen(name)+1);memcpy(p->version,version,strlen(version)+1);p->first=db->edges;
+    if(!resolve){
+        if(lookup(db,name)>=0)return false;
+        if(db->count==PACKAGE_MAX){db->limited=true;return true;}
+        struct package *p=&db->p[db->count++];
+        memcpy(p->name,name,strlen(name)+1);memcpy(p->version,version,strlen(version)+1);
+        return true;
+    }
+    if(*cursor==db->count){
+        if(db->count!=PACKAGE_MAX||lookup(db,name)>=0)return false;
+        db->limited=true;return true;
+    }
+    struct package *p=&db->p[(*cursor)++];
+    if(strcmp(p->name,name)||strcmp(p->version,version))return false;
+    p->first=db->edges;
     for(const char *s=deps;*s;){
         while(*s==' '||*s=='\t')s++;
         const char *start=s;while(*s&&*s!=' '&&*s!='\t')s++;
@@ -51,20 +60,20 @@ static bool add(struct database *db,const char *name,const char *version,const c
     }
     return true;
 }
-static bool load(const char *path,struct database *db){
-    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
-    if(fd<0)return false;
-    struct stat before,after,current;
-    if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_size<0||before.st_size>4194304){close(fd);return false;}
-    FILE *f=fdopen(fd,"r");if(!f){close(fd);return false;}
+/* Two bounded sequential scans of the same open file: first enumerate
+ * names/versions, then resolve dependencies directly to 16-bit indices.
+ * Preserve original logical name-byte and edge caps without storing a
+ * second copy of every dependency name. Any generation change invalidates
+ * the entire result, rather than joining rows across package upgrades. */
+static bool scan(FILE *f,struct database *db,bool resolve,size_t expected){
     char line[4096],name[81]={0},version[81]={0},deps[4096]={0};
-    bool ok=true;size_t bytes=0;unsigned seen=0;
+    bool ok=true;size_t bytes=0;unsigned seen=0,cursor=0;
     while(fgets(line,sizeof line,f)){
         size_t n=strlen(line);
         if(!n||line[n-1]!='\n'||bytes>4194304-n){ok=false;break;}
         bytes+=n;line[--n]=0;
         if(!n){
-            if(!add(db,name,version,deps)){ok=false;break;}
+            if(!add(db,name,version,deps,resolve,&cursor)){ok=false;break;}
             name[0]=version[0]=deps[0]=0;seen=0;continue;
         }
         if(n<2||line[1]!=':')continue;
@@ -78,20 +87,28 @@ static bool load(const char *path,struct database *db){
         if(n-2>=cap){db->limited=true;dest[0]=0;continue;}
         memcpy(dest,line+2,n-1);
     }
-    if(ok)ok=add(db,name,version,deps);
-    if(ferror(f)||bytes!=(size_t)before.st_size||fstat(fd,&after)||lstat(path,&current)||
-       before.st_dev!=after.st_dev||before.st_ino!=after.st_ino||before.st_size!=after.st_size||
-       before.st_mtim.tv_sec!=after.st_mtim.tv_sec||before.st_mtim.tv_nsec!=after.st_mtim.tv_nsec||
-       before.st_ctim.tv_sec!=after.st_ctim.tv_sec||before.st_ctim.tv_nsec!=after.st_ctim.tv_nsec||
-       current.st_dev!=after.st_dev||current.st_ino!=after.st_ino||current.st_size!=after.st_size||
-       current.st_mtim.tv_sec!=after.st_mtim.tv_sec||current.st_mtim.tv_nsec!=after.st_mtim.tv_nsec)ok=false;
-    fclose(f);
-    if(!ok)return false;
-    for(unsigned i=0;i<db->edges;i++){
-        int target=lookup(db,db->text+db->edge[i].offset);
-        if(target>=0)db->edge[i].target=(uint16_t)target;
-    }
-    return true;
+    if(ok)ok=add(db,name,version,deps,resolve,&cursor);
+    return ok&&!ferror(f)&&bytes==expected&&(!resolve||cursor==db->count);
+}
+static bool unchanged(int fd,const char *path,const struct stat *before){
+    struct stat after,current;
+    return !fstat(fd,&after)&&!lstat(path,&current)&&
+        before->st_dev==after.st_dev&&before->st_ino==after.st_ino&&before->st_size==after.st_size&&
+        before->st_mtim.tv_sec==after.st_mtim.tv_sec&&before->st_mtim.tv_nsec==after.st_mtim.tv_nsec&&
+        before->st_ctim.tv_sec==after.st_ctim.tv_sec&&before->st_ctim.tv_nsec==after.st_ctim.tv_nsec&&
+        current.st_dev==after.st_dev&&current.st_ino==after.st_ino&&current.st_size==after.st_size&&
+        current.st_mtim.tv_sec==after.st_mtim.tv_sec&&current.st_mtim.tv_nsec==after.st_mtim.tv_nsec&&
+        current.st_ctim.tv_sec==after.st_ctim.tv_sec&&current.st_ctim.tv_nsec==after.st_ctim.tv_nsec;
+}
+static bool load(const char *path,struct database *db){
+    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0)return false;
+    struct stat before;
+    if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_size<0||before.st_size>4194304){close(fd);return false;}
+    FILE *f=fdopen(fd,"r");if(!f){close(fd);return false;}
+    bool ok=scan(f,db,false,(size_t)before.st_size)&&unchanged(fd,path,&before)&&
+        !fseek(f,0,SEEK_SET)&&scan(f,db,true,(size_t)before.st_size)&&unchanged(fd,path,&before);
+    fclose(f);return ok;
 }
 static bool full_name(const struct package *p,char out[161]){
     int n=snprintf(out,161,"%s-%s",p->name,p->version);
@@ -103,7 +120,7 @@ static void walk(const struct database *db,unsigned id,unsigned depth,struct vis
     const struct package *p=&db->p[id];
     v->limited|=p->limited;
     for(unsigned i=0;i<p->count;i++){
-        unsigned to=db->edge[p->first+i].target;
+        unsigned to=db->edge[p->first+i];
         if(to==UINT16_MAX){v->unresolved++;continue;}
         if(v->seen[to])continue;
         if(v->resolved==128){v->limited=true;return;}

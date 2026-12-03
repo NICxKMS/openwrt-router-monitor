@@ -76,6 +76,14 @@ int main(void){
     n=receipt(r,sizeof r,batch1,"[{\"stream\":\"memory\",\"seq\":1,\"status\":\"stored\"},{\"stream\":\"memory\",\"seq\":2,\"status\":\"rejected\",\"reason\":\"diagnostic_request\"},{\"stream\":\"critical\",\"seq\":1,\"status\":\"stored\"}]");
     assert(!nv_spool_receipt(&q,r,n));
     nv_spool_close(&q);
+    // A same-size corruption must fail startup reconciliation without deleting
+    // the pending envelope; restoring the original byte permits exact replay.
+    int pending=openat(d,"pending-body",O_RDWR|O_CLOEXEC);assert(pending>=0);
+    unsigned char original;assert(pread(pending,&original,1,0)==1);
+    unsigned char damaged=(unsigned char)(original^1u);
+    assert(pwrite(pending,&damaged,1,0)==1);
+    assert(!nv_spool_open(&q,d,device,boot,producer,false));
+    assert(pwrite(pending,&original,1,0)==1&&!close(pending));
     // A fresh connection must replay exact bytes, not rebuild the batch.
     assert(nv_spool_open(&q,d,device,boot,producer,false));
     assert(nv_spool_read_pending(&q,again,sizeof again,&alen)&&alen==len&&!memcmp(body,again,len));

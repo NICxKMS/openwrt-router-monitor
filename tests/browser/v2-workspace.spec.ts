@@ -64,7 +64,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    }
    else if(path.endsWith('/rpc/owner_overview')){
     expect(r.postDataJSON()).toEqual({p_device:device});
-    data={device_id:device,observed_at:now,heartbeat_ms:60000,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
+    data={device_id:device,observed_at:now,heartbeat_ms:60000,live:{structure_revision:String(structureRevision),active_producer_key:producerB,last_active_receipt_at:now,registered_at:now,summary:{cpu:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{cpu_pct:25+stateRevision-2,load1:1}},memory:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:2,values:{mem_total_kb:100,mem_available_kb:100}},
+    traffic:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:1,clock_quality:2,values:{rx_bytes_delta:maxCounter,tx_bytes_delta:'0'}},
+    pressure:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:new Date(Date.parse(now)-241000).toISOString(),status:1,clock_quality:2,values:null},
+    wifi:{revision:'2',producer_key:producerA,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null},
+    sqm:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:4,clock_quality:2,values:null},
+    connectivity:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:3,clock_quality:2,values:null},
+    temperature:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:5,clock_quality:2,values:null},
+    agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},memory:{publish_ms:60000,sample_ms:10000,points:0},traffic:{publish_ms:60000,sample_ms:10000,points:6},pressure:{publish_ms:120000,sample_ms:60000,points:0},wifi:{publish_ms:300000,sample_ms:60000,points:0},sqm:{publish_ms:300000,sample_ms:60000,points:0},connectivity:{publish_ms:120000,sample_ms:60000,points:0},temperature:{publish_ms:60000,sample_ms:10000,points:0},filesystem:{publish_ms:300000,sample_ms:60000,points:0},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
    }
    else if(path.endsWith('/structural_versions')){
     const p=new URL(r.url()).searchParams;
@@ -83,7 +90,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     expect(left||right).toBe(true);expect(p.get('receipt_key')).toBe('lte.9007199254740995');expect(p.get('source_ms')).toBe('gte.300000');expect(p.getAll('source_ms')).toContain('lt.3600000');expect(p.get('limit')).toBe('501');expect(p.get('stream_id')).toBe('eq.1');
     data=[{producer_key:left?producerA:producerB,seq:1,source_ms:310000,interval_start_ms:300000,status:1,cpu_pct:left?0:20},{producer_key:left?producerA:producerB,seq:2,source_ms:320000,interval_start_ms:310000,status:1,cpu_pct:left?10:40}];
    }
-   else if(path.endsWith('/collector_latest')){expect(new URL(r.url()).searchParams.get('select')).toBe('detail');data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health}:{detail:{cores:[25,26]}};}
+   else if(path.endsWith('/collector_latest')){const p=new URL(r.url()).searchParams;expect(p.get('select')).toBe('detail');expect(p.get('commit_revision')).toBe('eq.2');expect(p.get('producer_key')).toBe('eq.'+producerB);data=new URL(r.url()).searchParams.get('stream_id')==='eq.17'?{detail:health}:{detail:{cores:[25,26]}};}
    else if(path.endsWith('/rpc/device_export_page')){
     const args=r.postDataJSON(),snap={active_producer:producerA,state_revision:'7',revision:'9007199254740995',retention_epoch:'7'};
     expect(args.p_device).toBe(device);expect(args.p_limit).toBe(100);expect(args.p_after).toBeNull();
@@ -201,6 +208,32 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
  for(const name of ['AuthenticatedWorkspace','V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History','V2FirmwareCompare','V2LogSearch','Chart'])expect(loaded(name)).toBe(false);
  expect(paths.some(p=>p.endsWith('/collector_latest'))).toBe(false);
+ const collector=(name:string)=>page.getByRole('region',{name:name+' collector',exact:true});
+ await expect(collector('CPU')).toContainText('6 points / 60 s · nominal spacing 10 s');
+ await expect(collector('Memory')).toContainText('Partial');
+ await expect(collector('Memory')).toContainText('Sample every 10 s');
+ await expect(collector('Memory pressure & softnet')).toContainText('stale');
+ await expect(collector('Wi-Fi')).toContainText('prior producer observation');
+ await expect(collector('SQM')).toContainText('Unsupported');
+ await expect(collector('Connectivity')).toContainText('Unavailable');
+ await expect(collector('Temperature')).toContainText('Skipped');
+ await expect(collector('Filesystem')).toContainText('Never observed');
+ await expect(collector('Routing')).toContainText('Disabled by reported policy');
+ await expect(page.getByText(maxCounter+' bytes (exact)',{exact:true})).toBeVisible();
+ await expect(page.getByText('0 bytes (exact)',{exact:true})).toBeVisible();
+ // The timezone preference changes rendering only, without another read.
+ const beforeZone=paths.length;
+ await page.locator('summary').filter({hasText:'Display timezone:'}).click();
+ await page.getByLabel('Display timezone (IANA)').fill('invalid/zone');
+ await page.getByRole('button',{name:'Apply display timezone'}).click();
+ await expect(page.getByRole('alert')).toContainText('Enter a valid IANA timezone');
+ await page.getByLabel('Display timezone (IANA)').fill('America/New_York');
+ await page.getByRole('button',{name:'Apply display timezone'}).click();
+ await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('America/New_York (browser preference)');
+ await expect(collector('CPU')).toContainText(new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',timeZoneName:'shortOffset'}).formatToParts(new Date(now)).find(p=>p.type==='timeZoneName')!.value);
+ expect(paths.length).toBe(beforeZone);
+ await page.getByRole('button',{name:'Use reported router timezone'}).click();
+ await page.locator('summary').filter({hasText:'Display timezone:'}).click();
  await page.getByRole('button',{name:/^View details:/}).first().click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
  expect(loaded('V2CollectorDetail')).toBe(true);
@@ -214,6 +247,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(paths.some(p=>p.endsWith('/rpc/current_structure'))).toBe(false);
  await page.getByRole('button',{name:'View router configuration and inventory'}).click();
  await expect(page.getByText('Router timezone: Asia/Kolkata. Billing calendar is independently configurable.')).toBeVisible();
+ await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('Asia/Kolkata (reported router timezone)');
  await expect(page.getByText('1 reported running packages · 5 omitted.')).toBeVisible();
  await expect(page.getByRole('table',{name:'Reported running package dependencies'})).toBeVisible();
  await audit(page,'Overview with configuration');
@@ -235,6 +269,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  structureRevision++;stateRevision++;structureZone='UTC';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText('Router timezone: UTC. Billing calendar is independently configurable.')).toBeVisible();
+ await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('UTC (reported router timezone)');
  expect(structureReadCount()).toBe(initialReads+1);
  structureRevision++;stateRevision++;structureZone='';failStructure=true;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();

@@ -33,6 +33,9 @@ struct nv_wifi {
 /* Only anonymized identifiers enter the reply. Raw MACs and salt are
  * confined to the short-lived capture process. */
 bool nv_wifi_client_id(const char salt[65],const unsigned char mac[6],char id[33]);
+/* Explicit local enrollment only: never create/rotate salt during capture. */
+bool nv_wifi_reservation_id(const char salt[65],const char *node,char id[29]);
+bool nv_wifi_provision_salt(const char *directory);
 bool nv_wifi_load_salt(const char *directory,char salt[65]);
 bool nv_wifi_parse_station(const void *attrs,size_t len,uint32_t index,const char salt[65],struct nv_wifi_station *out,unsigned char mac[6]);
 bool nv_wifi_parse_interface(const void *attrs,size_t len,struct nv_wifi *out);

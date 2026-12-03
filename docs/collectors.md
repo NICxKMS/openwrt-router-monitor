@@ -192,7 +192,7 @@ The existing station dump now parses last-reported HT/VHT/HE/EHT MCS, explicitly
 
 The existing slow detail worker issues one bounded, read-only netifd `ubus call network.interface dump` (3 seconds, 32 KiB). It projects only logical interface, allowlisted protocol, L3 device, up/pending/available flags, uptime and whether the returned route array reports an IPv4/IPv6 default. Designated wan/wan6/usbwan/usbwan6, native WireGuard and other interfaces with a reported default route are prioritized in that order, at most 12 rows. The total matching count discloses truncation. Missing route arrays are unknown, not false. No raw routes, addresses, next hops or configuration are uploaded. Netifd up is not proof of Internet access, and a default route in this report is not proof of kernel policy route selection. Existing WAN byte accounting is unchanged; custom default-route interfaces are not silently added to billing totals.
 
-If optional wg is installed, up to four up WireGuard interfaces are queried using only `wg show INTERFACE latest-handshakes` (2 seconds, 16 KiB, at most 256 peers per interface). Public peer keys are used transiently to reject duplicate rows and then discarded, never uploaded. No dump, private/preshared key, allowed IP, endpoint or other configuration query is made. The report exposes counts of current peers with nonzero or zero handshake times; with a synchronized clock and no future timestamps it additionally reports counts within 180 seconds and youngest handshake age. These are snapshot observations, not a health verdict: idle peers may legitimately have no recent handshake. Failure clears the previous report. No new mandatory package, network probe, database migration or cloud request. Full mwan3/PBR policy decisions, per-peer throughput and tunnel-specific reachability remain separate future work.
+If optional wg is installed, up to four up WireGuard interfaces are queried using only `wg show INTERFACE latest-handshakes` (native helper: 650 ms per interface within the shared five-second capture deadline, 16 KiB, at most 256 peers per interface). Public peer keys are used transiently to reject duplicate rows and then discarded, never uploaded. No dump, private/preshared key, allowed IP, endpoint or other configuration query is made. The report exposes counts of current peers with nonzero or zero handshake times; with a synchronized clock and no future timestamps it additionally reports counts within 180 seconds and youngest handshake age. These are snapshot observations, not a health verdict: idle peers may legitimately have no recent handshake. Failure clears the previous report. No new mandatory package, network probe, database migration or cloud request. Full mwan3/PBR policy decisions, per-peer throughput and tunnel-specific reachability remain separate future work.
 
 The core sample checks dirty markers before attempting to claim a sparse
 report, and cleans existing consumed markers in one operation. Its timestamp
@@ -318,3 +318,27 @@ A permitted pending diagnostic may form a diagnostic-only immutable upload when 
 Package relationship collection reuses its last bounded result when the APK installed database identity, size and timestamps and the sorted running package identities remain unchanged. PID changes alone do not cause a rescan. A changed package set or database invalidates the cache; a failed or interrupted rebuild cannot publish the old key as valid. This saves repeated database parsing, not necessarily upload bytes: the cached relationship report remains eligible at the existing cadence. The cache is RAM-only.
 
 The monitoring budget card distinguishes configured retention estimates from actual retained raw rows. The latter are read on demand through an owner-scoped RPC, with the first and last effective observations and the measurement timestamp. The observed span can contain gaps; the 30,000-row cap and existing retention policy are unchanged.
+
+Native V2 rich-source implementation:
+- Service process memory uses verified PID/start-time ancestry and separately measured procd-parent cgroup charges. Per-service CPU intervals require matching parent identity and online CPU topology; memory-controller coverage is explicit. Do not add cgroup memory to process PSS.
+- Optional AdGuard Home collection reads only bounded aggregate statistics from the configured loopback port. Private netrc credentials must be mode 0600, regular, singly linked and owned by the daemon. Redirects and proxies are disabled.
+- Hardware memory accounts for non-overlapping measured meminfo buckets, with a signed reconciliation difference, bounded slab/allocinfo rankings, zones, buddy orders, sockets, zram and device-tree reservations. Reservation IDs are salted; raw unit addresses are not transmitted. Byte-budget truncation is explicit.
+- Native privacy salt provisioning runs only through explicit enrollment; a valid existing salt is preserved, malformed or symlinked files are refused.
+
+Native V2 local resource protection is independent of telemetry selection. A bounded
+read-only memory/CPU/PSI and queue sweep runs at most once per ten seconds, without
+a child process or network request. Three consecutive high evaluations (available
+RAM below 5%, CPU at least 90%, queue above 80%, or measured memory PSI full avg10
+at least 5%) reduce optional capture frequency and switch process memory to RSS.
+Available RAM below 2% or memory PSI full avg10 at least 20% immediately withholds
+optional streams, cancels optional in-flight work and cancels cloud diagnostics.
+Core/accounting schedules and immutable receipt handling remain unchanged; missed
+closed slots and confirmed cancelled attempts are recorded distinctly. Six healthy
+evaluations (available RAM above 10%, CPU below 70%, queue below 50%, and PSI full
+avg10 below 1% when previously available) release protection. Missing evidence does
+not clear known pressure. Explicit adaptive opt-out resets both tiers. These are
+provisional conservative thresholds pending physical acceptance, not tuned JIDU
+performance results. Offline status reports effective policy, per-stream latest
+attempt lag/duration/publication, reason/emergency, queue allocation, loss and
+uncertainty, and actual last verified direct telemetry receipt encoding (null for
+unknown/recovery). It reports allocation, not process-tree PSS or wire bytes.

@@ -15,15 +15,21 @@ struct nv_loop_ops {
     /* Seal requests are durable generations. May leave pending on
      * backpressure; do not spin. Called before new captures at a boundary. */
     bool (*publish)(void *arg,uint32_t pending);
+    /* Sample local safety before reserving any new work. */
+    bool (*prepare)(void *arg,uint64_t now);
     bool (*pressure)(void *arg);
+    bool (*emergency)(void *arg);
+    bool (*slow_busy)(void *arg);
 };
-struct nv_inflight {struct nv_job job;uint64_t deadline;bool cancelling;};
+struct nv_inflight {struct nv_job job;uint64_t deadline,started;bool cancelling;};
+struct nv_attempt_health {uint64_t finished_ms,lag_ms,duration_ms;bool known,published;};
 struct nv_loop {
     struct uloop_fd timer;
     struct nv_runtime *runtime;
     struct nv_loop_ops ops;
     void *arg;
     struct nv_inflight active[NV_PERIODIC_COUNT];
+    struct nv_attempt_health attempt[NV_PERIODIC_COUNT];
     uint64_t next_at;
     uint32_t timeout_ms,grace_ms;
     bool running,failed,in_tick,kicked;
@@ -32,6 +38,7 @@ struct nv_loop {
 bool nv_loop_init(struct nv_loop *l,struct nv_runtime *r,const struct nv_loop_ops *ops,
     void *arg,uint32_t timeout_ms,uint32_t grace_ms);
 void nv_loop_destroy(struct nv_loop *l);
+bool nv_loop_shed_optional(struct nv_loop *l,uint64_t now);
 bool nv_loop_kick(struct nv_loop *l);
 /* Validate a reaped token before publishing its result. Late cancellation
  * stops the loop while leaving its durable active reservation intact. */

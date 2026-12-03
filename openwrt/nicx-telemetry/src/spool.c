@@ -23,13 +23,14 @@
 #define HEADER_BYTES (8u+108u+72u+8u*(11u+NV_STREAM_COUNT+4u+NV_STREAM_COUNT*NV_LOSS_REASONS)+NV_STRUCT_KINDS*(24u+NV_DIGEST_BYTES))
 #define INDEX_BYTES (HEADER_BYTES+NV_SPOOL_ITEMS*10u*8u+4u)
 static const unsigned char magic[8]={'N','I','C','X','S','P','L',3};
-static uint32_t checksum(const void *data,size_t len){
-    const unsigned char *p=data;uint32_t v=UINT32_MAX;
+static uint32_t checksum_update(uint32_t v,const void *data,size_t len){
+    const unsigned char *p=data;
     for(size_t i=0;i<len;i++){
         v^=p[i];for(unsigned j=0;j<8;j++)v=(v>>1)^((v&1)?UINT32_C(0xedb88320):0);
     }
-    return ~v;
+    return v;
 }
+static uint32_t checksum(const void *data,size_t len){return ~checksum_update(UINT32_MAX,data,len);}
 static void put(unsigned char **p,uint64_t v){for(unsigned i=0;i<8;i++){*(*p)++=(unsigned char)v;v>>=8;}}
 static uint64_t get(const unsigned char **p){uint64_t v=0;for(unsigned i=0;i<8;i++)v|=(uint64_t)*(*p)++<<(8*i);return v;}
 static bool read32(const unsigned char **p,uint32_t *out){uint64_t n=get(p);if(n>UINT32_MAX)return false;*out=(uint32_t)n;return true;}
@@ -167,6 +168,23 @@ static bool read_file(int dir,const char *file,void *data,size_t len,uint32_t ex
     if(ok&&check)ok=checksum(data,len)==expected;
     close(fd);return ok;
 }
+/* Reconciliation never needs a second resident payload or pending envelope.
+ * Verify length, allocation and CRC on the same open descriptor. */
+static bool verify_file(int dir,const char *file,size_t len,uint32_t expected,size_t limit){
+    int fd=openat(dir,file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return false;
+    struct stat st;
+    bool ok=private_file(fd,&st)&&st.st_size>=0&&(uint64_t)st.st_size==len&&
+        st.st_blocks>=0&&(uint64_t)st.st_blocks<=limit/512u;
+    unsigned char scratch[4096];uint32_t crc=UINT32_MAX;
+    while(ok&&len){
+        size_t n=len<sizeof scratch?len:sizeof scratch;
+        ok=all(fd,scratch,n,false);
+        if(ok){crc=checksum_update(crc,scratch,n);len-=n;}
+    }
+    close(fd);
+    return ok&&~crc==expected;
+}
 static bool write_new(int dir,const char *file,const void *data,size_t len){
     int fd=openat(dir,file,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0)return false;
@@ -230,22 +248,13 @@ static bool reconcile(struct nv_spool *q){
     closedir(d);
     if(!ok)return false;
     // Validate every indexed payload and the immutable pending body.
-    char item[16384];
     for(size_t i=0;i<q->state.count;i++){
         const struct nv_spool_item *a=&q->state.item[i];char n[32];
-        if(!name(n,a->code,a->seq)||a->length>sizeof item||
-           !read_file(q->dirfd,n,item,a->length,a->check,true))return false;
-        struct stat st;
-        if(fstatat(q->dirfd,n,&st,AT_SYMLINK_NOFOLLOW)||st.st_blocks<0||
-           (uint64_t)st.st_blocks*512>a->allocated)return false;
+        if(!name(n,a->code,a->seq)||!verify_file(q->dirfd,n,a->length,a->check,a->allocated))return false;
     }
-    if(q->state.pending){
-        // Bounded heap scratch only during recovery/verification.
-        char *body=malloc(q->state.batch_length);
-        if(!body)return false;
-        ok=read_file(q->dirfd,BODY,body,q->state.batch_length,q->state.batch_check,true);
-        free(body);
-    }
+    if(q->state.pending)
+        ok=verify_file(q->dirfd,BODY,q->state.batch_length,q->state.batch_check,
+            allocated(q->page,q->state.batch_length));
     return ok;
 }
 void nv_spool_close(struct nv_spool *q){

@@ -122,15 +122,24 @@ bool nv_capture_links(int netfd,const struct nv_link_selection *selected,size_t 
     if(!out||count>NV_LINK_MAX||(count&&!selected))return false;
     struct nv_links result={.discovery_complete=discovery_complete};
     struct nv_link rows[NV_LINK_MAX];bool usable[NV_LINK_MAX]={0},ambiguous[NV_LINK_MAX]={0};
+    // Reject ambiguous role/name mappings even if one of the reads fails.
+    // Otherwise a transient failure during an aliased sweep could make a
+    // shared physical interface appear authoritative for one role.
+    for(size_t i=0;i<count;i++){
+        if(!iface_ok(selected[i].name)||selected[i].role<NV_WAN||selected[i].role>NV_LAN)return false;
+        for(size_t j=0;j<i;j++)if(selected[i].role==selected[j].role||!strcmp(selected[i].name,selected[j].name)){
+            ambiguous[i]=ambiguous[j]=true;
+            if(selected[i].role!=NV_LAN||selected[j].role!=NV_LAN)result.discovery_complete=false;
+        }
+    }
+    // Still inspect known aliases' ifindex: they may also alias a third
+    // interface name, which must not acquire authoritative accounting.
     for(size_t i=0;i<count;i++){
         usable[i]=read_link(netfd,&selected[i],&rows[i]);
         if(!usable[i]&&selected[i].role!=NV_LAN)result.discovery_complete=false;
     }
-    for(size_t i=0;i<count;i++)if(usable[i])for(size_t j=0;j<i;j++)if(usable[j]&&
-      (rows[i].role==rows[j].role||rows[i].ifindex==rows[j].ifindex||!strcmp(rows[i].name,rows[j].name))){
-        // A physical device mapped to two roles is not two accounting
-        // sources. Do not arbitrarily assign ambiguous usage to a role.
-        ambiguous[i]=true;ambiguous[j]=true;
+    for(size_t i=0;i<count;i++)if(usable[i])for(size_t j=0;j<i;j++)if(usable[j]&&rows[i].ifindex==rows[j].ifindex){
+        ambiguous[i]=ambiguous[j]=true;
         if(rows[i].role!=NV_LAN||rows[j].role!=NV_LAN)result.discovery_complete=false;
     }
     for(size_t i=0;i<count;i++)if(usable[i]&&!ambiguous[i])result.rows[result.count++]=rows[i];
