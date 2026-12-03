@@ -1,0 +1,25 @@
+name: Restore authenticated APT download cache
+description: Reuse bounded package archives while preserving signed APT metadata and normal installation.
+inputs:
+  family:
+    description: Dependency family (native-core, native-runtime, or browser).
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: week
+      shell: bash
+      run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/nicx-apt-debs
+        key: nicx-apt-resolute-${{ runner.arch }}-${{ inputs.family }}-${{ hashFiles('scripts/ci-apt-cache.py', 'scripts/install-ci-browser.sh', 'scripts/install-ci-test-packages.sh', 'pnpm-lock.yaml') }}-${{ steps.week.outputs.week }}
+        restore-keys: |
+          nicx-apt-resolute-${{ runner.arch }}-${{ inputs.family }}-${{ hashFiles('scripts/ci-apt-cache.py', 'scripts/install-ci-browser.sh', 'scripts/install-ci-test-packages.sh', 'pnpm-lock.yaml') }}-
+    - name: Authenticate restored packages
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Retain downloaded .deb files for the post-install collection step.
+        printf '%s\n' 'Binary::apt-get::APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99-nicx-ci-archives >/dev/null
+        python3 scripts/ci-apt-cache.py restore "$RUNNER_TEMP/nicx-apt-debs"

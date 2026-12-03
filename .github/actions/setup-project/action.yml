@@ -1,0 +1,24 @@
+name: Set up pinned monitor toolchain
+description: Restore the dependency store and install the frozen workspace.
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24.23.0
+        cache: pnpm
+        cache-dependency-path: pnpm-lock.yaml
+    - name: Verify toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        printf "Runner CPUs: "; nproc
+        free -h
+        node --version
+        pnpm --version
+        # Use Ubuntu's system Python so APT-installed PyYAML is importable.
+        python3 -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
+    - name: Install frozen workspace
+      shell: bash
+      run: pnpm install --frozen-lockfile --prefer-offline

@@ -6,7 +6,18 @@ cd "$(dirname "$0")/../.."
 repo="$PWD"
 src="$repo/openwrt/nicx-telemetry/src"
 tests="$repo/tests/native"
-PYTHONOPTIMIZE=1 python3 "$tests/benchmark-feasibility-test.py"
+shard=all
+if [[ ${1:-} == --shard && $# == 2 ]]; then
+  shard=$2
+  case "$shard" in core|runtime) ;; *) echo 'Unknown native test shard' >&2; exit 2;; esac
+  shift 2
+elif [[ $# != 0 && ( $# != 1 || $1 != --target ) ]]; then
+  echo 'Usage: run.sh [--target | --shard core | --shard runtime]' >&2
+  exit 2
+fi
+if [[ $shard != runtime ]]; then
+  PYTHONOPTIMIZE=1 python3 "$tests/benchmark-feasibility-test.py"
+fi
 # Optional explicit private evidence directory for the local final gate.
 # Default/CI still removes all temporary compiler artifacts on exit.
 if [[ -n ${NICX_NATIVE_EVIDENCE_DIR:-} ]]; then
@@ -19,7 +30,9 @@ else
 fi
 # These differential comparisons use pinned historical sources, not shipped
 # shell files. The current C sources and current test scripts remain under test.
-python3 "$tests/oracle-fixtures-test.py"
+if [[ $shard != runtime ]]; then
+  python3 "$tests/oracle-fixtures-test.py"
+fi
 oracle="$out/historical-oracle"
 python3 "$tests/oracle-fixtures.py" "$repo" "$oracle"
 flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wformat=2 -I"$src")
@@ -29,6 +42,20 @@ source "$tests/host-compile.sh"
 fixture_clock=("$tests/fixture-clock.c" -Wl,--wrap=clock_gettime -Wl,--wrap=timerfd_settime)
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1
+# Host json-c headers are required in CI. A locally extracted matching
+# development package may be supplied without a global installation.
+if [[ -n ${NICX_HOST_JSON_C_INCLUDE:-} || -n ${NICX_HOST_JSON_C_LIB:-} ]]; then
+  : "${NICX_HOST_JSON_C_INCLUDE:?host json-c include directory required}" "${NICX_HOST_JSON_C_LIB:?host json-c library required}"
+  json_flags=(-isystem "$NICX_HOST_JSON_C_INCLUDE")
+  json_libs=("$NICX_HOST_JSON_C_LIB")
+else
+  if ! pkg-config --exists json-c; then echo 'Install host libjson-c-dev or supply NICX_HOST_JSON_C_INCLUDE/LIB.' >&2; exit 2; fi
+  read -r -a json_flags <<< "$(pkg-config --cflags json-c)"
+  read -r -a json_libs <<< "$(pkg-config --libs json-c)"
+fi
+wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
+
+if [[ $shard != runtime ]]; then
 host_cc "${flags[@]}" "${san[@]}" -DNV_FIXTURE_CLOCK_TEST -- "${fixture_clock[@]}" -o "$out/fixture-clock"
 "$out/fixture-clock"
 sh "$tests/procd-fixture.sh" "$repo/openwrt/nicx-telemetry/files/etc/init.d/nicx-telemetry"
@@ -48,18 +75,6 @@ host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$tests/core-test.c" -lm -o "
 "$out/core"
 host_cc "${flags[@]}" "${san[@]}" -- "$src/core.c" "$src/clock.c" "$src/readers.c" "$tests/readers-test.c" -o "$out/readers"
 "$out/readers"
-# Host json-c headers are required in CI. A locally extracted matching
-# development package may be supplied without a global installation.
-if [[ -n ${NICX_HOST_JSON_C_INCLUDE:-} || -n ${NICX_HOST_JSON_C_LIB:-} ]]; then
-  : "${NICX_HOST_JSON_C_INCLUDE:?host json-c include directory required}" "${NICX_HOST_JSON_C_LIB:?host json-c library required}"
-  json_flags=(-isystem "$NICX_HOST_JSON_C_INCLUDE")
-  json_libs=("$NICX_HOST_JSON_C_LIB")
-else
-  if ! pkg-config --exists json-c; then echo 'Install host libjson-c-dev or supply NICX_HOST_JSON_C_INCLUDE/LIB.' >&2; exit 2; fi
-  read -r -a json_flags <<< "$(pkg-config --cflags json-c)"
-  read -r -a json_libs <<< "$(pkg-config --libs json-c)"
-fi
-wire_sources=("$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/wire-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${wire_sources[@]}" "${json_libs[@]}" -lm -o "$out/wire"
 "$out/wire" > "$out/items.jsonl"
 node --import tsx "$tests/wire-validate.mts" < "$out/items.jsonl"
@@ -122,6 +137,9 @@ kernel_sources=("${wifi_sources[@]:0:${#wifi_sources[@]}-1}" "$tests/kernel-memo
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${kernel_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/kernel-memory"
 python3 "$tests/kernel-memory-fixture.py" "$oracle" "$out/kernel-memory" > "$out/kernel-memory.jsonl"
 node --import tsx "$tests/kernel-memory-validate.mts" < "$out/kernel-memory.jsonl"
+fi
+
+if [[ $shard != core ]]; then
 spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${spool_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=readdir -o "$out/spool"
 "$out/spool" > "$out/spool.json"
@@ -210,6 +228,8 @@ bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
 scope_sources=("$src/scope.c" "$src/credential.c" "$src/clock.c" "$src/core.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$tests/scope-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${scope_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=nv_boot_ms -o "$out/scope"
 "$out/scope"
+fi
+
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
   hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
@@ -442,5 +462,7 @@ PY
   node --import tsx "$tests/uplink-wire-validate.mts" < "$out/uplink-core-target.jsonl"
 else
   if [[ $# != 0 ]]; then echo 'Usage: run.sh [--target]' >&2; exit 2; fi
-  node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule"
+  if [[ $shard != runtime ]]; then
+    node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule"
+  fi
 fi

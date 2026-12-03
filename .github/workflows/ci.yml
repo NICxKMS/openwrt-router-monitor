@@ -8,25 +8,20 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+env:
+  NICX_TEST_WORKERS: '4'
+# Standard public-repository runner: 4 vCPU, 16 GB RAM; no paid larger runner.
 jobs:
-  verify:
-    name: Required repository checks
-    # Owner-selected target platform; keep this explicit pin rather than ubuntu-latest.
+  application:
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           # Pinned historical test inputs require immutable local Git objects.
           fetch-depth: 0
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.23.0
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: node --version && pnpm --version
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup-project
       - name: Ensure YAML parser for workflow contract tests
         run: python3 -c "import yaml" || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
       - run: python3 -B -m unittest discover -s scripts/tests -v
@@ -36,15 +31,40 @@ jobs:
       - name: Check native Preview configuration
         run: python3 -B scripts/preview-config.py --check
       - name: Run application unit tests
-        run: pnpm test
+        run: pnpm test --maxWorkers=4
       - name: Check TypeScript
         run: pnpm typecheck
+      - name: Build the pure V2 release artifacts
+        run: |
+          set -euo pipefail
+          # Both applications were typechecked above; only one active UI.
+          pnpm --filter @nicx/dashboard exec vite build
+          pnpm --filter @nicx/worker build
+        env:
+          VITE_SUPABASE_URL: http://127.0.0.1:54321
+          VITE_SUPABASE_ANON_KEY: local-test-public-key
+      - name: Check native Preview isolation
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/preview-bundle"
+          cp apps/worker/dist/index.js "$RUNNER_TEMP/preview-bundle/worker.js"
+          cp -a apps/dashboard/dist "$RUNNER_TEMP/preview-bundle/dashboard"
+          python3 -B scripts/preview-config.py --bundle "$RUNNER_TEMP/preview-bundle" --output "$RUNNER_TEMP/preview-wrangler.json"
+          pnpm --filter @nicx/worker exec wrangler deploy --config "$RUNNER_TEMP/preview-wrangler.json" --dry-run --outdir "$RUNNER_TEMP/preview-worker"
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+  historical-database:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Pinned historical test inputs require immutable local Git objects.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-project
       - name: Pinned historical Worker and shared regression oracles
         run: pnpm test:historical:worker
-      - name: Pinned historical dashboard regression oracle
-        run: pnpm test:historical:dashboard
-        env:
-          NICX_HISTORICAL_DEPS_ONLINE: '1'
       - name: V2 embedded database tests
         run: pnpm test:database
       - name: Prepare router test tools
@@ -57,10 +77,6 @@ jobs:
           bash scripts/install-ci-test-packages.sh "${packages[@]}"
           sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
           echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
-      - name: Current native management and pinned historical router fixtures
-        run: pnpm test:router
-        env:
-          NICX_BUSYBOX: /usr/bin/busybox
       - run: python3 tests/router/export_sample.py > "$RUNNER_TEMP/nicx-agent-fixture.json"
         env:
           NICX_BUSYBOX: /usr/bin/busybox
@@ -68,9 +84,85 @@ jobs:
         run: pnpm test:historical:database
         env:
           NICX_AGENT_SAMPLE: ${{ runner.temp }}/nicx-agent-fixture.json
-      - name: Install native compiler dependencies
-        run: bash scripts/install-ci-test-packages.sh libcurl4-openssl-dev zlib1g-dev libssl-dev openssl
-      - run: pnpm test:native
+  router:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [management, v2-lifecycle, v2-remaining]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Pinned historical test inputs require immutable local Git objects.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-project
+      - name: Prepare router test tools
+        run: |
+          set -euo pipefail
+          packages=(busybox-static libjson-c-dev)
+          if ! cmake --help | grep -F -- '--install' >/dev/null; then
+            packages+=(cmake)
+          fi
+          bash scripts/install-ci-test-packages.sh "${packages[@]}"
+          sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
+          echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
+      - name: Current native management and pinned historical router fixtures
+        run: python3 tests/router/run_shard.py ${{ matrix.shard }} --workers "$NICX_TEST_WORKERS"
+        env:
+          NICX_BUSYBOX: /usr/bin/busybox
+  native:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, runtime]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Pinned historical test inputs require immutable local Git objects.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: native-${{ matrix.shard }}
+      - name: Prepare router test tools
+        env:
+          NATIVE_SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          packages=(busybox-static libjson-c-dev libssl-dev openssl)
+          if [[ "$NATIVE_SHARD" = runtime ]]; then
+            packages+=(libcurl4-openssl-dev zlib1g-dev)
+          fi
+          if ! cmake --help | grep -F -- '--install' >/dev/null; then
+            packages+=(cmake)
+          fi
+          bash scripts/install-ci-test-packages.sh "${packages[@]}"
+          sh scripts/build-test-jshn.sh "$RUNNER_TEMP/nicx-test-tools"
+          echo "NICX_TEST_STAGING=$RUNNER_TEMP/nicx-test-tools" >> "$GITHUB_ENV"
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
+      - run: pnpm test:native --shard ${{ matrix.shard }}
+        env:
+          NICX_HOST_COMPILE_JOBS: '4'
+          NICX_HOST_COMPILE_TIMINGS: '1'
+  postgres:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify Ubuntu runner and system Python
+        run: |
+          nproc
+          free -h
+          python3 -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'
       - name: Install native PostgreSQL 17 test binaries
         run: |
           set -euo pipefail
@@ -97,39 +189,116 @@ jobs:
         run: |
           set -eu
           "$NICX_PG_BIN/postgres" --version | grep -E '^postgres \(PostgreSQL\) 17\.'
-          pnpm test:v2:postgres
+          bash tests/database/run-native.sh
         env:
           NICX_PG_BIN: /usr/lib/postgresql/17/bin
           NICX_PG_SHARE: /usr/share/postgresql/17
-      - run: pnpm exec playwright install --with-deps --only-shell chromium
+  browser:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [desktop, mobile]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Pinned historical test inputs require immutable local Git objects.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: browser
+      - name: Prepare pinned Chromium and system dependencies
+        run: bash scripts/install-ci-browser.sh
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
       - name: Current V2 browser and accessibility fixtures
-        run: pnpm test:browser
-      - name: Pinned historical dashboard browser oracle
-        run: pnpm test:historical:browser
+        run: pnpm test:browser --project=${{ matrix.project }} --workers="$NICX_TEST_WORKERS" --fully-parallel
+  historical-dashboard:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: desktop
+            script: test:historical:dashboard:all
+          - project: mobile
+            script: test:historical:browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Pinned historical test inputs require immutable local Git objects.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: browser
+      - name: Prepare pinned Chromium and system dependencies
+        run: bash scripts/install-ci-browser.sh
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
+      - name: Pinned historical dashboard unit and browser oracles
+        run: pnpm run "$HISTORICAL_SCRIPT" "--project=$HISTORICAL_PROJECT"
         env:
           NICX_HISTORICAL_DEPS_ONLINE: '1'
-      - name: LuCI control center browser fixtures
-        run: node tests/router/luci-browser.cjs
-      - name: Native LuCI offline health and accessibility fixtures
-        run: node tests/browser/luci-native-health.cjs
-      - name: Native LuCI cadence, binding and recovery fixtures
-        run: node tests/browser/luci-presets.cjs
-      - name: Build the pure V2 release artifacts
+          HISTORICAL_SCRIPT: ${{ matrix.script }}
+          HISTORICAL_PROJECT: ${{ matrix.project }}
+  luci-browser:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # Pinned historical test inputs require immutable local Git objects.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-project
+      - uses: ./.github/actions/setup-apt-cache
+        with:
+          family: browser
+      - name: Prepare pinned Chromium and system dependencies
+        run: bash scripts/install-ci-browser.sh
+      - name: Collect authenticated APT archives
+        run: python3 scripts/ci-apt-cache.py collect "$RUNNER_TEMP/nicx-apt-debs"
+      - name: Run independent LuCI browser fixtures concurrently
         run: |
           set -euo pipefail
-          # Both applications were typechecked above; only one active UI.
-          pnpm --filter @nicx/dashboard exec vite build
-          pnpm --filter @nicx/worker build
+          node tests/router/luci-browser.cjs &
+          pids=("$!")
+          node tests/browser/luci-native-health.cjs &
+          pids+=("$!")
+          node tests/browser/luci-presets.cjs &
+          pids+=("$!")
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
+  verify:
+    name: Required repository checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    # Deliberately report non-success of a mandatory dependency, even on cancellation.
+    if: ${{ always() }}
+    needs:
+      - application
+      - historical-database
+      - router
+      - native
+      - postgres
+      - browser
+      - historical-dashboard
+      - luci-browser
+    steps:
+      - name: Verify all required jobs
         env:
-          VITE_SUPABASE_URL: http://127.0.0.1:54321
-          VITE_SUPABASE_ANON_KEY: local-test-public-key
-      - name: Check native Preview isolation
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/preview-bundle"
-          cp apps/worker/dist/index.js "$RUNNER_TEMP/preview-bundle/worker.js"
-          cp -a apps/dashboard/dist "$RUNNER_TEMP/preview-bundle/dashboard"
-          python3 -B scripts/preview-config.py --bundle "$RUNNER_TEMP/preview-bundle" --output "$RUNNER_TEMP/preview-wrangler.json"
-          pnpm --filter @nicx/worker exec wrangler deploy --config "$RUNNER_TEMP/preview-wrangler.json" --dry-run --outdir "$RUNNER_TEMP/preview-worker"
-        env:
-          WRANGLER_SEND_METRICS: 'false'
+          printf '%s\n' "$JOB_RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s\n' "$JOB_RESULTS" | jq -e 'length == 8 and all(.[]; .result == "success")'

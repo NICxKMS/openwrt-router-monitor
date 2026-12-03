@@ -13,7 +13,9 @@ git -C "$temporary/source" fetch --depth 1 origin "$revision"
 git -C "$temporary/source" checkout -q --detach FETCH_HEAD
 test "$(git -C "$temporary/source" rev-parse HEAD)" = "$revision"
 cmake -S "$temporary/source" -B "$temporary/build" -DBUILD_LUA=OFF -DBUILD_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$prefix"
-cmake --build "$temporary/build" --parallel 2
+workers=${NICX_TEST_WORKERS:-2}
+case "$workers" in 1|2|3|4) ;; *) echo 'Invalid NICX_TEST_WORKERS' >&2; exit 2;; esac
+cmake --build "$temporary/build" --parallel "$workers"
 cmake --install "$temporary/build"
 test -x "$prefix/bin/jshn"
 test -r "$prefix/share/libubox/jshn.sh"
