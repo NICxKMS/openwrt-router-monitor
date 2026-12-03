@@ -1,8 +1,9 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nicx-telemetry
-PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),1.0.0)
-PKG_RELEASE:=$(if $(NICX_MONITOR_RELEASE_VERSION),1,10)
+# Buildroot development default; official packaging supplies an explicit V2 tag.
+PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_beta1)
+PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
 include $(INCLUDE_DIR)/package.mk
@@ -16,7 +17,6 @@ endef
 
 define Package/nicx-telemetry/description
  Native V2 daemon, supervised collectors and verified HTTPS transport.
- Legacy V1 compatibility files retained until migration cleanup.
  Optional iw and ping6 expose additional capabilities when installed.
 endef
 
@@ -34,12 +34,18 @@ define Build/Compile
 endef
 
 define Package/nicx-telemetry/install
-	$(CP) ./files/* $(1)/
+	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/hotplug.d/ntp $(1)/etc/init.d $(1)/lib/upgrade/keep.d $(1)/usr/lib/nicx-telemetry $(1)/usr/libexec/rpcd
+	$(INSTALL_DATA) ./files/etc/config/nicx-telemetry $(1)/etc/config/nicx-telemetry
+	$(INSTALL_DATA) ./files/etc/hotplug.d/ntp/90-nicx-telemetry $(1)/etc/hotplug.d/ntp/90-nicx-telemetry
+	$(INSTALL_BIN) ./files/etc/init.d/nicx-telemetry $(1)/etc/init.d/nicx-telemetry
+	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/nicx-telemetry $(1)/lib/upgrade/keep.d/nicx-telemetry
+	$(INSTALL_DATA) ./files/usr/lib/nicx-telemetry/common.sh $(1)/usr/lib/nicx-telemetry/common.sh
+	$(INSTALL_BIN) ./files/usr/libexec/rpcd/nicx.telemetry $(1)/usr/libexec/rpcd/nicx.telemetry
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/nicx-daemon $(PKG_BUILD_DIR)/bin/nicx-capture $(PKG_BUILD_DIR)/bin/nicx-http $(1)/usr/lib/nicx-telemetry/
 	printf '%s\n' '$(PKG_VERSION)-r$(PKG_RELEASE)' > $(1)/usr/lib/nicx-telemetry/version
+	chmod 644 $(1)/usr/lib/nicx-telemetry/version
 	$(INSTALL_DIR) $(1)/etc/nicx-telemetry
 	chmod 700 $(1)/etc/nicx-telemetry
-	chmod 755 $(1)/etc/init.d/nicx-telemetry $(1)/usr/libexec/rpcd/nicx.telemetry $(1)/usr/lib/nicx-telemetry/agent.sh $(1)/usr/lib/nicx-telemetry/agent-v2.sh
 endef
 
 $(eval $(call BuildPackage,nicx-telemetry))

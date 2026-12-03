@@ -1,6 +1,6 @@
 #!/bin/sh
 # Read-only measurement. Run manually on the actual router, once stopped, once running.
-# sh router-benchmark.sh 120 baseline > /tmp/baseline.csv
+# sh router-benchmark.sh 120 baseline native > /tmp/baseline.csv
 # sh router-benchmark.sh 120 telemetry native > /tmp/telemetry.csv
 # Fixed production /proc root; parameterized functions permit private fixtures.
 # The daemon does not change its comm or executable. A named but unreadable,
@@ -56,9 +56,10 @@ allocation_snapshot() {
 }
 # end benchmark helper functions
 umask 077
-seconds=${1:-120};label=${2:-telemetry};protocol=${3:-v1}
+seconds=${1:-120};label=${2:-telemetry};protocol=${3:-native}
 state_root=${NICX_BENCH_STATE:-/tmp/nicx-telemetry}
-case "$protocol" in v1)selected_state="$state_root";queue_path="$state_root/queue";;v2)selected_state="$state_root/v2";queue_path="$selected_state/spool";;native)selected_state="$state_root/native-v2/active";queue_path="$selected_state/spool";;*)echo "protocol must be v1, v2 or native" >&2;exit 1;;esac
+[ "$protocol" = native ] || { echo 'only native V2 measurement is supported' >&2;exit 1; }
+selected_state="$state_root/native-v2/active";queue_path="$selected_state/spool"
 case "$seconds" in ''|*[!0-9]*)echo 'duration must be 10..3600 seconds' >&2;exit 1;;esac
 [ "$seconds" -ge 10 ] && [ "$seconds" -le 3600 ] || exit 1
 case "$label" in ''|*[!a-zA-Z0-9_-]*)exit 1;;esac
@@ -84,7 +85,8 @@ while :;do
         if [ -n "$root_pid" ] && [ -e "/proc/$root_pid/stat" ];then tree=unknown
         else root_pid=${native_before%:*};tree=$(tree_snapshot /proc "$root_pid");fi
     elif [ -n "$root_pid" ];then
-        tree=$(tree_snapshot /proc "$root_pid")
+        # Unexpected prior-service marker is not a native stopped baseline.
+        tree=unknown
     else tree="none 0";fi
     set -- $tree
     identity=${1:-unknown};ticks=${2:-};if [ "$#" -ge 2 ];then shift 2;else set --;fi
@@ -116,11 +118,8 @@ while :;do
     observed=none
     if [ "$identity" = unknown ];then observed=unknown
     elif [ "$identity" != none ];then
-        # Match the running script, not possibly stale status.json. Never
-        # print raw command lines or credentials.
+        # Attribute only a verified native daemon, never a shell process.
         if [ "$native_before" = "$identity" ];then observed=native
-        elif tr '\000' '\n' < "/proc/$root_pid/cmdline" 2>/dev/null | grep -Fxq /usr/lib/nicx-telemetry/agent-v2.sh;then observed=v2
-        elif tr '\000' '\n' < "/proc/$root_pid/cmdline" 2>/dev/null | grep -Fxq /usr/lib/nicx-telemetry/agent.sh;then observed=v1
         else observed=unknown;fi
         if [ "$observed" != "$protocol" ];then identity=unknown;ticks='';rss='';pss='';count='';fi
     fi
@@ -129,7 +128,7 @@ while :;do
     # the active protocol's spool and the entire shared RAM namespace.
     # Failure or a raced traversal stays missing, not a fabricated zero.
     require=no
-    if [ "$protocol" = native ] && [ "$observed" != none ];then require=yes;fi
+    if [ "$observed" != none ];then require=yes;fi
     allocation=$(allocation_snapshot "$state_root" "$selected_state" "$queue_path" "$require")
     IFS=, read -r queue selected_kb total_kb <<EOF
 $allocation

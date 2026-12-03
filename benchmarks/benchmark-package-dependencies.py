@@ -7,10 +7,12 @@ from pathlib import Path
 import statistics
 import subprocess
 import tempfile
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-LIB = ROOT / 'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
+sys.path.insert(0, str(ROOT / 'tests/router'))
+from historical_collectors import materialize_library
 
 
 def main():
@@ -29,6 +31,7 @@ def main():
     for count in (64, 512, 1024):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
+            LIB = materialize_library(ROOT, state / "reference")
             db = state/'installed'
             db.write_text(''.join(f'P:pkg{i}\nV:1.0-r1\nD:pkg{max(0,i-1)}\n' +
                 ''.join(f'F:usr/share/pkg{i}\nR:fixture-{n}\n' for n in range(25))+'\n' for i in range(count)))
@@ -38,7 +41,7 @@ def main():
             # common.sh normally derives STATE from NICX_STATE.
             env.update(NICX_STATE=directory,NICX_LIB=str(LIB))
             def run(body):
-                subprocess.run(shell+['-c',body],env=env,check=True,capture_output=True)
+                subprocess.run(shell+['-c',body],env=env,check=True,capture_output=True,timeout=10)
                 return json.loads((state/'packages.json').read_text())
             expected=run(baseline)
             assert run(new)==expected

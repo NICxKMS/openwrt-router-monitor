@@ -10,11 +10,21 @@ import tempfile
 import hashlib
 import unittest
 import test_envelope
+from historical_collectors import materialize_library
 
 class V2Agent(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not (test_envelope.STAGING/'bin/jshn').exists():
+            raise unittest.SkipTest('native jshn required')
+        cls._historical = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._historical.cleanup)
+        cls.reference_lib = materialize_library(
+            test_envelope.ROOT, Path(cls._historical.name) / 'library')
+
     def setUp(self):
-        if not (test_envelope.STAGING/'bin/jshn').exists(): self.skipTest('native jshn required')
         self.fixture=test_envelope.Envelope('test_live_host_collectors_produce_bounded_sample')
+        self.fixture.reference_lib = self.reference_lib
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.state=self.fixture.state
@@ -1908,7 +1918,7 @@ test -s "$STATE/diagnostic-job" || exit 2
                   'ssh-ed25519 AAAAfixture','ftp://private.example/path','admin@private.example']
         data=''.join(prefix+'kernel: '+m+'\n' for m in messages)
         data+=prefix+'DNSMASQ: private.example\n'+prefix+'kernel: ordinary queue failure\n'
-        r=subprocess.run(awk+['-v','private_v2=1','-v','no_wall=1','-v','threshold=7','-v','uptime=50','-f',str(test_envelope.LIB/'logs.awk')],input=data,text=True,capture_output=True,check=True)
+        r=subprocess.run(awk+['-v','private_v2=1','-v','no_wall=1','-v','threshold=7','-v','uptime=50','-f',str(self.fixture.lib/'logs.awk')],input=data,text=True,capture_output=True,check=True)
         rows=[json.loads(x) for x in r.stdout.splitlines()]
         self.assertEqual(sum(x['count'] for x in rows),len(messages)+1)
         self.assertEqual({x['message'] for x in rows},{'[credential-bearing log redacted]','ordinary queue failure'})
@@ -2177,10 +2187,11 @@ collect_qualcomm_snapshot edma "$STATE/fixture-edma"
             (fixture/name).write_text('\n'.join(label+' '+' '.join(f'{value}({idx}={i})' for i in range(64)) for label,idx,value in sections)+'\n')
         (fixture/'cpu_code').write_text('CPU CODE: '+' '.join(f'4294967295(cpucode:{i})' for i in range(256))+'\n')
         lib=self.state/'fixture-lib';lib.mkdir()
-        for path in test_envelope.LIB.iterdir():
+        for path in self.fixture.lib.iterdir():
             if path.name!='qualcomm-snapshot.sh':(lib/path.name).symlink_to(path)
-        source=(test_envelope.LIB/'qualcomm-snapshot.sh').read_text()
+        source=(self.fixture.lib/'qualcomm-snapshot.sh').read_text()
         (lib/'qualcomm-snapshot.sh').write_text(source.replace('/sys/kernel/debug/ppe',str(fixture)))
+        self.fixture.lib=lib
         self.fixture.env['NICX_LIB']=str(lib)
         self.shell(r"""
 remote_v2_diagnostics=1
