@@ -332,13 +332,13 @@ export function sanitizeCollectorDetail(stream:string,detail:Record<string,unkno
  }
  if(stream==='process_memory'&&!collectionFailure.safeParse(detail).success){
   const p=process_memory.parse(detail);
-  const cleaned=cleanDetail(p,new Map()) as typeof p;
+  const cleaned=cleanDetail(detail,new Map()) as typeof p;
   return {...cleaned,process_groups:cleaned.process_groups.map((g,i)=>({...g,package:p.process_groups[i].package}))};
  }
  if(stream==='structural'&&detail.kind==='package_dependencies'){
-  const p=package_dependencies.parse(detail.payload);
+  package_dependencies.parse(detail.payload);
   // All labels have passed the exact typed packageName validator.
-  return {...detail,payload:p};
+  return {...detail,payload:detail.payload};
  }
  if(stream==='structural'&&detail.kind==='inventory'){
   const p=inventory.parse(detail.payload);
