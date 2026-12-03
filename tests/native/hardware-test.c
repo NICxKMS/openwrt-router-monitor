@@ -15,6 +15,8 @@ int main(void){
     assert(nv_irq_parse(irq1,sizeof irq1-1,&old.irq)&&old.irq.count==2&&old.irq.invalid==1);
     assert(nv_irq_parse(irq2,sizeof irq2-1,&h.irq)&&h.irq.count==2&&h.irq.ids[0]==3);
     assert(!nv_irq_action("ce1+private")&&!nv_irq_action("ath11k-secret:192.0.2.1"));
+    const char shared[]=" CPU0 CPU1\n 97: 1 2 GIC other, ath11k_pci\n";
+    struct nv_irq_capture shared_irq;assert(nv_irq_parse(shared,sizeof shared-1,&shared_irq)&&!shared_irq.count);
     const char invalid[]=" CPU0 CPU0\n 97: 0 0 GIC ce1\n";
     struct nv_irq_capture tmp;
     assert(!nv_irq_parse(invalid,sizeof invalid-1,&tmp));

@@ -3,8 +3,8 @@
 Usage: daemon-online-fixture.py [--rotate | --faults | --saturation [--withdraw]] <daemon command...>
        --http <helper command...> [--source-capture <capture command...>]
 The helper must be compiled with NV_HTTP_FIXTURE. No real tokens or network.
-Saturation is an opt-in local test requiring at least 700 seconds boot
-uptime for a historically valid seeded queue. It aligns to a real slow
+Saturation is an opt-in local test using a fixture-only boot clock offset
+for historically valid seeded records on a freshly booted host. It aligns to a real slow
 collector deadline (up to 60 seconds) and uses synthetic typed rich/log
 replies by default. Optional --source-capture uses the real process-memory
 helper against 256 synthetic proc task directories while retaining the
@@ -40,6 +40,7 @@ if rotation:
     assert not saturation and not withdrawal
 if saturation:
     sys.argv.remove("--saturation")
+    os.environ["NICX_FIXTURE_BOOT_OFFSET"]="1"
 if withdrawal:
     sys.argv.remove("--withdraw")
     assert saturation
@@ -338,6 +339,8 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
                 peak[key] = max(peak[key], value)
             if committed.is_set() and not release.is_set() and {"rich", "log", "https"} <= roles:
                 overlap = True
+                if not source_capture:
+                    (root / "proc" / "https-overlap-ready").touch()
                 if "source" in roles:
                     source_overlap = True
                     candidate = {"rss_kib":rss,"pss_kib":pss,"tmpfs_bytes":allocated,"processes":len(seen),"roles":sorted(roles)}
@@ -430,7 +433,12 @@ with tempfile.TemporaryDirectory(prefix="nicx-online.", dir="/dev/shm") as folde
             until(replayed.is_set)
             # Receipt must settle the original pending envelope, not just
             # reach the server. The daemon may have sealed a different one.
-            until(lambda: not pending.exists() or pending.read_bytes() != body)
+            def settled():
+                try:
+                    return pending.read_bytes() != body
+                except FileNotFoundError:
+                    return True
+            until(settled)
             until(lambda: status.exists() and
                   json.loads(status.read_text())["last_ack_uptime_ms"] > 0)
             snapshot = json.loads(status.read_text())

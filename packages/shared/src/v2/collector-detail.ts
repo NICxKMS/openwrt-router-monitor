@@ -27,7 +27,7 @@ const client=obj({
   c.addIssue({code:'custom',message:'Inconsistent Wi-Fi counter interval'});
 });
 const radio=obj({
- name:iface,stations_available:z.boolean(),stations:count.optional(),signal_samples:count.optional(),
+ name:iface,stations_available:z.boolean(),stations:count.optional(),signal_samples:count.optional(),clients_complete:z.boolean().optional(),
  frequency:count.optional(),width_mhz:count.optional(),signal_avg_dbm:signed.optional(),
  clients:z.array(client).max(24),survey:obj({active_ms:uint.optional(),busy_ms:uint.optional(),frequency:count.optional(),noise_dbm:signed.optional(),window_s:n.positive().max(1800).optional(),interval_busy_pct:pct.optional()}).superRefine((v,c)=>{if((v.window_s===undefined)!==(v.interval_busy_pct===undefined))c.addIssue({code:"custom",message:"Incomplete survey interval"});}),
 });
@@ -36,6 +36,7 @@ const wifi=obj({wifi:obj({available:z.boolean(),radios:z.array(radio).max(4),int
  if((w.phy_detail_reported!==undefined&&w.phy_detail_reported!==phy)||(w.phy_detail_limit!==undefined&&phy>w.phy_detail_limit)||(w.client_detail_omitted&&(w.phy_detail_reported!==0||w.radios.some(r=>r.clients.length>0)))||(!w.available&&w.radios.length>0)||w.radios.reduce((a,r)=>a+r.clients.length,0)>24||new Set(w.radios.map(r=>r.name)).size!==w.radios.length||w.radios.some(r=>
   !r.stations_available&&(r.stations!==undefined||r.signal_samples!==undefined||r.signal_avg_dbm!==undefined||r.clients.length>0)||
   r.stations!==undefined&&(r.clients.length>r.stations||(r.signal_samples??0)>r.stations)||
+  r.clients_complete!==undefined&&(!r.stations_available||r.stations===undefined||r.clients_complete!==(r.clients.length===r.stations))||
   r.signal_samples===0&&r.signal_avg_dbm!==undefined||
   new Set(r.clients.map(client=>client.client_id)).size!==r.clients.length))
   c.addIssue({code:'custom',message:'Inconsistent Wi-Fi availability'});
@@ -61,7 +62,15 @@ const filesystem=obj({storage:obj({overlay:volume.optional(),tmp:volume.optional
 const handle=z.string().regex(/^[0-9a-fA-F]{1,8}:$/);
 const logicalName=z.string().regex(/^[A-Za-z0-9_.:-]{1,32}$/).refine(v=>v!=='.'&&v!=='..'&&redact(v)===v);
 const taskName=z.string().regex(/^[A-Za-z0-9_.:+@-]{1,80}$/).refine(v=>redact(v)===v);
-const packageName=z.string().regex(/^[A-Za-z0-9_.:+@~-]{1,160}$/).refine(v=>redact(v)===v);
+// The typed APK identifier may contain a numeric dotted version which
+// resembles an IPv4 address. Keep the generic address redactor strict;
+// permit only an unredacted package-name prefix and a numeric APK version
+// with an explicit release suffix in these exact metadata fields.
+const packageName=z.string().regex(/^[A-Za-z0-9_.:+@~-]{1,160}$/).refine(v=>{
+ if(redact(v)===v)return true;
+ const match=/^([A-Za-z0-9][A-Za-z0-9_.+-]*)-([0-9]+(?:\.[0-9]+){3,}(?:[a-z])?(?:_(?:alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(?:~[a-fA-F0-9]+)?-r[0-9]+)$/.exec(v);
+ return !!match&&redact(match[1])===match[1]&&redact(v,false)===v;
+});
 const counter=uint.nullable();
 const qdisc=obj({
  kind:z.enum(['cake','fq_codel']),interface:logicalName,handle,attachment:z.enum(['root','parent','unknown']),
@@ -70,7 +79,7 @@ const qdisc=obj({
  rate_mode:z.enum(['unknown','limited','unlimited','kernel_autorate_ingress']),
  capacity_estimate_bps:nullableCount,max_tin_avg_delay_ms:n.nullable(),max_tin_peak_delay_ms:n.nullable(),
 });
-const sqm=obj({qdiscs:z.array(qdisc).max(12).nullable(),qdisc_status:z.enum(['unavailable','query_failed','observed','oversize']),qdisc_uptime_s:n}).superRefine((v,c)=>{
+const sqm=obj({qdiscs:z.array(qdisc).max(12).nullable(),qdisc_status:z.enum(['unavailable','query_failed','observed','oversize']),qdisc_uptime_s:n,qdisc_incomplete:z.boolean().optional()}).superRefine((v,c)=>{
  if((v.qdisc_status==='observed')!==(v.qdiscs!==null))c.addIssue({code:'custom',message:'Inconsistent qdisc availability'});
 });
 const tin=obj({name:z.enum(['Bulk','Best Effort','Video','Voice','Tin 0','Tin 1','Tin 2','Tin 3','Tin 4','Tin 5','Tin 6','Tin 7']),packets:counter.optional(),bytes:counter.optional(),drops:counter.optional(),ecn_marks:counter.optional(),avg_delay_ms:n.nullable().optional(),peak_delay_ms:n.nullable().optional()});
@@ -113,6 +122,13 @@ const serviceResourceRow=obj({name:z.string().regex(/^[A-Za-z0-9_.+@-]{1,80}$/).
 });
 const serviceResources=obj({scope:z.literal('procd_parent'),online_cores:count.max(64),discovered_services:count.max(96),reported_services:count.max(24),omitted_or_unverified:count.max(96),mapping_limit_reached:z.boolean(),agent_membership_verified:z.boolean(),rows:z.array(serviceResourceRow).max(24)}).superRefine((v,c)=>{
  if(v.reported_services!==v.rows.length||v.reported_services+v.omitted_or_unverified!==v.discovered_services||new Set(v.rows.map(r=>r.name)).size!==v.rows.length||(v.agent_membership_verified&&!v.rows.some(r=>r.name==='nicx-telemetry')))c.addIssue({code:'custom',message:'Inconsistent cgroup coverage'});
+ for(const [i,r] of v.rows.entries()){
+  if(r.cpu_pct===null||r.core_equivalent_pct===null)continue;
+  // Both rates are rounded independently to three decimal places.
+  const tolerance=0.0005*(v.online_cores+1)+1e-9;
+  if(v.online_cores===0||Math.abs(r.core_equivalent_pct-r.cpu_pct*v.online_cores)>tolerance)
+   c.addIssue({code:'custom',path:['rows',i,'cpu_pct'],message:'Inconsistent cgroup CPU rate and topology'});
+ }
 });
 const process_memory=obj({process_accounting:procAccounting,process_groups:z.array(group).max(32),process_group_omitted_count:count.optional(),process_group_omitted_rss_kb:count.optional(),process_group_omitted_pss_kb:nullableCount.optional(),processes:z.array(obj({...memberFields,pss_anon_kb:nullableCount,pss_file_kb:nullableCount,pss_shmem_kb:nullableCount,swap_pss_kb:nullableCount,private_hugetlb_kb:nullableCount,swap_kb:nullableCount})).max(8),processes_uptime_s:n,service_resources:serviceResources.optional(),service_resources_uptime_s:n.optional(),service_resources_omitted:z.literal('combined_byte_budget').optional()}).superRefine((v,c)=>{
  const a=v.process_accounting;
@@ -171,7 +187,7 @@ const hardware=obj({hardware:irqSummary,conntrack_events:connEvents.nullable(),h
  steering:steering.optional(),steering_uptime_s:n.optional(),steering_omitted:z.literal('combined_byte_budget').optional(),
  memory:kernelMemory.optional(),cpu_frequency:z.array(obj({policy:z.string().regex(/^policy[0-9]{1,6}$/),scaling_cur_freq:count.optional(),scaling_min_freq:count.optional(),scaling_max_freq:count.optional()})).max(16).optional(),
  cpu_softirq:z.partialRecord(z.enum(['HI','TIMER','NET_TX','NET_RX','BLOCK','IRQ_POLL','TASKLET','SCHED','HRTIMER','RCU']),uint).optional(),
- diagnostic_uptime_s:n.optional(),kernel_detail_omitted:z.literal('combined_byte_budget').optional()});
+ diagnostic_uptime_s:n.optional(),memory_uptime_s:n.optional(),kernel_detail_omitted:z.literal('combined_byte_budget').optional()});
 const cpuKey=z.string().regex(/^cpu[0-9]{1,6}$/);
 const modes=z.enum(['user','nice','system','idle','iowait','irq','softirq','steal','guest','guest_nice']);
 const cpuData=obj({cpu_pct:pct.nullable(),cores:z.record(cpuKey,pct.nullable()).refine(v=>Object.keys(v).length<=16),
@@ -333,6 +349,16 @@ export function sanitizeCollectorDetail(stream:string,detail:Record<string,unkno
  if(stream==='process_cpu'&&!collectionFailure.safeParse(detail).success){
   const p=process_cpu.parse(detail);
   return {...p,processes_cpu:p.processes_cpu.map(row=>({...row,name:redact(row.name)===row.name?row.name:'task'}))};
+ }
+ if(stream==='process_memory'&&!collectionFailure.safeParse(detail).success){
+  const p=process_memory.parse(detail);
+  const cleaned=cleanDetail(detail,new Map()) as typeof p;
+  return {...cleaned,process_groups:cleaned.process_groups.map((g,i)=>({...g,package:p.process_groups[i].package}))};
+ }
+ if(stream==='structural'&&detail.kind==='package_dependencies'){
+  package_dependencies.parse(detail.payload);
+  // All labels have passed the exact typed packageName validator.
+  return {...detail,payload:detail.payload};
  }
  if(stream==='structural'&&detail.kind==='inventory'){
   const p=inventory.parse(detail.payload);

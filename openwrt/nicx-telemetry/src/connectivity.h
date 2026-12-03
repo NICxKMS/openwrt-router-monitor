@@ -8,7 +8,7 @@ struct nv_probe_config {bool enabled;char ipv4[16],ipv6[46];};
 struct nv_probe {uint64_t source_ms;bool available,reachable,have_latency,have_spread;unsigned sent,received;double latency_ms,spread_ms;};
 struct nv_connectivity {uint64_t source_ms;bool disabled;struct nv_probe row[NV_PROBE_COUNT];};
 bool nv_probe_config_valid(const struct nv_probe_config *p);
-bool nv_gateway_parse(const char *text,size_t len,char ip[16]);
+bool nv_gateway_parse(const char *text,size_t len,char ip[16],char iface[16]);
 bool nv_resolver_parse(const char *text,size_t len,char ip[46]);
 void nv_dns_query(unsigned char out[NV_DNS_QUERY],uint16_t id);
 /* Only a matching non-truncated DNS response to our fixed A query is

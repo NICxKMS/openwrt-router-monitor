@@ -65,6 +65,18 @@ int main(void){
     assert(nv_traffic_measure(&before,&after,&traffic)&&traffic.combined_valid);
     assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);
     assert(!strstr(out,"x.1.2.3.4"));
+    // Token-shaped optional interface names are omitted, not the counters.
+    strcpy(before.rows[0].name,"eyJx.a.b");strcpy(after.rows[0].name,"eyJx.a.b");
+    meta.seq++;assert(nv_traffic_measure(&before,&after,&traffic));
+    assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);
+    assert(!strstr(out,"eyJx.a.b"));
+    strcpy(before.rows[0].name,"wan-eyJx.a.b");strcpy(after.rows[0].name,"wan-eyJx.a.b");
+    meta.seq++;assert(nv_traffic_measure(&before,&after,&traffic));
+    assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);
+    assert(!strstr(out,"wan-eyJx.a.b"));
+    strcpy(before.rows[0].name,"eth0");strcpy(after.rows[0].name,"eth0");
+    meta.seq++;assert(nv_traffic_measure(&before,&after,&traffic));
+    assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);
 
     struct nv_conntrack ct={.count_valid=true,.max_valid=true,.count=0,.max=65536,.offload={NV_ON,NV_UNKNOWN}};
     meta.seq++;assert(nv_wire_conntrack(&meta,&ct,out,sizeof out,&len));emit(out,len);

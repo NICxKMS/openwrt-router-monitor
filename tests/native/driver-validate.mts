@@ -4,6 +4,14 @@ import {observationSchema,batchV2Schema} from '../../packages/shared/src/v2/wire
 import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
 import {agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
 const batch=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8')));
+if(process.argv.includes('--delayed-clock')){
+  assert.equal(batch.items.length,1);
+  const item=batch.items[0];assert.equal(item.stream,'traffic');
+  assert.equal(item.values.rx_bytes_delta,'2');
+  assert(item.observed_at&&item.interval_start_ms!==null&&item.detail.clock_proof);
+  assert.equal(item.detail.clock_proof.start_epoch,item.detail.clock_proof.end_epoch);
+  console.log('PASS delayed second role sweep retains source-time evidence through real driver and shared schema');
+}else{
 const streams=['agent_health','cake_tins','connectivity','conntrack','cpu','filesystem','hardware','memory','pressure','process_cpu','process_memory','routing','services','sqm','temperature','wifi'];
 if(process.argv.includes('--traffic'))streams.push('traffic','structural');
 assert.deepEqual(batch.items.map(i=>i.stream).sort(),streams.sort());
@@ -28,3 +36,4 @@ const health=agentCoverageSchema.parse(batch.items.find(i=>i.stream==='agent_hea
 assert(Number.isInteger(health.queue_record_count)&&health.queue_record_count>=0&&health.queue_record_count<=128);
 assert(health.queue_record_count===0?health.queue_oldest_age_ms===null:Number.isInteger(health.queue_oldest_age_ms)&&health.queue_oldest_age_ms>=0);
 console.log('PASS integrated core batch and health through shared schema');
+}

@@ -8,7 +8,9 @@ export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTra
   const db=new Database(env,fetcher);
   const runV2=async()=>{
     await db.v2Rpc('maintenance',{});
-    await drainV2Notifications(v2NotificationQueue(db),notificationTransport??createV2TelegramTransport(env,fetcher));
+    const transport=notificationTransport??createV2TelegramTransport(env,fetcher);
+    if(env.V2_TELEGRAM_ENABLED==='1'&&!env.PREVIEW_FALLBACK_ORIGIN&&!transport)throw new Error('v2_telegram_configuration_invalid');
+    await drainV2Notifications(v2NotificationQueue(db),transport);
   };
   // Explicit cutover mode; only enable after the old deletion queue and
   // archive/rollback obligations have been reconciled. No fallback to an

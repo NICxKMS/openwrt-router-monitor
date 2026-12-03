@@ -31,6 +31,7 @@ static int child(const char *mode){
     msg="Out of memory: Killed process 42";
     assert(nv_log_parse_event(3,3,true,msg,strlen(msg),&e)==NV_LOG_SAFE);write_record(&e);
     write_record(&e); // duplicate
+    if(!strcmp(mode,"/exit"))return 0;
     for(;;)pause();
 }
 static void advance(struct uloop_timeout *t){
@@ -68,12 +69,19 @@ static void advance(struct uloop_timeout *t){
         case 5:
             if(r.active)break;
             assert(!r.ready&&!r.failed&&r.buffer.uncertain);
+            r.retry_at=now;r.flush_at=now+10000;
+            assert(nv_log_reader_tick(&r,&q,2,now,true,5,helper,"/exit"));
+            phase=6;break;
+        case 6:
+            if(r.active)break;
+            assert(r.buffer.count==2&&!r.failed);
             nv_log_reader_stop(&r);uloop_end();return;
         default:assert(false);
     }
     assert(!uloop_timeout_set(t,10));
 }
-static void timeout_cb(struct uloop_timeout *t){(void)t;nv_log_reader_stop(&r);uloop_end();}
+static bool timed_out;
+static void timeout_cb(struct uloop_timeout *t){(void)t;timed_out=true;nv_log_reader_stop(&r);uloop_end();}
 int main(int argc,char **argv){
     if(argc==3&&!strcmp(argv[1],"log-feed"))return child(argv[2]);
     assert(argc==2);
@@ -87,7 +95,7 @@ int main(int argc,char **argv){
     assert(nv_log_reader_tick(&r,&q,1,start,true,5,helper,"/feed")&&r.active);
     tick.cb=advance;watchdog.cb=timeout_cb;
     assert(!uloop_timeout_set(&tick,10)&&!uloop_timeout_set(&watchdog,5000));
-    assert(uloop_run()>=0&&phase==5&&!r.active);
+    assert(uloop_run()>=0&&!timed_out&&phase==6&&!r.active);
     if(watchdog.pending)uloop_timeout_cancel(&watchdog);
     if(tick.pending)uloop_timeout_cancel(&tick);
     uloop_done();nv_spool_close(&q);close(dir);

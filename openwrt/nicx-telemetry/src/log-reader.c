@@ -29,10 +29,15 @@ void nv_log_reader_stop(struct nv_log_reader *r){
     if(r->enabled||r->active)r->buffer.uncertain=true;
     r->enabled=false;stop_child(r);nv_log_discard(&r->buffer);
 }
+static void readable(struct uloop_fd *fd,unsigned events);
 static void finished(struct uloop_process *p,int status){
     (void)status;
     struct nv_log_reader *r=(struct nv_log_reader *)((char *)p - offsetof(struct nv_log_reader,process));
-    close_io(r);r->active=false;r->ready=false;r->buffer.uncertain=true;
+    r->active=false;
+    if(r->enabled&&r->io.fd>=0){
+        for(unsigned i=0;i<32&&r->io.fd>=0;i++)readable(&r->io,ULOOP_READ);
+    }
+    close_io(r);r->ready=false;r->buffer.uncertain=true;
     memset(&r->partial,0,sizeof r->partial);r->used=0;
     uint64_t now;if(!nv_boot_ms(&now)){r->failed=true;return;}
     r->retry_at=now+5000;
@@ -99,6 +104,7 @@ bool nv_log_reader_tick(struct nv_log_reader *r,struct nv_spool *q,uint64_t revi
         r->flush_at=now+5000;
     }
     if(!r->active&&now>=r->retry_at){
+        if(!nv_log_flush(&r->buffer,q,revision,now))return false;
         if(!launch(r,helper,bus,now)){r->buffer.uncertain=true;r->retry_at=now+5000;}
     }
     return !r->failed;

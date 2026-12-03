@@ -73,7 +73,7 @@ static struct role_result configured_query(struct ubus_context *ctx,const char *
     }
     return r;
 }
-bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_uplink_config *config,struct nv_links *out){
+bool nv_discover_scoped_links_timed(const char *socket_path,int netfd,const struct nv_uplink_config *config,const char *proof,const char *boot,struct nv_link_reply *out){
     if(!socket_path||socket_path[0]!='/'||strnlen(socket_path,108)>=108||!out||!nv_uplink_config_valid(config))return false;
     char paths[NV_LINK_MAX][sizeof "network.interface."+NV_LOGICAL_IFACE_BYTES];
     enum nv_role roles[NV_LINK_MAX];
@@ -92,7 +92,9 @@ bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_
     if(!ctx){
         struct nv_links unavailable={.uplinks=*config};
         if(!nv_boot_ms(&unavailable.source_ms))return false;
-        *out=unavailable;return true;
+        *out=(struct nv_link_reply){.links=unavailable};
+        if(proof&&boot)out->clock_valid=nv_clock_at(proof,boot,unavailable.source_ms,&out->clock);
+        return true;
     }
     struct role_result before[NV_LINK_MAX],after[NV_LINK_MAX];
     struct nv_link_selection selection[NV_LINK_MAX]={0};size_t selected=0;bool complete=true;
@@ -107,6 +109,10 @@ bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_
     struct nv_links result;
     bool ok=nv_capture_scoped_links(netfd,selection,selected,complete,config,&result);
     if(ok){
+        struct nv_link_reply captured={0};
+        // Capture bounded clock evidence now, before the possibly slow
+        // second ubus sweep. Do not move the counter observation time.
+        if(proof&&boot)captured.clock_valid=nv_clock_at(proof,boot,result.source_ms,&captured.clock);
         bool lan_unknown=false;
         for(size_t i=0;i<count;i++){
             after[i]=configured_query(ctx,paths[i],config->enabled&&roles[i]!=NV_LAN);
@@ -128,10 +134,19 @@ bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_
         // Keep the configured membership, but no observed accounting
         // rows when exclusion of an unknown LAN alias cannot be proven.
         if(lan_unknown){result.count=0;result.discovery_complete=false;}
-        *out=result;
+        captured.links=result;*out=captured;
     }
     ubus_free(ctx);
     return ok;
+}
+bool nv_discover_scoped_links(const char *socket_path,int netfd,const struct nv_uplink_config *config,struct nv_links *out){
+    struct nv_link_reply result;
+    if(!out||!nv_discover_scoped_links_timed(socket_path,netfd,config,NULL,NULL,&result))return false;
+    *out=result.links;return true;
+}
+bool nv_discover_links_timed(const char *socket_path,int netfd,const char *proof,const char *boot,struct nv_link_reply *out){
+    const struct nv_uplink_config legacy={0};
+    return nv_discover_scoped_links_timed(socket_path,netfd,&legacy,proof,boot,out);
 }
 bool nv_discover_links(const char *socket_path,int netfd,struct nv_links *out){
     const struct nv_uplink_config legacy={0};

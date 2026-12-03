@@ -41,7 +41,7 @@ Monitoring owns agent, LuCI, dashboard, API, database and monitoring release too
 
 ## Local working records
 
-Keep private planning, task allocation, progress logs, handoff notes and agent activity outside tracked Git content. Read and follow any local-only instructions when present. Do not force-add ignored working records or quote them in pull requests. Commit product documentation, source and tests only.
+Keep private planning, task allocation, progress logs, handoff notes and agent activity outside tracked Git content. Read and follow any local-only instructions when present. Do not force-add ignored working records or quote them in pull requests. Commit product documentation, source, tests, and tracked repository configuration and guidance; never commit private working records.
 
 ## Architecture and conventions
 - pnpm workspace; React/Vite dashboard, Hono Worker, shared Zod wire schema, PostgreSQL migrations, BusyBox ash agent and LuCI packages.

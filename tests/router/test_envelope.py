@@ -1509,6 +1509,9 @@ elif args[2]=='commit':
         import signal
         os.kill(os.getppid(),signal.SIGKILL)
         sys.exit(1)
+    if fault=='snapshot_on_commit':
+        snapshot=Path(os.environ['NICX_RPCD_SNAPSHOT_DIR'])/'nicx-telemetry'
+        snapshot.write_text(json.dumps(settings))
     settings.update(staged);config.write_text(json.dumps(settings))
     if fault=='kill_after_commit':
         import signal
@@ -1788,6 +1791,17 @@ print('200',end='')
         (self.state/'uci.json').write_text(json.dumps({**prior,'enabled':'1'}))
         self.assertEqual(self.rpc('bind_v2',confirmed),conflict)
         (self.state/'uci.json').write_text(json.dumps(prior))
+        # A disabled setting may still be the unconfirmed result of an
+        # rpcd apply. Its predecessor snapshot must fence replacement.
+        snapshots=self.state/'snapshot-files';snapshots.mkdir()
+        self.env['NICX_RPCD_SNAPSHOT_DIR']=str(snapshots)
+        snapshot=snapshots/'nicx-telemetry';snapshot.write_text('fixture predecessor enabled=1')
+        original_token=(config/'token').read_bytes()
+        self.assertEqual(self.rpc('bind_v2',confirmed),conflict)
+        self.assertEqual((config/'token').read_bytes(),original_token)
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        snapshot.unlink()
         self.assertFalse((self.state/'check-called').exists())
         self.env['NICX_DENY_BIND']='1'
         self.assertEqual(self.rpc('bind_v2',confirmed),{'ok':False,'error':'v2_binding_verification_failed'})
@@ -1800,6 +1814,47 @@ print('200',end='')
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         self.assertEqual((config/'token').read_text().splitlines(),[token,endpoint,new])
         self.assertEqual(self.rpc('recover_v2',{}),conflict)
+        # A rollback snapshot that appears during commit must also fence
+        # retirement. Recovery may continue only after the snapshot clears.
+        self.env['NICX_UCI_FAULT']='snapshot_on_commit'
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),
+                         {'ok':False,'error':'v2_binding_recovery_required'})
+        self.env.pop('NICX_UCI_FAULT')
+        self.assertEqual(json.loads((self.state/'uci.json').read_text())['device_id'],new)
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertEqual((config/'token').read_text().splitlines(),[token,endpoint,new])
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),conflict)
+        # Simulate rpcd restoring its predecessor config before clearing the
+        # snapshot. The retained successor credential permits explicit retry.
+        (self.state/'uci.json').write_text(snapshot.read_text())
+        snapshot.unlink()
+        self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
+        # Model the completion of a queued rpcd apply at the synchronous
+        # read barrier; retirement must wait for the backend to settle.
+        self.write_tool('ubus', '''#!/usr/bin/env python3
+import json,os,sys
+from pathlib import Path
+root=Path(os.environ['NICX_STATE'])
+settings=json.loads((root/'uci.json').read_text())
+assert sys.argv[1:6]==['-t','2','call','uci','get']
+assert json.loads(sys.argv[6])==dict(config='nicx-telemetry',section='main',option='device_id')
+if os.environ.get('NICX_TEST_RPCD_BUSY')=='1' and settings['device_id']=='11111111-1111-4111-8111-111111111111':
+    (root/'snapshot-files/nicx-telemetry').write_text((root/'prior-config').read_text())
+if os.environ.get('NICX_TEST_RPCD_BUSY')=='fail':
+    sys.exit(1)
+print(json.dumps({'value':settings['device_id']}))
+''')
+        (self.state/'prior-config').write_text(json.dumps(prior))
+        self.env['NICX_TEST_RPCD_BUSY']='fail'
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),conflict)
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.env['NICX_TEST_RPCD_BUSY']='1'
+        self.assertEqual(self.rpc('recover_v2',{'replace_device_id':old}),
+                         {'ok':False,'error':'v2_binding_recovery_required'})
+        self.env.pop('NICX_TEST_RPCD_BUSY')
+        self.assertEqual(pending.read_bytes(),b'old immutable batch')
+        self.assertTrue(snapshot.exists())
+        (self.state/'uci.json').write_text(snapshot.read_text());snapshot.unlink()
         # A killed recovery after committing config, before retiring scope,
         # must preserve predecessor bytes and remain explicitly recoverable.
         self.env['NICX_UCI_FAULT']='kill_after_commit'
@@ -1869,29 +1924,46 @@ a=sys.argv[1:]
 Path(a[a.index('--output')+1]).write_text(json.dumps({'ok':True,'protocol_version':2}))
 print('200',end='')
 """)
-        # The preflight and verification see no active journal. Simulate
-        # the old daemon publishing its bound state while UCI is staged.
-        uci=self.bin/'uci'
-        text=uci.read_text()
-        mark="    staged[key]=value;delta.write_text(json.dumps(staged))"
-        assert text.count(mark)==1
-        uci.write_text(text.replace(mark,mark+"""
-    if key=='protocol_version':
+        # A real fixture process owns the agent lock and only publishes
+        # its competing journal in response to the service stop request.
+        agent_code = r"""
+import fcntl,json,os,signal
+from pathlib import Path
+root=Path(os.environ['NICX_STATE'])
+with (root/'agent.lock').open('a') as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    def stop(*_):
+        settings=json.loads((root/'uci.json').read_text())
         ns=root/'native-v2';ns.mkdir(mode=0o700)
         active=ns/'active';active.mkdir(mode=0o700)
         boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         manifest=active/'scope'
-        manifest.write_text('nicx-native-v2\\n'+settings['endpoint']+'\\n'+settings['device_id']+'\\n'+boot+'\\n33333333-3333-3333-3333-333333333333\\n')
+        manifest.write_text('nicx-native-v2\n'+settings['endpoint']+'\n'+settings['device_id']+'\n'+boot+'\n33333333-3333-3333-3333-333333333333\n')
         manifest.chmod(0o600)
         spool=active/'spool';spool.mkdir(mode=0o700)
         (spool/'pending-body').write_bytes(b'old producer bytes')
-"""))
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM,stop)
+    (root/'fake-agent-pid').write_text(str(os.getpid()))
+    while True:signal.pause()
+"""
+        agent=subprocess.Popen(['python3','-c',agent_code],env=self.env)
+        def cleanup():
+            if agent.poll() is None:agent.kill()
+            agent.wait(timeout=5)
+        self.addCleanup(cleanup)
+        deadline=time.monotonic()+5
+        while not (self.state/'fake-agent-pid').exists() and time.monotonic()<deadline:
+            time.sleep(.01)
+        self.assertIsNone(agent.poll())
+        self.assertTrue((self.state/'fake-agent-pid').exists())
         result=self.rpc('bind_v2',{'endpoint':payload['endpoint'],'device_id':device,'token':token})
         self.assertEqual(result,{'ok':False,'error':'v2_active_scope_conflict'})
         self.assertEqual((config/'token').read_text(),'a'*64+'\n')
         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
         self.assertEqual((self.state/'native-v2/active/spool/pending-body').read_bytes(),b'old producer bytes')
-        self.assertEqual((self.state/'service-calls').read_text().splitlines(),['start'])
+        self.assertEqual(agent.wait(timeout=5),0)
+        self.assertEqual((self.state/'service-calls').read_text().splitlines(),['stop','start'])
         self.assertEqual(list(config.glob('token.*')),[])
 
     def test_v2_binding_sigkill_before_publish_and_on_both_sides_of_config_commit(self):

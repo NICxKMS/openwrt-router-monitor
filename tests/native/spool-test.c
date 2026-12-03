@@ -12,6 +12,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <signal.h>
+#include <dirent.h>
+#include <errno.h>
+static bool fail_scan;
+struct dirent *__real_readdir(DIR *d);
+struct dirent *__wrap_readdir(DIR *d){if(fail_scan){errno=EIO;return NULL;}return __real_readdir(d);}
 
 static const char device[]="12345678-1234-4123-8123-123456789abc";
 static const char boot[]="11111111-1111-4111-8111-111111111111";
@@ -112,7 +117,15 @@ int main(void){
     // Verify a corrupt unpinned item cannot publish a partially streamed body.
     // Existing pending bytes must remain readable under full queue pressure.
     assert(nv_spool_audit(&q)&&nv_spool_read_pending(&q,again,sizeof again,&alen));
-    assert(memory(&q,4+pages+9,140000,180000)==NV_SPOOL_STORED);
+    uint64_t replacement=4+pages+9;
+    size_t old_count=q.state.count;uint32_t old_loss=q.state.loss[1][NV_EVICTED];
+    assert(!mkdirat(d,"spool-state.new",0700));
+    assert(memory(&q,replacement,140000,180000)==NV_SPOOL_ERROR);
+    assert(q.state.count==old_count&&q.state.loss[1][NV_EVICTED]==old_loss);
+    assert(!unlinkat(d,"spool-state.new",AT_REMOVEDIR));
+    nv_spool_close(&q);assert(nv_spool_open(&q,d,device,boot,producer,false));
+    assert(q.state.count==old_count&&q.state.loss[1][NV_EVICTED]==old_loss);
+    assert(memory(&q,replacement,140000,180000)==NV_SPOOL_STORED);
     assert(q.state.loss[1][NV_EVICTED]==11&&q.state.item[0].pinned);
     // Interrupted event reservation cannot be reused.
     uint64_t first;assert(nv_spool_reserve_event(&q,19,&first)&&first==1);
@@ -155,6 +168,11 @@ int main(void){
     assert(q.state.count==retained&&!q.state.pending);
     // Explicitly reject new producer creation on nonempty state.
     nv_spool_close(&q);assert(!nv_spool_open(&q,d,device,boot,producer,true));
+    // A failed directory scan is not proof of an empty namespace.
+    struct stat old_index,new_index;assert(!fstatat(d,"spool-state",&old_index,0));
+    fail_scan=true;assert(!nv_spool_open(&q,d,device,boot,producer,true));fail_scan=false;
+    assert(!fstatat(d,"spool-state",&new_index,0)&&old_index.st_ino==new_index.st_ino);
+    assert(nv_spool_open(&q,d,device,boot,producer,false)&&q.state.count==pages-1);nv_spool_close(&q);
     // Corruption fails closed instead of deleting retained data.
     int fd=openat(d,"spool-state",O_RDWR|O_CLOEXEC);assert(fd>=0);
     unsigned char byte;assert(pread(fd,&byte,1,100)==1);byte^=1;assert(pwrite(fd,&byte,1,100)==1&&!close(fd));

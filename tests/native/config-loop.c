@@ -45,7 +45,7 @@ int main(int argc,char **argv) {
     struct nv_metadata metadata;
     assert(nv_load_metadata(argv[1],&metadata)&&!strcmp(metadata.zone,"Asia/Kolkata"));
     assert(metadata.sqm_status==NV_SQM_OBSERVED&&metadata.total==14&&metadata.count==12);
-    assert(!strcmp(metadata.queues[0].section,"wan")&&!strcmp(metadata.queues[0].interface,"eth0"));
+    assert(!strcmp(metadata.queues[0].section,"wan")&&!strcmp(metadata.queues[0].interface,"wan.100.200.300"));
     assert(metadata.queues[0].enabled==1&&metadata.queues[0].ingress_kbps==30000&&metadata.queues[0].egress_kbps==0);
     assert(!strcmp(metadata.queues[1].section,"@queue[1]")&&!metadata.queues[1].interface[0]);
     assert(metadata.queues[1].enabled==-1&&metadata.queues[1].ingress_kbps==-1&&metadata.queues[1].egress_kbps==-1);

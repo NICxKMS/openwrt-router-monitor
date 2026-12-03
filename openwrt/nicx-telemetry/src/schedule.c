@@ -100,7 +100,10 @@ bool nv_tick(struct nv_schedule *s,uint64_t now,bool busy,struct nv_tick *out) {
     uint64_t due=last>=s->next_ordinal?last-s->next_ordinal+1:0;
     if (due) {
         s->next_ordinal=last+1;
-        if (!busy) { out->collect_at=slot_at(&s->policy,last); s->last_attempt=now; }
+        // A busy tick consumes its due slots; nv_closed is the distinct
+        // slow-lane operation that leaves the current slot eligible.
+        s->last_attempt=now;
+        if (!busy) out->collect_at=slot_at(&s->policy,last);
         out->skipped=due-(busy?0:1);
     }
     uint64_t w=now/span(&s->policy);

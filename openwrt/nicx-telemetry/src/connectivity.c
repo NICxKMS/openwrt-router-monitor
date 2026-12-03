@@ -40,23 +40,24 @@ static bool hex(const char *s,size_t n,uint32_t *out){
     }
     *out=v;return true;
 }
-bool nv_gateway_parse(const char *text,size_t len,char ip[16]){
-    if(!text||!len||len>16384||memchr(text,0,len)||!ip)return false;
+bool nv_gateway_parse(const char *text,size_t len,char ip[16],char iface[16]){
+    if(!text||!len||len>16384||memchr(text,0,len)||!ip||!iface)return false;
     const char *end=text+len,*line=memchr(text,'\n',len);
     if(!line||!memmem(text,(size_t)(line-text),"Gateway",7))return false;
     line++;uint64_t best=UINT64_MAX;uint32_t gateway=0;unsigned rows=0;
     while(line<end){
         const char *e=memchr(line,'\n',(size_t)(end-line));if(!e||++rows>256)return false;
-        const char *p=line,*s;size_t n;uint32_t dest=0,gw=0,flags=0,mask=0;uint64_t metric=0;
+        const char *p=line,*s;size_t n;uint32_t dest=0,gw=0,flags=0,mask=0;uint64_t metric=0;char name[16]={0};
         for(unsigned i=0;i<=7;i++){
             if(!word(&p,e,&s,&n))return false;
+            if(i==0){if(!n||n>=sizeof name)return false;memcpy(name,s,n);}
             if(i==1&&!hex(s,n,&dest))return false;
             if(i==2&&!hex(s,n,&gw))return false;
             if(i==3&&!hex(s,n,&flags))return false;
             if(i==6&&!nv_decimal_u64(s,n,&metric))return false;
             if(i==7&&!hex(s,n,&mask))return false;
         }
-        if(!dest&&!mask&&(flags&3u)==3u&&gw&&metric<best){best=metric;gateway=gw;}
+        if(!dest&&!mask&&(flags&3u)==3u&&gw&&metric<best){best=metric;gateway=gw;memcpy(iface,name,sizeof name);}
         line=e+1;
     }
     if(!gateway)return false;
@@ -183,7 +184,7 @@ static bool random_bytes(void *p,size_t n){
     while(n){ssize_t z=getrandom(s,n,GRND_NONBLOCK);if(z<0&&errno==EINTR)continue;if(z<=0)return false;s+=z;n-=(size_t)z;}
     return true;
 }
-static int open_connected(const char *ip,bool dns){
+static int open_connected(const char *ip,bool dns,const char *iface){
     struct sockaddr_storage sa={0};socklen_t len;int family;
     struct sockaddr_in *a=(struct sockaddr_in *)(void *)&sa;
     struct sockaddr_in6 *b=(struct sockaddr_in6 *)(void *)&sa;
@@ -193,7 +194,7 @@ static int open_connected(const char *ip,bool dns){
     int proto=dns?IPPROTO_UDP:family==AF_INET?IPPROTO_ICMP:IPPROTO_ICMPV6;
     int fd=socket(family,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,proto);
     if(fd<0)return -1;
-    if(connect(fd,(struct sockaddr *)&sa,len)){close(fd);return -1;}
+    if((iface&&(!*iface||setsockopt(fd,SOL_SOCKET,SO_BINDTODEVICE,iface,(socklen_t)(strlen(iface)+1))))||connect(fd,(struct sockaddr *)&sa,len)){close(fd);return -1;}
     return fd;
 }
 struct run {
@@ -237,20 +238,20 @@ bool nv_capture_connectivity(const struct nv_probe_config *config,int netfd,cons
     if(!out||!nv_probe_config_valid(config))return false;
     memset(out,0,sizeof *out);out->disabled=!config->enabled;
     if(out->disabled)return nv_boot_ms(&out->source_ms);
-    char gateway[16]={0},dns[46]={0},text[16384];size_t n;
-    if(nv_read_at(netfd,"route",text,sizeof text,&n))(void)nv_gateway_parse(text,n,gateway);
+    char gateway[16]={0},iface[16]={0},dns[46]={0},text[16384];size_t n;
+    if(nv_read_at(netfd,"route",text,sizeof text,&n))(void)nv_gateway_parse(text,n,gateway,iface);
     (void)resolver(resolv,dns);
     const char *targets[]={config->ipv4,config->ipv6,gateway};
     struct run runs[3]={0};
     struct pollfd fds[4]={0};
     for(unsigned i=0;i<3;i++){
         runs[i].fd=-1;runs[i].ipv6=i==1;
-        if(targets[i][0]&&random_bytes(runs[i].cookie,sizeof runs[i].cookie))runs[i].fd=open_connected(targets[i],false);
+        if(targets[i][0]&&random_bytes(runs[i].cookie,sizeof runs[i].cookie))runs[i].fd=open_connected(targets[i],false,i==2?iface:NULL);
         fds[i]=(struct pollfd){.fd=runs[i].fd,.events=POLLIN};
     }
     uint16_t id=0;int dfd=-1;bool dns_sent=false;
     enum nv_dns_result dr=NV_DNS_IGNORE;
-    if(dns[0]&&random_bytes(&id,sizeof id))dfd=open_connected(dns,true);
+    if(dns[0]&&random_bytes(&id,sizeof id))dfd=open_connected(dns,true,NULL);
     fds[3]=(struct pollfd){.fd=dfd,.events=POLLIN};
     uint64_t start,now;bool ok=time_us(&start);uint64_t dns_time=0;
     if(ok){
@@ -264,8 +265,8 @@ bool nv_capture_connectivity(const struct nv_probe_config *config,int netfd,cons
         for(unsigned cycles=0;cycles<128;cycles++){
             if(!time_us(&now)||now<start){ok=false;break;}
             uint64_t elapsed=now-start;
-            if(!second&&elapsed>=1000000){for(unsigned i=0;i<3;i++)send_ping(&runs[i],now);second=true;}
             if(elapsed>=2500000){finished=true;break;}
+            if(!second&&elapsed>=1000000){for(unsigned i=0;i<3;i++)send_ping(&runs[i],now);second=true;}
             bool pending=dns_sent&&dr==NV_DNS_IGNORE;
             for(unsigned i=0;i<3;i++){
                 if(runs[i].bad||runs[i].got==3)fds[i].fd=-1;
@@ -291,7 +292,7 @@ bool nv_capture_connectivity(const struct nv_probe_config *config,int netfd,cons
         }
         // A flood of irrelevant replies must not turn a prematurely
         // exhausted iteration budget into a false reachability failure.
-        if(!finished){for(unsigned i=0;i<3;i++)runs[i].bad=true;dr=NV_DNS_UNKNOWN;}
+        if(!finished){for(unsigned i=0;i<3;i++)if(runs[i].got!=3)runs[i].bad=true;if(dr==NV_DNS_IGNORE)dr=NV_DNS_UNKNOWN;}
     }
     for(unsigned i=0;i<3;i++)if(runs[i].fd>=0)close(runs[i].fd);
     if(dfd>=0)close(dfd);

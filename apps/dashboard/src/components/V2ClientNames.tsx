@@ -2,6 +2,7 @@ import {useRef,useState,type ReactNode} from 'react';
 import {clientNamesSchema} from '@nicx/shared/v2/labels';
 import {db,ownerApi} from '../lib/client';
 import {actionError} from '../lib/async';
+import {useAction} from './Actions';
 import {useV2Query as useQuery} from '../lib/query';
 import {Button,Input,QueryState} from './ui/primitives';
 
@@ -13,16 +14,19 @@ export function useClientNames(device:string,refresh:number){
 }
 
 export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:string;disabled:boolean;onSaved:()=>void}){
- const [draft,setDraft]=useState(name),[editing,setEditing]=useState(false),[expected,setExpected]=useState(name),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const lock=useRef(false);
+ const [draft,setDraft]=useState(name),[editing,setEditing]=useState(false),[expected,setExpected]=useState(name),[error,setError]=useState('');
+ const action=useAction('v2-router-name:'+device),busy=action.pending;
  async function save(){
-  if(lock.current||disabled||!draft.trim()||draft.trim()===expected)return;
-  lock.current=true;setBusy(true);setError('');
-  try{
-   const reply=await ownerApi('/api/v2/devices/'+device+'/name',{expected,name:draft.trim()},'PATCH');
+  if(busy||disabled||!draft.trim()||draft.trim()===expected||expected!==name)return;
+  const outcome=await action.run({pending:'Saving router name…',success:'Router name confirmed.'},async({signal})=>{
+   setError('');
+   const reply=await ownerApi('/api/v2/devices/'+device+'/name',{expected,name:draft.trim()},'PATCH',signal);
    if(reply.device_id!==device||reply.name!==draft.trim())throw new Error('Router name change was not confirmed.');
-   setEditing(false);onSaved();
-  }catch(e){setError(actionError(e));onSaved();}finally{lock.current=false;setBusy(false);}
+  });
+  if(!outcome)return;
+  if(outcome.ok){setEditing(false);action.dismiss();}
+  else setError('Router name change was not confirmed.');
+  onSaved();
  }
  return <section aria-label="Router display name" className="stack">
   <h3>Router display name</h3><p>{name}</p>
@@ -32,7 +36,7 @@ export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:
    {expected!==name&&<p role="status">The displayed name changed since editing began. Cancel and reopen to review the latest name.</p>}
    <div role="group" aria-label="Router name actions"><Button type="submit" disabled={busy||disabled||!draft.trim()||draft.trim()===expected||expected!==name}>Save router name</Button><Button disabled={busy} onClick={()=>{setEditing(false);setError('');}}>Cancel rename</Button></div>
   </form>}
-  {error&&<p role="alert">{error}</p>}
+  {error&&<p role="alert">{error} {action.state?.status==='error'?action.state.message:''}</p>}
  </section>;
 }
 

@@ -7,8 +7,8 @@ bin=${1:?target discovery-test binary}
 shift
 mode=server
 if [[ $# -ne 0 ]];then
-  [[ $# == 2 ]] || exit 2
-  mode=stable-server
+  if [[ $# == 3 && $3 == --delayed-clock ]];then mode=slow-server;
+  elif [[ $# == 2 ]];then mode=stable-server;else exit 2;fi
 fi
 if [[ $(id -u) != 0 && ${NICX_FIXTURE_USERNS:-} != 1 ]]; then
   exec unshare -Ur env NICX_FIXTURE_USERNS=1 bash "$0" "$bin" "$@"
@@ -55,7 +55,9 @@ for i in $(seq 1 100);do [[ -S $t/bus ]] && break; sleep .02;done
 server=$!
 for i in $(seq 1 100);do [[ -f $t/ready ]] && break; sleep .02;done
 [[ -f $t/ready ]] || { cat "$t/server.log";exit 1; }
-if [[ $mode == stable-server ]]; then
+if [[ $mode == slow-server ]]; then
+  timeout 30 "${em[@]}" "$1" "$2" "$t/bus" "$t/net" --delayed-clock
+elif [[ $mode == stable-server ]]; then
   timeout 30 "${em[@]}" "$1" "$2" "$t/bus" "$t/net"
 else
   timeout 10 "${em[@]}" "$bin" client "$t/bus" "$t/net"

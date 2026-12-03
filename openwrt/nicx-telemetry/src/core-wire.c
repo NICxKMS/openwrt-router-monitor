@@ -193,7 +193,7 @@ static const char *role_name(enum nv_role r){
 // names conservatively at source; do not send them for Worker redaction.
 static bool publish_name(const char *s){
     if(!s||!*s||strlen(s)>15||strchr(s,':')||!strcmp(s,".")||!strcmp(s,".."))return false;
-    if(strcasestr(s,"sb_secret_"))return false;
+    if(strcasestr(s,"sb_secret_")||strstr(s,"eyJ"))return false;
     bool any_alpha=false;unsigned dots=0;
     for(;*s;s++){
         char c=*s;
@@ -557,8 +557,8 @@ static J *cgroup_json(struct builder *b,const struct nv_cgroups *c,const struct 
         str(b,row,"memory_state",states[r->state]);integer(b,row,"verified_instances",true,r->verified);
         integer(b,row,"memory_instances",true,r->memory_instances);
         if(topology)for(unsigned j=0;j<old->count;j++)if(!strcmp(r->name,old->row[j].name)){p=&old->row[j];break;}
-        bool valid=p&&p->dev==r->dev&&p->ino==r->ino&&(p->present&r->present&1)&&r->v[0]>=p->v[0]&&r->source_ms>p->source_ms&&r->source_ms-p->source_ms<=7200000;
-        double elapsed=valid?(double)(r->source_ms-p->source_ms)/1000:0;
+        bool valid=p&&p->dev==r->dev&&p->ino==r->ino&&(p->present&r->present&1)&&r->v[0]>=p->v[0]&&r->cpu_ms>p->cpu_ms&&r->cpu_ms-p->cpu_ms<=7200000;
+        double elapsed=valid?(double)(r->cpu_ms-p->cpu_ms)/1000:0;
         double core=valid?(double)(r->v[0]-p->v[0])/elapsed/10000:0;
         valid=valid&&core<=100.0*c->cores;
         num(b,row,"window_s",valid,elapsed);num(b,row,"core_equivalent_pct",valid,core);
@@ -577,7 +577,7 @@ static enum wire_result memory_detail(const struct nv_meta *meta,const struct nv
         integer(&b,a,"observed",true,m->observed);integer(&b,a,"scanned",true,m->count);
         integer(&b,a,"pss_measured",true,s->measured);integer(&b,a,"omitted",true,m->observed-m->count);
         integer(&b,a,"rss_kb",true,s->rss);integer(&b,a,"measured_pss_kb",s->measured!=0,s->pss);
-        uint64_t shown_rss=0,shown_pss=0;unsigned shown_count=0,member_count=0;
+        uint64_t shown_rss=0,shown_pss=0;unsigned shown_count=0,shown_measured=0,member_count=0;
         for(size_t i=0;i<s->group_count;i++)s->group[i].shown=false;
         for(unsigned k=0;k<groups;k++){
             size_t best=s->group_count;
@@ -598,11 +598,11 @@ static enum wire_result memory_detail(const struct nv_meta *meta,const struct nv
                 append(&b,list,task_mem_json(&b,&m->row[i],false));n++;member_count++;
             }
             field(&b,row,"members",list,true);append(&b,g,row);
-            shown_count+=v->count;shown_rss+=v->rss;shown_pss+=v->pss;
+            shown_count+=v->count;shown_measured+=v->measured;shown_rss+=v->rss;shown_pss+=v->pss;
         }
         integer(&b,d,"process_group_omitted_count",true,m->count-shown_count);
         integer(&b,d,"process_group_omitted_rss_kb",true,s->rss-shown_rss);
-        integer(&b,d,"process_group_omitted_pss_kb",s->measured!=0,s->pss-shown_pss);
+        integer(&b,d,"process_group_omitted_pss_kb",shown_count==m->count?s->measured!=0:s->measured>shown_measured,s->pss-shown_pss);
         bool seen[NV_MEM_TASKS]={0};
         for(unsigned k=0;k<tasks;k++){
             size_t best=m->count;
@@ -642,7 +642,7 @@ bool nv_wire_task_memory(const struct nv_meta *meta,const struct nv_memory_reply
 
 static enum wire_result routing_detail(const struct nv_meta *m,const struct nv_routing *r,bool links,char *out,size_t cap,size_t *len){
     struct builder b={.ok=true};
-    J *o=base(&b,13,m,false,0,r->route_ok||r->link_ok?"partial":"unavailable",true),*d=object(&b),*routes=object(&b),*rows=array(&b);
+    J *o=base(&b,13,m,false,0,r->route_ok||(links&&r->link_ok)?"partial":"unavailable",true),*d=object(&b),*routes=object(&b),*rows=array(&b);
     str(&b,routes,"status",r->route_ok?"observed":"query_failed");
     integer(&b,routes,"total_interfaces",true,r->total);
     static const char *const flags[]={"up","pending","available","default_ipv4","default_ipv6"};
@@ -971,7 +971,8 @@ static enum wire_result hardware_detail(const struct nv_meta *m,const struct nv_
             field(&b,d,"memory",kernel_memory(&b,&h->memory,full),true);
             if(!full)str(&b,d,"kernel_detail_omitted","combined_byte_budget");
         }
-        num(&b,d,"diagnostic_uptime_s",true,(double)(h->memory_ms?h->memory_ms:h->source_ms)/1000);
+        num(&b,d,"diagnostic_uptime_s",true,(double)h->source_ms/1000);
+        if(h->memory.captured)num(&b,d,"memory_uptime_s",true,(double)(h->memory_ms?h->memory_ms:h->source_ms)/1000);
     }else str(&b,d,"kernel_detail_omitted","combined_byte_budget");
     field(&b,o,"detail",d,true);
     return finish(&b,o,15,out,cap,len);
@@ -1040,6 +1041,7 @@ static enum wire_result qdisc_detail(unsigned code,const struct nv_meta *m,const
         J *a=observed?array(&b):NULL;
         if(observed)for(unsigned i=0;i<q->count;i++)append(&b,a,qdisc_row(&b,&q->row[i]));
         field(&b,d,"qdiscs",a,observed);str(&b,d,"qdisc_status",status[oversize?NV_QDISC_OVERSIZE:q->status]);
+        if(observed)field(&b,d,"qdisc_incomplete",json_object_new_boolean(q->incomplete),true);
         num(&b,d,"qdisc_uptime_s",true,(double)q->source_ms/1000);
     }else{
         J *t=NULL;
@@ -1147,6 +1149,10 @@ static enum wire_result wifi_wire(const struct nv_meta *m,const struct nv_wifi *
             if(r->width)integer(&b,row,"width_mhz",true,r->width);
             if(r->stations_available){
                 integer(&b,row,"stations",true,r->stations);integer(&b,row,"signal_samples",true,r->signal_samples);
+                // Derive completeness from the emitted rows, not just the
+                // capture cap: missing privacy salt and byte-budget retry
+                // also omit client details without invalidating totals.
+                field(&b,row,"clients_complete",json_object_new_boolean((clients?r->clients:0)==r->stations),true);
                 if(r->signal_samples)num(&b,row,"signal_avg_dbm",true,(double)r->signal_sum/r->signal_samples);
             }
             if(clients)for(unsigned j=0;j<r->clients;j++){

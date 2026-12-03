@@ -38,5 +38,8 @@ bool nv_wifi_reservation_id(const char salt[65],const char *node,char id[29]);
 bool nv_wifi_provision_salt(const char *directory);
 bool nv_wifi_load_salt(const char *directory,char salt[65]);
 bool nv_wifi_parse_station(const void *attrs,size_t len,uint32_t index,const char salt[65],struct nv_wifi_station *out,unsigned char mac[6]);
+bool nv_wifi_parse_interface(const void *attrs,size_t len,struct nv_wifi *out);
+bool nv_wifi_parse_country(const void *attrs,size_t len,char country[3]);
+bool nv_wifi_survey_matches(const struct nv_wifi_radio *r);
 bool nv_capture_wifi(const char *directory,struct nv_wifi *out);
 #endif

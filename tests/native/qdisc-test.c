@@ -52,13 +52,23 @@ int main(void){
     assert(q.row[0].tin_count==3&&q.row[0].value[NV_Q_BANDWIDTH].value==30000000&&q.row[0].rate==NV_RATE_AUTORATE);
     struct nv_qdisc_row tmp;
     assert(nv_qdisc_parse(b.data,b.n-1,"ifb4wan",0x10000,TC_H_ROOT,&tmp)==NV_QPARSE_INVALID);
-    assert(nv_qdisc_parse(b.data,b.n,"192.0.2.1",0x10000,TC_H_ROOT,&tmp)==NV_QPARSE_INVALID);
+    assert(nv_qdisc_parse(b.data,b.n,"192.0.2.1",0x10000,TC_H_ROOT,&tmp)==NV_QPARSE_OMITTED);
+    struct buffer missing={0};attr(&missing,TCA_KIND,"cake",5);
+    size_t empty=attr(&missing,TCA_STATS2,NULL,0);end(&missing,empty);
+    assert(nv_qdisc_parse(missing.data,missing.n,"",0x10000,TC_H_ROOT,&tmp)==NV_QPARSE_INVALID);
     b=(struct buffer){0};attr(&b,TCA_KIND,"fq_codel",9);
     stats=attr(&b,TCA_STATS2,NULL,0);basics(&b);
     struct tc_fq_codel_xstats x={.type=TCA_FQ_CODEL_XSTATS_QDISC,.qdisc_stats={.ecn_mark=9}};
     attr(&b,TCA_STATS_APP,&x,sizeof x);end(&b,stats);
     assert(nv_qdisc_parse(b.data,b.n,"eth0",0,0x10001,&q.row[1])==NV_QPARSE_ROW);
-    q.status=NV_QDISC_OBSERVED;q.source_ms=1000;q.count=2;q.tin_total=q.tin_count=1;q.tin[0]=q.row[0];
+    struct nv_qdiscs capped={0};
+    for(unsigned i=0;i<NV_QDISC_MAX+1;i++){
+        assert(nv_qdisc_parse(b.data,b.n,"eth0",(i+1)<<16,TC_H_ROOT,&tmp)==NV_QPARSE_ROW);
+        assert(nv_qdisc_collect_row(&capped,&tmp));
+        assert(capped.count==(i<NV_QDISC_MAX?i+1:NV_QDISC_MAX));
+        assert(capped.incomplete==(i==NV_QDISC_MAX));
+    }
+    q.status=NV_QDISC_OBSERVED;q.source_ms=1000;q.count=2;q.incomplete=true;q.tin_total=q.tin_count=1;q.tin[0]=q.row[0];
     emit(8,16385);emit(9,16385);emit(8,300);
     q.count=q.tin_count=q.tin_total=0;emit(8,16385);emit(9,16385);
     q.status=NV_QDISC_FAILED;emit(8,16385);emit(9,16385);

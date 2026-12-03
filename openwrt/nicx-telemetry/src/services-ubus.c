@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "services.h"
 #include "clock.h"
+#include "bounded-ubus.h"
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <string.h>
@@ -27,7 +28,7 @@ static struct blob_attr *find(struct blob_attr *table,const char *name,bool *ok)
 static bool running(struct blob_attr *service,enum nv_service_flag *out){
     bool ok=true;struct blob_attr *instances=find(service,"instances",&ok);
     if(!ok)return false;
-    if(!instances)return true;
+    if(!instances){*out=NV_SERVICE_STOPPED;return true;}
     if(blobmsg_type(instances)!=BLOBMSG_TYPE_TABLE)return false;
     struct walk w=inside(instances);struct blob_attr *p;
     bool any=false,all=true,stopped=false;
@@ -41,7 +42,7 @@ static bool running(struct blob_attr *service,enum nv_service_flag *out){
         any|=blobmsg_get_bool(v);stopped|=!blobmsg_get_bool(v);
     }
     if(w.bad)return false;
-    *out=any?NV_SERVICE_RUNNING:all&&stopped?NV_SERVICE_STOPPED:NV_SERVICE_UNKNOWN;
+    *out=any?NV_SERVICE_RUNNING:all&&(stopped||!n)?NV_SERVICE_STOPPED:NV_SERVICE_UNKNOWN;
     return true;
 }
 struct response{struct nv_services *out;bool seen,ok;};
@@ -76,6 +77,18 @@ static void receive(struct ubus_request *req,int type,struct blob_attr *msg){
     for(unsigned i=0;i<9;i++)if(!(seen&(1u<<i))&&r->out->flag[i]!=NV_SERVICE_MISSING)r->out->flag[i]=NV_SERVICE_STOPPED;
     r->ok=true;
 }
+static bool bus_query(const char *socket,void *value){
+    struct nv_services *out=value;
+    struct ubus_context *ctx=ubus_connect(socket);
+    if(!ctx)return false;
+    uint32_t id;
+    if(!ubus_lookup_id(ctx,"service",&id)){
+        struct blob_buf b={0};blob_buf_init(&b,0);struct response r={.out=out};
+        out->query_ok=b.head&&!ubus_invoke(ctx,id,"list",b.head,receive,&r,1500)&&r.seen&&r.ok;
+        blob_buf_free(&b);
+    }
+    ubus_free(ctx);return out->query_ok;
+}
 bool nv_capture_services(const char *socket,int initfd,struct nv_services *out){
     if(!out)return false;
     memset(out,0,sizeof *out);
@@ -83,18 +96,8 @@ bool nv_capture_services(const char *socket,int initfd,struct nv_services *out){
         struct stat st;
         if(initfd<0||(!fstatat(initfd,nv_service_name(i),&st,0)&&S_ISREG(st.st_mode)&&(st.st_mode&0111)))out->flag[i]=NV_SERVICE_UNKNOWN;
     }
-    if(socket&&socket[0]=='/'&&strnlen(socket,108)<108){
-        struct ubus_context *ctx=ubus_connect(socket);
-        if(ctx){
-            uint32_t id;
-            if(!ubus_lookup_id(ctx,"service",&id)){
-                struct blob_buf b={0};blob_buf_init(&b,0);struct response r={.out=out};
-                out->query_ok=b.head&&!ubus_invoke(ctx,id,"list",b.head,receive,&r,1500)&&r.seen&&r.ok;
-                blob_buf_free(&b);
-            }
-            ubus_free(ctx);
-        }
-    }
+    if(socket&&socket[0]=='/'&&strnlen(socket,108)<108)
+        out->query_ok=nv_bounded_ubus(socket,out,sizeof *out,bus_query);
     if(!out->query_ok){
         for(unsigned i=0;i<9;i++)if(out->flag[i]!=NV_SERVICE_MISSING)out->flag[i]=NV_SERVICE_UNKNOWN;
         out->adblock=NV_ADBLOCK_UNAVAILABLE;

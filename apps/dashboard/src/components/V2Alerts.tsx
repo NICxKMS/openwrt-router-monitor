@@ -1,5 +1,6 @@
 import {lazy,Suspense,useEffect,useRef,useState} from 'react';
 import {incidentView,quotaInvestigation,type ViewIntent} from '../lib/v2-view-intent';
+import {useAction} from './Actions';
 import {alertMetricSchema,alertRuleMetrics,alertRuleSchema,maxAlertRules,validIncidentContext,type AlertRule,type AlertRuleInput} from '@nicx/shared/v2/alerts';
 import {db,ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
@@ -38,18 +39,21 @@ function defaults(metric:AlertRule['metric'],rule_id:string):AlertRuleInput{
  const {threshold,operator,hysteresis}=metrics[metric];
  return {rule_id,metric,enabled:false,operator,threshold,hysteresis,duration_s:60,max_gap_s:120,cooldown_s:0};
 }
-export function RuleEditor({id,existing,close,onSaved}:{id:string;existing?:AlertRule;close:()=>void;onSaved:()=>void}){
- const [draft,setDraft]=useState<AlertRuleInput>(()=>existing?{rule_id:existing.rule_id,metric:existing.metric,enabled:existing.enabled,operator:existing.operator,threshold:existing.threshold,hysteresis:existing.hysteresis,duration_s:existing.duration_s,max_gap_s:existing.max_gap_s,cooldown_s:existing.cooldown_s}:defaults('cpu',crypto.randomUUID()));
- const [busy,setBusy]=useState(false),[error,setError]=useState(''),[uncertain,setUncertain]=useState(false);
- const guard=useRef(false),info=metrics[draft.metric],valid=alertRuleSchema.safeParse(draft);
+export function RuleEditor({id,existing,initial,close,onSaved,onUnconfirmed,onConfirmed}:{id:string;existing?:AlertRule;initial?:AlertRuleInput;close:()=>void;onSaved:()=>void;onUnconfirmed?:(draft:AlertRuleInput)=>void;onConfirmed?:()=>void}){
+ const [draft,setDraft]=useState<AlertRuleInput>(()=>initial??(existing?{rule_id:existing.rule_id,metric:existing.metric,enabled:existing.enabled,operator:existing.operator,threshold:existing.threshold,hysteresis:existing.hysteresis,duration_s:existing.duration_s,max_gap_s:existing.max_gap_s,cooldown_s:existing.cooldown_s}:defaults('cpu',crypto.randomUUID())));
+ const action=useAction('v2-rule:'+id+':'+draft.rule_id),busy=action.pending;
+ const [uncertain,setUncertain]=useState(!!initial);
+ const info=metrics[draft.metric],valid=alertRuleSchema.safeParse(draft);
  async function save(){
-  if(guard.current||!valid.success)return;
-  guard.current=true;setBusy(true);setError('');
-  try{
-   const result=await ownerApi('/api/v2/devices/'+id+'/alert-rule',valid.data,'PUT');
+  if(!valid.success)return;
+  const outcome=await action.run({pending:'Saving rule…',success:'Rule save confirmed.'},async({signal})=>{
+   const result=await ownerApi('/api/v2/devices/'+id+'/alert-rule',valid.data,'PUT',signal);
    if(result.ok!==true||result.rule_id!==draft.rule_id)throw Error('Rule save not confirmed. Refresh before another attempt.');
-   onSaved();close();
-  }catch(e){setError(actionError(e));setUncertain(true);onSaved();}finally{guard.current=false;setBusy(false);}
+  });
+  if(!outcome)return;
+  if(outcome.ok){action.dismiss();onConfirmed?.();onSaved();close();}
+  else{setUncertain(true);onUnconfirmed?.(valid.data);onSaved();}
+
  }
  return <form className="stack" aria-label={existing?'Edit threshold rule':'Create threshold rule'} onSubmit={e=>{e.preventDefault();void save();}}>
   <h3>{existing?'Edit '+info.name:'New threshold rule'}</h3>
@@ -60,7 +64,7 @@ export function RuleEditor({id,existing,close,onSaved}:{id:string;existing?:Aler
   <p className="small muted">Trigger is strict. Recovery is {draft.operator==='lt'?'at or above threshold + margin':'at or below threshold − margin'}. A missing or invalid measurement does not prove recovery.</p>
   {uncertain&&<p className="notice warn">Save not confirmed. Review the refreshed list before retrying this exact rule ID and unchanged settings; retry uses the same identity, not a new one.</p>}
   <div className="row"><Button type="submit" disabled={busy||!valid.success}>{uncertain?'Retry same rule':'Save rule'}</Button><Button type="button" disabled={busy} onClick={close}>Close editor</Button></div>
-  {error&&<p role="alert" className="notice danger">{error}</p>}
+  {action.state?.status==='error'&&<p role="alert" className="notice danger">{action.state.message}</p>}
  </form>;
 }
 function IncidentEvidence({a}:{a:Incident}){
@@ -76,10 +80,11 @@ function IncidentEvidence({a}:{a:Incident}){
 }
 export default function V2Alerts({id,refresh,onInvestigate,returnIncident}:{id:string;refresh:number;onInvestigate?:(view:ViewIntent,id:string)=>void;returnIncident?:string}){
  const [notificationsOpen,setNotificationsOpen]=useState(false),[rev,setRev]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState(''),[editor,setEditor]=useState<'new'|AlertRule|null>(null),[confirm,setConfirm]=useState<string|null>(null);
+ const [unconfirmed,setUnconfirmed]=useState<AlertRuleInput>();
  const guard=useRef(false);
  const reload=()=>setRev(v=>v+1);
  const rules=useQuery<AlertRule[]>(async signal=>{const r=await db2().from('alert_rules').select(ruleSelect).eq('device_id',id).order('metric').order('rule_id').limit(maxAlertRules+1).abortSignal(signal);return {data:r.error?null:readRules(r.data),error:r.error};},[id],[refresh,rev]);
- const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select(incidentSelect).eq('device_id',id).order('resolved_at',{ascending:true,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(100).abortSignal(signal);if(!r.error&&(!Array.isArray(r.data)||r.data.length>100||r.data.some(a=>!alertMetricSchema.safeParse(a.metric).success)))throw Error('Unexpected incident list');return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev],true);
+ const q=useQuery<Incident[]>(async signal=>{const r=await db2().from('alert_incidents').select(incidentSelect).eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(100).abortSignal(signal);if(!r.error&&(!Array.isArray(r.data)||r.data.length>100||r.data.some(a=>!alertMetricSchema.safeParse(a.metric).success)))throw Error('Unexpected incident list');return {data:r.data as Incident[]|null,error:r.error};},[id],[refresh,rev],true);
  const returned=useRef('');
  useEffect(()=>{
   if(!returnIncident||!q.data||returned.current===returnIncident)return;
@@ -98,8 +103,8 @@ export default function V2Alerts({id,refresh,onInvestigate,returnIncident}:{id:s
   <QueryState {...rules}><p>{rules.data?.length??0} of {maxAlertRules} rules</p>
    {rules.data?.map(r=><section key={r.rule_id} aria-label={"Rule "+r.rule_id} className="stack"><strong>{metrics[r.metric].name} · {r.enabled?'Enabled':'Disabled'}{r.default_rule?' · Default':''}</strong><p>{r.operator==='gt'?'Greater than':'Less than'} {r.threshold} {metrics[r.metric].unit} · {r.duration_s}s sustained · {r.hysteresis} {metrics[r.metric].unit} recovery margin · {r.max_gap_s}s max gap · {r.cooldown_s}s cooldown</p><p className="small muted">Rule ID: <code>{r.rule_id}</code></p><div className="row"><Button disabled={!!editor||!!busy||rules.refreshing||!!rules.refreshError} onClick={()=>{setConfirm(null);setEditor(r);}}>Edit rule</Button><Button disabled={!!editor||!!busy||rules.refreshing||!!rules.refreshError} onClick={()=>setConfirm(r.rule_id)}>Delete rule</Button></div>
     {confirm===r.rule_id&&<section className="notice warn" aria-label="Confirm rule deletion"><p>Delete this rule? Existing incident history remains; open incidents are closed.</p><Button variant="destructive" disabled={!!busy} onClick={()=>void mutate('/alert-rule/'+r.rule_id,'DELETE',r.rule_id)}>Confirm delete rule</Button><Button disabled={!!busy} onClick={()=>setConfirm(null)}>Cancel deletion</Button></section>}</section>)}
-   <Button disabled={!!editor||!!busy||rules.refreshing||!!rules.refreshError||!rules.data||rules.data.length>=maxAlertRules} onClick={()=>{setConfirm(null);setEditor('new');}}>Add threshold rule</Button>
+   <Button disabled={!!editor||!!busy||rules.refreshing||!!rules.refreshError||!rules.data||(!unconfirmed&&rules.data.length>=maxAlertRules)} onClick={()=>{setConfirm(null);setEditor('new');}}>Add threshold rule</Button>
   </QueryState>
-  {editor&&<RuleEditor key={editor==='new'?'new':editor.rule_id} id={id} existing={editor==='new'?undefined:editor} close={()=>setEditor(null)} onSaved={reload}/>}
+  {editor&&<RuleEditor key={editor==='new'?'new':editor.rule_id} id={id} existing={editor==='new'?undefined:editor} initial={editor==='new'?unconfirmed:undefined} close={()=>setEditor(null)} onUnconfirmed={editor==='new'?setUnconfirmed:undefined} onConfirmed={editor==='new'?()=>setUnconfirmed(undefined):undefined} onSaved={reload}/>}
  </Card><Card title="Notifications" description="Optional cloud notification queue; independent of local alert detection."><Button aria-expanded={notificationsOpen} onClick={()=>setNotificationsOpen(v=>!v)}>{notificationsOpen?'Hide notification settings':'Notification settings'}</Button>{notificationsOpen&&<Suspense fallback={<p role="status">Loading notification settings…</p>}><V2NotificationSettings key={id} id={id}/></Suspense>}</Card></div>;
 }

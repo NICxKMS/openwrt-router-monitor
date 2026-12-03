@@ -16,7 +16,7 @@ int main(void){
     struct nv_route_row extra={.name="wwan",.protocol=2,.priority=2,.present=16,.flags=16};
     assert(nv_route_insert(&r,&extra)&&nv_route_insert(&r,&wg)&&nv_route_insert(&r,&wan));
     assert(!nv_route_insert(&r,&wan)&&r.total==3);
-    const char dev[]="Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n eth0: 1 2 9007199254740993 4 5 6 7 8 9 10 11 12 13 14 18446744073709551615 16\n";
+    const char dev[]="Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n wan+backup: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n eth0: 1 2 9007199254740993 4 5 6 7 8 9 10 11 12 13 14 18446744073709551615 16\n";
     assert(nv_link_errors_parse(dev,sizeof dev-1,&r)&&r.link_total==1&&r.link_reported==1);
     assert(r.link[0].counts[0]==UINT64_C(9007199254740993)&&r.link[0].counts[7]==UINT64_MAX);
     r.link[0].ethernet=true;r.link[0].have_carrier=r.link[0].carrier=r.link[0].have_speed=true;r.link[0].speed=1000;r.link[0].duplex=1;

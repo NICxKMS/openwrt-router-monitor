@@ -2,7 +2,7 @@ import {useDisplayTime} from '../lib/v2-timezone';
 import {useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {useV2Query} from '../lib/query';
-import {actionError} from '../lib/async';
+import {useAction} from './Actions';
 import {Button,QueryState} from './ui/primitives';
 
 interface Status {
@@ -25,7 +25,8 @@ function parseStatus(value:unknown,id:string):Status {
 
 export default function V2NotificationSettings({id}:{id:string}){
  const when=useDisplayTime();
-  const [revision,setRevision]=useState(0),[busy,setBusy]=useState(false);
+  const [revision,setRevision]=useState(0);
+  const action=useAction("v2-notifications:"+id),busy=action.pending;
   const [confirmDisable,setConfirmDisable]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
   const path='/api/v2/devices/'+id+'/notifications';
   // Explicitly mounted by Alerts disclosure. No polling or cross-device
@@ -38,19 +39,21 @@ export default function V2NotificationSettings({id}:{id:string}){
   function refresh(){setConfirmDisable(false);setRevision(v=>v+1);}
   async function save(enabled:boolean){
     if(unavailable)return;
-    setBusy(true);setError('');setNotice('');
-    try{
-      const reply=parseStatus(await ownerApi(path,{enabled},'PUT'),id);
+    const outcome=await action.run({pending:'Saving notification preference…',success:'Notification preference confirmed.'},async({signal})=>{
+      setError('');setNotice('');
+      const reply=parseStatus(await ownerApi(path,{enabled},'PUT',signal),id);
       if(reply.enabled!==enabled)throw new Error('The current preference differs from the requested change.');
-      setNotice(enabled?'Queue opt-in confirmed.':'Queue opt-out confirmed.');
-    }catch(e){
-      setError('Change was not confirmed. Check the refreshed state before retrying. '+actionError(e));
-    }finally{setBusy(false);refresh();}
+      return reply;
+    });
+    if(!outcome)return;
+    if(outcome.ok){action.dismiss();setNotice(enabled?'Queue opt-in confirmed.':'Queue opt-out confirmed.');}
+    else setError('Change was not confirmed. Check the refreshed state before retrying.');
+    refresh();
   }
   return <section className="stack" aria-label="Notification delivery settings">
     <Button disabled={busy||q.loading||q.refreshing} onClick={refresh}>Refresh notification status</Button>
     {notice&&<p role="status">{notice}</p>}
-    {error&&<p role="alert" className="notice danger">{error}</p>}
+    {error&&<p role="alert" className="notice danger">{error} {action.state?.status==='error'?action.state.message:''}</p>}
     <QueryState {...q}>{status&&<>
       <p><strong>{status.enabled?'Notification queue enabled':'Notification queue disabled'}</strong></p>
       <p>{status.delivery_available?'Delivery transport available for this owner.':'Delivery unavailable: no V2 delivery transport is available for this device. Opt-in only queues eligible transitions; no messages will be sent.'}</p>

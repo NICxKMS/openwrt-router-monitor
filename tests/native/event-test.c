@@ -24,6 +24,8 @@ int main(void){
     assert(nv_log_parse_event(1,5,false,"a\0b",3,&e)==NV_LOG_INVALID);
     e=parse(1,5,false,"daemon[1]: peer 192.0.2.1 aa:bb:cc:dd:ee:ff aa-bb-cc-dd-ee-ff; fe80::1%eth0 private.example");
     assert(!strcmp(e.service,"daemon")&&!strstr(e.message,"192.0.2.1")&&!strstr(e.message,"aa:bb")&&!strstr(e.message,"aa-bb")&&!strstr(e.message,"fe80")&&!strstr(e.message,"private.example"));
+    e=parse(2,5,false,"daemon: lookup example.test. version 2.90.");
+    assert(!strstr(e.message,"example.test")&&strstr(e.message,"2.90."));
     e=parse(2,5,false,"daemon: access key abcdefghijklmnop");
     assert(!strcmp(e.message,"[credential-bearing log redacted]"));
     e=parse(3,5,false,"dnsmasq[7]: started, version 2.90 cachesize 1000");

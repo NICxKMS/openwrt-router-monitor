@@ -70,7 +70,8 @@ it('renders independent quota evidence without rounding or arbitrary source text
  const f=vi.fn<Fetcher>(async(_url,init)=>{
   const {text}=JSON.parse(String(init?.body));
   expect(text).toContain(scope);
-  expect(text).toContain('9007199254740993 bytes / 1000000000 bytes');
+  expect(text).toContain('Current quota evidence (at claim): 9007199254740993 bytes / 1000000000 bytes');
+  expect(text).toContain('Occurred: '+message.createdAt);
   return positive();
  });
  const t=createV2TelegramTransport(env,f)!;

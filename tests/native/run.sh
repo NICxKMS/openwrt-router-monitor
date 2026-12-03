@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../.."
 repo="$PWD"
 src="$repo/openwrt/nicx-telemetry/src"
 tests="$repo/tests/native"
+PYTHONOPTIMIZE=1 python3 "$tests/benchmark-feasibility-test.py"
 # Optional explicit private evidence directory for the local final gate.
 # Default/CI still removes all temporary compiler artifacts on exit.
 if [[ -n ${NICX_NATIVE_EVIDENCE_DIR:-} ]]; then
@@ -25,11 +26,14 @@ flags=(-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wfor
 san=(-fsanitize=address,undefined -fno-omit-frame-pointer -g -no-pie)
 cc=${CC:-gcc}
 source "$tests/host-compile.sh"
+fixture_clock=("$tests/fixture-clock.c" -Wl,--wrap=clock_gettime -Wl,--wrap=timerfd_settime)
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1
+host_cc "${flags[@]}" "${san[@]}" -DNV_FIXTURE_CLOCK_TEST -- "${fixture_clock[@]}" -o "$out/fixture-clock"
+"$out/fixture-clock"
 sh "$tests/procd-fixture.sh" "$repo/openwrt/nicx-telemetry/files/etc/init.d/nicx-telemetry"
 host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule"
-host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation"
+host_cc "${flags[@]}" "${san[@]}" -- "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -Wl,--wrap=clock_gettime -o "$out/foundation"
 "$out/foundation"
 host_cc "${flags[@]}" "${san[@]}" -- "$src/governor.c" "$tests/governor-test.c" -lm -o "$out/governor"
 "$out/governor"
@@ -101,13 +105,13 @@ host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${qdisc_sources[@]}" "$
 "$out/qdisc" > "$out/qdisc.jsonl"
 node --import tsx "$tests/qdisc-validate.mts" < "$out/qdisc.jsonl"
 wifi_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$src/wifi.c" "$tests/wifi-test.c")
-host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${wifi_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/wifi"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -DNDEBUG -- "${wifi_sources[@]}" "${json_libs[@]}" -lcrypto -lm -o "$out/wifi"
 "$out/wifi" > "$out/wifi.jsonl"
 node --import tsx "$tests/wifi-validate.mts" < "$out/wifi.jsonl"
 
 
 cgroup_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/cgroup-test.c")
-host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${cgroup_sources[@]}" "${json_libs[@]}" -lm -o "$out/cgroup"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${cgroup_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=nv_read_at -o "$out/cgroup"
 python3 "$tests/cgroup-fixture.py" "$out/cgroup" > "$out/cgroup.jsonl"
 node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup.jsonl"
 max_rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/max-rich-test.c")
@@ -119,7 +123,7 @@ host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -DNV_HOST_CRYPTO -- "${kern
 python3 "$tests/kernel-memory-fixture.py" "$oracle" "$out/kernel-memory" > "$out/kernel-memory.jsonl"
 node --import tsx "$tests/kernel-memory-validate.mts" < "$out/kernel-memory.jsonl"
 spool_sources=("$src/spool.c" "$src/pressure.c" "$src/readers.c" "$src/core.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/clock.c" "$src/schedule.c" "$tests/spool-test.c")
-host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${spool_sources[@]}" "${json_libs[@]}" -lm -o "$out/spool"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${spool_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=readdir -o "$out/spool"
 "$out/spool" > "$out/spool.json"
 node --import tsx "$tests/spool-validate.mts" < "$out/spool.json"
 event_sources=("${spool_sources[@]:0:${#spool_sources[@]}-1}" "$src/event.c" "$tests/event-test.c")
@@ -204,13 +208,13 @@ node --import tsx "$tests/inventory-validate.mts" < "$out/inventory.jsonl"
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -isystem "$NICX_HOST_UBOX_PREFIX/include" -- "${upload_sources[@]}" "${json_libs[@]}" "$NICX_HOST_UBOX_PREFIX/lib/libubox.a" -lm -o "$out/upload"
 bash "$tests/http-fixture.sh" host "$out/upload" "$out/http-helper" upload
 scope_sources=("$src/scope.c" "$src/credential.c" "$src/clock.c" "$src/core.c" "$src/spool.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$tests/scope-test.c")
-host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${scope_sources[@]}" "${json_libs[@]}" -lm -o "$out/scope"
+host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${scope_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=nv_boot_ms -o "$out/scope"
 "$out/scope"
 if [[ ${1:-} == --target ]]; then
   : "${NICX_TARGET_CC:?cross GCC required}" "${NICX_TARGET_DEV:?target development staging required}" "${NICX_QEMU:?emulator required}" "${NICX_TARGET_ROOT:?verified runtime root required}"
   hard=(-mcpu=cortex-a53 -Os -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now)
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$tests/schedule-runner.c" -o "$out/schedule-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -o "$out/foundation-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" "$src/schedule.c" "$src/clock.c" "$tests/foundation.c" -Wl,--wrap=clock_gettime -o "$out/foundation-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/config-loop.c" -luci -lubox -lm -o "$out/config-target"
   em=("$NICX_QEMU" -cpu cortex-a53 -L "$NICX_TARGET_ROOT" -E LD_LIBRARY_PATH=/lib:/usr/lib)
   "${em[@]}" "$out/foundation-target"
@@ -262,7 +266,7 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/qdisc-target" > "$out/qdisc-target.jsonl"
   node --import tsx "$tests/qdisc-validate.mts" < "$out/qdisc-target.jsonl"
   cmp "$out/qdisc.jsonl" "$out/qdisc-target.jsonl"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${wifi_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/wifi-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNDEBUG "${wifi_sources[@]}" -lmbedcrypto -ljson-c -lm -o "$out/wifi-target"
   "${em[@]}" "$out/wifi-target" > "$out/wifi-target.jsonl"
   node --import tsx "$tests/wifi-validate.mts" < "$out/wifi-target.jsonl"
   cmp "$out/wifi.jsonl" "$out/wifi-target.jsonl"
@@ -276,11 +280,11 @@ if [[ ${1:-} == --target ]]; then
   "${em[@]}" "$out/max-rich-target" > "$out/max-rich-target.jsonl"
   cmp "$out/max-rich.jsonl" "$out/max-rich-target.jsonl"
   node --import tsx "$tests/max-rich-validate.mts" < "$out/max-rich-target.jsonl"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${cgroup_sources[@]}" -ljson-c -lm -o "$out/cgroup-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${cgroup_sources[@]}" -ljson-c -lm -Wl,--wrap=nv_read_at -o "$out/cgroup-target"
   python3 "$tests/cgroup-fixture.py" "${em[@]}" "$out/cgroup-target" > "$out/cgroup-target.jsonl"
   node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup-target.jsonl"
   cmp "$out/cgroup.jsonl" "$out/cgroup-target.jsonl"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${spool_sources[@]}" -ljson-c -lm -o "$out/spool-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${spool_sources[@]}" -ljson-c -lm -Wl,--wrap=readdir -o "$out/spool-target"
   "${em[@]}" "$out/spool-target" > "$out/spool-target.json"
   node --import tsx "$tests/spool-validate.mts" < "$out/spool-target.json"
   cmp "$out/spool.json" "$out/spool-target.json"
@@ -329,10 +333,14 @@ if [[ ${1:-} == --target ]]; then
   chmod 700 "$out/helper-target"
   timeout 15 "${em[@]}" "$out/driver-target" "$out/helper-target" > "$out/driver-target.json"
   node --import tsx "$tests/driver-validate.mts" < "$out/driver-target.json"
+  if [[ -n ${NICX_TARGET_UBUSD:-} && -n ${NICX_TARGET_UBUSD_LIBDIR:-} ]]; then
+    bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" --delayed-clock > "$out/traffic-slow.json"
+    node --import tsx "$tests/driver-validate.mts" --delayed-clock < "$out/traffic-slow.json"
+  fi
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${core_oracle_sources[@]}" -ljson-c -lm -o "$out/core-oracle-target"
   python3 "$tests/core-oracle.py" "$oracle" "${em[@]}" "$out/core-oracle-target" > "$out/core-oracle-target.jsonl"
   node --import tsx "$tests/core-oracle-validate.mts" < "$out/core-oracle-target.jsonl"
-  if [[ -n ${NICX_TARGET_UBUSD:-} ]]; then
+  if [[ -n ${NICX_TARGET_UBUSD:-} && -n ${NICX_TARGET_UBUSD_LIBDIR:-} ]]; then
     { time bash "$tests/discovery-fixture.sh" "$out/discovery-target" "$out/driver-target" "$out/helper-target" > "$out/driver-all-target.json"; } 2> "$out/driver-all-target-timing.log"
     node --import tsx "$tests/driver-validate.mts" --traffic < "$out/driver-all-target.json"
     "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${driver_sources[@]:0:${#driver_sources[@]}-1}" "$tests/traffic-driver-test.c" -lmbedcrypto -lubox -ljson-c -lm -o "$out/traffic-driver-target"
@@ -360,11 +368,17 @@ if [[ ${1:-} == --target ]]; then
   cmp "$out/inventory.jsonl" "$out/inventory-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${upload_sources[@]}" -lubox -ljson-c -lm -o "$out/upload-target"
   bash "$tests/http-fixture.sh" target "$out/upload-target" "$out/http-helper-target" upload
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${scope_sources[@]}" -ljson-c -lm -o "$out/scope-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${scope_sources[@]}" -ljson-c -lm -Wl,--wrap=nv_boot_ms -o "$out/scope-target"
   "${em[@]}" "$out/scope-target"
   daemon_sources=("$src/qualcomm.c" "$src/diagnostic.c" "$src/event.c" "$src/log-reader.c" "$src/inventory.c" "$src/daemon.c" "$src/scope.c" "$src/config.c" "$src/driver.c" "$src/structural.c" "$src/upload.c" "$src/sender.c" "${http_common[@]}" "$src/control-wire.c" "$src/retry.c" "$src/spool.c" "$src/child.c" "$src/health.c" "$src/governor.c" "$src/runtime.c" "$src/dispatch.c" "$src/schedule.c" "$src/core.c" "$src/readers.c" "$src/pressure.c" "$src/core-wire.c" "$src/process-cpu.c" "$src/process-memory.c" "$src/service-packages.c" "$src/routing.c" "$src/services.c" "$src/connectivity.c" "$src/hardware.c" "$src/kernel-memory.c" "$src/qdisc.c" "$src/loop.c")
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$src/daemon-main.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-target"
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${daemon_sources[@]}" "$tests/daemon-fixture.c" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" -DNV_DAEMON_FIXTURE "${daemon_sources[@]}" "$tests/daemon-fixture.c" "${fixture_clock[@]}" -luci -lubox -ljson-c -lmbedcrypto -lz -lm -o "$out/daemon-fixture-target"
+  # Exercise seed creation even when the host has just booted.
+  seed_root=$(mktemp -d /dev/shm/nicx-seed.XXXXXX)
+  if ! timeout 15 "${em[@]}" "$out/daemon-fixture-target" --seed "$seed_root"; then
+    rm -rf -- "$seed_root"; exit 1
+  fi
+  rm -rf -- "$seed_root"
   python3 "$tests/daemon-fixture.py" "${em[@]}" "$out/daemon-fixture-target"
   python3 "$tests/daemon-online-fixture.py" "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
   python3 "$tests/daemon-online-fixture.py" --rotate "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
@@ -375,9 +389,10 @@ if [[ ${1:-} == --target ]]; then
     : "${NICX_TARGET_ROOT:?}"
     export NICX_FIXTURE_CA="$NICX_TARGET_ROOT/etc/ssl/certs/ca-certificates.crt"
     test -s "$NICX_FIXTURE_CA"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${capture_sources[@]}" "$src/adguard.c" "$src/discovery.c" "$src/service-roots.c" "$src/routing-ubus.c" "$src/services-ubus.c" "$src/log-feed.c" "$src/event.c" -DNV_LOG_PARSE_ONLY -lubus -lubox -lmbedcrypto -ljson-c -lcurl -lm "${fixture_clock[@]}" -o "$out/capture-fixture-clock-target"
     python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
     python3 "$tests/daemon-online-fixture.py" --saturation --withdraw "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target"
-    python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target" --source-capture "${em[@]}" "$out/capture-target"
+    python3 "$tests/daemon-online-fixture.py" --saturation "${em[@]}" "$out/daemon-fixture-target" --http "${em[@]}" "$out/http-helper-target" --source-capture "${em[@]}" "$out/capture-fixture-clock-target"
   fi
   node --import tsx "$tests/schedule-differential.mts" "$repo" "$out/schedule" "$NICX_QEMU" "$out/schedule-target" "$NICX_TARGET_ROOT"
   python3 - "$out" <<'PY'
@@ -410,15 +425,15 @@ for name,data in cases.items():
  d=p/name;d.mkdir();(d/'nicx-telemetry').write_bytes(data)
 d=p/'bad-symlink';d.mkdir();(d/'nicx-telemetry').symlink_to(p/'good/nicx-telemetry')
 d=p/'bad-fifo';d.mkdir();os.mkfifo(d/'nicx-telemetry')
-(p/'good'/'firewall').write_text("config defaults\n option flow_offloading '1'\n")
+(p/'good'/'firewall').write_text("config defaults\n option flow_offloading 'yes'\n option flow_offloading_hw 'off'\n")
 (p/'reload'/'firewall').write_text("config defaults\n option flow_offloading 'invalid'\n list flow_offloading_hw '1'\n")
 (p/'good'/'system').write_text("config system\n option zonename 'Asia/Kolkata'\n option hostname 'private-host'\n")
-(p/'good'/'sqm').write_text("config queue 'wan'\n option interface 'eth0'\n option enabled '1'\n option download '30000'\n option upload '0'\n option qdisc 'cake'\n option script 'piece_of_cake.qos'\n"+
+(p/'good'/'sqm').write_text("config queue 'wan'\n option interface 'wan.100.200.300'\n option enabled '1'\n option download '30000'\n option upload '0'\n option qdisc 'cake'\n option script 'piece_of_cake.qos'\n"+
  "config queue\n option interface '192.168.1.1'\n list enabled '1'\n option download '1000000001'\n option upload '-1'\n"+"config queue\n"*12)
 
 PY
   timeout 10 "${em[@]}" "$out/config-target" "$out/good" "$out/reload" "$out"/bad-*
-  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/config-fault-test.c" -luci -lm -o "$out/config-fault-target"
+  "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" -DNDEBUG "$tests/config-fault-test.c" -luci -lm -o "$out/config-fault-target"
   "${em[@]}" "$out/config-fault-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "$src/schedule.c" "$src/config.c" "$src/clock.c" "$src/credential.c" "$src/connectivity.c" "$src/readers.c" "$src/core.c" "$tests/uplink-config-test.c" -luci -lm -o "$out/uplink-config-target"
   "${em[@]}" "$out/uplink-config-target"

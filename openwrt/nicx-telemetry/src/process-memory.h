@@ -30,7 +30,7 @@ struct nv_package_graph {
 enum nv_cgroup_memory { NV_CG_UNAVAILABLE,NV_CG_INACTIVE,NV_CG_PARTIAL,NV_CG_ACTIVE };
 struct nv_cgroup_row {
     char name[81];
-    uint64_t dev,ino,source_ms,v[NV_CGROUP_FIELDS];
+    uint64_t dev,ino,source_ms,cpu_ms,v[NV_CGROUP_FIELDS];
     uint32_t present,verified,memory_instances;
     enum nv_cgroup_memory state;
 };

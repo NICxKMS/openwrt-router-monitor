@@ -67,6 +67,12 @@ async function main(){
      return Promise.resolve({ok:true,device_id:saved.device_id,endpoint:saved.endpoint});
     }
     if(window.fixture.conflict&&['enroll','set_token','bind_v2','recover_v2'].includes(method))return Promise.resolve({ok:false,error:'v2_active_scope_conflict'});
+    if(method==='get'){
+     if(window.fixture.remoteMapping)return Promise.resolve(window.fixture.remoteMapping);
+     const values={main:{uplink_scopes_enabled:saved.uplink_scopes_enabled}};
+     for(const row of mappings)values[row['.name']]={...row,'.type':'uplink'};
+     return Promise.resolve(values);
+    }
     if(method==='status'&&window.fixture.holdStatus)return new Promise(resolve=>window.fixture.releaseStatus=resolve);
     if(method==='status')return window.fixture.status?Promise.resolve(window.fixture.status):Promise.reject(Error('offline'));
     if(method==='snapshot'&&window.fixture.snapshotFailure)return Promise.resolve({ok:false,error:'snapshot_too_large'});
@@ -135,6 +141,15 @@ async function main(){
   await cpuSample.fill('7');await undo.click();
   await page.getByText(/Undo would overwrite manual edits/).waitFor();
   assert.equal(await cpuSample.inputValue(),'7');
+  await choice.selectOption('economy');await load.click();
+  await page.evaluate(()=>{window.fixture.rejectParse=true;});
+  await page.evaluate(async()=>{try{await window.fixture.map.save();}catch{}});
+  assert.equal(await undo.isEnabled(),true);
+  await page.evaluate(()=>{window.fixture.rejectParse=false;});
+  await page.evaluate(()=>window.fixture.map.save());assert.equal(await undo.isDisabled(),true);
+  await choice.selectOption('live');await load.click();
+  await page.evaluate(()=>window.fixture.map.reset());assert.equal(await undo.isDisabled(),true);
+  await cpuSample.fill('7');
   await page.evaluate(()=>window.fixture.missingWidget='v2_filesystem_publish');
   await choice.selectOption('economy');await load.click();
   await page.getByText('Schedule fields unavailable. No preset was applied.',{exact:true}).waitFor();
@@ -237,15 +252,25 @@ async function main(){
   await page.getByText(/no predecessor scope retirement reported/).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   // Saved V2 never enables V1 snapshot controls even with old V1 status.
-  await page.evaluate(async()=>{window.fixture.status={...window.fixture.status,protocol_version:1};await window.fixture.render();});
+  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.evaluate(()=>{window.fixture.status={...window.fixture.status,protocol_version:1};});
+  await page.getByRole('button',{name:'Refresh status',exact:true}).click();
   await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
-  await page.getByText(/V2 snapshots are requested from the dashboard/).waitFor();
+  await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
+  assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
+  await page.evaluate(async()=>{await window.fixture.render();});
+  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
+  assert.equal(await page.getByText(/V2 snapshots are requested from the dashboard/).isVisible(),false);
+  assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await page.evaluate(async()=>{window.fixture.status=null;await window.fixture.render();});
   await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
-  await page.getByText(/V2 snapshots are requested from the dashboard/).waitFor();
+  await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
+  assert.equal(await page.getByText(/V2 snapshots are requested from the dashboard/).isVisible(),false);
+  assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await openConnection();
   await recover.click();dialog=page.getByRole('dialog');
-  const a11y=await new AxeBuilder({page}).include('dialog').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  const a11y=await new AxeBuilder({page}).include('dialog').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
   assert.deepEqual(a11y.violations.map(v=>v.id),[]);
   await dialog.getByRole('button',{name:'Cancel'}).click();
   await page.evaluate(async()=>{window.fixture.readOnly=true;await window.fixture.render();});
@@ -320,6 +345,10 @@ async function main(){
   await add.click();await row(2).fill('wan');
   assert.match(await save(),/unique/);assert.equal(await writes(),startWrites);
   await row(2).fill('lte-backup');let second=(await ids())[1];assert.notEqual(first,second);
+  await page.evaluate(()=>{window.fixture.remoteMapping={main:{uplink_scopes_enabled:'1'},external:{'.type':'uplink','.name':'external',interface:'other-wan',scope_id:'uplink:'+'c'.repeat(32)}};});
+  assert.match(await save(),/mapping changed/);assert.equal(await writes(),startWrites);
+  assert.equal(await row(2).inputValue(),'lte-backup');
+  await page.evaluate(()=>{delete window.fixture.remoteMapping;});
   await page.evaluate(()=>{window.fixture.rejectParse=true;});
   assert.match(await save(),/parse failure/);assert.equal(await writes(),startWrites);
   await page.evaluate(()=>{window.fixture.rejectParse=false;});
@@ -333,11 +362,11 @@ async function main(){
   await add.click();await row(3).fill('fiber');
   await add.click();await row(4).fill('wireless');
   assert.equal(await add.isDisabled(),true);
-  const mappingA11y=await new AxeBuilder({page}).include('#nicx-uplink-mapping').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  const mappingA11y=await new AxeBuilder({page}).include('#nicx-uplink-mapping').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
   assert.deepEqual(mappingA11y.violations.map(v=>v.id),[]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),true);
   await page.evaluate(()=>window.fixture.map.reset());
-  const replaceId=page.getByRole('button',{name:'Replace uplink identity 1',exact:true});
+  const replaceId=page.getByRole('button',{name:'Replace identity for uplink 1',exact:true});
   page.once('dialog',d=>d.dismiss());await replaceId.click();assert.equal((await ids())[0],first);
   page.once('dialog',d=>d.accept());await replaceId.click();
   let replacement=(await ids())[0];assert.notEqual(replacement,first);

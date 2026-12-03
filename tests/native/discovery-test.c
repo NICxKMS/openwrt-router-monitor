@@ -3,6 +3,7 @@
 #include "service-roots.h"
 #include "routing.h"
 #include "services.h"
+#include "clock.h"
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <assert.h>
@@ -10,8 +11,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 
-static unsigned calls;
+static unsigned calls,role_calls[3];
+static bool slow;
 static bool stable;
 static unsigned lan_calls;
 static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_request_data *req,const char *method,struct blob_attr *msg){
@@ -19,6 +25,7 @@ static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_
     struct blob_buf b={0};blob_buf_init(&b,0);
     if(!strcmp(obj->name,"network.interface.lan")){
         unsigned n=lan_calls++;
+        if(slow){if(++role_calls[2]%2==0)usleep(350000);blobmsg_add_u8(&b,"up",0);ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;}
         // Six sweeps: malformed, positively absent, known alias,
         // changed-to-alias, unreadable device, independent valid LAN.
         if(n<2)blobmsg_add_string(&b,"up","invalid");
@@ -31,13 +38,14 @@ static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_
         ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
     }
     bool usb=!strcmp(obj->name,"network.interface.usbwan");
+    if(slow&&++role_calls[usb?1:0]%2==0)usleep(350000);
     bool extra1=!strcmp(obj->name,"network.interface.backup_1");
     bool extra2=!strcmp(obj->name,"network.interface.backup_2");
     bool alias=!strcmp(obj->name,"network.interface.backup_alias");
     blobmsg_add_u8(&b,"up",1);
     const char *device=extra1||alias?"eth2":extra2?"eth3":usb?"usb0":"eth0";
     // On second WAN query, netifd changed its mapping during the sweep.
-    if(!usb&&!extra1&&!extra2&&!alias&&++calls>=2&&!stable)device="eth1";
+    if(!slow&&!usb&&!extra1&&!extra2&&!alias&&++calls>=2&&!stable)device="eth1";
     blobmsg_add_string(&b,"l3_device",device);
     blobmsg_add_string(&b,"private_fixture","192.0.2.55");
     ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
@@ -120,12 +128,15 @@ static void lan_client(const char *bus,int net){
 }
 int main(int argc,char **argv){
     assert(argc==4);
-    if(!strcmp(argv[1],"server")||!strcmp(argv[1],"stable-server")||!strcmp(argv[1],"lan-server")){
+    if(!strcmp(argv[1],"server")||!strcmp(argv[1],"stable-server")||!strcmp(argv[1],"lan-server")||!strcmp(argv[1],"slow-server")){
         bool lan_test=!strcmp(argv[1],"lan-server");
-        stable=lan_test||!strcmp(argv[1],"stable-server");
+        slow=!strcmp(argv[1],"slow-server");
+        stable=slow||lan_test||!strcmp(argv[1],"stable-server");
         assert(!uloop_init());
         struct ubus_context *ctx=ubus_connect(argv[2]);assert(ctx);
-        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&extra1)&&!ubus_add_object(ctx,&extra2)&&!ubus_add_object(ctx,&alias)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));if(lan_test)assert(!ubus_add_object(ctx,&lan));ubus_add_uloop(ctx);
+        assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&extra1)&&!ubus_add_object(ctx,&extra2)&&!ubus_add_object(ctx,&alias)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));
+        if(lan_test||slow)assert(!ubus_add_object(ctx,&lan));
+        ubus_add_uloop(ctx);
         int f=open(argv[3],O_WRONLY|O_CREAT|O_EXCL,0600);assert(f>=0&&!close(f));
         uloop_run();ubus_free(ctx);uloop_done();return 0;
     }
@@ -168,6 +179,27 @@ int main(int argc,char **argv){
     assert(svc.flag[2]==NV_SERVICE_MISSING&&svc.adblock==NV_ADBLOCK_TRANSITION&&svc.flag[10]==NV_SERVICE_UNKNOWN);
     assert(nv_capture_services("/no-fixture-service-bus",net,&svc)&&!svc.query_ok&&svc.flag[0]==NV_SERVICE_UNKNOWN&&svc.flag[1]==NV_SERVICE_UNKNOWN);
     puts("PASS native private procd service states, missing/stopped/unknown and transition");
+    // Disposable local bus fixture: a listening socket whose test peer
+    // deliberately supplies no response. No running router bus is touched.
+    struct sockaddr_un addr={.sun_family=AF_UNIX};
+    int z=snprintf(addr.sun_path,sizeof addr.sun_path,"%s.stall",argv[2]);
+    assert(z>0&&(size_t)z<sizeof addr.sun_path);
+    int listener=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    assert(listener>=0&&!bind(listener,(struct sockaddr *)&addr,sizeof addr)&&!listen(listener,4));
+    uint64_t start,finish;
+    assert(nv_boot_ms(&start));
+    assert(nv_capture_routing(addr.sun_path,net,net,&r)&&!r.route_ok&&r.link_ok&&r.link_total==1);
+    assert(nv_boot_ms(&finish)&&finish>=start+1500&&finish<start+4500);
+    int peer=accept(listener,NULL,NULL);assert(peer>=0&&!close(peer));
+    assert(waitpid(-1,NULL,WNOHANG)==-1&&errno==ECHILD);
+    assert(nv_boot_ms(&start));
+    assert(nv_capture_services(addr.sun_path,net,&svc)&&!svc.query_ok&&svc.flag[0]==NV_SERVICE_UNKNOWN&&svc.flag[1]==NV_SERVICE_UNKNOWN);
+    assert(svc.firewall==NV_NFT_UNKNOWN&&svc.flag[9]==NV_SERVICE_UNKNOWN);
+    assert(nv_boot_ms(&finish)&&finish>=start+1500&&finish<start+4500);
+    peer=accept(listener,NULL,NULL);assert(peer>=0&&!close(peer));
+    assert(waitpid(-1,NULL,WNOHANG)==-1&&errno==ECHILD);
+    assert(!close(listener)&&!unlink(addr.sun_path));
+    puts("PASS stalled private bus deadline, worker reaping and independent link/firewall sources");
     assert(!close(net));
     puts("PASS private procd service roots, real proc fixture and RSS-only capture");
     puts("PASS native ubus double-sweep mapping change, missing LAN, surviving exact USB counters");

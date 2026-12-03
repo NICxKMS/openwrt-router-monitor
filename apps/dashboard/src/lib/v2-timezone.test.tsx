@@ -21,9 +21,9 @@ describe('workspace display time',()=>{
   expect(displayTimestamp(at,'Asia/Kolkata')).toContain('11:00:00 GMT+5:30');
  });
  it('updates mounted children on owner preference changes',()=>{
-  const {rerender}=render(<DisplayZoneContext.Provider value="UTC"><Timestamp/></DisplayZoneContext.Provider>);
-  expect(screen.getByText(/05:30:00 GMT/)).toBeTruthy();
-  rerender(<DisplayZoneContext.Provider value="Asia/Kolkata"><Timestamp/></DisplayZoneContext.Provider>);
-  expect(screen.getByText(/11:00:00 GMT\+5:30/)).toBeTruthy();
+  const {rerender}=render(<DisplayZoneContext value="UTC"><Timestamp/></DisplayZoneContext>);
+  expect(screen.getByText(/05:30:00 GMT/)).toBeDefined();
+  rerender(<DisplayZoneContext value="Asia/Kolkata"><Timestamp/></DisplayZoneContext>);
+  expect(screen.getByText(/11:00:00 GMT\+5:30/)).toBeDefined();
  });
 });

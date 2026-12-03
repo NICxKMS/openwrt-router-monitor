@@ -7,11 +7,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 static const char origin[]="https://fixture.invalid";
 static const char device[]="12345678-1234-4123-8123-123456789abc";
 static const char boot[]="11111111-1111-4111-8111-111111111111";
+static int fixture_root=-1;
+static uint64_t fixture_now;
+static unsigned sampled;
+bool __wrap_nv_boot_ms(uint64_t *out){
+    int lock=openat(fixture_root,"agent.lock",O_RDONLY|O_CLOEXEC);
+    assert(lock>=0&&flock(lock,LOCK_EX|LOCK_NB)<0);
+    assert(!close(lock));sampled++;*out=fixture_now;return true;
+}
 static void cleanup_scope(int parent,const char *name,bool pending){
     int fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
     int rt=openat(fd,"runtime",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
@@ -72,7 +81,7 @@ static void successor(void){
 }
 int main(void){
     char path[]="/dev/shm/nicx-scope.XXXXXX";assert(mkdtemp(path));
-    int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(root>=0);
+    int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(root>=0);fixture_root=root;
     // A killed initializer left an unpublished namespace, with no
     // network-capable active scope.
     assert(!mkdirat(root,"native-v2",0700));
@@ -87,7 +96,7 @@ int main(void){
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)p[i]=nv_default(i+1);
     struct nv_scope s,other;
     assert(nv_scope_open(&s,root,origin,device,boot,p,10000));
-    assert(!nv_scope_open(&other,root,origin,device,boot,p,10000));
+    assert(!nv_scope_open(&other,root,origin,device,boot,p,UINT64_MAX)&&sampled==0);
     assert(faccessat(ns,"initializing",F_OK,0)<0);
     char producer[37];memcpy(producer,s.spool.producer,37);assert(nv_uuid(producer));
     assert(!strcmp(producer,s.runtime.producer));
@@ -97,7 +106,9 @@ int main(void){
     nv_scope_close(&s);
     assert(!nv_scope_open(&s,root,"https://other.invalid",device,boot,p,11000));
     assert(!nv_scope_open(&s,root,origin,device,"11111111-1111-4111-8111-111111111112",p,11000));
-    assert(nv_scope_open(&s,root,origin,device,boot,p,11000));
+    assert(!nv_scope_open(&s,root,origin,device,boot,p,9999));
+    fixture_now=9999;assert(!nv_scope_open(&s,root,origin,device,boot,p,UINT64_MAX)&&sampled==1);
+    fixture_now=11000;assert(nv_scope_open(&s,root,origin,device,boot,p,UINT64_MAX)&&sampled==2);
     assert(!strcmp(s.spool.producer,producer)&&s.runtime.state.session_gap&&s.runtime.state.row[0].seq==1);
     assert(s.runtime.state.uncertain&1u);
     assert(!symlinkat("/etc/passwd",s.activefd,"unexpected"));

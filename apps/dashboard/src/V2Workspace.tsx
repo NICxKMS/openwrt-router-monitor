@@ -176,11 +176,12 @@ function RegistrationCapacity({id,onRefresh,onLock,onRetired,locked,disabled,onI
  </div>}</div>;
 }
 type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
-function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveCheck}:{id:string;deviceName:string;onRefresh:()=>void;onRemoved:(message:string)=>void;onRenamed:()=>void;registerLeaveCheck:RegisterLeaveCheck}){
+function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveCheck,onLock}:{id:string;deviceName:string;onRefresh:()=>void;onRemoved:(message:string)=>void;onRenamed:()=>void;registerLeaveCheck:RegisterLeaveCheck;onLock:(locked:boolean)=>void}){
  const when=useDisplayTime();
  const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
  const [pending,setPending]=useState<CredentialChange|null>(null);
  const [successorLocked,setSuccessorLocked]=useState(false),[retired,setRetired]=useState(false),[eraseLocked,setEraseLocked]=useState(false),[historyLocked,setHistoryLocked]=useState(false),[exportLocked,setExportLocked]=useState(false),[exportOpen,setExportOpen]=useState(false);
+ useLayoutEffect(()=>{onLock(busy||!!pending||!!secret||!!confirm||successorLocked||eraseLocked||historyLocked||exportLocked);},[onLock,busy,pending,secret,confirm,successorLocked,eraseLocked,historyLocked,exportLocked]);
  const enrollmentName=useRef<HTMLInputElement>(null),rotate=useRef<HTMLButtonElement>(null),revoke=useRef<HTMLButtonElement>(null),confirmPanel=useRef<HTMLElement>(null),retryPanel=useRef<HTMLElement>(null),secretField=useRef<HTMLTextAreaElement>(null);
  const restoreFocus=useRef<{current:HTMLElement|null}|null>(null);
  const running=useRef(false),successorRunning=useRef(false),successorHeld=useRef(false);
@@ -191,7 +192,7 @@ function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveC
  const successorInFlight=(value:boolean)=>{successorRunning.current=value;};
  useLayoutEffect(()=>{
   const check=():LeaveState|null=>{
-   if(running.current||successorRunning.current)return {inFlight:true,reason:'A credential action is still in progress. Wait for its result before leaving.'};
+   if(running.current||successorRunning.current||eraseLocked||historyLocked||exportLocked)return {inFlight:true,reason:'A credential action is still in progress. Wait for its result before leaving.'};
    if(pending||successorHeld.current||secret)return {inFlight:false,reason:'Leaving discards the in-memory credential or unconfirmed recovery attempt. You may need to rotate or recover the device again.'};
    return null;
   };
@@ -199,7 +200,7 @@ function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveC
   const beforeUnload=(event:BeforeUnloadEvent)=>{if(check()){event.preventDefault();event.returnValue='';}};
   window.addEventListener('beforeunload',beforeUnload);
   return()=>{unregister();window.removeEventListener('beforeunload',beforeUnload);};
- },[registerLeaveCheck,pending,secret]);
+ },[registerLeaveCheck,pending,secret,eraseLocked,historyLocked,exportLocked]);
  useLayoutEffect(()=>{if(restoreFocus.current){const target=restoreFocus.current;restoreFocus.current=null;target.current?.focus();}else if(confirm&&!pending&&!busy)confirmPanel.current?.focus();else if(pending&&!busy)retryPanel.current?.focus();else if(secret)secretField.current?.focus();},[confirm,!!pending,busy,secret]);
  function cancelConfirmation(){restoreFocus.current=confirm==='rotate'?rotate:revoke;setConfirm(null);}
 
@@ -283,8 +284,18 @@ export default function V2Workspace({session}:{session:Session}){
   document.addEventListener('visibilitychange',tick);
   return()=>{if(timer!==undefined)clearTimeout(timer);document.removeEventListener('visibilitychange',tick);};
  },[paused,needsDiscovery]);
- const removed=(message:string)=>{setRemovedNotice(message);setSelection('');setIntent({page:'Settings'});setInventoryScope(v=>v+1);refreshAll();};
- const selected=devices.data?.find(d=>d.id===selection)??devices.data?.[0],id=selected?.id??'';
+ const removed=(message:string)=>{setCredentialLock(null);setRemovedNotice(message);setSelection('');setIntent({page:'Settings'});setInventoryScope(v=>v+1);refreshAll();};
+ const [credentialLock,setCredentialLock]=useState<string|null>(null);
+ const credentialsLocked=credentialLock!==null;
+ const selected=devices.data?.find(d=>d.id===(credentialLock??selection))??devices.data?.[0],id=credentialLock??selected?.id??'';
+ // Persist the displayed identity, not its position in a name-sorted response.
+ // The functional update preserves a user selection made after this render.
+ useEffect(()=>{
+  if(!devices.isCurrent||!devices.data||credentialsLocked)return;
+  const list=devices.data;
+  setSelection(previous=>list.some(d=>d.id===previous)?previous:(list[0]?.id??''));
+ },[devices.isCurrent,devices.data,credentialsLocked]);
+ const holdCredential=useCallback((locked:boolean)=>setCredentialLock(locked?id:null),[id]);
  const pages=viewPages;
  const activePage=id?page:'Settings';
  const currentSelectedHistory=selectedHistory?.device===id&&selectedHistory.owner===session.user.id?selectedHistory.selection:null;
@@ -319,7 +330,7 @@ export default function V2Workspace({session}:{session:Session}){
  async function signOut(){
   if(!allowLeave())return;
   signingOut.current=true;setSignoutPending(true);setError('');
-  try{const result=await db!.auth.signOut();if(result.error)throw result.error;}
+  try{const result=await db!.auth.signOut({scope:'local'});if(result.error)throw result.error;}
   catch(e){setError(actionError(e));}
   finally{signingOut.current=false;setSignoutPending(false);}
  }
@@ -337,6 +348,7 @@ export default function V2Workspace({session}:{session:Session}){
  useLayoutEffect(()=>{writeBookmark(intent,true);},[]);
  function openView(next:ViewIntent,{external=false,keepInvestigation=false}:{external?:boolean;keepInvestigation?:boolean}={}){
   if(!allowLeave())return false;
+  setCredentialLock(null);
   if(!keepInvestigation)setInvestigation(null);
   setSelectedHistory(null);
   setReturnIncident(null);setError('');focusSection.current=true;
@@ -375,10 +387,10 @@ export default function V2Workspace({session}:{session:Session}){
   writeBookmark(next);
  }
 
- return <DisplayZoneContext.Provider value={displayZone}><main className="stack v2-workspace">
+ return <DisplayZoneContext value={displayZone}><main className="stack v2-workspace">
   <a className="skip-link" href="#v2-section-content" onClick={e=>{e.preventDefault();content.current?.focus();}}>Skip to section content</a>
   <header className="card"><Brand/><h1>Router Monitor V2</h1><p className="muted">Experimental workspace · independent V2 devices and records</p><div role="group" aria-label="Workspace actions"><Button onClick={refreshAll}>Refresh</Button><Button aria-pressed={paused} onClick={()=>{if(paused)refreshAll();else pauseV2Polling();setPaused(v=>!v);}}>{paused?'Resume auto-refresh':'Pause auto-refresh'}</Button><Button onClick={()=>setTheme(v=>v==='dark'?'light':'dark')}>Switch to {theme==='dark'?'light':'dark'} theme</Button><Button disabled={signoutPending} aria-busy={signoutPending} onClick={()=>void signOut()}>{signoutPending?'Signing out…':'Sign out'}</Button></div>{signoutPending&&<p role="status">Signing out securely…</p>}{removedNotice&&<p role="status">{removedNotice}</p>}{error&&<p role="alert">{error}</p>}</header>
-  <QueryState {...devices}><label>Router <select value={id} disabled={signoutPending} onChange={e=>{if(e.target.value===id)return;if(allowLeave()){setError('');setInvestigation(null);setReturnIncident(null);setSelectedHistory(null);setSelection(e.target.value);}else e.target.value=id;}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
+  <QueryState {...devices}><label>Router <select value={id} disabled={signoutPending} onChange={e=>{if(e.target.value===id)return;if(allowLeave()){setCredentialLock(null);setError('');setInvestigation(null);setReturnIncident(null);setSelectedHistory(null);setSelection(e.target.value);}else e.target.value=id;}}>{!devices.data?.length&&<option value="">No V2 routers</option>}{devices.data?.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label></QueryState>
   <details className="card"><summary>Display timezone: {displayZone} ({zoneOverride?'browser preference':reportedZone?'reported router timezone':'fallback; router timezone unavailable'})</summary><form className="stack" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><div><Button type="submit">Apply display timezone</Button><Button type="button" onClick={()=>saveZone('')}>Use reported router timezone</Button></div>{zoneError&&<p role="alert">{zoneError}</p>}<p className="small muted">This browser preference applies to all workspace timestamps. Stored timestamps, UTC history ranges and billing calendars do not change. Router timezone comes from the last accepted overview for this router. A newly selected router is read once if needed, without background overview polling on other pages. If unavailable, the displayed fallback is not a router setting.</p></form></details>
   {!!id&&activePage!=='Overview'&&!zoneOverride&&routerZone?.id!==id&&<RouterZoneSeed key={id} id={id} refresh={manualRefresh} onRouterZone={onRouterZone}/>}
   <nav aria-label="V2 workspace sections">{pages.map(p=><Button key={p} aria-pressed={p===activePage} disabled={signoutPending||(!id&&p!=='Settings')} onClick={()=>navigate(p)}>{p}</Button>)}</nav>
@@ -386,7 +398,7 @@ export default function V2Workspace({session}:{session:Session}){
   {intent.notice&&<p className="notice">{intent.notice}</p>}
   {currentInvestigation&&<Button onClick={backToIncident}>Return to incident</Button>}
   <PageBoundary key={id+page+':'+routeEpoch}><Suspense fallback={<p role="status">Loading view…</p>}>
-   {(!id||page==='Settings')?<Credentials key={id} id={id} registerLeaveCheck={registerLeaveCheck} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={()=>{setSelection(id);refreshAll();}}/>:<div key={id+page}>
+   {(!id||page==='Settings')?<Credentials key={id} id={id} registerLeaveCheck={registerLeaveCheck} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={refreshAll} onLock={holdCredential}/>:<div key={id+page}>
     {page==='Overview'&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone} initialDetail={intent.detail} onUsage={()=>navigate("Usage")} onSelectedHistory={openSelectedHistory}/>}
     {page==='History'&&(currentSelectedHistory?<SelectedHistoryView key={session.user.id+':'+id+':'+routeEpoch} device={id} selection={currentSelectedHistory} onBack={()=>openView({page:'Overview',detail:currentSelectedHistory.stream})}/>:<History id={id} ownerId={session.user.id} initial={intent} onSelectedHistory={openSelectedHistory} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>)}
     {page==='Logs'&&<History id={id} ownerId={session.user.id} events initial={intent} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
@@ -396,5 +408,5 @@ export default function V2Workspace({session}:{session:Session}){
    </div>}
   </Suspense></PageBoundary>
   </section>
- </main></DisplayZoneContext.Provider>;
+ </main></DisplayZoneContext>;
 }

@@ -4,7 +4,8 @@
 #include "retry.h"
 #include "control-wire.h"
 struct nv_upload_ops {
-    /* Read committed local consent. On failure consent is denied. */
+    /* Read committed local consent. On failure consent is denied until a
+     * successful read; confirmed opt-outs stay withdrawn until reload. */
     bool (*consent)(void *arg,uint32_t *allowed);
     /* Optional integration: wake collector loop after a settled batch. */
     void (*settled)(void *arg);

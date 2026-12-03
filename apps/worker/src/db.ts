@@ -33,11 +33,24 @@ export class Database {
     if((url.protocol!=='https:' && !local) || !backendKey(this.env))throw new ApiError(503,'backend_not_configured');
     return url.origin+path;
   }
+  private async request(path:string,options:RequestInit={},authToken?:string):Promise<Response>{
+    const headers=new Headers(options.headers);applySupabaseAuth(headers,this.env,authToken);
+    if(!headers.has('Content-Type'))headers.set('Content-Type','application/json');
+    const performFetch=this.fetcher;
+    return performFetch(this.url(path),{...options,headers,signal:AbortSignal.timeout(12000),redirect:'manual'});
+  }
+  async archiveObject(archiveId:string,name:string):Promise<Response>{
+    // Immutable private archive only. Retain the stricter HTTPS origin
+    // requirement even when an explicitly configured local DB is allowed.
+    const url=new URL(this.env.SUPABASE_URL);
+    if(url.protocol!=='https:'||url.username||url.password||url.pathname!=='/'||url.search||url.hash||
+       !/^[0-9a-f-]{36}$/i.test(archiveId)||!(/^(manifest|(?:daily|buckets|diagnostics|historical_imports)-[0-9]{6})\.json$/).test(name))
+      throw new ApiError(503,'archive_unavailable');
+    return this.request('/storage/v1/object/authenticated/router-diagnostics/legacy-v1/'+archiveId+'/'+name,{method:'GET'});
+  }
   async call<T=unknown>(path:string,options:RequestInit={},authToken?:string):Promise<T>{
     try{
-      const headers=new Headers(options.headers);applySupabaseAuth(headers,this.env,authToken);headers.set('Content-Type','application/json');
-      const performFetch=this.fetcher;
-      const response=await performFetch(this.url(path),{...options,headers,signal:AbortSignal.timeout(12000),redirect:'manual'});
+      const response=await this.request(path,options,authToken);
       if(!response.ok){
         let message='',code='';try{const data=await response.json() as {message?:string;code?:string};message=data.message??'';code=data.code??'';}catch{}
         if(/unauthorized|invalid (?:device )?credential|invalid.token|revoked|expired.enrollment/i.test(message)||response.status===401)throw new ApiError(401,'unauthorized');

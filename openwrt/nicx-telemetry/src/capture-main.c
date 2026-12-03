@@ -23,7 +23,7 @@
 _Static_assert(sizeof(struct nv_memory_reply)<=NV_CHILD_BYTES,"memory reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_tasks)<=NV_CHILD_BYTES,"task reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
-_Static_assert(sizeof(struct nv_links)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
+_Static_assert(sizeof(struct nv_link_reply)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_hardware)<=NV_CHILD_BYTES,"hardware reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_wifi)<=NV_CHILD_BYTES,"wifi reply exceeds pipe bound");
 /* Allocate only the selected capture workspace. In particular, the
@@ -179,21 +179,21 @@ int main(int argc,char **argv){
         free(scratch);return ok&&reply(&result,sizeof result)?0:1;
     }
 #ifndef NV_CAPTURE_NO_UBUS
-    if(argc>=4&&!strcmp(argv[1],"traffic")){
+    if(argc>=6&&!strcmp(argv[1],"traffic")){
         struct nv_uplink_config config={0};
-        if(argc!=4){
-            if(argc<5||argc>5+2*NV_UPLINK_MAX||strcmp(argv[4],"--scopes")||(argc-5)%2)return 2;
-            config.enabled=true;config.count=(size_t)(argc-5)/2;
+        if(argc!=6){
+            if(argc<7||argc>7+2*NV_UPLINK_MAX||strcmp(argv[6],"--scopes")||(argc-7)%2)return 2;
+            config.enabled=true;config.count=(size_t)(argc-7)/2;
             for(size_t i=0;i<config.count;i++){
                 struct nv_uplink_scope *row=&config.scopes[i];
-                if(strlen(argv[5+2*i])>=sizeof row->interface||strlen(argv[6+2*i])>=sizeof row->id)return 2;
-                memcpy(row->interface,argv[5+2*i],strlen(argv[5+2*i])+1);
-                memcpy(row->id,argv[6+2*i],strlen(argv[6+2*i])+1);
+                if(strlen(argv[7+2*i])>=sizeof row->interface||strlen(argv[8+2*i])>=sizeof row->id)return 2;
+                memcpy(row->interface,argv[7+2*i],strlen(argv[7+2*i])+1);
+                memcpy(row->id,argv[8+2*i],strlen(argv[8+2*i])+1);
             }
         }
         if(!nv_uplink_config_valid(&config))return 2;
-        int fd=directory(argv[3]);struct nv_links links={0};
-        bool ok=nv_discover_scoped_links(argv[2],fd,&config,&links);
+        int fd=directory(argv[3]);struct nv_link_reply links={0};
+        bool ok=nv_discover_scoped_links_timed(argv[2],fd,&config,*argv[4]?argv[4]:NULL,argv[5],&links);
         if(fd>=0)close(fd);
         return ok&&reply(&links,sizeof links)?0:1;
     }

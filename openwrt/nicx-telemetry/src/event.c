@@ -43,6 +43,8 @@ static bool dns_operational(const char *s){
  * IPv6/MAC/address with zone. Also suppress domain names, except simple
  * kernel/package version numbers. Bound scans to the original record. */
 static bool address_token(const char *s,size_t n){
+    while(n&&strchr(".,;!?)]}",s[n-1]))n--;
+    if(!n)return false;
     unsigned colons=0,dots=0,hyphens=0,hex_run=0;bool digit=false,alpha=false;
     for(size_t i=0;i<n;i++){
         unsigned char c=(unsigned char)s[i];
@@ -51,7 +53,7 @@ static bool address_token(const char *s,size_t n){
         digit|=c>='0'&&c<='9';
         alpha|=(c>='a'&&c<='z')||(c>='A'&&c<='Z');
     }
-    return colons>=2||dots>=3||(dots&&alpha&&digit)||(dots&&alpha&&s[n-1]!='.')||hyphens>=5;
+    return colons>=2||dots>=3||(dots&&alpha&&digit)||(dots&&alpha)||hyphens>=5;
 }
 static void redact(const char *s,char *out,size_t cap){
     if(sensitive(s)){snprintf(out,cap,"%s",hidden);return;}

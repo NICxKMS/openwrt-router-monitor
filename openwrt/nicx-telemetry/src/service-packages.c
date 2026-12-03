@@ -30,7 +30,7 @@ bool nv_service_packages(const char *path,struct nv_service_roots *roots){
         const char *v=line+2;
         if(line[0]=='P'||line[0]=='V'){
             char *dest=line[0]=='P'?name:version;
-            if(strlen(v)<81&&nv_mem_label(v,81,true))memcpy(dest,v,strlen(v)+1);
+            if(strlen(v)<81&&nv_mem_label(v,81,line[0]=='V'))memcpy(dest,v,strlen(v)+1);
             else dest[0]=0;
         }else if(line[0]=='F')init=!strcmp(v,"etc/init.d");
         else if(line[0]=='R'&&init&&name[0]&&version[0]){

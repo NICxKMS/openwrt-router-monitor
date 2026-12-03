@@ -57,6 +57,11 @@ with tempfile.TemporaryDirectory(prefix="nicx-kmem-") as tmp:
     assert {x["id"] for x in m["reservations"]}==expected_ids
     assert all(x["name"]=="wifi" and x["bytes"]==16777216 for x in m["reservations"])
     assert "50000000" not in json.dumps(rows) and "51000000" not in json.dumps(rows)
+    assert rows[0]["detail"]["diagnostic_uptime_s"]==1
+    assert rows[0]["detail"]["memory_uptime_s"]==1.002
+    no_salt=json.loads(subprocess.check_output([*cmd,str(proc),str(block),str(dt),"no-salt"],text=True,timeout=10).splitlines()[0])
+    assert all(x["name"]=="wifi" and "id" not in x for x in no_salt["detail"]["memory"]["reservations"])
+    assert "50000000" not in json.dumps(no_salt) and "51000000" not in json.dumps(no_salt)
     for r in rows:print(json.dumps(r,separators=(",",":")))
     # Broken/duplicate counters must not produce fake healthy zeros; other families survive.
     (proc/"meminfo").write_text("MemTotal: 1 kB\nMemTotal: 2 kB\n")

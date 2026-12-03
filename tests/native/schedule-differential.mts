@@ -68,6 +68,11 @@ for(let c=0;c<17;c++){
    send('tick '+(t-1)+' 0','error');
  }
 }
+// Busy ticks consume due slots even across a same-time policy update.
+send('init 1 1 0 60 10 0 0','ok');
+send('tick 0 1','-1 1 -1 0');
+send('update 1 1 0 60 10 0 0','ok');
+send('tick 0 0','-1 0 -1 0');
 // Slow-lane retained open slot, and deadline arithmetic.
 send('init 1 1 1 60 0 5 0','ok');
 send('deadline',0);

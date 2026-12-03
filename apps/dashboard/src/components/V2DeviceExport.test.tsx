@@ -35,6 +35,20 @@ describe('retained export UI',()=>{
   await screen.findByText(/Export cancelled/);
   expect(signal?.aborted).toBe(true);expect(mocks.rpc).toHaveBeenCalledTimes(1);expect(onLock.mock.calls).toEqual([[true],[false]]);
  });
+ it('releases the lock on unmount during a held read',async()=>{
+  let signal:AbortSignal|undefined;
+  mocks.read.mockImplementation(async (_a,s:AbortSignal)=>{signal=s;return new Promise((_r,reject)=>s.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}));});
+  const {onLock,unmount}=setup();fireEvent.click(btn('Start retained data export'));
+  await waitFor(()=>expect(signal).toBeDefined());unmount();
+  expect(signal?.aborted).toBe(true);expect(onLock.mock.calls).toEqual([[true],[false]]);
+ });
+ it('treats file-picker dismissal as cancellation without starting a read',async()=>{
+  (window as any).showSaveFilePicker=vi.fn().mockRejectedValue(new DOMException('The operation was aborted','AbortError'));
+  const {onLock}=setup();fireEvent.click(btn('Stream retained data to file'));
+  await screen.findByText('Export cancelled. No new part was started.');
+  expect(screen.queryByRole('alert')).toBeNull();expect(mocks.rpc).not.toHaveBeenCalled();
+  expect(onLock.mock.calls).toEqual([[true],[false]]);
+ });
  it('aborts an incomplete streamed file on snapshot reset',async()=>{
   const writable={write:vi.fn().mockResolvedValue(undefined),close:vi.fn(),abort:vi.fn().mockResolvedValue(undefined)};
   (window as any).showSaveFilePicker=vi.fn().mockResolvedValue({createWritable:vi.fn().mockResolvedValue(writable)});

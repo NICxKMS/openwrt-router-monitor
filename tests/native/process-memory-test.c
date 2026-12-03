@@ -32,9 +32,11 @@ int main(void){
     assert(!nv_mem_smaps(bad,sizeof bad-1,&m.memory.row[1])&&m.memory.row[1].present==1);
     m.roots.count=1;m.roots.row[0]=(struct nv_service_root){.pid=2,.start=1,.name="dnsmasq"};
     char path[]="/tmp/nicx-memory-apk.XXXXXX";int fd=mkstemp(path);assert(fd>=0);
-    const char apk[]="P:dnsmasq-full\nV:2.92-r1\nF:etc/init.d\nR:dnsmasq\n\nP:unrelated\nV:1-r1\nF:usr/bin\nR:dnsmasq\n\n";
-    assert(write(fd,apk,sizeof apk-1)==(ssize_t)(sizeof apk-1)&&!close(fd));
-    assert(nv_service_packages(path,&m.roots)&&!strcmp(m.roots.row[0].package,"dnsmasq-full-2.92-r1"));assert(!unlink(path));
+    const char apk[]="P:dnsmasq-full\nV:2.92.1.4-r1\nF:etc/init.d\nR:dnsmasq\n\nP:unrelated\nV:1-r1\nF:usr/bin\nR:dnsmasq\n\n";
+    bool wrote=write(fd,apk,sizeof apk-1)==(ssize_t)(sizeof apk-1);
+    bool closed=!close(fd);bool attributed=wrote&&closed&&nv_service_packages(path,&m.roots);
+    bool removed=!unlink(path);
+    assert(wrote&&closed&&attributed&&removed&&!strcmp(m.roots.row[0].package,"dnsmasq-full-2.92.1.4-r1"));
     emit(16385);emit(1100);
     m.roots.row[0].start=7;emit(16385);
     m.memory.available=false;emit(16385);

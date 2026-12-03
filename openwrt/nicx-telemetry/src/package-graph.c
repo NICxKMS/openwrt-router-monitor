@@ -18,7 +18,7 @@ struct database {
     bool limited;
 };
 _Static_assert(sizeof(struct database)<=200u*1024u,"package graph workspace exceeds cap");
-static bool label(const char *v){return nv_mem_label(v,81,true);}
+static bool label(const char *v){return nv_mem_label(v,81,false);}
 static int lookup(const struct database *db,const char *name){
     for(unsigned i=0;i<db->count;i++)if(!strcmp(db->p[i].name,name))return (int)i;
     return -1;
@@ -38,7 +38,7 @@ static bool add_dep(struct database *db,struct package *p,const char *s,size_t l
 }
 static bool add(struct database *db,const char *name,const char *version,const char *deps,bool resolve,unsigned *cursor){
     if(!name[0]&&!version[0]&&!deps[0])return true;
-    if(!label(name)||!label(version)){db->limited=true;return true;}
+    if(!label(name)||!nv_mem_label(version,81,true)){db->limited=true;return true;}
     if(!resolve){
         if(lookup(db,name)>=0)return false;
         if(db->count==PACKAGE_MAX){db->limited=true;return true;}

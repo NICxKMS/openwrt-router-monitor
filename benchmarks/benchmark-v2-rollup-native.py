@@ -31,8 +31,8 @@ def stats(h):
         from pg_stat_user_tables where relid='{TABLE}'::regclass""",role=False))
 
 def run():
-    H.setUpClass()
     try:
+        H.setUpClass()
         h=H();h.setUp()
         d=races.literal(h.device)
         pk=h.sql(f'select active_producer_key from monitor_v2.device_live where device_id={d}')

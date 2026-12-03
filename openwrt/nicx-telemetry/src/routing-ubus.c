@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "routing.h"
 #include "clock.h"
+#include "bounded-ubus.h"
 #include <libubus.h>
 #include <libubox/blobmsg.h>
 #include <string.h>
@@ -89,21 +90,23 @@ static void response(struct ubus_request *req,int type,struct blob_attr *msg){
     while((p=next(&rows,false)))if(++n>256||!parse_row(p,r->out))return;
     r->ok=!rows.bad;
 }
+static bool bus_query(const char *socket,void *value){
+    struct nv_routing *out=value;
+    struct ubus_context *ctx=ubus_connect(socket);
+    if(!ctx)return false;
+    uint32_t id;
+    if(!ubus_lookup_id(ctx,"network.interface",&id)){
+        struct blob_buf b={0};blob_buf_init(&b,0);struct response r={.out=out};
+        out->route_ok=b.head&&!ubus_invoke(ctx,id,"dump",b.head,response,&r,1500)&&r.seen&&r.ok;
+        blob_buf_free(&b);
+    }
+    ubus_free(ctx);return out->route_ok;
+}
 bool nv_capture_routing(const char *socket,int netfd,int sysfd,struct nv_routing *out){
     if(!out)return false;
     memset(out,0,sizeof *out);
-    if(socket&&socket[0]=='/'&&strnlen(socket,108)<108){
-        struct ubus_context *ctx=ubus_connect(socket);
-        if(ctx){
-            uint32_t id;
-            if(!ubus_lookup_id(ctx,"network.interface",&id)){
-                struct blob_buf b={0};blob_buf_init(&b,0);struct response r={.out=out};
-                out->route_ok=b.head&&!ubus_invoke(ctx,id,"dump",b.head,response,&r,1500)&&r.seen&&r.ok;
-                blob_buf_free(&b);
-            }
-            ubus_free(ctx);
-        }
-    }
+    if(socket&&socket[0]=='/'&&strnlen(socket,108)<108)
+        out->route_ok=nv_bounded_ubus(socket,out,sizeof *out,bus_query);
     if(!out->route_ok){out->total=out->reported=0;memset(out->route,0,sizeof out->route);}
     if(!nv_boot_ms(&out->source_ms)||!nv_capture_link_errors(netfd,sysfd,out))return false;
     return true;

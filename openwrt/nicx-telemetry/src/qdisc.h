@@ -25,9 +25,11 @@ struct nv_qdiscs {
     uint64_t source_ms;
     enum nv_qdisc_state status;
     unsigned count,tin_count,tin_total;
+    bool incomplete;
     struct nv_qdisc_row row[NV_QDISC_MAX],tin[NV_CAKE_QUEUES];
 };
-enum nv_qparse {NV_QPARSE_IGNORE,NV_QPARSE_ROW,NV_QPARSE_INVALID};
+enum nv_qparse {NV_QPARSE_IGNORE,NV_QPARSE_ROW,NV_QPARSE_INVALID,NV_QPARSE_OMITTED};
 enum nv_qparse nv_qdisc_parse(const void *attrs,size_t len,const char *name,uint32_t handle,uint32_t parent,struct nv_qdisc_row *out);
+bool nv_qdisc_collect_row(struct nv_qdiscs *out,const struct nv_qdisc_row *row);
 bool nv_capture_qdiscs(struct nv_qdiscs *out);
 #endif

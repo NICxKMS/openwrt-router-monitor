@@ -3,6 +3,7 @@
 #include "metadata.h"
 #include "clock.h"
 #include <uci.h>
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -94,8 +95,8 @@ static enum nv_flag offload_flag(struct uci_context *ctx,struct uci_section *s,c
     // OpenWrt defaults absent flags to disabled when defaults exists.
     if(!o)return NV_OFF;
     if(o->type!=UCI_TYPE_STRING)return NV_UNKNOWN;
-    if(!strcmp(o->v.string,"1"))return NV_ON;
-    if(!strcmp(o->v.string,"0"))return NV_OFF;
+    if(!strcmp(o->v.string,"1")||!strcmp(o->v.string,"yes")||!strcmp(o->v.string,"on")||!strcmp(o->v.string,"true"))return NV_ON;
+    if(!strcmp(o->v.string,"0")||!strcmp(o->v.string,"no")||!strcmp(o->v.string,"off")||!strcmp(o->v.string,"false"))return NV_OFF;
     return NV_UNKNOWN;
 }
 bool nv_load_offload(const char *dir,struct nv_offload *out){
@@ -206,7 +207,9 @@ bool nv_load_configuration(const char *dir,struct nv_configuration *out){
     struct nv_configuration v={0};
     if(load_committed(ctx,dir,"nicx-telemetry",&pkg)){
         struct uci_section *s=uci_lookup_section(ctx,pkg,"main");
-        ok=s&&!strcmp(s->type,"telemetry")&&settings(ctx,pkg,s,&v.local)&&!parse_policies(ctx,s,v.policies);
+        bool enabled;
+        ok=s&&!strcmp(s->type,"telemetry")&&flag(ctx,s,"enabled",false,&enabled)&&
+            (!enabled||(settings(ctx,pkg,s,&v.local)&&!parse_policies(ctx,s,v.policies)));
     }
     if(ok)*out=v;
     uci_free_context(ctx);return ok;
@@ -214,11 +217,11 @@ bool nv_load_configuration(const char *dir,struct nv_configuration *out){
 
 static bool metadata_text(const char *s,size_t cap,const char *extra){
     if(!s||!s[0]||strlen(s)>=cap)return false;
-    unsigned dots=0;
+    struct in_addr addr;
+    if(inet_pton(AF_INET,s,&addr)==1)return false;
     for(const char *p=s;*p;p++){
         char c=*p;
         if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||strchr(extra,c)))return false;
-        if(c=='.'&&++dots>=3)return false;
     }
     return strcmp(s,".")&&strcmp(s,"..")&&!strcasestr(s,"nxd_")&&!strcasestr(s,"nxe_")&&!strcasestr(s,"sb_secret_")&&!strstr(s,"eyJ")&&!strchr(s,':');
 }

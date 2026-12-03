@@ -103,12 +103,13 @@ bool nv_scope_open(struct nv_scope *s,int root,const char *origin,const char *de
     if(!s)return false;
     *s=(struct nv_scope){.rootfd=-1,.lockfd=-1,.nsfd=-1,.activefd=-1,
         .runtime={.dirfd=-1,.lockfd=-1},.spool={.dirfd=-1,.lockfd=-1}};
-    if(!private_dir(root)||!nv_origin_valid(origin)||!nv_uuid(device)||!nv_uuid(boot)||!policies||now>NV_WIRE_TIME_MAX)return false;
+    if(!private_dir(root)||!nv_origin_valid(origin)||!nv_uuid(device)||!nv_uuid(boot)||!policies||(now!=UINT64_MAX&&now>NV_WIRE_TIME_MAX))return false;
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)if(!nv_validate(i+1,&policies[i]))return false;
     s->rootfd=fcntl(root,F_DUPFD_CLOEXEC,3);
     if(s->rootfd<0)return false;
     s->lockfd=openat(root,"agent.lock",O_RDWR|O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
     if(s->lockfd<0||!private_file(s->lockfd)||flock(s->lockfd,LOCK_EX|LOCK_NB))goto bad;
+    if(now==UINT64_MAX&&!nv_boot_ms(&now))goto bad;
     s->nsfd=directory(root,"native-v2",true);
     if(s->nsfd<0)goto bad;
     s->activefd=directory(s->nsfd,ACTIVE,false);

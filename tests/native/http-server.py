@@ -27,14 +27,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path != "/api/v2/telemetry":
             self.send_error(404)
             return
-        assert self.headers.get("Authorization") == "Bearer nxd_" + "a" * 64
-        n = int(self.headers["Content-Length"])
-        assert 0 < n <= 80000
+        if self.headers.get("Authorization") != "Bearer nxd_" + "a" * 64:
+            self.send_error(401)
+            return
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self.send_error(400)
+            return
+        if not 0 < n <= 80000:
+            self.send_error(400)
+            return
         body = self.rfile.read(n)
-        gz = self.headers["Content-Type"] == "application/gzip"
+        if len(body) != n:
+            self.send_error(400)
+            return
+        gz = self.headers.get("Content-Type") == "application/gzip"
         if gz:
-            body = gzip.decompress(body)
-            assert len(body) == 40000 and body == b"gzip" + b"a" * 39996 and n < len(body)
+            try:
+                body = gzip.decompress(body)
+            except (OSError, EOFError):
+                self.send_error(400)
+                return
+            if len(body) != 40000 or body != b"gzip" + b"a" * 39996 or n >= len(body):
+                self.send_error(400)
+                return
         status, reply, headers = 200, b"ok", []
         if body == b"retry":
             status, headers = 429, [("Retry-After", "99999999999999999")]

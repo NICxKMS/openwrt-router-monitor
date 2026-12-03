@@ -39,9 +39,42 @@ static bool same_scope(struct daemon_state *d,const struct nv_local_settings *s)
 }
 static bool authorize(void *arg,uint32_t *allowed){
     struct daemon_state *d=arg;struct nv_local_settings current;
-    if(d->config_error||!nv_load_settings(d->paths->config,&current)||!same_scope(d,&current))return false;
+    if(d->config_error||!nv_load_settings(d->paths->config,&current)||!same_scope(d,&current)){nv_log_reader_stop(&d->logs);return false;}
+    if((current.private_allowed&NV_LOG_MASK)!=NV_LOG_MASK)nv_log_reader_stop(&d->logs);
     *allowed=current.private_allowed;return true;
 }
+#ifdef NV_DAEMON_FIXTURE
+/* Exercise the real authorization callback, including an opt-out observed
+ * between reader ticks. These directories contain only committed fixture UCI. */
+bool nv_daemon_fixture_consent(const char *allowed_path,const char *withdrawn_path){
+    struct nv_daemon_paths paths={.config=allowed_path};
+    struct daemon_state d={.paths=&paths};
+    struct nv_local_settings cfg;
+    if(!nv_load_settings(allowed_path,&cfg))return false;
+    memcpy(d.scope.origin,cfg.origin,sizeof d.scope.origin);
+    memcpy(d.scope.spool.device,cfg.device,sizeof d.scope.spool.device);
+    nv_log_reader_init(&d.logs);d.logs.enabled=true;
+    struct nv_log_event event;
+    const char message[]="fixture: ordinary event";
+    if(nv_log_parse_event(1,5,false,message,sizeof message-1,&event)!=NV_LOG_SAFE)return false;
+    nv_log_add(&d.logs.buffer,&event,1000,5);
+    uint32_t allowed=0;
+    if(d.logs.buffer.count!=1||!authorize(&d,&allowed)||(allowed&NV_LOG_MASK)!=NV_LOG_MASK||
+       !d.logs.enabled||d.logs.buffer.count!=1)return false;
+    // Uninterrupted consent leaves the reader's pending group unchanged.
+    if(!authorize(&d,&allowed)||d.logs.buffer.count!=1||!d.logs.enabled)return false;
+    paths.config=withdrawn_path;
+    if(!authorize(&d,&allowed)||(allowed&NV_LOG_MASK)||d.logs.enabled||d.logs.buffer.count)return false;
+    // Consent is restored and reloaded before the next reader tick.
+    paths.config=allowed_path;
+    if(!authorize(&d,&allowed)||(allowed&NV_LOG_MASK)!=NV_LOG_MASK||d.logs.buffer.count)return false;
+    d.logs.enabled=true;
+    if(nv_log_parse_event(2,5,false,message,sizeof message-1,&event)!=NV_LOG_SAFE)return false;
+    nv_log_add(&d.logs.buffer,&event,2000,5);
+    bool ok=d.logs.buffer.count==1&&d.logs.buffer.rows[0].count==1;
+    nv_log_reader_stop(&d.logs);return ok;
+}
+#endif
 static void settled(void *arg){
     struct daemon_state *d=arg;
     if(d->driver.loop.running&&!nv_loop_kick(&d->driver.loop)){
@@ -217,12 +250,13 @@ static bool logs_tick(struct daemon_state *d){
     if(!allowed)current=0;
     // Withdrawal is sticky until explicit local reload, and must purge
     // queued private observations before the reader can publish again.
-    d->upload.allowed&=current;
-    if(d->diagnostic.busy&&(!(d->upload.allowed&NV_DIAG_MASK)||d->driver.governor.active)&&
-       !nv_diagnostic_cancel(&d->diagnostic,!(d->upload.allowed&NV_DIAG_MASK)))return false;
-    if(!nv_boot_ms(&now)||!nv_spool_withdraw(&d->scope.spool,NV_PRIVATE_MASK&~d->upload.allowed))return false;
+    if(allowed)d->upload.allowed&=current;
+    uint32_t effective=allowed?d->upload.allowed:0;
+    if(d->diagnostic.busy&&(!(effective&NV_DIAG_MASK)||d->driver.governor.active)&&
+       !nv_diagnostic_cancel(&d->diagnostic,!(effective&NV_DIAG_MASK)))return false;
+    if(!nv_boot_ms(&now)||!nv_spool_withdraw(&d->scope.spool,NV_PRIVATE_MASK&~effective))return false;
     if(!nv_log_reader_tick(&d->logs,&d->scope.spool,d->scope.runtime.state.revision,now,
-        (d->upload.allowed&NV_LOG_MASK)==NV_LOG_MASK,d->cfg.local.log_severity,d->paths->capture_helper,d->paths->ubus_socket))return false;
+        (effective&NV_LOG_MASK)==NV_LOG_MASK,d->cfg.local.log_severity,d->paths->capture_helper,d->paths->ubus_socket))return false;
     d->driver.reader=(struct nv_reader_health){.known=nv_uuid(d->logs.epoch),.uncertain=d->logs.buffer.uncertain,.dropped=d->logs.buffer.dropped};
     memcpy(d->driver.reader.epoch,d->logs.epoch,37);
     return true;
@@ -314,13 +348,13 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!d.cfg.local.enabled)return 0;
     if(!nv_driver_policies_supported(d.cfg.policies))return 1;
     char boot[37];uint64_t now;
-    if(!read_boot(p->boot_dir,boot)||!nv_boot_ms(&now))return 1;
+    if(!read_boot(p->boot_dir,boot))return 1;
     d.root=private_dir(p->state);
     if(d.root<0)return 1;
     // Missing credentials still permits offline core collection and
     // status. A later procd reload/restart reopens the private directory.
     d.credentials=open(p->credentials,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-    if(!nv_scope_open(&d.scope,d.root,d.cfg.local.origin,d.cfg.local.device,boot,d.cfg.policies,now))goto early;
+    if(!nv_scope_open(&d.scope,d.root,d.cfg.local.origin,d.cfg.local.device,boot,d.cfg.policies,UINT64_MAX))goto early;
     struct nv_driver_sources src={.proc=dir(p->proc),.zone=dir(p->zone),.netfilter=dir(p->netfilter),
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
         .proc_path=p->proc,.helper=p->capture_helper,.credentials=p->credentials,.ubus_socket=p->ubus_socket,.net_class=p->net_class,

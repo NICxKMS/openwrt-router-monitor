@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "driver.h"
+#include "discovery.h"
 #include "structural.h"
 #include <string.h>
 #include <stdlib.h>
@@ -44,14 +45,16 @@ static void reset_baseline(struct nv_driver *d,unsigned code){
 }
 static void child_done(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len){
     struct nv_driver *d=arg;
-    if(!d->loop.running)return;
+    if(!nv_loop_can_complete(&d->loop,job))return;
     enum nv_start_result result=NV_START_FAILED;uint64_t source=0;size_t n=0;
     struct nv_clock proof;
-    if(ok&&job->code==3&&len==sizeof(struct nv_links)){
-        struct nv_links links;memcpy(&links,data,sizeof links);source=links.source_ms;
+    if(ok&&job->code==3&&len==sizeof(struct nv_link_reply)){
+        struct nv_link_reply captured;memcpy(&captured,data,sizeof captured);
+        struct nv_links links=captured.links;source=links.source_ms;
         struct nv_traffic measured;
         if(nv_uplink_config_equal(&links.uplinks,&d->src.uplinks)&&sane_source(job,source)&&nv_traffic_measure(d->have_traffic?&d->traffic:NULL,&links,&measured)){
-            struct nv_meta m=meta(d,job,source,&proof);
+            proof=captured.clock;
+            struct nv_meta m={job->seq,job->revision,source,captured.clock_valid?&proof:NULL};
             ok=nv_wire_traffic(&m,&links,&measured,d->have_clock?&d->traffic_clock:NULL,d->wire,sizeof d->wire,&n);
             d->traffic=links;d->have_traffic=true;d->have_clock=m.clock!=NULL;
             if(d->have_clock)d->traffic_clock=proof;
@@ -170,8 +173,8 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         break;
       }
       case 3:{
-        char *args[6+2*NV_UPLINK_MAX]={(char *)d->src.helper,"traffic",(char *)d->src.ubus_socket,(char *)d->src.net_class};
-        size_t n=4;
+        char *args[8+2*NV_UPLINK_MAX]={(char *)d->src.helper,"traffic",(char *)d->src.ubus_socket,(char *)d->src.net_class,(char *)(d->src.clock_proof?d->src.clock_proof:""),d->r->boot};
+        size_t n=6;
         if(d->src.uplinks.enabled){
             args[n++]="--scopes";
             for(size_t i=0;i<d->src.uplinks.count;i++){
@@ -181,7 +184,7 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         }
         args[n]=NULL;
         d->traffic_publish=period;
-        if(nv_child_start(&d->traffic_child,d->src.helper,args,job,sizeof(struct nv_links),child_done,d))return NV_START_ASYNC;
+        if(nv_child_start(&d->traffic_child,d->src.helper,args,job,sizeof(struct nv_link_reply),child_done,d))return NV_START_ASYNC;
         break;
       }
       case 4:{

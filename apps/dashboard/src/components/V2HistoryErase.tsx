@@ -1,7 +1,7 @@
 import {useDisplayTime} from '../lib/v2-timezone';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {ownerApi} from '../lib/client';
-import {actionError} from '../lib/async';
+import {useAction} from './Actions';
 import {Button,Input} from './ui/primitives';
 
 type Intent={device_id:string;scope:'history';challenge:string;revision:string;expires_at:string};
@@ -13,28 +13,35 @@ function validIntent(v:unknown,id:string):v is Intent{
 }
 export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:string;name:string;disabled:boolean;onLock:(v:boolean)=>void;onRefresh:()=>void}){
  const when=useDisplayTime();
- const [intent,setIntent]=useState<Intent|null>(null),[confirmation,setConfirmation]=useState(''),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [intent,setIntent]=useState<Intent|null>(null),[confirmation,setConfirmation]=useState(''),[uncertain,setUncertain]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const action=useAction("v2-history-erase:"+id),busy=action.pending;
  const opener=useRef<HTMLButtonElement>(null),panel=useRef<HTMLElement>(null),restore=useRef(false);
  useLayoutEffect(()=>{if(restore.current){restore.current=false;opener.current?.focus();}else if(intent&&!busy)panel.current?.focus();},[intent,busy]);
  async function prepare(){
   if(busy||disabled)return;
-  setBusy(true);setError('');setNotice('');onLock(true);
-  try{
-   const v:unknown=await ownerApi('/api/v2/devices/'+id+'/prepare-history-erase',{});
+  const outcome=await action.run({pending:'Preparing history deletion…',success:'History deletion confirmation prepared.'},async({signal})=>{
+   setError('');setNotice('');onLock(true);
+   const v:unknown=await ownerApi('/api/v2/devices/'+id+'/prepare-history-erase',{},'POST',signal);
    if(!validIntent(v,id))throw new Error('History deletion confirmation was not received for this device.');
-   setIntent(v);setConfirmation('');setUncertain(false);
-  }catch(e){setError(actionError(e));onLock(false);}finally{setBusy(false);}
+   return v;
+  });
+  if(!outcome)return;
+  if(outcome.ok){setIntent(outcome.value);setConfirmation('');setUncertain(false);action.dismiss();}
+  else {setError('History deletion preparation failed.');onLock(false);}
  }
  function close(){restore.current=true;setIntent(null);setConfirmation('');setUncertain(false);onLock(false);}
  async function erase(){
   if(!intent||confirmation!==id||busy)return;
   if(!uncertain&&Date.parse(intent.expires_at)<=Date.now()){setError('This confirmation has expired. Cancel it and review a new confirmation.');return;}
-  setBusy(true);setError('');
-  try{
-   const v=await ownerApi('/api/v2/devices/'+id+'/erase-history',{scope:'history',challenge:intent.challenge,expected_revision:intent.revision,confirmation});
+  const outcome=await action.run({pending:'Confirming history deletion…',success:'History deletion confirmed.'},async({signal})=>{
+   setError('');
+   const v=await ownerApi('/api/v2/devices/'+id+'/erase-history',{scope:'history',challenge:intent.challenge,expected_revision:intent.revision,confirmation},'POST',signal);
    if(v.ok!==true||v.device_id!==id||v.scope!=='history'||!positive(v.retention_epoch))throw new Error('History deletion was not confirmed.');
-   close();setNotice('Telemetry history was deleted at the confirmed boundary. Exact billing, device access and alert records were retained. New uploads may now appear.');onRefresh();
-  }catch(e){setError(actionError(e));setUncertain(true);}finally{setBusy(false);}
+   return v;
+  });
+  if(!outcome)return;
+  if(outcome.ok){action.dismiss();close();setNotice('Telemetry history was deleted at the confirmed boundary. Exact billing, device access and alert records were retained. New uploads may now appear.');onRefresh();}
+  else {setError('History deletion was not confirmed.');setUncertain(true);}
  }
  return <section className="stack" aria-label="Delete telemetry history only">
   <h3>Delete telemetry history only</h3>
@@ -51,6 +58,6 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
    <Button disabled={busy} onClick={()=>{close();setError('');if(uncertain){setNotice('Previous history deletion may have committed. Review current history before another deletion.');onRefresh();}}}>{uncertain?'Discard unconfirmed history deletion':'Cancel history deletion'}</Button>
   </section>}
   {notice&&<p role="status">{notice}</p>}
-  {error&&<p role="alert" className="notice danger">{error}</p>}
+  {error&&<p role="alert" className="notice danger">{error} {action.state?.status==='error'?action.state.message:''}</p>}
  </section>;
 }

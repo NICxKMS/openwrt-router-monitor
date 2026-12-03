@@ -25,11 +25,11 @@ import gzip
 (proc / "nf_conntrack_max").write_text("65536\n")
 streams = ("cpu", "memory", "traffic", "pressure", "temperature", "connectivity", "wifi", "sqm", "cake_tins",
            "process_cpu", "process_memory", "conntrack", "routing", "services", "hardware", "filesystem", "agent_health")
-def config(enabled=True, sample=10, origin="https://fixture.invalid", active_streams=("cpu", "memory", "temperature", "conntrack", "filesystem", "agent_health"), adaptive=True, uplinks=None):
+def config(enabled=True, sample=10, origin="https://fixture.invalid", active_streams=("cpu", "memory", "temperature", "conntrack", "filesystem", "agent_health"), adaptive=True, uplinks=None, severity="5"):
     lines = ["config telemetry 'main'", " option protocol_version '2'", f" option enabled '{int(enabled)}'",
              f" option endpoint '{origin}'", " option device_id '12345678-1234-4123-8123-123456789abc'",
              " option logs_enabled '0'", " option diagnostics_enabled '0'", " option v2_remote_diagnostics '0'",
-             f" option v2_memory_sample '{sample}'", f" option adaptive_sampling '{int(adaptive)}'"]
+             f" option v2_memory_sample '{sample}'", f" option adaptive_sampling '{int(adaptive)}'", f" option log_severity '{severity}'"]
     for stream in streams:
         lines.append(f" option v2_{stream}_enabled '{int(stream in active_streams)}'")
     if uplinks is not None:
@@ -52,8 +52,8 @@ def verify_stopped_queue():
     assert status["queue_oldest_age_ms"] == expected
     assert status["queue_bytes"] == sum(f.stat().st_blocks * 512 for f in files)
 
-def wait_for(p, predicate):
-    end = time.monotonic() + 6
+def wait_for(p, predicate, seconds=6):
+    end = time.monotonic() + seconds
     while time.monotonic() < end:
         assert p.poll() is None, ("premature exit", p.returncode)
         try:
@@ -94,6 +94,12 @@ def wait_traffic(predicate, seconds=9):
 p = None
 try:
     config()
+    allowed=root/"consent-allowed";withdrawn=root/"consent-withdrawn"
+    allowed.mkdir();withdrawn.mkdir()
+    snapshot=(root/"config"/"nicx-telemetry").read_text()
+    (allowed/"nicx-telemetry").write_text(snapshot.replace("option logs_enabled '0'","option logs_enabled '1'"))
+    (withdrawn/"nicx-telemetry").write_text(snapshot)
+    subprocess.run([*sys.argv[1:],"consent",str(allowed),str(withdrawn)],check=True,timeout=5)
     p = launch()
     s = wait_for(p, lambda x: x["running"] and x["policy_revision"] == 1)
     producer = s["producer_id"]
@@ -123,7 +129,7 @@ try:
     config(sample=15, origin="http://invalid.example")
     p.send_signal(signal.SIGHUP)
     wait_for(p, lambda x: x["last_error"] == "configuration_invalid" and x["policy_revision"] == 2)
-    config(sample=15, enabled=False)
+    config(sample=15, enabled=False, severity="invalid")
     p.send_signal(signal.SIGHUP)
     assert p.wait(timeout=5) == 0
     assert not json.loads(status_path.read_text())["running"]
@@ -150,7 +156,9 @@ try:
     p=launch()
     s=wait_for(p,lambda x:x["running"] and x["emergency_protection"])
     assert s["pressure_reason"]=="psi" and not s["applied_policies"]["memory"]["enabled"] and not s["applied_policies"]["pressure"]["enabled"]
-    time.sleep(.4);p.send_signal(signal.SIGHUP)
+    # Wait for the first real core publication before reloading.
+    s=wait_for(p,lambda x:x["collector_attempts"]["cpu"] is not None, seconds=20)
+    p.send_signal(signal.SIGHUP)
     s=wait_for(p,lambda x:x["collector_attempts"]["cpu"] is not None)
     assert s["collector_attempts"]["cpu"]["published"] and s["collector_attempts"]["cpu"]["lag_ms"]>=0 and s["collector_attempts"]["cpu"]["duration_ms"]>=0
     assert all(s["collector_attempts"][name] is None for name in ("filesystem","process_memory","hardware"))

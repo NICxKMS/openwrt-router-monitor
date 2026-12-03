@@ -395,8 +395,7 @@ PostgreSQL 18.6: each variant 43,167 observations, 1,080 uploads,
 58,101,528 -> 58,408,544 bytes (+0.53%), first reclaim elapsed
 244.274 -> 287.980 ms including psql, final-cohort ingest p95
 14.521 -> 14.480 ms. Retained WAL segments 83,886,080 bytes in both.
-WAL
-includes fixture resets/aging. Actual provider storage, long-term
+WAL includes fixture resets/aging. Actual provider storage, long-term
 steady-state quota, real multi-day soak and full 400-day mixed
 retention are not established. Regenerated fixtures may differ.
 
@@ -495,6 +494,8 @@ fillfactor comparison is deliberately not a runtime setting. Keep the default
 unless matched measurements establish a benefit, and use the mixed native
 benchmark for the full database capacity gate.
 
+Native connectivity fixtures use local loopback only. The target image must permit the capture helper's effective group to use Linux ICMP datagram sockets; otherwise those measurements are unavailable, not packet loss. The agent does not modify global ping socket permissions. Physical image validation remains required.
+
 ### Native SDK feasibility workload
 
 `benchmark-native-feasibility.py` is a loopback-only matched miniature
@@ -519,7 +520,8 @@ implementation; a fresh local certificate and ephemeral port avoid real
 credentials or services. The C spike reuses TLS, whereas the shell starts
 a curl process per upload. Both bound the queue and require verified TLS.
 CPU is reaped process-tree user+system time; sampled PSS/RSS sums can miss
-short-lived children. Startup is wall time to the first sample. Absolute
+short-lived children. Unavailable PSS/RSS samples are null; medians use only
+measured runs and report their sample counts. Startup is wall time to the first sample. Absolute
 native deadlines and relative shell sleeps mean wall time is not an equal
 cadence latency benchmark. The full physical resource/forwarding/soak
 gate still requires the actual native daemon on the target.

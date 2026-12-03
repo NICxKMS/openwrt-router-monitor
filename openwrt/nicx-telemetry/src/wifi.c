@@ -254,9 +254,14 @@ static bool family_row(const void *p,size_t len,void *arg){
 static uint32_t channel_width(uint64_t w){
     switch(w){case NL80211_CHAN_WIDTH_20_NOHT:case NL80211_CHAN_WIDTH_20:return 20;case NL80211_CHAN_WIDTH_40:return 40;case NL80211_CHAN_WIDTH_80:case NL80211_CHAN_WIDTH_80P80:return 80;case NL80211_CHAN_WIDTH_160:return 160;case NL80211_CHAN_WIDTH_320:return 320;case NL80211_CHAN_WIDTH_5:return 5;case NL80211_CHAN_WIDTH_10:return 10;default:return 0;}
 }
-static bool interface_row(const void *p,size_t len,void *arg){
-    struct nv_wifi *w=arg;struct attr a[NL80211_ATTR_MAX+1];uint64_t idx,freq=0,width=0;
-    if(!attrs(p,len,a,sizeof a/sizeof a[0],NL80211_ATTR_PAD)||!uint_attr(a[NL80211_ATTR_IFINDEX],4,&idx)||!idx||
+bool nv_wifi_parse_interface(const void *p,size_t len,struct nv_wifi *w){
+    if(!w)return false;
+    struct attr a[NL80211_ATTR_MAX+1];uint64_t idx,freq=0,width=0;
+    if(!attrs(p,len,a,sizeof a/sizeof a[0],NL80211_ATTR_PAD))return false;
+    if(!a[NL80211_ATTR_IFINDEX].p&&!a[NL80211_ATTR_IFNAME].p){
+        uint64_t type;return uint_attr(a[NL80211_ATTR_IFTYPE],4,&type)&&type==NL80211_IFTYPE_P2P_DEVICE;
+    }
+    if(!uint_attr(a[NL80211_ATTR_IFINDEX],4,&idx)||!idx||
        !a[NL80211_ATTR_IFNAME].p||a[NL80211_ATTR_IFNAME].n<2||a[NL80211_ATTR_IFNAME].n>16)return false;
     struct attr name=a[NL80211_ATTR_IFNAME];if(name.p[name.n-1]||memchr(name.p,0,name.n-1))return false;
     if(!nv_route_name((const char *)name.p,name.n)){w->interfaces_complete=false;return true;}
@@ -267,10 +272,13 @@ static bool interface_row(const void *p,size_t len,void *arg){
     struct nv_wifi_radio *r=&w->radio[w->radios++];memcpy(r->name,name.p,name.n);r->index=(uint32_t)idx;
     r->frequency=(uint32_t)freq;r->width=a[NL80211_ATTR_CHANNEL_WIDTH].p?channel_width(width):0;return true;
 }
-static bool reg_row(const void *p,size_t len,void *arg){
+static bool interface_row(const void *p,size_t len,void *arg){return nv_wifi_parse_interface(p,len,arg);}
+bool nv_wifi_parse_country(const void *p,size_t len,char country[3]){
+    if(!country)return false;
     struct attr a[NL80211_ATTR_MAX+1];if(!attrs(p,len,a,sizeof a/sizeof a[0],NL80211_ATTR_PAD))return false;
-    struct attr c=a[NL80211_ATTR_REG_ALPHA2];if(c.p&&c.n==2&&c.p[0]>='A'&&c.p[0]<='Z'&&c.p[1]>='A'&&c.p[1]<='Z')memcpy(arg,c.p,2);return true;
+    struct attr c=a[NL80211_ATTR_REG_ALPHA2];if(c.p&&c.n==3&&!c.p[2]&&c.p[0]>='A'&&c.p[0]<='Z'&&c.p[1]>='A'&&c.p[1]<='Z')memcpy(country,c.p,2);return true;
 }
+static bool reg_row(const void *p,size_t len,void *arg){return nv_wifi_parse_country(p,len,arg);}
 struct station_context {struct nv_wifi *w;struct nv_wifi_radio *r;const char *salt;unsigned char seen[256][6];};
 static bool station_row(const void *p,size_t len,void *arg){
     struct station_context *c=arg;struct nv_wifi_station s;unsigned char mac[6];
@@ -290,7 +298,14 @@ static bool survey_row(const void *p,size_t len,void *arg){
     r->survey_frequency=(uint32_t)freq;
     return opt(s[NL80211_SURVEY_INFO_TIME],8,&r->active)&&opt(s[NL80211_SURVEY_INFO_TIME_BUSY],8,&r->busy)&&signed_attr(s[NL80211_SURVEY_INFO_NOISE],&r->noise_present,&r->noise);
 }
+static bool fresh_socket(struct socket_state *s){
+    if(s->fd>=0)close(s->fd);
+    s->fd=socket(AF_NETLINK,SOCK_RAW|SOCK_NONBLOCK|SOCK_CLOEXEC,NETLINK_GENERIC);
+    struct sockaddr_nl local={.nl_family=AF_NETLINK};
+    return s->fd>=0&&!bind(s->fd,(struct sockaddr *)&local,sizeof local);
+}
 static bool same_interface(const struct nv_wifi_radio *r){char name[IF_NAMESIZE];return if_indextoname(r->index,name)&&!strcmp(name,r->name);}
+bool nv_wifi_survey_matches(const struct nv_wifi_radio *r){return r&&r->frequency&&r->survey_frequency==r->frequency;}
 bool nv_capture_wifi(const char *directory,struct nv_wifi *out){
     if(!out)return false;
     memset(out,0,sizeof *out);struct socket_state s={.fd=socket(AF_NETLINK,SOCK_RAW|SOCK_NONBLOCK|SOCK_CLOEXEC,NETLINK_GENERIC)};
@@ -308,14 +323,14 @@ bool nv_capture_wifi(const char *directory,struct nv_wifi *out){
     for(unsigned i=0;i<out->radios;i++){
         struct nv_wifi_radio *r=&out->radio[i];r->first=out->clients;
         struct station_context c={.w=out,.r=r,.salt=salt};
-        if(same_interface(r)&&query(&s,family,NL80211_CMD_GET_STATION,NL80211_CMD_NEW_STATION,true,NL80211_ATTR_IFINDEX,&r->index,4,station_row,&c)&&same_interface(r)&&nv_boot_ms(&r->station_ms))r->stations_available=true;
+        if(fresh_socket(&s)&&same_interface(r)&&query(&s,family,NL80211_CMD_GET_STATION,NL80211_CMD_NEW_STATION,true,NL80211_ATTR_IFINDEX,&r->index,4,station_row,&c)&&same_interface(r)&&nv_boot_ms(&r->station_ms))r->stations_available=true;
         else{for(unsigned j=r->first;j<out->clients;j++)wipe(&out->station[j],sizeof out->station[j]);out->clients=r->first;r->clients=r->stations=r->signal_samples=0;r->signal_sum=0;}
         wipe(&c,sizeof c);
-        if(!same_interface(r)||!query(&s,family,NL80211_CMD_GET_SURVEY,NL80211_CMD_NEW_SURVEY_RESULTS,true,NL80211_ATTR_IFINDEX,&r->index,4,survey_row,r)||
-           !same_interface(r)||!nv_boot_ms(&r->survey_ms)){
+        if(!fresh_socket(&s)||!same_interface(r)||!query(&s,family,NL80211_CMD_GET_SURVEY,NL80211_CMD_NEW_SURVEY_RESULTS,true,NL80211_ATTR_IFINDEX,&r->index,4,survey_row,r)||
+           !same_interface(r)||!nv_wifi_survey_matches(r)||!nv_boot_ms(&r->survey_ms)){
             r->survey_frequency=0;r->active.present=r->busy.present=r->noise_present=false;
         }
     }
 done:
-    wipe(salt,sizeof salt);close(s.fd);return nv_boot_ms(&out->source_ms);
+    wipe(salt,sizeof salt);if(s.fd>=0)close(s.fd);return nv_boot_ms(&out->source_ms);
 }

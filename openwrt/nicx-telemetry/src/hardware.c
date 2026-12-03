@@ -68,6 +68,7 @@ bool nv_irq_parse(const char *s,size_t n,struct nv_irq_capture *out){
         if(!len||len>=sizeof action)continue;
         memcpy(action,name,len);
         if(!nv_irq_action(action))continue;
+        if(memchr(p,',',(size_t)(name-p))){v.omitted++;continue;}
         struct nv_irq_row row={0};
         if(irq>999999999){v.invalid++;continue;}
         row.irq=(uint32_t)irq;memcpy(row.action,action,len+1);

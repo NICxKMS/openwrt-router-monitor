@@ -197,7 +197,7 @@ begin
  delete from monitor_v2.enrollment_codes where expires_at<statement_timestamp() and owner_id in (select owner_id from monitor_v2.enrollment_codes where expires_at<statement_timestamp() order by expires_at limit 500);
  if d is not null then
   result:=monitor_v2.reclaim(d,5000);
-  perform monitor_v2.maintain_quota_alerts(d,ts);
+  perform monitor_v2.maintain_quota_alerts(d,clock_timestamp());
   -- Index-bounded circular scan. Every supported five-device single-owner
   -- installation is checked each cron; larger projects rotate across runs.
   for candidate in

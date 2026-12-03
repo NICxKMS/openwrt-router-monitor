@@ -4,6 +4,7 @@ import {observationSchema} from '../../packages/shared/src/v2/wire';
 const rows=readFileSync(0,'utf8').trim().split('\n').map(s=>observationSchema.parse(JSON.parse(s)));
 assert.equal(rows.length,7);
 const q=rows[0].detail.qdiscs;
+assert.equal(rows[0].detail.qdisc_incomplete,true);
 assert.equal(q[0].bytes,'9007199254740993');
 assert.equal(q[0].packets,'4294967298');
 assert.equal(q[0].bandwidth_bps,30000000);

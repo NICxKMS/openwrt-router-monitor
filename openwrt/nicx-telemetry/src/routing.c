@@ -54,7 +54,7 @@ static bool tokens(const char *s,const char *end,uint64_t out[16]){
 }
 bool nv_link_errors_parse(const char *s,size_t n,struct nv_routing *out){
     if(!s||!n||n>NV_PROC_SCRATCH_MAX||memchr(s,0,n)||!out)return false;
-    const char *end=s+n,*line=s;char seen[256][16];unsigned count=0,reported=0,total=0;
+    const char *end=s+n,*line=s;char seen[256][16];unsigned count=0,reported=0,total=0,lines=0;
     struct nv_link_error rows[NV_ROUTE_ROWS]={0};
     for(unsigned header=0;header<2;header++){
         const char *e=memchr(line,'\n',(size_t)(end-line));
@@ -65,12 +65,12 @@ bool nv_link_errors_parse(const char *s,size_t n,struct nv_routing *out){
     }
     while(line<end){
         const char *e=memchr(line,'\n',(size_t)(end-line));
-        if(!e||count>=256)return false;
+        if(!e||++lines>256)return false;
         while(line<e&&(*line==' '||*line=='\t'))line++;
         const char *colon=memchr(line,':',(size_t)(e-line));
         if(!colon||colon==line||colon-line>=16)return false;
         char name[16]={0};memcpy(name,line,(size_t)(colon-line));
-        if(!nv_route_name(name,sizeof name))return false;
+        if(!nv_route_name(name,sizeof name)){line=e+1;continue;}
         for(unsigned i=0;i<count;i++)if(!strcmp(seen[i],name))return false;
         memcpy(seen[count++],name,sizeof name);
         uint64_t v[16];if(!tokens(colon+1,e,v))return false;

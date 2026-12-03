@@ -40,6 +40,9 @@ bool nv_loop_init(struct nv_loop *l,struct nv_runtime *r,const struct nv_loop_op
 void nv_loop_destroy(struct nv_loop *l);
 bool nv_loop_shed_optional(struct nv_loop *l,uint64_t now);
 bool nv_loop_kick(struct nv_loop *l);
+/* Validate a reaped token before publishing its result. Late cancellation
+ * stops the loop while leaving its durable active reservation intact. */
+bool nv_loop_can_complete(struct nv_loop *l,const struct nv_job *job);
 bool nv_loop_complete(struct nv_loop *l,const struct nv_job *job,bool published);
 bool nv_loop_reload(struct nv_loop *l,const struct nv_policy p[NV_PERIODIC_COUNT]);
 void nv_loop_stop(struct nv_loop *l);
