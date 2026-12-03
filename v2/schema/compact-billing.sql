@@ -428,3 +428,34 @@ begin
 end $$;
 revoke execute on function monitor_v2.monthly_usage_summary(uuid,text,timestamptz,bigint,text) from public,anon;
 grant execute on function monitor_v2.monthly_usage_summary(uuid,text,timestamptz,bigint,text) to authenticated,service_role;
+
+-- Independent local-calendar day history. Never allocate uncertain traffic
+-- to days or add overlapping scopes. One owner-authorized statement, no
+-- additional tables, writes, or background aggregation. A skipped local
+-- calendar date (e.g. a dateline change) is explicitly not a zero-usage day.
+create function monitor_v2.daily_usage_history(p_device uuid,p_from date,p_to date,p_zone text,p_scope text default 'combined') returns jsonb
+language plpgsql stable security invoker set search_path=pg_catalog as $$
+declare d date; a timestamptz; b timestamptz; totals jsonb; rows jsonb:='[]';
+begin
+ if p_from is null or p_to is null or not isfinite(p_from) or not isfinite(p_to)
+  or p_from<date '1900-01-01' or p_to>date '9999-12-31' or p_to<=p_from or p_to-p_from>31
+  or p_zone is null or length(p_zone)>128 or not exists(select 1 from pg_timezone_names where name=p_zone)
+  or p_scope is null or p_scope not in ('combined','wan','usbwan')
+ then raise exception 'invalid daily usage range' using errcode='22023';end if;
+ if not exists(select 1 from monitor_v2.devices where id=p_device)
+ then raise exception 'device not owned' using errcode='42501';end if;
+ for i in 0..p_to-p_from-1 loop
+  d:=p_from+i;
+  a:=d::timestamp at time zone p_zone;
+  b:=(d+1)::timestamp at time zone p_zone;
+  totals:=null;
+  if b>a then
+   -- Unallocated bytes describe ALL retained history, not individual days.
+   totals:=monitor_v2.traffic_summary(p_device,a,b,p_scope)-'unallocated_all_retained';
+  end if;
+  rows:=rows||jsonb_build_array(jsonb_build_object('day',d,'start_at',a,'end_at',b,'totals',totals));
+ end loop;
+ return jsonb_build_object('device_id',p_device,'scope',p_scope,'timezone',p_zone,'from',p_from,'to',p_to,'computed_at',statement_timestamp(),'rows',rows);
+end $$;
+revoke execute on function monitor_v2.daily_usage_history(uuid,date,date,text,text) from public,anon;
+grant execute on function monitor_v2.daily_usage_history(uuid,date,date,text,text) to authenticated,service_role;

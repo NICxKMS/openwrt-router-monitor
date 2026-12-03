@@ -1,4 +1,5 @@
-import {useState} from 'react';
+import {lazy,Suspense,useState} from 'react';
+const DailyUsage=lazy(()=>import('./V2DailyUsage'));
 import {monthlyUsageSchema,trafficScopeSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
@@ -65,7 +66,7 @@ function Usage({value}:{value:Totals}){
 function initialMode(device:string):Mode{
  try{return localStorage.getItem('nicx-v2-usage:'+device)==='billing_cycle'?'billing_cycle':'calendar_month';}catch{return 'calendar_month';}
 }
-export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refreshBucket:number}){
+export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number}){
  const [mode,setMode]=useState<Mode>(()=>initialMode(deviceId));
  const [scope,setScope]=useState<TrafficScope>('combined');
  const [reference,setReference]=useState<string|null>(null);
@@ -75,6 +76,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const [exportError,setExportError]=useState('');
+ const [daily,setDaily]=useState(false);
  const query=useQuery(async signal=>{
   const params=new URLSearchParams({mode,scope});
   if(reference)params.set('reference',reference);
@@ -82,7 +84,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
   const data=monthlyUsageSchema.parse(await ownerApi('/api/v2/devices/'+deviceId+'/monthly-usage?'+params,undefined,'GET',signal));
   if(data.scope!==scope||data.mode!==mode)throw new Error('Unexpected usage mode or traffic ledger scope');
   return {data,error:null};
- },[deviceId,mode,scope,reference,revision],[refresh,reference===null?refreshBucket:0],reference===null);
+ },[deviceId,mode,scope,reference,revision],[refresh,manualRefreshBucket,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope&&query.data.mode===mode?query.data:null;
  function chooseScope(next:TrafficScope){
   setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
@@ -128,6 +130,8 @@ export function V2MonthlyUsage({deviceId,refreshBucket}:{deviceId:string;refresh
     }catch(e){setExportError(actionError(e));}}}>Export usage {format.toUpperCase()}</Button>)}</div>
     <p className="small muted">Export includes the selected ledger and comparison period, exact byte strings, calendar policy, coverage and uncertainty; no other ledger is added and no additional query is made.</p>
     {exportError&&<p role="alert">{exportError}</p>}
+    <Button aria-expanded={daily} onClick={()=>setDaily(v=>!v)}>{daily?'Hide daily usage':'Show daily usage'}</Button>
+    {daily&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone} device={deviceId} scope={scope} zone={summary.timezone} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
     {reference===null&&!edit&&<Button disabled={saving||!query.isCurrent||query.refreshing||!!query.refreshError} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.policy_scope===scope?summary.quota_gb?.toString()??"":"",hadQuota:summary.policy_scope===scope&&summary.quota_gb!=null});}}>Edit billing settings</Button>}
    </>}
   </QueryState>

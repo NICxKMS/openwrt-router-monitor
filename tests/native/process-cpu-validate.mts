@@ -1,0 +1,10 @@
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {observationSchema} from '../../packages/shared/src/v2/wire';
+const rows=readFileSync(0,'utf8').trim().split('\n').map(l=>observationSchema.parse(JSON.parse(l)));
+assert.equal(rows.length,5);
+assert.deepEqual(rows.map(r=>r.status),['unavailable','partial','partial','unavailable','unavailable']);
+assert.equal(rows[1].detail.process_cpu_coverage.matched,10);
+assert.equal(rows[1].detail.processes_cpu[0].name,'task');
+assert.equal(rows[2].detail.process_cpu_coverage.active,0);
+console.log('PASS native process CPU exact deltas, PID reuse/reset, bounded ranking and wire schema');

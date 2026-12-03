@@ -2,13 +2,26 @@
 #include "pressure.h"
 #include "discovery.h"
 #include "child.h"
+#include "process-cpu.h"
+#include "service-roots.h"
+#include "package-graph.h"
+#include "routing.h"
+#include "services.h"
+#include "connectivity.h"
+#include "hardware.h"
+#include "qdisc.h"
+#include "wifi.h"
+#include "clock.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
 
+_Static_assert(sizeof(struct nv_memory_reply)<=NV_CHILD_BYTES,"memory reply exceeds pipe bound");
+_Static_assert(sizeof(struct nv_tasks)<=NV_CHILD_BYTES,"task reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_pressure)<=NV_CHILD_BYTES,"pressure reply exceeds pipe bound");
 _Static_assert(sizeof(struct nv_link_reply)<=NV_CHILD_BYTES,"link reply exceeds pipe bound");
+_Static_assert(sizeof(struct nv_wifi)<=NV_CHILD_BYTES,"wifi reply exceeds pipe bound");
 static bool reply(const void *p,size_t len){
     const char *s=p;
     while(len){
@@ -20,7 +33,88 @@ static bool reply(const void *p,size_t len){
     return true;
 }
 static int directory(const char *p){return open(p,O_RDONLY|O_DIRECTORY|O_CLOEXEC);}
+#ifndef NV_CAPTURE_NO_UBUS
+bool nv_log_feed(const char *socket_path);
+#endif
 int main(int argc,char **argv){
+#ifndef NV_CAPTURE_NO_UBUS
+    if(argc==3&&!strcmp(argv[1],"log-feed"))return nv_log_feed(argv[2])?0:1;
+#endif
+    if(argc==3&&!strcmp(argv[1],"process-cpu")){
+        int proc=directory(argv[2]);static struct nv_tasks tasks;
+        bool ok=nv_capture_tasks(proc,&tasks);
+        if(proc>=0)close(proc);
+        return ok&&reply(&tasks,sizeof tasks)?0:1;
+    }
+    if(argc==6&&!strcmp(argv[1],"process-memory")){
+        if(strcmp(argv[3],"rss")&&strcmp(argv[3],"pss"))return 2;
+        int proc=directory(argv[2]);static struct nv_memory_reply result;
+#ifndef NV_CAPTURE_NO_UBUS
+        if(nv_service_roots(argv[4],proc,&result.roots)&&nv_service_packages(argv[5],&result.roots))
+            (void)nv_capture_package_graph(argv[5],&result.roots,&result.graph);
+#endif
+        bool ok=nv_capture_task_memory(proc,!strcmp(argv[3],"pss"),&result.memory);
+        if(proc>=0)close(proc);
+        return ok&&reply(&result,sizeof result)?0:1;
+    }
+    if(argc==5&&!strcmp(argv[1],"routing")){
+        int net=directory(argv[3]),sys=directory(argv[4]);struct nv_routing r={0};
+#ifndef NV_CAPTURE_NO_UBUS
+        bool ok=nv_capture_routing(argv[2],net,sys,&r);
+#else
+        bool ok=nv_boot_ms(&r.source_ms)&&nv_capture_link_errors(net,sys,&r);
+#endif
+        if(net>=0)close(net);
+        if(sys>=0)close(sys);
+        return ok&&reply(&r,sizeof r)?0:1;
+    }
+    if(argc==4&&!strcmp(argv[1],"services")){
+        struct nv_services s={0};
+#ifndef NV_CAPTURE_NO_UBUS
+        int init=directory(argv[3]);
+        bool ok=nv_capture_services(argv[2],init,&s);
+        if(init>=0)close(init);
+#else
+        bool ok=nv_boot_ms(&s.source_ms);
+#endif
+        return ok&&reply(&s,sizeof s)?0:1;
+    }
+    if(argc==7&&!strcmp(argv[1],"connectivity")){
+        if((strcmp(argv[2],"0")&&strcmp(argv[2],"1"))||strlen(argv[3])>=16||strlen(argv[4])>=46)return 2;
+        struct nv_probe_config cfg={.enabled=!strcmp(argv[2],"1")};
+        memcpy(cfg.ipv4,argv[3],strlen(argv[3])+1);memcpy(cfg.ipv6,argv[4],strlen(argv[4])+1);
+        int net=directory(argv[5]);struct nv_connectivity result;
+        bool ok=nv_capture_connectivity(&cfg,net,argv[6],&result);
+        if(net>=0)close(net);
+        return ok&&reply(&result,sizeof result)?0:1;
+    }
+    if(argc==5&&!strcmp(argv[1],"hardware")){
+        int proc=directory(argv[2]),net=directory(argv[3]),freq=directory(argv[4]);struct nv_hardware result;
+        bool ok=nv_capture_hardware(proc,net,freq,&result);
+        if(proc>=0)close(proc);
+        if(net>=0)close(net);
+        if(freq>=0)close(freq);
+        return ok&&reply(&result,sizeof result)?0:1;
+    }
+    if(argc==3&&!strcmp(argv[1],"wifi")){
+        struct nv_wifi w={0};
+#ifdef NV_CAPTURE_NO_UBUS
+        bool ok=nv_boot_ms(&w.source_ms);
+#else
+        bool ok=nv_capture_wifi(argv[2],&w);
+#endif
+        return ok&&reply(&w,sizeof w)?0:1;
+    }
+    if(argc==2&&!strcmp(argv[1],"qdiscs")){
+        struct nv_qdiscs result={0};
+#ifdef NV_CAPTURE_NO_UBUS
+        result.status=NV_QDISC_UNAVAILABLE;
+        bool ok=nv_boot_ms(&result.source_ms);
+#else
+        bool ok=nv_capture_qdiscs(&result);
+#endif
+        return ok&&reply(&result,sizeof result)?0:1;
+    }
     if(argc==2&&!strcmp(argv[1],"pressure")){
         int proc=directory("/proc"),psi=directory("/proc/pressure"),net=directory("/proc/net"),block=directory("/sys/block");
         static char scratch[NV_PROC_SCRATCH_MAX];

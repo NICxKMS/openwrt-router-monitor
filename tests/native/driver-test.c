@@ -19,7 +19,7 @@ static struct nv_driver d;
 static struct uloop_timeout check,watchdog;
 static unsigned stage;
 static bool traffic_mode;
-static const unsigned streams[]={1,2,4,5,12,16,17};
+static const unsigned streams[]={1,2,4,5,6,7,8,9,10,11,12,13,14,15,16,17};
 static enum nv_start_result (*real_start)(void *,const struct nv_job *);
 static bool (*real_publish)(void *,uint32_t);
 static bool publish_after_collection(void *arg,uint32_t pending){return !stage||real_publish(arg,pending);}
@@ -48,7 +48,7 @@ static void poll(struct uloop_timeout *t){
     }
     if(stage==1&&q.state.pending){
         assert(!nv_runtime_active(&r));
-        assert(q.state.count==(traffic_mode?1u:7u));
+        assert(q.state.count==(traffic_mode?1u:16u));
         for(size_t i=0;i<q.state.count;i++)assert(q.state.item[i].pinned&&q.state.item[i].revision==1);
         char body[NV_BATCH_BYTES];size_t n;
         assert(nv_spool_read_pending(&q,body,sizeof body,&n));
@@ -106,8 +106,9 @@ int main(int argc,char **argv){
     assert(nv_health_snapshot(&rc,&qc,false,&health)&&health.local_loss==NV_LOSS_MAX);
     qc.state.highwater[1]=rc.state.row[1].seq+1;
     assert(!nv_health_snapshot(&rc,&qc,false,&health));
+    char proc_path[128];assert(snprintf(proc_path,sizeof proc_path,"%s/proc",path)>0);
     struct nv_driver_sources src={.proc=proc,.zone=proc,.netfilter=proc,.overlay=-1,.tmp=proc,
-        .helper=argv[1],.ubus_socket="/no-such-fixture-ubus",.net_class="/sys/class/net",.offload={NV_ON,NV_UNKNOWN}};
+        .proc_path=proc_path,.helper=argv[1],.credentials=path,.ubus_socket="/no-such-fixture-ubus",.net_class="/sys/class/net",.probes={.ipv4="127.0.0.1",.ipv6="::1"},.offload={NV_ON,NV_UNKNOWN}};
     char proof_path[256];
     struct nv_links baseline={0};struct nv_clock baseline_clock={0};
     if(traffic_mode){
@@ -128,11 +129,10 @@ int main(int argc,char **argv){
     }
     assert(!uloop_init());
     assert(nv_driver_init(&d,&r,&q,&src));
+    assert(nv_driver_policies_supported(p));
     if(traffic_mode){d.traffic=baseline;d.traffic_clock=baseline_clock;d.have_clock=d.have_traffic=true;}
     real_start=d.loop.ops.start;d.loop.ops.start=one_attempt;
     real_publish=d.loop.ops.publish;d.loop.ops.publish=publish_after_collection;
-    // Unsupported rich streams cannot be enabled on this incomplete driver.
-    p[6].enabled=true;assert(!nv_driver_reload(&d,p,src.offload));p[6].enabled=false;
     check.cb=poll;watchdog.cb=expire;
     assert(!uloop_timeout_set(&check,10)&&!uloop_timeout_set(&watchdog,8000));
     assert(uloop_run()>=0);
@@ -148,6 +148,6 @@ int main(int argc,char **argv){
     assert(!unlinkat(root,"runtime",AT_REMOVEDIR)&&!unlinkat(root,"spool",AT_REMOVEDIR)&&!unlinkat(root,"proc",AT_REMOVEDIR));
     if(traffic_mode)assert(!unlinkat(root,"clock",0));
     assert(!close(root)&&!rmdir(path));
-    fprintf(stderr,"PASS integrated native core driver: seven collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
+    fprintf(stderr,"PASS integrated native core driver: sixteen collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
     return 0;
 }

@@ -11,7 +11,7 @@ if(process.argv.includes('--traffic')){
   assert.equal(item.detail.clock_proof.start_epoch,item.detail.clock_proof.end_epoch);
   console.log('PASS delayed second role sweep retains source-time evidence through real driver and shared schema');
 }else{
-assert.deepEqual(batch.items.map(i=>i.stream).sort(),['agent_health','conntrack','cpu','filesystem','memory','pressure','temperature']);
+assert.deepEqual(batch.items.map(i=>i.stream).sort(),['agent_health','cake_tins','connectivity','conntrack','cpu','filesystem','hardware','memory','pressure','process_cpu','process_memory','routing','services','sqm','temperature','wifi']);
 assert(batch.items.every(i=>i.policy_revision===1));
 const mem=batch.items.find(i=>i.stream==='memory');
 assert.equal(mem.values.mem_available_kb,144192);
@@ -20,6 +20,7 @@ assert.equal(c.detail.firewall.conntrack_count,0);
 assert.equal(c.detail.firewall.flow_offloading_hw,null);
 const temp=batch.items.find(i=>i.stream==='temperature');
 assert.equal(temp.values.temp_c,42);
+assert.equal(batch.items.find(i=>i.stream==='process_cpu').detail.process_cpu_coverage.status,'baseline_unavailable');
 agentCoverageSchema.parse(batch.items.find(i=>i.stream==='agent_health').detail);
 console.log('PASS integrated core batch and health through shared schema');
 }
