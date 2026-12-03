@@ -35,11 +35,31 @@ PINS = {
 }
 
 
-def materialize(repo, destination):
+# Complete reference library for explicitly historical shell tests.
+LIBRARY_PINS = {
+    **PINS,
+    "agent-v2.sh": "feab7da2c7632aa6b8ee8504a73d7f0ec1e694a9d9e96d75ad6922e9ded42894",
+    "agent.sh": "21ffd8983f0da5bb29d85ab5acf539be579649cda684cee3fe73b9ecc0bf90cf",
+    "batch-select.awk": "6fa9db562cf4f48c1fa62536188257130dbb323af22af61d92daa55af3fabbba",
+    "collectors.sh": "63d41e3b40e8f2943ddbe19e186f71d1611270b4235db7ce15306aae7a2ab8de",
+    "common.sh": "940f7c006f37f903828f213de75e76d4c77eedd12b3badc2e24f4bd3ceb4705b",
+    "link-errors.awk": "46882f9e70850311a792721fe9192826c710adc30374d18cdf4bf4a7daa7e982",
+    "qualcomm-snapshot.sh": "d5829eefbcc18c96d8e594949f4c44112dc75b41aa65c8775006b98228a2b23a",
+    "queue-evict.awk": "4c8d829d5b60bba384ac36398613e6e976e8ed08638781148d05154902af77c9",
+    "routing-status.sh": "47b241da19b3bc51b3e5a9dd750a836ac066f2465d1a047f9b4804f028acf4bd",
+    "system-detail.sh": "14dce341842d445b0e8fdfcd640fccc2f8e973b86b259f1316e4bde9c84a8bb1",
+    "v2-batch-select.awk": "0e4508daa5c1289a574f1c1a92c916c6835915880a8d8c18e2a571f4d882e68f",
+    "v2-coverage.awk": "52a6305635e7ee66078af56fe1c528b370ceb08189b2a5c2723fb1eaf832239d",
+    "v2-queue-evict.awk": "c0bf2dcf66b700c09c7744992f994e7386e80dc1b6173a921da472f964e7f875",
+    "v2-streams.tsv": "f1562d48dea817cbfe84e963c499c5d52b88810bf346b977e544bd12250f14e5",
+}
+
+
+def materialize(repo, destination, pins=PINS):
     """Read only explicit historical paths, verify all before writing."""
     env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     sources = {}
-    for name, digest in PINS.items():
+    for name, digest in pins.items():
         data = subprocess.check_output(
             ["git", "--no-replace-objects", "show", REVISION + ":" + PREFIX + name],
             cwd=repo, env=env, timeout=10,
@@ -53,3 +73,8 @@ def materialize(repo, destination):
         with (destination / name).open("xb") as out:
             out.write(data)
     return destination
+
+
+def materialize_library(repo, destination):
+    """Materialize the complete historical reference library, not shipped files."""
+    return materialize(repo, destination, LIBRARY_PINS)

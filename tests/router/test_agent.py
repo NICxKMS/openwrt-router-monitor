@@ -5,12 +5,18 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LIB = ROOT / 'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
+from historical_collectors import materialize_library
 
 class AgentSafety(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._historical = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._historical.cleanup)
+        cls.lib = materialize_library(ROOT, pathlib.Path(cls._historical.name) / 'library')
+
     def shell(self, body, state):
-        self.assertTrue((LIB/'common.sh').exists(), 'agent not implemented')
-        env = dict(os.environ, NICX_STATE=state, NICX_LIB=str(LIB))
+        self.assertTrue((self.lib/'common.sh').exists(), 'agent not implemented')
+        env = dict(os.environ, NICX_STATE=state, NICX_LIB=str(self.lib))
         return subprocess.run(([os.environ['NICX_BUSYBOX'], 'ash'] if os.environ.get('NICX_BUSYBOX') else ['sh']) + ['-c', '. "$NICX_LIB/common.sh"; ' + body], env=env, text=True, capture_output=True)
 
     def test_upload_cadence_respects_batch_capacity_and_retry(self):

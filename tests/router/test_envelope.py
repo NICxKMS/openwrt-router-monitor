@@ -17,7 +17,8 @@ class Envelope(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
         self.bin = self.state/'bin';self.bin.mkdir()
-        self.env = dict(os.environ, NICX_STATE=str(self.state), NICX_CONFIG_DIR=str(self.state/'config'), NICX_LIB=str(LIB), NICX_JSHN=str(STAGING/'share/libubox/jshn.sh'), NICX_AGENT_LIBRARY_ONLY='1', PATH=str(self.bin)+':'+str(STAGING/'bin')+':'+os.environ['PATH'])
+        self.lib = getattr(self, 'reference_lib', LIB)
+        self.env = dict(os.environ, NICX_STATE=str(self.state), NICX_CONFIG_DIR=str(self.state/'config'), NICX_LIB=str(self.lib), NICX_JSHN=str(STAGING/'share/libubox/jshn.sh'), NICX_AGENT_LIBRARY_ONLY='1', PATH=str(self.bin)+':'+str(STAGING/'bin')+':'+os.environ['PATH'])
         self.env['LD_LIBRARY_PATH'] = str(STAGING/'lib')
         self.write_tool('jsonfilter', r'''#!/usr/bin/env python3
 import json,sys,re
