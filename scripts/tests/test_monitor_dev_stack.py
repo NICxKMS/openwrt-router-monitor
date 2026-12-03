@@ -56,7 +56,7 @@ class DevStackTest(unittest.TestCase):
             run.assert_not_called()
 
     def test_synthetic_seed_contract_with_mocked_responses_only(self):
-        for corrupt in (None, "enroll", "receipt", "overview"):
+        for corrupt in (None, "enroll", "receipt", "overview", "producer_missing", "producer_zero", "producer_overflow", "producer_numeric", "schema_float"):
             with self.subTest(corrupt=corrupt):
                 api = "http://127.0.0.1:44001"
                 worker = "http://127.0.0.1:44002"
@@ -83,7 +83,18 @@ class DevStackTest(unittest.TestCase):
                         return {"challenge": "00000000-0000-4000-8000-000000000001"}
                     if route == "/api/v2/register":
                         self.assertEqual({k:v for k,v in payload.items() if k != "challenge"}, saved["registration"])
-                        return {"schema_version": 2, "active": True, "producer_key": "42"}
+                        result = {"schema_version": 2, "active": True, "producer_key": "42"}
+                        if corrupt == "producer_missing":
+                            del result["producer_key"]
+                        elif corrupt == "producer_zero":
+                            result["producer_key"] = "0"
+                        elif corrupt == "producer_overflow":
+                            result["producer_key"] = "9223372036854775808"
+                        elif corrupt == "producer_numeric":
+                            result["producer_key"] = 42
+                        elif corrupt == "schema_float":
+                            result["schema_version"] = 2.0
+                        return result
                     if route == "/api/v2/telemetry":
                         self.assertEqual(payload["producer_id"], saved["registration"]["producer_id"])
                         self.assertEqual(payload["items"][0]["values"]["cpu_pct"], 42)
@@ -105,6 +116,29 @@ class DevStackTest(unittest.TestCase):
                         self.assertTrue(password)
                         self.assertEqual(len(paths), 8)
                     network.assert_not_called()
+                    if corrupt in ("producer_missing", "producer_zero", "producer_overflow", "producer_numeric", "schema_float"):
+                        self.assertEqual(paths[-1], "/api/v2/register")
+                        self.assertNotIn("/api/v2/telemetry", paths)
+
+    def test_v2_health_requires_exact_protocol_liveness_without_network(self):
+        from unittest.mock import Mock
+        process = Mock()
+        process.poll.return_value = None
+        url = "http://127.0.0.1:44001"
+        valid = b'{"ok":true,"schema_version":2}'
+        invalid = (b'{}', b'{"ok":true}', b'{"ok":true,"schema_version":1}',
+                   b'{"ok":1,"schema_version":2}', b'{"ok":true,"schema_version":2.0}',
+                   b'{"ok":true,"schema_version":2,"extra":null}', b"<html>", b"null")
+        with patch.object(stack.HTTP, "open") as network:
+            for payload in (valid, *invalid):
+                with self.subTest(payload=payload), patch.object(stack, "request", return_value=payload) as request:
+                    if payload == valid:
+                        stack.ready(process, url, "/api/v2/health")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Invalid disposable V2 health"):
+                            stack.ready(process, url, "/api/v2/health")
+                    request.assert_called_once_with(url, "/api/v2/health")
+            network.assert_not_called()
 
     def test_cleanup_stops_a_service_after_its_launcher_exits(self):
         launcher = subprocess.Popen([

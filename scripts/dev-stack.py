@@ -151,8 +151,14 @@ def seed(api, worker, publishable, backend):
                     "producer_id": producer, "uptime_ms": 60000}
     challenge = load(worker, "/api/v2/registration-challenge", registration, token=token)
     registered = load(worker, "/api/v2/register", {**registration, "challenge": challenge["challenge"]}, token=token)
-    if registered.get("schema_version") != 2 or registered.get("active") is not True:
+    if (not isinstance(registered, dict) or set(registered) != {"schema_version", "active", "producer_key"}
+            or type(registered["schema_version"]) is not int or registered["schema_version"] != 2
+            or registered["active"] is not True):
         raise ValueError("Disposable V2 producer did not register")
+    producer_key = registered["producer_key"]
+    if (not isinstance(producer_key, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", producer_key)
+            or int(producer_key) > 9223372036854775807):
+        raise ValueError("Invalid disposable V2 producer identity")
     batch_id = str(uuid.uuid4())
     sample = {"stream": "cpu", "seq": 1, "source_ms": 60000, "interval_start_ms": 50000,
               "policy_revision": 1, "observed_at": None, "status": "valid",
@@ -168,18 +174,32 @@ def seed(api, worker, publishable, backend):
                     key=publishable, token=user["access_token"], profile="monitor_v2")
     live = overview.get("live") or {}
     cpu = (live.get("summary") or {}).get("cpu") or {}
-    if (overview.get("device_id") != device or live.get("active_producer_key") != registered.get("producer_key")
-            or cpu.get("producer_key") != registered.get("producer_key")
+    if (overview.get("device_id") != device or live.get("active_producer_key") != producer_key
+            or cpu.get("producer_key") != producer_key
             or (cpu.get("values") or {}).get("cpu_pct") != 42):
         raise ValueError("The test owner could not read the accepted V2 observation")
     return email, password
+
+
+def check_v2_health(body):
+    """Protocol liveness only; the seed separately verifies stored telemetry."""
+    try:
+        value = json.loads(body)
+    except (ValueError, UnicodeError):
+        raise ValueError("Invalid disposable V2 health response") from None
+    if (not isinstance(value, dict) or set(value) != {"ok", "schema_version"}
+            or value["ok"] is not True or type(value["schema_version"]) is not int
+            or value["schema_version"] != 2):
+        raise ValueError("Invalid disposable V2 health response")
 
 
 def ready(process, url, route):
     deadline = time.monotonic() + 30
     while process.poll() is None and time.monotonic() < deadline:
         try:
-            request(url, route)
+            body = request(url, route)
+            if route == "/api/v2/health":
+                check_v2_health(body)
             return
         except URLError:
             time.sleep(0.25)
