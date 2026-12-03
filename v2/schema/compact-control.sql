@@ -1000,7 +1000,7 @@ create table monitor_v2.legacy_archives(
  v2_device_id uuid primary key references monitor_v2.devices(id) on delete cascade,
  archive_id uuid not null unique,
  owner_id uuid not null references auth.users(id),
- source_device_id uuid not null,
+ source_device_id uuid not null check(source_device_id=v2_device_id),
  frozen_at timestamptz not null check(isfinite(frozen_at)),
  manifest_bytes integer not null check(manifest_bytes between 1 and 262144),
  manifest_sha256 text not null check(manifest_sha256~'^[a-f0-9]{64}$'),
