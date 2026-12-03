@@ -94,6 +94,20 @@ def load(base, route, payload=None, **auth):
     return json.loads(request(base, route, payload, **auth))
 
 
+def modern_backend(status):
+    key = status.get("SECRET_KEY")
+    if not isinstance(key, str) or not re.fullmatch(r"sb_secret_[A-Za-z0-9_-]+", key):
+        raise ValueError("Disposable stack requires a modern Supabase secret key")
+    return key
+
+
+def modern_publishable(status):
+    key = status.get("PUBLISHABLE_KEY")
+    if not isinstance(key, str) or not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
+        raise ValueError("Disposable stack requires a modern Supabase publishable key")
+    return key
+
+
 def seed(api, worker, publishable, backend):
     email = "router-fixture@example.test"
     password = secrets.token_urlsafe(24)
@@ -290,6 +304,9 @@ def session_directory(env):
 
 
 def start(check, cleanup):
+    # Full V2 startup has not been qualified; no alternate launch flag.
+    if not cleanup:
+        raise RuntimeError("Full V2 development launcher is not yet qualified")
     for command in ("docker", "supabase", "pnpm"):
         if not shutil.which(command):
             raise RuntimeError(f"Install {command} for the disposable monitoring stack")
@@ -328,14 +345,13 @@ def start(check, cleanup):
             origin = urlsplit(status["API_URL"])
             if origin.hostname not in {"localhost", "127.0.0.1"} or origin.port != db_ports[0]:
                 raise ValueError("Supabase did not report the isolated loopback instance")
-            publishable = status.get("PUBLISHABLE_KEY") or status["ANON_KEY"]
-            backend = status.get("SECRET_KEY") or status["SERVICE_ROLE_KEY"]
+            publishable = modern_publishable(status)
+            backend = modern_backend(status)
             config = worker_config(db_ports[0], dashboard_port)
             worker_config_file = directory / "wrangler.json"
             worker_env = directory / "worker.env"
-            backend_var = "SUPABASE_SECRET_KEY" if backend.startswith("sb_secret_") else "SUPABASE_SERVICE_ROLE_KEY"
             worker_config_file.write_text(json.dumps(config))
-            worker_env.write_text(f"{backend_var}={backend}\n")
+            worker_env.write_text(f"SUPABASE_SECRET_KEY={backend}\n")
             worker_env.chmod(0o600)
             worker = subprocess.Popen([
                 "pnpm", "--filter", "@nicx/worker", "exec", "wrangler", "dev", "--local",

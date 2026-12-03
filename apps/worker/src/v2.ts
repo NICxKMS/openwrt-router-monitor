@@ -56,15 +56,9 @@ function verifyReceipt(body:BatchV2,value:unknown){
  return reply;
 }
 
-/** Experimental routes, disabled unless explicitly enabled on an isolated
- * deployment. They inherit the parent app's transport/origin/rate middleware.
- * No V1 route falls back to V2 or vice versa. */
+// Selected V2 routes inherit the parent transport/origin/rate middleware.
 export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTransport){
  const app=new Hono<{Bindings:Env}>();
- app.use('*',async(c,next)=>{
-  if(c.env.EXPERIMENTAL_V2!=='1')throw new ApiError(404,'not_found');
-  await next();
- });
  // Protocol liveness only. Schema identity and installed producer readiness
  // are separately verified by the release preflight; never query DB here.
  app.get('/health',c=>c.json({ok:true,schema_version:2}));

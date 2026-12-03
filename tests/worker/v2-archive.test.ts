@@ -6,7 +6,7 @@ import {archiveManifestReplySchema,archivePageReplySchema,archiveManifestSchema,
 
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const encode=(x:unknown)=>JSON.stringify(x)+'\n';
-const env:Env={SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1'};
+const env:Env={SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid'};
 function fixture(lineage='effective_zone_history_imports_day31'){
  const owner=randomUUID(),device=randomUUID(),source=randomUUID(),archive=randomUUID();
  const row={day:'2026-11-30',interface_name:'eth0',role:'wan',rx_bytes:'9007199254740993',tx_bytes:'0',coverage_s:null,
@@ -84,9 +84,8 @@ describe('immutable legacy archive owner reads',()=>{
   expect((await x.get(x.suffix)).status).toBe(200);
   expect(archiveManifestSchema.safeParse({...root,billing_source_policy:{...root.billing_source_policy,lineage:'effective_zone_history_imports_day31'}}).success).toBe(false);
  });
- it('does not mount archive reads on disabled V2 or V1 routes',async()=>{
+ it('does not mount archive reads on V1 routes',async()=>{
   const x=fixture(),headers={Authorization:'Bearer fixture.owner.session.jwt'};
-  expect((await x.app.fetch(new Request('https://fixture.invalid'+x.path,{headers}),{...env,EXPERIMENTAL_V2:'0'})).status).toBe(404);
   expect((await x.app.fetch(new Request('https://fixture.invalid'+x.path.replace('/v2/','/v1/'),{headers}),env)).status).toBe(404);
   expect(x.f).not.toHaveBeenCalled();
  });

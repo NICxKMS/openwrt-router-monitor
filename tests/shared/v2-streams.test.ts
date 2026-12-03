@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs';
-import {streamCodes} from '../../packages/shared/src/v2/streams';
+import {streamCodes,eventStreams} from '../../packages/shared/src/v2/streams';
 import { describe,it,expect } from 'vitest';
 import { balanced,streams,windowSlots,dueSlot,publicationPreview,validatePolicy,type StreamId,type SchedulePolicy } from '../../packages/shared/src/v2/streams';
 describe('V2 independent stream policy',()=>{
@@ -45,12 +45,25 @@ describe('V2 independent stream policy',()=>{
     expect(windowSlots('wifi',{...balanced.wifi,enabled:false},0)).toEqual([]);
   });
 
-  it('keeps the native scheduler registry exactly aligned with the shared policy',async()=>{
-    const {readFileSync}=await import('node:fs');
-    const file=readFileSync(new URL('../../openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv',import.meta.url),'utf8');
-    const priorities={accounting:'a',core:'k',normal:'n',optional:'o'};
-    const expected=Object.entries(streams).map(([name,d])=>[name,d.sampleS,d.publishS,d.minSampleS,d.maxSampleS,d.maxPoints,d.maxItemBytes,priorities[d.priority]].join(' '));
-    expect(file.trim().split('\n')).toEqual(expected);
+  it('keeps native C scheduler registry codes aligned with shared policy',()=>{
+    const source=readFileSync(new URL('../../openwrt/nicx-telemetry/src/schedule.c',import.meta.url),'utf8');
+    const header=readFileSync(new URL('../../openwrt/nicx-telemetry/src/schedule.h',import.meta.url),'utf8');
+    const registry=source.match(/const struct nv_definition nv_registry\[NV_STREAM_COUNT\] = \{([\s\S]*?)\};/)?.[1];
+    expect(registry).toBeDefined();
+    const all={...streams,...eventStreams};
+    const expected=Object.entries(all).sort(([a],[b])=>streamCodes[a as keyof typeof streamCodes]-streamCodes[b as keyof typeof streamCodes]).map(([name,d])=>{
+      const def=d as {sampleS?:number;publishS?:number;heartbeatS?:number;minSampleS?:number;maxSampleS?:number;maxPoints:number;maxItemBytes:number;priority:string};
+      return [streamCodes[name as keyof typeof streamCodes],name,def.sampleS??0,def.publishS??def.heartbeatS??0,def.minSampleS??0,def.maxSampleS??0,def.maxPoints,def.maxItemBytes,def.priority.toUpperCase()].join(',');
+    });
+    // Strict line parser rejects unexpected/omitted rows rather than silently skipping them.
+    const actual=registry!.trim().split('\n').map(line=>{
+      const row=line.trim().match(/^ROW\(([^()]+)\),?$/);
+      expect(row).not.toBeNull();
+      return row![1].split(',').map(field=>field.trim()).join(',');
+    });
+    expect(actual).toEqual(expected);
+    expect(header.match(/^#define NV_PERIODIC_COUNT (\d+)$/m)?.[1]).toBe(String(Object.keys(streams).length));
+    expect(header.match(/^#define NV_STREAM_COUNT (\d+)$/m)?.[1]).toBe(String(Object.keys(all).length));
   });
 });
 

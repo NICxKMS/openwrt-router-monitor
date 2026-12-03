@@ -109,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           # The workspace typecheck already checked both applications.
-          VITE_EXPERIMENTAL_V2=1 pnpm --filter @nicx/dashboard exec vite build
+          VITE_EXPERIMENTAL_V2=0 pnpm --filter @nicx/dashboard exec vite build
           pnpm --filter @nicx/dashboard exec vite build
           pnpm --filter @nicx/worker build
         env:

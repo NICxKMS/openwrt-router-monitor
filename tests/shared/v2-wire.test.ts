@@ -44,7 +44,7 @@ it('admits bounded event classes and rejects invalid severity, state kind and ev
   expect(observationSchema.safeParse(bad).success).toBe(false);
 });
 
-import {coverageStreams,agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
+import {coverageStreams,coverageReasons,agentCoverageSchema} from '../../packages/shared/src/v2/coverage';
 import {readFileSync} from 'node:fs';
 const coverageDetail={coverage:{version:1,streams:{traffic:[2,1,3,0,4,1]}},local_loss_count:5,skipped_slots:2,server_rejected_count:4,reader_dropped_occurrences:null,queue_allocated_kb:16,adaptive_active:0,source_uptime_s:10};
 it('validates typed coverage snapshots and rejects unknown keys, negative and inconsistent counts',()=>{
@@ -60,8 +60,29 @@ it('validates typed coverage snapshots and rejects unknown keys, negative and in
  ])expect(observationSchema.safeParse({...health,detail}).success).toBe(false);
 });
 it('keeps native ledger streams aligned with wire and bounds the saturated snapshot',()=>{
- const awk=readFileSync(new URL('../../openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-coverage.awk',import.meta.url),'utf8');
- expect(awk.match(/count=split\("([^"]+)"/)?.[1].split(' ')).toEqual(coverageStreams);
+ const native=(file:string)=>readFileSync(new URL('../../openwrt/nicx-telemetry/src/'+file,import.meta.url),'utf8');
+ const registry=native('schedule.c').match(/const struct nv_definition nv_registry\[NV_STREAM_COUNT\] = \{([\s\S]*?)\};/)?.[1];
+ expect(registry).toBeDefined();
+ const names=registry!.trim().split('\n').map(line=>{
+  const row=line.trim().match(/^ROW\(\d+,([a-z_]+),[^()]+\),?$/);
+  expect(row).not.toBeNull();
+  return row![1];
+ });
+ // Only the historical shell ledger emitted "unknown". Keep that wire
+ // admission case explicit; the current native producer emits registry rows.
+ expect(coverageStreams).toEqual([...names,'unknown']);
+ expect(native('schedule.h').match(/^#define NV_STREAM_COUNT (\d+)$/m)?.[1]).toBe(String(names.length));
+ const header=native('spool.h');
+ const reasons=header.match(/enum nv_loss_reason\s*\{([^}]+)\}/)?.[1].split(',').map(x=>x.trim());
+ expect(reasons).toEqual([...coverageReasons.map(x=>'NV_'+x.toUpperCase()),'NV_LOSS_REASONS']);
+ expect(header).toMatch(/^#define NV_LOSS_MAX UINT32_C\(999999999\)$/m);
+ // Independent literal totals match the native driver regression, plus a
+ // separate stream to distinguish cross-row accumulation from single rows.
+ const mixed={...coverageDetail,coverage:{version:1,streams:{memory:[3,2,4,5,6,7],traffic:[8,1,2,3,4,5]}},
+  local_loss_count:29,skipped_slots:11,server_rejected_count:10};
+ expect(agentCoverageSchema.safeParse(mixed).success).toBe(true);
+ for(const key of ['local_loss_count','skipped_slots','server_rejected_count'] as const)
+  expect(agentCoverageSchema.safeParse({...mixed,[key]:mixed[key]+1}).success).toBe(false);
  const max=999999999,detail={...coverageDetail,coverage:{version:1,streams:Object.fromEntries(coverageStreams.map(s=>[s,Array(6).fill(max)]))},local_loss_count:max,skipped_slots:max,server_rejected_count:max};
  expect(agentCoverageSchema.safeParse(detail).success).toBe(true);
  expect(agentCoverageSchema.safeParse({...detail,uncertain_slow_streams:['wifi','hardware'],uncertain_fast_streams:['traffic','cpu']}).success).toBe(true);

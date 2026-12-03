@@ -6,7 +6,7 @@ import type {NotificationMessage} from '../../apps/worker/src/v2-notifications';
 const owner='00000000-0000-4000-8000-000000000001';
 const token='123456:'+ 'x'.repeat(35);
 const env:Env={SUPABASE_URL:'https://fixture.invalid',APP_ORIGIN:'https://fixture.invalid',
-  EXPERIMENTAL_V2:'1',V2_TELEGRAM_ENABLED:'1',V2_TELEGRAM_BOT_TOKEN:token,
+  V2_TELEGRAM_ENABLED:'1',V2_TELEGRAM_BOT_TOKEN:token,
   V2_TELEGRAM_CHAT_ID:'123456789',V2_TELEGRAM_OWNER_ID:owner};
 const message:NotificationMessage={deviceId:'00000000-0000-4000-8000-000000000002',
   incidentId:'00000000-0000-4000-8000-000000000003',idempotencyKey:'v2:fixture',
@@ -16,7 +16,7 @@ const signal=()=>new AbortController().signal;
 
 describe('explicit V2 Telegram adapter (fake fetch only)',()=>{
   it('fails closed by default, for Preview, incomplete invalid or reused V1 credentials',()=>{
-    for(const patch of [{EXPERIMENTAL_V2:undefined},{V2_TELEGRAM_ENABLED:undefined},
+    for(const patch of [{V2_TELEGRAM_ENABLED:undefined},
       {PREVIEW_FALLBACK_ORIGIN:'https://preview.invalid'},{V2_TELEGRAM_BOT_TOKEN:undefined},
       {V2_TELEGRAM_BOT_TOKEN:'bad'},{V2_TELEGRAM_CHAT_ID:'-10001'},{V2_TELEGRAM_CHAT_ID:'@group'},
       {V2_TELEGRAM_CHAT_ID:'9999999999999999'},{V2_TELEGRAM_OWNER_ID:'bad'},{TELEGRAM_BOT_TOKEN:token}]){

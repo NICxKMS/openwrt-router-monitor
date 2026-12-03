@@ -18,6 +18,22 @@ spec.loader.exec_module(stack)
 
 
 class DevStackTest(unittest.TestCase):
+    def test_modern_key_required_and_legacy_launcher_remains_blocked(self):
+        self.assertEqual(stack.modern_backend({"SECRET_KEY": "sb_secret_fixture"}), "sb_secret_fixture")
+        for value in ({}, {"SERVICE_ROLE_KEY": "fixture.jwt"}, {"SECRET_KEY": "fixture.jwt"}):
+            with self.assertRaisesRegex(ValueError, "modern Supabase"):
+                stack.modern_backend(value)
+        self.assertEqual(stack.modern_publishable({"PUBLISHABLE_KEY": "sb_publishable_fixture"}), "sb_publishable_fixture")
+        for value in ({}, {"ANON_KEY": "fixture.jwt"}, {"PUBLISHABLE_KEY": "fixture.jwt"}):
+            with self.assertRaisesRegex(ValueError, "modern Supabase"):
+                stack.modern_publishable(value)
+        # Mock all external command boundaries; never run full startup.
+        with patch.object(stack.shutil, "which") as which, patch.object(stack.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "not yet qualified"):
+                stack.start(False, False)
+            which.assert_not_called()
+            run.assert_not_called()
+
     def test_database_and_worker_config_is_session_local(self):
         with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)

@@ -3,24 +3,15 @@ export type Fetcher = (input:RequestInfo|URL,init?:RequestInit)=>Promise<Respons
 export interface Env {
   SUPABASE_URL:string;
   SUPABASE_SECRET_KEY?:string;
-  SUPABASE_SERVICE_ROLE_KEY?:string;
   APP_ORIGIN:string;
-  EXPERIMENTAL_V2?:string;
   PREVIEW_FALLBACK_ORIGIN?:string;
   DEV_LOOPBACK_SUPABASE?:string;
   ADMIN_USER_ID?:string;
-  DATABASE_CRON_OWNS_MAINTENANCE?:string;
-  V2_ONLY_MAINTENANCE?:string;
   TELEGRAM_BOT_TOKEN?:string;
-  TELEGRAM_CHAT_ID?:string;
-  TELEGRAM_OWNER_ID?:string;
   V2_TELEGRAM_ENABLED?:string;
   V2_TELEGRAM_BOT_TOKEN?:string;
   V2_TELEGRAM_CHAT_ID?:string;
   V2_TELEGRAM_OWNER_ID?:string;
-  EMAIL_API_KEY?:string;
-  EMAIL_FROM?:string;
-  EMAIL_TO?:string;
   ASSETS?:{fetch(request:Request):Promise<Response>};
   API_RATE_LIMITER?:{limit(options:{key:string}):Promise<{success:boolean}>};
 }
@@ -71,7 +62,6 @@ export class Database {
       const text=await response.text();return (text?JSON.parse(text):undefined) as T;
     }catch(error){if(error instanceof ApiError)throw error;const message=error instanceof Error?error.message:'';const reason=/redirect/i.test(message)?'redirect_mode':/Illegal invocation|receiver|incorrect.*this/i.test(message)?'fetch_receiver':/timeout|AbortSignal/i.test(message)?'timeout_signal':/header|ByteString|character/i.test(message)?'header_value':/URL/i.test(message)?'url_value':/JSON|json/i.test(message)?'json_response':/fetch|network|connection/i.test(message)?'network':'unknown';console.warn(JSON.stringify({event:'supabase_transport_failed',kind:error instanceof Error?error.name:'unknown',reason}));throw new ApiError(503,'backend_unavailable');}
   }
-  rpc<T=unknown>(name:string,args:Record<string,unknown>={}):Promise<T>{return this.call('/rest/v1/rpc/'+name,{method:'POST',body:JSON.stringify(args)});}
   v2Rpc<T=unknown>(name:'prepare_registration'|'confirm_registration'|'ingest'|'ingest_with_diagnostic_hint'|'recover_batch'|'monthly_usage_summary'|'daily_usage_history'|'billing_scope_catalog'|'rename_device'|'set_client_name'|'set_billing_policy'|'maintenance'|'resource_usage'|'legacy_archive_access'|'request_diagnostic'|'poll_diagnostic'|'diagnostic_status'|'diagnostic_result'|'cancel_diagnostic'|'issue_enrollment'|'enroll_device'|'change_credential_cas'|'credential_status'|'registration_status'|'create_successor'|'set_alert_rule'|'delete_alert_rule'|'ack_alert'|'check_credential'|'prepare_device_erase'|'confirm_device_erase'|'prepare_history_erase'|'confirm_history_erase'|'claim_notifications'|'authorize_notification'|'finish_notification'|'notification_status'|'set_notification_enabled',args:Record<string,unknown>,authToken?:string):Promise<T>{
     return this.call('/rest/v1/rpc/'+name,{method:'POST',headers:{'Content-Profile':'monitor_v2','Accept-Profile':'monitor_v2'},body:JSON.stringify(args)},authToken);
   }
@@ -81,19 +71,19 @@ export class Database {
     if(!user?.id || !/^[a-f0-9-]{36}$/i.test(user.id))throw new ApiError(401,'unauthorized');
     return {id:user.id};
   }
-  async ownedDevice(id:string,owner:string):Promise<Record<string,unknown>>{
-    const rows=await this.call<Record<string,unknown>[]>('/rest/v1/devices?id=eq.'+id+'&owner_id=eq.'+owner+'&select=id,name,config');
-    if(!rows?.[0])throw new ApiError(404,'not_found');return rows[0];
-  }
-  async patch(table:string,query:string,values:Record<string,unknown>):Promise<void>{await this.call('/rest/v1/'+table+'?'+query,{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify(values)});}
+
 }
 
-export function backendKey(env:Env):string{return env.SUPABASE_SECRET_KEY??env.SUPABASE_SERVICE_ROLE_KEY??'';}
+export function backendKey(env:Env):string{
+  // The pure V2 deployment accepts only a modern server-side API key.
+  // Do not fall back to a legacy role JWT or pass a backend key as bearer.
+  const key=env.SUPABASE_SECRET_KEY;
+  return typeof key==='string'&&/^sb_secret_[A-Za-z0-9_-]+$/.test(key)?key:'';
+}
 export function applySupabaseAuth(headers:Headers,env:Env,userToken?:string):void{
   const key=backendKey(env);if(!key)throw new ApiError(503,'backend_not_configured');
   headers.set('apikey',key);
   // Opaque modern keys belong only in apikey. Authorization carries actual JWTs.
   if(userToken)headers.set('Authorization','Bearer '+userToken);
-  else if(!key.startsWith('sb_secret_'))headers.set('Authorization','Bearer '+key);
   else headers.delete('Authorization');
 }
