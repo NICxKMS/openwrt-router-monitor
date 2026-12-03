@@ -56,6 +56,9 @@ to its full commit SHA (for example, `COMMIT=$(git rev-parse HEAD)` after
 checking that HEAD is the intended reviewed commit). Use that same value
 for the web build and candidate assembly; do not switch source between them.
 
+Set `SDK` to the prepared firmware-matched SDK directory, `OUTPUT` to a new
+private output directory outside the checkout and SDK, and
+`TEST_PRIVATE_KEY` / `TEST_PUBLIC_KEY` to the matching local test-key paths.
 For a prepared dedicated SDK and a clean checkout, the package-only command
 `scripts/build-monitor-apks.sh "$SDK" v2.0.0-beta.1 "$OUTPUT" "$TEST_PRIVATE_KEY" "$TEST_PUBLIC_KEY"` builds the
 two versioned recipes, with output outside the checkout. It does not publish
@@ -69,8 +72,11 @@ The PEM and DER hashes are not interchangeable.
 For the local-only web rehearsal, choose a separate, new private `$WEB`
 directory outside the checkout and SDK. Keep `$OUTPUT` reserved for the
 original package-only build and choose a third, not-yet-existing
-`$CANDIDATE` directory for assembly. With the matching browser publishable-key
-build input and exact clean integrated source, run:
+`$CANDIDATE` directory for assembly. Export `VITE_SUPABASE_ANON_KEY` with
+only the target Beta project's browser publishable key (`sb_publishable_…`);
+never supply a backend secret or legacy role JWT. For a local synthetic
+rehearsal, an explicitly synthetic publishable-format value is sufficient;
+the resulting artifact is not for publication. From the exact clean source, run:
 
 ```sh
 mkdir -m 700 "$WEB"
@@ -86,7 +92,13 @@ Assemble the original package-only build output and the separately built web
 archive into a **new private directory** without rewriting their original
 inputs. The verifier checks the original APK checksums, immutable selected
 schema, exact tag and source, candidate bundle and test-key signatures, then
-checks the complete assembled manifest and package payload:
+checks the complete assembled manifest and package payload. Set `APK` to
+the absolute path of the verified pinned apk-tools 3 static executable
+outside the checkout. If it has not yet been prepared, choose a new path
+in an existing private directory and run
+`python3 -B scripts/release_trust.py "$APK"` to retrieve and verify it
+(or use the script's `--archive` option with the previously verified archive).
+Then run:
 
 ```sh
 python3 scripts/verify-beta-candidate.py "$CANDIDATE" \
