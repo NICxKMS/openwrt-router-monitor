@@ -115,7 +115,8 @@ static void clock_tests(void) {
     assert(!close(fd));
     assert(nv_clock_at(path,boot,now,&c)&&c.source_ms==now&&!strcmp(c.epoch,epoch));
     fixed_ms+=1001;assert(!nv_clock_at(path,boot,now,&c));
-    fixed_clock=false;
+    fixed_ms=now;
+    assert(nv_clock_at(path,boot,now,&c));
     assert(!chmod(path,0666));
     assert(!nv_clock_at(path,boot,now,&c));
     assert(!unlink(path));
@@ -125,6 +126,7 @@ static void clock_tests(void) {
     assert(!symlink("/dev/null",path));
     assert(!nv_clock_at(path,boot,now,&c));
     assert(!unlink(path));
+    fixed_clock=false;
 }
 int main(void){
     scheduling();clock_tests();

@@ -70,6 +70,10 @@ int main(void){
     meta.seq++;assert(nv_traffic_measure(&before,&after,&traffic));
     assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);
     assert(!strstr(out,"eyJx.a.b"));
+    strcpy(before.rows[0].name,"wan-eyJx.a.b");strcpy(after.rows[0].name,"wan-eyJx.a.b");
+    meta.seq++;assert(nv_traffic_measure(&before,&after,&traffic));
+    assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);
+    assert(!strstr(out,"wan-eyJx.a.b"));
     strcpy(before.rows[0].name,"eth0");strcpy(after.rows[0].name,"eth0");
     meta.seq++;assert(nv_traffic_measure(&before,&after,&traffic));
     assert(nv_wire_traffic(&meta,&after,&traffic,NULL,out,sizeof out,&len));emit(out,len);

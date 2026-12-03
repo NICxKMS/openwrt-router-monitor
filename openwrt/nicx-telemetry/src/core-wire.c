@@ -193,7 +193,7 @@ static const char *role_name(enum nv_role r){
 // names conservatively at source; do not send them for Worker redaction.
 static bool publish_name(const char *s){
     if(!s||!*s||strlen(s)>15||strchr(s,':')||!strcmp(s,".")||!strcmp(s,".."))return false;
-    if(strcasestr(s,"sb_secret_")||!strncmp(s,"eyJ",3))return false;
+    if(strcasestr(s,"sb_secret_")||strstr(s,"eyJ"))return false;
     bool any_alpha=false;unsigned dots=0;
     for(;*s;s++){
         char c=*s;

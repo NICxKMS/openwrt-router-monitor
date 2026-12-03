@@ -115,7 +115,7 @@ describe('V2 bounded notification drain, injected transport only', () => {
   });
   it('fails closed on invalid authorization or owner binding', async () => {
     const f = fixture();
-    await expect(drainV2Notifications(f.queue, { ...f.transport, ownerId: 'bad' })).rejects.toThrow();
+    await expect(drainV2Notifications(f.queue, { ...f.transport, ownerId: 'bad' })).rejects.toThrow(/Invalid UUID/i);
     expect(f.claim).not.toHaveBeenCalled();
     f.authorize.mockResolvedValue({ allowed: true });
     await expect(drainV2Notifications(f.queue, f.transport)).rejects.toThrow('invalid_notification_authorization');
@@ -192,7 +192,7 @@ describe('V2 notification delivery with disposable SQL and fake provider', () =>
       expect((await f.state())[0].attempts).toBe(i);
       expect(f.send.mock.calls.at(-1)?.[0].event).toBe('opened');
     }
-    expect((await f.state())[0].failed_at).toBeTruthy();
+    expect((await f.state())[0].failed_at).not.toBeNull();
     expect(await drainV2Notifications(f.queue,{...f.transport,send:async()=> 'accepted'})).toMatchObject({claimed:1,delivered:1});
     await query("update monitor_v2.notification_outbox set created_at=now()-interval '3 days' where device_id=$1",[f.device]);
     await query('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
@@ -209,7 +209,7 @@ describe('V2 notification delivery with disposable SQL and fake provider', () =>
     expect(await f.queue.authorize(f.ownerId,leased)).toBe(false);
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
     await query('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
-    expect((await f.state())[0].failed_at).toBeTruthy();
+    expect((await f.state())[0].failed_at).not.toBeNull();
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
     expect(f.send.mock.calls[0][0].event).toBe('resolved');
   });
@@ -243,7 +243,7 @@ describe('V2 notification delivery with disposable SQL and fake provider', () =>
       throw new Error('lost committed completion reply');
     }};
     await expect(drainV2Notifications(ambiguous,f.transport)).rejects.toThrow('lost committed completion reply');
-    expect((await f.state())[0].delivered_at).toBeTruthy();
+    expect((await f.state())[0].delivered_at).not.toBeNull();
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
     expect(f.send.mock.calls.map(x=>x[0].event)).toEqual(['opened','resolved']);
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});

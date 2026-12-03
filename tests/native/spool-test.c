@@ -11,6 +11,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <signal.h>
+#include <dirent.h>
+#include <errno.h>
+static bool fail_scan;
+struct dirent *__real_readdir(DIR *d);
+struct dirent *__wrap_readdir(DIR *d){if(fail_scan){errno=EIO;return NULL;}return __real_readdir(d);}
 
 static const char device[]="12345678-1234-4123-8123-123456789abc";
 static const char boot[]="11111111-1111-4111-8111-111111111111";
@@ -128,6 +133,11 @@ int main(void){
 
     // Explicitly reject new producer creation on nonempty state.
     nv_spool_close(&q);assert(!nv_spool_open(&q,d,device,boot,producer,true));
+    // A failed directory scan is not proof of an empty namespace.
+    struct stat old_index,new_index;assert(!fstatat(d,"spool-state",&old_index,0));
+    fail_scan=true;assert(!nv_spool_open(&q,d,device,boot,producer,true));fail_scan=false;
+    assert(!fstatat(d,"spool-state",&new_index,0)&&old_index.st_ino==new_index.st_ino);
+    assert(nv_spool_open(&q,d,device,boot,producer,false)&&q.state.count==pages-1);nv_spool_close(&q);
     // Corruption fails closed instead of deleting retained data.
     int fd=openat(d,"spool-state",O_RDWR|O_CLOEXEC);assert(fd>=0);
     unsigned char byte;assert(pread(fd,&byte,1,100)==1);byte^=1;assert(pwrite(fd,&byte,1,100)==1&&!close(fd));

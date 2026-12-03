@@ -77,6 +77,23 @@ static bool publish(void *arg,uint32_t pending){
         if(pending&(1u<<i))assert(nv_runtime_sealed(&x->r,i+1,x->r.state.row[i].publication));
     return true;
 }
+static void late_reap(int fd){
+    struct nv_runtime r;struct nv_loop loop;
+    struct nv_policy p[NV_PERIODIC_COUNT];
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){p[i]=nv_default(i+1);p[i].enabled=i==3;}
+    uint64_t now;assert(nv_boot_ms(&now));
+    uint64_t slot=now-now%10000;
+    assert(nv_runtime_open(&r,fd,boot,producer,p,slot,true));
+    const struct nv_loop_ops ops={.start=start,.cancel=cancel,.publish=publish};
+    assert(nv_loop_init(&loop,&r,&ops,&f,80,1000));
+    struct nv_work w;assert(nv_runtime_dispatch(&r,slot,false,&w)&&w.jobs[3].code==4);
+    loop.active[3]=(struct nv_inflight){.job=w.jobs[3],.deadline=now,.cancelling=true};
+    assert(!nv_loop_can_complete(&loop,&w.jobs[3]));
+    assert(loop.failed&&!loop.running&&nv_runtime_active(&r));
+    assert(!nv_loop_complete(&loop,&w.jobs[3],true)&&r.state.row[3].active_revision&&r.state.row[3].failed==0);
+    nv_loop_destroy(&loop);nv_runtime_close(&r);
+    assert(!unlinkat(fd,"scheduler-state",0)&&!unlinkat(fd,"scheduler.lock",0));
+}
 static void watchdog(struct uloop_timeout *t){(void)t;assert(!"loop watchdog expired");}
 int main(void){
     char path[]="/dev/shm/nicx-loop.XXXXXX";assert(mkdtemp(path));
@@ -101,8 +118,9 @@ int main(void){
     assert(!nv_loop_complete(&f.loop,&f.slow,true));
     assert(!uloop_timeout_cancel(&f.watchdog));
     nv_loop_destroy(&f.loop);uloop_done();nv_runtime_close(&f.r);
-    assert(!close(f.proc)&&!unlinkat(fd,"fixture-item",0)&&!unlinkat(fd,"scheduler-state",0)&&
-           !unlinkat(fd,"scheduler.lock",0)&&!close(fd)&&!rmdir(path));
+    assert(!unlinkat(fd,"scheduler-state",0)&&!unlinkat(fd,"scheduler.lock",0));
+    assert(!uloop_init());late_reap(fd);uloop_done();
+    assert(!close(f.proc)&&!unlinkat(fd,"fixture-item",0)&&!close(fd)&&!rmdir(path));
     puts("PASS uloop deadline dispatch, real proc/wire publication, concurrent slow child timeout and reap");
     return 0;
 }

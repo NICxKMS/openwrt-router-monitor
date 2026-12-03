@@ -100,6 +100,8 @@ int main(void){
     // Restart immediately before a publication boundary preserves that window.
     assert(nv_runtime_open(&r,d,boot,producer,NULL,119999,false));
     uint64_t boundary_pub=r.state.row[0].publication;
+    assert(nv_runtime_dispatch(&r,119999,false,&w));
+    assert(r.state.row[0].publication==boundary_pub);
     assert(nv_runtime_dispatch(&r,120000,false,&w));
     assert(r.state.row[0].publication==boundary_pub+1);
     nv_runtime_close(&r);

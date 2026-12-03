@@ -173,8 +173,11 @@ class PostgreSQLRaces(unittest.TestCase):
             return r.stdout.strip()
 
         def load(database,path):
-            subprocess.run(self.command[:-1]+[database,'-f',str(path)],env=self.env,
-                           check=True,capture_output=True,timeout=60)
+            # Migrations execute atomically in the real migration runner.
+            # Preserve that contract, including explicit LOCK TABLE statements.
+            result=subprocess.run(self.command[:-1]+[database,'--single-transaction','-f',str(path)],env=self.env,
+                                  capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,f'{path.name}: {result.stderr}')
 
         def backup(database,path):
             subprocess.run([str(self.bin/'pg_dump'),*conn,'-d',database,'-Fc','-f',str(path)],

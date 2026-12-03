@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 static const char device[]="12345678-1234-4123-8123-123456789abc";
 static const char boot[]="11111111-1111-4111-8111-111111111111";
@@ -17,8 +18,11 @@ static struct nv_spool q;
 static struct nv_driver d;
 static struct uloop_timeout check,watchdog;
 static unsigned stage;
+static bool traffic_mode;
 static const unsigned streams[]={1,2,4,5,12,16,17};
 static enum nv_start_result (*real_start)(void *,const struct nv_job *);
+static bool (*real_publish)(void *,uint32_t);
+static bool publish_after_collection(void *arg,uint32_t pending){return !stage||real_publish(arg,pending);}
 static enum nv_start_result one_attempt(void *arg,const struct nv_job *job){
     assert(job->seq==1);
     // Advance the fixture's next collection cursor beyond its watchdog
@@ -28,6 +32,7 @@ static enum nv_start_result one_attempt(void *arg,const struct nv_job *job){
 }
 static bool complete(void){
     if(nv_runtime_active(&r))return false;
+    if(traffic_mode)return q.state.highwater[2]!=0;
     for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)if(!q.state.highwater[streams[i]-1])return false;
     return true;
 }
@@ -35,6 +40,7 @@ static void expire(struct uloop_timeout *t){(void)t;assert(!"driver timeout");}
 static void poll(struct uloop_timeout *t){
     (void)t;
     if(!stage&&complete()){
+        if(traffic_mode){uint64_t now;assert(nv_boot_ms(&now)&&d.have_clock&&d.traffic_clock.source_ms==d.traffic.source_ms&&now-d.traffic.source_ms>1000);}
         struct nv_policy p[NV_PERIODIC_COUNT];
         for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){p[i]=r.state.row[i].policy;p[i].enabled=false;}
         assert(nv_driver_reload(&d,p,(struct nv_offload){NV_OFF,NV_UNKNOWN}));
@@ -42,13 +48,13 @@ static void poll(struct uloop_timeout *t){
     }
     if(stage==1&&q.state.pending){
         assert(!nv_runtime_active(&r));
-        assert(q.state.count==7);
+        assert(q.state.count==(traffic_mode?1u:7u));
         for(size_t i=0;i<q.state.count;i++)assert(q.state.item[i].pinned&&q.state.item[i].revision==1);
         char body[NV_BATCH_BYTES];size_t n;
         assert(nv_spool_read_pending(&q,body,sizeof body,&n));
         assert(fwrite(body,1,n,stdout)==n&&putchar('\n')!=EOF);
         // No private deletion while a matching item is ambiguous.
-        assert(!nv_spool_privacy_purge(&q,1u<<3));
+        if(!traffic_mode)assert(!nv_spool_privacy_purge(&q,1u<<3));
         char reply[4096];size_t used=0;
         int z=snprintf(reply,sizeof reply,"{\"schema_version\":2,\"device_id\":\"%s\",\"batch_id\":\"%s\",\"items\":[",device,q.state.batch);
         assert(z>0);used=(size_t)z;
@@ -69,7 +75,7 @@ static void file(int fd,const char *name,const char *text){
     size_t n=strlen(text);assert(write(f,text,n)==(ssize_t)n&&!close(f));
 }
 int main(int argc,char **argv){
-    assert(argc==2);
+    assert(argc==2||argc==4);traffic_mode=argc==4;
     char path[]="/dev/shm/nicx-driver.XXXXXX";assert(mkdtemp(path));
     int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(root>=0);
     assert(!mkdirat(root,"runtime",0700)&&!mkdirat(root,"spool",0700)&&!mkdirat(root,"proc",0700));
@@ -85,8 +91,9 @@ int main(int argc,char **argv){
     struct nv_policy p[NV_PERIODIC_COUNT];
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){p[i]=nv_default(i+1);p[i].enabled=false;}
     for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)p[streams[i]-1].enabled=true;
+    if(traffic_mode){for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)p[i].enabled=i==2;}
     uint64_t now;assert(nv_boot_ms(&now));
-    assert(nv_runtime_open(&r,rt,boot,producer,p,now,true));
+    assert(nv_runtime_open(&r,rt,boot,producer,p,traffic_mode?now-now%10000:now,true));
     assert(nv_spool_open(&q,sp,device,boot,producer,true));
     // Independent ledgers, saturation and identity mismatches.
     struct nv_runtime rc=r;struct nv_spool qc=q;struct nv_health health;
@@ -101,9 +108,29 @@ int main(int argc,char **argv){
     assert(!nv_health_snapshot(&rc,&qc,false,&health));
     struct nv_driver_sources src={.proc=proc,.zone=proc,.netfilter=proc,.overlay=-1,.tmp=proc,
         .helper=argv[1],.ubus_socket="/no-such-fixture-ubus",.net_class="/sys/class/net",.offload={NV_ON,NV_UNKNOWN}};
+    char proof_path[256];
+    struct nv_links baseline={0};struct nv_clock baseline_clock={0};
+    if(traffic_mode){
+        src.ubus_socket=argv[2];src.net_class=argv[3];
+        assert(snprintf(proof_path,sizeof proof_path,"%s/clock",path)>0);
+        const char epoch[]="33333333-3333-4333-8333-333333333333";
+        assert(now>=2000);uint64_t old_ms=now-2000,old_wall=(uint64_t)time(NULL)-2;
+        char proof[128];int z=snprintf(proof,sizeof proof,"%s %s %" PRIu64 " %" PRIu64 "\n",boot,epoch,old_ms,old_wall);
+        assert(z>0&&(size_t)z<sizeof proof);file(root,"clock",proof);src.clock_proof=proof_path;
+        const struct nv_link_selection selected[]={{.role=NV_WAN,.name="eth0"},{.role=NV_USBWAN,.name="usb0"}};
+        int net=open(src.net_class,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(net>=0);
+        assert(nv_capture_links(net,selected,2,true,&baseline)&&baseline.count==2&&!close(net));
+        // Seed a previous valid interval endpoint two seconds earlier,
+        // independently of the host realtime second boundary.
+        baseline.source_ms=old_ms;
+        assert(nv_clock_evaluate(proof,proof,boot,old_ms,old_ms,old_ms,old_wall,&baseline_clock));
+        for(size_t i=0;i<baseline.count;i++){assert(baseline.rows[i].rx>0);baseline.rows[i].rx--;}
+    }
     assert(!uloop_init());
     assert(nv_driver_init(&d,&r,&q,&src));
+    if(traffic_mode){d.traffic=baseline;d.traffic_clock=baseline_clock;d.have_clock=d.have_traffic=true;}
     real_start=d.loop.ops.start;d.loop.ops.start=one_attempt;
+    real_publish=d.loop.ops.publish;d.loop.ops.publish=publish_after_collection;
     // Unsupported rich streams cannot be enabled on this incomplete driver.
     p[6].enabled=true;assert(!nv_driver_reload(&d,p,src.offload));p[6].enabled=false;
     check.cb=poll;watchdog.cb=expire;
@@ -119,6 +146,7 @@ int main(int argc,char **argv){
     for(size_t i=0;i<sizeof files/sizeof files[0];i++)assert(!unlinkat(proc,files[i],0));
     assert(!close(rt)&&!close(sp)&&!close(proc));
     assert(!unlinkat(root,"runtime",AT_REMOVEDIR)&&!unlinkat(root,"spool",AT_REMOVEDIR)&&!unlinkat(root,"proc",AT_REMOVEDIR));
+    if(traffic_mode)assert(!unlinkat(root,"clock",0));
     assert(!close(root)&&!rmdir(path));
     fprintf(stderr,"PASS integrated native core driver: seven collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
     return 0;

@@ -93,6 +93,22 @@ int main(void){
     assert(!unlinkat(d,"spool-state",0)&&!unlinkat(d,"spool.lock",0)&&!unlinkat(d,"pending-body",0));
     assert(!unlinkat(d,"i02-0000000000000004",0)&&!unlinkat(d,"i02-0000000000000005",0));
     assert(!close(d)&&!rmdir(path));
+    char split_path[]="/dev/shm/nicx-split.XXXXXX";assert(mkdtemp(split_path));
+    d=open(split_path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(d>=0);
+    assert(nv_spool_open(&q,d,device,boot,producer,true));
+    put(&q,2,1);put(&q,2,2);seal(&q,20);assert(pinned(&q)==2);
+    assert(nv_spool_request_recovery(&q,true,0)&&fence(&q)==NV_FENCE_SETTLED);
+    seal(&q,21);assert(pinned(&q)==1);
+    char reply[512];int rn=snprintf(reply,sizeof reply,"{\"schema_version\":2,\"device_id\":\"%s\",\"batch_id\":\"%s\",\"items\":[{\"stream\":\"memory\",\"seq\":1,\"status\":\"stored\"}]}",device,q.state.batch);
+    assert(rn>0&&(size_t)rn<sizeof reply&&nv_spool_receipt(&q,reply,(size_t)rn));
+    put(&q,20,1);
+    nv_spool_close(&q);assert(nv_spool_open(&q,d,device,boot,producer,false));
+    seal(&q,22);assert(pinned(&q)==1&&q.state.count==2);
+    for(size_t i=0;i<q.state.count;i++)assert(q.state.item[i].pinned==(q.state.item[i].code==2&&q.state.item[i].seq==2));
+    nv_spool_close(&q);
+    assert(!unlinkat(d,"spool-state",0)&&!unlinkat(d,"spool.lock",0)&&!unlinkat(d,"pending-body",0));
+    assert(!unlinkat(d,"i02-0000000000000002",0)&&!unlinkat(d,"i20-0000000000000001",0));
+    assert(!close(d)&&!rmdir(split_path));
     puts("PASS durable withdrawal, restart split limits, exact fenced quarantine/review, strict control replies and retry bounds");
     return 0;
 }

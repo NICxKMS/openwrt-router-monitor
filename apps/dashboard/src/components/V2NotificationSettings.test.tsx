@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,waitFor,act} from '@testing-library/react';
 import V2NotificationSettings from './V2NotificationSettings';
 import {ownerApi} from '../lib/client';
 vi.mock('../lib/client',()=>({ownerApi:vi.fn()}));
@@ -13,7 +13,7 @@ const state=(extra:Record<string,unknown>={})=>({
 const api=vi.mocked(ownerApi);
 const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 beforeEach(()=>Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'}));
-afterEach(()=>{cleanup();vi.resetAllMocks();});
+afterEach(()=>{cleanup();vi.useRealTimers();vi.resetAllMocks();});
 describe('V2 explicit owner notification settings',()=>{
   it('shows unavailable delivery separately from queue preference and preserves exact count',async()=>{
     api.mockResolvedValue(state({enabled:true,suppressed_count:'9007199254740993',retained:3,pending:1,provider_accepted:1,failed_or_unconfirmed:1}));
@@ -33,7 +33,7 @@ describe('V2 explicit owner notification settings',()=>{
     fireEvent.click(button('Enable notification queue'));
     await screen.findByText('Queue opt-in confirmed.');
     await screen.findByText('Notification queue enabled');
-    expect(api.mock.calls[1]).toEqual([path,{enabled:true},'PUT']);
+    expect(api.mock.calls[1]).toEqual([path,{enabled:true},'PUT',expect.any(AbortSignal)]);
     expect(api.mock.calls[2].slice(0,3)).toEqual([path,undefined,'GET']);
   });
   it('requires explicit opt-out confirmation and cancellation does not mutate',async()=>{
@@ -47,7 +47,7 @@ describe('V2 explicit owner notification settings',()=>{
     fireEvent.click(button('Confirm disable notifications'));
     await screen.findByText('Queue opt-out confirmed.');
     await screen.findByText('Notification queue disabled');
-    expect(api.mock.calls[1]).toEqual([path,{enabled:false},'PUT']);
+    expect(api.mock.calls[1]).toEqual([path,{enabled:false},'PUT',expect.any(AbortSignal)]);
   });
   it('reconciles a lost mutation response without claiming confirmed success',async()=>{
     api.mockResolvedValueOnce(state()).mockRejectedValueOnce(new Error('connection interrupted')).mockResolvedValueOnce(state({enabled:true}));
@@ -58,6 +58,22 @@ describe('V2 explicit owner notification settings',()=>{
     await screen.findByText('Notification queue enabled');
     expect(screen.queryByText('Queue opt-in confirmed.')).toBeNull();
     expect(api).toHaveBeenCalledTimes(3);
+  });
+  it('locks duplicate preference writes and aborts a timed-out mutation before refreshing',async()=>{
+    let signal:AbortSignal|undefined,finish:(value:unknown)=>void=()=>{};
+    api.mockResolvedValueOnce(state()).mockImplementationOnce((_p,_b,_m,s)=>{signal=s;return new Promise(resolve=>{finish=resolve;});}).mockResolvedValue(state({enabled:true}));
+    render(<V2NotificationSettings id={id}/>);
+    await screen.findByText('Notification queue disabled');
+    vi.useFakeTimers();
+    const enable=button('Enable notification queue');
+    await act(async()=>{fireEvent.click(enable);fireEvent.click(enable);});
+    expect(api).toHaveBeenCalledTimes(2);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(20001);});
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByText(/Change was not confirmed/)).toBeTruthy();
+    expect(api).toHaveBeenCalledTimes(3);
+    await act(async()=>{finish(state({enabled:true}));});
+    expect(screen.queryByText('Queue opt-in confirmed.')).toBeNull();
   });
   it('prevents enabling a revoked device and fails closed on a different-device status',async()=>{
     api.mockResolvedValueOnce(state({revoked:true})).mockResolvedValueOnce(state({device_id:'other'}));

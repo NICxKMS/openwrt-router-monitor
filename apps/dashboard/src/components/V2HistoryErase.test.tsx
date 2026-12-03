@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,describe,it,expect,vi} from 'vitest';
-import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import {render,screen,fireEvent,waitFor,cleanup,act} from '@testing-library/react';
 import V2HistoryErase from './V2HistoryErase';
 import {ownerApi} from '../lib/client';
 vi.mock('../lib/client',()=>({ownerApi:vi.fn()}));
@@ -11,7 +11,7 @@ const btn=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 function setup(){const onRefresh=vi.fn(),onLock=vi.fn();render(<V2HistoryErase id={id} name="Fixture router" disabled={false} onRefresh={onRefresh} onLock={onLock}/>);return {onRefresh,onLock};}
 async function review(){fireEvent.click(btn('Review history deletion'));await screen.findByRole('region',{name:'Confirm history deletion'});}
 function typeId(value=id){fireEvent.change(screen.getByLabelText('Type the full device ID to confirm history deletion'),{target:{value}});}
-afterEach(()=>{cleanup();vi.resetAllMocks();});
+afterEach(()=>{cleanup();vi.useRealTimers();vi.resetAllMocks();});
 describe('V2 history-only erase',()=>{
  it('requires exact device and scope; reports retained billing and refreshes after success',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockResolvedValueOnce(reply);
@@ -21,7 +21,7 @@ describe('V2 history-only erase',()=>{
   typeId();fireEvent.click(btn('Permanently delete telemetry history'));
   await screen.findByText(/Exact billing, device access and alert records were retained/);
   expect(onRefresh).toHaveBeenCalledTimes(1);expect(onLock).toHaveBeenLastCalledWith(false);
-  expect(ownerApi).toHaveBeenNthCalledWith(2,'/api/v2/devices/'+id+'/erase-history',{scope:'history',challenge,expected_revision:'9007199254740993',confirmation:id});
+  expect(ownerApi).toHaveBeenNthCalledWith(2,'/api/v2/devices/'+id+'/erase-history',{scope:'history',challenge,expected_revision:'9007199254740993',confirmation:id},'POST',expect.any(AbortSignal));
  });
  it('formats the expiry in the configured workspace timezone',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce({...intent(),expires_at:'2027-01-01T00:00:00Z'});
@@ -33,7 +33,22 @@ describe('V2 history-only erase',()=>{
   await screen.findByText(/Deletion is not confirmed/);expect(onRefresh).not.toHaveBeenCalled();
   fireEvent.click(btn('Retry history deletion confirmation'));
   await waitFor(()=>expect(onRefresh).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(ownerApi).mock.calls[1]).toEqual(vi.mocked(ownerApi).mock.calls[2]);
+  expect(vi.mocked(ownerApi).mock.calls[1].slice(0,3)).toEqual(vi.mocked(ownerApi).mock.calls[2].slice(0,3));
+  expect(vi.mocked(ownerApi).mock.calls[2][3]).toBeInstanceOf(AbortSignal);
+ });
+ it('locks duplicate preparation and aborts the deadline without accepting a late response',async()=>{
+  vi.useFakeTimers();
+  let signal:AbortSignal|undefined,finish:(value:unknown)=>void=()=>{};
+  vi.mocked(ownerApi).mockImplementation((_p,_body,_method,s)=>{signal=s;return new Promise(resolve=>{finish=resolve;});});
+  const {onLock}=setup();
+  const reviewButton=btn('Review history deletion');
+  await act(async()=>{fireEvent.click(reviewButton);fireEvent.click(reviewButton);});
+  expect(ownerApi).toHaveBeenCalledTimes(1);expect(signal?.aborted).toBe(false);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(20001);});
+  expect(signal?.aborted).toBe(true);expect(onLock).toHaveBeenLastCalledWith(false);
+  expect(screen.queryByRole('region',{name:'Confirm history deletion'})).toBeNull();
+  await act(async()=>{finish(intent());});
+  expect(screen.queryByRole('region',{name:'Confirm history deletion'})).toBeNull();
  });
  it('cancel never mutates and mismatched scope is refused',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockResolvedValueOnce({...intent(),scope:'device'});
