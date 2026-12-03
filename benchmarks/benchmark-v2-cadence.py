@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests/router'))
 from test_v2_agent import V2Agent
 from test_envelope import STAGING
+from historical_collectors import REVISION, materialize_library
+import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -22,8 +24,9 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.runs <= 20 or not (STAGING / 'bin/jshn').exists():
         parser.error('Use 1–20 runs and host jshn NICX_TEST_STAGING')
-    registry = ROOT / 'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry/v2-streams.tsv'
-    rows = [line.split() for line in registry.read_text().splitlines()]
+    with tempfile.TemporaryDirectory() as directory:
+        registry = materialize_library(ROOT, Path(directory) / 'reference') / 'v2-streams.tsv'
+        rows = [line.split() for line in registry.read_text().splitlines()]
     output = {row[0]: [] for row in rows}
     for _ in range(args.runs):
         fixture = V2Agent()
@@ -49,7 +52,7 @@ def main():
         finally:
             fixture.doCleanups()
     print(json.dumps({'runs':args.runs,'head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
-      'runtime_dirty':bool(subprocess.check_output(['git','diff','--name-only','--','openwrt/nicx-telemetry'],cwd=ROOT)),
+      'reference_revision':REVISION,
       'scope':'WSL historical shell V2 fixture, source availability varies; no native C or physical measurements',
       'families':{name:{'bytes':int(statistics.median(x[0] for x in values)),
                          'charge':max(x[1] for x in values),'allocated':max(x[2] for x in values),

@@ -1,14 +1,13 @@
 #!/bin/sh
-# Legacy marker is retained for V1. V2 requires boot-bound, fresh evidence.
-marker=/tmp/nicx-telemetry-clock-synced
-proof="$marker.v2"
+# V2 requires boot-bound, fresh clock evidence.
+proof=/tmp/nicx-telemetry-clock-synced.v2
 umask 077
 exec 8>> "$proof.lock" || exit 1
 flock -x 8 || exit 1
 tmp=
 trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-invalidate() { rm -f "$marker" "$proof"; }
+invalidate() { rm -f "$proof"; }
 case "$ACTION" in
     stratum|step|periodic)
         case "$stratum" in ''|*[!0-9]*|0?*|???*)invalidate;exit $?;;esac
@@ -16,7 +15,6 @@ case "$ACTION" in
         umask 077
         # Invalidate the preceding epoch before capturing a step/stratum event.
         [ "$ACTION" = periodic ] || rm -f "$proof" || exit 1
-        : > "$marker" || exit 1
         read -r boot < /proc/sys/kernel/random/boot_id || { rm -f "$proof";exit 1; }
         mono=$(awk '{printf "%.0f",$1*1000}' /proc/uptime) || { rm -f "$proof";exit 1; }
         wall=$(date +%s) || { rm -f "$proof";exit 1; }

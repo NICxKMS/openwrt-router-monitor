@@ -10,6 +10,122 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 LIB = ROOT/'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
 STAGING = Path(os.environ.get('NICX_TEST_STAGING', ROOT.parent/'openwrt/staging_dir/host'))
+from historical_collectors import materialize_library, materialize_snapshot_rpc
+
+# Explicit historical shell fixture cases; new tests default to current source.
+HISTORICAL_LEGACY_MANAGEMENT_CASES = frozenset({
+    'test_rpc_enroll_accepts_created_and_private_credential_rotation',
+    'test_rpc_enroll_restores_old_enrollment_after_local_failure',
+    'test_rpc_enroll_cannot_replace_credential_if_service_refuses_to_stop',
+    'test_rpc_rotation_reports_failed_replacement_and_cleans_temp',
+    'test_bound_credential_rejects_wrong_origin_or_device',
+})
+
+HISTORICAL_SNAPSHOT_CASES = frozenset({
+    'test_network_snapshot_reads_complete_cache_during_refresh',
+    'test_qualcomm_local_snapshot_uses_fixed_sources_and_permissions',
+    'test_rpc_snapshot_rejects_corrupt_cached_json',
+    'test_rpc_snapshot_uuid_and_second_request_rejection',
+    'test_rpc_status_returns_router_uptime_and_preserves_cached_fields',
+})
+
+HISTORICAL_SHELL_CASES = frozenset({
+    'test_agent_refuses_second_owner_before_first_publishes_pid',
+    'test_critical_log_survives_notice_storm',
+    'test_critical_log_evicts_full_notice_group_map',
+    'test_log_reader_counts_failed_publication_without_reusing_stale_chunk',
+    'test_log_drop_counter_rename_failure_does_not_stop_reader',
+    'test_log_stream_spool_is_bounded_and_redacted',
+    'test_process_cpu_direct_scan_rank_and_failure_reset',
+    'test_process_cpu_coverage_distinguishes_baseline_zero_and_activity',
+    'test_package_graph_cache_matches_content_and_running_owners',
+    'test_package_graph_unchanged_reports_are_throttled_but_changes_are_immediate',
+    'test_package_graph_small_database_is_not_cached',
+    'test_ack_recovery_replays_absolute_count_and_cleanup',
+    'test_seal_recovery_removes_only_committed_selection',
+    'test_legacy_address_privacy_opt_in_cannot_enable_export',
+    'test_routing_status_distinguishes_interface_state_and_private_wg_handshakes',
+    'test_adguard_aggregate_loopback_auth_privacy_and_failure',
+    'test_connectivity_disabled_is_timestamped_and_failed_probe_is_unknown',
+    'test_wifi_capture_kills_term_resistant_command',
+    'test_connectivity_records_measured_loss_and_rtt_without_running_network',
+    'test_sealed_replay_is_identical_and_contains_wire_fields',
+    'test_package_dependency_cache_invalidates_on_membership_and_apk_changes',
+    'test_diagnostic_only_batch_can_be_sealed_without_metric_or_log',
+    'test_enqueue_empty_source_and_trim_failure',
+    'test_oversized_and_empty_legacy_queue_records_do_not_block_valid_records',
+    'test_valid_record_deferred_for_batch_space_is_not_discarded',
+    'test_batch_selection_keeps_limits_order_and_multiline_records',
+    'test_empty_queue_record_does_not_block_later_uploads',
+    'test_batch_budget_includes_inventory_snapshot_and_preserves_health_sample',
+    'test_state_scope_is_endpoint_and_device_bound_and_preserves_sequence',
+    'test_snapshot_guard_is_exclusive_and_releases_on_exit',
+    'test_device_only_scope_change_clears_previous_observations',
+    'test_unverified_legacy_scope_is_discarded_but_active_snapshot_blocks_switch',
+    'test_failed_seal_keeps_queue_and_snapshot_for_retry',
+    'test_collector_timestamps_all_interfaces_in_one_sweep',
+    'test_network_discovery_failure_is_not_an_absent_uplink',
+    'test_network_failed_scan_clears_stale_deltas_and_partial_baseline',
+    'test_live_host_collectors_produce_bounded_sample',
+    'test_device_tree_memory_reports_sizes_without_addresses',
+    'test_cpu_frequency_and_softirqs_use_fixture_roots',
+    'test_sockstat_exposes_summary_and_udplite_counters',
+    'test_memory_wire_marker_requires_complete_numeric_gauges',
+    'test_slow_detail_is_sparse_on_subsequent_samples',
+    'test_cpu_timestamp_precedes_slow_network_and_oversize_detail_is_not_retried_forever',
+    'test_memory_activity_is_sparse_and_adaptive',
+    'test_capabilities_distinguish_compiled_inactive_and_unknown',
+    'test_pressure_reuses_same_memory_values_as_sample',
+    'test_each_sample_reports_local_and_adaptive_collection_cadence',
+    'test_router_timezone_is_reported_and_invalid_values_are_rejected',
+    'test_oversized_detail_fallback_keeps_collection_cadence',
+    'test_adaptive_sampling_has_hysteresis_and_hard_bounds',
+    'test_status_counts_upload_attempts_and_labels_parent_only_usage',
+    'test_status_exposes_service_accounting_separately_from_parent',
+    'test_busy_workers_keep_due_deadlines_and_resume_after_completion',
+    'test_heavy_worker_scheduler_prioritizes_older_deadline',
+    'test_worker_health_counts_completed_runs_and_nonzero_exits',
+    'test_qdisc_worker_retains_agent_lock_until_completion',
+    'test_worker_health_includes_running_waiting_and_unrecorded_runs',
+    'test_worker_health_observes_real_child_and_completion',
+    'test_worker_health_rejects_malformed_timestamp',
+    'test_atomic_enqueue_copy_failure_does_not_publish_partial_record',
+    'test_critical_upload_cooldown_preserves_pending_and_backoff',
+    'test_gzip_negotiation_and_plain_retry_preserve_pending_body',
+    'test_background_upload_does_not_block_collection_and_acknowledges',
+    'test_wifi_uses_private_client_ids_and_omits_with_unsafe_salt',
+    'test_sqm_config_worker_does_not_retain_old_configuration_on_failure',
+    'test_sqm_config_metadata_repeats_only_on_change_or_heartbeat',
+    'test_service_resource_observation_after_sample_is_deferred',
+    'test_dense_sparse_detail_respects_expanded_storage_budget',
+    'test_large_sparse_groups_get_a_turn_under_continuous_contention',
+    'test_immediately_evicted_sample_retains_sparse_observation',
+    'test_failed_sample_publication_retains_sparse_observations',
+    'test_qdisc_snapshot_after_header_is_deferred',
+    'test_cake_tins_worker_reuses_capture_and_observes_slow_cadence',
+    'test_qdisc_rounded_backlog_uses_matching_structured_counter',
+    'test_qdisc_worker_reports_current_rate_and_failure_without_stale_data',
+    'test_steering_reads_masks_and_only_allowlisted_irq_rows',
+    'test_wifi_client_intervals_are_anonymous_and_reset_after_failed_dump',
+    'test_link_errors_read_standard_counters_without_guessing_ethernet_speed',
+    'test_wifi_interval_report_remains_bounded_with_24_clients',
+    'test_wifi_failed_station_dump_is_not_zero',
+    'test_http_success_requires_positive_acceptance',
+    'test_firewall_policy_presence_is_distinct_from_daemon_running',
+    'test_service_status_distinguishes_confirmed_states_from_failed_check',
+    'test_adblock_status_uses_allowlisted_procd_state',
+    'test_absent_wifi_fields_remain_absent_and_known_zero_is_preserved',
+    'test_snapshot_progress_waits_for_matching_positive_ack',
+    'test_snapshot_requires_explicit_matching_storage_receipt',
+    'test_snapshot_failed_discard_and_status_attachment',
+    'test_log_import_uses_one_sequence_and_atomic_publication',
+    'test_failed_log_publication_counts_drop_and_preserves_other_records',
+    'test_permanent_payload_failure_is_counted_and_unblocks_queue',
+    'test_log_disable_purges_staging_queue_and_pending',
+    'test_cloud_diagnostic_permission_is_required_for_batch',
+    'test_cleanup_waits_for_transport_descendants',
+    'test_cleanup_stops_root_if_process_enumeration_fails',
+})
 
 @unittest.skipUnless((STAGING/'bin/jshn').exists(), 'requires native jshn from local OpenWrt host staging')
 class Envelope(unittest.TestCase):
@@ -17,7 +133,14 @@ class Envelope(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
         self.bin = self.state/'bin';self.bin.mkdir()
-        self.env = dict(os.environ, NICX_STATE=str(self.state), NICX_CONFIG_DIR=str(self.state/'config'), NICX_LIB=str(LIB), NICX_JSHN=str(STAGING/'share/libubox/jshn.sh'), NICX_AGENT_LIBRARY_ONLY='1', PATH=str(self.bin)+':'+str(STAGING/'bin')+':'+os.environ['PATH'])
+        self.lib = getattr(self, 'reference_lib', LIB)
+        if not hasattr(self, 'reference_lib') and self._testMethodName in HISTORICAL_SHELL_CASES:
+            self.lib = materialize_library(ROOT, self.state / 'historical-library')
+        self.rpc_path = ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        if self._testMethodName in HISTORICAL_SNAPSHOT_CASES | HISTORICAL_LEGACY_MANAGEMENT_CASES:
+            self.lib = materialize_library(ROOT, self.state / 'historical-snapshot-library')
+            self.rpc_path = materialize_snapshot_rpc(ROOT, self.state / 'historical-snapshot-rpc')
+        self.env = dict(os.environ, NICX_STATE=str(self.state), NICX_CONFIG_DIR=str(self.state/'config'), NICX_LIB=str(self.lib), NICX_JSHN=str(STAGING/'share/libubox/jshn.sh'), NICX_AGENT_LIBRARY_ONLY='1', PATH=str(self.bin)+':'+str(STAGING/'bin')+':'+os.environ['PATH'])
         self.env['LD_LIBRARY_PATH'] = str(STAGING/'lib')
         self.write_tool('jsonfilter', r'''#!/usr/bin/env python3
 import json,sys,re
@@ -37,9 +160,86 @@ if data is not None: print(json.dumps(data,separators=(',',':')) if isinstance(d
         p=self.bin/name;p.write_text(body);p.chmod(0o755)
 
     def shell(self,body):
-        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c','. "$NICX_LIB/agent.sh"; init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=self.env,text=True,capture_output=True)
+        """Historical shell assertions require an explicitly selected reference."""
+        self.assertNotEqual(self.lib, LIB, 'historical shell fixture not selected')
+        self.assertEqual(self.env['NICX_LIB'], str(self.lib))
+        return self._shell(body)
+
+    def current_shell(self,body):
+        """Current-source assertion; never substitute the historical library."""
+        self.assertEqual(self.lib, LIB)
+        self.assertEqual(self.env['NICX_LIB'], str(LIB))
+        return self._shell(body, current=True)
+
+    def _shell(self,body,*,current=False):
+        env = self.env.copy()
+        # Current management assertions use only the retained helper and
+        # jshn; historical assertions continue to use their pinned agent.
+        prelude = ('. "$NICX_LIB/common.sh"; . "$NICX_JSHN"; '
+                   if current else '. "$NICX_LIB/agent.sh"; ')
+        result=subprocess.run(([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix']) + ['-c',prelude+'init_state; device_id=11111111-1111-4111-8111-111111111111; '+body],env=env,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout
+
+    def test_current_v2_configuration_policy(self):
+        self.assertEqual(self.lib, LIB)
+        shell = ([os.environ['NICX_BUSYBOX'], 'ash']
+                 if os.environ.get('NICX_BUSYBOX') else ['sh'])
+        cases = [
+            ('', '', '0', 'v2_fresh_configuration_required'),
+            ('1', 'configured', '1', 'v2_fresh_configuration_required'),
+            ('9', '', '0', 'v2_fresh_configuration_required'),
+            ('2', '', '1', 'v2_binding_requires_disabled'),
+            ('2', '', '', 'v2_binding_requires_disabled'),
+            ('2', '', '0', ''),
+            ('2', 'configured', '0', ''),
+            ('2', 'configured', '1', ''),
+        ]
+        for protocol, device, enabled, expected in cases:
+            with self.subTest(protocol=protocol, device=device, enabled=enabled):
+                result = subprocess.run(shell + ['-c', r'''
+. "$NICX_LIB/common.sh"
+uget() {
+    case "$1" in
+        protocol_version) printf '%s' "$FIXTURE_PROTOCOL";;
+        device_id) printf '%s' "$FIXTURE_DEVICE";;
+        enabled) printf '%s' "$FIXTURE_ENABLED";;
+    esac
+}
+v2_configuration_error
+'''], env=dict(self.env, FIXTURE_PROTOCOL=protocol,
+                    FIXTURE_DEVICE=device, FIXTURE_ENABLED=enabled),
+                    capture_output=True, text=True, timeout=5, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_current_fixture_never_implicitly_materializes_historical_shell(self):
+        from unittest.mock import patch
+        self.assertEqual(self.lib, LIB)
+        self.assertEqual(self.rpc_path, ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry')
+        with patch.object(self, '_shell', return_value='current') as run:
+            with self.assertRaisesRegex(AssertionError, 'historical shell fixture not selected'):
+                self.shell('fixture-only')
+            run.assert_not_called()
+            self.assertEqual(self.current_shell('fixture-only'), 'current')
+            run.assert_called_once_with('fixture-only', current=True)
+        for name in ('historical-library', 'historical-snapshot-library',
+                     'historical-snapshot-rpc'):
+            self.assertFalse((self.state/name).exists(), name)
+        # Check fresh default setup itself, not merely the shell call.
+        fixture = Envelope('test_current_fixture_never_implicitly_materializes_historical_shell')
+        self.addCleanup(fixture.doCleanups)
+        with patch(__name__+'.materialize_library') as library, patch(
+                __name__+'.materialize_snapshot_rpc') as rpc:
+            fixture.setUp()
+            library.assert_not_called()
+            rpc.assert_not_called()
+        self.assertEqual(fixture.lib, LIB)
+        self.assertEqual(fixture.rpc_path, self.rpc_path)
+        self.assertEqual(fixture.env['NICX_LIB'], str(LIB))
+        self.assertEqual(self.current_shell('printf "%s" "$LIB"'), str(LIB))
+        self.assertEqual(self.current_shell(
+            'if command -v collect_sample >/dev/null 2>&1; then echo unexpected; else echo absent; fi'
+        ).strip(), 'absent')
 
     def test_process_cpu_direct_scan_rank_and_failure_reset(self):
         proc=self.state/'proc';proc.mkdir()
@@ -1025,6 +1225,29 @@ cat "$STATE/dropped"
         (self.state/'status.json').write_text('{invalid')
         self.assertEqual(self.rpc('status',{})['error'],'local_state_unavailable')
 
+    def test_current_native_rpc_methods_and_offline_status(self):
+        shell = ([os.environ['NICX_BUSYBOX'], 'ash']
+                 if os.environ.get('NICX_BUSYBOX') else ['bash', '--posix'])
+        result = subprocess.run(shell + [str(self.rpc_path), 'list'],
+                                env=self.env, text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        methods = json.loads(result.stdout)
+        self.assertEqual(set(methods), {'status', 'test', 'restart', 'set_token',
+                                       'bind_v2', 'recover_v2', 'enroll'})
+        # Existing stale cache metadata must not be projected while offline.
+        (self.state/'snapshot-status.json').write_text('{"state":"uploaded"}')
+        status = self.rpc('status', {})
+        self.assertFalse(status['running'])
+        self.assertNotIn('snapshot', status)
+        self.assertNotIn('legacy_snapshot_lock', status)
+        self.assertEqual(status['protocol_version'], 0)
+        self.assertNotIn('native', status)
+        self.write_tool('uci', '#!/bin/sh\necho 2\n')
+        status = self.rpc('status', {})
+        self.assertFalse(status['running'])
+        self.assertEqual(status['protocol_version'], 2)
+        self.assertTrue(status['native'])
+
     def test_critical_upload_cooldown_preserves_pending_and_backoff(self):
         output=self.shell('''echo '{}' > "$STATE/queue/000000001.c"
 last_success=100.5;retry_delay=0;upload_pid=''
@@ -1470,7 +1693,7 @@ print('200',end='')
         self.assertFalse((self.state/'auth').exists())
 
     def rpc(self, method, payload):
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         result=subprocess.run(shell+[str(rpc),'call',method],input=json.dumps(payload)+'\n',
                               env=self.env,text=True,capture_output=True,timeout=15)
@@ -1545,6 +1768,8 @@ Path(args[args.index('--output')+1]).write_text(json.dumps({
 print('201',end='')
 """)
         prior={'endpoint':'https://old.workers.dev','device_id':'22222222-2222-4222-8222-222222222222','enabled':'1'}
+        if self.rpc_path == ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry':
+            prior['protocol_version'] = '2'
         (self.state/'uci.json').write_text(json.dumps(prior))
         with (config/'token').open('w') as token_file:
             token_file.write('a'*64+'\n')
@@ -2007,7 +2232,7 @@ print('200',end='')
                     self.assertEqual((config/'token').read_text().splitlines(),bound)
                     if fault=='kill_before_commit':
                         self.assertEqual(json.loads((self.state/'uci.json').read_text()),prior)
-                        self.shell('load_config; make_curl_config "$STATE/auth" && exit 99; exit 0')
+                        self.current_shell('load_config; make_curl_config "$STATE/auth" && exit 99; exit 0')
                     else:
                         self.assertEqual(json.loads((self.state/'uci.json').read_text())['device_id'],device)
                     self.assertTrue(self.rpc('recover_v2',{})['ok'])
@@ -2204,14 +2429,15 @@ if [ -s "$STATE/pending" ];then echo retained;else echo removed;fi
                 (target/name).write_text(body)
         # Inject only the test library path, never a request-selected path.
         fixture_lib=self.state/'fixture-lib';fixture_lib.mkdir()
-        for path in LIB.iterdir():
+        for path in self.lib.iterdir():
             if path.name!='qualcomm-snapshot.sh':(fixture_lib/path.name).symlink_to(path)
-        original=(LIB/'qualcomm-snapshot.sh').read_text()
+        original=(self.lib/'qualcomm-snapshot.sh').read_text()
         (fixture_lib/'qualcomm-snapshot.sh').write_text(original.replace('/sys/kernel/debug/ppe',str(fixture_root)))
+        self.lib=fixture_lib
         self.env['NICX_LIB']=str(fixture_lib)
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":false}')
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         def request(kind):
             result=subprocess.run(shell+[str(rpc),'call','snapshot'],input=json.dumps({'kind':kind})+'\n',env=self.env,text=True,capture_output=True,timeout=25)
@@ -2244,7 +2470,7 @@ if [ -s "$STATE/pending" ];then echo retained;else echo removed;fi
     def test_rpc_snapshot_uuid_and_second_request_rejection(self):
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         self.shell('echo \'{"cloud_diagnostics_enabled":true}\' > "$STATE/status.json";echo \'{"memory":{}}\' > "$STATE/detail.json"')
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         def request():
             result=subprocess.run(shell+[str(rpc),'call','snapshot'],input='{"kind":"memory"}\n',env=self.env,text=True,capture_output=True)
@@ -2279,7 +2505,7 @@ collect_network
             while not (self.state/'network-refresh-started').exists() and time.monotonic()<deadline:
                 time.sleep(.01)
             self.assertTrue((self.state/'network-refresh-started').exists(),'collector did not reach refresh barrier')
-            rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+            rpc=self.rpc_path
             result=subprocess.run(shell+[str(rpc),'call','snapshot'],input='{"kind":"network"}\n',env=self.env,text=True,capture_output=True,timeout=5)
             self.assertTrue(json.loads(result.stdout)['ok'],result.stdout)
             try:
@@ -2295,7 +2521,7 @@ collect_network
     def test_rpc_snapshot_rejects_corrupt_cached_json(self):
         self.write_tool('uci','#!/bin/sh\necho 1\n')
         (self.state/'status.json').write_text('{"cloud_diagnostics_enabled":true}')
-        rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
+        rpc=self.rpc_path
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         for cache in ('', 'null', '[]', '{"interfaces":['):
             with self.subTest(cache=cache):
@@ -2350,7 +2576,7 @@ test ! -e "$STATE/queue/0000000001.c.new" || exit 41
         (self.state/'logs').mkdir()
         data=('Wed Nov 25 10:00:00 2026 daemon.notice daemon: storm\n'*100)+ 'Wed Nov 25 10:00:01 2026 kern.crit kernel: OOM killed worker\n__NICX_TICK__\n'
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(LIB/'logs.awk')],input=data,text=True,capture_output=True)
+        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(self.lib/'logs.awk')],input=data,text=True,capture_output=True)
         self.assertEqual(r.returncode,0,r.stderr)
         rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
         self.assertTrue(any('OOM' in row['message'] for row in rows))
@@ -2432,7 +2658,7 @@ kill -0 "$child" 2>/dev/null && exit 1
         (self.state/'logs').mkdir()
         data=''.join(f'Wed Nov 25 10:00:00 2026 daemon.notice daemon: storm{i}\n' for i in range(12))+ 'Wed Nov 25 10:00:01 2026 kern.crit kernel: OOM killed worker\n__NICX_TICK__\n'
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(LIB/'logs.awk')],input=data,text=True,capture_output=True)
+        r=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(self.lib/'logs.awk')],input=data,text=True,capture_output=True)
         self.assertEqual(r.returncode,0,r.stderr)
         rows=[json.loads(row) for p in (self.state/'logs').glob('*.ready') for row in p.read_text().splitlines()]
         self.assertEqual(len(rows),12)
@@ -2444,7 +2670,7 @@ kill -0 "$child" 2>/dev/null && exit 1
         data=('Wed Nov 25 10:00:00 2026 daemon.err test: first\n'*3+'__NICX_TICK__\n'+
               'Wed Nov 25 10:00:05 2026 daemon.err test: second\n'*2+'__NICX_TICK__\n')
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(LIB/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
+        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(self.lib/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual((self.state/'log-dropped').read_text().strip(),'3')
         self.assertFalse((self.state/'logs/current.tmp').exists())
@@ -2456,7 +2682,7 @@ kill -0 "$child" 2>/dev/null && exit 1
         self.write_tool('mv', '#!/bin/sh\ncase "$1" in */log-dropped.new) if [ ! -e "'+str(self.state)+'/failed-once" ];then : > "'+str(self.state)+'/failed-once";exit 1;fi;;esac\nexec /bin/mv "$@"\n')
         data='Wed Nov 25 10:00:00 2026 daemon.err test: first\n__NICX_TICK__\nWed Nov 25 10:00:05 2026 daemon.err test: second\n__NICX_TICK__\n'
         args=([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk'])
-        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(LIB/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
+        result=subprocess.run(args+['-v','stream=1','-v',f'spool={self.state}/logs','-v',f'dropfile={self.state}/log-dropped','-v','threshold=5','-f',str(self.lib/'logs.awk')],env=self.env,input=data,text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertTrue((self.state/'failed-once').exists())
         self.assertTrue((self.state/'log-dropped').exists())
@@ -2466,7 +2692,7 @@ kill -0 "$child" 2>/dev/null && exit 1
     def test_log_stream_spool_is_bounded_and_redacted(self):
         data='Wed Nov 25 10:00:00 2026 daemon.err hostapd: peer 10.1.2.3 aa:bb:cc:dd:ee:ff failed\n'*1000+'__NICX_TICK__\n'
         (self.state/'logs').mkdir()
-        r=subprocess.run(([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']) + ['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(LIB/'logs.awk')],input=data,text=True,capture_output=True)
+        r=subprocess.run(([os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']) + ['-v','stream=1','-v',f'spool={self.state}/logs','-v','uptime=10','-v','threshold=5','-v','budget=100','-f',str(self.lib/'logs.awk')],input=data,text=True,capture_output=True)
         self.assertEqual(r.returncode,0,r.stderr)
         paths=list((self.state/'logs').glob('*.ready'))
         self.assertEqual(len(paths),1)
