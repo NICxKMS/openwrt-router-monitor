@@ -252,15 +252,15 @@ static void frequencies(int root,struct nv_hardware *h){
     }
     closedir(d);
 }
-bool nv_capture_hardware(int proc,int net,int freq,struct nv_hardware *out){
-    if(!out)return false;
+bool nv_capture_hardware(int proc,int net,int freq,struct nv_hardware *out,char *text,size_t cap){
+    if(!out||!text||!cap||cap>NV_PROC_SCRATCH_MAX)return false;
     memset(out,0,sizeof *out);
-    static char text[NV_PROC_SCRATCH_MAX];size_t n;
-    if(nv_read_at(proc,"interrupts",text,sizeof text,&n))(void)nv_irq_parse(text,n,&out->irq);
-    if(nv_read_at(proc,"softirqs",text,sizeof text,&n))(void)nv_softirq_parse(text,n,out->softirq);
+    size_t n;
+    if(nv_read_at(proc,"interrupts",text,cap,&n))(void)nv_irq_parse(text,n,&out->irq);
+    if(nv_read_at(proc,"softirqs",text,cap,&n))(void)nv_softirq_parse(text,n,out->softirq);
     int st=dirat(proc,"net/stat");
     if(st>=0){
-        if(nv_read_at(st,"nf_conntrack",text,sizeof text,&n))(void)nv_ct_events_parse(text,n,&out->ct);
+        if(nv_read_at(st,"nf_conntrack",text,cap,&n))(void)nv_ct_events_parse(text,n,&out->ct);
         close(st);
     }
     affinities(proc,&out->irq);

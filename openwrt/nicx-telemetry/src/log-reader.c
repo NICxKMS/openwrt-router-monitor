@@ -70,6 +70,7 @@ static void readable(struct uloop_fd *fd,unsigned events){
 static bool launch(struct nv_log_reader *r,const char *helper,const char *bus,uint64_t now){
     if(!helper||helper[0]!='/'||!bus||bus[0]!='/')return false;
     int fds[2];if(pipe2(fds,O_CLOEXEC|O_NONBLOCK))return false;
+    if(fcntl(fds[0],F_SETPIPE_SZ,4096)!=4096){close(fds[0]);close(fds[1]);return false;}
     if(fds[0]<3||fds[1]<3){close(fds[0]);close(fds[1]);return false;}
     pid_t parent=getpid(),pid=fork();
     if(pid<0){close(fds[0]);close(fds[1]);return false;}

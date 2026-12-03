@@ -25,13 +25,13 @@ import gzip
 (proc / "nf_conntrack_max").write_text("65536\n")
 streams = ("cpu", "memory", "traffic", "pressure", "temperature", "connectivity", "wifi", "sqm", "cake_tins",
            "process_cpu", "process_memory", "conntrack", "routing", "services", "hardware", "filesystem", "agent_health")
-def config(enabled=True, sample=10, origin="https://fixture.invalid", severity="5"):
+def config(enabled=True, sample=10, origin="https://fixture.invalid", active_streams=("cpu", "memory", "temperature", "conntrack", "filesystem", "agent_health"), adaptive=True, severity="5"):
     lines = ["config telemetry 'main'", " option protocol_version '2'", f" option enabled '{int(enabled)}'",
              f" option endpoint '{origin}'", " option device_id '12345678-1234-4123-8123-123456789abc'",
              " option logs_enabled '0'", " option diagnostics_enabled '0'", " option v2_remote_diagnostics '0'",
-             f" option v2_memory_sample '{sample}'", f" option log_severity '{severity}'"]
+             f" option v2_memory_sample '{sample}'", f" option adaptive_sampling '{int(adaptive)}'", f" option log_severity '{severity}'"]
     for stream in streams:
-        lines.append(f" option v2_{stream}_enabled '{int(stream in ('cpu', 'memory', 'temperature', 'conntrack', 'filesystem', 'agent_health'))}'")
+        lines.append(f" option v2_{stream}_enabled '{int(stream in active_streams)}'")
     tmp = root / "config" / "new"
     tmp.write_text("\n".join(lines) + "\n")
     os.replace(tmp, root / "config" / "nicx-telemetry")
@@ -68,13 +68,23 @@ try:
     assert inventory["agent_version"]=="2.0.0-fixture" and inventory["kernel_config"]=={"PSI":"y"}
     assert caps["psi"]=={"compiled":"y","state":"interface_unavailable"}
     assert s["native"] and s["state_bytes"] < 2 * 1024 * 1024 and s["last_ack_uptime_ms"] == 0
+    assert set(s["applied_policies"])==set(streams) and set(s["collector_attempts"])==set(streams)
+    assert s["applied_policies"]["memory"]["sample_s"]==10 and s["last_receipt_encoding"] is None and not s["emergency_protection"]
     assert (root / "state" / "lock" / "pid").exists()
     # Duplicate daemon must refuse shared agent lock.
     duplicate = launch()
     assert duplicate.wait(timeout=5) == 1
+    # Replace the credential directory, without creating a network-capable token.
+    (root / "credentials").rename(root / "credentials-old")
+    (root / "credentials").mkdir(mode=0o700)
     config(sample=15)
     p.send_signal(signal.SIGHUP)
-    wait_for(p, lambda x: x["policy_revision"] == 2 and x["producer_id"] == producer)
+    s=wait_for(p, lambda x: x["policy_revision"] == 2 and x["producer_id"] == producer)
+    assert s["applied_policies"]["memory"]["sample_s"]==15
+    fds = [os.readlink(fd) for fd in Path(f"/proc/{p.pid}/fd").iterdir()
+           if fd.is_symlink()]
+    assert str(root / "credentials") in fds
+    assert str(root / "credentials-old") not in fds
     config(sample=15, origin="http://invalid.example")
     p.send_signal(signal.SIGHUP)
     wait_for(p, lambda x: x["last_error"] == "configuration_invalid" and x["policy_revision"] == 2)
@@ -93,6 +103,27 @@ try:
     config(sample=15, origin="https://other.invalid")
     p = launch()
     assert p.wait(timeout=5) == 1
+    # PSI-based emergency protection works independently of user telemetry
+    # switches, and preserves accounting/core while optional work is held.
+    # Fresh fixture scope: a recovered scheduler correctly waits for its next slot.
+    (root/"state").rename(root/"state-prior")
+    (proc/"pressure").mkdir()
+    (proc/"pressure"/"memory").write_text("some avg10=30.00 avg60=1.00 avg300=0.00 total=12345\nfull avg10=25.00 avg60=1.00 avg300=0.00 total=1234\n")
+    active=("cpu","conntrack","filesystem","process_memory","hardware","agent_health")
+    config(sample=15,active_streams=active)
+    p=launch()
+    s=wait_for(p,lambda x:x["running"] and x["emergency_protection"])
+    assert s["pressure_reason"]=="psi" and not s["applied_policies"]["memory"]["enabled"] and not s["applied_policies"]["pressure"]["enabled"]
+    time.sleep(.4);p.send_signal(signal.SIGHUP)
+    s=wait_for(p,lambda x:x["collector_attempts"]["cpu"] is not None)
+    assert s["collector_attempts"]["cpu"]["published"] and s["collector_attempts"]["cpu"]["lag_ms"]>=0 and s["collector_attempts"]["cpu"]["duration_ms"]>=0
+    assert all(s["collector_attempts"][name] is None for name in ("filesystem","process_memory","hardware"))
+    config(sample=15,active_streams=active,adaptive=False)
+    p.send_signal(signal.SIGHUP)
+    s=wait_for(p,lambda x:not x["emergency_protection"] and x["pressure_reason"]=="none")
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=5)==0
+    print("PASS independent PSI safety with memory/pressure streams disabled, withheld optional work, core attempt provenance and opt-out")
     print("PASS native daemon offline status, shared service lock, atomic reload, invalid config, graceful stop, same-producer restart and endpoint fencing")
 finally:
     if p is not None and p.poll() is None:

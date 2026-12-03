@@ -1,0 +1,69 @@
+import {describe,expect,it} from 'vitest';
+import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
+import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState} from './v2-live';
+
+const at='2026-12-02T06:30:00Z';
+function fixture():Overview{
+ return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,
+ live:{structure_revision:'1',active_producer_key:'2',last_active_receipt_at:at,registered_at:at,summary:{}},
+ cadence:{revision:7,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:6},memory:{sample_ms:10000,publish_ms:60000,points:0},wifi:{sample_ms:60000,publish_ms:300000,points:0}}},
+ maintenance:{last_run_at:at,gap_started_at:null,gap_detected_at:null,status:'current'}});
+}
+const obs=(status=1,age=0,producer='2',clock_quality=2)=>({revision:'1',producer_key:producer,source_ms:1000,effective_at:new Date(Date.parse(at)-age).toISOString(),status,clock_quality,values:{cpu_pct:0}});
+describe('live snapshot semantics',()=>{
+ it('distinguishes absent, disabled, unsupported, unavailable, skipped and partial',()=>{
+  const o=fixture();
+  expect(observationState(o,'cpu')).toMatchObject({policy:'enabled',quality:'Never observed',freshness:'never observed'});
+  expect(observationState(o,'hardware').policy).toBe('disabled');
+  for(const [status,label] of [[1,'Valid'],[2,'Partial'],[3,'Unavailable'],[4,'Unsupported'],[5,'Skipped']] as const){
+   o.live!.summary.cpu=obs(status);
+   expect(observationState(o,'cpu').quality).toBe(label);
+   expect(coreValues(o,'cpu')).toEqual(status<=2?{cpu_pct:0}:null);
+  }
+  o.cadence=null;
+  expect(observationState(o,'cpu').policy).toBe('unknown');
+ });
+ it('uses each publication policy, independent receipt freshness and exact stale boundary',()=>{
+  const o=fixture();
+  o.live!.summary.cpu=obs(1,120000);
+  expect(observationState(o,'cpu').freshness).toBe('within reported publication window');
+  o.live!.summary.cpu=obs(1,120001);
+  o.live!.summary.wifi=obs(1,120001);
+  expect(observationState(o,'cpu').freshness).toBe('stale');
+  expect(observationState(o,'wifi').freshness).toBe('within reported publication window');
+  expect(receiptFreshness(o)).toBe('Recently connected');
+  o.live!.last_active_receipt_at='2026-12-02T06:25:00Z';
+  o.maintenance.status='delayed';
+  expect(receiptFreshness(o)).toBe('No recent active receipt');
+  expect(observationState(o,'wifi').freshness).toBe('within reported publication window');
+ });
+ it('never mistakes a prior producer or future/unknown timestamp for fresh data',()=>{
+  const o=fixture();
+  o.live!.summary.cpu=obs(1,0,'1');
+  expect(observationState(o,'cpu')).toMatchObject({prior:true,freshness:'prior producer observation'});
+  o.live!.summary.cpu=obs(1,-1);
+  expect(observationState(o,'cpu')).toMatchObject({ageMs:null,freshness:'observation clock uncertain'});
+  o.live!.summary.cpu=obs(1,1,'2',0);
+  expect(observationState(o,'cpu').freshness).toBe('observation clock uncertain');
+  expect(ageLabel(null)).toBe('Age unknown');
+ });
+ it('distinguishes configured count-mode averages from interval-mode spacing',()=>{
+  const o=fixture();
+  expect(cadenceLabel(observationState(o,'cpu').applied)).toBe('6 points / 60 s · nominal spacing 10 s');
+  expect(cadenceLabel(observationState(o,'memory').applied)).toBe('Sample every 10 s · publish every 60 s');
+ });
+ it('preserves valid zero and exact uint64, rejects contradictions and missing intervals',()=>{
+  expect(memoryUsed({mem_total_kb:100,mem_available_kb:100})).toBe(0);
+  expect(memoryUsed({mem_total_kb:100,mem_available_kb:0})).toBe(100);
+  expect(memoryUsed({mem_total_kb:100,mem_available_kb:101})).toBeNull();
+  expect(memoryUsed({mem_total_kb:100,mem_available_kb:-1})).toBeNull();
+  expect(exactBytes('18446744073709551615')).toBe('18446744073709551615');
+  for(const x of [null,0,'01','18446744073709551616','-1','1.5'])expect(exactBytes(x)).toBeNull();
+  expect(intervalMbps('125000',1)).toBe('1.000');
+  expect(intervalMbps('0',1)).toBe('0.000');
+  expect(intervalMbps('18446744073709551615',1)).toBe('147573952589676.413');
+  expect(intervalMbps('100',null)).toBeNull();
+  expect(intervalMbps('100',0)).toBeNull();
+  expect(intervalMbps('100',0.0001)).toBeNull();
+ });
+});

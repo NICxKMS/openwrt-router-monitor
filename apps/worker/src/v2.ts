@@ -5,7 +5,7 @@ import {diagnosticKind,diagnosticJob,diagnosticRequests,diagnosticResult} from '
 import type {BatchV2} from '@nicx/shared/v2/wire';
 import {canonicalizeV2Batch} from './v2-canonical';
 import {clientIdSchema as clientId,displayNameSchema as label} from '@nicx/shared/v2/labels';
-import {trafficScopeSchema,dailyUsageQuerySchema,dailyUsageHistorySchema} from '@nicx/shared/v2/billing';
+import {trafficScopeSchema,monthlyUsageSchema,dailyUsageQuerySchema,dailyUsageHistorySchema} from '@nicx/shared/v2/billing';
 import {Database,type Env,type Fetcher} from './db';
 import type { NotificationTransport } from './v2-notifications';
 import {createV2TelegramTransport} from './v2-telegram';
@@ -240,9 +240,17 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  app.post('/telemetry',async c=>{
   const token=deviceToken(c.req.header('Authorization'));
   const canonical=canonicalizeV2Batch(await readJson(c.req.raw,MAX_BODY_BYTES,true));
-  const result=await new Database(c.env,fetcher).v2Rpc('ingest',{
+  const hint=c.req.header('X-Nicx-Diagnostics')==='1';
+  const result=await new Database(c.env,fetcher).v2Rpc(hint?'ingest_with_diagnostic_hint':'ingest',{
    p_token_hash:await sha256(token),p_batch:canonical,
   });
+  if(hint){
+   const envelope=backendReply(z.object({receipt:z.unknown(),diagnostic_pending:z.boolean()}).strict(),result);
+   const verified=verifyReceipt(canonical,envelope.receipt);
+   c.header('X-Nicx-Diagnostic-Pending',envelope.diagnostic_pending?'1':'0');
+   c.header('Cache-Control','no-store');
+   return c.json(verified);
+  }
   return c.json(verifyReceipt(canonical,result));
  });
  const kind=diagnosticKind;const job=diagnosticJob;
@@ -300,7 +308,23 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
    p_device:device,p_mode:query.mode,...(query.scope?{p_scope:query.scope}:{}),...(query.reference?{p_reference:query.reference}:{}),
    ...(query.revision!==undefined?{p_revision:query.revision}:{}),
   },token);
-  if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
+  // Check the existing SQL reply contract, including the selection. A
+  // malformed/mismatched backend result is not a different scope's usage.
+  // Keep SQL provenance fields which the dashboard's projection omits.
+  const summary=backendReply(monthlyUsageSchema,result);
+  const metadata=backendReply(z.object({
+   scope:trafficScopeSchema,policy_scope:trafficScopeSchema,
+   policy_revision:z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+   policy_effective_at:z.iso.datetime({offset:true}).nullable(),
+   reference:z.iso.datetime({offset:true}),computed_at:z.iso.datetime({offset:true}),
+   previous_start_at:z.iso.datetime({offset:true}),
+  }),result);
+  if(summary.scope!==(query.scope??'combined')||summary.mode!==query.mode||
+   (query.revision!==undefined&&metadata.policy_revision!==query.revision)||
+   (query.reference!==undefined&&Date.parse(metadata.reference)!==Date.parse(query.reference))||
+   (metadata.policy_revision==='0')!==(metadata.policy_effective_at===null)||
+   (summary.policy_scope!==summary.scope&&summary.quota_gb!=null))
+   throw new ApiError(503,'invalid_backend_response');
   return c.json(result);
  });
  app.get('/devices/:id/daily-usage',async c=>{
@@ -326,7 +350,13 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   const result=await db.v2Rpc('set_billing_policy',{
    p_owner:owner.id,p_device:device,p_expected:body.expected_revision,p_day:body.start_day,p_zone:body.timezone,...(body.quota_gb!==undefined?{p_quota_gb:body.quota_gb}:{}),...(body.scope?{p_scope:body.scope}:{}),
   });
-  if(!result||typeof result!=='object'||Array.isArray(result))throw new ApiError(503,'invalid_backend_response');
+  const policy=backendReply(z.object({
+   revision:credentialRevision,scope:trafficScopeSchema,start_day:z.number().int().min(1).max(31),
+   timezone:z.string().min(1).max(128),effective_at:z.iso.datetime({offset:true}),
+  }),result);
+  if(policy.scope!==(body.scope??'combined')||policy.start_day!==body.start_day||
+   policy.timezone!==body.timezone||BigInt(policy.revision)<BigInt(body.expected_revision))
+   throw new ApiError(503,'invalid_backend_response');
   return c.json(result);
  });
  return app;

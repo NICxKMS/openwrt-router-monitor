@@ -1,3 +1,4 @@
+import {useDisplayTime} from '../lib/v2-timezone';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {db,ownerApi} from '../lib/client';
 import {actionError} from '../lib/async';
@@ -11,6 +12,7 @@ function validIntent(v:unknown,id:string):v is Intent{
  return i.device_id===id&&validUuid(i.challenge)&&typeof i.revision==='string'&&/^[1-9][0-9]{0,18}$/.test(i.revision)&&BigInt(i.revision)<=9223372036854775807n&&typeof i.expires_at==='string'&&Number.isFinite(Date.parse(i.expires_at));
 }
 export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:string;name:string;onRemoved:(message:string)=>void;onLock:(v:boolean)=>void;disabled:boolean}){
+ const when=useDisplayTime();
  const [intent,setIntent]=useState<Intent|null>(null),[confirm,setConfirm]=useState(''),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false),[error,setError]=useState('');
  const opener=useRef<HTMLButtonElement>(null),panel=useRef<HTMLElement>(null),restore=useRef(false);
  useLayoutEffect(()=>{if(restore.current){restore.current=false;opener.current?.focus();}else if(intent&&!busy)panel.current?.focus();},[intent,busy]);
@@ -55,7 +57,7 @@ export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:st
   {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing deletion…':'Review router deletion'}</button>}
   {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm router deletion" className="notice warn">
    <p>Delete <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Stop the router agent first; linked devices remain separate. If its successor is deleted, an already retired predecessor remains retired.</p>
-   <p className="small">Confirmation expires {new Date(intent.expires_at).toLocaleString()}.</p>
+   <p className="small">Confirmation expires {when(intent.expires_at)}.</p>
    <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
     <label>Type the full device ID to confirm <Input value={confirm} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirm(e.target.value)}/></label>
     <Button type="submit" variant="destructive" disabled={busy||uncertain||confirm!==id}>Permanently delete selected router</Button>

@@ -49,13 +49,13 @@ class VerifyFeedTest(unittest.TestCase):
                 self.assertEqual((root / "etc/apk/world").read_text(), "etc/apk/world")
                 self.assertEqual((root / "lib/apk/db/installed").read_text(), "lib/apk/db/installed")
 
-    def invoke(self, *options, run=None, versions=None):
+    def invoke(self, *options, run=None, agent_arch="noarch", luci_arch="noarch", versions=None):
         args = ["verify-openwrt-feed.py", "--apk-bin", str(self.binary),
                 "--feed", str(self.feed), "--firmware-key", str(self.key),
                 *options, str(self.agent), str(self.luci)]
         def metadata(binary, package):
             return {"name": package.name.removesuffix("-1.1.0-r1.apk"),
-                    "version": versions[package] if versions else "1.1.0-r1", "arch": "noarch"}
+                    "version": versions[package] if versions else "1.1.0-r1", "arch": agent_arch if package == self.agent else luci_arch}
         output = io.StringIO()
         with patch.object(sys, "argv", args), patch.object(verifier, "metadata", metadata), \
              patch.object(verifier.subprocess, "run", side_effect=run or self.run_command), \
@@ -68,6 +68,15 @@ class VerifyFeedTest(unittest.TestCase):
         self.assertEqual(sum("--simulate" in c for c in self.commands), 2)
         self.assertEqual(sum("--scripts=no" in c for c in self.commands), 1)
         self.assertEqual((self.base / "etc/apk/world").read_text(), "etc/apk/world")
+
+    def test_native_agent_and_noarch_luci(self):
+        self.invoke(agent_arch="aarch64_cortex-a53")
+        self.assertTrue(any("--scripts=no" in c for c in self.commands))
+
+    def test_wrong_architecture_rejected(self):
+        for agent, luci in (("x86_64", "noarch"), ("aarch64_cortex-a53", "aarch64_cortex-a53")):
+            with self.subTest(agent=agent, luci=luci), self.assertRaises(SystemExit):
+                self.invoke(agent_arch=agent, luci_arch=luci)
 
     def test_default_recipe_revisions_reach_solver_and_successful_mock_install(self):
         output = self.invoke(versions={self.agent:"1.0.0-r10",self.luci:"1.0.0-r6"})

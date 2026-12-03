@@ -266,6 +266,28 @@ end $$;
 revoke execute on function monitor_v2.ingest(text,jsonb) from public,anon,authenticated;
 grant execute on function monitor_v2.ingest(text,jsonb) to service_role;
 
+-- A volatile hint is deliberately outside the stored immutable receipt.
+-- Ingest authenticates and holds the credential row lock until commit.
+-- The partial open-request index bounds this lookup; never claim here.
+create function monitor_v2.ingest_with_diagnostic_hint(p_token_hash text,p_batch jsonb) returns jsonb
+language plpgsql security invoker set search_path=pg_catalog as $$
+declare receipt jsonb; pending boolean;
+begin
+ receipt:=monitor_v2.ingest(p_token_hash,p_batch);
+ select exists(
+  select 1 from monitor_v2.device_live l join monitor_v2.producers p on p.id=l.active_producer_key
+  join monitor_v2.diagnostic_requests r on r.device_id=l.device_id
+  where l.device_id=(p_batch->>'device_id')::uuid
+   and p.boot_id=(p_batch->>'boot_id')::uuid and p.producer_id=(p_batch->>'producer_id')::uuid
+   and r.completed_at is null and r.cancelled_at is null and r.failed_at is null
+   and r.expires_at>clock_timestamp()
+ ) into pending;
+ return jsonb_build_object('receipt',receipt,'diagnostic_pending',pending);
+end $$;
+revoke execute on function monitor_v2.ingest_with_diagnostic_hint(text,jsonb) from public,anon,authenticated;
+grant execute on function monitor_v2.ingest_with_diagnostic_hint(text,jsonb) to service_role;
+
+
 
 -- Serialize with ingest, registration and maintenance under the same
 -- credential lock. An existing receipt wins; otherwise permanently fence

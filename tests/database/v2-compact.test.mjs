@@ -694,7 +694,12 @@ test('owner diagnostic request is idempotent, claimed by active producer and com
  const request=async(who=owner,req=id,kind='ppe')=>(await q('select monitor_v2.request_diagnostic($1,$2,$3,$4) result',[who,device,req,kind]))[0].result;
  const poll=async(credential=token,producerId=g)=>(await q('select monitor_v2.poll_diagnostic($1,$2,$3,$4,$5) result',[credential,device,b,producerId,20000]))[0].result;
  await assert.rejects(request(other),/device not owned/);
+ const hint=async(credential=token)=>(await q('select monitor_v2.ingest_with_diagnostic_hint($1,$2::jsonb) result',[credential,JSON.stringify(hello)]))[0].result;
+ const firstHint=await hint();assert.equal(firstHint.diagnostic_pending,false);
+ await assert.rejects(hint('b'.repeat(64)),/invalid credential/);
  const job=await request();assert.deepEqual(await request(),job);
+ assert.deepEqual(await hint(),{receipt:firstHint.receipt,diagnostic_pending:true});
+ assert.equal((await q('select producer_key from monitor_v2.diagnostic_requests where device_id=$1 and id=$2',[device,id]))[0].producer_key,null);
  await assert.rejects(request(owner,id,'edma'),/changed diagnostic request/);
  await assert.rejects(request(owner,uuid()),/diagnostic request quota/);
  await assert.rejects(poll('b'.repeat(64)),/invalid credential/);
@@ -707,6 +712,7 @@ test('owner diagnostic request is idempotent, claimed by active producer and com
  assert.deepEqual(await ingest(result),ack);
  assert.equal((await ingest(make([diag(4)]))).items[0].status,'duplicate');
  assert.deepEqual(await poll(),{request:null});
+ assert.deepEqual(await hint(),firstHint);
  assert.equal((await ingest(make([diag(5)]))).items[0].reason,'diagnostic_request');
  const status=async()=>(await q('select monitor_v2.diagnostic_status($1) result',[device]))[0].result;
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");

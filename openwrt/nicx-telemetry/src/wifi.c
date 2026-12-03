@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/random.h>
+#include <sys/syscall.h>
+#include <linux/fs.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef NV_HOST_CRYPTO
@@ -38,6 +41,24 @@ bool nv_wifi_client_id(const char salt[65],const unsigned char mac[6],char id[33
     if(ok){static const char hex[]="0123456789abcdef";for(unsigned i=0;i<16;i++){id[2*i]=hex[digest[i]>>4];id[2*i+1]=hex[digest[i]&15];}id[32]=0;}
     wipe(text,sizeof text);wipe(digest,sizeof digest);return ok;
 }
+bool nv_wifi_reservation_id(const char salt[65],const char *node,char id[29]){
+    if(!id||!salt_ok(salt)||!node||!node[0]||strnlen(node,256)>=256)return false;
+    char text[400];unsigned char digest[32];
+    int n=snprintf(text,sizeof text,"%s:reservation:%s:%s",salt,node,salt);
+    bool ok=n>0&&(size_t)n<sizeof text;
+#ifdef NV_HOST_CRYPTO
+    unsigned size=0;
+    ok=ok&&EVP_Digest(text,(size_t)n,digest,&size,EVP_sha256(),NULL)==1&&size==32;
+#else
+    ok=ok&&mbedtls_sha256((const unsigned char *)text,(size_t)n,digest,0)==0;
+#endif
+    if(ok){
+        static const char hex[]="0123456789abcdef";memcpy(id,"reservation-",12);
+        for(unsigned i=0;i<8;i++){id[12+i*2]=hex[digest[i]>>4];id[13+i*2]=hex[digest[i]&15];}
+        id[28]=0;
+    }
+    wipe(text,sizeof text);wipe(digest,sizeof digest);return ok;
+}
 static bool private_file(const struct stat *s){return S_ISREG(s->st_mode)&&s->st_uid==geteuid()&&(s->st_mode&0777)==0600&&s->st_nlink==1&&s->st_size==65;}
 bool nv_wifi_load_salt(const char *directory,char salt[65]){
     if(!salt)return false;
@@ -60,6 +81,53 @@ bool nv_wifi_load_salt(const char *directory,char salt[65]){
     if(salt_ok(buf)){memcpy(salt,buf,65);ok=true;}
 done:
     wipe(buf,sizeof buf);if(fd>=0)close(fd);close(dir);return ok;
+}
+bool nv_wifi_provision_salt(const char *directory){
+    if(!directory||directory[0]!='/')return false;
+    int dir=open(directory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(dir<0)return false;
+    struct stat st;
+    bool ok=false;char existing[65]={0},secret[65]={0},name[64]={0};
+    unsigned char random[48]={0};int fd=-1;
+    if(fstat(dir,&st)||st.st_uid!=geteuid()||(st.st_mode&022))goto done;
+    if(!fstatat(dir,"privacy-salt",&st,AT_SYMLINK_NOFOLLOW)){
+        ok=nv_wifi_load_salt(directory,existing);goto done;
+    }
+    if(errno!=ENOENT)goto done;
+    size_t used=0;
+    while(used<sizeof random){
+        ssize_t n=getrandom(random+used,sizeof random-used,GRND_NONBLOCK);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)goto done;
+        used+=(size_t)n;
+    }
+    static const char hex[]="0123456789abcdef";
+    for(unsigned i=0;i<32;i++){secret[2*i]=hex[random[i]>>4];secret[2*i+1]=hex[random[i]&15];}
+    secret[64]='\n';
+    memcpy(name,".salt-",6);
+    for(unsigned i=0;i<16;i++){name[6+2*i]=hex[random[32+i]>>4];name[7+2*i]=hex[random[32+i]&15];}
+    fd=openat(dir,name,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0){name[0]=0;goto done;}
+    used=0;
+    while(used<sizeof secret){
+        ssize_t n=write(fd,secret+used,sizeof secret-used);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)goto done;
+        used+=(size_t)n;
+    }
+    if(fchmod(fd,0600)||fsync(fd))goto done;
+    if(close(fd)){fd=-1;goto done;}fd=-1;
+    if(syscall(SYS_renameat2,dir,name,dir,"privacy-salt",RENAME_NOREPLACE)){
+        if(errno==EEXIST)ok=nv_wifi_load_salt(directory,existing);
+        goto done;
+    }
+    name[0]=0;
+    ok=!fsync(dir)&&nv_wifi_load_salt(directory,existing);
+done:
+    if(fd>=0)close(fd);
+    if(name[0])(void)unlinkat(dir,name,0);
+    wipe(random,sizeof random);wipe(secret,sizeof secret);wipe(existing,sizeof existing);
+    close(dir);return ok;
 }
 /* Bounded and alignment-safe native-endian netlink decoding. */
 struct attr {const unsigned char *p;size_t n;};

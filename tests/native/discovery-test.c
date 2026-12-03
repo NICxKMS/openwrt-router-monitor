@@ -18,6 +18,7 @@
 
 static unsigned calls,role_calls[3];
 static bool slow;
+static bool stable;
 static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_request_data *req,const char *method,struct blob_attr *msg){
     (void)method;(void)msg;
     struct blob_buf b={0};blob_buf_init(&b,0);
@@ -27,7 +28,7 @@ static int handler(struct ubus_context *ctx,struct ubus_object *obj,struct ubus_
     blobmsg_add_u8(&b,"up",!lan);
     const char *device=usb?"usb0":"eth0";
     // On second WAN query, netifd changed its mapping during the sweep.
-    if(!slow&&!usb&&++calls>=2)device="eth1";
+    if(!slow&&!stable&&!usb&&++calls>=2)device="eth1";
     if(!lan)blobmsg_add_string(&b,"l3_device",device);
     blobmsg_add_string(&b,"private_fixture","192.0.2.55");
     ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
@@ -76,8 +77,9 @@ static struct ubus_object usb={.name="network.interface.usbwan",.type=&type,.met
 static struct ubus_object lan={.name="network.interface.lan",.type=&type,.methods=methods,.n_methods=1};
 int main(int argc,char **argv){
     assert(argc==4);
-    if(!strcmp(argv[1],"server")||!strcmp(argv[1],"slow-server")){
+    if(!strcmp(argv[1],"server")||!strcmp(argv[1],"slow-server")||!strcmp(argv[1],"stable-server")){
         slow=!strcmp(argv[1],"slow-server");
+        stable=!strcmp(argv[1],"stable-server");
         assert(!uloop_init());
         struct ubus_context *ctx=ubus_connect(argv[2]);assert(ctx);
         assert(!ubus_add_object(ctx,&wan)&&!ubus_add_object(ctx,&usb)&&!ubus_add_object(ctx,&service)&&!ubus_add_object(ctx,&routing));

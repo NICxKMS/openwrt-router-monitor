@@ -54,6 +54,10 @@ enroll_cleanup() {
     flock -u 8
 }
 ensure_privacy_salt() {
+    if [ -x "$LIB/nicx-capture" ];then
+        "$LIB/nicx-capture" provision-salt "$CONFIG_DIR" >/dev/null 2>&1
+        return $?
+    fi
     if [ -e "$CONFIG_DIR/privacy-salt" ] || [ -L "$CONFIG_DIR/privacy-salt" ];then
         load_privacy_salt >/dev/null;return $?
     fi

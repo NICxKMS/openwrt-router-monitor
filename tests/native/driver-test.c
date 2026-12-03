@@ -19,7 +19,10 @@ static struct nv_driver d;
 static struct uloop_timeout check,watchdog;
 static unsigned stage;
 static bool traffic_mode;
-static const unsigned streams[]={1,2,4,5,6,7,8,9,10,11,12,13,14,15,16,17};
+static const unsigned streams[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17};
+static bool with_traffic;
+static unsigned expected;
+static bool enabled(unsigned code){return code!=3||with_traffic;}
 static enum nv_start_result (*real_start)(void *,const struct nv_job *);
 static bool (*real_publish)(void *,uint32_t);
 static bool publish_after_collection(void *arg,uint32_t pending){return !stage||real_publish(arg,pending);}
@@ -33,7 +36,7 @@ static enum nv_start_result one_attempt(void *arg,const struct nv_job *job){
 static bool complete(void){
     if(nv_runtime_active(&r))return false;
     if(traffic_mode)return q.state.highwater[2]!=0;
-    for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)if(!q.state.highwater[streams[i]-1])return false;
+    for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)if(enabled(streams[i])&&!q.state.highwater[streams[i]-1])return false;
     return true;
 }
 static void expire(struct uloop_timeout *t){(void)t;assert(!"driver timeout");}
@@ -48,7 +51,7 @@ static void poll(struct uloop_timeout *t){
     }
     if(stage==1&&q.state.pending){
         assert(!nv_runtime_active(&r));
-        assert(q.state.count==(traffic_mode?1u:16u));
+        assert(q.state.count==(traffic_mode?1u:expected+(with_traffic?1u:0u)));
         for(size_t i=0;i<q.state.count;i++)assert(q.state.item[i].pinned&&q.state.item[i].revision==1);
         char body[NV_BATCH_BYTES];size_t n;
         assert(nv_spool_read_pending(&q,body,sizeof body,&n));
@@ -75,7 +78,8 @@ static void file(int fd,const char *name,const char *text){
     size_t n=strlen(text);assert(write(f,text,n)==(ssize_t)n&&!close(f));
 }
 int main(int argc,char **argv){
-    assert(argc==2||argc==4);traffic_mode=argc==4;
+    assert(argc==2||argc==4||argc==5);traffic_mode=argc==5;
+    with_traffic=argc>=4;expected=traffic_mode?1u:with_traffic?17u:16u;
     char path[]="/dev/shm/nicx-driver.XXXXXX";assert(mkdtemp(path));
     int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(root>=0);
     assert(!mkdirat(root,"runtime",0700)&&!mkdirat(root,"spool",0700)&&!mkdirat(root,"proc",0700));
@@ -90,10 +94,17 @@ int main(int argc,char **argv){
     file(proc,"nf_conntrack_count","0\n");file(proc,"nf_conntrack_max","65536\n");
     struct nv_policy p[NV_PERIODIC_COUNT];
     for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){p[i]=nv_default(i+1);p[i].enabled=false;}
-    for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)p[streams[i]-1].enabled=true;
+    for(size_t i=0;i<sizeof streams/sizeof streams[0];i++)p[streams[i]-1].enabled=enabled(streams[i]);
     if(traffic_mode){for(unsigned i=0;i<NV_PERIODIC_COUNT;i++)p[i].enabled=i==2;}
     uint64_t now;assert(nv_boot_ms(&now));
-    assert(nv_runtime_open(&r,rt,boot,producer,p,traffic_mode?now-now%10000:now,true));
+    // This fixture checks one co-due sweep, not elapsed cadence.
+    // Choose a legal common interval whose next slot/publication is
+    // safely beyond the watchdog, without sleeping near a boundary.
+    uint32_t period=300;
+    while(period>=120&&(uint64_t)period*1000-now%((uint64_t)period*1000)<12000)period--;
+    assert(period>=120);
+    for(unsigned i=0;i<NV_PERIODIC_COUNT;i++){p[i].sample_s=period;p[i].publish_s=period;}
+    assert(nv_runtime_open(&r,rt,boot,producer,p,now,true));
     assert(nv_spool_open(&q,sp,device,boot,producer,true));
     // Independent ledgers, saturation and identity mismatches.
     struct nv_runtime rc=r;struct nv_spool qc=q;struct nv_health health;
@@ -108,7 +119,7 @@ int main(int argc,char **argv){
     assert(!nv_health_snapshot(&rc,&qc,false,&health));
     char proc_path[128];assert(snprintf(proc_path,sizeof proc_path,"%s/proc",path)>0);
     struct nv_driver_sources src={.proc=proc,.zone=proc,.netfilter=proc,.overlay=-1,.tmp=proc,
-        .proc_path=proc_path,.helper=argv[1],.credentials=path,.ubus_socket="/no-such-fixture-ubus",.net_class="/sys/class/net",.probes={.ipv4="127.0.0.1",.ipv6="::1"},.offload={NV_ON,NV_UNKNOWN}};
+        .proc_path=proc_path,.helper=argv[1],.credentials=path,.ubus_socket=with_traffic?argv[2]:"/no-such-fixture-ubus",.net_class=with_traffic?argv[3]:"/sys/class/net",.probes={.ipv4="127.0.0.1",.ipv6="::1"},.offload={NV_ON,NV_UNKNOWN}};
     char proof_path[256];
     struct nv_links baseline={0};struct nv_clock baseline_clock={0};
     if(traffic_mode){
@@ -137,6 +148,7 @@ int main(int argc,char **argv){
     assert(!uloop_timeout_set(&check,10)&&!uloop_timeout_set(&watchdog,8000));
     assert(uloop_run()>=0);
     assert(stage==2&&!d.loop.failed&&nv_driver_destroy(&d));
+    if(with_traffic)assert(d.have_traffic&&d.traffic.discovery_complete&&d.traffic.count==2);
     assert(!uloop_timeout_cancel(&watchdog));uloop_done();
     assert(r.state.revision==2&&!nv_runtime_pending(&r));
     nv_spool_close(&q);nv_runtime_close(&r);
@@ -148,6 +160,6 @@ int main(int argc,char **argv){
     assert(!unlinkat(root,"runtime",AT_REMOVEDIR)&&!unlinkat(root,"spool",AT_REMOVEDIR)&&!unlinkat(root,"proc",AT_REMOVEDIR));
     if(traffic_mode)assert(!unlinkat(root,"clock",0));
     assert(!close(root)&&!rmdir(path));
-    fprintf(stderr,"PASS integrated native core driver: sixteen collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n");
+    fprintf(stderr,"PASS integrated native core driver: %u collectors, real exec pressure, durable spool, retired-policy sealing and exact ACK\n",expected);
     return 0;
 }

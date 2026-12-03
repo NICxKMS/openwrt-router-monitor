@@ -21,9 +21,8 @@ static bool text(struct parser *p,char *out,size_t cap){
     if(p->p==p->end)return false;
     p->p++;out[n]=0;return true;
 }
-static bool parse(const char *json,size_t len,struct field fields[3],size_t *count){
-    if(!json||!len||len>512||memchr(json,0,len))return false;
-    struct parser p={json,json+len};size_t n=0;
+static bool parse_object(struct parser *cursor,struct field fields[3],size_t *count){
+    struct parser p=*cursor;size_t n=0;
     if(!ch(&p,'{'))return false;
     do{
         if(n==3||!text(&p,fields[n].key,sizeof fields[n].key)||!ch(&p,':'))return false;
@@ -47,8 +46,59 @@ static bool parse(const char *json,size_t len,struct field fields[3],size_t *cou
         }
     }while(ch(&p,','));
     if(!ch(&p,'}'))return false;
+    *cursor=p;*count=n;return true;
+}
+
+static bool parse(const char *json,size_t len,struct field fields[3],size_t *count){
+    if(!json||!len||len>512||memchr(json,0,len))return false;
+    struct parser p={json,json+len};
+    if(!parse_object(&p,fields,count))return false;
+    ws(&p);return p.p==p.end;
+}
+static bool digits(const char *s,unsigned n,unsigned *out){
+    unsigned v=0;for(unsigned i=0;i<n;i++){if(s[i]<'0'||s[i]>'9')return false;v=v*10u+(unsigned)(s[i]-'0');}
+    *out=v;return true;
+}
+/* The server is authoritative for expiry. Validate the bounded ISO
+ * timestamp without using unsynchronized router wall time. */
+static bool timestamp(const char *s){
+    size_t n=strlen(s);unsigned y,m,d,h,min,sec;
+    if(n<20||n>35||s[4]!='-'||s[7]!='-'||s[10]!='T'||s[13]!=':'||s[16]!=':'||
+       !digits(s,4,&y)||!digits(s+5,2,&m)||!digits(s+8,2,&d)||!digits(s+11,2,&h)||
+       !digits(s+14,2,&min)||!digits(s+17,2,&sec)||!y||!m||m>12||!d||h>23||min>59||sec>59)return false;
+    static const unsigned days[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    unsigned last=days[m-1]+(unsigned)(m==2&&y%4==0&&(y%100!=0||y%400==0));
+    if(d>last)return false;
+    size_t i=19;if(s[i]=='.'){size_t first=++i;while(s[i]>='0'&&s[i]<='9')i++;if(i==first||i-first>9)return false;}
+    if(s[i]=='Z')return i+1==n;
+    return (s[i]=='+'||s[i]=='-')&&n-i==6&&s[i+3]==':'&&digits(s+i+1,2,&h)&&digits(s+i+4,2,&min)&&h<=23&&min<=59;
+}
+bool nv_control_diagnostic(const char *json,size_t len,struct nv_diagnostic_job *out){
+    if(!json||!len||len>512||memchr(json,0,len)||!out)return false;
+    struct parser p={json,json+len};char key[32];
+    if(!ch(&p,'{')||!text(&p,key,sizeof key)||strcmp(key,"request")||!ch(&p,':'))return false;
+    ws(&p);struct nv_diagnostic_job job={0};
+    if((size_t)(p.end-p.p)>=4&&!memcmp(p.p,"null",4))p.p+=4;
+    else{
+        struct field f[3];size_t count;unsigned seen=0;
+        if(!parse_object(&p,f,&count)||count!=3)return false;
+        for(size_t i=0;i<count;i++){
+            if(f[i].type!=STRING)return false;
+            if(!strcmp(f[i].key,"id")&&nv_uuid(f[i].value)){memcpy(job.id,f[i].value,37);seen|=1;}
+            else if(!strcmp(f[i].key,"kind")){
+                if(!strcmp(f[i].value,"system"))job.kind=NV_DIAG_SYSTEM;
+                else if(!strcmp(f[i].value,"ppe"))job.kind=NV_DIAG_PPE;
+                else if(!strcmp(f[i].value,"edma"))job.kind=NV_DIAG_EDMA;
+                else return false;
+                seen|=2;
+            }else if(!strcmp(f[i].key,"expires_at")&&timestamp(f[i].value))seen|=4;
+            else return false;
+        }
+        if(seen!=7)return false;
+    }
+    if(!ch(&p,'}'))return false;
     ws(&p);if(p.p!=p.end)return false;
-    *count=n;return true;
+    *out=job;return true;
 }
 bool nv_control_challenge(const char *json,size_t len,char out[37]){
     struct field f[3];size_t n;

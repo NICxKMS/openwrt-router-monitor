@@ -10,13 +10,13 @@ include $(INCLUDE_DIR)/package.mk
 define Package/nicx-telemetry
   SECTION:=net
   CATEGORY:=Network
-  PKGARCH:=all
   TITLE:=Outbound privacy-conscious router telemetry
-  DEPENDS:=+curl +ca-bundle +jshn +jsonfilter +ubus +uci +rpcd +coreutils-stat
+  DEPENDS:=+curl +ca-bundle +jshn +jsonfilter +ubus +uci +rpcd +coreutils-stat +libcurl +libubus +libubox +libuci +libjson-c +libmbedtls +zlib
 endef
 
 define Package/nicx-telemetry/description
- BusyBox ash collectors and bounded RAM queue. Outbound verified HTTPS only.
+ Native V2 daemon, supervised collectors and verified HTTPS transport.
+ Legacy V1 compatibility files retained until migration cleanup.
  Optional iw and ping6 expose additional capabilities when installed.
 endef
 
@@ -24,11 +24,18 @@ define Package/nicx-telemetry/conffiles
 /etc/config/nicx-telemetry
 endef
 
+define Build/Prepare
+	$(INSTALL_DIR) $(PKG_BUILD_DIR)
+	$(CP) ./src/. $(PKG_BUILD_DIR)/
+endef
+
 define Build/Compile
+	$(MAKE) -C $(PKG_BUILD_DIR) CC="$(TARGET_CC)" CPPFLAGS="$(TARGET_CPPFLAGS)" CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" OUT="$(PKG_BUILD_DIR)/bin"
 endef
 
 define Package/nicx-telemetry/install
 	$(CP) ./files/* $(1)/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/nicx-daemon $(PKG_BUILD_DIR)/bin/nicx-capture $(PKG_BUILD_DIR)/bin/nicx-http $(1)/usr/lib/nicx-telemetry/
 	printf '%s\n' '$(PKG_VERSION)-r$(PKG_RELEASE)' > $(1)/usr/lib/nicx-telemetry/version
 	$(INSTALL_DIR) $(1)/etc/nicx-telemetry
 	chmod 700 $(1)/etc/nicx-telemetry

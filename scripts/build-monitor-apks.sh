@@ -31,9 +31,11 @@ cp "$public_key" "$scratch/public-key.pem"
 openssl pkey -in "$private_key" -pubout -outform DER > "$scratch/derived.der"
 openssl pkey -pubin -in "$public_key" -outform DER > "$scratch/public.der"
 cmp -s "$scratch/derived.der" "$scratch/public.der" || { echo "Signing key pair mismatch" >&2;exit 1; }
+target_arch=$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"$/\1/p' "$sdk/.config")
+[ "$target_arch" = aarch64_cortex-a53 ] || { echo "Unsupported target architecture: $target_arch" >&2;exit 1; }
 for package in nicx-telemetry luci-app-nicx-telemetry;do
   # Direct recipe builds avoid compiling curl, libc, LuCI and other existing
-  # dependencies again. Use only for these audited script/asset-only recipes.
+  # dependencies again. The prepared SDK must supply native development files.
   # Preserve LuCI source assets: package-only SDKs may not have jsmin or
   # csstidy, and failed minification can leave empty .js.o/.css.o files.
   for step in clean compile;do
@@ -44,7 +46,9 @@ for package in nicx-telemetry luci-app-nicx-telemetry;do
   [ "$(printf '%s\n' "$matches" | grep -c .)" -eq 1 ] || { echo "Expected exactly one $package APK" >&2;exit 1; }
   "$apk" --keys-dir "$scratch" verify "$matches"
   "$apk" adbdump "$matches" > "$scratch/metadata"
-  grep -Eq '^ +arch: noarch$' "$scratch/metadata" || { echo 'Expected noarch APK' >&2;exit 1; }
+  expected_arch=noarch
+  [ "$package" != nicx-telemetry ] || expected_arch=$target_arch
+  grep -Eq "^ +arch: $expected_arch$" "$scratch/metadata" || { echo "Expected $expected_arch APK" >&2;exit 1; }
   if grep -Eq '^[[:space:]]*(- )?name: .*\.(js|css)\.o$' "$scratch/metadata"; then
     echo 'Unexpected LuCI minification scratch artifact in APK.' >&2;exit 1
   fi
