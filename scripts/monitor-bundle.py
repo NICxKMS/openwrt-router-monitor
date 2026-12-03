@@ -157,15 +157,20 @@ def unpack(archive_path, destination, expected_commit, expected_tag=None):
 
 
 def pack(destination, worker, dashboard, source_commit, release_tag=None, database=None):
-    assets = sorted(dashboard.rglob("*"))
-    if not worker.is_file() or not (dashboard / "index.html").is_file():
-        raise ValueError("Worker bundle or dashboard build is missing")
-    if any(file.is_symlink() for file in assets):
-        raise ValueError("Dashboard assets must be regular files")
     provenance = {"source_commit": source_commit}
     if release_tag is not None:
         ReleaseVersion.parse(release_tag).require_legacy_web_release()
         provenance.update(release_tag=release_tag, channel=ReleaseVersion.parse(release_tag).channel, supabase_url=database)
+    write_bundle(destination, worker, dashboard, provenance)
+
+
+def write_bundle(destination, worker, dashboard, provenance):
+    assets = sorted(dashboard.rglob("*"))
+    if (worker.is_symlink() or dashboard.is_symlink() or not worker.is_file()
+            or not (dashboard / "index.html").is_file()):
+        raise ValueError("Worker bundle or dashboard build is missing or not regular")
+    if any(file.is_symlink() or not (file.is_file() or file.is_dir()) for file in assets):
+        raise ValueError("Dashboard assets must be regular files")
     metadata = json.dumps(provenance, sort_keys=True).encode()
     files = [("worker.js", worker)]
     files.extend(("dashboard/" + file.relative_to(dashboard).as_posix(), file)
@@ -224,8 +229,19 @@ def database_for_build(config, channel):
     return database
 
 
-def build(destination, source_commit, channel, release_tag=None):
-    if release_tag is not None:
+def build(destination, source_commit, channel, release_tag=None, *, local_beta=False):
+    if local_beta:
+        if channel != "beta" or release_tag is None:
+            raise ValueError("Local candidate requires an explicit Beta tag")
+        provenance = local_beta_metadata(source_commit, release_tag)
+        if destination.name != "monitor-candidate.tar.gz":
+            raise ValueError("Local candidate must use the candidate-only archive name")
+        destination = destination.resolve()
+        if destination.is_relative_to(ROOT.resolve()):
+            raise ValueError("Local candidate output must be outside the source checkout")
+        if destination.exists():
+            raise FileExistsError("Local candidate output already exists")
+    elif release_tag is not None:
         ReleaseVersion.parse(release_tag).require_legacy_web_release()
     key = os.environ.get("VITE_SUPABASE_ANON_KEY", "")
     if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
@@ -241,6 +257,15 @@ def build(destination, source_commit, channel, release_tag=None):
         status = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, env=env, text=True)
         if actual != source_commit or status:
             raise ValueError("Build a monitor bundle from a clean checkout of the exact candidate")
+        if local_beta:
+            if database != provenance["supabase_url"]:
+                raise ValueError("Local candidate database target differs from committed source")
+            # The candidate requires the pure-V2 configuration checker from
+            # the integrated Worker lane. This command is source-only.
+            subprocess.run([sys.executable, "-B", str(ROOT / "scripts/preview-config.py"), "--check"],
+                           cwd=MONITOR, env=env, check=True)
+            if "DATABASE_CRON_OWNS_MAINTENANCE" in json.loads(config_path.read_text())["vars"]:
+                raise ValueError("Local candidate requires the pure V2 Worker configuration")
         dashboard = scratch / "dashboard"
         worker = scratch / "worker"
         subprocess.run(["pnpm", "--filter", "@nicx/dashboard", "build", "--outDir", str(dashboard)],
@@ -249,7 +274,20 @@ def build(destination, source_commit, channel, release_tag=None):
                         "--config", str(config_path), "--dry-run", "--outdir", str(worker),
                         "--assets", str(dashboard)],
                        cwd=MONITOR, env=env, check=True)
-        pack(destination, worker / "index.js", dashboard, source_commit, release_tag, database)
+        # Fail if tracked or untracked source changed during the build.
+        if local_beta:
+            if (subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, env=env, text=True).strip() != source_commit
+                    or subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, env=env, text=True)):
+                raise ValueError("Local candidate source changed during build")
+            # Inspect a private staging file before publishing its final local
+            # name. Hard-link creation is atomic and never overwrites output.
+            with tempfile.TemporaryDirectory(prefix=".monitor-candidate-", dir=destination.parent) as staging:
+                staged = Path(staging) / destination.name
+                write_bundle(staged, worker / "index.js", dashboard, provenance)
+                inspect_local_beta(staged, source_commit, release_tag)
+                os.link(staged, destination)
+        else:
+            pack(destination, worker / "index.js", dashboard, source_commit, release_tag, database)
 
 
 def main():
@@ -264,6 +302,10 @@ def main():
             command.add_argument("destination", type=Path)
         else:
             command.add_argument("--channel", choices=("stable", "beta"), required=True)
+    candidate = commands.add_parser("build-local-beta", help="Build candidate-only bytes with local dry-run; never publish")
+    candidate.add_argument("archive", type=Path)
+    candidate.add_argument("--source-commit", required=True)
+    candidate.add_argument("--release-tag", required=True)
     inspect = commands.add_parser("inspect-local-beta", help="Offline candidate identity only; does not extract or deploy")
     inspect.add_argument("archive", type=Path)
     inspect.add_argument("--source-commit", required=True)
@@ -274,6 +316,8 @@ def main():
             raise ValueError("Expected an exact source commit")
         if args.command == "inspect-local-beta":
             print(json.dumps(inspect_local_beta(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "build-local-beta":
+            build(args.archive, args.source_commit, "beta", args.release_tag, local_beta=True)
         elif args.command == "unpack":
             unpack(args.archive, args.destination, args.source_commit, args.release_tag)
         else:

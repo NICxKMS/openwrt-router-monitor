@@ -56,6 +56,14 @@ monitor DER fingerprint with
 `openssl pkey -pubin -in public-key.pem -outform DER | sha256sum`.
 The PEM and DER hashes are not interchangeable.
 
+For the local-only web rehearsal, use
+`python3 scripts/monitor-bundle.py build-local-beta "$OUTPUT/monitor-candidate.tar.gz" --source-commit "$COMMIT" --release-tag v2.0.0-beta.1`
+with the matching browser publishable-key build input and exact clean integrated
+source. This invokes the local build and Wrangler dry-run only, validates the
+pure V2 Preview configuration and produces explicitly candidate-only bytes.
+The ordinary release extractor rejects this archive. Do not upload or activate
+it. Test builds using a synthetic publishable key are not production artifacts.
+
 The publication workflow is verification-only for both channels. It must
 verify protected-main ancestry, exact main CI, immutable release assets,
 source/tag/channel and schema/bundle identities without hosted credentials.
@@ -124,6 +132,12 @@ installation occur during preparation.
   after approved binding/readiness. No automatic V1 settings conversion or
   fallback. Retire old app/ingest and obsolete maintenance in the same approved
   transition; no simultaneous active V1/V2 operation.
+- Before activation, reconcile all outstanding legacy storage deletion queues,
+  object references and obligations through the authorized offline procedure.
+  Preserve evidence that pending obligations were fulfilled or explicitly
+  resolved; do not discard unresolved queue records or re-enable a legacy
+  consumer. Verify that no V1 producer, ingestion endpoint or maintenance
+  trigger remains active. Unresolved obligations block activation.
 - Verify a new V2 boot/counter baseline, explicit cutover gap and actual
   accepted telemetry for the original device under the approved activation
   procedure. Keep imported history distinct from new observations. Record

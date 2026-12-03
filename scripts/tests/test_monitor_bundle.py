@@ -161,6 +161,69 @@ class MonitorBundleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "local V2.0 Beta"):
                 bundle.inspect_local_beta(self.archive, commit, version)
 
+    def test_candidate_writer_matches_inspector_and_never_release_unpack(self):
+        worker = self.root / "worker.js"
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        worker.write_text("export default {};")
+        (dashboard / "index.html").write_text("fixture")
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bundle.ROOT, text=True).strip()
+        tag = "v2.0.0-beta.1"
+        metadata = bundle.local_beta_metadata(commit, tag)
+        bundle.write_bundle(self.archive, worker, dashboard, metadata)
+        self.assertEqual(bundle.inspect_local_beta(self.archive, commit, tag)["metadata"], metadata)
+        with self.assertRaisesRegex(ValueError, "Local candidate"):
+            bundle.unpack(self.archive, self.destination, commit, tag)
+        self.assertFalse(self.destination.exists())
+
+    def test_candidate_cli_requires_explicit_tag_and_candidate_name(self):
+        tag = "v2.0.0-beta.1"
+        with patch.object(sys, "argv", ["monitor-bundle.py", "build-local-beta", str(self.archive),
+                                         "--source-commit", self.revision, "--release-tag", tag]), patch.object(bundle, "build") as build:
+            self.assertEqual(bundle.main(), 0)
+            build.assert_called_once_with(self.archive, self.revision, "beta", tag, local_beta=True)
+        with patch.object(bundle, "local_beta_metadata", return_value={}), patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "candidate-only archive name"):
+                bundle.build(self.archive, self.revision, "beta", tag, local_beta=True)
+            run.assert_not_called()
+        with patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "explicit Beta tag"):
+                bundle.build(self.archive, self.revision, "stable", tag, local_beta=True)
+            run.assert_not_called()
+
+    def test_candidate_build_refuses_output_in_checkout_before_build(self):
+        tag = "v2.0.0-beta.1"
+        with patch.object(bundle, "local_beta_metadata", return_value={}), patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "outside the source checkout"):
+                bundle.build(bundle.ROOT / "monitor-candidate.tar.gz", self.revision, "beta", tag, local_beta=True)
+            run.assert_not_called()
+        target = self.root / "monitor-candidate.tar.gz"
+        target.write_bytes(b"previous")
+        with patch.object(bundle, "local_beta_metadata", return_value={}), patch.object(bundle.subprocess, "run") as run:
+            with self.assertRaises(FileExistsError):
+                bundle.build(target, self.revision, "beta", tag, local_beta=True)
+            run.assert_not_called()
+        self.assertEqual(target.read_bytes(), b"previous")
+
+    def test_candidate_writer_refuses_nonregular_source_and_existing_output(self):
+        worker = self.root / "worker.js"
+        dashboard = self.root / "dashboard"
+        dashboard.mkdir()
+        worker.write_text("worker")
+        (dashboard / "index.html").write_text("fixture")
+        link = self.root / "worker-link"
+        link.symlink_to(worker)
+        with self.assertRaisesRegex(ValueError, "not regular"):
+            bundle.write_bundle(self.archive, link, dashboard, {})
+        (dashboard / "alias.js").symlink_to(worker)
+        with self.assertRaisesRegex(ValueError, "regular files"):
+            bundle.write_bundle(self.archive, worker, dashboard, {})
+        (dashboard / "alias.js").unlink()
+        self.archive.write_bytes(b"existing")
+        with self.assertRaises(FileExistsError):
+            bundle.write_bundle(self.archive, worker, dashboard, {})
+        self.assertEqual(self.archive.read_bytes(), b"existing")
+
     def test_local_candidate_cannot_enter_ordinary_unpack(self):
         tag = "v2.0.0-beta.1"
         for marker in (True, False, None):
