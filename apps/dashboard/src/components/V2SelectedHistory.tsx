@@ -88,7 +88,8 @@ export function validateSelectedPage(data:unknown,selection:HistorySelection,ran
 // page is retained; each request is an explicit owner action.
 export default function V2SelectedHistory({device,selection,onBack}:{device:string;selection:HistorySelection;onBack:()=>void}){
  const [draft,setDraft]=useState(()=>{const now=Date.now();return {from:dateInput(now-3600000),to:dateInput(now)};});
- const [range,setRange]=useState<Range|null>(null),[page,setPage]=useState<Page|null>(null);
+ const [loaded,setLoaded]=useState<{range:Range;page:Page}|null>(null);
+ const range=loaded?.range??null,page=loaded?.page??null;
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  const request=useRef<AbortController|null>(null);
  useEffect(()=>{
@@ -97,7 +98,7 @@ export default function V2SelectedHistory({device,selection,onBack}:{device:stri
   document.addEventListener('visibilitychange',visibility);
   return()=>{document.removeEventListener('visibilitychange',visibility);request.current?.abort();request.current=null;};
  },[]);
- function edit(field:keyof Range,value:string){request.current?.abort();request.current=null;setBusy(false);setPage(null);setRange(null);setError('');setDraft(v=>({...v,[field]:value}));}
+ function edit(field:keyof Range,value:string){request.current?.abort();request.current=null;setBusy(false);setLoaded(null);setError('');setDraft(v=>({...v,[field]:value}));}
  async function read(next=false){
   if(request.current||document.visibilityState!=='visible')return;
   let target:Range;
@@ -107,7 +108,7 @@ export default function V2SelectedHistory({device,selection,onBack}:{device:stri
    if(!Number.isFinite(from)||!Number.isFinite(to)||from>=to||to-from>3*86400000||to>Date.now()){setError('Choose a completed positive UTC range of at most three days.');return;}
    target={from:new Date(from).toISOString(),to:new Date(to).toISOString()};
   }
-  const prior=next?page:null,controller=new AbortController();request.current=controller;setBusy(true);setError('');if(!next){setPage(null);setRange(null);}
+  const prior=next?page:null,controller=new AbortController();request.current=controller;setBusy(true);setError('');if(!next){setLoaded(null);}
   try{
    const cursor=prior?.cursor;
    const args={p_device:device,p_stream:selection.stream,p_selectors:selection.selectors,p_from:target.from,p_to:target.to,p_limit:120,...(prior&&cursor?{p_snapshot:prior.revision,p_epoch:prior.retention_epoch,p_generation:prior.generation,p_after_at:cursor.at,p_after_producer:cursor.producer,p_after_seq:cursor.seq}:{})};
@@ -115,8 +116,8 @@ export default function V2SelectedHistory({device,selection,onBack}:{device:stri
    if(controller.signal.aborted||request.current!==controller)return;
    if(r.error)throw r.error;
    const parsed=validateSelectedPage(r.data,selection,target,prior);
-   if(parsed.reset_required){setPage(null);setRange(null);setError('Retention or producer generation changed. Read the first page again.');return;}
-   setRange(target);setPage(parsed);
+   if(parsed.reset_required){setLoaded(null);setError('Retention or producer generation changed. Read the first page again.');return;}
+   setLoaded({range:target,page:parsed});
   }catch(e){if(request.current===controller&&!controller.signal.aborted)setError(actionError(e));}
   finally{controller.abort();if(request.current===controller){request.current=null;setBusy(false);}}
  }

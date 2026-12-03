@@ -781,7 +781,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/Selected the incident billing scope, cycle and policy revision/)).toHaveCount(0);
  await expect(page.getByRole('region',{name:'Original incident billing context'})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Return to incident'})).toHaveCount(0);
- await routerPicker.selectOption(device);showOther=false;
+ // The selected collector bookmark is router-specific too. Switching
+ // away from it retains the section, but not its expanded detail.
+ await page.evaluate(()=>{location.hash='#v2/Overview?detail=cpu';});
+ await expect(page).toHaveURL(/#v2\/Overview\?detail=cpu$/);
+ await expect(page.getByRole('heading',{name:'Router live state'})).toBeVisible();
+ await routerPicker.selectOption(device);
+ await expect(page).toHaveURL(/#v2\/Overview$/);
+ showOther=false;
  await page.getByRole('button',{name:'Alerts',exact:true}).click();
  // Legacy aliases and browser back/forward operate on view context only.
  await page.evaluate(()=>{location.hash='#Memory/'+encodeURIComponent('Available memory');});

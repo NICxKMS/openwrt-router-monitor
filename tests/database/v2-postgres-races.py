@@ -23,7 +23,10 @@ SCHEMA = tuple(name.removeprefix('compact-').removesuffix('.sql') for name in LI
 def actual_v1_application_paths():
     # The managed cron migration is part of the immutable source lineage but
     # requires the managed extension; never execute it in disposable PG17.
-    # The standalone ACL correction is not an applied history entry.
+    # The standalone ACL correction is not an applied migration-history
+    # entry. Apply its pinned SQL separately in this disposable source
+    # fixture to reproduce the corrected V1 permissions; do not count
+    # it as one of the 21 deployed migrations.
     entries = LINEAGE['actual_v1']
     if len(entries) != 21 or len({e['path'] for e in entries}) != 21:
         raise AssertionError('expected 21 distinct deployed V1 migrations')
@@ -789,6 +792,7 @@ class PostgreSQLRaces(unittest.TestCase):
             result=self.sql(prefix+query,role=False,error=error)
             return json.loads(result) if error is None else None
         r=project('process_memory',['dnsmasq','network'])
+        self.assertEqual(r['stream'],'process_memory')
         self.assertEqual(r['selectors'],['dnsmasq','network'])
         first,second=r['rows']
         self.assertEqual(first['selected'][0]['memory_bytes'],0)
@@ -799,6 +803,7 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual([first['detail_source_uptime_s'],second['detail_source_uptime_s']],[10,20])
         self.assertNotIn('other',json.dumps(r));self.assertNotIn('usage_usec',json.dumps(r))
         q=project('sqm',[a,z])
+        self.assertEqual(q['stream'],'sqm')
         self.assertEqual(q['rows'][0]['selected'][0]['bytes'],'9007199254740993')
         self.assertEqual(q['rows'][0]['selected'][1]['bytes'],'0')
         self.assertEqual(q['rows'][0]['selected'][0]['bandwidth_bps'],1000000)
