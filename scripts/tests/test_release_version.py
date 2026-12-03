@@ -48,9 +48,9 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertNotIn('$sdk/private-key.pem', script)
         self.assertNotIn('$sdk/public-key.pem', script)
 
-    def test_official_release_blocks_both_protocols_and_channels(self):
+    def test_publication_policy_allows_only_initial_v2_beta(self):
         root = Path(__file__).resolve().parents[2]
-        for tag in ("v1.1.5", "v1.1.5-beta.2", "v2.0.0", "v2.0.0-beta.1", "v3.0.0"):
+        for tag in ("v1.1.5", "v1.1.5-beta.2", "v2.0.0", "v2.0.0-beta.2", "v2.1.0-beta.1", "v3.0.0"):
             with self.subTest(tag=tag):
                 release = ReleaseVersion.parse(tag)
                 with self.assertRaisesRegex(ValueError, "Official release blocked"):
@@ -65,6 +65,12 @@ class ReleaseVersionTests(unittest.TestCase):
                 local = subprocess.check_output(
                     [sys.executable, "-B", str(root / "scripts/release_version.py"), tag], text=True)
                 self.assertEqual(local.strip(), release.apk_version)
+
+        initial = ReleaseVersion.parse("v2.0.0-beta.1")
+        initial.require_official_release()
+        self.assertEqual(subprocess.check_output(
+            [sys.executable,"-B",str(root/"scripts/release_version.py"),
+             "--official-release","v2.0.0-beta.1"],text=True).strip(),"2.0.0_beta1-r1")
 
     def test_official_entrypoints_fail_before_external_work(self):
         root = Path(__file__).resolve().parents[2]
@@ -82,6 +88,10 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertLess(workflow.index(gate), workflow.index("gh api"))
         self.assertLess(workflow.index(gate), workflow.index("gh release download"))
         self.assertIn("needs: verify", workflow)
+        self.assertLess(prepare.index("Exact main commit must pass"),prepare.index("release_source.py"))
+        self.assertLess(prepare.index("release_source.py"),prepare.index("release_trust.py --check-public-key"))
+        self.assertLess(prepare.index("release_trust.py --check-public-key"),prepare.index("sh scripts/build-monitor-apks.sh"))
+        self.assertLess(prepare.index("release-deploy.py --prepared"),prepare.index("gh release create"))
 
     def test_rejects_versions_outside_the_two_channels(self):
         for tag in ("1.2.3", "v01.2.3", "v1.2.3-beta.0", "v1.2.3-beta.01",

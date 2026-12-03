@@ -18,7 +18,8 @@ class ReleaseEnvironmentTest(unittest.TestCase):
         for tag in ("v1.1.5", "v1.1.5-beta.1", "v2.0.0", "v2.0.0-beta.1"):
             with self.subTest(tag=tag), patch.dict(os.environ, {"RELEASE_TAG": tag}, clear=True), \
                     patch.object(gate.subprocess, "run") as process, patch("urllib.request.build_opener") as opener:
-                with self.assertRaisesRegex(ValueError, "Official release blocked"):
+                reason = "Release environment blocked" if tag == "v2.0.0-beta.1" else "Official release blocked"
+                with self.assertRaisesRegex(ValueError, reason):
                     gate.main()
                 process.assert_not_called()
                 opener.assert_not_called()
@@ -110,6 +111,45 @@ class ReleaseEnvironmentTest(unittest.TestCase):
             ([{**staged,"identity_matches":1}],"staged_revoked"),([staged],"ordinary")):
             with self.assertRaises(ValueError):
                 gate.check_first_cutover_witness(rows,phase)
+
+    def test_phase_composition_requires_catalog_and_never_substitutes_inventory(self):
+        release = ReleaseVersion.parse("v2.0.0-beta.1")
+        expected, row = self.readiness()
+        identity = {"device_id":expected["device_id"],
+                    "owner_id":"00000000-0000-4000-8000-000000000002",
+                    "archive_id":"00000000-0000-4000-8000-000000000003",
+                    "frozen_at":"2026-12-03T10:00:00Z",
+                    "manifest_bytes":123,"manifest_sha256":"a"*64}
+        staged = dict(identity_matches=True,archive_matches=True,exact_single_device=True,
+                      no_prior_v2_state=True,staged_revoked=True,newly_bound=False,
+                      staged_ready=True,bound_before_registration=False)
+        bound = {**staged,"staged_revoked":False,"newly_bound":True,
+                 "staged_ready":False,"bound_before_registration":True}
+        base = {"catalog_rows":[{"fixture":True}], "postgres_major":17,
+                "applied_files":[{"fixture":True}]}
+        def verify(phase, **kwargs):
+            gate.check_readiness_witness(release, "c"*40, phase=phase, **base, **kwargs)
+        with patch.object(gate, "check_catalog_witness") as catalog:
+            for phase, rows in (("staged_revoked",[staged]),("bound_before_registration",[bound])):
+                verify(phase,import_identity=identity,cutover_rows=rows)
+            verify("ordinary",expected=[expected],agent_rows=[row])
+            verify("post_install",import_identity=identity,expected=[expected],agent_rows=[row])
+            self.assertEqual(catalog.call_count,4)
+            self.assertEqual(catalog.call_args.args,("c"*40,base["catalog_rows"],17,base["applied_files"]))
+            for phase, params in (
+                ("ordinary",{"expected":[expected],"agent_rows":[row],"cutover_rows":[staged]}),
+                ("staged_revoked",{"import_identity":identity,"cutover_rows":[staged],"expected":[expected]}),
+                ("bound_before_registration",{"import_identity":identity,"cutover_rows":[staged]}),
+                ("post_install",{"import_identity":{**identity,"device_id":identity["owner_id"]},
+                                 "expected":[expected],"agent_rows":[row]}),
+                ("post_install",{"import_identity":identity,"expected":[expected],"agent_rows":[]}),
+                ("publication",{}),
+            ):
+                with self.subTest(phase=phase,params=params), self.assertRaises(ValueError):
+                    verify(phase,**params)
+            catalog.side_effect = ValueError("catalog drift")
+            with self.assertRaisesRegex(ValueError,"catalog drift"):
+                verify("ordinary",expected=[expected],agent_rows=[row])
 
     def test_cross_project_and_unsafe_connection_rejected(self):
         project = "abcdefghijklmnopqrst"

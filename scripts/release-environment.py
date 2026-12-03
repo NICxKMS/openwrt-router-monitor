@@ -145,6 +145,41 @@ def check_first_cutover_witness(rows, phase):
         raise ValueError("First-cutover device or fresh-state witness mismatch")
 
 
+def check_readiness_witness(release, source_commit, *, phase, catalog_rows,
+                            postgres_major, applied_files, import_identity=None,
+                            cutover_rows=None, expected=None, agent_rows=None):
+    """Validate the offline SQL witness contract for exactly one lifecycle phase.
+
+    The caller must independently establish target/ACL/profile, actual ledger,
+    freeze/backup/archive/queue/capacity, credential and rollout prerequisites
+    as applicable. This function does not authorize activation, connect to a
+    provider, or establish the provenance of externally collected rows.
+    """
+    release.require_native_package_release()
+    if not isinstance(source_commit, str) or not re.fullmatch(r"[a-f0-9]{40}", source_commit):
+        raise ValueError("Expected exact release source commit")
+    if phase in ("staged_revoked", "bound_before_registration"):
+        if expected is not None or agent_rows is not None:
+            raise ValueError("First-cutover witness cannot substitute an ordinary inventory")
+        first_cutover_parameters(import_identity)
+        check_catalog_witness(source_commit, catalog_rows, postgres_major, applied_files)
+        check_first_cutover_witness(cutover_rows, phase)
+    elif phase in ("ordinary", "post_install"):
+        if cutover_rows is not None:
+            raise ValueError("Accepted telemetry cannot substitute a first-cutover witness")
+        if phase == "post_install":
+            first_cutover_parameters(import_identity)
+            inventory = expected_devices(expected)
+            if set(inventory) != {import_identity["device_id"]}:
+                raise ValueError("Post-install inventory must match the original imported device")
+        elif import_identity is not None:
+            raise ValueError("Ordinary readiness does not accept a first-cutover identity")
+        check_catalog_witness(source_commit, catalog_rows, postgres_major, applied_files)
+        check_agents(release, expected, agent_rows)
+    else:
+        raise ValueError("Unknown readiness witness phase")
+
+
 def database_env(uri, project, ca):
     parsed = urlsplit(uri)
     host = parsed.hostname or ""
@@ -175,8 +210,8 @@ def database_env(uri, project, ca):
 
 def main():
     release = ReleaseVersion.parse(os.environ["RELEASE_TAG"])
-    # A direct invocation must not reach any provider while the official
-    # release is fenced, for either the retired major or V2.
+    # Publication eligibility is not activation readiness. No direct invocation
+    # may reach a provider before separately qualified actual cutover gates.
     release.require_official_release()
     release.require_native_package_release()
     # The ordinary-update witness contract above is source preparation only.

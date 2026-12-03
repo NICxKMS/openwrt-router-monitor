@@ -8,12 +8,13 @@ a noarch `luci-app-nicx-telemetry` APK, a Worker/dashboard bundle and the
 selected protocol/schema 2 identity, all built from the same exact commit.
 Internal workspace package versions are not public release identifiers.
 
-**Official release preparation remains blocked on the transitional source.**
-The existing all-tag guard must remain until the coherent V2 package, web,
-schema and readiness path passes independent review. Do not use the old
-protocol-1 release helpers or label native packages with a previous major
-version. This document describes the target V2 release and its acceptance
-gates, not a claim that the current source or live environment has passed them.
+The official publication path permits only `v2.0.0-beta.1` until a new
+release policy is independently qualified. The tag gate alone is not release
+approval: exact protected-main push CI, source qualification, independently
+trusted APK verification, web/schema identity and actual artifact acceptance
+remain mandatory. Stable, other prereleases and live activation stay fenced.
+Do not use protocol-1 helpers or label native packages with an earlier major.
+Source-only tests are not evidence that live readiness has passed.
 
 Stable uses immutable GitHub releases tagged `vMAJOR.MINOR.PATCH`; Beta uses
 immutable prereleases tagged `vMAJOR.MINOR.PATCH-beta.N`. Never reuse a tag or
@@ -92,6 +93,19 @@ refuses an existing destination and leaves no candidate on failed inspection.
 The publication workflow is verification-only for both channels. It must
 verify protected-main ancestry, exact main CI, immutable release assets,
 source/tag/channel and schema/bundle identities without hosted credentials.
+Both the local preparation and the publication verifier use the independently
+established public firmware trust anchor in `scripts/trust/firmware.pub`
+and the pinned apk-tools 3 static executable. The public PEM and DER digests
+are independently pinned; candidate manifests cannot choose the key.
+The runner downloads the exact Alpine 3.23 x86_64 apk-tools-static 3.0.11-r0
+archive, checks the archive and extracted executable SHA256 before execution,
+and verifies the two package signatures, metadata and static payload against
+the exact source. This is not a substitute for the independently accepted
+clean build/ABI/dependency evidence for the compiled binaries. The tool was
+qualified against both existing firmware-signed indexes and prior local
+signed packages; the Alpine distribution signing key was cross-checked with
+Ubuntu's authenticated distribution-gpg-keys package. Any trust/tool update
+requires new independent qualification.
 Publication does not authorize activation. Activation is a separately
 approved dispatch at the exact published tag, with explicit confirmation and
 channel-specific protected environment approval. Revalidate release identity,
@@ -192,10 +206,10 @@ The exact Preview/production activation order is a separate owner decision.
 
 The developer-only DEV-39 launcher remains fenced: selected schema, seed
 and health-response mock contracts are not a full startup qualification.
-This is distinct from production release acceptance. The official release
-guard and protected activation guard remain closed until their own required
-evidence is accepted; do not use the developer fixture or the local test-key
-candidate as a substitute.
+This is distinct from production release acceptance. The first Beta publication path is independently gated by the exact source,
+CI, approved trust and artifact evidence; the protected live activation
+entrypoint remains fenced until its actual environment and cutover checks are
+qualified. Do not use developer fixtures or test-key candidates as a substitute.
 
 Emergency recovery, if needed, is separately approved restoration of the
 original coherent application/database/package/configuration snapshot, not

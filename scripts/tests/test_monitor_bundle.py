@@ -121,13 +121,13 @@ class MonitorBundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provenance mismatch"):
             bundle.inspect_release_bundle(self.archive, commit, tag)
 
-    def test_official_builder_and_unpacker_remain_fenced(self):
+    def test_non_initial_publication_builder_and_unpacker_remain_fenced(self):
         worker = self.root / "worker.js"
         dashboard = self.root / "dashboard"
         dashboard.mkdir()
         worker.write_text("export default {};")
         (dashboard / "index.html").write_text("fixture")
-        for tag in ("v1.1.5", "v2.0.0-beta.1", "v2.0.0"):
+        for tag in ("v1.1.5", "v2.0.0-beta.2", "v2.0.0"):
             reason = "require a V2" if tag.startswith("v1.") else "Official release blocked"
             with self.subTest(tag=tag):
                 with self.assertRaisesRegex(ValueError, reason):
@@ -145,6 +145,27 @@ class MonitorBundleTest(unittest.TestCase):
         with patch.object(bundle.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "explicit V2 release tag"):
                 bundle.build(self.archive, self.revision, "beta")
+            run.assert_not_called()
+
+    def test_initial_beta_release_archive_requires_exact_source_target_and_tag(self):
+        commit = subprocess.check_output(["git","rev-parse","HEAD"],cwd=bundle.ROOT,text=True).strip()
+        tag = "v2.0.0-beta.1"
+        worker = self.root/"worker.js"
+        worker.write_bytes(b"fixture worker")
+        dashboard = self.root/"dashboard"
+        dashboard.mkdir()
+        (dashboard/"index.html").write_bytes(b"fixture dashboard")
+        expected = bundle.official_metadata(commit,tag)
+        with self.assertRaisesRegex(ValueError,"database target"):
+            bundle.pack(self.archive,worker,dashboard,commit,tag,"https://wrong.invalid")
+        bundle.pack(self.archive,worker,dashboard,commit,tag,expected["supabase_url"])
+        self.assertEqual(bundle.inspect_release_bundle(self.archive,commit,tag)["metadata"],expected)
+        bundle.unpack(self.archive,self.destination,commit,tag)
+        self.assertEqual((self.destination/"worker.js").read_bytes(),worker.read_bytes())
+        with patch.object(bundle,"verify_source",side_effect=ValueError("source not qualified")), \
+                patch.object(bundle.subprocess,"run") as run:
+            with self.assertRaisesRegex(ValueError,"source not qualified"):
+                bundle.build(self.root/"fresh"/"monitor-bundle.tar.gz",commit,"beta",tag)
             run.assert_not_called()
 
     def test_local_beta_metadata_uses_exact_committed_schema_and_target(self):
@@ -240,6 +261,9 @@ class MonitorBundleTest(unittest.TestCase):
                     self.assertEqual(args[:6], ["pnpm","--filter","@nicx/worker","exec","wrangler","deploy"])
                     self.assertIn("--dry-run",args)
                     self.assertEqual(args[args.index("--config")+1],str(self.root/"preview-wrangler.json"))
+                    output=self.root/"preview-worker"
+                    output.mkdir(exist_ok=True)
+                    (output/"worker.js").write_bytes(worker.read_bytes())
             with patch.object(bundle.subprocess,"run",side_effect=run) as called:
                 if mutation is None:
                     bundle.check_local_preview(self.root,worker,dashboard,config,{})
@@ -249,6 +273,28 @@ class MonitorBundleTest(unittest.TestCase):
                         bundle.check_local_preview(self.root,worker,dashboard,config,{})
                     self.assertEqual(called.call_count,1)
                 self.assertEqual((self.root/"worker.js").read_bytes(),worker.read_bytes())
+
+    def test_preview_dry_run_must_preserve_worker_bytes(self):
+        worker=self.root/"index.js"
+        worker.write_bytes(b"exact Worker")
+        dashboard=self.root/"dashboard"
+        dashboard.mkdir()
+        (dashboard/"index.html").write_text("fixture")
+        config={"previews":{"vars":{"APP_ORIGIN":"https://preview.invalid"},
+                           "ratelimits":[{"namespace_id":"2"}]},
+                "assets":{"binding":"ASSETS"}}
+        def run(args,**kwargs):
+            if "preview-config.py" in str(args[2]):
+                (self.root/"preview-wrangler.json").write_text(json.dumps({
+                    **config["previews"],"no_bundle":True,"main":str(self.root/"worker.js"),
+                    "assets":dict(config["assets"],directory=str(dashboard))}))
+            else:
+                output=self.root/"preview-worker"
+                output.mkdir()
+                (output/"worker.js").write_bytes(b"different Worker")
+        with patch.object(bundle.subprocess,"run",side_effect=run):
+            with self.assertRaisesRegex(ValueError,"changed the verified Worker"):
+                bundle.check_local_preview(self.root,worker,dashboard,config,{})
 
     def test_candidate_writer_refuses_nonregular_source_and_existing_output(self):
         worker = self.root / "worker.js"

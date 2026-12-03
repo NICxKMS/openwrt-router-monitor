@@ -28,8 +28,9 @@ class ReleaseVersion:
             raise ValueError("Native V2 packages require a V2 release tag")
 
     def require_official_release(self) -> None:
-        """Fail closed on the transitional native-agent / legacy-web tree."""
-        raise ValueError("Official release blocked: native V2 package, web, schema and readiness gates must agree")
+        """Publication tag policy only; source, trust and CI gates remain mandatory."""
+        if self.version != "2.0.0" or self.beta != "1":
+            raise ValueError("Official release blocked: only the initial V2 Beta is in scope")
 
     def compatible_with_apk(self, installed: str) -> bool:
         """Both directions of PATCH compatibility; beta suffix and APK revision are independent."""
@@ -50,7 +51,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Print the OpenWrt APK version for a monitor release tag.")
     parser.add_argument("tag")
     parser.add_argument("--official-release", action="store_true",
-                        help="Reject every official release until the coherent V2 release gate is enabled")
+                        help="Require the initial V2 Beta publication identity (not activation authorization)")
     parser.add_argument("--native-package-release", action="store_true",
                         help="Require a V2 tag for the native package-only build")
     args = parser.parse_args()
