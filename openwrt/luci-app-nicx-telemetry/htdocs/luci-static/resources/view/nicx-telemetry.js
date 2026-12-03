@@ -134,12 +134,18 @@ function agedStatus(s,observedAt,now) {
     var elapsed=Math.max(0,(now-observedAt)/1000), uptime=finite(s.router_uptime_s);
     return Object.assign({},s,{router_uptime_s:uptime===null?null:uptime+elapsed});
 }
+// The native RPC's stopped response is intentionally minimal: no collector
+// counters are available and the native boolean may be absent. A running
+// status must explicitly identify the native V2 producer.
+function stoppedV2Status(s) {
+    return Boolean(s&&s.protocol_version===2&&s.running===false&&(s.native===true||s.native===undefined));
+}
 function healthState(s,config) {
     config=config||{};
     if(!s||typeof s.running!=='boolean')return {tone:'unknown',title:_('Status unavailable'),detail:_('The router did not return agent status. Settings remain available.')};
-    if(s.protocol_version!==2||s.native!==true)return {tone:'unknown',title:_('Native V2 status unavailable'),detail:_('Check the installed V2 package and fresh configuration. Legacy status is not displayed.')};
+    if(s.protocol_version!==2||(s.native!==true&&!stoppedV2Status(s)))return {tone:'unknown',title:_('Native V2 status unavailable'),detail:_('Check the installed V2 package and fresh configuration. Legacy status is not displayed.')};
     if(!s.running)return config.enabled==='0'?{tone:'unknown',title:_('Monitoring disabled'),detail:_('Enable telemetry in Settings and Save & Apply when ready.')}:
-        s.enrolled===false?{tone:'unknown',title:_('Not connected yet'),detail:_('Connect this router using a dashboard enrollment token.')}:
+        s.enrolled===false?{tone:'unknown',title:_('Not connected yet'),detail:_('Bind the existing device with its freshly rotated credential in Connection.')}:
         {tone:'bad',title:_('Agent stopped'),detail:_('Check saved settings and use Restart telemetry if monitoring should be running.')};
     var now=finite(s.router_uptime_s), stamp=finite(s.status_uptime_s), success=finite(s.last_ack_uptime_ms)>0?Number(s.last_ack_uptime_ms)/1000:null;
     var fresh=now!==null&&stamp!==null&&now+0.010000001>=stamp&&now-stamp<=35;
@@ -241,7 +247,7 @@ function makeStatusPanel(initial,config) {
     var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
     function update(s){
         var h=healthState(s,config), now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
-        s=s&&s.protocol_version===2&&s.native===true?s:{};
+        s=stoppedV2Status(s)?{running:false,protocol_version:2,enrolled:s.enrolled}:s&&s.protocol_version===2&&s.native===true?s:{};
         if(!s.running){now=null;stamp=null;}
         function known(v,suffix){return v==null||v===''?'—':String(v)+(suffix||'');}
         function kib(v){return finite(v)===null?'—':Math.ceil(Number(v)/1024)+' KiB';}

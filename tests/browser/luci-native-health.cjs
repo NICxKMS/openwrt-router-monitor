@@ -86,6 +86,19 @@ async function run(){
   assert.equal(await summary.isVisible(),false);
   await page.getByRole('heading',{name:'Native V2 status unavailable'}).waitFor();
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).isVisible(),false);
+  // Exact minimal native RPC stopped payload does not carry a native flag.
+  await page.evaluate(()=>window.panel.update({running:false,protocol_version:2,boot_id:'fixture',enrolled:false,queue_bytes:16384,queue_limit_bytes:1048576}));
+  await page.getByRole('heading',{name:'Not connected yet'}).waitFor();
+  await page.getByText('Agent stopped',{exact:true}).waitFor();
+  assert.equal(await summary.isVisible(),false);
+  assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).isVisible(),false);
+  await page.evaluate(()=>window.panel.update({running:false,protocol_version:2,boot_id:'fixture',enrolled:true}));
+  await page.getByRole('heading',{name:'Agent stopped'}).waitFor();
+  await page.evaluate(()=>window.panel.update({running:true,protocol_version:2,queue_bytes:16384,queue_limit_bytes:1048576}));
+  await page.getByRole('heading',{name:'Native V2 status unavailable'}).waitFor();
+  assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).isVisible(),false);
+  await page.evaluate(()=>window.panel.update({running:false,protocol_version:2,native:false,enrolled:false}));
+  await page.getByRole('heading',{name:'Native V2 status unavailable'}).waitFor();
   assert.deepEqual(errors,[]);
   console.log(name+': bounded native queue metadata and policy/timing, unknown/future attempts, pressure, credential, stale, offline, keyboard, axe and legacy status rejected PASS');
   await context.close();
