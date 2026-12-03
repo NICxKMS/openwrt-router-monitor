@@ -248,16 +248,30 @@ describe('V2 notification delivery with disposable SQL and fake provider', () =>
     expect(f.send.mock.calls.map(x=>x[0].event)).toEqual(['opened','resolved']);
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
   });
-  it('does not lease recovery ahead of an opening that awaits retention reclamation',async()=>{
+  it('does not lease recovery ahead of an attempted opening that awaits retention reclamation',async()=>{
     const f=await setup();await f.resolve();
-    // Age only the opening past its pending horizon. It is no longer
-    // claimable, but recovery waits for its actual removal by maintenance.
+    // A provider attempt may have succeeded despite a lost acknowledgement.
+    f.send.mockResolvedValueOnce('unknown');
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:0,ambiguous:1});
+    expect((await f.state())[0].attempts).toBe(1);
+    // Age only the attempted opening past its pending horizon. Recovery
+    // waits for its actual removal by maintenance.
     await query("update monitor_v2.notification_outbox set created_at=now()-interval '3 days' where device_id=$1 and event='opened'",[f.device]);
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
     await query('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
     expect((await f.state()).map(r=>r.event)).toEqual(['resolved']);
     expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:1,delivered:1});
-    expect(f.send.mock.calls[0][0]).toMatchObject({event:'resolved',incidentId:f.incident,metric:'cpu',value:88});
+    expect(f.send.mock.calls.map(x=>x[0].event)).toEqual(['opened','resolved']);
+    expect(f.send.mock.calls[1][0]).toMatchObject({event:'resolved',incidentId:f.incident,metric:'cpu',value:88});
+  });
+  it('reclaims the resolution with an expired opening that was never attempted',async()=>{
+    const f=await setup();await f.resolve();
+    await query("update monitor_v2.notification_outbox set created_at=now()-interval '3 days' where device_id=$1 and event='opened'",[f.device]);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+    await query('select monitor_v2.reclaim_notifications($1,now())',[f.device]);
+    expect(await f.state()).toEqual([]);
+    expect(await drainV2Notifications(f.queue,f.transport)).toMatchObject({claimed:0});
+    expect(f.send).not.toHaveBeenCalled();
   });
   it('does not claim with another owner and does not lease without a provider',async()=>{
     const f=await setup();
