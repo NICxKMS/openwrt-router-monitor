@@ -10,15 +10,21 @@ import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LIB = ROOT / 'openwrt/nicx-telemetry/files/usr/lib/nicx-telemetry'
+from historical_collectors import materialize
 
 class Collectors(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._historical = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._historical.cleanup)
+        cls.lib = materialize(ROOT, pathlib.Path(cls._historical.name) / 'collectors')
+
     def run_awk(self, name, data, **variables):
-        self.assertTrue((LIB / name).exists(), 'collector has not been implemented')
+        self.assertTrue((self.lib / name).exists(), 'collector has not been implemented')
         args = [os.environ['NICX_BUSYBOX'], 'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
         for key, value in variables.items():
             args += ['-v', f'{key}={value}']
-        result=subprocess.check_output(args + ['-f', str(LIB / name)], input=data, text=True)
+        result=subprocess.check_output(args + ['-f', str(self.lib / name)], input=data, text=True)
         if name=='network.awk':
             pathlib.Path(variables['state']+'.new').replace(variables['state'])
         return result
@@ -150,7 +156,7 @@ class Collectors(unittest.TestCase):
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
             def sample(t,content):
                 irq.write_text(content)
-                data=json.loads(subprocess.check_output(args+['-v',f'state={state}','-v',f'now={t}','-v',f'softirq_path={irq}','-f',str(LIB/'softnet.awk'),str(net),str(irq)],text=True))['softnet']
+                data=json.loads(subprocess.check_output(args+['-v',f'state={state}','-v',f'now={t}','-v',f'softirq_path={irq}','-f',str(self.lib/'softnet.awk'),str(net),str(irq)],text=True))['softnet']
                 pathlib.Path(str(state)+'.new').replace(state)
                 return {r['cpu']:r for r in data['softirq']}
             self.assertIsNone(sample(10,'CPU1 CPU3\nNET_RX: 10 100\nNET_TX: 20 200\n')[3]['rx_delta'])
@@ -263,7 +269,7 @@ class Collectors(unittest.TestCase):
                 (proc/'meminfo').write_text(f'Slab: 120 kB\nSReclaimable: 20 kB\nSUnreclaim: {slab} kB\nSwapTotal: 100 kB\nSwapFree: 40 kB\n')
                 (proc/'pressure'/'memory').write_text(f'some avg10=2.00 avg60=1.00 avg300=0.50 total={stall}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
                 (proc/'pressure'/'cpu').write_text('some avg10=5.00 avg60=0.00 avg300=0.00 total=10\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
-                data=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'state={state}','-v',f'uptime={t}','-f',str(LIB/'memory-activity.awk'),str(zram/'mm_stat')],text=True))['memory_activity']
+                data=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'state={state}','-v',f'uptime={t}','-f',str(self.lib/'memory-activity.awk'),str(zram/'mm_stat')],text=True))['memory_activity']
                 pathlib.Path(str(state)+'.new').replace(state)
                 return data
             first=collect(10,100,100000,80)
@@ -311,7 +317,7 @@ class Collectors(unittest.TestCase):
                 (proc/'uptime').write_text(f'{t} 0\n')
                 (service/'cpu.stat').write_text(f'usage_usec {usage}\nuser_usec 1\nsystem_usec 2\n')
                 (leaf/'cpu.stat').write_text('usage_usec 999999999\n')
-                result=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'root={cg}','-v',f'state={state}','-f',str(LIB/'service-resources.awk'),str(mapping)],text=True))['service_resources']
+                result=json.loads(subprocess.check_output(args+['-v',f'proc={proc}','-v',f'root={cg}','-v',f'state={state}','-f',str(self.lib/'service-resources.awk'),str(mapping)],text=True))['service_resources']
                 pathlib.Path(str(state)+'.new').replace(state)
                 self.assertEqual(result['discovered_services'],2)
                 self.assertEqual(result['reported_services'],1)
@@ -558,9 +564,9 @@ class Collectors(unittest.TestCase):
                 system.write_text(system_line+'\n')
                 status.write_text(f'VmRSS: {rss} kB\nVmHWM: {hwm} kB\n')
             def collect():
-                self.assertTrue((LIB/'parent-usage.awk').exists(),'parent usage collector missing')
+                self.assertTrue((self.lib/'parent-usage.awk').exists(),'parent usage collector missing')
                 args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
-                return subprocess.check_output(args+['-v',f'state={state}','-f',str(LIB/'parent-usage.awk'),str(parent),str(system),str(status)],text=True).split()
+                return subprocess.check_output(args+['-v',f'state={state}','-f',str(self.lib/'parent-usage.awk'),str(parent),str(system),str(status)],text=True).split()
             write_sample(100,20,'cpu 100 0 50 800 20 10 20 0 5000 0',2048,3072)
             self.assertEqual(collect(),['null','2048','3072'])
             write_sample(120,25,'cpu 200 0 100 1100 30 20 50 0 9000 0',2500,4096)
@@ -583,7 +589,7 @@ class Collectors(unittest.TestCase):
                     (proc/'smaps_rollup').write_text(f'Pss: {pss} kB\nPss_Anon: {pss} kB\nPss_File: 0 kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\nPrivate_Clean: 10 kB\nPrivate_Dirty: 20 kB\nPrivate_Hugetlb: 0 kB\nSwap: 0 kB\n')
                 paths.append(status)
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
-            data=json.loads(subprocess.check_output(args+['-v','read_pss=1','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
+            data=json.loads(subprocess.check_output(args+['-v','read_pss=1','-f',str(self.lib/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
             self.assertEqual(data['process_accounting'],{'observed':4,'scanned':4,'pss_measured':3,'omitted':0,'rss_kb':2100,'measured_pss_kb':900})
             group=data['process_groups'][0]
             self.assertEqual((group['name'],group['package'],group['count'],group['rss_kb'],group['pss_kb']),('dnsmasq','dnsmasq-full-2.92-r1',3,1600,900))
@@ -592,7 +598,7 @@ class Collectors(unittest.TestCase):
             self.assertEqual(data['processes'][0]['private_hugetlb_kb'],0)
             self.assertIsNone(next(p for p in data['processes'] if p['pid']==104)['uss_kb'])
             self.assertIsNone(data['process_groups'][1]['pss_kb'])
-            data=json.loads(subprocess.check_output(args+['-v','read_pss=0','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
+            data=json.loads(subprocess.check_output(args+['-v','read_pss=0','-f',str(self.lib/'process-memory.awk'),str(mapping),*map(str,paths)],text=True))
             self.assertEqual(data['process_accounting']['pss_measured'],0)
             self.assertIsNone(data['process_accounting']['measured_pss_kb'])
 
@@ -609,7 +615,7 @@ class Collectors(unittest.TestCase):
                 (proc/'smaps_rollup').write_text(f'Pss: {pid*5} kB\n')
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
             def read(*options):
-                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(LIB/'process-memory.awk'),str(mapping),*paths],text=True)
+                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(self.lib/'process-memory.awk'),str(mapping),*paths],text=True)
             full=read();summary=read('-v','summary_only=1');bounded=read('-v','max_bytes=10500')
             self.assertGreater(len(full.encode()),10500)
             self.assertLess(len(summary.encode()),10500)
@@ -645,7 +651,7 @@ class Collectors(unittest.TestCase):
                 (proc/'smaps_rollup').write_text(f'Pss: {pid*500000} kB\n')
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
             def read(*options):
-                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(LIB/'process-memory.awk'),str(mapping),*paths],text=True)
+                return subprocess.check_output(args+['-v','read_pss=1',*options,'-f',str(self.lib/'process-memory.awk'),str(mapping),*paths],text=True)
             full=json.loads(read('-v','summary_only=1'))
             self.assertGreater(len(json.dumps(full,separators=(',',':')).encode()),10500)
             for budget in (10500,5000,1000):
@@ -694,7 +700,7 @@ class Collectors(unittest.TestCase):
                     rss_total+=rss
                     pss_total+=pss
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
-            raw=subprocess.check_output(args+['-v','read_pss=1','-v','max_bytes=10500','-f',str(LIB/'process-memory.awk'),str(mapping),*map(str,paths)])
+            raw=subprocess.check_output(args+['-v','read_pss=1','-v','max_bytes=10500','-f',str(self.lib/'process-memory.awk'),str(mapping),*map(str,paths)])
             self.assertLessEqual(len(raw),10500)
             report=json.loads(raw)
             self.assertEqual(report['process_accounting'], {'observed':260,'scanned':256,'pss_measured':256,'omitted':4,'rss_kb':rss_total,'measured_pss_kb':pss_total})
@@ -717,7 +723,7 @@ class Collectors(unittest.TestCase):
             installed.write_text('P:package-a\nV:1.0-r1\nD:package-b>=1 so:libunknown.so.0\n\nP:package-b\nV:1.0-r1\nD:package-c package-a\n\nP:package-c\nV:1.0-r1\n\n')
             services=root/'services';services.write_text('101 a package-a-1.0-r1\n102 b package-b-1.0-r1\n103 c package-c-1.0-r1\n')
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
-            data=json.loads(subprocess.check_output(args+['-f',str(LIB/'package-dependencies.awk'),str(installed),str(services)],text=True))
+            data=json.loads(subprocess.check_output(args+['-f',str(self.lib/'package-dependencies.awk'),str(installed),str(services)],text=True))
             a=next(x for x in data['package_dependencies'] if x['package']=='package-a-1.0-r1')
             self.assertEqual(set(a['running_dependencies']),{'package-b-1.0-r1','package-c-1.0-r1'})
             self.assertEqual(a['unresolved_references'],1)
@@ -733,7 +739,7 @@ class Collectors(unittest.TestCase):
             args=[os.environ['NICX_BUSYBOX'],'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
             rows=[f'{i+1} x {name}-{version}\n' for i,name in enumerate(names)]
             services.write_text(''.join(rows))
-            cmd=args+['-f',str(LIB/'package-dependencies.awk'),str(installed),str(services)]
+            cmd=args+['-f',str(self.lib/'package-dependencies.awk'),str(installed),str(services)]
             raw=subprocess.check_output(cmd,text=True)
             services.write_text(''.join(reversed(rows)))
             self.assertEqual(subprocess.check_output(cmd,text=True),raw)
@@ -1063,7 +1069,7 @@ sqm.unrelated.interface='secret'
             marker.touch()
             awk = [os.environ['NICX_BUSYBOX'], 'awk'] if os.environ.get('NICX_BUSYBOX') else ['awk']
             args = awk + ['-v', 'stream=1', '-v', f'spool={spool}', '-v', f'clock_marker={marker}',
-                          '-v', 'threshold=7', '-f', str(LIB/'logs.awk')]
+                          '-v', 'threshold=7', '-f', str(self.lib/'logs.awk')]
             with subprocess.Popen(args, stdin=subprocess.PIPE, text=True) as process:
                 process.stdin.write('Wed Nov 25 10:00:00 2026 daemon.err test: before\n__NICX_TICK__\n')
                 process.stdin.flush()
