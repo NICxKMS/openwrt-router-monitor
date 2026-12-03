@@ -46,6 +46,11 @@ async function run(){
   assert.equal(await table.getByText('alien',{exact:true}).count(),0);
   await page.getByText(/Applied revision: 7 · Last HTTP response: 200 · Last acknowledged encoding: gzip/).waitFor();
   await page.getByText(/Session gap uncertainty: Yes/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,router_uptime_s:995.01,status_uptime_s:995.019}));
+  await page.getByText(/Last local status is recent/).waitFor();
+  assert.match(await table.getByRole('row',{name:/^cpu /}).innerText(),/Published/);
+  assert.match(await table.getByRole('row',{name:/^traffic /}).innerText(),/Unknown/);
+  await page.evaluate(()=>window.panel.update(window.statusFixture));
   await page.getByText(/Last captured queue: Unknown · Oldest record at capture: Unknown/).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:98}));
   await page.getByText(/Last captured queue: 15 records · Oldest record at capture: 98 ms/).waitFor();
