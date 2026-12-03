@@ -448,7 +448,8 @@ function uplinkDraft(allowed) {
         if(draft.mode==='0'&&same(saved.rows,draft.rows))return '';
         if(draft.rows.length>4)return _('At most four explicit uplink identities are supported.');
         var names=new Set(),ids=new Set();
-        for(var r of draft.rows){
+        for(var i=0;i<draft.rows.length;i++){
+            var r=draft.rows[i];
             if(typeof r.name!=='string'||!(/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/).test(r.name)||r.name==='lan')return _('Enter a valid netifd logical interface name (1–64 ASCII letters, digits, underscores or hyphens; not lan).');
             if(typeof r.id!=='string'||!(/^uplink:[0-9a-f]{32}$/).test(r.id))return _('An uplink identity is invalid. Replace or remove that row explicitly.');
             if(names.has(r.name)||ids.has(r.id))return _('Logical interface names and uplink identities must be unique.');

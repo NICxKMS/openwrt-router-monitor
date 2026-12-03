@@ -41,6 +41,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  let alertRules=[{...alertBase,rule_id:ruleOne,default_rule:true},{...alertBase,threshold:16000,rule_id:ruleTwo,default_rule:false}];
  const incidentBase={rule_id:null,billing_scope:null,event_boot_id:null,event_time_quality:null,quota_cycle_start:null,quota_cycle_end:null,quota_policy_revision:null,quota_lower_bound_bytes:null,quota_limit_bytes:null,opened_at:now,resolved_at:null,acknowledged_at:null,value:null};
  let alertIncidents=[{...incidentBase,id:quotaIncident,metric:'billing_quota',billing_scope:'uplink:'+'a'.repeat(32),quota_cycle_start:'2026-11-08T00:00:00Z',quota_cycle_end:'2026-12-08T00:00:00Z',quota_policy_revision:'9007199254740993',quota_lower_bound_bytes:'18446744073709551616',quota_limit_bytes:'18446744073709551615'},{...incidentBase,id:'70000000-0000-4000-8000-000000000002',metric:'oom',event_boot_id:bootB,event_time_quality:'receipt_inferred',resolved_at:now}];
+ const closedId=(i:number)=>'70000000-0000-4000-8000-'+String(1000+i).padStart(12,'0');
+ const closedRows=Array.from({length:101},(_,i)=>({...incidentBase,id:closedId(i),metric:'cpu',
+   opened_at:new Date(Date.parse(now)-(102-i)*60000).toISOString(),
+   resolved_at:new Date(Date.parse(now)-(101-i)*60000).toISOString()}));
  const ruleWrites:any[]=[];let ambiguousRule=true;
  const archiveId='80000000-0000-4000-8000-000000000001',sourceId='80000000-0000-4000-8000-000000000002';
  const encode=(v:unknown)=>{const content=JSON.stringify(v)+'\n';return {content,bytes:Buffer.byteLength(content),sha256:createHash('sha256').update(content).digest('hex')};};
@@ -149,7 +153,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     ]:[{bucket:b,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};
    }
    else if(path.endsWith('/alert_rules')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('65');expect(p.get('select')).toContain('rule_id,default_rule');data=alertRules;}
-   else if(path.endsWith('/alert_incidents')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('100');expect(p.get('select')).toContain('quota_lower_bound_bytes');data=alertIncidents;}
+   else if(path.endsWith('/alert_incidents')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('100');expect(p.get('select')).toContain('quota_lower_bound_bytes');expect(p.get('order')).toBe('resolved_at.desc.nullsfirst,opened_at.desc,id.asc');data=[...alertIncidents,...closedRows].sort((a,b)=>a.resolved_at===null?(b.resolved_at===null?b.opened_at.localeCompare(a.opened_at):-1):b.resolved_at===null?1:b.resolved_at.localeCompare(a.resolved_at)||b.opened_at.localeCompare(a.opened_at)||a.id.localeCompare(b.id)).slice(0,100);}
   }
   await route.fulfill({status:200,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify(data)});
  });
@@ -662,6 +666,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(loaded('V2Alerts')).toBe(true);
  await expect(page.getByText(/Proven lower bound: 18446744073709551616 bytes/)).toBeVisible();
  await expect(page.getByRole('region',{name:'Incident 70000000-0000-4000-8000-000000000002'})).toContainText('Recorded');
+ await expect(page.getByRole('region',{name:'Incident '+closedId(100),exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Incident '+closedId(0),exact:true})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:/^Incident /})).toHaveCount(100);
+ await expect(page.getByRole('region',{name:/^Incident /}).first()).toHaveAttribute('aria-label','Incident '+quotaIncident);
  await expect(page.getByText(/Kernel OOM report/)).toBeVisible();
  await expect(page.getByText(/Receipt-inferred time/)).toBeVisible();
  await page.getByRole('button',{name:'Acknowledge',exact:true}).first().click();

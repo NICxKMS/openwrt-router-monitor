@@ -39,6 +39,8 @@ it('aborts the expired rule save and retains its exact unconfirmed draft',async(
  fireEvent.click(screen.getByRole('button',{name:'Save rule'}));
  await act(async()=>{await vi.advanceTimersByTimeAsync(20001);});
  expect(signal?.aborted).toBe(true);expect(close).not.toHaveBeenCalled();
- expect(unconfirmed).toHaveBeenCalledWith(expect.objectContaining({rule_id:existing.rule_id}));
+ const {default_rule:_,...draft}=existing;
+ expect(unconfirmed).toHaveBeenCalledWith(draft);
+ expect(vi.mocked(ownerApi).mock.calls[0][1]).toEqual(draft);
  expect(screen.getByText(/Save not confirmed/)).toBeVisible();
 });

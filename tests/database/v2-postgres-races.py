@@ -365,7 +365,7 @@ class PostgreSQLRaces(unittest.TestCase):
     def count(self, table, batch):
         return int(self.sql(f"select count(*) from monitor_v2.{table} where device_id={literal(self.device)} and batch_id={literal(batch['batch_id'])}", role=False))
 
-    def race(self, first, second, *, error=None, before_release=None, rollback=False):
+    def race(self, first, second, *, error=None, before_release=None, rollback=False, after_wait_sql=None):
         # First transaction executes its complete operation but withholds COMMIT.
         # The second must be observed waiting on a real PostgreSQL lock; merely
         # running two asynchronous queries is insufficient to establish a race.
@@ -398,6 +398,8 @@ class PostgreSQLRaces(unittest.TestCase):
                 time.sleep(.02)
             if before_release:
                 before_release(app)
+            if after_wait_sql:
+                holder.stdin.write((after_wait_sql+';\n').encode())
             holder.stdin.write(b'rollback;\n' if rollback else b'commit;\n')
             holder.stdin.flush()
             holder.stdin.close()
@@ -1154,6 +1156,26 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_rules where device_id={d}"),'64')
         self.sql(rule(uid(),'cpu','gt',80,5),error='alert rule quota')
 
+    def test_zero_cooldown_reopens_after_backward_observation_clock(self):
+        d=literal(self.device)
+        rid=uid()
+        self.sql(rpc('set_alert_rule',self.owner,self.device,'mem_available_kb',True,100000,10000,0,120,rid,'lt',0))
+        anchor=datetime.fromisoformat(self.sql("select clock_timestamp()::text"))
+        def send(seq,source,available,offset):
+            batch=self.batch()
+            batch['items']=[dict(stream='memory',seq=seq,source_ms=source,interval_start_ms=None,
+                policy_revision=1,observed_at=(anchor+timedelta(seconds=offset)).isoformat(),status='valid',
+                values=dict(mem_total_kb=444272,mem_available_kb=available))]
+            self.sql(f"update monitor_v2.credentials set window_count=0 where device_id={d}")
+            self.assertEqual(json.loads(self.sql(self.ingest(batch)))['items'][0]['status'],'stored')
+            return self.sql(f"select effective_at::text from monitor_v2.observations o join monitor_v2.producers p on p.id=o.producer_key where p.device_id={d} and o.stream_id=2 and o.seq={seq}")
+        first=send(1,10000,90000,-10)
+        send(2,20000,120000,-5)
+        third=send(3,30000,90000,-30)
+        self.assertLess(datetime.fromisoformat(third),datetime.fromisoformat(first))
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and rule_id={literal(rid)}"),'2')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and rule_id={literal(rid)} and resolved_at is null"),'1')
+
     def test_alert_parity_reachability_loss_latency_psi_and_conntrack(self):
         d=literal(self.device)
         metrics={'latency_ms':(50,10),'loss_pct':(50,10),'memory_psi_full_avg10':(5,1),'conntrack_pct':(80,5)}
@@ -1305,6 +1327,33 @@ class PostgreSQLRaces(unittest.TestCase):
         evaluate(f"{end}::timestamptz+interval '1 second'")
         self.assertEqual(active(),{})
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota' and quota_lower_bound_bytes='9007200354740993'"),'1')
+
+    def test_maintenance_quota_uses_policy_committed_while_waiting(self):
+        d,b,owner=map(literal,(self.device,self.boot,self.owner))
+        self.sql(f"select monitor_v2.set_billing_policy({owner},{d},0,8,'UTC',1)")
+        self.sql(rpc('set_notification_enabled',self.owner,self.device,True))
+        bounds=json.loads(self.sql("select monitor_v2.billing_bounds(now(),8,'UTC')"))
+        start=literal(bounds['start_at'])
+        wall=f"({start}::timestamptz+interval '1 second')"
+        self.sql(f"select monitor_v2.account_traffic({d},{b},0,10000,1000000000,0,{wall},{wall}+interval '10 seconds',now(),'combined')")
+        self.sql(f"update monitor_v2.maintenance_cursor set last_device=(select device_id from monitor_v2.credentials where device_id<{d} order by device_id desc limit 1),last_run_at=clock_timestamp() where singleton")
+        # A relation lock blocks credential selection even though the
+        # maintenance row-lock scan uses SKIP LOCKED. Publish the removal
+        # only after maintenance has entered its actual lock wait.
+        started=[]
+        def waiting(app):
+            started.append(self.sql(f"select query_start::text from pg_stat_activity where application_name={literal(app)}",role=False))
+        self.race('lock table monitor_v2.credentials in access exclusive mode',
+                  'select monitor_v2.maintenance()',before_release=waiting,
+                  after_wait_sql=f"select monitor_v2.set_billing_policy({owner},{d},1,8,'UTC',null)")
+        self.assertEqual(self.sql(f"select last_device::text from monitor_v2.maintenance_cursor where singleton"),self.device)
+        self.assertEqual(self.sql(f"select (effective_at>{literal(started[0])}::timestamptz and quota_gb is null)::text from monitor_v2.billing_policies where device_id={d} and revision=2"),'true')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota'"),'0')
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.notification_outbox n join monitor_v2.alert_incidents a on (a.device_id,a.id)=(n.device_id,n.incident_id) where n.device_id={d} and a.metric='billing_quota'"),'0')
+        # Negative control: the old statement-start reference sees the
+        # superseded threshold and would have opened a false incident.
+        self.sql(f"select monitor_v2.maintain_quota_alerts({d},{literal(started[0])})")
+        self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota'"),'1')
 
     def test_legacy_archive_owner_binding_and_erasure(self):
         d,owner,archive,source=map(literal,(self.device,self.owner,uid(),uid()))
