@@ -5,6 +5,7 @@ import argparse
 import fcntl
 from contextlib import contextmanager, ExitStack
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -52,17 +54,49 @@ def local_url(port):
 
 
 def supabase_config(directory, project, ports, dashboard):
+    if (len(ports) != 5 or any(type(port) is not int or not 1024 <= port <= 65535
+                               for port in (*ports, dashboard))
+            or len(set((*ports, dashboard))) != 6):
+        raise ValueError("Expected distinct disposable loopback ports")
     config = (ROOT / "supabase/config.toml").read_text()
     values = {"54321": ports[0], "54322": ports[1], "54320": ports[2]}
     config = re.sub(r"54321|54322|54320", lambda match: str(values[match[0]]), config)
     config = re.sub(r'(?m)^project_id = ".*"$', f'project_id = "{project}"', config)
     config = re.sub(r'(?m)^site_url = ".*"$', f'site_url = "{local_url(dashboard)}"', config)
+    config, replacements = re.subn(r'(?m)^schemas = .*$', 'schemas = ["monitor_v2"]', config)
+    if replacements != 1:
+        raise ValueError("Expected one local API schema configuration")
     config += f"\n[studio]\nport = {ports[3]}\n\n[inbucket]\nport = {ports[4]}\n"
     config += "\n[analytics]\nenabled = false\n"
+    parsed = tomllib.loads(config)
+    if (parsed.get("project_id") != project
+            or parsed.get("api", {}).get("schemas") != ["monitor_v2"]
+            or parsed["api"].get("port") != ports[0]
+            or parsed.get("db", {}).get("major_version") != 17
+            or parsed["db"].get("port") != ports[1]
+            or parsed["db"].get("shadow_port") != ports[2]
+            or parsed.get("studio", {}).get("port") != ports[3]
+            or parsed.get("inbucket", {}).get("port") != ports[4]
+            or parsed.get("auth", {}).get("site_url") != local_url(dashboard)
+            or parsed["auth"].get("enable_signup") is not False
+            or parsed["auth"].get("additional_redirect_urls") != []
+            or parsed.get("analytics", {}).get("enabled") is not False):
+        raise ValueError("Disposable V2 database configuration differs from reviewed contract")
+    # Historical SQL is never an active local V2 migration input.
+    selected = ("compact-runtime.sql", "compact-billing.sql", "compact-live.sql",
+                "compact-history.sql", "compact-control.sql", "compact-ingest.sql",
+                "compact-reclaim.sql")
+    lineage = json.loads((ROOT / "tests/database/fixture-lineage.json").read_text())
+    if lineage.get("selected_v2") != list(selected):
+        raise ValueError("Unexpected selected V2 schema order")
     source = directory / "supabase"
     source.mkdir()
     (source / "config.toml").write_text(config)
-    shutil.copytree(ROOT / "supabase/migrations", source / "migrations")
+    migration_dir = source / "migrations"
+    migration_dir.mkdir()
+    for index, name in enumerate(selected, 1):
+        shutil.copyfile(ROOT / "v2/schema" / name,
+                        migration_dir / f"2026120300{index:04d}_{name}")
     return config
 
 
@@ -76,7 +110,7 @@ def worker_config(database, dashboard):
     }
 
 
-def request(base, route, payload=None, *, key=None, token=None):
+def request(base, route, payload=None, *, key=None, token=None, profile=None):
     target = urlsplit(base)
     if target.scheme != "http" or target.hostname != "127.0.0.1" or not target.port:
         raise ValueError("The development stack accepts only local endpoints")
@@ -85,6 +119,11 @@ def request(base, route, payload=None, *, key=None, token=None):
         headers["apikey"] = key
     if token:
         headers["Authorization"] = "Bearer " + token
+    if profile is not None:
+        if profile != "monitor_v2":
+            raise ValueError("Expected selected V2 schema")
+        headers["Content-Profile"] = profile
+        headers["Accept-Profile"] = profile
     data = json.dumps(payload).encode() if payload is not None else None
     with HTTP.open(Request(base + route, data=data, headers=headers), timeout=8) as response:
         return response.read()
@@ -94,40 +133,92 @@ def load(base, route, payload=None, **auth):
     return json.loads(request(base, route, payload, **auth))
 
 
+def modern_backend(status):
+    key = status.get("SECRET_KEY")
+    if not isinstance(key, str) or not re.fullmatch(r"sb_secret_[A-Za-z0-9_-]+", key):
+        raise ValueError("Disposable stack requires a modern Supabase secret key")
+    return key
+
+
+def modern_publishable(status):
+    key = status.get("PUBLISHABLE_KEY")
+    if not isinstance(key, str) or not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", key):
+        raise ValueError("Disposable stack requires a modern Supabase publishable key")
+    return key
+
+
 def seed(api, worker, publishable, backend):
+    # This contract is for a disposable synthetic device, never the live
+    # same-device migration. Full launcher execution remains unqualified.
+    modern_backend({"SECRET_KEY": backend})
+    modern_publishable({"PUBLISHABLE_KEY": publishable})
     email = "router-fixture@example.test"
     password = secrets.token_urlsafe(24)
     credentials = {"email": email, "password": password}
-    admin_token = None if backend.startswith("sb_secret_") else backend
-    load(api, "/auth/v1/admin/users", {**credentials, "email_confirm": True}, key=backend, token=admin_token)
+    load(api, "/auth/v1/admin/users", {**credentials, "email_confirm": True}, key=backend)
     user = load(api, "/auth/v1/token?grant_type=password", credentials, key=publishable)
-    enrollment = load(worker, "/api/v1/enrollment", {"name": "Simulated JIDU6111"}, token=user["access_token"])
-    router = load(worker, "/api/v1/devices/enroll", {
-        "enrollment_token": enrollment["token"], "name": "Simulated JIDU6111",
+    enrollment = load(worker, "/api/v2/enrollment", {"name": "Simulated JIDU6111"}, token=user["access_token"])
+    device, boot, producer = (str(uuid.uuid4()) for _ in range(3))
+    token = "nxd_" + secrets.token_hex(32)
+    router = load(worker, "/api/v2/devices/enroll", {
+        "enrollment_token": enrollment["token"], "device_id": device,
+        "credential_hash": hashlib.sha256(token.encode("ascii")).hexdigest(),
     })
-    sample = {
-        "seq": 1, "uptime_s": 10, "observed_at": None, "cpu_pct": 42, "load1": None,
-        "mem_total_kb": 512000, "mem_available_kb": 283000, "temp_c": None,
-        "rx_bytes_delta": None, "tx_bytes_delta": None, "elapsed_s": 10, "interfaces": [],
-    }
-    result = load(worker, "/api/v1/telemetry", {
-        "schema_version": 1, "device_id": router["device_id"], "boot_id": str(uuid.uuid4()),
-        "batch_id": str(uuid.uuid4()), "sent_at": None, "clock_synced": False, "samples": [sample], "logs": [],
-    }, token=router["token"])
-    if not result.get("accepted"):
-        raise ValueError("The disposable API did not accept the simulated router sample")
-    latest = load(api, f'/rest/v1/device_latest?device_id=eq.{router["device_id"]}&select=seq',
-                  key=publishable, token=user["access_token"])
-    if latest != [{"seq": 1}]:
-        raise ValueError("The test owner could not read the accepted sample")
+    if router != {"device_id": device, "protocol_version": 2}:
+        raise ValueError("Unexpected V2 enrollment identity")
+    registration = {"schema_version": 2, "device_id": device, "boot_id": boot,
+                    "producer_id": producer, "uptime_ms": 60000}
+    challenge = load(worker, "/api/v2/registration-challenge", registration, token=token)
+    registered = load(worker, "/api/v2/register", {**registration, "challenge": challenge["challenge"]}, token=token)
+    if (not isinstance(registered, dict) or set(registered) != {"schema_version", "active", "producer_key"}
+            or type(registered["schema_version"]) is not int or registered["schema_version"] != 2
+            or registered["active"] is not True):
+        raise ValueError("Disposable V2 producer did not register")
+    producer_key = registered["producer_key"]
+    if (not isinstance(producer_key, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", producer_key)
+            or int(producer_key) > 9223372036854775807):
+        raise ValueError("Invalid disposable V2 producer identity")
+    batch_id = str(uuid.uuid4())
+    sample = {"stream": "cpu", "seq": 1, "source_ms": 60000, "interval_start_ms": 50000,
+              "policy_revision": 1, "observed_at": None, "status": "valid",
+              "values": {"cpu_pct": 42, "load1": None}}
+    receipt = load(worker, "/api/v2/telemetry", {
+        "schema_version": 2, "device_id": device, "boot_id": boot, "producer_id": producer,
+        "batch_id": batch_id, "sent_uptime_ms": 60000, "items": [sample],
+    }, token=token)
+    if receipt != {"schema_version": 2, "device_id": device, "batch_id": batch_id,
+                   "items": [{"stream": "cpu", "seq": 1, "status": "stored"}]}:
+        raise ValueError("The disposable V2 API did not store the exact observation")
+    overview = load(api, "/rest/v1/rpc/owner_overview", {"p_device": device},
+                    key=publishable, token=user["access_token"], profile="monitor_v2")
+    live = overview.get("live") or {}
+    cpu = (live.get("summary") or {}).get("cpu") or {}
+    if (overview.get("device_id") != device or live.get("active_producer_key") != producer_key
+            or cpu.get("producer_key") != producer_key
+            or (cpu.get("values") or {}).get("cpu_pct") != 42):
+        raise ValueError("The test owner could not read the accepted V2 observation")
     return email, password
+
+
+def check_v2_health(body):
+    """Protocol liveness only; the seed separately verifies stored telemetry."""
+    try:
+        value = json.loads(body)
+    except (ValueError, UnicodeError):
+        raise ValueError("Invalid disposable V2 health response") from None
+    if (not isinstance(value, dict) or set(value) != {"ok", "schema_version"}
+            or value["ok"] is not True or type(value["schema_version"]) is not int
+            or value["schema_version"] != 2):
+        raise ValueError("Invalid disposable V2 health response")
 
 
 def ready(process, url, route):
     deadline = time.monotonic() + 30
     while process.poll() is None and time.monotonic() < deadline:
         try:
-            request(url, route)
+            body = request(url, route)
+            if route == "/api/v2/health":
+                check_v2_health(body)
             return
         except URLError:
             time.sleep(0.25)
@@ -290,6 +381,11 @@ def session_directory(env):
 
 
 def start(check, cleanup):
+    # Preserve the release qualification boundary. Source-only and mocked
+    # tests do not establish safe full-stack startup. No alternate launch
+    # flag or environment override is provided.
+    if not cleanup:
+        raise RuntimeError("Full V2 development launcher is not yet qualified")
     for command in ("docker", "supabase", "pnpm"):
         if not shutil.which(command):
             raise RuntimeError(f"Install {command} for the disposable monitoring stack")
@@ -328,14 +424,13 @@ def start(check, cleanup):
             origin = urlsplit(status["API_URL"])
             if origin.hostname not in {"localhost", "127.0.0.1"} or origin.port != db_ports[0]:
                 raise ValueError("Supabase did not report the isolated loopback instance")
-            publishable = status.get("PUBLISHABLE_KEY") or status["ANON_KEY"]
-            backend = status.get("SECRET_KEY") or status["SERVICE_ROLE_KEY"]
+            publishable = modern_publishable(status)
+            backend = modern_backend(status)
             config = worker_config(db_ports[0], dashboard_port)
             worker_config_file = directory / "wrangler.json"
             worker_env = directory / "worker.env"
-            backend_var = "SUPABASE_SECRET_KEY" if backend.startswith("sb_secret_") else "SUPABASE_SERVICE_ROLE_KEY"
             worker_config_file.write_text(json.dumps(config))
-            worker_env.write_text(f"{backend_var}={backend}\n")
+            worker_env.write_text(f"SUPABASE_SECRET_KEY={backend}\n")
             worker_env.chmod(0o600)
             worker = subprocess.Popen([
                 "pnpm", "--filter", "@nicx/worker", "exec", "wrangler", "dev", "--local",
@@ -345,7 +440,7 @@ def start(check, cleanup):
             ], cwd=ROOT, env=env, start_new_session=True)
             processes.append(worker)
             publish_processes(directory, processes)
-            ready(worker, local_url(worker_port), "/api/v1/health")
+            ready(worker, local_url(worker_port), "/api/v2/health")
             email, password = seed(local_url(db_ports[0]), local_url(worker_port), publishable, backend)
             dashboard = subprocess.Popen([
                 "pnpm", "--filter", "@nicx/dashboard", "dev", "--host", "127.0.0.1",

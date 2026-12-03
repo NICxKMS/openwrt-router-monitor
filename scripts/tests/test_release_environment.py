@@ -14,43 +14,102 @@ spec.loader.exec_module(gate)
 
 
 class ReleaseEnvironmentTest(unittest.TestCase):
-    def test_native_release_blocked_before_hosted_access(self):
-        for tag in ("v2.0.0", "v2.0.0-beta.1"):
+    def test_all_release_entrypoints_blocked_before_hosted_access(self):
+        for tag in ("v1.1.5", "v1.1.5-beta.1", "v2.0.0", "v2.0.0-beta.1"):
             with self.subTest(tag=tag), patch.dict(os.environ, {"RELEASE_TAG": tag}, clear=True), \
-                    patch.object(gate, "database_state") as state, patch("urllib.request.build_opener") as opener:
-                with self.assertRaisesRegex(ValueError, "native V2 web bundle"):
+                    patch.object(gate.subprocess, "run") as process, patch("urllib.request.build_opener") as opener:
+                with self.assertRaisesRegex(ValueError, "Official release blocked"):
                     gate.main()
-                state.assert_not_called()
+                process.assert_not_called()
                 opener.assert_not_called()
 
-    def test_mixed_patches_allowed(self):
-        release = ReleaseVersion.parse("v1.1.5")
-        gate.check_agents(release, [{"version": v, "fresh": True} for v in ["1.1.2-r1", "1.1.7-r1", "1.1.0_beta4-r1"]])
+    def readiness(self):
+        expected = {"device_id":"00000000-0000-4000-8000-000000000001",
+                    "version":"2.0.1-r1","source_commit":"a"*40,"build_id":"b"*32}
+        row = {**expected, "expected":True, "device_exists":True, "credential_exists":True,
+               "credential_active":True, "active_producer_key":"123", "recent_active_receipt":True,
+               "fresh_stored_core":True, "candidate_ready":True, "clock_quality":1}
+        return expected, row
 
-    def test_different_series_or_unverified_router_blocks(self):
-        release = ReleaseVersion.parse("v1.1.5")
-        for device in [{"version":"1.2.0-r1","fresh":True}, {"version":None,"fresh":True}, {"version":"1.1.0-r1","fresh":False}]:
+    def test_ordinary_update_exact_compatible_identity(self):
+        expected, row = self.readiness()
+        for tag in ("v2.0.0", "v2.0.0-beta.1"):
+            gate.check_agents(ReleaseVersion.parse(tag), [expected], [row])
+
+    def test_reject_empty_missing_unexpected_duplicate_and_stale_witnesses(self):
+        release = ReleaseVersion.parse("v2.0.0-beta.1")
+        expected, row = self.readiness()
+        other = {**row, "device_id":"00000000-0000-4000-8000-000000000002"}
+        for expected_rows, actual_rows in (([], []), ([expected], []), ([expected], [other]),
+             ([expected], [row, other]), ([expected, expected], [row, row])):
+            with self.subTest(expected=expected_rows, actual=actual_rows), self.assertRaises(ValueError):
+                gate.check_agents(release, expected_rows, actual_rows)
+        for field, bad in (("expected", False), ("credential_active", False), ("credential_exists", False),
+            ("device_exists", False), ("recent_active_receipt", False), ("fresh_stored_core", False),
+            ("candidate_ready", 1), ("active_producer_key", "0"), ("active_producer_key", None),
+            ("active_producer_key", "9223372036854775808"), ("source_commit", "c"*40),
+            ("build_id", "c"*32), ("version", "2.0.2-r1"), ("version", "1.0.0-r1")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.check_agents(release, [expected], [{**row, field:bad}])
+
+    def test_query_preserves_current_producer_and_stored_receipt_contract(self):
+        query = (gate.ROOT / "scripts/v2-readiness.sql").read_text()
+        for marker in ("$1::uuid[]", "monitor_v2.credentials where not revoked",
+                       "sl.producer_key=p.id", "i.boot_id=p.boot_id",
+                       "o.receipt_key=r.id and o.producer_key=p.id",
+                       "o.status in (1,2)", "w.receipt_id is not null"):
+            self.assertIn(marker, query)
+        self.assertNotIn("public.devices", query)
+
+    def test_catalog_witness_rejects_source_ledger_and_catalog_drift(self):
+        import hashlib
+        import json
+        from scripts.schema_identity import canonical_bytes
+        rows = [{"kind":"schema","key":"monitor_v2","value":{"acl":[]}}]
+        files = [{"path":"v2/schema/compact-runtime.sql","sha256":"a"*64}]
+        query = b"fixture read-only catalog query"
+        reference = {"postgres_major":17,"schema_sha256":"b"*64,
+                     "catalog_sha256":hashlib.sha256(canonical_bytes(rows)).hexdigest(),
+                     "catalog_query_sha256":hashlib.sha256(query).hexdigest()}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/"scripts").mkdir()
+            (root/"scripts/v2-catalog-reference.json").write_text(json.dumps(reference))
+            (root/"scripts/v2-catalog.sql").write_bytes(query)
+            with patch.object(gate, "ROOT", root), patch.object(gate,"schema_identity",return_value={"schema_sha256":"b"*64,"files":files}):
+                gate.check_catalog_witness("c"*40, rows, 17, files)
+                for actual, major, ledger in (([],17,files),(rows,18,files),(rows,17,[]),
+                    (rows+rows,17,files),([{"kind":"schema","key":"monitor_v2","value":{"acl":["changed"]}}],17,files)):
+                    with self.assertRaises(ValueError):
+                        gate.check_catalog_witness("c"*40,actual,major,ledger)
+                (root/"scripts/v2-catalog.sql").write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    gate.check_catalog_witness("c"*40,rows,17,files)
+
+    def test_first_cutover_requires_exact_identity_and_distinct_fresh_phases(self):
+        identity = {"device_id":"00000000-0000-4000-8000-000000000001",
+                    "owner_id":"00000000-0000-4000-8000-000000000002",
+                    "archive_id":"00000000-0000-4000-8000-000000000003",
+                    "frozen_at":"2026-12-03T10:00:00.123456Z","manifest_bytes":123,"manifest_sha256":"a"*64}
+        self.assertEqual(gate.first_cutover_parameters(identity),tuple(identity.values()))
+        for field, bad in (("owner_id","bad"),("frozen_at","2026-02-30T10:00:00Z"),
+                           ("frozen_at","2026-12-03T10:00:00"),("manifest_bytes",True),
+                           ("manifest_bytes",262145),("manifest_sha256","bad")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.first_cutover_parameters({**identity,field:bad})
+        staged = dict(identity_matches=True,archive_matches=True,exact_single_device=True,
+                      no_prior_v2_state=True,staged_revoked=True,newly_bound=False,
+                      staged_ready=True,bound_before_registration=False)
+        bound = {**staged,"staged_revoked":False,"newly_bound":True,
+                 "staged_ready":False,"bound_before_registration":True}
+        gate.check_first_cutover_witness([staged],"staged_revoked")
+        gate.check_first_cutover_witness([bound],"bound_before_registration")
+        for rows, phase in (([],"staged_revoked"),([staged,staged],"staged_revoked"),
+            ([bound],"staged_revoked"),([staged],"bound_before_registration"),
+            ([{**bound,"no_prior_v2_state":False}],"bound_before_registration"),
+            ([{**staged,"identity_matches":1}],"staged_revoked"),([staged],"ordinary")):
             with self.assertRaises(ValueError):
-                gate.check_agents(release, [device])
-        with self.assertRaises(ValueError):
-            gate.check_agents(release, [])
-        gate.check_agents(ReleaseVersion.parse("v1.2.0-beta.1"), [])
-
-    def test_beta_frozen_devices_without_credentials_are_not_live_agents(self):
-        beta = ReleaseVersion.parse("v1.1.5-beta.1")
-        snapshot = {"version": "1.0.0-r1", "fresh": False, "has_credential": False}
-        gate.check_agents(beta, [snapshot])
-        with self.assertRaises(ValueError):
-            gate.check_agents(beta, [{**snapshot, "has_credential": True}])
-        with self.assertRaises(ValueError):
-            gate.check_agents(ReleaseVersion.parse("v1.1.5"), [snapshot])
-
-    def test_schema_history_uses_verified_legacy_aliases(self):
-        paths = ["202611250001_core", "20261129172712_historical_billing_as_of"]
-        rows = [{"version":"20261125074027","name":"nicx_monitor_core"}, {"version":"20261129172712","name":"historical_billing_as_of"}]
-        gate.check_schema(paths, rows)
-        with self.assertRaises(ValueError):
-            gate.check_schema(paths, rows[:1])
+                gate.check_first_cutover_witness(rows,phase)
 
     def test_cross_project_and_unsafe_connection_rejected(self):
         project = "abcdefghijklmnopqrst"

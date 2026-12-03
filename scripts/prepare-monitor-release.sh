@@ -28,12 +28,13 @@ checks=$(gh api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=pus
 # Build both APKs from the clean checkout; the SDK recipe links must point here.
 sh scripts/build-monitor-apks.sh "$sdk" "$tag" "$output" "$private" "$public"
 python3 -B scripts/monitor-bundle.py build "$output/monitor-bundle.tar.gz" --source-commit "$commit" --channel "$channel" --release-tag "$tag"
-(cd "$output"; sha256sum ./*.apk monitor-bundle.tar.gz SOURCE_COMMIT SIGNING_KEY_SHA256 > SHA256SUMS; sha256sum -c SHA256SUMS)
+python3 -B scripts/schema_identity.py --source-commit "$commit" > "$output/SCHEMA_IDENTITY.json"
+(cd "$output"; sha256sum ./*.apk monitor-bundle.tar.gz SOURCE_COMMIT SIGNING_KEY_SHA256 SCHEMA_IDENTITY.json > SHA256SUMS; sha256sum -c SHA256SUMS)
 echo "Release assets ready: $output"
 if [[ $# == 6 ]]; then
   # Use the authenticated operator, not GITHUB_TOKEN, so publication triggers artifact verification.
   flags=()
   if [[ "$channel" == beta ]]; then flags+=(--prerelease); fi
-  gh release create "$tag" --repo "$repo" --target "$commit" --draft "${flags[@]}" --title "$tag" --generate-notes "$output"/*.apk "$output"/{monitor-bundle.tar.gz,SOURCE_COMMIT,SIGNING_KEY_SHA256,SHA256SUMS}
+  gh release create "$tag" --repo "$repo" --target "$commit" --draft "${flags[@]}" --title "$tag" --generate-notes "$output"/*.apk "$output"/{monitor-bundle.tar.gz,SOURCE_COMMIT,SIGNING_KEY_SHA256,SCHEMA_IDENTITY.json,SHA256SUMS}
   echo "Review the draft before publication. Publication verifies artifacts only; activation is separately authorized."
 fi

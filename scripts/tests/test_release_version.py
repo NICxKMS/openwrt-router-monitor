@@ -17,13 +17,36 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertEqual(stable.apk_version, "1.12.3-r1")
         self.assertEqual(beta.apk_version, "1.12.3_beta24-r1")
 
-    def test_legacy_web_gate_does_not_disable_native_apk_versioning(self):
-        for tag in ("v1.1.5", "v1.1.5-beta.2"):
-            ReleaseVersion.parse(tag).require_legacy_web_release()
-        for tag in ("v2.0.0", "v2.0.0-beta.1", "v3.0.0"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-                ReleaseVersion.parse(tag).require_legacy_web_release()
-        self.assertEqual(ReleaseVersion.parse("v2.0.0-beta.1").apk_version, "2.0.0_beta1-r1")
+    def test_native_package_identity_and_buildroot_defaults(self):
+        root = Path(__file__).resolve().parents[2]
+        for tag in ("v1.1.2", "v1.1.2-beta.4", "v3.0.0-beta.1"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "require a V2"):
+                ReleaseVersion.parse(tag).require_native_package_release()
+        for tag in ("v2.0.0-beta.1", "v2.1.3"):
+            ReleaseVersion.parse(tag).require_native_package_release()
+        for name in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+            recipe = (root / "openwrt" / name / "Makefile").read_text()
+            self.assertIn("PKG_VERSION:=$(or $(NICX_MONITOR_RELEASE_VERSION),2.0.0_beta1)", recipe)
+            self.assertIn("PKG_RELEASE:=1", recipe)
+        helper = root / "scripts/build-monitor-apks.sh"
+        check = subprocess.run(["sh", str(helper), "/missing-sdk-for-test", "v1.1.2", "/unused-output", "/unused-private", "/unused-public"],
+                               capture_output=True, text=True, check=False)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("Native V2 packages require a V2 release tag", check.stderr)
+        self.assertNotIn("missing-sdk-for-test", check.stderr)
+
+    def test_package_build_never_defaults_to_an_sdk_signing_key(self):
+        root = Path(__file__).resolve().parents[2]
+        helper = root / "scripts/build-monitor-apks.sh"
+        check = subprocess.run(["sh", str(helper), "/missing-sdk-for-test",
+                                "v2.0.0-beta.1", "/unused-output"],
+                               capture_output=True, text=True, check=False)
+        self.assertEqual(check.returncode, 2)
+        self.assertIn("SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY", check.stderr)
+        self.assertNotIn("missing-sdk-for-test", check.stderr)
+        script = helper.read_text()
+        self.assertNotIn('$sdk/private-key.pem', script)
+        self.assertNotIn('$sdk/public-key.pem', script)
 
     def test_official_release_blocks_both_protocols_and_channels(self):
         root = Path(__file__).resolve().parents[2]
