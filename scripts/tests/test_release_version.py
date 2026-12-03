@@ -17,14 +17,6 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertEqual(stable.apk_version, "1.12.3-r1")
         self.assertEqual(beta.apk_version, "1.12.3_beta24-r1")
 
-    def test_legacy_web_gate_does_not_disable_native_apk_versioning(self):
-        for tag in ("v1.1.5", "v1.1.5-beta.2"):
-            ReleaseVersion.parse(tag).require_legacy_web_release()
-        for tag in ("v2.0.0", "v2.0.0-beta.1", "v3.0.0"):
-            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "native V2 web bundle"):
-                ReleaseVersion.parse(tag).require_legacy_web_release()
-        self.assertEqual(ReleaseVersion.parse("v2.0.0-beta.1").apk_version, "2.0.0_beta1-r1")
-
     def test_native_package_identity_and_buildroot_defaults(self):
         root = Path(__file__).resolve().parents[2]
         for tag in ("v1.1.2", "v1.1.2-beta.4", "v3.0.0-beta.1"):
