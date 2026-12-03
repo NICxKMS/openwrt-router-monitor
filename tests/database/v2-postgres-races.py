@@ -732,11 +732,16 @@ class PostgreSQLRaces(unittest.TestCase):
         owner,device=self.owner,self.device
         edit=lambda revision,day,zone,quota,scope:rpc('set_billing_policy',owner,device,revision,day,zone,quota,scope)
         self.assertEqual(json.loads(self.sql(edit(0,8,'Asia/Kolkata',250,'combined')))['revision'],'1')
+        # race() completes its first SQL operation in an open transaction,
+        # then observes the second operation waiting on a PostgreSQL lock
+        # before committing the holder. The shared credential row lock fixes
+        # revision allocation in argument order, not process scheduling order.
         # Unrelated scopes may both override the same inherited revision.
         first,second=self.race(edit(1,15,'UTC',100,'wan'),edit(1,25,'America/New_York',75,'usbwan'))
         self.assertEqual([json.loads(first)['revision'],json.loads(second)['revision']],['2','3'])
         # Two conflicting edits of one scope cannot both commit.
-        self.race(edit(2,16,'UTC',101,'wan'),edit(2,17,'UTC',102,'wan'),error='billing policy revision conflict')
+        winner,_=self.race(edit(2,16,'UTC',101,'wan'),edit(2,17,'UTC',102,'wan'),error='billing policy revision conflict')
+        self.assertEqual(json.loads(winner)['revision'],'4')
         self.assertEqual(json.loads(self.sql(edit(1,9,'Asia/Kolkata',300,'combined')))['revision'],'5')
         for scope,day,quota,revision in [('combined',9,300,'5'),('wan',16,101,'4'),('usbwan',25,75,'3')]:
             data=json.loads(self.sql(f"set role authenticated;set request.jwt.claim.sub={literal(owner)};select monitor_v2.monthly_usage_summary({literal(device)},'billing_cycle',now(),null,{literal(scope)})",role=False))

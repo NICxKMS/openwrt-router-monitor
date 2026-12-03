@@ -45,7 +45,7 @@ export default function V2NotificationSettings({id}:{id:string}){
       return reply;
     });
     if(!outcome)return;
-    if(outcome.ok)setNotice(enabled?'Queue opt-in confirmed.':'Queue opt-out confirmed.');
+    if(outcome.ok){action.dismiss();setNotice(enabled?'Queue opt-in confirmed.':'Queue opt-out confirmed.');}
     else setError('Change was not confirmed. Check the refreshed state before retrying.');
     refresh();
   }

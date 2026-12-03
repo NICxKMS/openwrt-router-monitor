@@ -25,7 +25,7 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
    return v;
   });
   if(!outcome)return;
-  if(outcome.ok){setIntent(outcome.value);setConfirmation('');setUncertain(false);}
+  if(outcome.ok){setIntent(outcome.value);setConfirmation('');setUncertain(false);action.dismiss();}
   else {setError('History deletion preparation failed.');onLock(false);}
  }
  function close(){restore.current=true;setIntent(null);setConfirmation('');setUncertain(false);onLock(false);}
@@ -39,7 +39,7 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
    return v;
   });
   if(!outcome)return;
-  if(outcome.ok){close();setNotice('Telemetry history was deleted at the confirmed boundary. Exact billing, device access and alert records were retained. New uploads may now appear.');onRefresh();}
+  if(outcome.ok){action.dismiss();close();setNotice('Telemetry history was deleted at the confirmed boundary. Exact billing, device access and alert records were retained. New uploads may now appear.');onRefresh();}
   else {setError('History deletion was not confirmed.');setUncertain(true);}
  }
  return <section className="stack" aria-label="Delete telemetry history only">
