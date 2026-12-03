@@ -701,7 +701,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   await legacy.getByRole('button',{name:'Read first archive page'}).click();
   const literal=legacy.getByLabel('Exact original telemetry record');
   await expect(literal).toBeVisible();
-  expect(await literal.textContent()).toBe(record);
+  await expect.poll(() => literal.textContent()).toBe(record);
   expect(archiveReads).toBe(before+1);
  }
  await audit(page,'Imported telemetry exact literal records');
