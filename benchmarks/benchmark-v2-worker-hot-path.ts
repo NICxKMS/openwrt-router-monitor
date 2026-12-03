@@ -18,7 +18,7 @@ const stat=(v:number[])=>{const a=[...v].sort((x,y)=>x-y);return {n:a.length,p50
 const cpu=()=>process.cpuUsage(),elapsed=(a:NodeJS.CpuUsage)=>{const t=process.cpuUsage(a);return (t.user+t.system)/1000;};
 const bench=(fn:()=>unknown,n=repeat)=>{const c:number[]=[],w:number[]=[];for(let i=0;i<n;i++){const t=performance.now(),p=cpu();fn();c.push(elapsed(p));w.push(performance.now()-t);}return {cpu:stat(c),wall:stat(w),cpu_total_ms:c.reduce((a,b)=>a+b,0)}};
 const token='nxd_'+'a'.repeat(64);
-const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1'};
+const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid'};
 const start='https://fixture.invalid/api/v2/telemetry';
 let calls=0,expected:BatchV2|null=null,reply:unknown=null,withHint=false,pending=false;
 const backend:Fetcher=async(url,init)=>{

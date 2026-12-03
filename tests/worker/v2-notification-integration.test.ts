@@ -7,7 +7,7 @@ import {type Env,type Fetcher} from '../../apps/worker/src/db';
 import {type NotificationTransport} from '../../apps/worker/src/v2-notifications';
 
 const env:Env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',
-  APP_ORIGIN:'https://fixture.invalid',EXPERIMENTAL_V2:'1',V2_ONLY_MAINTENANCE:'1'};
+  APP_ORIGIN:'https://fixture.invalid'};
 
 describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
   let db:PGlite;
@@ -79,10 +79,8 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
     };
     return {owner,other,device,app,path,request,status,set,incident,transport,send,fetcher,calls};
   }
-  it('requires an owner session, rejects malformed settings and keeps V2 disabled by default',async()=>{
+  it('requires an owner session, rejects malformed settings',async()=>{
     const f=await setup();
-    expect((await f.app.fetch(f.request(),{...env,EXPERIMENTAL_V2:undefined})).status).toBe(404);
-    expect(f.calls).toHaveLength(0);
     expect((await f.app.fetch(f.request('GET',undefined,'nxd_'+'a'.repeat(64)),env)).status).toBe(401);
     expect((await f.app.fetch(f.request('GET',undefined,'fixture.other.session.jwt'),env)).status).toBe(403);
     expect((await f.app.fetch(f.request('PUT',{enabled:true},'fixture.other.session.jwt'),env)).status).toBe(403);
@@ -123,7 +121,7 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
     expect(f.send).not.toHaveBeenCalled();
     expect(await f.status()).toMatchObject({pending:1,leased:0});
     f.calls.length=0;
-    await expect(runScheduled({...env,EXPERIMENTAL_V2:undefined},f.fetcher,f.transport)).rejects.toThrow('v2_maintenance_requires_v2');
+    await runScheduled({...env,PREVIEW_FALLBACK_ORIGIN:'https://preview.invalid'},f.fetcher,f.transport);
     expect(f.calls).toHaveLength(0);
   });
   it('uses separately configured V2 Telegram via scheduled runtime without injected transport',async()=>{

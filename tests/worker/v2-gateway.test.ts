@@ -4,7 +4,7 @@ import {createApp} from '../../apps/worker/src/app';
 import {sha256} from '../../apps/worker/src/security';
 import type {Fetcher} from '../../apps/worker/src/db';
 
-const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me',EXPERIMENTAL_V2:'1'};
+const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
 const token='nxd_'+'a'.repeat(64);
 const device='00000000-0000-4000-8000-000000000001',boot='00000000-0000-4000-8000-000000000002',producer='00000000-0000-4000-8000-000000000003',batchId='00000000-0000-4000-8000-000000000004';
 const batch={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:batchId,sent_uptime_ms:60000,items:[
@@ -16,18 +16,21 @@ function request(path:string,body:unknown,auth=token,gzip=false){
  const json=JSON.stringify(body);
  return new Request('https://router.nicx.me/api/v2/'+path,{method:'POST',headers:{'Content-Type':gzip?'application/gzip':'application/json',Authorization:'Bearer '+auth},body:gzip?new Uint8Array(gzipSync(json)):json});
 }
-describe('experimental V2 gateway',()=>{
- it('is disabled by default without touching the backend',async()=>{
-  const f=vi.fn<Fetcher>();
-  expect((await createApp(f).fetch(request('telemetry',batch),{...env,EXPERIMENTAL_V2:undefined})).status).toBe(404);
+describe('selected V2 gateway',()=>{
+ it('rejects every legacy API method without reaching the backend',async()=>{
+  const f=vi.fn<Fetcher>(),app=createApp(f);
+  for(const [method,path] of [['GET','health'],['POST','telemetry'],['POST','devices/enroll'],['GET','device/config'],
+   ['POST','enrollment'],['PATCH','devices/'+device],['DELETE','devices/'+device],['GET','usage'],
+   ['POST','devices/'+device+'/diagnostics/'+batchId+'/archive'],['OPTIONS','telemetry']]){
+   const res=await app.fetch(new Request('https://router.nicx.me/api/v1/'+path,{method,headers:{Origin:env.APP_ORIGIN,Authorization:'Bearer '+token}}),env);
+   expect(res.status).toBe(404);expect(await res.json()).toEqual({error:'not_found'});expect(res.headers.get('Cache-Control')).toBe('no-store');
+  }
   expect(f).not.toHaveBeenCalled();
  });
- it('reports minimal gated V2 health without backend access and rejects anonymous credential check',async()=>{
+ it('reports minimal V2 health without backend access and rejects anonymous credential check',async()=>{
   const f=vi.fn<Fetcher>(),app=createApp(f);
   const base='https://router.nicx.me/api/v2/';
   const get=(origin?:string,url=base+'health')=>new Request(url,{headers:origin?{Origin:origin}:{}});
-  const disabled=await app.fetch(get(),{...env,EXPERIMENTAL_V2:undefined});
-  expect(disabled.status).toBe(404);
   const enabled=await app.fetch(get(env.APP_ORIGIN),env);
   expect(enabled.status).toBe(200);expect(await enabled.json()).toEqual({ok:true,schema_version:2});
   expect(enabled.headers.get('Cache-Control')).toBe('no-store');

@@ -42,7 +42,7 @@ async function pace(delay:number, signal:AbortSignal):Promise<boolean>{
  * scheduled trigger; never inherit or silently reuse V1 destinations.
  * A provider acknowledgement is not a user read receipt or idempotency. */
 export function createV2TelegramTransport(env:Env,fetcher:Fetcher=fetch):NotificationTransport|undefined{
-  if(env.EXPERIMENTAL_V2!=='1'||env.V2_TELEGRAM_ENABLED!=='1'||env.PREVIEW_FALLBACK_ORIGIN)return;
+  if(env.V2_TELEGRAM_ENABLED!=='1'||env.PREVIEW_FALLBACK_ORIGIN)return;
   const token=env.V2_TELEGRAM_BOT_TOKEN,chat=env.V2_TELEGRAM_CHAT_ID,owner=env.V2_TELEGRAM_OWNER_ID;
   if(!token||!botToken.test(token)||token===env.TELEGRAM_BOT_TOKEN||!chat||!chatId.test(chat)||
     !Number.isSafeInteger(Number(chat))||!z.uuid().safeParse(owner).success||!owner)return;

@@ -36,7 +36,6 @@
     }
   ],
   "vars": {
-    "DATABASE_CRON_OWNS_MAINTENANCE": "1",
     "APP_ORIGIN": "https://router.nicx.me",
     "SUPABASE_URL": "https://whpnjrdsksgmtzgvaepx.supabase.co"
   },
@@ -55,7 +54,6 @@
       "enabled": false
     },
     "vars": {
-      "DATABASE_CRON_OWNS_MAINTENANCE": "1",
       "APP_ORIGIN": "https://beta.router.nicx.me",
       "SUPABASE_URL": "https://bjpyiselwmzxfdnnubgo.supabase.co",
       "PREVIEW_FALLBACK_ORIGIN": "https://beta-nicx-router-monitor.nicx.workers.dev"

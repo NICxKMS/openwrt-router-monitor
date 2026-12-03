@@ -1,7 +1,7 @@
 import {describe,it,expect,vi} from 'vitest';
 import {createApp} from '../../apps/worker/src/app';
 import type {Fetcher} from '../../apps/worker/src/db';
-const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me',EXPERIMENTAL_V2:'1'};
+const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
 const id='10000000-0000-4000-8000-000000000001',owner='10000000-0000-4000-8000-000000000002',challenge='10000000-0000-4000-8000-000000000003';
 const auth='fixture.owner.session.jwt',revision='9007199254740993';
 function request(path:string,body:unknown,token=auth){return new Request('https://router.nicx.me/api/v2/devices/'+id+'/'+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});}

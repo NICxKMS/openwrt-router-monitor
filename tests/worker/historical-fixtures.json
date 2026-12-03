@@ -1,5 +1,5 @@
 {
-  "commit": "172135bbaf5bce6951de134feae9e705be05e7f6",
+  "commit": "6af0490758eff5f786550f6dbb7bdbb3aa001006",
   "purpose": "Offline V1 and transitional Worker/shared reference; not active runtime or release inputs.",
   "files": [
     {
@@ -12,11 +12,11 @@
     },
     {
       "path": "apps/worker/src/db.ts",
-      "sha256": "8acd62407b17ca138827ab91e343efc721c5e5a5cad270ee7854de623d9ef80b"
+      "sha256": "597eea897f890020dfa07aebe3fa918b77425b6c57550324045f315f797e0990"
     },
     {
       "path": "apps/worker/src/scheduled.ts",
-      "sha256": "9dbcb6789c4f3f1b72f97fcbb6b140764eb6c6f58ec5c1490e926c58192149cf"
+      "sha256": "16ce73b8b1f6b15c0c92ba0919737683059db998f97e445b9f62339a5f471001"
     },
     {
       "path": "apps/worker/src/security.ts",
@@ -28,7 +28,7 @@
     },
     {
       "path": "apps/worker/src/v2-archive.ts",
-      "sha256": "174f6501ed12375389f86d6504b686155d7c1ea94051ecc236f77f519950d769"
+      "sha256": "9125a8b436601cf460deabf0ad03ecb25066559d80262b92c5bb7d0cef894ab0"
     },
     {
       "path": "apps/worker/src/v2-canonical.ts",
@@ -40,11 +40,11 @@
     },
     {
       "path": "apps/worker/src/v2-telegram.ts",
-      "sha256": "9fbe60611d43f46e1e55ceb119634529c7267d0ab002ea77424184d5fd5926e6"
+      "sha256": "253e7bf599861bcd90ab460473b728fc094e80b8261ceebd8186310e2e966b6e"
     },
     {
       "path": "apps/worker/src/v2.ts",
-      "sha256": "e90c2b8fff44cbfe4846c2d4c3ed45171edfe26e6d9c5769037208e30b977db7"
+      "sha256": "fef8ddad2633058dd5d79f25ffd749edf4d68da73b46cb98f4c9505d73fb4f48"
     },
     {
       "path": "packages/shared/package.json",
@@ -68,7 +68,7 @@
     },
     {
       "path": "packages/shared/src/v2/collector-detail.ts",
-      "sha256": "4bf85c159131446aa81c85d0d321522c87407322401a92c1e9c09730cc515dfd"
+      "sha256": "c3f735d30b6e71d8ac996fe9452bdae5281d7def9222b4af70661347c9354cce"
     },
     {
       "path": "packages/shared/src/v2/coverage.ts",
@@ -84,15 +84,15 @@
     },
     {
       "path": "packages/shared/src/v2/scheduler.ts",
-      "sha256": "950d6cc8278795f14930076a1e48dc6091f196d872534371b138fc4ae35f7a53"
+      "sha256": "97a8e0ec1c7f610e24e54b4482ab5d1172666922222d4139c31d15576a105d14"
     },
     {
       "path": "packages/shared/src/v2/streams.ts",
-      "sha256": "d6d276b464046200229a5837b30963fcac0f9cf5629885675c830ad199428a95"
+      "sha256": "36c3b73329ebd5f9c520bf64ab427a8f21e9bd2dbaa103ca0ce1f3f709c38305"
     },
     {
       "path": "packages/shared/src/v2/wire.ts",
-      "sha256": "92ff59c7d964d4409dfce4f133af94dd60c0166b89d19f62626ed6a7c402caa5"
+      "sha256": "b22ae947575d3534921ebeb14c06fe5f533dda70306001ba0073e5e2bfff0c8b"
     },
     {
       "path": "supabase/migrations/202611250001_core.sql",
@@ -104,7 +104,7 @@
     },
     {
       "path": "tests/shared/v2-scheduler.test.ts",
-      "sha256": "64ef1a2ec5b9107e51c1cac14ef0da3646a1f43758d7c1b4a066c0334d2d4653"
+      "sha256": "2f27b5b4ce04708b22b92049b521cc779eb3334f80b7e47fcd32a3cda483c8e3"
     },
     {
       "path": "tests/worker/api.test.ts",
@@ -120,11 +120,11 @@
     },
     {
       "path": "tests/worker/scheduled.test.ts",
-      "sha256": "69a5b92f771e8b38c9fccf46c060ecc48056972d8ae3e29d54ce5f30b666fedd"
+      "sha256": "ecd6056dd6dcbdf18de713a0b65b1a5bdb67c4ae793c05b19bd9b373f1c3a79a"
     },
     {
       "path": "tests/worker/v2-notification-integration.test.ts",
-      "sha256": "1cb3253db4ee2dc08fdfc881a6caff1e1d0c050bfee6ea279e319aaa60a26862"
+      "sha256": "cdbcb21ccaa0d8a6e9ca589d4a42b37ecefa23ebdb247e292a3ab586a8b93f84"
     },
     {
       "path": "v2/schema/compact-billing.sql",
@@ -132,11 +132,11 @@
     },
     {
       "path": "v2/schema/compact-control.sql",
-      "sha256": "dcc12355bf013d2790c16a127c266fce20a7f6b1ce0dd1c9b0fa6f6fe1c43cb9"
+      "sha256": "347cb1196de2dc480579b6286c4c921c0924be67cfd01e18d86eeb1e51f5675d"
     },
     {
       "path": "v2/schema/compact-history.sql",
-      "sha256": "9ca25abfdaeaf1627ebf46e26dae7b766a1310393b9f59738f6457519f9333bf"
+      "sha256": "03e7bbc04325993907b901d0975726b6214c69bb8f52c5673a842103d9b55548"
     },
     {
       "path": "v2/schema/compact-ingest.sql",
@@ -148,7 +148,7 @@
     },
     {
       "path": "v2/schema/compact-reclaim.sql",
-      "sha256": "a985ad70fe2b91be82f217b89c715388c8db69ca4d0caeb22c3e0ed7376ad270"
+      "sha256": "32f9b326aa90b385c302408ae784d39cdd1064dd85d0174e1d9c1b44fe723221"
     },
     {
       "path": "v2/schema/compact-runtime.sql",
