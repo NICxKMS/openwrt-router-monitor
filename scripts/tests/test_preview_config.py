@@ -56,29 +56,24 @@ class PreviewConfigTest(unittest.TestCase):
             preview.validate(invalid)
 
 
-    def native_fixture(self):
-        value = copy.deepcopy(self.config)
-        value["vars"].pop("DATABASE_CRON_OWNS_MAINTENANCE")
-        value["previews"]["vars"].pop("DATABASE_CRON_OWNS_MAINTENANCE")
-        return value
-
-    def test_prospective_native_shape_is_explicit_and_legacy_default_unchanged(self):
-        native = self.native_fixture()
-        self.assertEqual(preview.validate(native, native_only=True), preview.PREVIEW_ORIGIN)
-        self.assertEqual(preview.validate(self.config), preview.PREVIEW_ORIGIN)
-        with self.assertRaises(ValueError):
-            preview.validate(native)
-        with self.assertRaises(ValueError):
-            preview.validate(self.config, native_only=True)
+    def test_legacy_configuration_is_rejected(self):
+        for where in ("production", "preview", "both"):
+            invalid = copy.deepcopy(self.config)
+            if where in ("production", "both"):
+                invalid["vars"]["DATABASE_CRON_OWNS_MAINTENANCE"] = "1"
+            if where in ("preview", "both"):
+                invalid["previews"]["vars"]["DATABASE_CRON_OWNS_MAINTENANCE"] = "1"
+            with self.subTest(where=where), self.assertRaises(ValueError):
+                preview.validate(invalid)
 
     def test_native_preview_strips_production_and_uses_exact_isolated_config(self):
-        native = self.native_fixture()
+        native = copy.deepcopy(self.config)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "worker.js").write_text("export default {};")
             (root / "dashboard").mkdir()
             (root / "dashboard/index.html").write_text("fixture")
-            result = preview.bundle_config(native, root, native_only=True)
+            result = preview.bundle_config(native, root)
             self.assertEqual(result["vars"], native["previews"]["vars"])
             self.assertEqual(result["ratelimits"], native["previews"]["ratelimits"])
             self.assertEqual(result["previews"], native["previews"])
@@ -96,25 +91,25 @@ class PreviewConfigTest(unittest.TestCase):
             ("SUPABASE_SECRET_KEY", "fixture-only")
         ):
             for where in ("vars", "previews"):
-                invalid = self.native_fixture()
+                invalid = copy.deepcopy(self.config)
                 target = invalid["vars"] if where == "vars" else invalid["previews"]["vars"]
                 target[key] = value
                 with self.subTest(key=key, where=where), self.assertRaises(ValueError):
-                    preview.validate(invalid, native_only=True)
+                    preview.validate(invalid)
         for key in ("kv_namespaces", "r2_buckets", "d1_databases", "services", "durable_objects"):
             for where in ("production", "preview"):
-                invalid = self.native_fixture()
+                invalid = copy.deepcopy(self.config)
                 target = invalid if where == "production" else invalid["previews"]
                 target[key] = []
                 with self.subTest(key=key, where=where), self.assertRaises(ValueError):
-                    preview.validate(invalid, native_only=True)
+                    preview.validate(invalid)
 
     def test_native_rejects_wrong_origin_cron_assets_and_rate_policy(self):
         for key in ("prod_origin", "preview_origin", "same_database", "fallback",
                     "preview_cron", "prod_cron", "rate_namespace", "rate_name",
                     "rate_policy", "second_limiter", "assets", "routes",
                     "observability", "workers_dev"):
-            invalid = self.native_fixture()
+            invalid = copy.deepcopy(self.config)
             if key == "prod_origin": invalid["vars"]["APP_ORIGIN"] = preview.PREVIEW_ORIGIN
             elif key == "preview_origin": invalid["previews"]["vars"]["APP_ORIGIN"] = preview.PRODUCTION_ORIGIN
             elif key == "same_database": invalid["previews"]["vars"]["SUPABASE_URL"] = invalid["vars"]["SUPABASE_URL"]
@@ -130,4 +125,4 @@ class PreviewConfigTest(unittest.TestCase):
             elif key == "observability": invalid["previews"]["observability"]["enabled"] = True
             else: invalid["workers_dev"] = False
             with self.subTest(key=key), self.assertRaises(ValueError):
-                preview.validate(invalid, native_only=True)
+                preview.validate(invalid)

@@ -10,7 +10,7 @@ PREVIEW_ORIGIN = "https://beta.router.nicx.me"
 FALLBACK_ORIGIN = "https://beta-nicx-router-monitor.nicx.workers.dev"
 
 
-def validate(config, *, native_only=False):
+def validate(config):
     production = config["vars"]
     preview = config["previews"]["vars"]
     if config["name"] != "nicx-router-monitor" or "env" in config:
@@ -21,8 +21,6 @@ def validate(config, *, native_only=False):
         if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", target["SUPABASE_URL"]):
             raise ValueError("Invalid Supabase target")
         expected = {"SUPABASE_URL", "APP_ORIGIN"}
-        if not native_only:
-            expected.add("DATABASE_CRON_OWNS_MAINTENANCE")
         if target is preview:
             expected.add("PREVIEW_FALLBACK_ORIGIN")
         if set(target) != expected:
@@ -39,18 +37,12 @@ def validate(config, *, native_only=False):
         raise ValueError("Preview rate limit namespace must be isolated")
     if "triggers" in config["previews"]:
         raise ValueError("Native Previews do not support cron triggers")
-    if native_only:
-        validate_native_bindings(config)
+    validate_native_bindings(config)
     return PREVIEW_ORIGIN
 
 
 def validate_native_bindings(config):
-    """The proposed V2-only release shape, not an active runtime switch.
-
-    Fail closed on additional bindings: copying only vars and rate limits
-    cannot make an unknown top-level resource safe for a native Preview.
-    The legacy validation path remains until coherent retirement is approved.
-    """
+    """Fail closed on unexpected bindings in the V2-only configuration."""
     expected_top = {"$schema", "name", "account_id", "main",
                     "compatibility_date", "workers_dev", "routes", "assets",
                     "triggers", "ratelimits", "vars", "previews",
@@ -90,8 +82,8 @@ def validate_native_bindings(config):
         raise ValueError("Preview rate limit namespace must be isolated")
 
 
-def bundle_config(config, bundle, *, native_only=False):
-    validate(config, native_only=native_only)
+def bundle_config(config, bundle):
+    validate(config)
     bundle = bundle.resolve(strict=True)
     worker, dashboard = bundle / "worker.js", bundle / "dashboard"
     if not worker.is_file() or not (dashboard / "index.html").is_file():
