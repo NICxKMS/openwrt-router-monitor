@@ -702,7 +702,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption(section);
   expect(archiveReads).toBe(before);
   await legacy.getByRole('button',{name:'Read first archive page'}).click();
-  const literal=legacy.getByLabel('Exact original telemetry record');
+  const literal=legacy.getByLabel('Exact original telemetry record, row 1');
   await expect(literal).toBeVisible();
   await expect.poll(() => literal.textContent()).toBe(record);
   expect(archiveReads).toBe(before+1);

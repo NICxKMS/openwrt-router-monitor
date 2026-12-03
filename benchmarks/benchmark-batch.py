@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Compare local batch sealing with a baseline commit. No router/cloud contact."""
+"""Compare historical shell batch sealing against the pinned reference; no native/runtime benchmark."""
 import argparse
 import json
 import statistics
 import subprocess
 import sys
 import time
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests/router'))
 from test_envelope import Envelope, LIB, STAGING
+from historical_collectors import REVISION, materialize_library
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -25,8 +27,11 @@ def main():
     previous = subprocess.check_output(
         ['git', 'show', f'{args.baseline}:{(LIB / "agent.sh").relative_to(ROOT)}'], cwd=ROOT)
     fixture = Envelope('test_live_host_collectors_produce_bounded_sample')
-    fixture.setUp()
+    historical = tempfile.TemporaryDirectory()
+    fixture.addCleanup(historical.cleanup)
     try:
+        fixture.reference_lib = materialize_library(ROOT, Path(historical.name) / 'library')
+        fixture.setUp()
         (fixture.state / 'old-agent.sh').write_bytes(previous)
         for count in (0, 100):
             durations = {'old': [], 'new': []}
@@ -65,6 +70,7 @@ def main():
                 if selected['old'] != selected['new']:
                     raise AssertionError('Selected records differ')
             print(json.dumps({'critical_logs': count, 'paired_runs': args.runs,
+                'reference_revision': REVISION, 'scope': 'historical shell fixture',
                 'old_median_ms': round(statistics.median(durations['old']), 2),
                 'new_median_ms': round(statistics.median(durations['new']), 2),
                 **({'old_staging_bytes':int(statistics.median(staging['old'])),'new_staging_bytes':int(statistics.median(staging['new']))} if args.measure_staging else {}),

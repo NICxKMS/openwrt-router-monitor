@@ -41,8 +41,8 @@ class LuciCopy(unittest.TestCase):
                 self.assertNotIn(fields[1], options)
                 options[fields[1]] = fields[2]
         self.assertEqual({key: options.get(key) for key in (
-            'protocol_version', 'enabled', 'endpoint', 'device_id')},
-            {'protocol_version': '2', 'enabled': '0', 'endpoint': '', 'device_id': ''})
+            'protocol_version', 'enabled', 'endpoint', 'device_id', 'logs_enabled', 'diagnostics_enabled', 'v2_remote_diagnostics')},
+            {'protocol_version': '2', 'enabled': '0', 'endpoint': '', 'device_id': '', 'logs_enabled': '0', 'diagnostics_enabled': '0', 'v2_remote_diagnostics': '0'})
 
     def test_v2_schedule_preview_counts_distinct_deadlines(self):
         script=r'''

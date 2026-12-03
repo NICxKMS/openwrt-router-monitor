@@ -193,3 +193,15 @@ it('rejects repeated keys at any depth before preserving original historical JSO
  const response=await x.get(x.suffix);expect(response.status).toBe(503);
  expect(await response.json()).toEqual({error:'archive_unavailable'});
 });
+
+
+it('rejects non-finite parsed scalar numbers without rounding valid original text',()=>{
+ const at='2026-11-30T12:34:56.123456+00:00';
+ const record=JSON.stringify({resolution_s:60,bucket:at,sample_count:1,cpu_min:0,cpu_max:1,cpu_sum:1,cpu_count:1,mem_available_min:0,mem_available_max:0,mem_available_sum:0,mem_available_count:1,temp_min:null,temp_max:null,temp_sum:null,temp_count:0,rx_bytes:0,tx_bytes:0,coverage_s:1,rx_delta_count:1,tx_delta_count:1});
+ const check=(literal:string)=>archivePageSchema.safeParse({archive_id:randomUUID(),section:'rollups',page:0,rows:[{at,record:record.replace('"rx_bytes":0','"rx_bytes":'+literal)}]});
+ for(const literal of ['1e9999','-1e9999'])expect(check(literal).success).toBe(false);
+ for(const literal of ['9007199254740993','123.2500','"NaN"','"Infinity"','"-Infinity"']){
+  const accepted=check(literal);expect(accepted.success).toBe(true);
+  if(accepted.success)expect(accepted.data.rows[0]).toEqual({at,record:record.replace('"rx_bytes":0','"rx_bytes":'+literal)});
+ }
+});

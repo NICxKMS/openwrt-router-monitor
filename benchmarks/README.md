@@ -10,7 +10,7 @@ sh /tmp/router-benchmark.sh 120 baseline native > /tmp/baseline.csv
 sh /tmp/router-benchmark.sh 120 telemetry native > /tmp/telemetry.csv
 ```
 
-The current script supports native V2 only. Earlier shell measurements
+The current script supports native V2 only; historical `v1` and `v2` arguments are rejected. Earlier shell measurements
 remain historical evidence at their recorded revisions, not current
 runtime qualification. No physical benchmark is required before the first
 Beta installation; obtain separate device authorization first.
@@ -36,6 +36,10 @@ python3 benchmarks/analyze-router.py baseline.csv telemetry.csv
 Repeat under idle, active Ethernet forwarding and active Wi-Fi forwarding using the same clients, transfers, offload configuration, channel and temperature range. Measure throughput and latency from clients separately; this harness does not simulate forwarding tests. Add an outage observation with the Worker endpoint unreachable to measure bounded queue growth and background retry behavior. Avoid interrupting internet access if it is needed for other work.
 
 The agent RSS column sums currently alive descendants using VmRSS from proc status, counts shared pages more than once and can miss short-lived processes. Optional PSS is reported only when every captured process has a readable smaps_rollup value. Missing or raced reads stay blank, not zero. The CPU tree estimate includes the observed processes and their reaped children, and is suppressed for restarts or nonmonotonic counters. Whole-system CPU and available-memory differences are the useful comparison. Interface byte counters are exact decimal captures but include all router traffic, so they do not isolate telemetry traffic. Measure actual HTTPS traffic with an external capture or existing read-only accounting; do not label the WAN total as upload overhead. Clock-tick metadata is reported only if available; CPU percentages use the ratio of tick deltas and do not require a guessed frequency.
+
+## Historical host fixture prerequisites
+
+Historical shell/AWK benchmarks are regression evidence, not measurements of the current native daemon. They need a full Git checkout containing immutable revision `6af0490758eff5f786550f6dbb7bdbb3aa001006`, an ancestor of the integration trunk, and the explicit compatible baseline for each command. CI checks out full history (`fetch-depth: 0`). For shallow/single-branch clones, fetch the complete integration history from the trusted repository (or its preserved `archive/beta-premerge31-20261203/pr-29` ref) before running. Verify the revision is locally present with `git cat-file -t 6af0490758eff5f786550f6dbb7bdbb3aa001006`. The materializer verifies every pinned blob and fails closed if history is unavailable; it never fetches implicitly or falls back to current runtime files.
 
 ## Historical shell batch-sealing comparison
 

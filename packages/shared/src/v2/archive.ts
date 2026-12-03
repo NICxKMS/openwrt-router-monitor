@@ -119,7 +119,7 @@ function importedRecord(section:ImportedSection){
      if(!checkJsonShape(v)||!privateSafe(v))throw new Error('record structure or privacy');
     }else if(k==='service'||k==='message'){
      if(typeof v!=='string'||!privateSafe(v))throw new Error('record text');
-    }else if(v!==null&&typeof v!=='number'&&!(typeof v==='string'&&['NaN','Infinity','-Infinity'].includes(v)))throw new Error('record scalar');
+    }else if(v!==null&&!(typeof v==='number'&&Number.isFinite(v))&&!(typeof v==='string'&&['NaN','Infinity','-Infinity'].includes(v)))throw new Error('record scalar');
    }
   }catch{ctx.addIssue({code:'custom',message:'Invalid imported telemetry record'});}
  });

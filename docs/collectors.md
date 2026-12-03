@@ -6,7 +6,7 @@ The current native candidate is defined by the C collector and scheduler in `ope
 
 Periodic streams default to interval mode. Sampling and publication are separate schedules; actual observations can be late, skipped or unavailable. Publication intervals do not imply individual network requests or guaranteed cloud delivery.
 
-| Stream | Sample (s) | Publish (s) | Sample range (s) | Max points | Max bytes |
+| Stream | Sample (s) | Publish (s) | Sample range (s) | Max points | Max item bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `cpu` | 10 | 60 | 5–300 | 12 | 4096 |
 | `memory` | 10 | 60 | 5–300 | 12 | 1024 |
