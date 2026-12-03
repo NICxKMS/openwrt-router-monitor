@@ -31,7 +31,6 @@ pnpm test:database
 pnpm test:router
 pnpm typecheck
 pnpm build
-python3 -B scripts/dev-stack.py
 ```
 
 Use the selected local V2 schema and synthetic fixtures. The old V1 development launcher is transitional and must not be used to qualify V2. Run the selected PostgreSQL 17 suites with `pnpm test:v2:postgres` and native host regression with `pnpm test:native`. Historical fixture commands are isolated regression oracles, not active installation paths. The final canonical development and browser commands are integration gates; consult the current CI workflow and checklist. Never point test tooling at the hosted project.
