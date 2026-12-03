@@ -53,16 +53,28 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    opened_at:new Date(Date.parse(now)-(102-i)*60000).toISOString(),
    resolved_at:new Date(Date.parse(now)-(101-i)*60000).toISOString()}));
  const ruleWrites:any[]=[];let ambiguousRule=true;
- const archiveId='80000000-0000-4000-8000-000000000001',sourceId='80000000-0000-4000-8000-000000000002';
+ const archiveId='80000000-0000-4000-8000-000000000001',sourceId=device;
  const encode=(v:unknown)=>{const content=JSON.stringify(v)+'\n';return {content,bytes:Buffer.byteLength(content),sha256:createHash('sha256').update(content).digest('hex')};};
  const archiveRow={day:'2026-11-30',interface_name:'eth0',role:'wan',rx_bytes:'9007199254740993',tx_bytes:'123.25',coverage_s:null};
+ const importedAt='2026-11-30T12:34:56.123456+00:00';
+ const originalCommon={boot_id:bootA,seq:1,observed_at:null,received_at:importedAt,uptime_s:1,cpu_pct:0,load1:null,mem_total_kb:1,mem_available_kb:0,temp_c:null,rx_bytes_delta:0,tx_bytes_delta:null,elapsed_s:1,detail:{cpu:{cores:{cpu0:0}}},interfaces:[]};
+ const importedRecords={
+  raw_samples:{...originalCommon,effective_at:importedAt,mem_free_kb:0,cached_kb:null,slab_kb:null,sreclaimable_kb:null,sunreclaim_kb:null},
+  rollups:{resolution_s:60,bucket:importedAt,sample_count:1,cpu_min:0,cpu_max:0,cpu_sum:0,cpu_count:1,mem_available_min:0,mem_available_max:0,mem_available_sum:0,mem_available_count:1,temp_min:null,temp_max:null,temp_sum:null,temp_count:0,rx_bytes:0,tx_bytes:null,coverage_s:1,rx_delta_count:1,tx_delta_count:null},
+  logs:{id:diag,boot_id:bootA,seq:1,observed_at:null,received_at:importedAt,uptime_s:1,severity:5,service:'fixture',message:'sanitized log',count:1,first_at:null,last_at:null},
+  boots:{boot_id:bootA,first_seen_at:importedAt,last_seen_at:importedAt,inventory:{model:'fixture'},discarded_through_seq:-1,discarded_log_through_seq:-1,uptime_origin_at:null},
+  latest:originalCommon,
+  diagnostic_observations:{id:diag,boot_id:bootA,created_at:importedAt,payload:{fixture:true}},
+ };
+ const importedPages=Object.entries(importedRecords).map(([section,value])=>({section,record:JSON.stringify(value).replace('"seq":1','"seq":9007199254740993').replace('"rx_bytes":0','"rx_bytes":12345678901234567890.125')}));
  const pages=[
   ['daily',0,[archiveRow]],['daily',1,[{...archiveRow,day:'2026-12-01',rx_bytes:null,tx_bytes:'0'}]],
   ['historical_imports',0,[{...archiveRow,cutover_at:'2026-12-01 00:00:00.123456+00',recovered_rx_bytes:'9007199254741016',recovered_tx_bytes:'23.25',rx_adjustment:'-23',tx_adjustment:'100.00'}]],
   ['diagnostics',0,[{id:diag,boot_id:bootA,created_at:'2026-11-30 00:00:00+00',object:{state:'verified_private_copy',bytes:128,sha256:'a'.repeat(64)}}]]
+  ,...importedPages.map(({section,record})=>[section,0,[{at:importedAt,record}]])
  ].map(([section,index,rows])=>({section,index,...encode({archive_id:archiveId,section,page:index,rows})}));
  const desc=(section:string)=>{const list=pages.filter(x=>x.section===section);return {state:'present',rows:list.length,pages:list.map(x=>({page:x.index,rows:1,bytes:x.bytes,sha256:x.sha256}))};};
- const archiveManifest=encode({version:1,archive_id:archiveId,owner_id:owner,device_id:sourceId,frozen_at:'2026-12-02T08:23:28.797313+00:00',source_lineage:'effective_zone_history_asof_day31',billing_timezone:'Asia/Kolkata',billing_day:8,billing_source_policy:{lineage:'effective_zone_history_asof_day31',raw_day:'8',raw_quota:'250',raw_zone:'Asia/Kolkata'},precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:desc('daily'),buckets:desc('buckets'),historical_imports:desc('historical_imports'),diagnostics:desc('diagnostics')}});
+ const archiveManifest=encode({version:2,archive_id:archiveId,owner_id:owner,device_id:sourceId,frozen_at:'2026-12-02T08:23:28.797313+00:00',source_lineage:'effective_zone_history_asof_day31',billing_timezone:'Asia/Kolkata',billing_day:8,billing_source_policy:{lineage:'effective_zone_history_asof_day31',raw_day:'8',raw_zone:'Asia/Kolkata'},precision:'original_v1_rows_separate_from_v2_no_automatic_sum',sections:{daily:desc('daily'),buckets:desc('buckets'),historical_imports:desc('historical_imports'),diagnostics:desc('diagnostics'),...Object.fromEntries(importedPages.map(({section})=>[section,desc(section)]))}});
  const archiveBinding={archive_id:archiveId,v2_device_id:device,manifest_sha256:archiveManifest.sha256,manifest_bytes:archiveManifest.bytes};
  let archiveReads=0,archiveMode:'ok'|'corrupt'|'forbidden'|'changed'='ok';
 
@@ -652,9 +664,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Cancel',exact:true}).click();
  expect(settingsWrites).toBe(0);
  expect(archiveReads).toBe(0);
- const legacy=page.getByRole('region',{name:'Retained V1 archive view'});
- await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
- await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
+ const legacy=page.getByRole('region',{name:'Imported telemetry archive view'});
+ await legacy.getByRole('button',{name:'Open imported telemetry archive'}).click();
+ await expect(legacy.getByText(/Original telemetry frozen boundary/)).toBeVisible();
  await expect(legacy.getByText(/Effective timezone with as-of historical import accounting/)).toBeVisible();
  expect(archiveReads).toBe(1); // root only, no prefetch
  const cutover=page.getByRole('region',{name:'V1 to V2 cutover context'});
@@ -682,12 +694,23 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('diagnostics');
  await legacy.getByRole('button',{name:'Read first archive page'}).click();
  await expect(legacy.getByRole('table')).toContainText('No browser payload');
+ for(const {section,record} of importedPages){
+  const before=archiveReads;
+  await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption(section);
+  expect(archiveReads).toBe(before);
+  await legacy.getByRole('button',{name:'Read first archive page'}).click();
+  const literal=legacy.getByLabel('Exact original telemetry record');
+  await expect(literal).toBeVisible();
+  await expect.poll(() => literal.textContent()).toBe(record);
+  expect(archiveReads).toBe(before+1);
+ }
+ await audit(page,'Imported telemetry exact literal records');
  const archiveDownload=page.waitForEvent('download');
- await legacy.getByRole('button',{name:'Start legacy archive export'}).click();
+ await legacy.getByRole('button',{name:'Start imported archive export'}).click();
  const archiveLines=(await readFile((await (await archiveDownload).path())!,'utf8')).trimEnd().split('\n').map(line=>JSON.parse(line));
  expect(archiveLines[0].content).toBe(archiveManifest.content);
  expect(archiveLines.slice(1,-1).map(x=>x.content)).toEqual(pages.map(x=>x.content));
- expect(archiveLines.at(-1)).toMatchObject({complete:true,next_page_offset:4});
+ expect(archiveLines.at(-1)).toMatchObject({complete:true,next_page_offset:pages.length});
  await expect(legacy.getByText(/All listed archive pages verified/)).toBeVisible();
  archiveMode='corrupt';
  await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('daily');
@@ -696,12 +719,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(legacy.getByRole('table')).toHaveCount(0);
  await expect(cutover).toHaveCount(0);
  archiveMode='ok';
- await legacy.getByRole('button',{name:'Open retained V1 archive'}).click();
- await expect(legacy.getByText(/V1 frozen boundary/)).toBeVisible();
+ await legacy.getByRole('button',{name:'Open imported telemetry archive'}).click();
+ await expect(legacy.getByText(/Original telemetry frozen boundary/)).toBeVisible();
  archiveMode='forbidden';
  await legacy.getByRole('button',{name:'Read first archive page'}).click();
  await expect(legacy.getByRole('alert')).toContainText('no longer authorized');
- await expect(legacy.getByText(/V1 frozen boundary/)).toHaveCount(0);
+ await expect(legacy.getByText(/Original telemetry frozen boundary/)).toHaveCount(0);
  await expect(cutover).toHaveCount(0);
  await expect(legacy.getByText('fixture_private_body')).toHaveCount(0);
  archiveMode='ok';
@@ -1102,13 +1125,16 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  inventory='one';
  await page.clock.fastForward(180000);
  expect(deviceReads).toBe(paused);
+ const resumeLive=liveReads;
  await page.getByRole('button',{name:'Resume auto-refresh'}).click();
  await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
  expect(deviceReads).toBe(paused+1);
  // An off-grid manual refresh should not delay the next live poll by
  // nearly two minutes. Run the simulated clock through timer deadlines.
  await expect(page.getByRole('heading',{name:'Router live state'})).toBeVisible();
- await expect(page.getByRole('heading',{name:liveReads+'%',exact:true})).toBeVisible();
+ await expect.poll(()=>liveReads).toBe(resumeLive+1);
+ await expect(page.getByRole('heading',{name:(resumeLive+1)+'%',exact:true})).toBeVisible();
+ expect(liveReads).toBe(resumeLive+1);
  await page.clock.fastForward(30000);
  const manual=liveReads;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();

@@ -177,8 +177,9 @@ class PostgreSQLRaces(unittest.TestCase):
         """Real V1 migrations and V2 schema, synthetic data only.
 
         This is a rehearsal, not a private migration utility. The isolated
-        V1 archive keeps original history and incompatible settings intact.
-        No legacy credential or telemetry identity is activated in V2.
+        source backup remains complete; the target receives only the same
+        device/owner, immutable archive binding and a revoked placeholder.
+        Fresh V2 authorization is a separate normal owner CAS operation.
         """
         source,target,rollback,delta_restore='migration_source','migration_target','migration_rollback','migration_delta_restore'
         archive=self.sock/'synthetic-v1-transfer.dump'
@@ -275,53 +276,44 @@ class PostgreSQLRaces(unittest.TestCase):
             frozen=digests(source,('public','private','storage','auth'))
             self.assertEqual(owner_count(source,'public',owner),'1')
             self.assertEqual(owner_count(source,'public',other),'0')
-            # Export only the explicit compatible mapping. Legacy credentials,
-            # notification state and historical alert evaluations are excluded.
-            mapping=json.loads(query(source,f"""select jsonb_build_object('id',id,'owner',owner_id,'name',name,
-                'day',(config->>'billing_day')::int,'zone',public.effective_billing_timezone(id),
-                'quota',(config->>'monthly_quota_gb')::int) from public.devices where id={d}"""))
-            self.assertEqual(mapping,{'id':device,'owner':owner,'name':'synthetic archive','day':8,'zone':'Asia/Kolkata','quota':250})
-            # Optional local invocation of the owner's private utility.
-            # CI runs the synthetic mapping independently and never requires
-            # a private script, credential file or production archive.
-            private_tool=os.environ.get('NICX_PRIVATE_V2_TRANSFER')
-            if private_tool:
-                import hashlib
-                out=self.sock/'synthetic-transfer-output'
-                command=['python3',private_tool,'--pg-bin',str(self.bin),'--socket-dir',str(self.sock),
-                    '--port','55439','--user','nicx_fixture','--source',source,'--target',target,
-                    '--verify-db',rollback,'--output',str(out)]
-                refusal=subprocess.run(command,env=self.env,capture_output=True,text=True,timeout=30)
-                self.assertNotEqual(refusal.returncode,0)
-                self.assertFalse(out.exists())
-                self.sql(f"alter database {source} set default_transaction_read_only=on",role=False)
-                result=subprocess.run(command,env=self.env,capture_output=True,text=True,timeout=120)
-                self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(out.stat().st_mode&0o777,0o700)
-                manifest=json.loads((out/'manifest.json').read_text())
-                self.assertEqual(manifest['phase'],'verified')
-                self.assertEqual(manifest['mapping']['id'],device)
-                self.assertEqual(manifest['legacy_alert_rules_archived'],2)
-                self.assertEqual(manifest['legacy_history'],'frozen_v1_archive_only')
-                self.assertEqual(hashlib.sha256((out/'v1-frozen.dump').read_bytes()).hexdigest(),manifest['archive_sha256'])
-                self.assertEqual((out/'replacement-token').stat().st_mode&0o777,0o600)
-                new_token=hashlib.sha256((out/'replacement-token').read_text().strip().encode()).hexdigest()
-                self.assertNotIn(new_token,result.stdout+result.stderr)
-            else:
-                backup(source,archive)
-                self.assertGreater(archive.stat().st_size,0)
-                restore(rollback,archive)
-                query(target,f"begin;insert into monitor_v2.devices values({d},{o},{literal(mapping['name'])});"
-                             f"insert into monitor_v2.credentials(device_id,token_hash) values({d},{literal(new_token)});"
-                             f"select monitor_v2.set_billing_policy({o},{d},0,{mapping['day']},{literal(mapping['zone'])},{mapping['quota']});commit")
-                # Legacy alert cooldown/operator semantics are not equivalent:
-                # preserve original rules in archive and stage a disabled draft.
-                rule=json.loads(query(source,f"select to_jsonb(r) from public.alert_rules r where device_id={d} and metric='cpu_pct'"))
-                query(target,f"select monitor_v2.set_alert_rule({o},{d},'cpu',false,{rule['threshold']},{rule['hysteresis']},{rule['sustain_s']},120)",True)
+            # The complete source backup is emergency recovery only.
+            # No settings, alert rules, labels or old credential are copied
+            # into the selected schema. The device ID/owner are unchanged.
+            backup(source,archive)
+            self.assertGreater(archive.stat().st_size,0)
+            restore(rollback,archive)
+            mapping=json.loads(query(source,f"select jsonb_build_object('id',id,'owner',owner_id) from public.devices where id={d}"))
+            self.assertEqual(mapping,{'id':device,'owner':owner})
+            placeholder=hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+            archive_id=uid()
+            # This synthetic manifest binds the frozen source telemetry
+            # witness, not a private production archive or import script.
+            manifest=json.dumps({k:v for k,v in frozen.items() if k in {
+                'public.metric_samples','public.metric_rollups','public.system_logs','public.boot_sessions',
+                'public.device_latest','public.diagnostics','public.bandwidth_daily',
+                'public.bandwidth_buckets','public.bandwidth_history_days'}},sort_keys=True)
+            mh=hashlib.sha256(manifest.encode()).hexdigest()
+            stage=f"""begin;insert into monitor_v2.devices values({d},{o},'Router');
+                insert into monitor_v2.credentials(device_id,token_hash,revoked) values({d},{literal(placeholder)},true);
+                insert into monitor_v2.legacy_archives values({d},{literal(archive_id)},{o},{d},{literal(cut)},{len(manifest.encode())},{literal(mh)});commit"""
+            query(target,stage)
             self.assertEqual(digests(rollback,('public','private','storage','auth')),frozen)
-            self.assertEqual(query(target,f"select enabled from monitor_v2.alert_rules where device_id={d}"),'f')
-            self.assertEqual(query(target,f"select count(*) from monitor_v2.notification_enabled where device_id={d}"),'0')
-            self.assertEqual(query(target,f"select start_day||':'||timezone||':'||quota_gb from monitor_v2.billing_policies where device_id={d}"),'8:Asia/Kolkata:250')
+            for table in ('alert_rules','notification_enabled','billing_policies','client_names','device_successors','registration_challenges','producers'):
+                self.assertEqual(query(target,'select count(*) from monitor_v2.'+table),'0',table)
+            self.assertEqual(query(target,f"select count(*) from monitor_v2.devices where id={d} and owner_id={o} and name='Router'"),'1')
+            self.assertEqual(json.loads(query(target,rpc('credential_status',owner,device),True)),{'revision':'1','revoked':True})
+            binding=json.loads(query(target,rpc('legacy_archive_access',owner,device,archive_id),True))
+            self.assertEqual(binding['source_device_id'],device)
+            self.assertEqual(binding['v2_device_id'],device)
+            self.assertEqual(binding['manifest_sha256'],mh)
+            query(target,rpc('legacy_archive_access',other,device,archive_id),True,error='device not owned')
+            query(target,rpc('change_credential_cas',other,device,1,new_token),True,error='device not owned')
+            query(target,rpc('check_credential',placeholder,device),True,error='invalid credential')
+            query(target,rpc('check_credential',old_token,device),True,error='invalid credential')
+            rotated=json.loads(query(target,rpc('change_credential_cas',owner,device,1,new_token),True))
+            self.assertEqual(rotated,{'ok':True,'revision':'2'})
+            self.assertEqual(json.loads(query(target,rpc('change_credential_cas',owner,device,1,new_token),True)),rotated)
+            self.assertEqual(json.loads(query(target,rpc('check_credential',new_token,device),True)),{'ok':True,'protocol_version':2})
             self.assertEqual(owner_count(target,'monitor_v2',owner),'1')
             self.assertEqual(owner_count(target,'monitor_v2',other),'0')
             for table in ('observations','receipts','metric_rollups','traffic_buckets','traffic_boundary','traffic_unallocated'):
@@ -329,8 +321,13 @@ class PostgreSQLRaces(unittest.TestCase):
             # No synthetic legacy traffic, no credential reuse, and a new
             # boot/producer after the explicit cutover.
             vb,vp=uid(),uid()
-            query(target,rpc('register_producer',old_token,device,vb,vp,10000),True,error='invalid credential')
-            query(target,rpc('register_producer',new_token,device,vb,vp,10000),True)
+            query(target,rpc('prepare_registration',old_token,device,vb,vp,10000),True,error='invalid credential')
+            query(target,rpc('prepare_registration',placeholder,device,vb,vp,10000),True,error='invalid credential')
+            ch=json.loads(query(target,rpc('prepare_registration',new_token,device,vb,vp,10000),True))['challenge']
+            registered=json.loads(query(target,rpc('confirm_registration',new_token,device,vb,vp,10000,ch),True))
+            self.assertTrue(registered['active'])
+            self.assertEqual(query(target,'select count(*) from monitor_v2.devices'),'1')
+            self.assertEqual(query(target,'select count(*) from monitor_v2.producers'),'1')
             batch={'schema_version':2,'device_id':device,'boot_id':vb,'producer_id':vp,'batch_id':uid(),
                    'sent_uptime_ms':10000,'items':[{'stream':'traffic','seq':1,'source_ms':10000,
                      'interval_start_ms':0,'policy_revision':1,'observed_at':None,'status':'valid',
@@ -1498,7 +1495,9 @@ class PostgreSQLRaces(unittest.TestCase):
         self.assertEqual(self.sql(f"select count(*) from monitor_v2.alert_incidents where device_id={d} and metric='billing_quota'"),'1')
 
     def test_legacy_archive_owner_binding_and_erasure(self):
-        d,owner,archive,source=map(literal,(self.device,self.owner,uid(),uid()))
+        d,owner,archive=map(literal,(self.device,self.owner,uid()))
+        source=d
+        self.sql(f"insert into monitor_v2.legacy_archives values({d},{archive},{owner},{literal(uid())},now(),123,repeat('a',64))",error='check constraint')
         self.sql(f"insert into monitor_v2.legacy_archives values({d},{archive},{owner},{source},now(),123,repeat('a',64))")
         read=f"select monitor_v2.legacy_archive_access({owner},{d},{archive})"
         binding=json.loads(self.sql(read))
