@@ -28,6 +28,10 @@ function actionError(error) {
         snapshot_in_progress: _('A snapshot is already waiting or uploading. Wait for its result below before requesting another.'),
         invalid_https_origin: _('The destination must match the installed package channel.'),
         v2_destination_binding_required: _('Destination binding is required. Verify the installed channel and use a fresh destination credential for the same device.'),
+        v2_channel_metadata_unavailable: _('Installed package channel could not be verified. Check the matching telemetry and LuCI packages before retrying.'),
+        v2_channel_origin_mismatch: _('The requested origin does not match the installed package. Use the selected environment in Connection.'),
+        v2_channel_switch_required: _('A destination switch requires disabled telemetry, the original device ID, an approved transfer and a fresh destination credential. Preserve the source queue.'),
+        v2_channel_source_credential_refused: _('The retained source credential cannot be reused. Obtain a fresh credential for the same device from the selected destination.'),
         credentials_rejected: _('Uploads paused: verify the router credential and endpoint, then restart telemetry. Collection continues within the RAM budget.'),
         isolated_payload_discarded: _('A permanently rejected observation was discarded after server-confirmed noncommit. Usage may be incomplete.'),
         isolated_payload_requires_review: _('An isolated upload needs review. Its data is retained; no unsafe automatic deletion.'),
@@ -157,6 +161,16 @@ function releaseTarget(s) {
     if(['unknown','invalid_config','needs_binding','switch_required','configured'].indexOf(s.channel_state)<0)return null;
     return {channel:channel,environment:env,origin:origin,state:s.channel_state};
 }
+// The daemon reports a cached, bounded token-free environment identity check.
+// Only a recent running status can substantiate a positive identity claim.
+function destinationIdentityText(s) {
+    var t=releaseTarget(s),now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
+    if(!t||t.state!=='configured'||s.running!==true||now===null||stamp===null||now+0.010000001<stamp||now-stamp>35)
+        return _('Not currently verified');
+    if(s.destination_identity_verified===true)return _('Verified in recent agent status (identity only)');
+    if(s.destination_identity_verified===false)return _('Not verified; waiting for destination identity');
+    return _('Not reported');
+}
 function healthState(s,config) {
     config=config||{};
     if(!s||typeof s.running!=='boolean')return {tone:'unknown',title:_('Status unavailable'),detail:_('The router did not return agent status. Settings remain available.')};
@@ -175,6 +189,8 @@ function healthState(s,config) {
     if(['authentication_rejected','credentials_unavailable','credential_unavailable','credentials_rejected'].indexOf(s.last_error)>=0)return {tone:'bad',title:_('Credential attention required'),detail:actionError(s.last_error),age:age};
     if(s.emergency_protection===true)return {tone:'warn',title:_('Emergency protection active'),detail:_('Collection is constrained by severe system pressure. Check router resources; configured schedules are not guaranteed.'),age:age};
     if(s.last_error)return {tone:'warn',title:_('Upload needs attention'),detail:actionError(s.last_error),age:age};
+    if(target&&target.state==='configured'&&fresh&&s.destination_identity_verified===false)
+        return {tone:'warn',title:_('Destination identity unverified'),detail:_('The agent is waiting for a matching environment identity before sending credentials or telemetry. A previous acknowledgment does not establish current destination identity.'),age:age};
     if(age!==null&&age>Math.max(90,cadence*3+30))return {tone:'warn',title:_('Uploads are overdue'),detail:_('The last acknowledged upload is older than expected. Test the saved connection.'),age:age};
     var queue=finite(s.queue_bytes),capacity=finite(s.queue_limit_bytes);
     if(queue!==null&&capacity>0&&queue/capacity>=0.8)return {tone:'warn',title:_('Upload buffer under pressure'),detail:_('Allocated spool is at least 80% of its limit. Allocation is not a pending-record count.'),age:age};
@@ -720,7 +736,7 @@ return view.extend({
         var config={enabled:uci.get('nicx-telemetry','main','enabled')};
         var currentStatus=data[1], observedAt=performance.now(), needsFreshStatus=false;
         function displayedStatus(){return agedStatus(currentStatus,observedAt,performance.now());}
-        var dashboard,originText,identityText,channelText,targetText,connectionHint,recovery,setup;
+        var dashboard,originText,identityText,channelText,targetText,destinationIdentity,connectionHint,recovery,setup;
         function target(){return needsFreshStatus?null:releaseTarget(currentStatus);}
         function destination(feedback,allowBinding){
             var t=target(), saved=uci.get('nicx-telemetry','main','endpoint')||'';
@@ -1003,7 +1019,7 @@ return view.extend({
             return refreshPending;
         }
         function refreshDisplay(){
-            if(currentStatus&&!needsFreshStatus)health.update(displayedStatus());
+            if(currentStatus&&!needsFreshStatus){health.update(displayedStatus());if(destinationIdentity)destinationIdentity.textContent=destinationIdentityText(displayedStatus());}
         }
         function onVisibility(){
             if(document.hidden){
@@ -1030,6 +1046,7 @@ return view.extend({
             var t=target();
             channelText.textContent=t?t.channel:_('Unknown');
             targetText.textContent=t?(t.environment==='beta'?_('Beta'):_('Production'))+' · '+t.origin:_('Unknown; refresh status');
+            destinationIdentity.textContent=destinationIdentityText(needsFreshStatus?null:displayedStatus());
             if(t){dashboard.setAttribute('href',t.origin);dashboard.hidden=false;}
             else {dashboard.removeAttribute('href');dashboard.hidden=true;}
             setup.hidden=configured();if(!configured())recovery.open=true;
@@ -1049,12 +1066,12 @@ return view.extend({
             var overview=E('div',{},[health.node,E('section',{'class':'nicx-section'},[E('h3',{},_('Common actions')),E('div',{'class':'nicx-action-grid'},[dashboard,connectShortcut,refreshButton,testAction.row])])]);
             // Keep one native form mounted across views: all unsaved tab values survive in-page navigation.
             var settings=E('div',{},[E('p',{'class':'nicx-muted'},_('Edits stay pending across sections. Use Save & Apply or Reset at the bottom of the page.')),node,schedulePreview,uplinks.node]);
-            originText=E('dd',{},'');identityText=E('dd',{},'');channelText=E('dd',{},'');targetText=E('dd',{},'');connectionHint=E('p',{'class':'nicx-muted'},'');
+            originText=E('dd',{},'');identityText=E('dd',{},'');channelText=E('dd',{},'');targetText=E('dd',{},'');destinationIdentity=E('dd',{},'');connectionHint=E('p',{'class':'nicx-muted'},'');
             setup=E('p',{'class':'nicx-setup'},_('1. Open the dashboard and rotate the existing device credential. 2. Bind the same device ID below. 3. Enable telemetry in Settings and Save & Apply. 4. Check Overview for the first acknowledged upload.'));
             recovery=E('details',{'class':'nicx-details'},[E('summary',{},_('Enrollment and credential recovery')),E('p',{},_('For cutover, bind the existing device with a freshly rotated credential. Only use enrollment for a genuinely new device; it creates a new cloud identity. Native V2 refuses incompatible retained producer state.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback]),E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback])]),E('details',{'class':'nicx-details'},[E('summary',{},_('Advanced: replace or recover a predecessor scope')),E('p',{'class':'nicx-muted'},_('Available only for a saved V2 connection with telemetry disabled. Disable telemetry in Settings and Save & Apply first. Routine credential repair does not retire a scope. Keep the predecessor ID for interrupted recovery.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[successorButton,successorFeedback]),E('div',{'class':'nicx-action'},[successorRecoveryButton,successorRecoveryFeedback])])])]);
             var connection=E('div',{},[E('section',{'class':'nicx-section'},[
                 E('h3',{},_('Saved cloud connection')),connectionHint,
-                E('dl',{'class':'nicx-status-grid'},[E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Cloud origin')),originText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Device identity')),identityText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Package channel')),channelText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Selected environment')),targetText])]),setup,
+                E('dl',{'class':'nicx-status-grid'},[E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Cloud origin')),originText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Device identity')),identityText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Package channel')),channelText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Selected environment')),targetText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Destination identity check')),destinationIdentity])]),setup,
                 E('p',{'class':'nicx-muted'},_('Enrollment and credential replacement write immediately. Save & Apply is for collection settings.')),recovery
             ])]);
             updateConnection();

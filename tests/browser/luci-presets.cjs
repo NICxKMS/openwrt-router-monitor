@@ -8,6 +8,24 @@ const root=path.resolve(__dirname,'../..');
 const resources=path.join(root,'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources');
 const source=fs.readFileSync(path.join(resources,'view/nicx-telemetry.js'),'utf8');
 const css=fs.readFileSync(path.join(resources,'nicx-telemetry.css'),'utf8');
+// Native channel35 status includes an explicit cached identity result. Check
+// the actual renderer without a live router or another browser scenario.
+const channelPrefix=source.slice(0,source.indexOf('return view.extend('));
+const channelUi=new Function('rpc','_',channelPrefix+';return {destinationIdentityText,healthState,actionError};')({declare:()=>()=>{}},s=>s);
+const identityFixture={protocol_version:2,native:true,running:true,release_channel:'beta',target_environment:'beta',expected_origin:'https://beta.router.nicx.me',channel_state:'configured',router_uptime_s:100,status_uptime_s:95,last_ack_uptime_ms:90000,destination_identity_verified:true};
+assert.match(channelUi.destinationIdentityText(identityFixture),/identity only/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,destination_identity_verified:false}),/Not verified/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,destination_identity_verified:undefined}),/Not reported/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,router_uptime_s:150}),/Not currently verified/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,running:false}),/Not currently verified/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,expected_origin:'https://router.nicx.me'}),/Not currently verified/);
+assert.equal(channelUi.healthState({...identityFixture,destination_identity_verified:false},{enabled:'1'}).title,'Destination identity unverified');
+assert.match(channelUi.actionError('v2_channel_metadata_unavailable'),/matching telemetry and LuCI/);
+assert.match(channelUi.actionError('v2_channel_origin_mismatch'),/does not match/);
+assert.match(channelUi.actionError('v2_channel_switch_required'),/Preserve the source queue/);
+assert.match(channelUi.actionError('v2_channel_source_credential_refused'),/cannot be reused/);
+console.log('Native destination identity/status/error presentation PASS');
+
 const initial={release_channel:'stable',target_environment:'production',expected_origin:'https://router.nicx.me',channel_state:'configured',protocol_version:2,native:true,running:true,router_uptime_s:'1000',status_uptime_s:'995',last_ack_uptime_ms:980000,successful_uploads:387,failed_uploads:1,queue_bytes:24576,queue_limit_bytes:1572864,effective_sample_interval:10,effective_upload_interval:30,local_sample_interval:10,local_upload_interval:30,clock_synced:true,version:'fixture',parent_rss_kb:1644,parent_peak_rss_kb:1644,parent_cpu_pct:.11,local_diagnostics_enabled:true,cloud_diagnostics_enabled:true,logs_enabled:true,privacy_addresses:false,boot_id:'fixture'};
 async function main(){
  const browser=await chromium.launch({executablePath:process.env.NICX_CHROMIUM_PATH||undefined,headless:true});
