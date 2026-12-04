@@ -6,7 +6,8 @@ import re
 import subprocess
 import sys
 
-from release_source import verify_local_alpha_source
+from release_source import verify_local_alpha_source, _verify_exact_source
+from release_version import ReleaseVersion
 
 REPO = "NICxKMS/openwrt-router-monitor"
 BRANCH = "beta-integration/v2"
@@ -43,10 +44,14 @@ def remote_head():
          "refs/heads/" + BRANCH], text=True, timeout=30).split()
 
 
-def qualify(commit, run_id):
+def qualify(commit, run_id, tag=TAG):
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or not re.fullmatch(r"[1-9][0-9]{0,19}", run_id):
         raise ValueError("Expected exact source SHA and CI run ID")
-    identity = verify_local_alpha_source(commit, TAG)
+    if tag == TAG:
+        identity = verify_local_alpha_source(commit, TAG)
+    else:
+        ReleaseVersion.parse(tag).require_private_alpha_update()
+        identity = _verify_exact_source(commit)
     expected = [commit, "refs/heads/" + BRANCH]
     if remote_head() != expected:
         raise ValueError("Alpha requires the exact current integration tip")
@@ -63,7 +68,7 @@ def qualify(commit, run_id):
     if remote_head() != expected:
         raise ValueError("Integration tip changed during Alpha qualification")
     return {"scope": "source and CI only; no signing or activation authorization",
-            "release_tag": TAG, "source_branch": BRANCH, "source_commit": commit,
+            "release_tag": tag, "source_branch": BRANCH, "source_commit": commit,
             "ci_run": run_id, "ci_attempt": attempt, "schema_sha256": identity["schema_sha256"]}
 
 
@@ -71,9 +76,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--ci-run", required=True)
+    parser.add_argument("--release-tag", default=TAG)
     args = parser.parse_args()
     try:
-        print(json.dumps(qualify(args.source_commit, args.ci_run), sort_keys=True))
+        print(json.dumps(qualify(args.source_commit, args.ci_run, args.release_tag), sort_keys=True))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print("Alpha source/CI qualification failed: " + type(error).__name__, file=sys.stderr)
         sys.exit(1)

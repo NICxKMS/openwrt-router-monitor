@@ -1,0 +1,53 @@
+# Ordinary private Preview updates
+
+Router firmware and monitor APKs are independently versioned. A firmware
+sysupgrade may leave monitoring temporarily uninstalled. Prepare the next
+private Alpha update before requiring fresh router telemetry. This is not
+a first cutover; preserve the existing V2 identity, credentials, queue,
+database and retained history.
+
+The Prepare private monitor Preview update workflow runs on the exact
+beta-integration/v2 push after the existing 14-job CI succeeds. It checks
+the selected source, trust anchor, reviewed schema/catalog and Preview
+configuration, then rehearses the web build and isolated no-bundle
+Preview dry-run with a synthetic browser key. It never accesses hosted
+secrets, publishes Alpha artifacts, signs packages or deploys.
+The proposed next identity is v2.0.0-alpha.2 / 2.0.0_alpha2-r1.
+The separate update version gate accepts later V2.0 Alpha updates without
+changing official publication or first-cutover policy. The dispatch UI
+requires the workflow on the default branch; the push trigger enables
+preparation while main remains paused.
+
+Manual preparation from a clean checkout of the exact merged tip:
+
+    python3 -B scripts/check-alpha-integration.py --source-commit "$COMMIT" --ci-run "$CI_RUN" --release-tag v2.0.0-alpha.2
+    python3 -B scripts/private-preview-prepare.py --source-commit "$COMMIT" --ci-run "$CI_RUN" --release-tag v2.0.0-alpha.2
+
+## Installation and activation remain separate
+
+1. Verify the newly installed firmware's exact package architecture,
+   ABI, feed identity, SDK and dependencies. Do not reuse the old
+   firmware compatibility qualification. Build both matching APKs with
+   scripts/build-monitor-apks.sh in a new private output directory.
+   Obtain separate firmware-trusted signing approval, independently
+   verify both signatures and signed static payloads, the exact LuCI
+   dependency and the rollback pair. No test-key APK is installable.
+2. Preserve V2 configuration, credentials, device ID and queue/state.
+   Install both matching APKs with the existing verified trust
+   configuration. Bind the original identity if required; never enroll
+   a second device for an upgrade. Confirm fresh accepted telemetry
+   from the exact expected installed identity.
+3. Independently qualify ordinary Preview activation against the actual
+   Beta ledger/catalog/ACL, rollback and expected active inventory.
+   Use the real Beta browser publishable key and exact web bytes.
+   No migration, new Worker, Production routes or cron changes.
+4. The official release workflow remains unchanged. The current Preview
+   environment only permits Beta tags and the integration branch is
+   unprotected. Do not give that branch deployment credentials or
+   broaden the existing environment policy. A separately reviewed live
+   update entrypoint and approved protected deployment ref/environment
+   are prerequisites. Never replay first-cutover activation or bypass
+   fresh telemetry because the monitor is not yet installed.
+
+Preparation is independent of the live activation gate. It does not
+certify firmware compatibility or hosted readiness.

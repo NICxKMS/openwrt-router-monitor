@@ -35,6 +35,11 @@ class ReleaseVersion:
         if self.version != "2.0.0" or self.alpha != "1":
             raise ValueError("Local Alpha preparation requires v2.0.0-alpha.1")
 
+    def require_private_alpha_update(self) -> None:
+        """Ordinary private Preview update, never first cutover or publication."""
+        if self.series != "2.0" or self.alpha is None or int(self.alpha) < 2:
+            raise ValueError("Private Preview update requires V2.0 Alpha 2 or later")
+
     def require_official_release(self) -> None:
         """Publication tag policy only; source, trust and CI gates remain mandatory."""
         if self.version != "2.0.0" or self.beta != "1":

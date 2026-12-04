@@ -1,0 +1,65 @@
+"""Private update preparation contract; no live provider or GitHub calls."""
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from release_version import ReleaseVersion
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class PrivatePreviewPreparation(unittest.TestCase):
+    def test_distinct_update_policy(self):
+        update = ReleaseVersion.parse("v2.0.0-alpha.2")
+        update.require_private_alpha_update()
+        self.assertEqual(update.apk_version, "2.0.0_alpha2-r1")
+        for tag in ("v2.0.0-alpha.1", "v2.0.0-beta.1", "v2.0.0", "v2.1.0-alpha.2"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                ReleaseVersion.parse(tag).require_private_alpha_update()
+        for gate in (update.require_official_release, update.require_local_alpha_release):
+            with self.assertRaises(ValueError):
+                gate()
+
+    def test_update_source_uses_exact_gate_and_rejects_stale_tip(self):
+        gate = load("gate", "check-alpha-integration.py")
+        commit = "a" * 40
+        with patch.object(gate, "_verify_exact_source", return_value={}) as source, \
+                patch.object(gate, "remote_head", return_value=["b" * 40, "refs/heads/" + gate.BRANCH]), \
+                patch.object(gate.subprocess, "check_output") as gh:
+            with self.assertRaisesRegex(ValueError, "current integration tip"):
+                gate.qualify(commit, "123", "v2.0.0-alpha.2")
+            source.assert_called_once_with(commit)
+            gh.assert_not_called()
+
+    def test_wrong_stage_stops_before_build(self):
+        prep = load("prep", "private-preview-prepare.py")
+        with patch.object(prep, "load") as loader:
+            with self.assertRaises(ValueError):
+                prep.prepare("a"*40, "123", "v2.0.0-alpha.1")
+            loader.assert_not_called()
+
+    def test_workflow_is_secretless_and_branch_only(self):
+        source = (ROOT / ".github/workflows/monitor-preview-update.yml").read_text()
+        workflow = yaml.load(source, Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"]["push"]["branches"], ["beta-integration/v2"])
+        self.assertEqual(set(workflow["on"]), {"push", "workflow_dispatch"})
+        self.assertEqual(set(workflow["jobs"]), {"prepare"})
+        job = workflow["jobs"]["prepare"]
+        self.assertIn("refs/heads/beta-integration/v2", job["if"])
+        self.assertNotIn("environment", job)
+        for text in ("secrets.", "CLOUDFLARE_API_TOKEN", "SUPABASE_DB_URL", "upload-artifact",
+                     "wrangler preview", "release publish"):
+            self.assertNotIn(text, source)
+        self.assertIn("head_sha=$GITHUB_SHA", source)
+        self.assertIn("scripts/check-alpha-integration.py", source)
+        self.assertIn("scripts/private-preview-prepare.py", source)

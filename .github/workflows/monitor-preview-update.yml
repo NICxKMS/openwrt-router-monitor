@@ -1,0 +1,62 @@
+name: Prepare private monitor Preview update
+on:
+  push:
+    branches: [beta-integration/v2]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Ordinary private Alpha update (not an official release)
+        type: string
+        required: true
+        default: v2.0.0-alpha.2
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: monitor-private-preview-prepare
+  cancel-in-progress: true
+jobs:
+  prepare:
+    if: github.repository == 'NICxKMS/openwrt-router-monitor' && github.ref == 'refs/heads/beta-integration/v2'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wait for exact integration CI
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_RELEASE_TAG: ${{ inputs.release_tag || 'v2.0.0-alpha.2' }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B -c 'import sys;sys.path.insert(0,"scripts");from release_version import ReleaseVersion;ReleaseVersion.parse(sys.argv[1]).require_private_alpha_update()' "$PRIVATE_RELEASE_TAG"
+          run=
+          for attempt in {1..100}; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=beta-integration%2Fv2&event=push&head_sha=$GITHUB_SHA&per_page=20" --jq '.workflow_runs[0] // {}')
+            status=$(jq -r '.status // ""' <<< "$result")
+            if [[ "$status" = completed ]]; then
+              test "$(jq -r .conclusion <<< "$result")" = success
+              run=$(jq -er '.id | tostring' <<< "$result")
+              break
+            fi
+            sleep 15
+          done
+          test -n "$run"
+          python3 -B scripts/check-alpha-integration.py --source-commit "$GITHUB_SHA" --ci-run "$run" --release-tag "$PRIVATE_RELEASE_TAG"
+          echo "ci_run=$run" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$PRIVATE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-project
+      - name: Rehearse exact Preview web bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ steps.source.outputs.ci_run }}
+          PRIVATE_RELEASE_TAG: ${{ steps.source.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/private-preview-prepare.py --source-commit "$GITHUB_SHA" --ci-run "$CI_RUN" --release-tag "$PRIVATE_RELEASE_TAG"
+          printf 'Prepared rehearsal for %s (%s), CI %s.\n' "$PRIVATE_RELEASE_TAG" "$GITHUB_SHA" "$CI_RUN" >> "$GITHUB_STEP_SUMMARY"
+          printf 'No live deployment or installable APK was produced. Continue with firmware-matched local signing and ordinary readiness qualification.\n' >> "$GITHUB_STEP_SUMMARY"
