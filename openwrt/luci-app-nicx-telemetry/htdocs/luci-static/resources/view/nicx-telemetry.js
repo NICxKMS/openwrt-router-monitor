@@ -738,7 +738,7 @@ return view.extend({
         var config={enabled:uci.get('nicx-telemetry','main','enabled')};
         var currentStatus=data[1], observedAt=performance.now(), needsFreshStatus=false;
         function displayedStatus(){return agedStatus(currentStatus,observedAt,performance.now());}
-        var dashboard,originText,identityText,channelText,targetText,destinationIdentity,connectionHint,recovery,setup;
+        var dashboard,connectionDashboard,originText,identityText,channelText,targetText,destinationIdentity,connectionHint,recovery,setup;
         function target(){return needsFreshStatus?null:releaseTarget(currentStatus);}
         function destination(feedback,allowBinding){
             var t=target(), saved=uci.get('nicx-telemetry','main','endpoint')||'';
@@ -1049,8 +1049,11 @@ return view.extend({
             channelText.textContent=t?t.channel:_('Unknown');
             targetText.textContent=t?(t.environment==='beta'?_('Beta'):_('Production'))+' · '+t.origin:_('Unknown; refresh status');
             destinationIdentity.textContent=destinationIdentityText(needsFreshStatus?null:displayedStatus());
-            if(t){dashboard.setAttribute('href',t.origin);dashboard.hidden=false;}
-            else {dashboard.removeAttribute('href');dashboard.hidden=true;}
+            [dashboard,connectionDashboard].forEach(function(link){
+                if(!link)return;
+                if(t){link.setAttribute('href',t.origin);link.hidden=false;}
+                else {link.removeAttribute('href');link.hidden=true;}
+            });
             setup.hidden=configured();if(!configured())recovery.open=true;
             enrollButton.textContent=configured()?_('Re-enroll router (new identity)'):_('Enroll router');
             connectionHint.textContent=staleConfig()?_('Fresh V2 configuration required. Follow the documented fresh-install procedure; no legacy settings are converted.'):
@@ -1064,15 +1067,25 @@ return view.extend({
         return m.render().then(function(node){
             dashboard=E('a',{'class':'cbi-button cbi-button-positive nicx-dashboard-link','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));
             var refreshButton=E('button',{'class':'cbi-button','type':'button','click':function(){refreshButton.disabled=true;return refreshStatus().finally(function(){refreshButton.disabled=false;});}},_('Refresh status'));
-            var connectShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){select(1);}},_('Manage connection'));
+            var connectShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){select(1);buttons[1].focus();}},_('Manage connection'));
+            connectionDashboard=E('a',{'class':'cbi-button cbi-button-positive nicx-dashboard-link','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));
+            var settingsShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){select(2);buttons[2].focus();}},_('Open collection settings'));
             var overview=E('div',{'class':'nicx-view'},[E('section',{'class':'nicx-toolbar'},[dashboard,connectShortcut,refreshButton,testAction.row]),health.node]);
             // Keep one native form mounted across views: all unsaved tab values survive in-page navigation.
             var settings=E('div',{'class':'nicx-view'},[E('h3',{},_('Collection and privacy settings')),E('p',{'class':'nicx-muted'},_('Edits stay pending across sections. Use Save & Apply or Reset at the bottom of the page.')),node,schedulePreview,uplinks.node]);
             originText=E('dd',{},'');identityText=E('dd',{},'');channelText=E('dd',{},'');targetText=E('dd',{},'');destinationIdentity=E('dd',{},'');connectionHint=E('p',{'class':'nicx-muted'},'');
-            setup=E('p',{'class':'nicx-setup'},_('1. Open the dashboard and rotate the existing device credential. 2. Bind the same device ID below. 3. Enable telemetry in Settings and Save & Apply. 4. Check Overview for the first acknowledged upload.'));
+            setup=E('section',{'class':'nicx-setup','aria-label':_('Connect this router')},[
+                E('h3',{},_('Connect this router')),
+                E('p',{},_('Choose the workflow that matches your router. Do not enroll again if you want to keep existing history.')),
+                E('div',{'class':'nicx-setup-paths'},[
+                    E('div',{},[E('strong',{},_('Existing router or migrated history')),E('p',{},_('After the approved migration, open the selected dashboard, rotate the existing device credential and bind the same device ID with the fresh destination token.'))]),
+                    E('div',{},[E('strong',{},_('Genuinely new router')),E('p',{},_('Create a one-use enrollment code in the selected dashboard, then choose Enroll router below. This creates a new identity.'))])
+                ]),
+                E('p',{},_('After a successful binding or enrollment, enable telemetry in Settings, Save & Apply, and check Overview for the first acknowledged upload.'))
+            ]);
             recovery=E('details',{'class':'nicx-details'},[E('summary',{},_('Enrollment and credential recovery')),E('p',{},_('For cutover, bind the existing device with a freshly rotated credential. Only use enrollment for a genuinely new device; it creates a new cloud identity. Native V2 refuses incompatible retained producer state.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[bindButton,bindFeedback]),E('div',{'class':'nicx-action'},[recoveryButton,recoveryFeedback]),E('div',{'class':'nicx-action'},[tokenButton,tokenFeedback]),E('div',{'class':'nicx-action'},[enrollButton,enrollFeedback])]),E('details',{'class':'nicx-details'},[E('summary',{},_('Advanced: replace or recover a predecessor scope')),E('p',{'class':'nicx-muted'},_('Available only for a saved V2 connection with telemetry disabled. Disable telemetry in Settings and Save & Apply first. Routine credential repair does not retire a scope. Keep the predecessor ID for interrupted recovery.')),E('div',{'class':'nicx-action-grid'},[E('div',{'class':'nicx-action'},[successorButton,successorFeedback]),E('div',{'class':'nicx-action'},[successorRecoveryButton,successorRecoveryFeedback])])])]);
             var connection=E('div',{'class':'nicx-view'},[E('section',{'class':'nicx-section'},[
-                E('h3',{},_('Saved cloud connection')),connectionHint,
+                E('h3',{},_('Saved cloud connection')),connectionHint,E('div',{'class':'nicx-toolbar'},[connectionDashboard,settingsShortcut]),
                 E('dl',{'class':'nicx-status-grid'},[E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Cloud origin')),originText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Device identity')),identityText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Package channel')),channelText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Selected environment')),targetText]),E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Destination identity check')),destinationIdentity])]),setup,
                 E('p',{'class':'nicx-muted'},_('Enrollment and credential replacement write immediately. Save & Apply is for collection settings.')),recovery
             ])]);

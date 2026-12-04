@@ -255,3 +255,13 @@ it('rejects a shape-valid retained period that does not match the original incid
  expect(screen.getByRole('button',{name:'Open current billing period'})).toBeTruthy();
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
 });
+
+it('compares recorded periods without treating a missing period as zero or requesting another read',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,rx_bytes_exact:'0',tx_bytes_exact:'0'},previous:{...usage,rx_bytes_exact:null,tx_bytes_exact:null}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
+ expect(comparison.textContent).toContain('Selected period0.00 GB');
+ expect(comparison.textContent).toContain('Previous period—');
+ expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(1);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});

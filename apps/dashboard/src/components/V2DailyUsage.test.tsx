@@ -32,6 +32,18 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  fireEvent.click(screen.getByRole('button',{name:'Export daily JSON'}));
  expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({kind:'daily-usage-usbwan',metadata:expect.objectContaining({from:'2026-11-01',to:'2026-11-03'})}),expect.arrayContaining([expect.objectContaining({totals:expect.objectContaining({rx_bytes_exact:'18446744073709551615'})})]),'json');
  expect(ownerApi).toHaveBeenCalledTimes(2);
+ fireEvent.click(screen.getByRole('button',{name:'Today'}));
+ const today=await screen.findByRole('region',{name:'Today recorded usage'});
+ expect(today.textContent).toContain('18,44,67,44,073.71 GB');
+ expect(ownerApi).toHaveBeenCalledTimes(3);
+ const todayQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
+ expect(Date.parse(todayQuery.get('to')!)-Date.parse(todayQuery.get('from')!)).toBe(86400000);
+ fireEvent.click(screen.getByRole('button',{name:'Last 30 calendar days'}));
+ await waitFor(()=>expect(screen.getAllByRole('row')).toHaveLength(31));
+ const monthQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
+ expect(Date.parse(monthQuery.get('to')!)-Date.parse(monthQuery.get('from')!)).toBe(30*86400000);
+ expect(ownerApi).toHaveBeenCalledTimes(4);
+ expect(screen.getByRole('region',{name:'Today recorded usage'}).textContent).toContain('—');
 });
 
 it('plots exact decimal strings proportionately without treating missing as zero',()=>{

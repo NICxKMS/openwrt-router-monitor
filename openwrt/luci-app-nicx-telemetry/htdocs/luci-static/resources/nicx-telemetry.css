@@ -81,3 +81,9 @@
  .nicx-monitor .nicx-toolbar>.nicx-dashboard-link {grid-column:1/-1}
  .nicx-monitor .nicx-status-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+.nicx-monitor .nicx-setup-paths {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem;margin:.75rem 0}
+.nicx-monitor .nicx-setup-paths>div {padding:.75rem;border:1px solid var(--nicx-line);min-width:0}
+.nicx-monitor .nicx-setup-paths strong {display:block;margin-bottom:.25rem}
+.nicx-monitor .nicx-setup-paths p {margin:0}
+@media(max-width:600px){.nicx-monitor .nicx-setup-paths{grid-template-columns:1fr}}

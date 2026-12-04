@@ -5,17 +5,18 @@ import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+import {decimalGB} from '../lib/v2-format';
 import {Button,Input,QueryState} from './ui/primitives';
 
 type Range={from:string;to:string};
 function addDay(date:string,days:number){
  return new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
 }
-function initialRange(zone:string):Range{
+function initialRange(zone:string,days=7):Range{
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
  const field=(k:string)=>parts.find(x=>x.type===k)?.value;
  const day=field('year')+'-'+field('month')+'-'+field('day');
- return {from:addDay(day,-6),to:addDay(day,1)};
+ return {from:addDay(day,1-days),to:addDay(day,1)};
 }
 // Visual proportions use bounded integer arithmetic; the table retains exact values.
 export function dailyBarWidth(value:string|null,max:bigint){
@@ -52,6 +53,9 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{
   return {data,error:null};
  },[device,scope,zone,range.from,range.to,reload],[manualRefreshBucket]);
  const result=query.data;
+ const today=initialRange(zone,1).from;
+ const todayTotals=result?.rows.find(row=>row.day===today)?.totals;
+ const todayBytes=todayTotals?.rx_bytes_exact!=null&&todayTotals?.tx_bytes_exact!=null?String(BigInt(todayTotals.rx_bytes_exact)+BigInt(todayTotals.tx_bytes_exact)):null;
  function apply(next:Range){
   if(!dailyUsageQuerySchema.safeParse({...next,scope,timezone:zone}).success){
    setError('Select 1–31 valid calendar days, with the end date exclusive.');return;
@@ -64,12 +68,13 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{
   <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();apply(draft);}}>
    <label>Daily history start <Input type="date" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
    <label>Daily history end (exclusive) <Input type="date" required value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
-   <div role="group" aria-label="Daily history actions"><Button type="submit">Apply daily range</Button><Button onClick={()=>apply(initialRange(zone))}>Last seven calendar days</Button></div>
+   <div role="group" aria-label="Daily history actions"><Button type="submit">Apply daily range</Button><Button onClick={()=>apply(initialRange(zone,1))}>Today</Button><Button onClick={()=>apply(initialRange(zone))}>Last seven calendar days</Button><Button onClick={()=>apply(initialRange(zone,30))}>Last 30 calendar days</Button></div>
   </form>
   {error&&<p role="alert">{error}</p>}
   <QueryState {...query} error={query.error||query.refreshError} refreshError={undefined}>
    {result&&<>
     <p className="small muted">Loaded {result.from} to {result.to} · calculated {when(result.computed_at)}. Coverage is a lower bound, not verified uptime.</p>
+    {result.rows.some(row=>row.day===today)&&<section className="monitor-today" aria-label="Today recorded usage"><span>Today · {today}</span><strong>{decimalGB(todayBytes)}</strong><p className="small muted">Recorded download + upload only; day is in progress and may have gaps.</p></section>}
     <DailyBars rows={result.rows}/>
     <div className="table-wrap" role="region" aria-label="Daily usage table scroll area" tabIndex={0} style={{overflowX:'auto'}}>
      <table><caption>Retained daily usage by local calendar date</caption><thead><tr><th scope="col">Date</th><th scope="col">Download</th><th scope="col">Upload</th><th scope="col">Possible additional Rx / Tx</th><th scope="col">Reported elapsed coverage (Rx / Tx)</th></tr></thead>
