@@ -1,0 +1,51 @@
+# V2 product implementation and qualification
+
+Implementation: C01-V2-UIUX-REDESIGN-72, PR #34 (draft). Integration baseline fca717c022c0009d048484a2343ca88a76df2441. Qualified dashboard/LuCI source 1a71f5519352ee64c88d6e03367c6cca51f44366. No backend schema, native agent, dependency, credential, hosted environment or router changes.
+
+## Implemented product surfaces
+
+| Surface | Implementation |
+|---|---|
+| Home | Independent probe, receipt and maintenance states; measured rates, available memory and pressure; single current-cycle billing preview; explicit five-incident read. |
+| Network | Internet/probe/traffic, Wi-Fi, SQM, interface/service subsections; selected bounded detail; Wi-Fi link rate vs PHY distinction; scoped troubleshooting presets. |
+| Usage | Period/current billing cycle, daily dates bounded to today, separately selected archive; exact arithmetic and coverage retained. |
+| System | Available managed RAM/pressure; service cgroup, process-group and individual-task views; kernel, filesystem, firmware, inventory and selected history. |
+| Activity | Separate incident, log and diagnostic lanes; incident category/state filters, retained time context and scoped returns. |
+| Explore | Single history and explicit 2–3 metric rollup comparison, common cursor/viewport, pagination and missing data disclosure, export, boot and selected detail histories. |
+| Settings | Connection, display, alert rules/notifications, data/privacy; guarded original operations; focused reporting evidence. |
+| LuCI | Status, Connection, Collection & privacy, Support; native forms, local access, existing save/reset and RPC semantics. |
+
+Legacy hashes intentionally retain compatible views, rather than silently changing the meaning of existing bookmarks. Detail components still reuse shared validated collector renderers. These are deliberate compatibility choices, not claims of complete component extraction.
+
+## Verified local and remote evidence
+
+- TypeScript and production-profile builds passed.
+- Dashboard unit tests: 203/203, 33 test files.
+- Browser suite: desktop 3/3 plus mobile/tablet/320px 9/9, all production-profile at qualified source above. Includes actual new navigation, one overview + one billing preview, incident opt-in, overview sharing across live domains, synchronized viewport/cursor without reads, adding a third track with one additional read. Existing safety and historical oracles retained.
+- LuCI native health/presets/legacy browser fixtures: all three viewports passed. The older fixture previously failed on renamed navigation labels; corrected selectors without deleting behavioral assertions.
+- Exact source GitHub CI run 47359783555: required repository checks passed, including application, desktop/mobile, historical dashboard/database, native core/runtime, postgres, router management/lifecycle/remaining and LuCI.
+- Actual synthetic render screenshots and detailed test logs: private local reviews/native-team/agent-07/uiux-72/product-refined/ and sibling product-refined logs. Mobile Home dark screenshot inspected: three health categories and first vital pair fit initial 390px screen.
+- Earlier expanded browser run hit duplicate incident category option text in the legacy view; corrected scope, reran all four viewports. Chart selections now track observation identity, not row position.
+
+## Performance comparison
+
+Matched local production builds; fixture only, no provider or hardware measurements. Same pinned shared dependencies, baseline above. Equivalent retained Overview/History benchmark uses explicit hashes on both builds; benchmark script updated for renamed navigation. Three alternating pairs, 360-row chart, 90 metric switches per variant. Not a measurement of new Home LCP/CLS or real-world INP.
+
+| Metric | Baseline | Candidate |
+|---|---:|---:|
+| Initial JS gzip closure (bytes) | 199033 | 206288 |
+| Overview + history JS gzip (bytes) | 209695 | 218291 |
+| All JS gzip (bytes) | 269686 | 284843 |
+| Login to visible CPU, median ms | 834.44 | 832.45 |
+| Open historical chart, median ms | 807.36 | 806.62 |
+| Local metric switch, median ms | 17.05 | 18.76 |
+| Local metric switch, p95 ms | 21.31 | 23.36 |
+| Ten visible minutes live/inventory reads | 10/1 | 10/1 |
+
+Initial compressed JS +3.65% meets +5% target. Total JS +5.62% includes lazy new views. All measured response counts and fixture JSON/gzip bytes identical in matched legacy workload. Metric switching modestly slower but well below 200ms local interaction target. The product Home explicitly budgets a billing preview and optional incidents; do not conflate it with the retained-view workload. Raw benchmark evidence in product-refined-bundle-viewer.json.
+
+## Remaining qualification / limits
+
+Main product journeys are implemented and regression-tested, but the full normative design acceptance checklist is not certified complete. In particular the benchmark above is three matched pairs rather than five and uses equivalent legacy views; dedicated default-Home cold/warm throttled LCP/CLS, CSS/LuCI resource budgets, exhaustive matched before/after screenshots of every subsection and state, twelve individually timed journeys, manual screen-reader/200% zoom walkthrough, and all reviewer findings on the final documentation/benchmark head remain outstanding. Some product detail views intentionally use existing validated technical tables instead of a complete component-level extraction. No real owner usability study, hosted cost observation, or physical router resource measurement was performed. Whole-client WAN attribution, exact driver memory ownership, unavailable external autorate telemetry and unobserved outage duration remain data-contract limitations; no invented values.
+
+Do not merge or deploy without owner approval. This record distinguishes tested implementation from outstanding qualification.

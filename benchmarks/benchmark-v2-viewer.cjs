@@ -82,7 +82,8 @@ async function run(browser,root){
   });
   await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
   await page.clock.install({time:stamp});
-  await page.goto(url);
+  // Keep the identical legacy Overview workload on both builds. Product Home has a different read budget.
+  await page.goto(url+'/#v2/Overview');
   await page.getByLabel('Email address').fill('fixture@example.test');
   await page.getByLabel('Password',{exact:true}).fill('fixture-password');
   const login=performance.now();
@@ -90,7 +91,7 @@ async function run(browser,root){
   await page.getByText('26%',{exact:true}).waitFor();
   const overview_ms=performance.now()-login,initialFiles=[...files.keys()];
   const chartStart=performance.now();
-  await page.getByRole('button',{name:'History',exact:true}).click();
+  await page.evaluate(()=>{location.hash='#v2/History';});
   await page.getByRole('img',{name:'Historical % scatter chart'}).waitFor();
   await page.getByText('360 records on this page',{exact:false}).waitFor();
   const chart_ms=performance.now()-chartStart,chartFiles=[...files.keys()];
@@ -105,7 +106,7 @@ async function run(browser,root){
   assert.equal(readCount('raw'),before,'chart metric changes must not fetch');
   await page.getByLabel('Resolution').selectOption('hour');
   await page.getByText('48 records on this page',{exact:false}).waitFor();
-  await page.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.evaluate(()=>{location.hash='#v2/Overview';});
   await page.getByText('26%',{exact:true}).waitFor();
   const beforePoll={devices:readCount('devices'),live:readCount('live')};
   for(let i=0;i<10;i++){
@@ -152,7 +153,7 @@ async function run(browser,root){
    }
    if(current){for(const x of [...pairs.baseline,...pairs.candidate]){assert.equal(x.overview_api.legacy,0);assert.ok(x.overview_api.current>=12);assert.ok(x.ten_visible_minutes.devices<=1);}}
    else {for(const x of pairs.baseline)assert.equal(x.ten_visible_minutes.devices,10);for(const x of pairs.candidate)assert.ok(x.ten_visible_minutes.devices<=1);}
-   console.log(JSON.stringify({baseline:summary(pairs.baseline),candidate:summary(pairs.candidate),pairs,scope:(current?'Current native owner overview on both sides; ':'Historical V2 comparison; ')+'production localhost, three matched alternating runs of synthetic 360-row history; body bytes only; no hosted or real-router evidence'}));
+   console.log(JSON.stringify({baseline:summary(pairs.baseline),candidate:summary(pairs.candidate),pairs,scope:(current?'Current native owner overview on both sides; ':'Historical V2 comparison; ')+'production localhost, equivalent retained Overview/History routes (not default product Home), three matched alternating runs of synthetic 360-row history; body bytes only; no hosted or real-router evidence'}));
   }
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});
