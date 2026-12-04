@@ -202,7 +202,7 @@ Recent activity [load / summary] [Activity >]
 Home | Network | Usage | System | Activity
 ```
 
-No full collector inventory, charts, raw IDs or four duplicate action buttons on Home. Connectivity summary only IPv4, label explicitly; unavailable probe = cannot establish connectivity. Fresh current valid results may use green, cached/stale cannot. Never headline “all healthy” from missing observations. Temperature display neutral unless a retained valid configured incident exists. RAM available amount is MemAvailable converted KiB->MiB; total Linux-managed memory in secondary label, no fake hardware total. Use actual interval Mbps; if missing show rate unknown and exact bytes on disclosure. If prior producer, disabled or clock uncertain show retained status in text. 
+No full collector inventory, charts, raw IDs or four duplicate action buttons on Home. Connectivity summary only IPv4, label explicitly; unavailable probe = cannot establish connectivity. Fresh current valid results may use green, cached/stale cannot. Never headline “all healthy” from missing observations. Temperature display neutral unless a retained valid configured incident exists. RAM available amount is MemAvailable converted KiB->MiB; total Linux-managed memory in secondary label, no fake hardware total. Use actual interval Mbps; if missing show rate unknown and exact bytes on disclosure. If prior producer, disabled or clock uncertain show retained status in text.
 Billing/incident previews: initial independent bounded reads after main overview; billing uses existing monthly endpoint with saved mode/combined scope, incidents use existing authenticated projection capped at 3–5 relevant rows; show explicit snapshot and coverage. No extra recurring timers; refresh manually or on deliberate reentry, bounded cache, do not reuse after owner/device/erase/revoke boundary. If preview budget not met, use explicit Load buttons and honest not-loaded state. If no device, replace all with connection onboarding. If cloud offline, safe cached last accepted data only for same active session; never show expired scope or unauthenticated persisted telemetry. Local LuCI link is optional user-configured address, not guessed or automatically contacted.
 
 ### Network — distinguish ISP/router/Wi-Fi evidence
@@ -220,7 +220,7 @@ Download [Mbps] Upload [Mbps]        [scope: combined / reported uplink]
 ```
 Mobile: default probe list in stacked rows with primary result/latency; throughput pair; scope select; context links. Subsection navigation horizontal wrap or native select with accessible labels, not horizontal page overflow. Show no presumed default WAN health if link detail unavailable.
 
-Internet & traffic uses shared overview and fetches connectivity detail on opening only, optionally traffic detail if scope chosen; do not fetch all stream details at once. Each probe has Available/Unreachable/Unknown plus observation time. Show loss only with verified packet counts, spread named two-probe spread rather than standardized jitter. Gateway reachability is not public reachability. Traffic current uses actual measured interval, separate directional values; no speed/capacity claims or fake LAN data. Show counter reset/gap as unknown. Interface rates only derived from exact deltas and validated interval. Scope selection never mutates billing policy. Explore slow Internet preset starts with traffic + connectivity and optional SQM or CPU, fixed window, clear limitations. 
+Internet & traffic uses shared overview and fetches connectivity detail on opening only, optionally traffic detail if scope chosen; do not fetch all stream details at once. Each probe has Available/Unreachable/Unknown plus observation time. Show loss only with verified packet counts, spread named two-probe spread rather than standardized jitter. Gateway reachability is not public reachability. Traffic current uses actual measured interval, separate directional values; no speed/capacity claims or fake LAN data. Show counter reset/gap as unknown. Interface rates only derived from exact deltas and validated interval. Scope selection never mutates billing policy. Explore slow Internet preset starts with traffic + connectivity and optional SQM or CPU, fixed window, clear limitations.
 Wi-Fi: primary table of last observed stations with friendly name or salted identifier, radio/band, signal, association duration, interval link Rx/Tx if valid; explicit snapshot/coverage banner. Sort by strongest/weakest signal or comparable interval traffic, unknown last; show all reported radio rows and omitted counts; association snapshot not current complete device presence. Mobile rows two-line name and signal, disclose PHY, counters, retries and interval; no always-visible wide table. Client names owner API, do not send MAC/IP; can edit here or Settings, pending revision safeguards. Radio detail has frequency/width, interval busy share, survey/noise, station count and completeness. Separate PHY rate and observed link traffic. No per-client Internet ranking; show an explanatory empty feature note only where user seeks it.
 Traffic management: start with reported qdiscs by interface/handle/attachment; configured SQM rates from current_structure, active bandwidth and capacity estimate only if actual observed, queue delay/backlog/drops/ECN and supported mode. Use label "Traffic management" not vendor-specific autorate screen. Show CAKE/fq_codel and kernel autorate_ingress as observed, no external controller state unless future contract. Per-tin table and selected queue comparison available, preserve selected identity/boot. No forced tuning/control actions. Counters cumulative; delta only if comparable windows exist.
 Interfaces & services: routing status, up/pending/available, default routes, carrier/speed/duplex, error counts, WireGuard peer aggregate, conntrack capacity/offload flags, service checks including optional aggregate AdGuard. No offload effectiveness inference or raw addresses. Cross-link System/Tasks. Inventory only if selected.
@@ -454,3 +454,197 @@ Owner: Home gives evidence quickly, billing directly visible; reject extra colle
 
 Actual user feedback, final full manual visual audit, complete screen-reader testing, current CI fixes, runtime measurements and physical/hosted acceptance remain outstanding; this is an implementation-ready specification, not completed UI. Repeated prior WSL restarts interrupted browser work; preserve logs, use sequential fixtures and GitHub CI rather than assuming local stability. Existing exact latest head browser checks failed; inspect/fix before marking ready. Existing historical docs contain V1 and older V2 checkpoints; selected source takes precedence. Preview read cost and retention-limited aligned comparison are explicit tradeoffs. No actual data migration, deployment, production interaction, release or router operation authorized here. Backend additions require existing ownership coordination, not new approval for ordinary frontend work. Do not declare “best possible” or full journey usability until implementation and owner review.
 
+
+## Appendix A. Independent phone wireframes and interaction decisions
+
+These are 390px portrait content-order wireframes; 320px uses the same single-column hierarchy with wrapped labels and no page overflow. Bracketed values are contract-backed placeholders, never invented values. Common top header contains router identity, current environment and a labeled menu. Persistent bottom navigation, if used, reserves safe-area and content padding and is disabled where it would obscure a confirmation; otherwise it remains normal-flow. Desktop side rail does not simply shrink into a narrow table.
+
+### Network: Internet & traffic
+
+```text
+Network                       [menu]
+[Internet & traffic v]       Observed [time]
+Internet checks
+IPv4        [result] [latency]
+IPv6        [result] [latency]
+Gateway     [result]
+DNS         [result / timing]
+[Evidence details v]
+Download [Mbps]   Upload [Mbps]
+[Reported scope v] [interval / age]
+[Investigate slow internet]
+Wi-Fi >   Traffic management >   Interfaces >
+Home | Network | Usage | System | Activity
+```
+
+The user sees reachability, speed and next action before advanced link details. Switching subsection is not another history fetch. The full probe evidence is one bounded detail query; no live station table is fetched until Wi-Fi is opened.
+
+### Network: Wi-Fi and traffic management
+
+```text
+Wi-Fi                        [section v]
+Last station snapshot [time / coverage]
+[Search names] [Sort: signal v]
+[Name]        [signal] [band]
+              [link rate if observed] [details]
+[Name]        [unknown] [details]
+[Radio details v]
+[Not a complete WAN-consumer inventory]
+Traffic management >
+```
+
+```text
+Traffic management           [section v]
+[Qdisc/interface selector]
+Active [reported rate/mode]
+Configured [rate if reported]
+Observed throughput [link or value if available]
+Queue delay [avg / peak]     Backlog [value]
+[Tins v] [Counters v]
+[Compare queue history]
+```
+
+A station interval-rate sort must include its direction, common accounting basis, and missing/omitted rows; do not rank absent Ethernet devices. SQM selected queue identity remains explicit.
+
+### Usage
+
+```text
+Usage                         [menu]
+[Billing cycle | Calendar month]
+[scope v]
+[<] [start – exclusive end] [>]
+Known recorded [GB]
+Download [GB]     Upload [GB]
+[Known usage / configured quota]
+[Coverage / clock uncertainty]
+[Daily breakdown]
+[Today] [7d] [30d] [Custom]
+[Grouped bars, scroll region if required]
+[Previous period] [Coverage detail v]
+[Billing settings] [Export]
+[Imported archive >]
+Home | Network | Usage | System | Activity
+```
+
+The current total, dates, scope, coverage caveat and optional quota must fit ahead of detailed methodology. Only one active daily range; changing it does not change billing policy.
+
+### System
+
+```text
+System                        [section v]
+Available RAM [MiB] of [Linux total]
+Pressure [PSI state / age]
+[OOM / swap evidence]
+CPU [overall %]    Temp [°C]
+[Per-core detail v] [History >]
+[Tasks & services >]
+[Kernel & hardware >] [Firmware >]
+
+Tasks & services:
+[Service cgroup | Process groups | Tasks]
+[Search] [Sort v] [accounting basis]
+[Name] [memory] [coverage] [expand]
+[Name] [memory] [coverage] [expand]
+[Member details / dependency metadata]
+[Selected service history]
+```
+
+No hard-to-read compressed desktop process table; each collapsed row has a useful summary and expands without fetching unrelated history. A scoped table view remains available for exact columns.
+
+### Activity
+
+```text
+Activity
+[Incidents | Logs | Diagnostics]
+[Open / recent / resolved v]
+[time] [category] [state]
+[evidence / quality] [Investigate]
+[time] [category] [state] [Details]
+[Retention / latest bounded results]
+[Rules & notifications >]
+
+Logs:
+[range] [Search message]
+[Severity/service filters v] [Apply]
+[Grouped event rows with exact time]
+[Next records] [Export]
+```
+
+An incident click opens a dedicated detail/return context; it does not acknowledge the event or claim a cause. Diagnostics tab keeps request and result status in the same accessible flow.
+
+### Explore
+
+```text
+Explore                  Frozen [time]
+[Scenario v] [Range v] [Apply]
+[Track 1: metric / actual tier / coverage]
+[Plot, fixed x range, accessible inspector]
+[Track 2: metric / actual tier / coverage]
+[Plot, same requested range]
+[+ Add track (max 3)]
+[Inspect selected instant / observation list]
+[Events around this time >]
+[Exact active-track records v] [Export]
+```
+
+Mobile does not require simultaneous full-screen charts; stacked tracks share cursor context and each can expand. No hover-only tooltip, no ambiguous auto-follow while inspecting. Back returns to the incident or domain, not an arbitrary default page.
+
+### Settings, reporting and setup
+
+```text
+Settings
+Router & connection >
+Display & account >
+Alert rules & notifications >
+Data & privacy >
+Reporting evidence >
+
+Connection:
+[Selected environment / router identity]
+Existing router [Bind/recover guidance]
+[Rotate credential] [Revoke]
+[Capacity / successor recovery v]
+New router [Add] (secondary)
+
+Reporting:
+[Last receipt / source age]
+[Queue at capture / adaptive / loss]
+[Cloud maintenance]
+[Collection quality / schedules v]
+```
+
+```text
+Connect monitoring
+No registered router / binding unknown
+[Verified environment or blocked explanation]
+Existing router
+[Recover / bind original identity]
+New router
+[Enroll new identity]
+[Why these are different v]
+```
+
+Settings subsections keep pending secure operations and drafts guarded; a shortcut is not permission to navigate away from unconfirmed writes. A session-expired state replaces rather than overlays a prior owner's content.
+
+### LuCI phone
+
+```text
+Nicx monitoring
+[Status] [Connection]
+[Collection & privacy] [Support]
+Service [state]  Binding [state]
+Last verified upload [time / unknown]
+Buffer [allocated / pending if known]
+Protection [effective state]
+[Test saved connection] [Refresh]
+[Open verified dashboard if available]
+
+Connection:
+[Package target / current destination]
+[Existing identity] [Bind / recover]
+[New router] [Enroll]
+[Advanced recovery v]
+[Read-only / disabled requirement]
+```
+
+No hosted telemetry needed to render local state. The native Save & Apply and Reset remain available for staged collection changes; credential actions retain their own existing verification and confirmation.
