@@ -19,6 +19,11 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  });
  render(<V2DailyUsage device={device} scope="usbwan" zone="UTC"/>);
  await screen.findByText('18446744073709551615 B');
+ const firstDay=screen.getByRole('button',{name:/Download\s*18,44,67,44,073\.71 GB/});
+ expect(firstDay).toBeTruthy();
+ fireEvent.click(firstDay!);
+ expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('18,44,67,44,073.71 GB');
+ expect(ownerApi).toHaveBeenCalledTimes(1);
  expect(screen.getAllByText('Not reported').length).toBeGreaterThan(0);
  expect(dailyCoverage('99999','100000')).toBe('99.99%');
  fireEvent.change(screen.getByLabelText('Daily history start'),{target:{value:'2026-11-01'}});

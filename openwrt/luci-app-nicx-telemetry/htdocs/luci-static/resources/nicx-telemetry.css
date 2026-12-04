@@ -106,3 +106,9 @@
  .nicx-monitor .nicx-health{padding:.75rem}
  .nicx-monitor .nicx-status-cell dd{font-size:1rem}
 }
+
+@media(max-width:600px){
+ .nicx-monitor .nicx-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem}
+ .nicx-monitor .nicx-nav button{min-width:0;white-space:normal}
+ .nicx-monitor .nicx-status-actions .nicx-toolbar .nicx-action{border:0;padding:0}
+}

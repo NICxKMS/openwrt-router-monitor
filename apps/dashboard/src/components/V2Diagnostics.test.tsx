@@ -83,3 +83,13 @@ it('requests the fixed package diagnostic explicitly and retries the identical j
  expect(sent[0]).toMatchObject({kind:'packages'});
  expect(sent[1]).toEqual(sent[0]);
 });
+
+it('does not treat a different returned job identity as confirmation',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(_url,body,method)=>method==='POST'?{...job,kind:(body as {kind:string}).kind}:{requests:[]});
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const submit=await screen.findByRole('button',{name:'Request snapshot'});
+ await waitFor(()=>expect((submit as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(submit);
+ await screen.findByText(/Request identity was not confirmed/);
+ expect(screen.getByRole('button',{name:'Retry same request'})).toBeTruthy();
+});

@@ -5,7 +5,7 @@ import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
-import {decimalGB} from '../lib/v2-format';
+import {decimalGB,readableBytes} from '../lib/v2-format';
 import {Button,Input,QueryState} from './ui/primitives';
 
 type Range={from:string;to:string};
@@ -23,13 +23,13 @@ export function dailyBarWidth(value:string|null,max:bigint){
  if(value===null||max<=0n)return null;
  return Number(BigInt(value)*10000n/max)/100;
 }
-function DailyBars({rows}:{rows:readonly {day:string;totals:{rx_bytes_exact:string|null;tx_bytes_exact:string|null}|null}[]}){
+function DailyBars({rows,selected,onSelect}:{rows:readonly {day:string;totals:{rx_bytes_exact:string|null;tx_bytes_exact:string|null}|null}[];selected:string;onSelect:(day:string)=>void}){
  const max=rows.reduce((n,row)=>{for(const v of [row.totals?.rx_bytes_exact,row.totals?.tx_bytes_exact])if(v!=null&&BigInt(v)>n)n=BigInt(v);return n;},0n);
  if(!rows.some(row=>row.totals?.rx_bytes_exact!=null||row.totals?.tx_bytes_exact!=null))return <p>No attributed daily traffic to plot.</p>;
  return <figure className="monitor-daily-chart">
   <figcaption>Daily attributed traffic <span className="small muted"> · common byte scale; gaps mean not reported</span></figcaption>
   <div className="monitor-chart-legend"><span>Download</span><span>Upload</span></div>
-  <div className="monitor-daily-rows" aria-hidden="true">{rows.map(row=><div key={row.day} className="monitor-daily-row"><span>{row.day.slice(5)}</span><div className="monitor-daily-tracks">{(['rx_bytes_exact','tx_bytes_exact'] as const).map((key,i)=>{const value=row.totals?.[key]??null,width=dailyBarWidth(value,max);return <div key={key} className="monitor-daily-track" data-direction={i===0?'rx':'tx'} data-missing={value===null||undefined} title={value===null?'Not reported':value+' B'}>{value===null?<span>Not reported</span>:<span className="monitor-daily-bar" style={{width:(width??0)+'%'}}/>}{value==='0'&&<span>0 B</span>}</div>;})}</div></div>)}</div>
+  <div className="monitor-daily-rows">{rows.map(row=><button type="button" key={row.day} className="monitor-daily-row product-daily-row" aria-pressed={selected===row.day} onClick={()=>onSelect(row.day)}><span>{row.day.slice(5)}<span className="sr-only"> ({row.day})</span></span><span className="monitor-daily-tracks" aria-hidden="true">{(['rx_bytes_exact','tx_bytes_exact'] as const).map((key,i)=>{const value=row.totals?.[key]??null,width=dailyBarWidth(value,max);return <span key={key} className="monitor-daily-track" data-direction={i===0?'rx':'tx'} data-missing={value===null||undefined} title={value===null?'Not reported':value+' B'}>{value!==null&&<span className="monitor-daily-bar" style={{width:(width??0)+'%'}}/>}</span>;})}</span><span className="product-daily-values"><span><span className="sr-only">Download </span>{readableBytes(row.totals?.rx_bytes_exact??null)}</span><span><span className="sr-only">Upload </span>{readableBytes(row.totals?.tx_bytes_exact??null)}</span></span></button>)}</div>
   <p className="small muted">Exact bytes and coverage are listed in the following table; possible additional bytes are excluded.</p>
  </figure>;
 }
@@ -49,7 +49,7 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
   return dailyUsageQuerySchema.safeParse({...next,scope,timezone:zone}).success?next:initialRange(zone);
  });
  const [draft,setDraft]=useState(range),[error,setError]=useState(''),[exportError,setExportError]=useState('');
- const [reload,setReload]=useState(0);
+ const [reload,setReload]=useState(0),[selectedDay,setSelectedDay]=useState('');
  const query=useQuery(async signal=>{
   const args={...range,timezone:zone,scope};
   const data=dailyUsageHistorySchema.parse(await ownerApi('/api/v2/devices/'+device+'/daily-usage?'+new URLSearchParams(args),undefined,'GET',signal));
@@ -59,13 +59,14 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
  },[device,scope,zone,range.from,range.to,reload],[manualRefreshBucket]);
  const result=query.data;
  const today=initialRange(zone,1).from;
+ const inspected=result?.rows.find(row=>row.day===selectedDay)??result?.rows.at(-1);
  const todayTotals=result?.rows.find(row=>row.day===today)?.totals;
  const todayBytes=todayTotals?.rx_bytes_exact!=null&&todayTotals?.tx_bytes_exact!=null?String(BigInt(todayTotals.rx_bytes_exact)+BigInt(todayTotals.tx_bytes_exact)):null;
  function apply(next:Range){
   if(!dailyUsageQuerySchema.safeParse({...next,scope,timezone:zone}).success){
    setError('Select 1–31 valid calendar days, with the end date exclusive.');return;
   }
-  setError('');setExportError('');setDraft(next);setRange(next);setReload(v=>v+1);
+  setError('');setExportError('');setSelectedDay('');setDraft(next);setRange(next);setReload(v=>v+1);
  }
  return <section className="stack" aria-label="Daily usage history">
   <h3>Daily usage history</h3>
@@ -81,7 +82,8 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
    {result&&<>
     <p className="small muted">Loaded {result.from} to {result.to} · calculated {when(result.computed_at)}. Coverage is a lower bound, not verified uptime.</p>
     {result.rows.some(row=>row.day===today)&&<section className="monitor-today" aria-label="Today recorded usage"><span>Today · {today}</span><strong>{decimalGB(todayBytes)}</strong><p className="small muted">Recorded download + upload only; day is in progress and may have gaps.</p></section>}
-    <DailyBars rows={result.rows}/>
+    <DailyBars rows={result.rows} selected={inspected?.day??''} onSelect={setSelectedDay}/>
+    {inspected&&<section className="product-day-inspector" aria-label="Selected daily usage"><h4>{inspected.day}</h4>{inspected.totals?<><div className="product-billing-split"><div><span>Download</span><strong>{readableBytes(inspected.totals.rx_bytes_exact)}</strong><span className="small muted">{dailyCoverage(inspected.totals.wall_coverage.rx_observed_wall_ms,inspected.totals.wall_coverage.elapsed_ms)} elapsed coverage</span></div><div><span>Upload</span><strong>{readableBytes(inspected.totals.tx_bytes_exact)}</strong><span className="small muted">{dailyCoverage(inspected.totals.wall_coverage.tx_observed_wall_ms,inspected.totals.wall_coverage.elapsed_ms)} elapsed coverage</span></div></div><p className="small muted">Exact bytes and possible additional usage are in the table below.</p></>:<p>No elapsed local calendar day (timezone transition).</p>}</section>}
     <div className="table-wrap" role="region" aria-label="Daily usage table scroll area" tabIndex={0} style={{overflowX:'auto'}}>
      <table><caption>Retained daily usage by local calendar date</caption><thead><tr><th scope="col">Date</th><th scope="col">Download</th><th scope="col">Upload</th><th scope="col">Possible additional Rx / Tx</th><th scope="col">Reported elapsed coverage (Rx / Tx)</th></tr></thead>
       <tbody>{result.rows.map(r=><tr key={r.day}><th scope="row">{r.day}</th>{r.totals?<><td>{bytes(r.totals.rx_bytes_exact)}</td><td>{bytes(r.totals.tx_bytes_exact)}</td><td>{bytes(r.totals.rx_possible_additional)} / {bytes(r.totals.tx_possible_additional)}</td><td>{dailyCoverage(r.totals.wall_coverage.rx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)} / {dailyCoverage(r.totals.wall_coverage.tx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)}{r.totals.wall_coverage.retention_limited?' · retention limited':''}{r.totals.wall_coverage.rx_fragment_limit||r.totals.wall_coverage.tx_fragment_limit?' · fragmented coverage':''}</td></>:<td colSpan={4}>No elapsed local calendar day (timezone transition)</td>}</tr>)}</tbody></table>

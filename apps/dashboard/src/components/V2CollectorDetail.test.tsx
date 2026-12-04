@@ -226,3 +226,14 @@ it('filters and ranks the bounded CPU task subset without changing coverage',()=
  expect(rows()).toHaveLength(1);expect(rows()[0].textContent).toContain('dnsmasq');
  expect(screen.getByText(/3 of 4 scanned tasks comparable/)).toBeTruthy();
 });
+
+it('retains filter reset when a compact Wi-Fi table shrinks',()=>{
+ const radio=(name:string)=>({name,stations_available:true,stations:0,clients:[],survey:{}});
+ const detail=(names:string[])=>({wifi:{available:true,radios:names.map(radio)},wifi_uptime_s:10});
+ const {rerender}=render(<V2CollectorDetail stream="wifi" detail={detail(['wlan0','wlan1'])} productMode/>);
+ fireEvent.change(screen.getByLabelText('Search wireless interfaces'),{target:{value:'wlan1'}});
+ rerender(<V2CollectorDetail stream="wifi" detail={detail(['wlan0'])} productMode/>);
+ expect(screen.getByText('No matching reported wireless interfaces.')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Reset wireless interfaces filters'}));
+ expect(screen.getByRole('row',{name:/wlan0/})).toBeTruthy();
+});

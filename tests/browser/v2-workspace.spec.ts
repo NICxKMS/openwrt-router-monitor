@@ -807,7 +807,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  archiveMode='ok';
  await openLegacyView(page,'Diagnostics');
  await page.getByRole('button',{name:'Cancel request'}).click();
- await expect(page.getByText(/System · cancelled/)).toBeVisible();
+ await expect(page.getByRole('region',{name:/^System diagnostic /}).filter({hasText:'Cancelled'})).toBeVisible();
  expect(loaded('V2Diagnostics')).toBe(true);
  await page.getByRole('region',{name:'System diagnostic '+diagComplete}).getByRole('button',{name:'View result',exact:true}).click();
  await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
@@ -1068,6 +1068,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText('Client list incomplete: 1 of 2 stations reported individually.')).toBeVisible();
  await audit(page,'Product Network Wi-Fi');
  await page.getByRole('button',{name:'Traffic management',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Reported queue delay'})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Reported queue snapshot'})).toBeVisible();
+ await page.getByText('Exact queue counters and attachment details',{exact:true}).click();
+ await expect(page.getByRole('table',{name:'Kernel queue disciplines'})).toBeVisible();
+ await page.getByText('Exact queue counters and attachment details',{exact:true}).click();
  await audit(page,'Product Network SQM');
  await page.getByRole('button',{name:'Interfaces & services',exact:true}).click();
  await audit(page,'Product Network interfaces');
@@ -1093,6 +1098,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Daily history',exact:true}).click();
  await expect(page.getByRole('region',{name:'Daily usage history'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Daily usage table scroll area'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Selected daily usage'})).toBeVisible();
  await audit(page,'Product Usage daily');
  await page.getByRole('button',{name:'Imported archive',exact:true}).click();
  await expect(page.getByRole('region',{name:'Imported telemetry archive view'})).toBeVisible();
@@ -1100,10 +1106,16 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await primary.getByRole('button',{name:'Activity',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Incidents',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Threshold rules',exact:true})).toHaveCount(0);
+ await expect(page.getByLabel('Returned incident counts')).toBeVisible();
+ await page.getByLabel('Incident filter').selectOption('unacknowledged');
+ await page.getByLabel('Incident filter').selectOption('all');
  await audit(page,'Product Activity incidents');
  await page.getByRole('button',{name:'Logs & critical events',exact:true}).click();
  await audit(page,'Product Activity logs');
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
+ await expect(page.getByRole('group',{name:'Diagnostic request filter'})).toBeVisible();
+ await page.getByRole('group',{name:'Diagnostic request filter'}).getByRole('button',{name:'Active',exact:true}).click();
+ await page.getByRole('group',{name:'Diagnostic request filter'}).getByRole('button',{name:'All requests',exact:true}).click();
  await audit(page,'Product Activity diagnostics');
  await primary.getByRole('button',{name:'Settings',exact:true}).click();
  await audit(page,'Product Settings connection');
@@ -1127,6 +1139,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Product Settings privacy');
  await page.getByRole('button',{name:'Reporting evidence',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Reporting evidence',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Reporting status summary'})).toBeVisible();
+ await page.getByRole('button',{name:'Needs inspection or unknown',exact:true}).click();
+ await page.getByRole('button',{name:'All reported states',exact:true}).click();
  await audit(page,'Product Reporting evidence');
  await primary.getByRole('button',{name:'Explore',exact:true}).click();
  await page.getByRole('button',{name:'Slow internet',exact:true}).click();

@@ -3,6 +3,7 @@
 import {afterEach,describe,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
 import {V2MonthlyUsage,decimalGB,reportedHours} from './V2MonthlyUsage';
+import {quotaProgress,readableBytes} from '../lib/v2-format';
 import {freezeRelation} from '../lib/v2-cutover';
 import {ownerApi} from '../lib/client';
 import {downloadV2Export} from '../lib/v2-export';
@@ -264,4 +265,14 @@ it('compares recorded periods without treating a missing period as zero or reque
  expect(comparison.textContent).toContain('Previous period—');
  expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(1);
  expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('keeps tiny usage visible and quota arithmetic exact without implying remaining ISP allowance',()=>{
+ expect(readableBytes('1')).toBe('1 B');
+ expect(readableBytes('1000000')).toBe('1 MB');
+ expect(readableBytes(null)).toBe('Not reported');
+ expect(quotaProgress('999999999','1',1)).toEqual({percent:100,remaining:'0',reached:true});
+ expect(quotaProgress('0',null,1)).toBeNull();
+ expect(quotaProgress('999999999','0',1)?.reached).toBe(false);
+ expect(quotaProgress('999999999','0',1)?.percent).toBe(99.99);
 });

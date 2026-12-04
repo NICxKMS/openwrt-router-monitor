@@ -57,3 +57,35 @@ The owner removed the hard UI asset-size budget. Earlier benchmark figures remai
 This pass adds a more differentiated visual hierarchy, native icons, compact mobile actions, independent CPU/RAM gauges, exact billing breakdown, and Home-session observation plots. Session plots use only the existing owner_overview result, retain at most 60 points per metric within the last 30 minutes of confirmed snapshots, clear on device/producer/policy identity change, and do not interpolate or persist. A compact waiting state is shown before a metric has two observations. History deep links retain the selected chart direction; no extra query is issued solely for a chart metric switch. Comparison tracks plot both WAN directions, retain independent contributing counts, and expose exact byte records. Shared chart axes select enough precision to distinguish ticks. Settings theme/timezone controls are functional. LuCI places recovery actions ahead of runtime detail and explicitly displays bounded pending-record count and oldest age alongside (not inferred from) allocated spool.
 
 No new dependencies, schema, native collection, live environment or router changes are required. Acceptance still requires review of exact-head CI, actual owner usability feedback and manual assistive technology testing. Earlier measurements and browser evidence are not claims about the new head until rerun.
+
+## Comprehensive refinement pass (2026-12-04)
+
+The next pass covers every top-level product surface and retains the original
+read, mutation, privacy and accounting contracts. No new dependency or API
+endpoint is required.
+
+| Surface | Refinement and qualification |
+|---|---|
+| Home | Existing session plots and independent health evidence retained; reporting reuses the same health-state presentation. |
+| Network | Compact traffic, interface and queue evidence tables retain exact counters in disclosure; reported CAKE delays are not WAN RTT or inferred autorate state. |
+| System | Service memory is readable in binary units; full counters retained; shrinking live lists preserve the ability to reset filters. |
+| Usage | Daily chart selection is local and keyboard operable, with independent direction coverage; quota progress uses integer accounting and does not claim remaining ISP allowance. |
+| Activity | Incident counts and category/state filters apply to returned records only; technical metadata remains available. Log severity names and diagnostic request states are human-readable. Ambiguous diagnostic retries retain the same job identity. |
+| Explore | Existing synchronized comparison, exact records, time presets and history deep links remain supported. |
+| Settings | Device identity can be copied; recovery guidance is separated from enrollment and destructive operations. Notification status remains independent of delivery availability. |
+| Reporting | Summary distinguishes valid observations, unknowns, disabled policy and attention; filtering is local. Paused, failed, hidden and resumed reads cannot establish fresh status from the retained snapshot. |
+| LuCI | Mobile navigation and local actions use compact responsive layout. The Node management fixture now models appendChild without removing enrollment assertions. |
+
+Validation for this pass: 389/389 repository unit tests in 54 files; TypeScript
+and production-profile build; 11/11 LuCI Python tests; native-health, presets,
+and router-browser LuCI fixtures at desktop/mobile/narrow widths. The dashboard
+browser suite includes all product routes, dark/light axe audits, keyboard
+interactions, exact accounting, local-filter read boundaries, 320px reflow and
+automated enlarged-content checks of retained routes. Exact run results and
+screenshots are in the private local qualification directory.
+
+Real-router and hosted validation, owner usability feedback, manual assistive
+technology testing and complete historical visual/latency benchmarking are
+not certified by synthetic tests. The old hard UI bundle budget remains
+superseded. Preserve collection limits and efficient cloud reads. No merge,
+deployment, or real device operations are authorized by this refinement.

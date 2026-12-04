@@ -12,7 +12,7 @@ import {Button,Card,QueryState} from './ui/primitives';
 type Mode='calendar_month'|'billing_cycle';
 type Totals=UsageTotals;
 
-import {decimalGB} from '../lib/v2-format';
+import {decimalGB,quotaProgress} from '../lib/v2-format';
 import {freezeRelation,freezeRelationText} from '../lib/v2-cutover';
 export {decimalGB} from '../lib/v2-format';
 const exactDescription=(v:string|null)=>v===null?'Unknown':decimalGB(v)+' ('+v+' B exact)';
@@ -130,6 +130,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   return {data,error:null};
  },[deviceId,mode,scope,reference,revision,incident?.start,incident?.end],[refresh,manualRefreshBucket,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope&&query.data.mode===mode?query.data:null;
+ const quota=summary?.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null?quotaProgress(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact,summary.quota_gb):null;
  function chooseScope(next:TrafficScope){
   if(next===scope)return;setIncident(undefined);setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
  }
@@ -175,7 +176,8 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
     {initialDaily&&dailyPanel}
     <Usage value={summary.current}/>
-    {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
+    {periodDaily&&summary.current.wall_coverage&&<div className="product-usage-coverage"><strong>Recorded elapsed-time coverage</strong><span>Download {reportedHours(summary.current.wall_coverage.rx_observed_wall_ms)} · Upload {reportedHours(summary.current.wall_coverage.tx_observed_wall_ms)} of {reportedHours(summary.current.wall_coverage.elapsed_ms)} elapsed</span><p className="small muted">Coverage is a lower bound. See measurement evidence below for uncertain time and retention gaps.</p></div>}
+    {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<section className="product-quota"><div className="product-incident-head"><h3>ISP quota: {summary.quota_gb.toLocaleString()} GB</h3>{quota&&<strong>{quota.percent.toLocaleString(undefined,{maximumFractionDigits:2})}% recorded</strong>}</div>{quota?<><progress max={100} value={Math.min(100,quota.percent)} aria-label="Known usage as a share of quota"/><p>{quota.reached?'Recorded bytes meet or exceed the configured quota.':decimalGB(quota.remaining)+' difference between quota and recorded bytes'}</p><p className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage. This difference is not guaranteed remaining allowance.</p></>:<p>Not enough attributed data to estimate quota usage.</p>}</section>}
     <PeriodComparison current={summary.current} previous={summary.previous}/>
     <p className="small muted">Previous period: {summary.previous_start_date} → {summary.start_date} (end exclusive).</p>
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}

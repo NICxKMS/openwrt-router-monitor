@@ -58,7 +58,7 @@ export default function V2NotificationSettings({id}:{id:string}){
       <p><strong>{status.enabled?'Notification queue enabled':'Notification queue disabled'}</strong></p>
       <p>{status.delivery_available?'Delivery transport available for this owner.':'Delivery unavailable: no V2 delivery transport is available for this device. Opt-in only queues eligible transitions; no messages will be sent.'}</p>
       {status.revoked&&<p>Router credential is revoked. An active credential is required before enabling the queue.</p>}
-      <dl>
+      <dl className="product-notification-grid">
         <dt>Retained transitions</dt><dd>{status.retained} / {status.retained_limit}</dd>
         <dt>Pending or retrying</dt><dd>{status.pending}</dd>
         <dt>Leased</dt><dd>{status.leased}</dd>
