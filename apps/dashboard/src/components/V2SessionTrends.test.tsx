@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
 import {cleanup,render,screen,fireEvent} from '@testing-library/react';
 import {overviewSchema} from '@nicx/shared/v2/overview';
