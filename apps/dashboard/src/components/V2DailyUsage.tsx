@@ -40,9 +40,14 @@ export function dailyCoverage(covered:string,elapsed:string){
  const basis=BigInt(covered)*10000n/denominator;
  return String(basis/100n)+'.'+String(basis%100n).padStart(2,'0')+'%';
 }
-export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{device:string;scope:TrafficScope;zone:string;manualRefreshBucket?:number}){
+export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,initialPeriod}:{device:string;scope:TrafficScope;zone:string;manualRefreshBucket?:number;initialPeriod?:Range}){
  const when=useDisplayTime();
- const [range,setRange]=useState(()=>initialRange(zone));
+ const [range,setRange]=useState(()=>{
+  if(!initialPeriod)return initialRange(zone);
+  const end=initialRange(zone,1).to;
+  const next={from:initialPeriod.from,to:initialPeriod.to<end?initialPeriod.to:end};
+  return dailyUsageQuerySchema.safeParse({...next,scope,timezone:zone}).success?next:initialRange(zone);
+ });
  const [draft,setDraft]=useState(range),[error,setError]=useState(''),[exportError,setExportError]=useState('');
  const [reload,setReload]=useState(0);
  const query=useQuery(async signal=>{
@@ -65,6 +70,7 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{
  return <section className="stack" aria-label="Daily usage history">
   <h3>Daily usage history</h3>
   <p className="small muted">Independent calendar-day view · {zone} · selected {scope} ledger. End date exclusive. Exact attributed bytes only; gaps and ambiguous boundary intervals are not allocated to a day. Never add overlapping ledger totals or possible additional bytes. This snapshot is refreshed only on request.</p>
+  {initialPeriod&&<p className="small muted">Selected billing dates: {initialPeriod.from} → {initialPeriod.to} (exclusive). {range.from===initialPeriod.from&&range.to===initialPeriod.to?'Showing this complete calendar range.':range.from===initialPeriod.from&&range.to<initialPeriod.to?'Showing dates through today only.':'Showing an independent bounded date range; it may differ from the selected billing dates.'}</p>}
   <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();apply(draft);}}>
    <label>Daily history start <Input type="date" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
    <label>Daily history end (exclusive) <Input type="date" required value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>

@@ -1,0 +1,84 @@
+import {useEffect,useMemo,useState} from 'react';
+import {db} from '../lib/client';
+import {useV2Query} from '../lib/query';
+import {useDisplayTime,useDisplayZone} from '../lib/v2-timezone';
+import {resolveHistoryRange,utcInput,type HistoryRange,type ResolutionChoice} from '../lib/v2-history-range';
+import type {HistoryResult,HistoryRow} from '../lib/v2-history-cache';
+import type {ViewIntent} from '../lib/v2-view-intent';
+import {downloadV2Export} from '../lib/v2-export';
+import {actionError} from '../lib/async';
+import {Button,QueryState} from './ui/primitives';
+import V2PlotFrame,{plotScale} from './V2PlotFrame';
+
+const metrics={
+ traffic:{label:'Download bytes per bucket',unit:'B',value:(r:HistoryRow)=>r.rx_bytes==null?null:Number(r.rx_bytes)},
+ connectivity:{label:'Successful IPv4 probe latency',unit:'ms',value:(r:HistoryRow)=>r.mean},
+ cpu:{label:'CPU sample mean',unit:'%',value:(r:HistoryRow)=>r.mean},
+ memory:{label:'Available memory',unit:'KiB',value:(r:HistoryRow)=>r.mean},
+ pressure:{label:'Memory PSI some avg10',unit:'%',value:(r:HistoryRow)=>r.mean},
+ temperature:{label:'Temperature',unit:'°C',value:(r:HistoryRow)=>r.mean},
+ wifi:{label:'Weakest reported radio mean signal',unit:'dBm',value:(r:HistoryRow)=>r.mean},
+ sqm:{label:'Highest reported CAKE tin peak delay',unit:'ms',value:(r:HistoryRow)=>r.mean},
+ conntrack:{label:'Tracked connections',unit:'connections',value:(r:HistoryRow)=>r.mean}
+};
+type Metric=keyof typeof metrics;
+const known=(s:string):s is Metric=>Object.hasOwn(metrics,s);
+const presets=[{label:'Slow internet',tracks:['traffic','connectivity']},{label:'Wi-Fi issue',tracks:['traffic','wifi']},{label:'Queue delay',tracks:['traffic','sqm']},{label:'Memory pressure',tracks:['memory','pressure']}];
+function range24(){const end=Math.floor(Date.now()/60000)*60000;return {from:new Date(end-86400000).toISOString(),to:new Date(end).toISOString()};}
+export function CompareControls({initial,onLoad}:{initial:ViewIntent;onLoad:(v:ViewIntent)=>void}){
+ const [tracks,setTracks]=useState<string[]>(initial.tracks??(initial.scenario?({slow:['traffic','connectivity'],wifi:['traffic','wifi'],sqm:['traffic','sqm'],memory:['memory','pressure']}[initial.scenario]):[initial.stream&&known(initial.stream)?initial.stream:'traffic','connectivity'].filter((v,i,a)=>a.indexOf(v)===i)));
+ const [draft,setDraft]=useState(()=>{const r=initial.range??range24();return {from:r.from.slice(0,16),to:r.to.slice(0,16)};});
+ const [error,setError]=useState('');
+ function submit(){const from=utcInput(draft.from),to=utcInput(draft.to);if(!from||!to||Date.parse(to)>Date.now()||tracks.length<2||tracks.length>3||!resolveHistoryRange({from,to},'auto',new Date(),true)){setError('Choose 2–3 metrics and a valid past UTC range.');return;}setError('');onLoad({page:'Explore',tracks,range:{from,to},tier:'auto'});}
+ return <section className="product-preview" aria-label="Compare historical metrics"><h3>Compare related evidence</h3><p className="small muted">Comparison uses hourly or coarser retained summaries on one requested time range. It is not a simultaneous sample or proof of cause.</p>
+ <div className="product-actions">{presets.map(p=><Button key={p.label} onClick={()=>setTracks(p.tracks)}>{p.label}</Button>)}</div>
+ <div className="product-track-options" role="group" aria-label="Comparison tracks">{Object.entries(metrics).map(([id,m])=><label key={id}><input type="checkbox" checked={tracks.includes(id)} disabled={!tracks.includes(id)&&tracks.length>=3} onChange={e=>setTracks(old=>e.target.checked?[...old,id]:old.filter(x=>x!==id))}/>{m.label}</label>)}</div>
+ <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();submit();}}><label>Comparison start (UTC)<input type="datetime-local" value={draft.from} onChange={e=>setDraft({...draft,from:e.target.value})}/></label><label>Comparison end (UTC)<input type="datetime-local" value={draft.to} onChange={e=>setDraft({...draft,to:e.target.value})}/></label><Button type="submit">Load comparison</Button></form>
+ {error&&<p role="alert">{error}</p>}{initial.scenario&&<Button onClick={()=>onLoad({page:"Explore",stream:tracks[0]??"cpu"})}>Browse one metric instead</Button>}</section>;
+}
+export function comparisonRange(request:HistoryRange,choice:ResolutionChoice,now=new Date()){
+ // A common aggregate tier avoids raw rich-detail N+1 and unequal point precision.
+ const auto=resolveHistoryRange(request,choice,now,true);
+ return auto?.tier==='raw'?resolveHistoryRange(request,'hour',now,true):auto;
+}
+type Resolved=NonNullable<ReturnType<typeof comparisonRange>>;
+function Track({id,stream,actual,cursor,manual,viewport}:{id:string;stream:Metric;actual:Resolved;cursor:number;manual:number;viewport:{start:number;end:number}}){
+ const when=useDisplayTime(),zone=useDisplayZone(),metric=metrics[stream],range=actual.range;
+ const [resume,setResume]=useState(0),[error,setError]=useState('');
+ useEffect(()=>{const f=()=>{if(document.visibilityState==='visible')setResume(x=>x+1);};document.addEventListener('visibilitychange',f);return()=>document.removeEventListener('visibilitychange',f);},[]);
+ const q=useV2Query<HistoryResult>(async signal=>{
+  const r=await db!.schema('monitor_v2').rpc('rollup_history',{p_device:id,p_stream:stream,p_resolution:actual.tier,p_from:range.from,p_to:range.to}).abortSignal(signal);
+  if(r.error)return {data:null,error:r.error};const value=r.data as HistoryResult&{stream?:string;resolution?:string;from?:string;to?:string};
+  if(!value||value.reset_required||!Array.isArray(value.rows)||value.rows.length>2160||value.stream!==undefined&&value.stream!==stream||value.resolution!==undefined&&value.resolution!==actual.tier||value.from!==undefined&&Date.parse(value.from)!==Date.parse(range.from)||value.to!==undefined&&Date.parse(value.to)!==Date.parse(range.to))throw Error('Comparison snapshot unavailable or mismatched; retry this track.');
+  return {data:value,error:null};
+ },[id,stream,actual.tier,range.from,range.to],[manual,resume]);
+ const points=useMemo(()=> (q.data?.rows??[]).flatMap(r=>{const t=Date.parse(r.bucket??''),end=Date.parse(r.bucket_end??''),v=metric.value(r);return Number.isFinite(t)&&Number.isFinite(end)&&end>t&&typeof v==='number'&&Number.isFinite(v)?[{t,end,v,row:r}]:[];}),[q.data,metric]);
+ const from=viewport.start,to=viewport.end;
+ const visible=points.filter(p=>p.t<to&&p.end>from);
+ const lo=visible.length?Math.min(...visible.map(p=>p.v)):0,hi=visible.length?Math.max(...visible.map(p=>p.v)):1;
+ const yMin=lo===hi?lo-1:lo,yMax=lo===hi?hi+1:hi;
+ const {x,y}=plotScale(from,to,yMin,yMax);
+ const tick=new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(to-from<3*86400000?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{year:'numeric'})});
+ const selected=points.find(p=>p.t<=cursor&&p.end>cursor);
+ return <section className="product-preview" aria-label={metric.label+' comparison track'}><h3>{metric.label}</h3><p className="small muted">{actual.tier} buckets · {when(range.from)} → {when(range.to)} (end exclusive)</p>
+ <QueryState {...q}>{q.data&&<>{q.data.range_truncated&&<p className="notice warn">Retention truncated this range. Earliest retained boundary: {when(q.data.retention_floor)}</p>}
+ {visible.length?<V2PlotFrame label={metric.label+' bucket chart'} xMin={from} xMax={to} yMin={yMin} yMax={yMax} xLabel={v=>tick.format(v)} yUnit={metric.unit}>
+ {visible.map(p=><line key={p.t} x1={x(Math.max(p.t,from))} x2={x(Math.min(p.end,to))} y1={y(p.v)} y2={y(p.v)} stroke="var(--chart-primary)" strokeWidth={4}><title>{when(p.t)} to {when(p.end)}: {p.v} {metric.unit}</title></line>)}
+ <line x1={x(cursor)} x2={x(cursor)} y1={16} y2={206} stroke="currentColor" strokeDasharray="4 4"/>
+ </V2PlotFrame>:<p>No numeric retained buckets in this viewport.</p>}
+ <div className="monitor-point-inspector"><strong>{selected?(stream==='traffic'?selected.row.rx_bytes:selected.v.toLocaleString(undefined,{maximumFractionDigits:2}))+' '+metric.unit:'No numeric bucket at selected time'}</strong>{selected&&<p className="small muted">{when(selected.t)} → {when(selected.end)} · {selected.row.count??selected.row.rx_count??'Unknown'} contributing observations/intervals. Full bucket, not instantaneous reading.</p>}</div>
+ <p className="small muted">{points.length} numeric buckets of {q.data.rows?.length??0} returned records. Missing values are not zero; each track is independently read.</p>
+ <details><summary>Exact retained records</summary><div className="table-wrap" role="region" aria-label={metric.label+' records'} tabIndex={0}><table><caption>Returned {actual.tier} buckets</caption><thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col">Value ({metric.unit})</th><th scope="col">Contributing count</th></tr></thead><tbody>{(q.data.rows??[]).map((r,i)=><tr key={i}><td>{when(r.bucket)}</td><td>{when(r.bucket_end)}</td><td>{stream==='traffic'?r.rx_bytes??'—':metric.value(r)??'—'}</td><td>{r.count??r.rx_count??'—'}</td></tr>)}</tbody></table></div></details>
+ <Button disabled={!!q.refreshError||q.refreshing||!q.data.rows?.length} onClick={()=>{try{downloadV2Export({device:id,kind:'comparison-'+stream,timezone:'UTC',metadata:{resolution:actual.tier,range,revision:q.data!.revision,retention_epoch:q.data!.retention_epoch,generation:q.data!.generation??null}},q.data!.rows!,'json');setError('');}catch(e){setError(actionError(e));}}}>Export {metric.label} records</Button>{error&&<p role="alert">{error}</p>}</>}</QueryState></section>;
+}
+export default function V2CompareTracks({id,intent,manual,onLoad,onBack,onEvents}:{id:string;intent:ViewIntent;manual:number;onLoad:(v:ViewIntent)=>void;onBack:()=>void;onEvents:()=>void}){
+ const when=useDisplayTime(),request=intent.range!,actual=comparisonRange(request,intent.tier??'auto'),[cursor,setCursor]=useState(Date.parse(request.from)),[window,setWindow]=useState<{start:number;end:number}|null>(null);
+ if(!actual||!intent.tracks?.every(known))return <p role="alert">Unsupported comparison range or metrics.</p>;
+ const fullStart=Date.parse(actual.range.from),fullEnd=Date.parse(actual.range.to);
+ const start=window?.start??fullStart,end=window?.end??fullEnd,at=Math.max(start,Math.min(end-1,cursor));
+ const width=end-start;
+ function pan(direction:number){const next=Math.max(fullStart,Math.min(fullEnd-width,start+direction*Math.floor(width/2)));setWindow({start:next,end:next+width});}
+ function zoom(){const nextWidth=Math.max(3600000,Math.floor(width/2));const next=Math.max(fullStart,Math.min(fullEnd-nextWidth,at-Math.floor(nextWidth/2)));setWindow({start:next,end:next+nextWidth});}
+ return <div className="stack"><CompareControls initial={intent} onLoad={onLoad}/><section className="product-preview"><h3>Frozen investigation</h3><p>Requested {when(request.from)} → {when(request.to)} (end exclusive)</p><p className="small muted">Full UTC-aligned {actual.tier} buckets: {when(actual.range.from)} → {when(actual.range.to)}. A bucket may extend beyond the requested range; no prorating.</p><div className="product-actions" role="group" aria-label="Shared chart viewport"><Button disabled={width<=3600000} onClick={zoom}>Zoom in</Button><Button disabled={start===fullStart} onClick={()=>pan(-1)}>Earlier</Button><Button disabled={end===fullEnd} onClick={()=>pan(1)}>Later</Button><Button disabled={!window} onClick={()=>setWindow(null)}>Reset zoom</Button></div><p className="small muted">Visible window: {when(start)} → {when(end)}. Zoom and pan operate on loaded buckets only.</p><label>Inspect common time<input type="range" className="monitor-observation-slider" min={start} max={end-1} step={Math.max(1,Math.floor((end-start)/360))} value={at} aria-valuetext={when(at)} onChange={e=>setCursor(e.currentTarget.valueAsNumber)}/></label><p>{when(at)}</p><div className="product-actions"><Button disabled={Date.parse(request.to)-Date.parse(request.from)>7*86400000} onClick={onEvents}>Events around requested range</Button>{Date.parse(request.to)-Date.parse(request.from)>7*86400000&&<span className="small muted">Select a range of seven days or less to inspect raw events.</span>}<Button onClick={onBack}>Single metric history</Button></div></section>
+ {intent.tracks.map(stream=><Track key={stream+':'+actual.range.from+':'+actual.range.to} id={id} stream={stream as Metric} actual={actual} cursor={at} manual={manual} viewport={{start,end}}/>)}</div>;
+}

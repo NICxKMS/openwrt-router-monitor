@@ -108,8 +108,8 @@ function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;s
   </>}</QueryState>
  </section>;
 }
-export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,archiveFrozenAt=null,initialBilling}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number;archiveFrozenAt?:string|null;initialBilling?:QuotaInvestigation}){
- const [mode,setMode]=useState<Mode>(()=>initialBilling?'billing_cycle':initialMode(deviceId));
+export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,archiveFrozenAt=null,initialBilling,initialCycle=false,initialDaily=false,periodDaily=false}:{deviceId:string;refreshBucket:number;manualRefreshBucket?:number;archiveFrozenAt?:string|null;initialBilling?:QuotaInvestigation;initialCycle?:boolean;initialDaily?:boolean;periodDaily?:boolean}){
+ const [mode,setMode]=useState<Mode>(()=>initialBilling||initialCycle?'billing_cycle':initialMode(deviceId));
  const [scope,setScope]=useState<TrafficScope>(initialBilling?.scope??'combined');
  const [reference,setReference]=useState<string|null>(initialBilling?.start??null);
  const [revision,setRevision]=useState<string|null>(initialBilling?.revision??null);
@@ -119,7 +119,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
  const [saving,setSaving]=useState(false);
  const [error,setError]=useState('');
  const [exportError,setExportError]=useState('');
- const [daily,setDaily]=useState(false),[catalogOpen,setCatalogOpen]=useState(false);
+ const [daily,setDaily]=useState(initialDaily),[catalogOpen,setCatalogOpen]=useState(false);
  const query=useQuery(async signal=>{
   const params=new URLSearchParams({mode,scope});
   if(reference)params.set('reference',reference);
@@ -176,9 +176,9 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
     <section className="monitor-band monitor-billing-daily" aria-label="Daily breakdown"><h3>Daily breakdown</h3><p className="small muted">See today's recorded usage and compare individual days without loading extra history until requested.</p>
     <Button aria-expanded={daily} onClick={()=>setDaily(v=>!v)}>{daily?'Hide daily usage':'Show daily usage'}</Button>
-    {daily&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone} device={deviceId} scope={scope} zone={summary.timezone} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
+    {daily&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone+(periodDaily?':'+summary.start_date+':'+summary.end_date:'')} device={deviceId} scope={scope} zone={summary.timezone} initialPeriod={periodDaily?{from:summary.start_date,to:summary.end_date}:undefined} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
     </section>
-    <section className="monitor-band" aria-label="Measurement coverage"><h3>How complete is this measurement?</h3><UsageCoverage value={summary.current}/>
+    <section className="monitor-band" aria-label="Measurement coverage"><h3>How complete is this measurement?</h3>{periodDaily?<details><summary>Measurement coverage and exact accounting</summary><UsageCoverage value={summary.current}/></details>:<UsageCoverage value={summary.current}/>}
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {exactDescription(summary.current.unallocated_all_retained.rx_bytes)}, upload {exactDescription(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
     <p className="small muted">{scope!==summary.policy_scope?'Inherited combined calendar. ':'Independent selected-scope calendar. '}Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
     </section>
