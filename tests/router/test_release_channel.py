@@ -174,6 +174,56 @@ int main(int argc, char **argv) {
                     version, method, saved, saved_device, enabled, requested,
                     requested_device, replacement), expected)
 
+    def test_management_rejects_uncommitted_or_unreadable_uci(self):
+        # Local configuration-only fixture. No network, service or credentials.
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory)
+            for name in ('common.sh', 'channel.sh'):
+                (package/name).write_bytes(HELPER.with_name(name).read_bytes())
+            (package/'version').write_text('2.0.0_beta1-r1\n')
+            (package/'version').chmod(0o644)
+            shell = ([os.environ['NICX_BUSYBOX'], 'ash']
+                     if os.environ.get('NICX_BUSYBOX') else ['sh'])
+            body = r'''
+. "$NICX_LIB/common.sh"
+mode=$1
+uci() {
+    case "$2" in
+        changes)
+            case "$mode" in
+                pending) printf '%s\n' 'fixture.pending=1';;
+                unavailable) return 1;;
+                later)
+                    if [ -e "$NICX_LIB/checked" ];then
+                        printf '%s\n' 'fixture.pending=1'
+                    else
+                        : > "$NICX_LIB/checked"
+                    fi;;
+            esac;;
+        get)
+            case "$3" in
+                *.endpoint) printf '%s\n' 'https://beta.router.nicx.me';;
+                *.device_id) printf '%s\n' '11111111-1111-4111-8111-111111111111';;
+                *.enabled) printf '%s\n' '0';;
+                *) return 1;;
+            esac;;
+        *) return 1;;
+    esac
+}
+channel_rpc_error test https://beta.router.nicx.me 11111111-1111-4111-8111-111111111111 ''
+'''
+            for mode, expected in [('clean', ''),
+                                   ('pending', 'v2_channel_config_pending'),
+                                   ('unavailable', 'v2_channel_config_pending'),
+                                   ('later', 'v2_channel_config_pending')]:
+                with self.subTest(mode=mode):
+                    (package/'checked').unlink(missing_ok=True)
+                    result = subprocess.check_output(
+                        shell + ['-c', body, 'fixture', mode],
+                        env=dict(os.environ, NICX_LIB=str(package)), text=True,
+                        timeout=5)
+                    self.assertEqual(result.strip(), expected)
+
     def test_identity_probe_uses_only_fixed_environment_without_ambient_context(self):
         # The helper is a local recorder, not the actual network executable.
         common = HELPER.with_name('common.sh')

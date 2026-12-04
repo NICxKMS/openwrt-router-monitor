@@ -99,9 +99,12 @@ make_curl_config() {
     [ "${#secret}" -ge 43 ] && [ "${#secret}" -le 128 ] || { unset secret;return 1; }
     printf 'header = "Authorization: Bearer %s"\n' "$secret" > "$1" && chmod 600 "$1"
 }
-# Re-read installed identity and committed endpoint at the request boundary.
-# No credentials, state or configuration are changed by this policy check.
+# Ordinary UCI reads do not see the private transaction save directory,
+# but they can see the default pending delta. Refuse an ambiguous view of
+# the saved configuration rather than treating pending edits as committed.
+# No state or configuration is changed by this policy check.
 channel_rpc_error() {
+    local pending saved saved_device saved_enabled
     if [ ! -r "$LIB/channel.sh" ];then
         printf '%s\n' v2_channel_metadata_unavailable;return
     fi
@@ -109,7 +112,14 @@ channel_rpc_error() {
     if ! channel_read_version "$LIB/version";then
         printf '%s\n' v2_channel_metadata_unavailable;return
     fi
-    channel_request_error "$1" "$(uget endpoint)" "$(uget device_id)" "$(uget enabled)" "$2" "$3" "$4"
+    if ! pending=$(uci -q changes nicx-telemetry 2>/dev/null) || [ -n "$pending" ];then
+        printf '%s\n' v2_channel_config_pending;return
+    fi
+    saved=$(uget endpoint);saved_device=$(uget device_id);saved_enabled=$(uget enabled)
+    if ! pending=$(uci -q changes nicx-telemetry 2>/dev/null) || [ -n "$pending" ];then
+        printf '%s\n' v2_channel_config_pending;return
+    fi
+    channel_request_error "$1" "$saved" "$saved_device" "$saved_enabled" "$2" "$3" "$4"
 }
 # Verify the fixed destination without credentials or inherited environment.
 # The same native helper is used by the daemon's asynchronous identity gate.

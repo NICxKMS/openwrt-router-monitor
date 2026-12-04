@@ -1229,7 +1229,7 @@ cat "$STATE/dropped"
         shell = ([os.environ['NICX_BUSYBOX'], 'ash']
                  if os.environ.get('NICX_BUSYBOX') else ['bash', '--posix'])
         result = subprocess.run(shell + [str(self.rpc_path), 'list'],
-                                env=self.env, text=True, capture_output=True, timeout=5)
+                                env=self.rpc_environment(), text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         methods = json.loads(result.stdout)
         self.assertEqual(set(methods), {'status', 'test', 'restart', 'set_token',
@@ -1714,10 +1714,10 @@ print('200',end='')
         self.assertNotIn('a'*64,(self.state/'args.json').read_text())
         self.assertFalse((self.state/'auth').exists())
 
-    def rpc(self, method, payload):
-        rpc=self.rpc_path
+    def rpc_environment(self):
+        """Return the same package-shaped context for every current RPC invocation."""
         env=self.env.copy()
-        if rpc == ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry':
+        if self.rpc_path == ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry':
             # A private package-shaped fixture with exact current helpers.
             # It is owned by the test process, as installed metadata is
             # owned by root in the production init/rpcd context.
@@ -1735,9 +1735,12 @@ print('200',end='')
                 probe.write_text('#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --environment ] && [ "$2" = beta ] && printf 1\n')
                 probe.chmod(0o755)
             env['NICX_LIB']=str(package)
+        return env
+
+    def rpc(self, method, payload):
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
-        result=subprocess.run(shell+[str(rpc),'call',method],input=json.dumps(payload)+'\n',
-                              env=env,text=True,capture_output=True,timeout=15)
+        result=subprocess.run(shell+[str(self.rpc_path),'call',method],input=json.dumps(payload)+'\n',
+                              env=self.rpc_environment(),text=True,capture_output=True,timeout=15)
         self.assertEqual(result.returncode,0,result.stderr)
         return json.loads(result.stdout)
 
@@ -1752,6 +1755,8 @@ from pathlib import Path
 root=Path(os.environ['NICX_STATE']);args=sys.argv[1:];fault=os.environ.get('NICX_UCI_FAULT')
 config=root/'uci.json'
 settings=json.loads(config.read_text())
+if args==['-q','changes','nicx-telemetry']:
+    sys.exit(0)
 if args[0]=='-q':
     value=settings.get(args[2].rsplit('.',1)[1])
     if value is None:sys.exit(1)
@@ -2129,7 +2134,7 @@ print(json.dumps({'value':settings['device_id']}))
         rpc=ROOT/'openwrt/nicx-telemetry/files/usr/libexec/rpcd/nicx.telemetry'
         shell=([os.environ['NICX_BUSYBOX'],'ash'] if os.environ.get('NICX_BUSYBOX') else ['bash','--posix'])
         proc=subprocess.run(shell+[str(rpc),'call','recover_v2'],input=json.dumps({'replace_device_id':old})+'\n',
-                            env=self.env,text=True,capture_output=True,timeout=15)
+                            env=self.rpc_environment(),text=True,capture_output=True,timeout=15)
         self.assertNotEqual(proc.returncode,0)
         self.env.pop('NICX_UCI_FAULT')
         self.assertEqual(pending.read_bytes(),b'old immutable batch')
@@ -2260,7 +2265,7 @@ print('200',end='')
                 (config/'token').chmod(0o600)
                 (self.state/'service-calls').unlink(missing_ok=True)
                 result=subprocess.run(shell+[str(rpc),'call','bind_v2'],input=json.dumps(binding)+'\n',
-                    env={**self.env,'NICX_UCI_FAULT':fault},text=True,capture_output=True,timeout=15)
+                    env={**self.rpc_environment(),'NICX_UCI_FAULT':fault},text=True,capture_output=True,timeout=15)
                 self.assertEqual(result.returncode,-signal.SIGKILL,result.stderr)
                 self.assertNotIn(candidate,result.stdout+result.stderr)
                 self.assertFalse((self.state/'service-calls').exists())
