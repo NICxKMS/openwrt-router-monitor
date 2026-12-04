@@ -117,6 +117,13 @@ async function main(){
   },{source,initial});
 
   const nav=page.getByRole('navigation',{name:'Monitoring sections'});
+  if(process.env.NICX_SCREENSHOTS){
+   for(const section of ['Overview','Connection','Settings','Diagnostics']){
+    await nav.getByRole('button',{name:section,exact:true}).click();
+    await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-'+name+'-'+section.toLowerCase()+'.png'),fullPage:true});
+   }
+   await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  }
   await nav.getByRole('button',{name:'Settings',exact:true}).click();
   assert.equal(await page.getByLabel('Enrolled protocol',{exact:true}).count(),0);
   const choice=page.getByLabel('Collection preset',{exact:true});

@@ -65,7 +65,7 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   finally{setCancelBusy(null);setRevision(v=>v+1);}
  }
  return <Card title="Diagnostic requests" description="Read-only snapshots. Requires local diagnostics and V2 remote diagnostics opt-in. Requests expire after ten minutes.">
-  <form onSubmit={e=>{e.preventDefault();void submit();}}>
+  <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();void submit();}}>
    <label>Snapshot type <select value={kind} disabled={busy||!!pending} onChange={e=>setKind(e.currentTarget.value as Kind)}>
     {Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
    </select></label>
@@ -76,7 +76,7 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   </form>
   {error&&<p role="alert" className="notice warn">{error}</p>}
   <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
-   {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><section key={r.id} className="stack" aria-label={labels[r.kind]+' diagnostic '+r.id}>
+   {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><section key={r.id} className="monitor-band" aria-label={labels[r.kind]+' diagnostic '+r.id}>
     <div><strong>{labels[r.kind]}</strong> · {r.status} · <time dateTime={r.created_at}>{when(r.created_at)}</time></div>
     {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {when(r.expires_at)} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
     {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}

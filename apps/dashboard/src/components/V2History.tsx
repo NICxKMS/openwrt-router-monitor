@@ -90,7 +90,7 @@ export function stepViewport(view:Viewport,action:'in'|'out'|'left'|'right'|'res
  return {start,end:start+width};
 }
 function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric}){
- const when=useDisplayTime();
+ const when=useDisplayTime(),zone=useDisplayZone();
  const [viewport,setViewport]=useState(fullViewport);
  const all=useMemo(()=>rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v)),[rows,stream,metric]);
  const start=Date.parse(range.from),end=Date.parse(range.to),duration=end-start;
@@ -100,16 +100,22 @@ function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:s
  const definition=rich?.[metric==='secondary'?'secondary':'primary'];
  const unit=definition?.unit??(stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes');
  if(!all.length)return <p>No numeric observations for this page.</p>;
- const actualMax=points.length?Math.max(...points.map(p=>p.v!)):0,actualMin=points.length?Math.min(...points.map(p=>p.v!)):0,width=700,height=210;
+ const actualMax=points.length?Math.max(...points.map(p=>p.v!)):0,actualMin=points.length?Math.min(...points.map(p=>p.v!)):0,width=700,height=250;
  const min=rich?actualMin:Math.min(actualMin,0),max=rich?actualMax:Math.max(actualMax,0);
  const low=rich&&min===max?min-1:min,span=rich&&min===max?2:Math.max(max-min,1);
+ const left=100,right=16,top=12,bottom=38;
+ const x=(t:number)=>left+(t-from)/Math.max(to-from,1)*(width-left-right);
+ const y=(v:number)=>height-bottom-(v-low)/span*(height-top-bottom);
+ const axisNumber=(v:number)=>new Intl.NumberFormat(undefined,{notation:Math.abs(v)>=10000?'compact':'standard',maximumFractionDigits:2}).format(v);
+ const tickFormat=new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(to-from<=3*86400000?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{year:'numeric'})});
  const controls=[['in','Zoom in',viewport.end-viewport.start<=1/16],['out','Zoom out',viewport.start===0&&viewport.end===1],['left','Pan earlier',viewport.start===0],['right','Pan later',viewport.end===1],['reset','Reset chart zoom',viewport.start===0&&viewport.end===1]] as const;
  return <div className="stack"><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
   <div role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>setViewport(v=>stepViewport(v,action))}>{label}</Button>)}</div>
   <p className="small muted" role="status">Chart viewport: {when(from)} → {when(to)} (end exclusive). Zoom and pan change only this plot, not the loaded page, table or export.</p>
-  {points.length?<><svg viewBox={'0 0 '+width+' '+height} style={{width:'100%',maxHeight:'16rem'}} role="img" aria-label={'Historical '+(definition?.label??unit)+' scatter chart'} aria-describedby="v2-chart-summary">
-   {[0,1,2,3,4].map(i=><line key={i} x1="8" x2={width-8} y1={8+i*(height-16)/4} y2={8+i*(height-16)/4} stroke="currentColor" opacity=".12"/>)}
-   {points.map((p,i)=><circle key={i} cx={8+(p.t-from)/Math.max(to-from,1)*(width-16)} cy={height-8-(p.v!-low)/span*(height-16)} r="2.3" fill="var(--chart-primary)"><title>{when(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
+  {points.length?<><svg className="monitor-history-plot" viewBox={'0 0 '+width+' '+height} style={{width:'100%'}} role="img" aria-label={'Historical '+(definition?.label??unit)+' scatter chart'} aria-describedby="v2-chart-summary">
+   {[0,1,2,3,4].map(i=>{const value=low+span*i/4;return <g key={i}><line x1={left} x2={width-right} y1={y(value)} y2={y(value)} stroke="var(--border)"/><text x={left-8} y={y(value)+4} textAnchor="end" fill="var(--muted)" fontSize="13">{axisNumber(value)}</text></g>;})}
+   {[0,.5,1].map((fraction,i)=><text key={i} x={x(from+(to-from)*fraction)} y={height-12} textAnchor={i===0?'start':i===2?'end':'middle'} fill="var(--muted)" fontSize="12">{tickFormat.format(from+(to-from)*fraction)}</text>)}
+   {points.map((p,i)=><circle key={i} cx={x(p.t)} cy={y(p.v!)} r="3" fill="var(--chart-primary)"><title>{when(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
   </svg><p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></>:<p>No numeric observations in this chart viewport. Pan or reset to inspect other loaded points.</p>}</div>;
 }
 function Value({r,stream}:{r:Row;stream:string}){
@@ -221,7 +227,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
  return <Card title={events?'System events':'Historical telemetry'} description={events?'Grouped log messages and critical events. Each page is bound to one committed snapshot.':'Choose a resolution and move across UTC calendar-aligned periods. Overlapping storage tiers are never summed together.'}>
   {!events&&<Button aria-pressed={compareMode} onClick={()=>{setCompareMode(v=>!v);reset();}}>{compareMode?'Browse telemetry history':'Compare firmware boots'}</Button>}
   {!events&&compareMode?<Suspense fallback={<p role="status">Loading firmware comparison…</p>}><V2FirmwareCompare key={id} id={id}/></Suspense>:<>
-  <div className="two-col">
+  <div className="monitor-filter-grid">
    <label>{events?'Event stream':'Metric'} <select aria-label={events?'Event stream':'Metric'} value={stream} onChange={e=>changeStream(e.target.value)}>{(events?['logs','critical']:Object.keys(metricLabels)).map(s=><option key={s} value={s}>{metricLabels[s]??s}</option>)}</select></label>
    {!events&&chartStreams.has(stream)&&<label>Resolution <select aria-label="Resolution" value={choice} onChange={e=>changeResolution(e.target.value as ResolutionChoice)}><option value="auto">Automatic (retention-aware)</option>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>}
    {!events&&(['cpu','memory','traffic'].includes(stream)||!!richMetrics[stream]&&tier!=='raw')&&<label>Chart metric <select value={chartMetric} onChange={e=>setChartMetric(e.target.value as ChartMetric)}>
@@ -237,7 +243,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
    {(events||chartStreams.has(stream))&&<option value="168">Last 7 days</option>}
    {!events&&chartStreams.has(stream)&&<><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="8760">Last 365 days</option></>}
    <option value="custom">Custom UTC range</option></select></label>
-  {rangeMode==='custom'&&<form className="stack" onSubmit={e=>{e.preventDefault();const from=utcInput(draft.from),to=utcInput(draft.to);if(!from||!to){setRangeError('Enter valid UTC start and end times.');return;}applyRange({from,to},events||!chartStreams.has(stream)?'raw':choice,'custom');}}>
+  {rangeMode==='custom'&&<form className="monitor-form-row" onSubmit={e=>{e.preventDefault();const from=utcInput(draft.from),to=utcInput(draft.to);if(!from||!to){setRangeError('Enter valid UTC start and end times.');return;}applyRange({from,to},events||!chartStreams.has(stream)?'raw':choice,'custom');}}>
    <label>Start (UTC) <Input type="datetime-local" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
    <label>End (UTC, exclusive) <Input type="datetime-local" required value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
    <Button type="submit">Apply range</Button>

@@ -17,6 +17,21 @@ function initialRange(zone:string):Range{
  const day=field('year')+'-'+field('month')+'-'+field('day');
  return {from:addDay(day,-6),to:addDay(day,1)};
 }
+// Visual proportions use bounded integer arithmetic; the table retains exact values.
+export function dailyBarWidth(value:string|null,max:bigint){
+ if(value===null||max<=0n)return null;
+ return Number(BigInt(value)*10000n/max)/100;
+}
+function DailyBars({rows}:{rows:readonly {day:string;totals:{rx_bytes_exact:string|null;tx_bytes_exact:string|null}|null}[]}){
+ const max=rows.reduce((n,row)=>{for(const v of [row.totals?.rx_bytes_exact,row.totals?.tx_bytes_exact])if(v!=null&&BigInt(v)>n)n=BigInt(v);return n;},0n);
+ if(!rows.some(row=>row.totals?.rx_bytes_exact!=null||row.totals?.tx_bytes_exact!=null))return <p>No attributed daily traffic to plot.</p>;
+ return <figure className="monitor-daily-chart">
+  <figcaption>Daily attributed traffic <span className="small muted"> · common byte scale; gaps mean not reported</span></figcaption>
+  <div className="monitor-chart-legend"><span>Download</span><span>Upload</span></div>
+  <div className="monitor-daily-rows" aria-hidden="true">{rows.map(row=><div key={row.day} className="monitor-daily-row"><span>{row.day.slice(5)}</span><div className="monitor-daily-tracks">{(['rx_bytes_exact','tx_bytes_exact'] as const).map((key,i)=>{const value=row.totals?.[key]??null,width=dailyBarWidth(value,max);return <div key={key} className="monitor-daily-track" data-direction={i===0?'rx':'tx'} data-missing={value===null||undefined} title={value===null?'Not reported':value+' B'}>{value===null?<span>Not reported</span>:<span className="monitor-daily-bar" style={{width:(width??0)+'%'}}/>}{value==='0'&&<span>0 B</span>}</div>;})}</div></div>)}</div>
+  <p className="small muted">Exact bytes and coverage are listed in the following table; possible additional bytes are excluded.</p>
+ </figure>;
+}
 function bytes(v:string|null){return v===null?'Not reported':v+' B';}
 export function dailyCoverage(covered:string,elapsed:string){
  const denominator=BigInt(elapsed);
@@ -46,7 +61,7 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{
  return <section className="stack" aria-label="Daily usage history">
   <h3>Daily usage history</h3>
   <p className="small muted">Independent calendar-day view · {zone} · selected {scope} ledger. End date exclusive. Exact attributed bytes only; gaps and ambiguous boundary intervals are not allocated to a day. Never add overlapping ledger totals or possible additional bytes. This snapshot is refreshed only on request.</p>
-  <form className="stack" onSubmit={e=>{e.preventDefault();apply(draft);}}>
+  <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();apply(draft);}}>
    <label>Daily history start <Input type="date" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
    <label>Daily history end (exclusive) <Input type="date" required value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
    <div role="group" aria-label="Daily history actions"><Button type="submit">Apply daily range</Button><Button onClick={()=>apply(initialRange(zone))}>Last seven calendar days</Button></div>
@@ -55,7 +70,8 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0}:{
   <QueryState {...query} error={query.error||query.refreshError} refreshError={undefined}>
    {result&&<>
     <p className="small muted">Loaded {result.from} to {result.to} · calculated {when(result.computed_at)}. Coverage is a lower bound, not verified uptime.</p>
-    <div role="region" aria-label="Daily usage table scroll area" tabIndex={0} style={{overflowX:'auto'}}>
+    <DailyBars rows={result.rows}/>
+    <div className="table-wrap" role="region" aria-label="Daily usage table scroll area" tabIndex={0} style={{overflowX:'auto'}}>
      <table><caption>Retained daily usage by local calendar date</caption><thead><tr><th scope="col">Date</th><th scope="col">Download</th><th scope="col">Upload</th><th scope="col">Possible additional Rx / Tx</th><th scope="col">Reported elapsed coverage (Rx / Tx)</th></tr></thead>
       <tbody>{result.rows.map(r=><tr key={r.day}><th scope="row">{r.day}</th>{r.totals?<><td>{bytes(r.totals.rx_bytes_exact)}</td><td>{bytes(r.totals.tx_bytes_exact)}</td><td>{bytes(r.totals.rx_possible_additional)} / {bytes(r.totals.tx_possible_additional)}</td><td>{dailyCoverage(r.totals.wall_coverage.rx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)} / {dailyCoverage(r.totals.wall_coverage.tx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)}{r.totals.wall_coverage.retention_limited?' · retention limited':''}{r.totals.wall_coverage.rx_fragment_limit||r.totals.wall_coverage.tx_fragment_limit?' · fragmented coverage':''}</td></>:<td colSpan={4}>No elapsed local calendar day (timezone transition)</td>}</tr>)}</tbody></table>
     </div>

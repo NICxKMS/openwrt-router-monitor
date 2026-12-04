@@ -4,6 +4,10 @@ import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
 async function auditTheme(page:Page,name:string){
+ if(process.env.NICX_SCREENSHOTS){
+  const file=name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/-$/,'');
+  await page.screenshot({path:process.env.NICX_SCREENSHOTS+'/'+test.info().project.name+'-'+file+'.png',fullPage:true});
+ }
  const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),name+' accessibility').toEqual([]);
  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' horizontal overflow').toBe(true);
@@ -1097,10 +1101,10 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  inventory='one';
  await page.clock.fastForward(61000);
  await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('Polling fixture');
- await expect(page.getByRole('heading',{name:'1%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText('1%',{exact:true})).toBeVisible();
  const before=deviceReads,liveBefore=liveReads;
  await page.clock.fastForward(61000);
- await expect(page.getByRole('heading',{name:(liveBefore+1)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((liveBefore+1)+'%',{exact:true})).toBeVisible();
  expect(deviceReads).toBe(before);
 
  const visible=(next:DocumentVisibilityState)=>page.evaluate(v=>(document as Document&{fixtureVisibility:(s:DocumentVisibilityState)=>void}).fixtureVisibility(v),next);
@@ -1109,7 +1113,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.clock.fastForward(15*60000);
  expect(deviceReads).toBe(hiddenDevices);expect(liveReads).toBe(hiddenLive);
  await visible('visible');
- await expect(page.getByRole('heading',{name:(hiddenLive+1)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((hiddenLive+1)+'%',{exact:true})).toBeVisible();
  await expect.poll(()=>deviceReads).toBe(hiddenDevices+1);
 
  inventory='error';
@@ -1136,15 +1140,15 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  // nearly two minutes. Run the simulated clock through timer deadlines.
  await expect(page.getByRole('heading',{name:'Router live state'})).toBeVisible();
  await expect.poll(()=>liveReads).toBe(resumeLive+1);
- await expect(page.getByRole('heading',{name:(resumeLive+1)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((resumeLive+1)+'%',{exact:true})).toBeVisible();
  expect(liveReads).toBe(resumeLive+1);
  await page.clock.fastForward(30000);
  const manual=liveReads;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
- await expect(page.getByRole('heading',{name:(manual+1)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((manual+1)+'%',{exact:true})).toBeVisible();
  const afterManual=liveReads;
  await page.clock.runFor(61000);
- await expect(page.getByRole('heading',{name:(afterManual+1)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((afterManual+1)+'%',{exact:true})).toBeVisible();
  expect(liveReads).toBe(afterManual+1);
  // Observe the real browser Fetch AbortSignal while the response is held,
  // not just the absence of new requests after hiding or pausing.
@@ -1157,7 +1161,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await expect.poll(aborts).toBe(firstAbort+1);
  release();
  await visible('visible');
- await expect(page.getByRole('heading',{name:(afterManual+3)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((afterManual+3)+'%',{exact:true})).toBeVisible();
  expect(liveReads).toBe(afterManual+3);
  await expect(page.getByText('Could not refresh observations',{exact:true})).toHaveCount(0);
 
@@ -1172,14 +1176,14 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await visible('visible');
  expect(liveReads).toBe(afterManual+4);
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
- await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((afterManual+5)+'%',{exact:true})).toBeVisible();
  expect(liveReads).toBe(afterManual+5);
  await expect(page.getByText(/Auto-refresh paused. Displayed freshness/)).toBeVisible();
  // Cloud read failure must not be mistaken for a new disconnected receipt.
  liveMode='error';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/Cached view; refresh failed. Cloud read degraded/)).toBeVisible();
- await expect(page.getByRole('heading',{name:(afterManual+5)+'%',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((afterManual+5)+'%',{exact:true})).toBeVisible();
  await expect(page.getByText(/Transport disconnected or delayed/)).toHaveCount(0);
  liveMode='disconnected';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();

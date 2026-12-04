@@ -34,6 +34,7 @@ async function run(){
   },{prefix,fixture});
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
   await page.getByText(/spool allocation limit used; pending count not inferred/).waitFor();
+  if(process.env.NICX_SCREENSHOTS)await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-health-'+name+'.png'),fullPage:true});
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).evaluate(el=>el.value),1.5625);
   const summary=page.getByText('Applied native schedules and collector timing',{exact:true});
   await summary.focus();await page.keyboard.press('Enter');

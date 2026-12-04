@@ -87,7 +87,7 @@ function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;s
   <div role="group" aria-label="Uplink catalog navigation"><Button disabled={after===null||q.loading||q.refreshing} onClick={()=>setAfter(null)}>First identities</Button><Button disabled={!usable||!data?.next} onClick={()=>setAfter(data!.next)}>Next identities</Button><Button disabled={q.loading||q.refreshing} onClick={()=>setReload(v=>v+1)}>Refresh identities</Button></div>
   <QueryState {...q}>{data&&<>
    <p className="small muted">Catalog as of {when(data.observed_at)}. {data.reported_membership?'Topology reported '+when(data.reported_membership.effective_at):'Current-producer topology unknown.'}</p>
-   {!data.scopes.length?<p>No retained identities on this page.</p>:<div className="stack">{data.scopes.map(row=><div key={row.scope} className="card">
+   {!data.scopes.length?<p>No retained identities on this page.</p>:<div className="stack">{data.scopes.map(row=><div key={row.scope} className="monitor-ledger-row">
     <strong><code>{row.scope}</code></strong><p>{row.configured===true?'In last reported topology':row.configured===false?'Not in last reported topology (retained)':'Membership unknown'}</p>
     <p className="small muted">Calendar: day {row.start_day} · {row.timezone} · {row.policy_scope===row.scope?'Independent policy':'Inherited combined calendar'} · revision {row.policy_revision}. {row.quota_gb===null?'No independent quota':row.quota_gb+' GB quota'}</p>
     <Button disabled={!usable||disabled||selected===row.scope} onClick={()=>choose(row.scope)}>{selected===row.scope?'Selected ledger':'View ledger '+row.scope}</Button>
@@ -134,11 +134,11 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   finally{setSaving(false);}
  }
  return <Card anchor="Billing cycle" title="Monthly internet usage" className="billing-card" description="Calendar month or custom ISP billing cycle. Both views use the same traffic ledger.">
-  <div role="group" aria-label="Usage period">
+  <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period">
    <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
    <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
   </div>
-  <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>{scope}</option>}</select></label>
+  <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>{scope}</option>}</select></label></div>
   <Button aria-expanded={catalogOpen} disabled={saving||!!edit} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
   <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>
@@ -173,7 +173,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     {reference===null&&!edit&&<Button disabled={saving||!query.isCurrent||query.refreshing||!!query.refreshError} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.policy_scope===scope?summary.quota_gb?.toString()??"":"",hadQuota:summary.policy_scope===scope&&summary.quota_gb!=null});}}>Edit billing settings</Button>}
    </>}
   </QueryState>
-  {edit&&<form onSubmit={e=>{e.preventDefault();void save();}}>
+  {edit&&<form className="monitor-form-row" onSubmit={e=>{e.preventDefault();void save();}}>
    <label>Billing start day <input type="number" min={1} max={31} step={1} required value={edit.day} disabled={saving} onChange={e=>setEdit({...edit,day:e.currentTarget.valueAsNumber})}/></label>
    <label>Billing timezone <input required maxLength={128} value={edit.zone} disabled={saving} onChange={e=>setEdit({...edit,zone:e.currentTarget.value})}/></label>
    <label>ISP billing quota (GB, optional) <input type="number" min={1} max={100000} step={1} value={edit.quota} disabled={saving} onChange={e=>setEdit({...edit,quota:e.currentTarget.value})}/></label>

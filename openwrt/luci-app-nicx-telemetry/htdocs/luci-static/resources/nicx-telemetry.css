@@ -58,3 +58,26 @@
 .nicx-monitor .nicx-native-table caption { text-align:start; padding:.5rem; font-weight:600; }
 .nicx-monitor .nicx-native-table th,.nicx-monitor .nicx-native-table td { text-align:start; vertical-align:top; padding:.5rem; border-bottom:1px solid var(--nicx-line); }
 .nicx-monitor .nicx-native-table th[scope=row] { white-space:nowrap; }
+
+/* Native LuCI surfaces: flat rows, restrained status, clear task navigation. */
+.nicx-monitor .nicx-header {padding:.25rem 0 .75rem;border-bottom:1px solid var(--nicx-line)}
+.nicx-monitor .nicx-header h2 {margin-bottom:.25rem}
+.nicx-monitor .nicx-nav {display:flex;flex-wrap:wrap;gap:.25rem;border-bottom:1px solid var(--nicx-line);margin:.5rem 0 1rem}
+.nicx-monitor .nicx-nav button {flex:1 1 6rem;border-radius:0;box-shadow:none}
+.nicx-monitor .nicx-nav [aria-current=page] {box-shadow:inset 0 -3px currentColor}
+.nicx-monitor .nicx-section {border:0;border-top:1px solid var(--nicx-line);border-radius:0;padding:1rem 0;margin:0 0 1rem}
+.nicx-monitor .nicx-view {min-width:0}
+.nicx-monitor .nicx-toolbar {display:flex;align-items:start;gap:.5rem;flex-wrap:wrap;padding:0 0 .75rem}
+.nicx-monitor .nicx-toolbar>.cbi-button {min-height:2.75rem;display:inline-flex;align-items:center;justify-content:center;white-space:normal}
+.nicx-monitor .nicx-health {border-radius:0;border-top:0;border-bottom:0;border-inline-end:0}
+.nicx-monitor .nicx-section-heading {margin:1rem 0 .25rem}
+.nicx-monitor .nicx-status-grid {gap:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));border-top:1px solid var(--nicx-line)}
+.nicx-monitor .nicx-status-cell {padding:.75rem .6rem;border:0;border-bottom:1px solid var(--nicx-line);border-radius:0}
+.nicx-monitor .nicx-status-cell dd {font-size:1rem}
+.nicx-monitor .nicx-setup {border-radius:0;border-inline-start:3px solid currentColor;background:var(--nicx-soft)}
+@media(max-width:600px) {
+ .nicx-monitor .nicx-toolbar {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .nicx-monitor .nicx-toolbar>* {min-width:0}
+ .nicx-monitor .nicx-toolbar>.nicx-dashboard-link {grid-column:1/-1}
+ .nicx-monitor .nicx-status-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+}

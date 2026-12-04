@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
-import V2DailyUsage,{dailyCoverage} from './V2DailyUsage';
+import V2DailyUsage,{dailyCoverage,dailyBarWidth} from './V2DailyUsage';
 import {ownerApi} from '../lib/client';
 import {downloadV2Export} from '../lib/v2-export';
 vi.mock('../lib/client',()=>({ownerApi:vi.fn()}));
@@ -32,4 +32,13 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  fireEvent.click(screen.getByRole('button',{name:'Export daily JSON'}));
  expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({kind:'daily-usage-usbwan',metadata:expect.objectContaining({from:'2026-11-01',to:'2026-11-03'})}),expect.arrayContaining([expect.objectContaining({totals:expect.objectContaining({rx_bytes_exact:'18446744073709551615'})})]),'json');
  expect(ownerApi).toHaveBeenCalledTimes(2);
+});
+
+it('plots exact decimal strings proportionately without treating missing as zero',()=>{
+ const max=18446744073709551615n;
+ expect(dailyBarWidth(String(max),max)).toBe(100);
+ expect(dailyBarWidth('9223372036854775807',max)).toBe(49.99);
+ expect(dailyBarWidth('0',max)).toBe(0);
+ expect(dailyBarWidth(null,max)).toBeNull();
+ expect(dailyBarWidth(null,0n)).toBeNull();
 });
