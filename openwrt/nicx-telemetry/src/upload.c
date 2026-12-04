@@ -32,7 +32,14 @@ static void fail(struct nv_upload *u,uint64_t now,enum nv_retry_kind kind,uint32
     nv_retry_failure(&u->retry,now,kind,after,jitter());
     u->status=kind==NV_RETRY_AUTH?NV_UPLOAD_AUTH:NV_UPLOAD_BACKOFF;
 }
+static bool scope_current(struct nv_upload *u){
+    return !u->ops.scope_current||u->ops.scope_current(u->arg);
+}
+static bool environment_ready(struct nv_upload *u){
+    return !u->ops.environment_ready||u->ops.environment_ready(u->arg);
+}
 static bool consent(struct nv_upload *u){
+    if(!scope_current(u))return false;
     uint32_t current=0;
     u->permitted=u->ops.consent&&u->ops.consent(u->arg,&current)&&!(current&~NV_PRIVATE_MASK);
     if(!u->permitted){current=0;cancel_inflight(u);}
@@ -78,6 +85,7 @@ static void settled(struct nv_upload *u,uint64_t now,bool receipt){
 static void completed(void *arg,const struct nv_http_reply *r,const char *body){
     struct nv_upload *u=arg;
     if(!u->running)return;
+    if(!scope_current(u)){fatal(u);return;}
     bool discard=u->discard_reply;u->discard_reply=false;
     uint64_t now;
     if(!nv_boot_ms(&now)||u->q->poisoned){fatal(u);return;}
@@ -193,6 +201,8 @@ static bool start_request(struct nv_upload *u,uint64_t now){
         gzip=!u->plain_only;u->status=NV_UPLOAD_SENDING;
     }
 submit:
+    if(!scope_current(u)){if(fd>=0)close(fd);return false;}
+    if(!environment_ready(u)){if(fd>=0)close(fd);return true;}
     u->route=route;
     if(route==NV_ROUTE_TELEMETRY||route==NV_ROUTE_RECOVER)memcpy(u->request_batch,u->q->state.batch,37);
     // The current binding was read on this same event-loop dispatch.
@@ -210,6 +220,14 @@ static void tick(struct uloop_timeout *t){
     uint64_t now;
     if(!u->running)return;
     if(!nv_boot_ms(&now)||u->q->poisoned||!consent(u)){fatal(u);return;}
+    // No credential load or request until the token-free destination
+    // identity probe has succeeded. Keep the original queue offline.
+    if(!environment_ready(u)){
+        cancel_inflight(u);
+        // Identity refresh must not hide a sticky authentication pause.
+        u->status=u->retry.paused?NV_UPLOAD_AUTH:NV_UPLOAD_BACKOFF;
+        (void)arm(u,CONSENT_INTERVAL_MS);return;
+    }
     // Consent and credential rechecks continue even on auth pause.
     bool have=refresh_credential(u,now);
     if(have&&u->permitted&&nv_sender_idle(&u->sender)){

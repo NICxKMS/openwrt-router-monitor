@@ -1,6 +1,6 @@
 import {it,expect,vi} from 'vitest';
 import {runScheduled} from '../../apps/worker/src/scheduled';
-const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
+const env={SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
 
 // Selected runtime scheduler assertions. Transitional mixed scheduling
 // remains pinned and runnable through historical-fixtures.mjs.
@@ -84,7 +84,7 @@ it('V2-only mode uses eight external requests at full two-item notification capa
 
 it('does not touch Preview backend or injected transport with unexpected scheduled invocation',async()=>{
  const calls:string[]=[];
- const preview={...env,PREVIEW_FALLBACK_ORIGIN:'https://preview.invalid',TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'fixture'};
+ const preview={...env,APP_ORIGIN:'https://beta.router.nicx.me',SUPABASE_URL:'https://bjpyiselwmzxfdnnubgo.supabase.co',PREVIEW_FALLBACK_ORIGIN:'https://beta-nicx-router-monitor.nicx.workers.dev',TELEGRAM_BOT_TOKEN:'fixture',TELEGRAM_CHAT_ID:'123',TELEGRAM_OWNER_ID:'fixture'};
  await runScheduled(preview,async(input,init)=>{
   const url=new URL(String(input));
   expect(url.origin).toBe(env.SUPABASE_URL);

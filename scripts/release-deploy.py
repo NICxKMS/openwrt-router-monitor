@@ -112,14 +112,14 @@ def validate_artifacts(directory, commit, tag, *, apk_bin, published_assets=None
                 raise ValueError("Release artifact changed during verification")
     if (directory / "SHA256SUMS").read_bytes() != manifest_bytes:
         raise ValueError("Release manifest changed during verification")
-    return version.channel
+    return version.deployment_channel
 
 
 def validate(event, directory, commit, *, apk_bin):
     release = event["release"]
     tag = release["tag_name"]
     version = ReleaseVersion.parse(tag)
-    if release.get("draft") is not False or release.get("prerelease") is not (version.channel == "beta"):
+    if release.get("draft") is not False or release.get("prerelease") is not (version.environment == "beta"):
         raise ValueError("Release flag and version channel must agree")
     if release.get("immutable") is not True:
         raise ValueError("Only immutable published releases may deploy")

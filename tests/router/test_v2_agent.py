@@ -78,17 +78,18 @@ printf 'cpu 60000 12 4096 k\nmemory 60000 12 1024 k\ntraffic 60000 12 4096 a\nwi
         # handling and ACK; replace only data sources and HTTPS server.
         root=self.state
         config=root/'config';config.mkdir(exist_ok=True)
-        token=config/'token';token.write_text('nxd_'+'a'*64+'\nhttps://fixture.example.org\n11111111-1111-4111-8111-111111111111\n')
+        token=config/'token';token.write_text('nxd_'+'a'*64+'\nhttps://beta.router.nicx.me\n11111111-1111-4111-8111-111111111111\n')
         token.chmod(0o600)
         self.fixture.write_tool('uci',r"""#!/bin/sh
 # All operations below affect only this fixture's staged UCI directory.
+[ "$*" != "-q changes nicx-telemetry" ] || exit 0
 if [ "$1" = -t ];then
     case "$3" in set|commit)exit 0;;*)exit 1;;esac
 fi
 case "$*" in
  *nicx-telemetry.main.protocol_version) echo 2;;
  *nicx-telemetry.main.enabled) echo 1;;
- *nicx-telemetry.main.endpoint) echo https://fixture.example.org;;
+ *nicx-telemetry.main.endpoint) echo https://beta.router.nicx.me;;
  *nicx-telemetry.main.device_id) echo 11111111-1111-4111-8111-111111111111;;
  *nicx-telemetry.main.logs_enabled) [ -e "$NICX_STATE/fixture-logs-on" ] && echo 1 || echo 0;;
  *nicx-telemetry.main.diagnostics_enabled|*nicx-telemetry.main.v2_remote_diagnostics) echo 0;;

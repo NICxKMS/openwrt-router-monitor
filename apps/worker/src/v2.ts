@@ -8,7 +8,8 @@ import type {BatchV2} from '@nicx/shared/v2/wire';
 import {canonicalizeV2Batch} from './v2-canonical';
 import {clientIdSchema as clientId,displayNameSchema as label} from '@nicx/shared/v2/labels';
 import {trafficScopeSchema,monthlyUsageSchema,dailyUsageQuerySchema,dailyUsageHistorySchema,billingScopeCatalogQuerySchema,billingScopeCatalogSchema} from '@nicx/shared/v2/billing';
-import {Database,type Env,type Fetcher} from './db';
+import {Database,backendKey,type Env,type Fetcher} from './db';
+import {deploymentEnvironment} from './environment';
 import type { NotificationTransport } from './v2-notifications';
 import {createV2TelegramTransport} from './v2-telegram';
 import {ApiError,bearer,deviceToken,issueToken,readJson,sha256} from './security';
@@ -62,6 +63,11 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
  // Protocol liveness only. Schema identity and installed producer readiness
  // are separately verified by the release preflight; never query DB here.
  app.get('/health',c=>c.json({ok:true,schema_version:2}));
+ app.get('/environment',c=>{
+  const environment=deploymentEnvironment(c.env);
+  if(environment==='local'||!backendKey(c.env))throw new ApiError(503,'environment_not_configured');
+  return c.json({schema_version:2,environment});
+ });
  app.route('/',legacyArchiveRoutes(fetcher));
  // Project-level allocation is not an ordinary device-owner read.
  app.get('/usage',async c=>{
@@ -197,7 +203,7 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   const status=backendReply(notificationStatus,await db.v2Rpc('notification_status',{p_owner:owner,p_device:device}));
   if(status.device_id!==device)throw new ApiError(503,'invalid_backend_response');
   // Explicit V2 transport only; legacy configuration never routes V2 data.
-  const transport=notificationTransport??createV2TelegramTransport(db.env,fetcher);
+  const transport=deploymentEnvironment(db.env)==='production'?(notificationTransport??createV2TelegramTransport(db.env,fetcher)):undefined;
   return {...status,delivery_available:!status.revoked&&transport?.ownerId===owner};
  }
  app.get('/devices/:id/notifications',async c=>{

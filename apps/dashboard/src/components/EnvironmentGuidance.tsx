@@ -1,0 +1,45 @@
+import { useEffect, useState } from 'react';
+import { boundedFetch } from '../lib/async';
+import { currentDashboardChannel, channelEnvironment, environmentLabel, environmentOrigin, parseEnvironmentMarker } from '../lib/release-channel';
+
+type Verification = 'checking' | 'matched' | 'mismatch' | 'unavailable';
+
+export function useEnvironmentVerification(pageOrigin = window.location.origin) {
+  const channel = currentDashboardChannel();
+  const environment = channelEnvironment(channel);
+  const origin = environment ? environmentOrigin(environment) : null;
+  const previewFallback = 'https://beta-nicx-router-monitor.nicx.workers.dev';
+  const hosted = origin !== null && (pageOrigin === origin || (environment === 'beta' && pageOrigin === previewFallback));
+  const officialHost = pageOrigin === environmentOrigin('beta') || pageOrigin === environmentOrigin('production') || pageOrigin === previewFallback;
+  const api = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
+  const sameWorker = !api || api === pageOrigin;
+  const [verification, setVerification] = useState<Verification>('checking');
+  useEffect(() => {
+    if (!hosted || !sameWorker) return;
+    const controller = new AbortController();
+    void boundedFetch('/api/v2/environment', { signal: controller.signal, credentials: 'omit', redirect: 'error', cache: 'no-store' })
+      .then(async response => {
+        const actual = response.ok ? parseEnvironmentMarker(await response.json()) : null;
+        if (!controller.signal.aborted) setVerification(actual === null ? 'unavailable' : actual === environment ? 'matched' : 'mismatch');
+      })
+      .catch(() => { if (!controller.signal.aborted) setVerification('unavailable'); });
+    return () => controller.abort();
+  }, [hosted, environment, sameWorker]);
+
+  // A hosted credential mutation is allowed only after the matching Worker
+  // identifies its environment. Local development/fixture behavior is retained;
+  // this is presentation defense-in-depth, not the server authorization gate.
+  return {channel, environment, origin, hosted, sameWorker, verification,
+    credentialsBlocked: officialHost && (!hosted || !sameWorker || verification !== 'matched')};
+}
+
+export function EnvironmentGuidance({state}: {state: ReturnType<typeof useEnvironmentVerification>}) {
+  const {channel, environment, origin, hosted, sameWorker, verification} = state;
+  if (!environment || !origin) return <p className="notice warn">Dashboard release channel is unspecified. Verify the destination before creating or copying a router credential.</p>;
+  const destination = environmentLabel(environment);
+  return <section aria-label="Telemetry environment" className="stack">
+    <p><strong>{destination} environment</strong> · {channel} dashboard build. Router destination: <code>{origin}</code>.</p>
+    <p role="status" className="small muted">{!hosted ? 'This page is not at the canonical destination; environment identity is not verified here.' : !sameWorker ? 'The configured API does not match this Worker. Credential actions are blocked.' : verification === 'checking' ? 'Checking environment identity…' : verification === 'matched' ? 'Worker environment identity verified. This does not verify migrated data or destination readiness.' : verification === 'mismatch' ? 'Worker environment does not match this dashboard build. Do not create or transfer credentials.' : 'Worker environment identity unavailable. Refresh this page to verify the destination before transferring credentials.'}</p>
+    <p className="small muted">Alpha and Beta share Beta; Stable uses Production. Compatible updates within the same environment retain the router binding and history. To switch environments, first complete the separately approved private transfer and queue reconciliation, keep telemetry disabled, then obtain a fresh credential from the destination for the same device ID. At Stable cutover, only retained telemetry from the actual Alpha/Beta usage interval is transferred; the imported V1 archive and earlier Beta snapshots are excluded. Never reuse the source credential or discard queued observations.</p>
+  </section>;
+}

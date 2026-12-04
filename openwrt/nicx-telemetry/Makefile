@@ -30,7 +30,7 @@ define Build/Prepare
 endef
 
 define Build/Compile
-	$(MAKE) -C $(PKG_BUILD_DIR) CC="$(TARGET_CC)" CPPFLAGS="$(TARGET_CPPFLAGS)" CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" OUT="$(PKG_BUILD_DIR)/bin"
+	$(MAKE) -C $(PKG_BUILD_DIR) CC="$(TARGET_CC)" CPPFLAGS="$(TARGET_CPPFLAGS)" CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" PACKAGE_VERSION="$(PKG_VERSION)-r$(PKG_RELEASE)" OUT="$(PKG_BUILD_DIR)/bin"
 endef
 
 define Package/nicx-telemetry/install
@@ -40,6 +40,7 @@ define Package/nicx-telemetry/install
 	$(INSTALL_BIN) ./files/etc/init.d/nicx-telemetry $(1)/etc/init.d/nicx-telemetry
 	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/nicx-telemetry $(1)/lib/upgrade/keep.d/nicx-telemetry
 	$(INSTALL_DATA) ./files/usr/lib/nicx-telemetry/common.sh $(1)/usr/lib/nicx-telemetry/common.sh
+	$(INSTALL_DATA) ./files/usr/lib/nicx-telemetry/channel.sh $(1)/usr/lib/nicx-telemetry/channel.sh
 	$(INSTALL_BIN) ./files/usr/libexec/rpcd/nicx.telemetry $(1)/usr/libexec/rpcd/nicx.telemetry
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/bin/nicx-daemon $(PKG_BUILD_DIR)/bin/nicx-capture $(PKG_BUILD_DIR)/bin/nicx-http $(1)/usr/lib/nicx-telemetry/
 	printf '%s\n' '$(PKG_VERSION)-r$(PKG_RELEASE)' > $(1)/usr/lib/nicx-telemetry/version

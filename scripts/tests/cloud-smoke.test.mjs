@@ -4,6 +4,7 @@ import { smoke } from '../cloud-smoke.mjs';
 
 const base = 'https://beta.router.nicx.me';
 function fixture(origin, { health = { ok: true, schema_version: 2 }, forbidden = 401,
+  identity = { schema_version: 2, environment: origin === 'https://router.nicx.me' ? 'production' : 'beta' },
   legacy = 404, cache = 'no-store', cors = origin, csp = "frame-ancestors 'none'" } = {}) {
   const calls = [];
   const fetcher = async (url, options) => {
@@ -16,6 +17,7 @@ function fixture(origin, { health = { ok: true, schema_version: 2 }, forbidden =
     calls.push([url.pathname, options.method ?? 'GET', options.body]);
     const headers = { 'Cache-Control': cache, 'Access-Control-Allow-Origin': cors };
     if (url.pathname === '/api/v2/health') return Response.json(health, { headers });
+    if (url.pathname === '/api/v2/environment') return Response.json(identity, { headers });
     if (url.pathname === '/api/v2/credential-check') return new Response('', { status: forbidden, headers });
     if (url.pathname === '/api/v1/health') return new Response('', { status: legacy, headers });
     assert.equal(url.pathname, '/');
@@ -29,6 +31,7 @@ test('checks each approved origin with anonymous no-redirect requests', async ()
     await smoke(origin, fetcher);
     assert.deepEqual(calls, [
       ['/api/v2/health', 'GET', undefined],
+      ['/api/v2/environment', 'GET', undefined],
       ['/api/v2/credential-check', 'POST', '{}'],
       ['/api/v1/health', 'GET', undefined],
       ['/', 'GET', undefined],
@@ -47,6 +50,9 @@ test('rejects invalid health, auth, legacy, cache, CORS and dashboard responses'
     { health: { ok: true, schema_version: '2' } },
     { health: { ok: true, schema_version: 2, extra: 1 } },
     { health: { ok: false, schema_version: 2 } },
+    { identity: { schema_version: 2, environment: 'production' } },
+    { identity: { schema_version: 1, environment: 'beta' } },
+    { identity: { schema_version: 2, environment: 'beta', extra: true } },
     { forbidden: 200 }, { forbidden: 302 }, { legacy: 200 }, { legacy: 302 }, { cache: 'public' },
     { cors: 'https://router.nicx.me' }, { csp: "frame-ancestors *" },
     { csp: "x-frame-ancestors 'none'" }, { csp: "frame-ancestors 'none' https://example.invalid" },

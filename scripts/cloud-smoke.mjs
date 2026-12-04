@@ -32,6 +32,15 @@ export async function smoke(base, fetcher = fetch) {
       Object.keys(value).length !== 2 || value.ok !== true || value.schema_version !== 2) {
     throw new Error('Unexpected V2 protocol liveness response.');
   }
+  const environment = await request('/api/v2/environment', { headers: apiHeaders });
+  checkApi(environment, 200);
+  const identity = await environment.json();
+  const expected = base === 'https://router.nicx.me' ? 'production' : 'beta';
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity) ||
+      Object.keys(identity).length !== 2 || identity.schema_version !== 2 ||
+      identity.environment !== expected) {
+    throw new Error('Unexpected V2 destination environment.');
+  }
   const forbidden = await request('/api/v2/credential-check', {
     method: 'POST',
     headers: { ...apiHeaders, 'Content-Type': 'application/json' },
@@ -52,5 +61,5 @@ export async function smoke(base, fetcher = fetch) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await smoke(process.env.MONITOR_URL);
-  console.log('V2 protocol liveness, anonymous rejection, V1 retirement and dashboard headers passed. Database, installed producer readiness and physical checks remain separate.');
+  console.log('V2 protocol liveness, destination identity, anonymous rejection, V1 retirement and dashboard headers passed. Database, installed producer readiness and physical checks remain separate.');
 }

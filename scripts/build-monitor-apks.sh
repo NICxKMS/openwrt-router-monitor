@@ -2,7 +2,7 @@
 # Package-only rebuild in a prepared, dedicated OpenWrt APK SDK.
 # Runtime dependencies must come from the router's verified compatible feed.
 set -eu
-[ "$#" -eq 5 ] || { echo "Usage: $0 PREPARED_SDK vMAJOR.MINOR.PATCH[-beta.N] NEW_OUTPUT_DIRECTORY SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY" >&2;exit 2; }
+[ "$#" -eq 5 ] || { echo "Usage: $0 PREPARED_SDK vMAJOR.MINOR.PATCH[-alpha.N|-beta.N] NEW_OUTPUT_DIRECTORY SIGNING_PRIVATE_KEY SIGNING_PUBLIC_KEY" >&2;exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 tag=$2
 version=$(python3 -B "$repo/scripts/release_version.py" --native-package-release "$tag")

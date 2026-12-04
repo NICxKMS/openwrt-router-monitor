@@ -4,7 +4,7 @@ import {createApp} from '../../apps/worker/src/app';
 import {sha256} from '../../apps/worker/src/security';
 import type {Fetcher} from '../../apps/worker/src/db';
 
-const env={SUPABASE_URL:'https://project.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
+const env={SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
 const token='nxd_'+'a'.repeat(64);
 const device='00000000-0000-4000-8000-000000000001',boot='00000000-0000-4000-8000-000000000002',producer='00000000-0000-4000-8000-000000000003',batchId='00000000-0000-4000-8000-000000000004';
 const batch={schema_version:2,device_id:device,boot_id:boot,producer_id:producer,batch_id:batchId,sent_uptime_ms:60000,items:[
@@ -37,13 +37,13 @@ describe('selected V2 gateway',()=>{
   expect(enabled.headers.get('Access-Control-Allow-Origin')).toBe(env.APP_ORIGIN);
   expect((await app.fetch(get('https://foreign.invalid'),env)).status).toBe(403);
   expect((await app.fetch(get(undefined,'http://router.nicx.me/api/v2/health'),env)).status).toBe(400);
-  const preview={...env,APP_ORIGIN:'https://beta.router.nicx.me',PREVIEW_FALLBACK_ORIGIN:'https://beta-fixture.workers.dev'};
+  const preview={...env,APP_ORIGIN:'https://beta.router.nicx.me',SUPABASE_URL:'https://bjpyiselwmzxfdnnubgo.supabase.co',PREVIEW_FALLBACK_ORIGIN:'https://beta-nicx-router-monitor.nicx.workers.dev'};
   for(const origin of [preview.APP_ORIGIN,preview.PREVIEW_FALLBACK_ORIGIN]){
-   const r=await app.fetch(get(origin),preview);
+   const r=await app.fetch(get(origin,preview.APP_ORIGIN+'/api/v2/health'),preview);
    expect(r.status).toBe(200);expect(r.headers.get('Access-Control-Allow-Origin')).toBe(origin);
    expect(await r.json()).toEqual({ok:true,schema_version:2});
   }
-  expect((await app.fetch(get(env.APP_ORIGIN),preview)).status).toBe(403);
+  expect((await app.fetch(get(env.APP_ORIGIN,preview.APP_ORIGIN+'/api/v2/health'),preview)).status).toBe(403);
   const noAuth=await app.fetch(new Request(base+'credential-check',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),env);
   expect(noAuth.status).toBe(401);expect(noAuth.headers.get('Cache-Control')).toBe('no-store');
   expect(f).not.toHaveBeenCalled();

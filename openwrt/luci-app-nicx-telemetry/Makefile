@@ -6,6 +6,8 @@ PKG_RELEASE:=1
 
 LUCI_TITLE:=LuCI support for Nicx router telemetry
 LUCI_DEPENDS:=+luci-base +nicx-telemetry
+# Keep the dashboard and native runtime from different releases from mixing.
+LUCI_EXTRA_DEPENDS:=nicx-telemetry (=$(PKG_VERSION)-r$(PKG_RELEASE))
 LUCI_PKGARCH:=all
 PKG_LICENSE:=MIT
 

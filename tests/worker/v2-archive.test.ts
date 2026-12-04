@@ -6,7 +6,7 @@ import {archiveManifestReplySchema,archivePageReplySchema,archiveManifestSchema,
 
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const encode=(x:unknown)=>JSON.stringify(x)+'\n';
-const env:Env={SUPABASE_URL:'https://fixture.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid'};
+const env:Env={SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'};
 function fixture(lineage='effective_zone_history_imports_day31',telemetry?:{section:string;row:unknown}){
  const owner=randomUUID(),device=randomUUID(),source=device,archive=randomUUID();
  const row={day:'2026-11-30',interface_name:'eth0',role:'wan',rx_bytes:'9007199254740993',tx_bytes:'0',coverage_s:null,
@@ -45,7 +45,7 @@ function fixture(lineage='effective_zone_history_imports_day31',telemetry?:{sect
  });
  const app=createApp(f);
  const path='/api/v2/devices/'+device+'/legacy-archive',suffix='/'+archive+'/'+data.section+'/0?manifest_sha256='+association.manifest_sha256;
- const get=(s='',auth='fixture.owner.session.jwt')=>app.fetch(new Request('https://fixture.invalid'+path+s,{headers:{Authorization:'Bearer '+auth}}),env);
+ const get=(s='',auth='fixture.owner.session.jwt')=>app.fetch(new Request(env.APP_ORIGIN+path+s,{headers:{Authorization:'Bearer '+auth}}),env);
  return {get,manifest,page,state,association,archive,suffix,data,f,app,path};
 }
 describe('immutable legacy archive owner reads',()=>{
@@ -86,7 +86,7 @@ describe('immutable legacy archive owner reads',()=>{
  });
  it('does not mount archive reads on V1 routes',async()=>{
   const x=fixture(),headers={Authorization:'Bearer fixture.owner.session.jwt'};
-  expect((await x.app.fetch(new Request('https://fixture.invalid'+x.path.replace('/v2/','/v1/'),{headers}),env)).status).toBe(404);
+  expect((await x.app.fetch(new Request(env.APP_ORIGIN+x.path.replace('/v2/','/v1/'),{headers}),env)).status).toBe(404);
   expect(x.f).not.toHaveBeenCalled();
  });
  it('rejects incorrect section, index, metadata and unknown fields',async()=>{

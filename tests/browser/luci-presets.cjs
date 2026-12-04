@@ -8,7 +8,30 @@ const root=path.resolve(__dirname,'../..');
 const resources=path.join(root,'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources');
 const source=fs.readFileSync(path.join(resources,'view/nicx-telemetry.js'),'utf8');
 const css=fs.readFileSync(path.join(resources,'nicx-telemetry.css'),'utf8');
-const initial={protocol_version:2,native:true,running:true,router_uptime_s:'1000',status_uptime_s:'995',last_ack_uptime_ms:980000,successful_uploads:387,failed_uploads:1,queue_bytes:24576,queue_limit_bytes:1572864,effective_sample_interval:10,effective_upload_interval:30,local_sample_interval:10,local_upload_interval:30,clock_synced:true,version:'fixture',parent_rss_kb:1644,parent_peak_rss_kb:1644,parent_cpu_pct:.11,local_diagnostics_enabled:true,cloud_diagnostics_enabled:true,logs_enabled:true,privacy_addresses:false,boot_id:'fixture'};
+// Native channel35 status includes an explicit cached identity result. Check
+// the actual renderer without a live router or another browser scenario.
+const channelPrefix=source.slice(0,source.indexOf('return view.extend('));
+const channelUi=new Function('rpc','_',channelPrefix+';return {destinationIdentityText,healthState,actionError};')({declare:()=>()=>{}},s=>s);
+const identityFixture={protocol_version:2,native:true,running:true,release_channel:'beta',target_environment:'beta',expected_origin:'https://beta.router.nicx.me',channel_state:'configured',router_uptime_s:100,status_uptime_s:95,last_ack_uptime_ms:90000,destination_identity_verified:true};
+assert.match(channelUi.destinationIdentityText(identityFixture),/identity only/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,destination_identity_verified:false}),/Not verified/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,destination_identity_verified:undefined}),/Not reported/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,router_uptime_s:150}),/Not currently verified/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,running:false}),/Not currently verified/);
+assert.match(channelUi.destinationIdentityText({...identityFixture,expected_origin:'https://router.nicx.me'}),/Not currently verified/);
+assert.equal(channelUi.healthState({...identityFixture,destination_identity_verified:false},{enabled:'1'}).title,'Destination identity unverified');
+assert.match(channelUi.actionError('v2_channel_metadata_unavailable'),/matching telemetry and LuCI/);
+assert.match(channelUi.actionError('v2_channel_config_pending'),/Save & Apply or Reset pending changes/);
+assert.match(channelUi.actionError('v2_channel_origin_mismatch'),/does not match/);
+assert.match(channelUi.actionError('v2_channel_switch_required'),/Preserve the source queue/);
+assert.match(channelUi.actionError('v2_channel_source_credential_refused'),/cannot be reused/);
+const partialBindingGuidance=channelUi.actionError('v2_binding_recovery_required');
+assert.match(partialBindingGuidance,/Reload LuCI to verify the committed settings/);
+assert.match(partialBindingGuidance,/If Destination switch required is shown, keep telemetry disabled, preserve the source queue, and use Bind existing V2 device again with the same device ID and a fresh destination credential/);
+assert.match(partialBindingGuidance,/Otherwise use Recover saved V2 binding/);
+console.log('Native destination identity/status/error presentation PASS');
+
+const initial={release_channel:'stable',target_environment:'production',expected_origin:'https://router.nicx.me',channel_state:'configured',protocol_version:2,native:true,running:true,router_uptime_s:'1000',status_uptime_s:'995',last_ack_uptime_ms:980000,successful_uploads:387,failed_uploads:1,queue_bytes:24576,queue_limit_bytes:1572864,effective_sample_interval:10,effective_upload_interval:30,local_sample_interval:10,local_upload_interval:30,clock_synced:true,version:'fixture',parent_rss_kb:1644,parent_peak_rss_kb:1644,parent_cpu_pct:.11,local_diagnostics_enabled:true,cloud_diagnostics_enabled:true,logs_enabled:true,privacy_addresses:false,boot_id:'fixture'};
 async function main(){
  const browser=await chromium.launch({executablePath:process.env.NICX_CHROMIUM_PATH||undefined,headless:true});
  try {
@@ -61,7 +84,7 @@ async function main(){
      }
     }
     if(window.fixture.freshBind&&method==='bind_v2'&&!args[3]){
-     saved.device_id=args[1];saved.endpoint=args[0];
+     saved.device_id=args[1];saved.endpoint=args[0];window.fixture.status={...window.fixture.status,channel_state:'configured'};
      if(window.fixture.freshBind==='unexpected-active')saved.enabled='1';
      return Promise.resolve({ok:true,device_id:saved.device_id,endpoint:saved.endpoint});
     }
@@ -166,7 +189,8 @@ async function main(){
   await page.getByText(conflict).waitFor();
   await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
   let dialog=page.getByRole('dialog');
-  await dialog.getByLabel('Existing device ID').fill('10000000-0000-4000-8000-000000000001');
+  assert.equal(await dialog.getByLabel('Existing device ID').inputValue(),'10000000-0000-4000-8000-000000000001');
+  assert.equal(await dialog.getByLabel('Existing device Worker origin').isEditable(),false);
   await dialog.getByLabel('Replacement V2 token').fill('nxd_'+'a'.repeat(64));
   await dialog.getByRole('button',{name:'Verify and bind'}).click();
   await dialog.getByText(conflict).waitFor();
@@ -279,6 +303,10 @@ async function main(){
 
   assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await openConnection();
+  assert.equal(await recover.isDisabled(),true);
+  assert.equal(await page.getByRole('link',{name:'Open monitoring dashboard'}).count(),0);
+  await page.evaluate(async status=>{window.fixture.status=status;await window.fixture.render();},initial);
+  await openConnection();
   await recover.click();dialog=page.getByRole('dialog');
   const a11y=await new AxeBuilder({page}).include('dialog').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
   assert.deepEqual(a11y.violations.map(v=>v.id),[]);
@@ -307,7 +335,7 @@ async function main(){
   }
   // Match the native preflight for an unconfigured V2 device: no identity
   // operation or connection test while enabled, and no credential prompt.
-  await page.evaluate(async()=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='1';window.fixture.saved.device_id='';await window.fixture.render();});
+  await page.evaluate(async()=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='1';window.fixture.saved.device_id='';window.fixture.status={...window.fixture.status,channel_state:'needs_binding'};await window.fixture.render();});
   await nav.getByRole('button',{name:'Connection',exact:true}).click();
   const preflightCount=await oldConfigCalls();
   for(const label of ['Bind existing V2 device','Recover saved V2 binding','Enroll router']){
@@ -324,7 +352,7 @@ async function main(){
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   // Fresh configuration, disabled, binds the original ID without enrollment.
   for(const mode of ['disabled','unexpected-active']){
-   await page.evaluate(async value=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.device_id='';window.fixture.freshBind=value;await window.fixture.render();},mode);
+   await page.evaluate(async value=>{window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.device_id='';window.fixture.status={...window.fixture.status,channel_state:'needs_binding'};window.fixture.freshBind=value;await window.fixture.render();},mode);
    await nav.getByRole('button',{name:'Connection',exact:true}).click();
    await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
    dialog=page.getByRole('dialog');
@@ -343,6 +371,59 @@ async function main(){
   }
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   console.log(name+': stale config refusal, same-ID disabled binding and unexpected-active fence PASS');
+  // Release-channel switching: saved production connection is not the selected
+  // Beta destination, and only explicit same-device binding may proceed.
+  await page.evaluate(async id=>{
+   Object.assign(window.fixture.saved,{enabled:'1',device_id:id,endpoint:'https://router.nicx.me'});
+   window.fixture.status={protocol_version:2,native:true,running:false,release_channel:'alpha',target_environment:'beta',expected_origin:'https://beta.router.nicx.me',channel_state:'switch_required'};
+   window.fixture.freshBind='disabled';await window.fixture.render();
+  },oldId);
+  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.getByRole('heading',{name:'Destination switch required'}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'Open monitoring dashboard'}).getAttribute('href'),'https://beta.router.nicx.me');
+  const beforeSwitch=await oldConfigCalls();
+  const beforeSwitchTest=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length);
+  await page.getByRole('button',{name:'Test connection',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length),beforeSwitchTest);
+  assert.equal(await oldConfigCalls(),beforeSwitch);
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  await page.getByText('Enrollment and credential recovery',{exact:true}).click();
+  await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
+  assert.equal(await page.getByRole('dialog').count(),0);
+  await page.evaluate(async()=>{window.fixture.saved.enabled='0';await window.fixture.render();});
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  await page.getByText('Enrollment and credential recovery',{exact:true}).click();
+  await page.getByRole('button',{name:'Re-enroll router (new identity)'}).click();
+  await page.getByText(/Keep the original device identity/).waitFor();
+  await page.getByRole('button',{name:'Replace rotated credential'}).click();
+  await page.getByRole('button',{name:'Recover saved V2 binding'}).click();
+  assert.equal(await oldConfigCalls(),beforeSwitch);
+  await page.getByRole('button',{name:'Bind existing V2 device',exact:true}).click();
+  dialog=page.getByRole('dialog');
+  assert.equal(await dialog.getByLabel('Existing device Worker origin').inputValue(),'https://beta.router.nicx.me');
+  assert.equal(await dialog.getByLabel('Existing device Worker origin').isEditable(),false);
+  assert.equal(await dialog.getByLabel('Existing device ID').inputValue(),oldId);
+  assert.equal(await dialog.getByLabel('Existing device ID').isEditable(),false);
+  await dialog.getByLabel('Replacement V2 token').fill('nxd_'+'e'.repeat(64));
+  await dialog.getByRole('button',{name:'Verify and bind'}).click();
+  await dialog.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(()=>window.fixture.saved.enabled),'0');
+  assert.equal(await page.evaluate(()=>window.fixture.saved.device_id),oldId);
+  assert.deepEqual(await page.evaluate(()=>window.fixture.bindings.at(-1)),{method:'bind_v2',predecessor:'',destination:oldId,origin:'https://beta.router.nicx.me'});
+  // A compatible Alpha-to-Beta update keeps the local binding and selects
+  // the same canonical host; Stable then selects Production without redirecting
+  // the retained Beta credential or queue.
+  const beforeChannelUpdate=await page.evaluate(()=>JSON.stringify(window.fixture.saved));
+  await page.evaluate(async()=>{window.fixture.status={...window.fixture.status,release_channel:'beta',channel_state:'configured'};await window.fixture.render();});
+  assert.equal(await page.getByRole('link',{name:'Open monitoring dashboard'}).getAttribute('href'),'https://beta.router.nicx.me');
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.saved)),beforeChannelUpdate);
+  await page.evaluate(async()=>{window.fixture.status={...window.fixture.status,release_channel:'stable',target_environment:'production',expected_origin:'https://router.nicx.me',channel_state:'switch_required'};await window.fixture.render();});
+  await page.getByRole('heading',{name:'Destination switch required'}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'Open monitoring dashboard'}).getAttribute('href'),'https://router.nicx.me');
+  assert.equal(await page.evaluate(()=>JSON.stringify(window.fixture.saved)),beforeChannelUpdate);
+  await page.evaluate(async()=>{window.fixture.status={...window.fixture.status,release_channel:'beta',target_environment:'beta',expected_origin:'https://beta.router.nicx.me',channel_state:'configured'};await window.fixture.render();});
+  console.log(name+': selected destination and same-UUID disabled switch UI PASS');
+
   await page.evaluate(async()=>{window.fixture.freshBind=false;window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
   await nav.getByRole('button',{name:'Settings',exact:true}).click();
   const mode=page.getByLabel('Uplink accounting mode'), add=page.getByRole('button',{name:'Add uplink identity'});

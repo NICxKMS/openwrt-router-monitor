@@ -99,11 +99,51 @@ make_curl_config() {
     [ "${#secret}" -ge 43 ] && [ "${#secret}" -le 128 ] || { unset secret;return 1; }
     printf 'header = "Authorization: Bearer %s"\n' "$secret" > "$1" && chmod 600 "$1"
 }
+# Ordinary UCI reads do not see the private transaction save directory,
+# but they can see the default pending delta. Refuse an ambiguous view of
+# the saved configuration rather than treating pending edits as committed.
+# No state or configuration is changed by this policy check.
+channel_rpc_error() {
+    local pending saved saved_device saved_enabled
+    if [ ! -r "$LIB/channel.sh" ];then
+        printf '%s\n' v2_channel_metadata_unavailable;return
+    fi
+    . "$LIB/channel.sh"
+    if ! channel_read_version "$LIB/version";then
+        printf '%s\n' v2_channel_metadata_unavailable;return
+    fi
+    if ! pending=$(uci -q changes nicx-telemetry 2>/dev/null) || [ -n "$pending" ];then
+        printf '%s\n' v2_channel_config_pending;return
+    fi
+    saved=$(uget endpoint);saved_device=$(uget device_id);saved_enabled=$(uget enabled)
+    if ! pending=$(uci -q changes nicx-telemetry 2>/dev/null) || [ -n "$pending" ];then
+        printf '%s\n' v2_channel_config_pending;return
+    fi
+    channel_request_error "$1" "$saved" "$saved_device" "$saved_enabled" "$2" "$3" "$4"
+}
+# Verify the fixed destination without credentials or inherited environment.
+# The same native helper is used by the daemon's asynchronous identity gate.
+channel_identity_ready() {
+    local environment
+    case "$1" in
+        https://beta.router.nicx.me) environment=beta;;
+        https://router.nicx.me) environment=production;;
+        *) return 1;;
+    esac
+    # This read-only helper and its timeout watchdog must not retain
+    # either RPC lock after the owning process exits.
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C timeout 15 "$LIB/nicx-http" --environment "$environment" 8>&- 9>&- >/dev/null 2>&1
+}
+# RPC management transport only. The native daemon uploads through its
+# own asynchronous identity gate, not this synchronous helper.
 https() {
     # Credentials reside in a private config file, never curl arguments.
     valid_endpoint "$endpoint" || return 1
+    [ -z "$(channel_rpc_error "$rpc_method" "$endpoint" "$device_id" "$replace_device_id")" ] || return 1
+    channel_identity_ready "$endpoint" || return 1
+    [ -z "$(channel_rpc_error "$rpc_method" "$endpoint" "$device_id" "$replace_device_id")" ] || return 1
     exec curl --disable --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 20 \
-        --max-filesize 16384 --max-redirs 0 --config "$STATE/auth" \
+        --max-filesize 16384 --max-redirs 0 --proxy '' --noproxy '*' --config "$STATE/auth" \
         --header "Content-Type: ${transport_content_type:-application/json}" --output "$STATE/response" \
         --write-out '%{http_code}' "$@" 2> "$STATE/transport-error"
 }

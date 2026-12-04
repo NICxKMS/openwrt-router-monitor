@@ -126,3 +126,20 @@ class PreviewConfigTest(unittest.TestCase):
             else: invalid["workers_dev"] = False
             with self.subTest(key=key), self.assertRaises(ValueError):
                 preview.validate(invalid)
+
+    def test_project_pair_and_offline_beta_maintenance_plan(self):
+        plan = preview.maintenance_plan(self.config)
+        self.assertEqual(plan["environment"], "beta")
+        self.assertEqual(plan["supabase_url"], preview.PREVIEW_DATABASE)
+        self.assertEqual(plan["schedule"], "*/5 * * * *")
+        self.assertEqual(plan["job_name"], "nicx-v2-beta-maintenance")
+        self.assertEqual(plan["command"], "select monitor_v2.maintenance();")
+        self.assertFalse(plan["preview_notifications"])
+        self.assertTrue(plan["production_worker_schedule_unchanged"])
+        self.assertEqual(plan["run_detail_retention_days"], 7)
+        for target in ("production", "beta"):
+            invalid = copy.deepcopy(self.config)
+            variables = invalid["vars"] if target == "production" else invalid["previews"]["vars"]
+            variables["SUPABASE_URL"] = "https://abcdefghijklmnopqrst.supabase.co"
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                preview.maintenance_plan(invalid)

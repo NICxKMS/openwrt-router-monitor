@@ -8,6 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION_ORIGIN = "https://router.nicx.me"
 PREVIEW_ORIGIN = "https://beta.router.nicx.me"
 FALLBACK_ORIGIN = "https://beta-nicx-router-monitor.nicx.workers.dev"
+# Match the reviewed Worker deploymentEnvironment() allowlist, not merely
+# two arbitrary distinct Supabase projects.
+PRODUCTION_DATABASE = "https://whpnjrdsksgmtzgvaepx.supabase.co"
+PREVIEW_DATABASE = "https://bjpyiselwmzxfdnnubgo.supabase.co"
 
 
 def validate(config):
@@ -25,7 +29,9 @@ def validate(config):
             expected.add("PREVIEW_FALLBACK_ORIGIN")
         if set(target) != expected:
             raise ValueError("Unexpected environment variables")
-    if production["SUPABASE_URL"] == preview["SUPABASE_URL"] or preview["APP_ORIGIN"] != PREVIEW_ORIGIN:
+    if (production["SUPABASE_URL"] != PRODUCTION_DATABASE
+            or preview["SUPABASE_URL"] != PREVIEW_DATABASE
+            or preview["APP_ORIGIN"] != PREVIEW_ORIGIN):
         raise ValueError("Preview must use its own database and origin")
     if preview["PREVIEW_FALLBACK_ORIGIN"] != FALLBACK_ORIGIN:
         raise ValueError("Unexpected Preview fallback origin")
@@ -102,17 +108,38 @@ def bundle_config(config, bundle):
     return result
 
 
+def maintenance_plan(config):
+    """Offline operator plan, not a provider API call or readiness witness."""
+    validate(config)
+    return {
+        "scope": "plan_only_separate_provider_authorization_required",
+        "environment": "beta",
+        "supabase_url": config["previews"]["vars"]["SUPABASE_URL"],
+        "job_name": "nicx-v2-beta-maintenance",
+        "schedule": "*/5 * * * *",
+        "command": "select monitor_v2.maintenance();",
+        "run_detail_retention_days": 7,
+        "production_worker_schedule_unchanged": True,
+        "preview_notifications": False,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--maintenance-plan", action="store_true", help="Print offline Beta-only Cron plan")
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     config = json.loads((ROOT / "apps/worker/wrangler.jsonc").read_text())
     origin = validate(config)
-    if args.check:
+    if args.check or args.maintenance_plan:
         if args.bundle or args.output:
-            parser.error("--check does not accept bundle paths")
+            parser.error("Offline checks and plans do not accept bundle paths")
+        if args.maintenance_plan:
+            print(json.dumps(maintenance_plan(config), sort_keys=True))
+            return
     elif args.bundle and args.output:
         args.output.write_text(json.dumps(bundle_config(config, args.bundle), indent=2))
     else:

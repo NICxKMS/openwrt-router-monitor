@@ -163,7 +163,7 @@ describe('V2 notification delivery with disposable SQL and fake provider', () =>
       const result=await query('select monitor_v2.'+name+'('+keys[name].map((_,i)=>'$'+(i+1)).join(',')+') result',keys[name].map(k=>args[k]));
       return Response.json(result[0].result);
     };
-    const queue=v2NotificationQueue(new Database({SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://fixture.invalid'},fetcher));
+    const queue=v2NotificationQueue(new Database({SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',APP_ORIGIN:'https://router.nicx.me'},fetcher));
     const send=vi.fn<NotificationTransport['send']>(async ()=>'accepted');
     const transport={ownerId,send};
     const state=async()=>await query('select event,attempts,lease_id,delivered_at,failed_at from monitor_v2.notification_outbox where device_id=$1 order by event',[device]);

@@ -26,7 +26,7 @@ class ReleaseEnvironmentTest(unittest.TestCase):
 
     def readiness(self):
         expected = {"device_id":"00000000-0000-4000-8000-000000000001",
-                    "version":"2.0.1-r1","source_commit":"a"*40,"build_id":"b"*32}
+                    "version":"2.0.1_beta1-r1","source_commit":"a"*40,"build_id":"b"*32}
         row = {**expected, "expected":True, "device_exists":True, "credential_exists":True,
                "credential_active":True, "active_producer_key":"123", "recent_active_receipt":True,
                "fresh_stored_core":True, "candidate_ready":True, "clock_quality":1}
@@ -34,8 +34,17 @@ class ReleaseEnvironmentTest(unittest.TestCase):
 
     def test_ordinary_update_exact_compatible_identity(self):
         expected, row = self.readiness()
-        for tag in ("v2.0.0", "v2.0.0-beta.1"):
+        for tag in ("v2.0.0-alpha.1", "v2.0.0-beta.1"):
             gate.check_agents(ReleaseVersion.parse(tag), [expected], [row])
+        stable = {**expected, "version": "2.0.1-r1"}
+        stable_row = {**row, **stable}
+        gate.check_agents(ReleaseVersion.parse("v2.0.0"), [stable], [stable_row])
+        for tag, inventory, witness in (
+            ("v2.0.0", expected, row),
+            ("v2.0.0-beta.1", stable, stable_row),
+        ):
+            with self.assertRaisesRegex(ValueError, "compatible installed identity"):
+                gate.check_agents(ReleaseVersion.parse(tag), [inventory], [witness])
 
     def test_reject_empty_missing_unexpected_duplicate_and_stale_witnesses(self):
         release = ReleaseVersion.parse("v2.0.0-beta.1")

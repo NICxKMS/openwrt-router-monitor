@@ -6,8 +6,8 @@ import {runScheduled} from '../../apps/worker/src/scheduled';
 import {type Env,type Fetcher} from '../../apps/worker/src/db';
 import {type NotificationTransport} from '../../apps/worker/src/v2-notifications';
 
-const env:Env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_SECRET_KEY:'sb_secret_fixture',
-  APP_ORIGIN:'https://fixture.invalid'};
+const env:Env={SUPABASE_URL:'https://whpnjrdsksgmtzgvaepx.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_fixture',
+  APP_ORIGIN:'https://router.nicx.me'};
 
 describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
   let db:PGlite;
@@ -121,7 +121,7 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
     expect(f.send).not.toHaveBeenCalled();
     expect(await f.status()).toMatchObject({pending:1,leased:0});
     f.calls.length=0;
-    await runScheduled({...env,PREVIEW_FALLBACK_ORIGIN:'https://preview.invalid'},f.fetcher,f.transport);
+    await runScheduled({...env,APP_ORIGIN:'https://beta.router.nicx.me',SUPABASE_URL:'https://bjpyiselwmzxfdnnubgo.supabase.co',PREVIEW_FALLBACK_ORIGIN:'https://beta-nicx-router-monitor.nicx.workers.dev'},f.fetcher,f.transport);
     expect(f.calls).toHaveLength(0);
   });
   it('uses separately configured V2 Telegram via scheduled runtime without injected transport',async()=>{
@@ -134,11 +134,11 @@ describe('V2 owner settings and scheduled delivery against disposable SQL',()=>{
         expect(JSON.parse(String(init?.body)).chat_id).toBe('123456789');
         return Response.json({ok:true,result:{message_id:1,chat:{id:123456789,type:'private'}}});
       }
-      return f.fetcher(input,init);
+      return f.fetcher(url.origin==='https://bjpyiselwmzxfdnnubgo.supabase.co'?env.SUPABASE_URL+url.pathname:input,init);
     });
     const app=createApp(provider);
-    const disabled={...config,PREVIEW_FALLBACK_ORIGIN:'https://preview.invalid'};
-    expect(await (await app.fetch(f.request(),disabled)).json()).toMatchObject({delivery_available:false});
+    const disabled={...config,APP_ORIGIN:'https://beta.router.nicx.me',SUPABASE_URL:'https://bjpyiselwmzxfdnnubgo.supabase.co',PREVIEW_FALLBACK_ORIGIN:'https://beta-nicx-router-monitor.nicx.workers.dev'};
+    expect(await (await app.fetch(new Request(disabled.APP_ORIGIN+f.path,{headers:{Authorization:'Bearer fixture.owner.session.jwt'}}),disabled)).json()).toMatchObject({delivery_available:false});
     await runScheduled(disabled,provider);
     expect(await f.status()).toMatchObject({pending:1});
     expect(await (await app.fetch(f.request(),config)).json()).toMatchObject({delivery_available:true});

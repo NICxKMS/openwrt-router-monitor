@@ -39,12 +39,16 @@ perform this cutover. Resolve outstanding storage deletion/object obligations
 before retiring old maintenance. Revoke the old credential and preserve the required private rollback backup before removing retained local credential files (which may survive uninstall or sysupgrade) as described in the [fresh setup guide](router-fresh-setup.md). See the release runbook for backup and rollback requirements.
 
 The production Worker remains `nicx-router-monitor` at
-`https://router.nicx.me`; Beta uses its named Preview `beta` at
+`https://router.nicx.me`; Alpha and Beta use its persistent named Preview `beta` at
 `https://beta.router.nicx.me` (with the configured workers.dev fallback).
 The targets use distinct Supabase projects and rate-limit namespaces. Verify
 the existing custom-domain/account association; do not replace DNS or routes
 as part of local preparation. Preview must have no production routes,
-scheduled triggers or notification delivery.
+scheduled triggers or notification delivery. Configure the independently
+approved Beta-only database Cron job described in the [release policy](releases.md#persistent-beta-maintenance-separately-authorized-provider-setup);
+no second Worker or HTTP maintenance route. Keep Production scheduling
+unchanged. Beta is the actual prerelease monitoring environment, not a
+database that may be reset between upgrades.
 
 The browser receives only its target project URL and publishable key. Backend
 secret keys and database credentials are confined to the corresponding
@@ -63,20 +67,26 @@ candidate-only local bundle.
 
 During the approved transition, retire the old producers and maintenance,
 apply and verify the selected schema, import telemetry with the private tool,
-and rotate a fresh V2 credential for the same logical device. The owner
+and rotate a fresh V2 credential for the same logical device. For initial V1-to-V2 only, the owner
 manually installs the approved package pair, establishes fresh disabled
 settings in LuCI and verifies the exact existing-device binding before
 enabling collection. Do not assume an upgrade automatically replaces old
 conffiles, and do not re-enroll the existing router as a new device. Before fresh binding, ensure old credential files under `/etc/nicx-telemetry/` have been removed locally only after server-side revocation and preservation of the required private rollback backup. Do not remove the newly issued credential.
 
+Compatible Alpha/Beta upgrades retain the existing Beta binding, credentials
+and queue. For a later Stable transition, use the one-time private interval
+transfer in the release policy; keep the router disabled until the prepared
+Production binding and fresh credential are verified. Record the first-use
+Beta baseline before initial ingestion.
+
 Only after authorized activation, verify the selected HTTPS origin using the
 V2 smoke helper, for example:
 
 ```sh
-MONITOR_URL=https://router.nicx.me node scripts/cloud-smoke.mjs
+MONITOR_URL=https://beta.router.nicx.me node scripts/cloud-smoke.mjs
 ```
 
-This checks protocol liveness, anonymous rejection, V1 retirement and basic
+This checks protocol liveness, destination environment identity, anonymous rejection, V1 retirement and basic
 dashboard security headers. It does not establish database readiness, owner
 isolation, producer registration or accepted telemetry. Verify those
 separately for the original logical device, with an explicit boot/counter

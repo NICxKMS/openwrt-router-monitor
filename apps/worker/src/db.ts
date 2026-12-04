@@ -1,4 +1,5 @@
 import { ApiError } from './security';
+import { deploymentEnvironment } from './environment';
 export type Fetcher = (input:RequestInfo|URL,init?:RequestInit)=>Promise<Response>;
 export interface Env {
   SUPABASE_URL:string;
@@ -18,6 +19,7 @@ export interface Env {
 export class Database {
   constructor(public env:Env,private fetcher:Fetcher=fetch){}
   private url(path:string):string{
+    deploymentEnvironment(this.env);
     let url:URL;try{url=new URL(this.env.SUPABASE_URL);}catch{throw new ApiError(503,'backend_not_configured');}
     const local=this.env.DEV_LOOPBACK_SUPABASE==='1' && url.protocol==='http:'
       && url.hostname==='127.0.0.1' && !!url.port && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(this.env.APP_ORIGIN);

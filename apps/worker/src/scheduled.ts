@@ -1,11 +1,12 @@
 import {Database,type Env,type Fetcher} from './db';
+import {deploymentEnvironment} from './environment';
 import {drainV2Notifications,v2NotificationQueue,type NotificationTransport} from './v2-notifications';
 import {createV2TelegramTransport} from './v2-telegram';
 
 export async function runScheduled(env:Env,fetcher:Fetcher=fetch,notificationTransport?:NotificationTransport):Promise<void>{
-  // Preview versions have no scheduled trigger. Unexpected invocations
-  // cannot access the isolated backend or deliver any notification.
-  if(env.PREVIEW_FALLBACK_ORIGIN)return;
+  // Named Preview has no Cron Trigger. Beta maintenance runs in its own
+  // database; only verified production bindings may run this handler.
+  if(deploymentEnvironment(env)!=='production')return;
   const db=new Database(env,fetcher);
   // A failed maintenance RPC must not starve the independently bounded
   // notification drain. Preserve the first failure for scheduler visibility.

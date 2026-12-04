@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "daemon.h"
 #include "config.h"
+#include "release-channel.h"
 #include "scope.h"
 #include "driver.h"
 #include "upload.h"
@@ -26,6 +27,8 @@ struct daemon_state {
     const struct nv_daemon_paths *paths;
     struct uloop_timeout status_timer,log_timer;
     struct nv_log_reader logs;
+    struct nv_child environment_child;
+    uint64_t environment_until,environment_retry_at;
     struct nv_diagnostic diagnostic;
     struct uloop_signal reload_signal;
     int root,credentials,pid_dir;
@@ -34,6 +37,60 @@ struct daemon_state {
     bool inventory_loaded;
     struct nv_inventory inventory;
 };
+/* Production paths are fixed by daemon-main.c; existing synthetic daemon
+ * fixtures have no installed APK and exercise the unchanged generic scope. */
+static bool channel_matches(const struct nv_daemon_paths *p,const char *origin){
+#ifdef NV_DAEMON_FIXTURE
+    if(!p->package_version&&!p->package_version_file)return true;
+#endif
+    const char *expected=nv_channel_origin(p->package_version);
+    return expected&&origin&&!strcmp(expected,origin)&&
+        nv_channel_version_matches(p->package_version_file,p->package_version);
+}
+static bool upload_scope_current(void *arg){
+    struct daemon_state *d=arg;
+    if(!channel_matches(d->paths,d->scope.origin))return false;
+    /* A committed different destination is a scope change, not a
+     * withdrawal of consent. Preserve the source queue and stop transport. */
+    struct nv_local_settings current;
+    if(nv_load_settings(d->paths->config,&current)&&current.origin[0]&&
+       strcmp(current.origin,d->scope.origin))return false;
+    return true;
+}
+/* Reuse the bounded, exec-only child supervisor. This job identity is
+ * private to the probe and never enters collector scheduling or accounting. */
+static void environment_done(void *arg,const struct nv_job *job,bool ok,const void *data,size_t len){
+    struct daemon_state *d=arg;
+    (void)job;
+    if(!d->upload.running)return;
+    uint64_t now;
+    if(!nv_boot_ms(&now))return;
+    if(ok&&len==1&&data&&*(const char *)data=='1'&&upload_scope_current(d)){
+        d->environment_until=now+300000u;
+        d->environment_retry_at=0;
+        (void)nv_upload_kick(&d->upload);
+    }else{
+        d->environment_until=0;
+        d->environment_retry_at=now+60000u;
+    }
+}
+static bool upload_environment_ready(void *arg){
+    struct daemon_state *d=arg;
+#ifdef NV_DAEMON_FIXTURE
+    /* Existing generic offline daemon fixtures are not installed APKs. */
+    if(!d->paths->package_version&&!d->paths->package_version_file)return true;
+#endif
+    uint64_t now;
+    if(!upload_scope_current(d)||!nv_boot_ms(&now))return false;
+    if(now<d->environment_until)return true;
+    if(nv_child_busy(&d->environment_child)||now<d->environment_retry_at)return false;
+    const char *environment=!strcmp(d->scope.origin,"https://beta.router.nicx.me")?"beta":"production";
+    char *const argv[]={(char *)d->paths->http_helper,"--environment",(char *)environment,NULL};
+    struct nv_job job={.code=1,.seq=1,.revision=1,.slot=now};
+    if(!nv_child_start(&d->environment_child,d->paths->http_helper,argv,&job,1,environment_done,d))
+        d->environment_retry_at=now+60000u;
+    return false;
+}
 static bool same_scope(struct daemon_state *d,const struct nv_local_settings *s){
     return s->enabled&&s->protocol_v2&&!strcmp(s->origin,d->scope.origin)&&!strcmp(s->device,d->scope.spool.device);
 }
@@ -173,6 +230,8 @@ static bool status_write(struct daemon_state *d,bool running){
         h.adaptive?"true":"false",h.session_gap?"true":"false",(d->upload.allowed&NV_DIAG_MASK)?"true":"false",status_name(d));
     if(n<=0||(size_t)n>=sizeof text)return false;
     size_t used=(size_t)n;
+    if(!status_append(text,sizeof text,&used,",\"destination_identity_verified\":%s",
+        running&&d->environment_until>now?"true":"false"))return false;
     if(!status_append(text,sizeof text,&used,",\"queue_record_count\":%zu,\"queue_oldest_age_ms\":",h.queue_record_count))return false;
     if(h.queue_age_known){
         if(!status_append(text,sizeof text,&used,"%" PRIu64,h.queue_oldest_age_ms))return false;
@@ -204,6 +263,7 @@ static bool status_write(struct daemon_state *d,bool running){
     return status_append(text,sizeof text,&used,"}}\n")&&atomic_text(d->root,"status.json","status.new",text,used);
 }
 static void stop(struct daemon_state *d,bool failed){
+    if(nv_child_busy(&d->environment_child))(void)nv_child_cancel(&d->environment_child,&d->environment_child.job);
     d->failed|=failed;(void)nv_diagnostic_cancel(&d->diagnostic,false);nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
 }
 static bool pressure_enter(void *arg){
@@ -245,6 +305,7 @@ static bool cadence(struct daemon_state *d){
     return nv_structural_inventory(&d->scope.spool,&d->inventory,&c,d->scope.runtime.state.revision,now);
 }
 static bool logs_tick(struct daemon_state *d){
+    if(!upload_scope_current(d))return false;
     uint64_t now;uint32_t current=0;
     bool allowed=authorize(d,&current);
     if(!allowed)current=0;
@@ -263,10 +324,12 @@ static bool logs_tick(struct daemon_state *d){
 }
 static void log_tick(struct uloop_timeout *t){
     struct daemon_state *d=(struct daemon_state *)((char *)t - offsetof(struct daemon_state,log_timer));
+    if(!channel_matches(d->paths,d->scope.origin)){stop(d,true);return;}
     if(!logs_tick(d)||uloop_timeout_set(t,5000))stop(d,true);
 }
 static void status_tick(struct uloop_timeout *t){
     struct daemon_state *d=(struct daemon_state *)((char *)t - offsetof(struct daemon_state,status_timer));
+    if(!channel_matches(d->paths,d->scope.origin)){stop(d,true);return;}
     // Reconcile bounded spool files every minute, before exposing health.
     if(++d->status_ticks>=6){
         d->status_ticks=0;
@@ -277,6 +340,7 @@ static void status_tick(struct uloop_timeout *t){
 }
 static void reload(struct uloop_signal *sig){
     struct daemon_state *d=(struct daemon_state *)((char *)sig - offsetof(struct daemon_state,reload_signal));
+    if(!channel_matches(d->paths,d->scope.origin)){stop(d,true);return;}
     struct nv_configuration next;
     if(!nv_load_configuration(d->paths->config,&next)){
         // Keep last valid scheduling policy, but live authorization
@@ -329,13 +393,14 @@ static bool read_boot(const char *path,char boot[37]){
     memcpy(boot,text,36);boot[36]=0;return nv_uuid(boot);
 }
 static bool reap(struct daemon_state *d){
+    if(nv_child_busy(&d->environment_child))(void)nv_child_cancel(&d->environment_child,&d->environment_child.job);
     (void)nv_diagnostic_cancel(&d->diagnostic,false);nv_log_reader_stop(&d->logs);nv_upload_stop(&d->upload);nv_loop_stop(&d->driver.loop);
     if(nv_child_busy(&d->driver.traffic_child))
         (void)nv_child_cancel(&d->driver.traffic_child,&d->driver.traffic_child.job);
     if(nv_child_busy(&d->driver.slow_child))
         (void)nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job);
     uint64_t start,now;if(!nv_boot_ms(&start))return false;
-    while(d->diagnostic.busy||d->logs.active||!nv_upload_reaped(&d->upload)||nv_child_busy(&d->driver.traffic_child)||nv_child_busy(&d->driver.slow_child)){
+    while(nv_child_busy(&d->environment_child)||d->diagnostic.busy||d->logs.active||!nv_upload_reaped(&d->upload)||nv_child_busy(&d->driver.traffic_child)||nv_child_busy(&d->driver.slow_child)){
         if(uloop_run_timeout(50)<0||!nv_boot_ms(&now)||now-start>=2000)return false;
     }
     return nv_driver_destroy(&d->driver);
@@ -343,9 +408,10 @@ static bool reap(struct daemon_state *d){
 int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!p||!p->config||!p->state||!p->credentials||!p->capture_helper||!p->http_helper)return 1;
     static struct daemon_state d;
-    memset(&d,0,sizeof d);nv_log_reader_init(&d.logs);d.root=d.credentials=d.pid_dir=-1;d.paths=p;
+    memset(&d,0,sizeof d);nv_child_init(&d.environment_child);nv_log_reader_init(&d.logs);d.root=d.credentials=d.pid_dir=-1;d.paths=p;
     if(!nv_load_configuration(p->config,&d.cfg))return 1;
     if(!d.cfg.local.enabled)return 0;
+    if(!channel_matches(p,d.cfg.local.origin))return 1;
     if(!nv_driver_policies_supported(d.cfg.policies))return 1;
     char boot[37];uint64_t now;
     if(!read_boot(p->boot_dir,boot))return 1;
@@ -369,7 +435,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
     if(!cadence(&d)){d.failed=true;goto done;}
     struct nv_diagnostic_ops diag_ops={.authorized=diagnostic_authorized,.ready=diagnostic_ready,.busy=diagnostic_busy,.settled=diagnostic_settled};
     nv_diagnostic_init(&d.diagnostic,&d.scope.spool,p->capture_helper,p->proc,p->net_class,p->debug_root,&diag_ops,&d);
-    struct nv_upload_ops ops={.consent=authorize,.settled=settled,.diagnostic_ready=diagnostic_poll_ready,.diagnostic=diagnostic_start};
+    struct nv_upload_ops ops={.scope_current=upload_scope_current,.environment_ready=upload_environment_ready,.consent=authorize,.settled=settled,.diagnostic_ready=diagnostic_poll_ready,.diagnostic=diagnostic_start};
     upload_ready=nv_upload_init(&d.upload,&d.scope.spool,p->http_helper,d.credentials,"token",d.scope.origin,d.cfg.local.private_allowed,&ops,&d);
     if(!upload_ready)goto done;
     d.reload_signal=(struct uloop_signal){.signo=SIGHUP,.cb=reload};

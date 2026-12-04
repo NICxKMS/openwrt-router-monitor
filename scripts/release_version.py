@@ -3,9 +3,10 @@ from dataclasses import dataclass
 import re
 from typing import Optional
 
-NUMBER = r"(?:0|[1-9][0-9]*)"
-APK_VERSION = re.compile(rf"({NUMBER})\.({NUMBER})\.({NUMBER})(?:_beta([1-9][0-9]*))?-r([1-9][0-9]*|0)")
-TAG = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-beta\.([1-9][0-9]*))?")
+NUMBER = r"(?:0|[1-9][0-9]{0,8})"
+POSITIVE = r"[1-9][0-9]{0,8}"
+APK_VERSION = re.compile(rf"({NUMBER})\.({NUMBER})\.({NUMBER})(?:(?:_(alpha)({NUMBER}))|(?:_(beta)({POSITIVE})))?-r({NUMBER})")
+TAG = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-(alpha|beta)\.({POSITIVE}))?")
 
 
 @dataclass(frozen=True)
@@ -13,14 +14,16 @@ class ReleaseVersion:
     version: str
     series: str
     beta: Optional[str]
+    alpha: Optional[str] = None
 
     @classmethod
     def parse(cls, tag: str) -> "ReleaseVersion":
         match = TAG.fullmatch(tag)
         if match is None:
-            raise ValueError("Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-beta.N")
-        major, minor, patch, beta = match.groups()
-        return cls(f"{major}.{minor}.{patch}", f"{major}.{minor}", beta)
+            raise ValueError("Expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-{alpha,beta}.N")
+        major, minor, patch, stage, number = match.groups()
+        return cls(f"{major}.{minor}.{patch}", f"{major}.{minor}",
+                   number if stage == "beta" else None, number if stage == "alpha" else None)
 
     def require_native_package_release(self) -> None:
         """Require a native V2 release identity for the current APK recipes."""
@@ -33,17 +36,30 @@ class ReleaseVersion:
             raise ValueError("Official release blocked: only the initial V2 Beta is in scope")
 
     def compatible_with_apk(self, installed: str) -> bool:
-        """Both directions of PATCH compatibility; beta suffix and APK revision are independent."""
+        """PATCH compatibility within the same V2 environment and supported APK revision."""
         match = APK_VERSION.fullmatch(installed) if isinstance(installed, str) else None
-        return match is not None and f"{match[1]}.{match[2]}" == self.series
+        if match is None or f"{match[1]}.{match[2]}" != self.series:
+            return False
+        # Historical V1 compatibility fixtures retain their original semantics.
+        # Native V2 inventory must never qualify a package for the other environment.
+        installed_environment = "beta" if match[4] or match[6] else "production"
+        return self.version.split(".", 1)[0] != "2" or (match[8] == "1" and installed_environment == self.environment)
 
     @property
     def channel(self) -> str:
-        return "stable" if self.beta is None else "beta"
+        return "alpha" if self.alpha is not None else "beta" if self.beta is not None else "stable"
+
+    @property
+    def environment(self) -> str:
+        return "production" if self.channel == "stable" else "beta"
+
+    @property
+    def deployment_channel(self) -> str:
+        return "stable" if self.environment == "production" else "beta"
 
     @property
     def apk_version(self) -> str:
-        suffix = "" if self.beta is None else f"_beta{self.beta}"
+        suffix = f"_alpha{self.alpha}" if self.alpha is not None else f"_beta{self.beta}" if self.beta is not None else ""
         return f"{self.version}{suffix}-r1"
 
 
@@ -54,6 +70,9 @@ if __name__ == "__main__":
                         help="Require the initial V2 Beta publication identity (not activation authorization)")
     parser.add_argument("--native-package-release", action="store_true",
                         help="Require a V2 tag for the native package-only build")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--channel", action="store_true")
+    output.add_argument("--deployment-channel", action="store_true")
     args = parser.parse_args()
     try:
         release = ReleaseVersion.parse(args.tag)
@@ -61,6 +80,6 @@ if __name__ == "__main__":
             release.require_official_release()
         if args.native_package_release:
             release.require_native_package_release()
-        print(release.apk_version)
+        print(release.channel if args.channel else release.deployment_channel if args.deployment_channel else release.apk_version)
     except ValueError as error:
         parser.error(str(error))

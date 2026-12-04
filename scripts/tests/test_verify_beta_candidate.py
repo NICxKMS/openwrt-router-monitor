@@ -309,7 +309,11 @@ class LocalBetaCandidateTest(unittest.TestCase):
                 return der
             self.assertIn("--network=no", args)
             expected = self.packages[Path(args[-1]).name]
-            return "".join(f"  {k}: {v}\n" for k,v in expected.items())
+            report = "".join(f"  {k}: {v}\n" for k,v in expected.items())
+            if expected["name"] == "luci-app-nicx-telemetry":
+                report += ("  depends: # 3 items\n    - libc\n    - luci-base\n"
+                           f"    - nicx-telemetry={expected['version']}\n")
+            return report
         with patch.object(candidate.subprocess, "check_output", side_effect=check_output), \
                 patch.object(candidate.subprocess, "run") as run:
             candidate.verify_test_pair(self.directory, self.packages, apk, key, fingerprint)
@@ -319,6 +323,18 @@ class LocalBetaCandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fingerprint mismatch"):
                 candidate.verify_test_pair(self.directory, self.packages, apk, key, "b"*64)
             run.assert_not_called()
+        # An otherwise correct signed LuCI identity must not bypass the exact
+        # native dependency verification in the actual pair verifier.
+        def wrong_dependency(args, **kwargs):
+            report = check_output(args, **kwargs)
+            if isinstance(report, str):
+                report = report.replace("nicx-telemetry=2.0.0_beta1-r1",
+                                        "nicx-telemetry=2.0.0-r1")
+            return report
+        with patch.object(candidate.subprocess, "check_output", side_effect=wrong_dependency), \
+                patch.object(candidate.subprocess, "run"):
+            with self.assertRaisesRegex(ValueError, "exact matching native"):
+                candidate.verify_test_pair(self.directory, self.packages, apk, key, fingerprint)
         with patch.object(candidate.subprocess, "check_output", side_effect=[der, "  name: nicx-telemetry\n  version: 2.0.0_beta1-r1\n  arch: noarch\n"]), \
                 patch.object(candidate.subprocess, "run"):
             with self.assertRaisesRegex(ValueError, "architecture mismatch"):

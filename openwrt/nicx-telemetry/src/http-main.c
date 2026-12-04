@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "http-protocol.h"
+#include "release-channel.h"
 #include <curl/curl.h>
 #include <zlib.h>
 #include <errno.h>
@@ -234,13 +235,66 @@ static bool body_extent(int fd,const struct nv_http_request *r){
        (uint64_t)st.st_blocks>((r->length+(size_t)page-1)/(size_t)page*(size_t)page)/512u)return false;
     return true;
 }
+#ifndef NV_HTTP_FIXTURE
+/* Independent token-free GET. No authenticated IPC, arbitrary URL, proxy,
+ * redirects, ambient credentials or local credential file access. */
+struct identity_body {char bytes[128];size_t used;};
+static size_t identity_receive(char *p,size_t size,size_t n,void *arg){
+    struct identity_body *body=arg;
+    if(size&&n>SIZE_MAX/size)return 0;
+    size_t len=size*n;
+    if(len>sizeof body->bytes-body->used)return 0;
+    memcpy(body->bytes+body->used,p,len);body->used+=len;return len;
+}
+static int environment_probe(const char *environment){
+    const char *url=NULL;
+    if(!strcmp(environment,"beta"))url="https://beta.router.nicx.me/api/v2/environment";
+    else if(!strcmp(environment,"production"))url="https://router.nicx.me/api/v2/environment";
+    else return 2;
+    if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 2;
+    CURL *e=curl_easy_init();
+    if(!e){curl_global_cleanup();return 2;}
+    struct identity_body body={0};
+    memset(&response,0,sizeof response);
+    int result=1;
+#define SET_ID(k,v) do{if(curl_easy_setopt(e,k,v)!=CURLE_OK)goto done;}while(0)
+    SET_ID(CURLOPT_URL,url);
+    SET_ID(CURLOPT_HTTPGET,1L);
+    SET_ID(CURLOPT_PROTOCOLS_STR,"https");
+    SET_ID(CURLOPT_REDIR_PROTOCOLS_STR,"https");
+    SET_ID(CURLOPT_FOLLOWLOCATION,0L);
+    SET_ID(CURLOPT_MAXREDIRS,0L);
+    SET_ID(CURLOPT_PROXY,"");
+    SET_ID(CURLOPT_NOPROXY,"*");
+    SET_ID(CURLOPT_NETRC,(long)CURL_NETRC_IGNORED);
+    SET_ID(CURLOPT_SSL_VERIFYPEER,1L);
+    SET_ID(CURLOPT_SSL_VERIFYHOST,2L);
+    SET_ID(CURLOPT_SSLVERSION,(long)CURL_SSLVERSION_TLSv1_2);
+    SET_ID(CURLOPT_NOSIGNAL,1L);
+    SET_ID(CURLOPT_CONNECTTIMEOUT_MS,5000L);
+    SET_ID(CURLOPT_TIMEOUT_MS,10000L);
+    SET_ID(CURLOPT_MAXFILESIZE_LARGE,(curl_off_t)sizeof body.bytes);
+    SET_ID(CURLOPT_WRITEFUNCTION,identity_receive);
+    SET_ID(CURLOPT_WRITEDATA,&body);
+    SET_ID(CURLOPT_HEADERFUNCTION,headers);
+    SET_ID(CURLOPT_HEADERDATA,&response);
+#undef SET_ID
+    long status=0;
+    if(curl_easy_perform(e)==CURLE_OK&&
+       curl_easy_getinfo(e,CURLINFO_RESPONSE_CODE,&status)==CURLE_OK&&status==200&&
+       !response.limited&&nv_environment_body_matches(environment,body.bytes,body.used)&&
+       write(STDOUT_FILENO,"1",1)==1)result=0;
+done:
+    curl_easy_cleanup(e);curl_global_cleanup();return result;
+}
+#endif
 int main(int argc,char **argv){
     const char *ca=NULL;struct curl_slist *fixture=NULL;
 #ifdef NV_HTTP_FIXTURE
     if(argc==3){ca=argv[1];if(!append(&fixture,argv[2]))return 2;}
     else return 2;
 #else
-    (void)argv;
+    if(argc==3&&!strcmp(argv[1],"--environment"))return environment_probe(argv[2]);
     if(argc!=1)return 2;
 #endif
     if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK){curl_slist_free_all(fixture);return 2;}
