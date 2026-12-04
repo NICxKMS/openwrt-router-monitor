@@ -70,15 +70,15 @@ async function main(){
    document.dispatchEvent(new Event('visibilitychange'));
   });
   await page.getByRole('heading',{name:/Refreshing status after returning/}).waitFor();
-  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
   await page.getByRole('heading',{name:'Requested snapshots'}).waitFor();
   await page.getByText(/request a snapshot from the dashboard Diagnostics page/).waitFor();
   assert.equal(await page.getByRole('button',{name:/^Snapshot:/}).count(),0);
   await page.evaluate(()=>{window.fixture.holdStatus=false;window.fixture.releaseStatus(window.fixture.status);});
-  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
 
-  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   const preview=page.getByRole('button',{name:'Preview V2 schedule workload'});
   await preview.click();
   await page.getByText(/Daily item charge:/).waitFor();
@@ -100,10 +100,10 @@ async function main(){
   await page.getByRole('button',{name:'Re-enroll router (new identity)'}).click();
   await page.getByText(/Save & Apply or Reset your settings/).waitFor();
   assert.equal(await page.getByRole('dialog').count(),0);
-  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   assert.equal(await page.getByRole('textbox',{name:'cpu — sample seconds',exact:true}).inputValue(),'20');
   await page.getByRole('textbox',{name:'cpu — sample seconds',exact:true}).fill('10');
-  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
   await page.evaluate(()=>{window.fixture.changes={'nicx-telemetry':[['set','main','v2_cpu_sample','20']]};});
   await page.getByRole('button',{name:'Restart telemetry',exact:true}).click();
   await page.getByText(/saved but not applied/).waitFor();
@@ -116,7 +116,7 @@ async function main(){
   await page.getByRole('button',{name:'Restart telemetry',exact:true}).click();
   await page.getByText(/Restart completed. The status above will confirm/).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='restart').length),1);
-  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
   await page.evaluate(()=>{window.fixture.testOffline=true;});
   await page.getByRole('button',{name:'Test connection',exact:true}).click();
   await page.getByText(/did not confirm/i).waitFor();
@@ -126,15 +126,15 @@ async function main(){
   await page.evaluate(()=>{window.fixture.status=null;});
   await page.getByRole('button',{name:'Refresh status'}).click();
   await page.getByRole('heading',{name:'Status refresh failed'}).waitFor();
-  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:/^Snapshot:/}).count(),0);
   // Consent remains two independent local controls plus dashboard permission.
   // Navigating or refreshing must not enable either control or issue a request.
   await page.evaluate(async()=>{window.fixture.status={...window.fixture.status,running:true,protocol_version:2,native:true,cloud_diagnostics_enabled:true};window.fixture.saved.diagnostics_enabled='0';window.fixture.saved.v2_remote_diagnostics='1';await window.fixture.render();});
-  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   assert.equal(await page.getByRole('textbox',{name:'Allow requested snapshots',exact:true}).inputValue(),'0');
   assert.equal(await page.getByRole('textbox',{name:'Allow V2 dashboard diagnostic requests',exact:true}).inputValue(),'1');
-  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
   await page.getByText(/enable Allow requested snapshots and Allow V2 dashboard diagnostic requests/).waitFor();
   assert.equal(await page.getByRole('button',{name:/^Snapshot:/}).count(),0);
   assert.equal(await page.evaluate(()=>window.fixture.saved.diagnostics_enabled),'0');
@@ -144,7 +144,7 @@ async function main(){
   await page.evaluate(async()=>{window.fixture.status=null;window.fixture.readOnly=true;await window.fixture.render();});
   await page.getByRole('heading',{name:'Status unavailable'}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Test connection'}).isDisabled(),true);
-  await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
+  await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Collection & privacy',exact:true}).click();
   await page.getByRole('textbox',{name:'cpu — sample seconds',exact:true}).waitFor();
   assert.deepEqual(errors,[]);
   console.log(name+': layout, native health/maintenance, visibility refresh, draft preservation, V2 consent, absent legacy snapshot RPC, RPC failure/recovery and read-only checks passed');

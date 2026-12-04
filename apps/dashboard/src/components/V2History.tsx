@@ -93,12 +93,13 @@ export function stepViewport(view:Viewport,action:'in'|'out'|'left'|'right'|'res
 function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:string;to:string};metric:ChartMetric}){
  const when=useDisplayTime(),zone=useDisplayZone();
  const [viewport,setViewport]=useState(fullViewport);
- const [selectedIndex,setSelectedIndex]=useState<number|null>(null);
- const all=useMemo(()=>rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v)),[rows,stream,metric]);
+ const [selectedIdentity,setSelectedIdentity]=useState<string|null>(null);
+ const all=useMemo(()=>rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({identity:r.bucket?'bucket:'+r.bucket:'observation:'+r.producer_key+':'+r.seq,t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v)),[rows,stream,metric]);
  const start=Date.parse(range.from),end=Date.parse(range.to),duration=end-start;
  const from=start+duration*viewport.start,to=start+duration*viewport.end;
  const points=useMemo(()=>all.filter(p=>p.t>=from&&p.t<to).sort((a,b)=>a.t-b.t),[all,from,to]);
- const index=selectedIndex===null?points.length-1:Math.min(selectedIndex,points.length-1),selected=points[index];
+ const matched=points.findIndex(p=>p.identity===selectedIdentity);
+ const index=matched<0?points.length-1:matched,selected=points[index];
  const rich=richMetrics[stream];
  const definition=rich?.[metric==='secondary'?'secondary':'primary'];
  const unit=definition?.unit??(stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes');
@@ -110,13 +111,13 @@ function Plot({rows,stream,range,metric}:{rows:Row[];stream:string;range:{from:s
  const tickFormat=new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',...(to-from<=3*86400000?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{year:'numeric'})});
  const controls=[['in','Zoom in',viewport.end-viewport.start<=1/16],['out','Zoom out',viewport.start===0&&viewport.end===1],['left','Pan earlier',viewport.start===0],['right','Pan later',viewport.end===1],['reset','Reset chart zoom',viewport.start===0&&viewport.end===1]] as const;
  return <div className="stack"><p className="small muted">{unit} · reported numeric measurements only (missing values are not zero){stream==='traffic'?' · chart values rounded to JavaScript numeric precision; exact bytes below':''}</p>
-  <div role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>{setSelectedIndex(null);setViewport(v=>stepViewport(v,action));}}>{label}</Button>)}</div>
+  <div role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>{setSelectedIdentity(null);setViewport(v=>stepViewport(v,action));}}>{label}</Button>)}</div>
   <p className="small muted" role="status">Chart viewport: {when(from)} → {when(to)} (end exclusive). Zoom and pan change only this plot, not the loaded page, table or export.</p>
   {points.length?<><V2PlotFrame label={'Historical '+(definition?.label??unit)+' scatter chart'} summaryId="v2-chart-summary" xMin={from} xMax={to} yMin={low} yMax={low+span} xLabel={v=>tickFormat.format(v)} yUnit={unit}>
-   {points.map((p,i)=><circle key={i} cx={x(p.t)} cy={y(p.v!)} r={i===index?5:3} fill="var(--chart-primary)" stroke={i===index?'currentColor':'none'} strokeWidth={i===index?1.5:0} onClick={()=>setSelectedIndex(i)}><title>{when(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
+   {points.map((p,i)=><circle key={p.identity} cx={x(p.t)} cy={y(p.v!)} r={i===index?5:3} fill="var(--chart-primary)" stroke={i===index?'currentColor':'none'} strokeWidth={i===index?1.5:0} onClick={()=>setSelectedIdentity(p.identity)}><title>{when(p.t)}: {fmt(p.v)} {unit}</title></circle>)}
   </V2PlotFrame>
   {selected&&<section className="monitor-point-inspector" aria-label="Selected chart observation"><div><span className="small muted">Observation {index+1} of {points.length}</span><strong>{fmt(selected.v)} {unit}</strong><time dateTime={new Date(selected.t).toISOString()}>{when(selected.t)}</time></div>
-   {points.length>1&&<label>Inspect observation <input className="monitor-observation-slider" type="range" min={0} max={points.length-1} step={1} value={index} aria-valuetext={when(selected.t)+': '+fmt(selected.v)+' '+unit} onChange={e=>setSelectedIndex(e.currentTarget.valueAsNumber)}/></label>}
+   {points.length>1&&<label>Inspect observation <input className="monitor-observation-slider" type="range" min={0} max={points.length-1} step={1} value={index} aria-valuetext={when(selected.t)+': '+fmt(selected.v)+' '+unit} onChange={e=>setSelectedIdentity(points[e.currentTarget.valueAsNumber]?.identity??null)}/></label>}
    <p className="small muted">Inspect only the loaded numeric observations. The table preserves the full retained records.</p>
   </section>}
   <p id="v2-chart-summary" className="small muted">Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}. {points.length} numeric observations. The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></>:<p>No numeric observations in this chart viewport. Pan or reset to inspect other loaded points.</p>}</div>;

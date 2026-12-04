@@ -50,9 +50,9 @@ type ExplorerChoice=typeof explorerChoices[number]['id'];
 const explorerGroup=(stream:string):ExplorerChoice=>collectorGroups[0].streams.some(v=>v===stream)?'system':collectorGroups[1].streams.some(v=>v===stream)?'network':'service';
 const db2=()=>db!.schema('monitor_v2');
 type Device={id:string;name:string};
-function Detail({id,stream,revision,producer,onSelectedHistory}:{id:string;stream:string;revision:string;producer:string;onSelectedHistory:SelectionOpen}){
+function Detail({id,stream,revision,producer,onSelectedHistory,productMode=false}:{id:string;stream:string;revision:string;producer:string;onSelectedHistory:SelectionOpen;productMode?:boolean}){
  const q=useQuery<{detail:unknown}>(async signal=>{const code=streamCode(stream);if(code===null)return {data:null,error:{message:'Unknown collector'}};const r=await db2().from('collector_latest').select('detail').eq('device_id',id).eq('stream_id',code).eq('commit_revision',revision).eq('producer_key',producer).abortSignal(signal).maybeSingle();return {data:r.data as {detail:unknown}|null,error:r.error};},[id,stream,revision,producer]);
- return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id} onSelectedHistory={onSelectedHistory}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
+ return <QueryState {...q}><Suspense fallback={<p role="status">Loading collector view…</p>}>{q.data?<V2CollectorDetail stream={stream} detail={q.data.detail} labels={labels} device={id} onSelectedHistory={onSelectedHistory} productMode={productMode}/>:<p>Matching observation detail is no longer current. Refresh the overview to read the newer observation.</p>}</Suspense></QueryState>;
 }
 type RouterZoneSink=(id:string,revision:string,zone:string|null)=>void;
 async function readOwnerOverview(id:string,signal:AbortSignal){
@@ -80,7 +80,7 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
  const [structure,setStructure]=useState(initialDetail==='structural');
  const [filter,setFilter]=useState<ExplorerChoice>(()=>initialFilter??(initialDetail&&initialDetail!=='structural'?explorerGroup(initialDetail):'essential'));
  const chooseFilter=(next:ExplorerChoice)=>{if(next!==filter){setFilter(next);setOpened('');}};
- const showAll=filter==='essential'||filter==='all',showSystem=showAll||filter==='system',showNetwork=showAll||filter==='network',showService=showAll||filter==='service';
+ const reporting=initialFilter==='all',showAll=filter==='essential'||filter==='all',showSystem=!reporting&&(showAll||filter==='system'),showNetwork=!reporting&&(showAll||filter==='network'),showService=reporting||showAll||filter==='service';
  const visibleGroups=collectorGroups.map(group=>({...group,streams:group.streams.filter(stream=>filter==='all'||(filter==='essential'?essentialStreams.includes(stream):explorerGroup(stream)===filter))})).filter(group=>group.streams.length);
  const overview=q.data,l=overview?.live;
  const cpu=overview?coreValues(overview,'cpu')?.cpu_pct:null, memory=overview?coreValues(overview,'memory'):null, temp=overview?coreValues(overview,'temperature')?.temp_c:null;
@@ -96,13 +96,13 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
  // Same-boot producer changes can retain a structural revision; fence both.
  const structureScope=l?l.active_producer_key+':'+l.structure_revision:'';
  useLayoutEffect(()=>{if(overview)onRouterZone(id,structureScope,zone);},[id,!!overview,structureScope,zone,onRouterZone]);
- return <Card className="monitor-overview" title="Router live state" action={<Button onClick={onUsage}>View internet usage</Button>} description="Check your internet connection, router resources and the health of monitoring. Measurements update independently.">
+ return <Card className="monitor-overview" title={reporting?"Reporting evidence":"Router live state"} action={<Button onClick={onUsage}>View internet usage</Button>} description="Check your internet connection, router resources and the health of monitoring. Measurements update independently.">
   {paused&&<p className="notice">Auto-refresh paused. Displayed freshness is relative to the last server snapshot, not the current time.</p>}
   {q.error&&<p className="notice warn">Cloud read unavailable. Current router receipt and observation state cannot be established.</p>}
   <QueryState {...q}>{overview&&<>
    <p className="small muted monitor-snapshot">Server snapshot as of {when(overview.observed_at)}. Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed. Cloud read degraded.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p>
    {l&&<div className="monitor-explorer" role="group" aria-label="Measurement categories">{explorerChoices.map(choice=><Button key={choice.id} aria-pressed={filter===choice.id} onClick={()=>chooseFilter(choice.id)}>{choice.name}</Button>)}</div>}
-   <div className="monitor-status-strip" aria-label="Connection and reporting health">
+   <div role="region" className="monitor-status-strip" aria-label="Connection and reporting health">
     <section className="monitor-status" aria-label="Internet probe">
      <span className="monitor-status-label">Internet (IPv4 probe)</span>
      <strong data-tone={q.isCurrent&&!q.refreshError&&!paused&&observationState(overview,'connectivity').freshness==='within reported publication window'?(connectivity?.ipv4_reachable===true?'good':connectivity?.ipv4_reachable===false?'attention':'neutral'):'neutral'}>{connectivity?.ipv4_reachable===true?'Last probe reachable':connectivity?.ipv4_reachable===false?'Last probe failed':'Not established'}</strong>
@@ -178,7 +178,7 @@ function ProductCurrent({id,intent,refresh,manual,paused,onRouterZone,go,onSelec
    <div className="product-domain-list">{section.streams.map(stream=>{
     const st=observationState(overview,stream),c=st.observation,selected=expanded===stream;
     return <section className="product-domain-row" key={stream} aria-label={labels[stream]+' evidence'}><div className="product-domain-heading"><div><h3>{labels[stream]}</h3><p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy':st.freshness}{c?' · '+when(c.effective_at):''}</p></div>{c&&<Button aria-expanded={selected} onClick={()=>setDetail({scope:detailScope,stream:selected?'':stream})}>{selected?'Hide '+labels[stream]:'Inspect '+labels[stream]}</Button>}</div>
-     {selected&&c&&<div className="product-domain-detail"><Detail id={id} stream={stream} revision={c.revision} producer={c.producer_key} onSelectedHistory={onSelectedHistory}/></div>}
+     {selected&&c&&<div className="product-domain-detail"><Detail productMode id={id} stream={stream} revision={c.revision} producer={c.producer_key} onSelectedHistory={onSelectedHistory}/></div>}
      <Button variant="ghost" onClick={()=>go({page:'Explore',stream})}>View {labels[stream]} history</Button>
     </section>;
    })}</div>
@@ -392,7 +392,7 @@ export default function V2Workspace({session}:{session:Session}){
  const navPage=page==='Overview'?'Home':page==='History'?'Explore':page==='Logs'||page==='Diagnostics'||page==='Alerts'?'Activity':page==='Reporting'?'Settings':page;
  const productCurrent=['Home','Network','System'].includes(page);
  const currentDomain=productCurrent||page==='Reporting'||page==='Overview';
- const viewKey=productCurrent?id+':product-current':id+page+':'+routeEpoch;
+ const viewKey=productCurrent?id+':product-current':page==='Explore'&&intent.tracks&&intent.range?id+':comparison:'+intent.range.from+':'+intent.range.to+':'+(intent.tier??'auto'):id+page+':'+routeEpoch;
  const activitySection=page==='Activity'?(intent.section??'incidents'):undefined;
  const currentSelectedHistory=selectedHistory?.device===id&&selectedHistory.owner===session.user.id?selectedHistory.selection:null;
  useEffect(()=>{if(selectedHistory&&!currentSelectedHistory)setSelectedHistory(null);},[selectedHistory,currentSelectedHistory]);
