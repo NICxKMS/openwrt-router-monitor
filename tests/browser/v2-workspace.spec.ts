@@ -155,7 +155,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     const resource={name:'nicx-telemetry',usage_usec:100,user_usec:50,system_usec:50,memory_bytes:8192,peak_bytes:16384,swap_bytes:null,anon_bytes:4096,file_bytes:null,kernel_bytes:null,slab_bytes:null,oom:0,oom_kill:0,memory_state:'active',verified_instances:1,memory_instances:1,window_s:null,core_equivalent_pct:null,cpu_pct:null};
     const rich:Record<string,unknown>={
      'eq.6':{connectivity:{ipv4:{available:true,reachable:true,latency_ms:22,packets_sent:2,packets_received:2,loss_pct:0,observation_uptime_s:10}},connectivity_uptime_s:10},
-     'eq.7':{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:2,clients:[client],survey:{frequency:5180,window_s:10,interval_busy_pct:12}}]},wifi_uptime_s:10},
+     'eq.7':{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:2,clients:[client],survey:{frequency:5180,window_s:10,interval_busy_pct:12}},{name:'wlan1',stations_available:true,stations:1,clients:[{client_id:clientId,signal_dbm:-65}],survey:{frequency:2412}}]},wifi_uptime_s:10},
      'eq.8':queueDetail,
      'eq.11':{process_accounting:{observed:2,scanned:2,pss_measured:1,omitted:0,rss_kb:100,measured_pss_kb:40},process_groups:[],processes:[],processes_uptime_s:10,service_resources:{scope:'procd_parent',online_cores:4,discovered_services:1,reported_services:1,omitted_or_unverified:0,mapping_limit_reached:false,agent_membership_verified:true,rows:[resource]},service_resources_uptime_s:10},
      'eq.15':hardwareDetail
@@ -1058,6 +1058,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:'Wi-Fi evidence'})).toBeVisible();
  await expect(page.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).toBeVisible();
  await page.getByLabel('Sort Wi-Fi clients').selectOption('rx');
+ await expect(page.getByText('Comparable interval rates reported: Rx 1/2 · Tx 1/2. Unknown rates sort last.')).toBeVisible();
  await expect(page.getByText('Client list incomplete: 1 of 2 stations reported individually.')).toBeVisible();
  await audit(page,'Product Network Wi-Fi');
  await page.getByRole('button',{name:'Traffic management',exact:true}).click();

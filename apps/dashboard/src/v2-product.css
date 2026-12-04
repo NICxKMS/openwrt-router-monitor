@@ -224,21 +224,21 @@
 
 /* Compact first-screen hierarchy: keep every control, remove duplicate chrome. */
 @media(max-width:800px){
- .monitor-shell:has(.product-home) .monitor-brand h1 {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
- .monitor-shell:has(.product-home) .monitor-header {padding:8px 0;gap:6px;margin-bottom:8px}
- .monitor-shell:has(.product-home) .monitor-header>[role=group] {gap:4px}
- .monitor-shell:has(.product-home) .monitor-header>[role=group]>.button {min-height:34px;padding:5px 7px;font-size:12px}
- .monitor-shell:has(.product-home) .monitor-context {gap:4px;padding-bottom:6px}
- .monitor-shell:has(.product-home) .monitor-context label:has(>select) {display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center}
- .monitor-shell:has(.product-home) .monitor-context select {min-height:36px;margin:0}
- .monitor-shell:has(.product-home) .monitor-timezone {border:0}
- .monitor-shell:has(.product-home) .monitor-nav {padding-bottom:5px}
- .monitor-shell:has(.product-home) .monitor-nav .button {min-height:34px}
- .monitor-shell:has(.product-home) .monitor-main {padding-top:6px;gap:6px}
- .monitor-shell:has(.product-home) .monitor-page-title>p {display:none}
- .monitor-shell:has(.product-home) .monitor-page-title {padding:0}
- .monitor-shell:has(.product-home) .monitor-page-title h2 {font-size:22px}
- .monitor-shell:has(.product-home) .product-read-state {font-size:11px;line-height:1.4}
+ .monitor-shell[data-product="true"] .monitor-brand h1 {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .monitor-shell[data-product="true"] .monitor-header {padding:8px 0;gap:6px;margin-bottom:8px}
+ .monitor-shell[data-product="true"] .monitor-header>[role=group] {gap:4px}
+ .monitor-shell[data-product="true"] .monitor-header>[role=group]>.button {min-height:34px;padding:5px 7px;font-size:12px}
+ .monitor-shell[data-product="true"] .monitor-context {gap:4px;padding-bottom:6px}
+ .monitor-shell[data-product="true"] .monitor-context label:has(>select) {display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center}
+ .monitor-shell[data-product="true"] .monitor-context select {min-height:36px;margin:0}
+ .monitor-shell[data-product="true"] .monitor-timezone {border:0}
+ .monitor-shell[data-product="true"] .monitor-nav {padding-bottom:5px}
+ .monitor-shell[data-product="true"] .monitor-nav .button {min-height:34px}
+ .monitor-shell[data-product="true"] .monitor-main {padding-top:6px;gap:6px}
+ .monitor-shell[data-product="true"] .monitor-page-title>p {display:none}
+ .monitor-shell[data-product="true"] .monitor-page-title {padding:0}
+ .monitor-shell[data-product="true"] .monitor-page-title h2 {font-size:22px}
+ .monitor-shell[data-product="true"] .product-read-state {font-size:11px;line-height:1.4}
  .product-home {gap:10px}
  .product-home-grid {gap:10px}
  .product-status-row {padding:6px 0;gap:4px}
@@ -246,4 +246,32 @@
  .product-status-row .button {min-height:36px}
  .product-status-row p {font-size:11px;line-height:1.35}
  .product-vital {gap:3px}
+}
+
+/* Router identity loads independently. Preserve the compact route's chrome
+   before the first overview resolves; do not shift the navigation on arrival. */
+@media(max-width:800px){
+ .monitor-shell[data-product="true"] .monitor-context>.loading{min-height:36px;padding-block:4px}
+ .monitor-shell[data-product="true"] .monitor-timezone summary{min-height:28px}
+}
+
+/* Compact primary tables retain semantic rows and headers at phone sizes.
+   Exact, wide technical tables remain scrollable under disclosure. */
+.product-cell-label{display:none}
+@media(max-width:600px){
+ .monitor-table.product-compact-table{overflow:visible!important}
+ .product-compact-table table{display:block;width:100%;min-width:0}
+ .product-compact-table caption{display:block}
+ .product-compact-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .product-compact-table tbody{display:block}
+ .product-compact-table tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;padding:6px 8px}
+ .product-compact-table tbody th{grid-column:1/-1;background:transparent;padding:6px 4px;font-size:14px;overflow-wrap:anywhere}
+ .product-compact-table tbody td{display:grid;gap:3px;padding:6px 4px;white-space:normal;overflow-wrap:anywhere;font-size:13px}
+ .product-cell-label{display:block;color:var(--muted);font-size:11px;font-weight:500}
+}
+
+@media(max-width:800px){
+ .monitor-shell[data-product="true"] .monitor-context label:has(>select){min-height:36px}
+ .monitor-shell[data-product="true"] .monitor-timezone summary{min-height:38px;line-height:1.4}
+ .product-zone-source{display:block;font-size:11px;line-height:1.35;padding-inline-start:14px}
 }

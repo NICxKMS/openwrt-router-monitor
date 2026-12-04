@@ -20,7 +20,8 @@ async function serve(root){
   const u=new URL(req.url,'http://localhost'),file=path.resolve(root,'.'+(u.pathname==='/'?'/index.html':u.pathname));
   if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404).end();return;}
   const body=fs.readFileSync(file);files.set(u.pathname,body.length);
-  res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'public,max-age=3600'});res.end(body);
+  const encoded=process.env.NICX_VIEWER_GZIP==='1'&&/gzip/.test(req.headers['accept-encoding']??'')&&['.js','.css','.html','.svg'].includes(path.extname(file));
+  res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'public,max-age=3600',...(encoded?{'Content-Encoding':'gzip','Vary':'Accept-Encoding'}:{})});res.end(encoded?gzipSync(body,{level:6}):body);
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  return {server,files,url:'http://127.0.0.1:'+server.address().port};
@@ -44,10 +45,15 @@ async function run(browser,root,product=null){
  try{
   if(product){
    await page.addInitScript(()=>{
-    const metrics={lcp:null,cls:0};
+    const metrics={lcp:null,cls:0,shift_sum:0,shift_sources:[]};
+    let sessionStart=0,lastShift=0,sessionScore=0;
     Object.defineProperty(window,'__fixtureVitals',{value:metrics});
     new PerformanceObserver(list=>{for(const e of list.getEntries())metrics.lcp=e.startTime;}).observe({type:'largest-contentful-paint',buffered:true});
-    new PerformanceObserver(list=>{for(const e of list.getEntries())if(!e.hadRecentInput)metrics.cls+=e.value;}).observe({type:'layout-shift',buffered:true});
+    new PerformanceObserver(list=>{for(const e of list.getEntries())if(!e.hadRecentInput){
+     if(!sessionScore||e.startTime-lastShift>=1000||e.startTime-sessionStart>=5000){sessionStart=e.startTime;sessionScore=0;}
+     lastShift=e.startTime;sessionScore+=e.value;metrics.cls=Math.max(metrics.cls,sessionScore);metrics.shift_sum+=e.value;
+     metrics.shift_sources.push({at:e.startTime,value:e.value,sources:e.sources.map(s=>({node:s.node?.nodeName+':'+(s.node?.className??''),before:{x:s.previousRect.x,y:s.previousRect.y,w:s.previousRect.width,h:s.previousRect.height},after:{x:s.currentRect.x,y:s.currentRect.y,w:s.currentRect.width,h:s.currentRect.height}}))});
+    }}).observe({type:'layout-shift',buffered:true});
    });
    const session=await context.newCDPSession(page);
    await session.send('Network.enable');
@@ -176,7 +182,7 @@ async function run(browser,root,product=null){
    for(const [profile,variants] of Object.entries(profiles))for(let i=0;i<5;i++)for(const variant of i%2?['candidate','baseline']:['baseline','candidate']){
     variants[variant].push(await run(browser,process.argv[variant==='baseline'?3:4],{candidate:variant==='candidate',mobile:profile==='mobile'}));
    }
-   console.log(JSON.stringify({profiles,scope:'Five alternating authenticated cold reloads per variant/profile; synthetic only; CLS is sum of non-input shifts during observation, not field CLS.'}));
+   console.log(JSON.stringify({profiles,scope:'Five alternating authenticated cold reloads per variant/profile; synthetic only; CLS uses maximum session window, not field CLS. Static assets '+(process.env.NICX_VIEWER_GZIP==='1'?'gzip encoded':'uncompressed')+'.'}));
   }else if(process.argv[2]==='--single'){
    assert.ok(process.argv[3],'usage: --single <production dist>');
    const runs=[];

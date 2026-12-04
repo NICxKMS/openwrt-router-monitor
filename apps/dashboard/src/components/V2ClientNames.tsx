@@ -40,7 +40,7 @@ export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:
  </section>;
 }
 
-export default function V2ClientNames({device,clients=[],disabled=false,onSaved,render}:{device:string;clients?:string[];disabled?:boolean;onSaved?:()=>void;render?:(labels:Record<string,string>)=>ReactNode}){
+export default function V2ClientNames({device,clients=[],disabled=false,onSaved,render,compact=false}:{compact?:boolean;device:string;clients?:string[];disabled?:boolean;onSaved?:()=>void;render?:(labels:Record<string,string>)=>ReactNode}){
  const [refresh,setRefresh]=useState(0),[selected,setSelected]=useState(''),[draft,setDraft]=useState(''),[expected,setExpected]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const lock=useRef(false);
  const q=useClientNames(device,refresh);
@@ -57,7 +57,7 @@ export default function V2ClientNames({device,clients=[],disabled=false,onSaved,
    setSelected('');setDraft('');setExpected(null);onSaved?.();
   }catch(e){setError(actionError(e));}finally{setRefresh(v=>v+1);lock.current=false;setBusy(false);}
  }
- return <>{render?.(Object.fromEntries((q.isCurrent?q.data??[]:[]).map(x=>[x.client_id,x.name])))}<section className="stack" aria-label="Wi-Fi client labels"><h3>Wi-Fi client labels</h3>
+ const controls=<section className="stack" aria-label="Wi-Fi client labels"><h3>Wi-Fi client labels</h3>
   <p className="small muted">Labels belong to this router and its full salted client ID. They do not identify a MAC address or follow a client after its privacy salt changes. Up to 256 labels can be retained. Remove an unused label to free a slot.</p>
   <Button disabled={busy||disabled} onClick={()=>setRefresh(v=>v+1)}>Refresh client labels</Button>
   <QueryState {...q}>
@@ -69,5 +69,6 @@ export default function V2ClientNames({device,clients=[],disabled=false,onSaved,
     </form>}</>}
   </QueryState>
   {error&&<p role="alert">{error}</p>}
- </section></>;
+ </section>;
+ return <>{render?.(Object.fromEntries((q.isCurrent?q.data??[]:[]).map(x=>[x.client_id,x.name])))}{compact?<details><summary>Manage Wi-Fi client labels</summary>{controls}</details>:controls}</>;
 }
