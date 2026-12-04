@@ -58,7 +58,8 @@ def measure(src, output, env, *, require_v2_only):
         visit(key)
     history = sizes({manifest[k]['file'] for k in seen if manifest[k]['file'].endswith('.js')})
     all_js = sizes({v['file'] for v in manifest.values() if v['file'].endswith('.js')})
-    return {**overview, 'overview_plus_history': history, 'all_js': all_js,
+    all_css = sizes({f.relative_to(output).as_posix() for f in output.rglob('*.css')})
+    return {**overview, 'overview_plus_history': history, 'all_js': all_js, 'all_css': all_css,
             'largest_js_bytes': max((output / f).stat().st_size for f in all_js['files'])}
 
 
@@ -168,11 +169,20 @@ def main():
         after = measure(DASHBOARD, root / 'candidate', env, require_v2_only=True)
         viewer = None
         if args.viewer:
-            result = subprocess.check_output(['node', str(ROOT / 'benchmarks/benchmark-v2-viewer.cjs'), *(['--native-pair'] if args.native_pair else []), str(root/'baseline'), str(root/'candidate')], cwd=ROOT, env=env, text=True, timeout=180)
+            result = subprocess.check_output(['node', str(ROOT / 'benchmarks/benchmark-v2-viewer.cjs'), *(['--native-pair'] if args.native_pair else []), str(root/'baseline'), str(root/'candidate')], cwd=ROOT, env=env, text=True, timeout=600 if env.get('NICX_PRODUCT_VIEWER') == '1' else 180)
             viewer = json.loads(result)
+    luci_files = (
+        'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources/nicx-telemetry.css',
+        'openwrt/luci-app-nicx-telemetry/htdocs/luci-static/resources/view/nicx-telemetry.js',
+    )
+    def luci_sizes(contents):
+        return {'raw_bytes': sum(map(len, contents)),
+                'gzip_bytes': sum(len(gzip.compress(b, compresslevel=6, mtime=0)) for b in contents)}
+    luci = {'baseline': luci_sizes([git('show', baseline + ':' + name) for name in luci_files]),
+            'candidate': luci_sizes([(ROOT / name).read_bytes() for name in luci_files])}
     projection = project_native_viewer(args.native_viewer_log, before, after, viewer, args.native_pair) if args.native_viewer_log else None
     print(json.dumps({'baseline': baseline, 'native_viewer_projection': projection, 'scope': 'entry + initial V2 overview/history static JS imports',
-                      'viewer': viewer,
+                      'viewer': viewer, 'luci_assets': luci,
                       'baseline_assets': before, 'candidate_assets': after,
                       'raw_bytes_saved': before['raw_bytes'] - after['raw_bytes'],
                       'gzip_bytes_saved': before['gzip_bytes'] - after['gzip_bytes']}, indent=2))

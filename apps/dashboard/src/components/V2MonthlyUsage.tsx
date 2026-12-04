@@ -146,7 +146,11 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   }catch(e){setError(actionError(e));const status=(e as {status?:number})?.status;if(status===undefined||status===409||status>=500)setRefresh(v=>v+1);}
   finally{setSaving(false);}
  }
- return <Card anchor="Billing cycle" title="Monthly internet usage" className="billing-card" description="Track recorded internet consumption by calendar month or your ISP billing cycle.">
+ const dailyPanel=summary?<section className="monitor-band monitor-billing-daily" aria-label="Daily breakdown"><h3>Daily breakdown</h3><p className="small muted">See today's recorded usage and compare individual days without loading extra history until requested.</p>
+    <Button aria-expanded={daily} onClick={()=>setDaily(v=>!v)}>{daily?'Hide daily usage':'Show daily usage'}</Button>
+    {daily&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone+(periodDaily?':'+summary.start_date+':'+summary.end_date:'')} device={deviceId} scope={scope} zone={summary.timezone} initialPeriod={periodDaily?{from:summary.start_date,to:summary.end_date}:undefined} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
+    </section>:null;
+ return <Card anchor="Billing cycle" title={initialDaily?'Daily internet usage':'Monthly internet usage'} className="billing-card" description="Track recorded internet consumption by calendar month or your ISP billing cycle.">
   <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period">
    <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
    <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
@@ -169,15 +173,13 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
      <Button disabled={saving||!!edit||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Current period</Button>
     </div>
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
+    {initialDaily&&dailyPanel}
     <Usage value={summary.current}/>
     {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<div className="stack"><strong>ISP quota: {summary.quota_gb.toLocaleString()} GB</strong>{combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!==null?<><progress max={100} value={Math.min(100,Number(BigInt(combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!)*10000n/(BigInt(summary.quota_gb)*1000000000n))/100)} aria-label="Known usage as a share of quota"/><span className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage.</span></>:<p>Not enough attributed data to estimate quota usage.</p>}</div>}
     <PeriodComparison current={summary.current} previous={summary.previous}/>
     <p className="small muted">Previous period: {summary.previous_start_date} → {summary.start_date} (end exclusive).</p>
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
-    <section className="monitor-band monitor-billing-daily" aria-label="Daily breakdown"><h3>Daily breakdown</h3><p className="small muted">See today's recorded usage and compare individual days without loading extra history until requested.</p>
-    <Button aria-expanded={daily} onClick={()=>setDaily(v=>!v)}>{daily?'Hide daily usage':'Show daily usage'}</Button>
-    {daily&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone+(periodDaily?':'+summary.start_date+':'+summary.end_date:'')} device={deviceId} scope={scope} zone={summary.timezone} initialPeriod={periodDaily?{from:summary.start_date,to:summary.end_date}:undefined} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
-    </section>
+    {!initialDaily&&dailyPanel}
     <section className="monitor-band" aria-label="Measurement coverage"><h3>How complete is this measurement?</h3>{periodDaily?<details><summary>Measurement coverage and exact accounting</summary><UsageCoverage value={summary.current}/></details>:<UsageCoverage value={summary.current}/>}
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {exactDescription(summary.current.unallocated_all_retained.rx_bytes)}, upload {exactDescription(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
     <p className="small muted">{scope!==summary.policy_scope?'Inherited combined calendar. ':'Independent selected-scope calendar. '}Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>

@@ -30,3 +30,11 @@ describe('product evidence states',()=>{
   expect(evidenceCurrent(at,false,false,Date.parse(at)-1)).toBe(false);
  });
 });
+
+it('keeps independent billing coverage and uncertainty, including zero elapsed time',async()=>{
+ const {billingEvidence}=await import('./v2-evidence');
+ const value={rx_bytes_exact:'0',tx_bytes_exact:null,rx_possible_additional:'1',tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},wall_coverage:{elapsed_ms:'30000',rx_observed_wall_ms:'29999',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'1',tx_unconfirmed_ms:'30000',rx_fragment_limit:false,tx_fragment_limit:true,retention_limited:false}};
+ expect(billingEvidence(value)).toEqual({rx:99.99,tx:0,limited:true,boundary:true,unallocated:false});
+ expect(billingEvidence({...value,wall_coverage:undefined})).toMatchObject({rx:null,tx:null});
+ expect(billingEvidence({...value,wall_coverage:{...value.wall_coverage,elapsed_ms:'0',rx_observed_wall_ms:'0'}})).toMatchObject({rx:null,tx:null});
+});

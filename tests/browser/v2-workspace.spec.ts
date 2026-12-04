@@ -31,12 +31,12 @@ async function openLegacyView(page:Page,section:string){
 }
 
 test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
- test.setTimeout(120000);
+ test.setTimeout(180000);
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
  const diagComplete='20000000-0000-4000-8000-000000000002',diagPackages='20000000-0000-4000-8000-000000000003';
  const packageSnapshot={status:'observed_partial',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'},{name:'busybox',version:'1:1.37.0-r2'}],total_rows:3};
- let packageResultReads=0;
+ let packageResultReads=0;let productFixture=false;
  const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
  const producerA='9007199254740993',producerB='9007199254740994';
  let erased=false,eraseAttempts:unknown[]=[];
@@ -128,6 +128,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     connectivity:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:3,clock_quality:2,values:null},
     temperature:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:5,clock_quality:2,values:null},
     agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null,selective:{queue_record_count:3,queue_oldest_age_ms:123000,queue_allocated_kb:64,adaptive_active:true,local_loss_count:0,skipped_slots:null,server_rejected_count:0}}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},memory:{publish_ms:60000,sample_ms:10000,points:0},traffic:{publish_ms:60000,sample_ms:10000,points:6},pressure:{publish_ms:120000,sample_ms:60000,points:0},wifi:{publish_ms:300000,sample_ms:60000,points:0},sqm:{publish_ms:300000,sample_ms:60000,points:0},connectivity:{publish_ms:120000,sample_ms:60000,points:0},temperature:{publish_ms:60000,sample_ms:10000,points:0},filesystem:{publish_ms:300000,sample_ms:60000,points:0},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
+    if(productFixture){
+     const live=(data as any).live,base=live.summary.cpu;
+     Object.assign(live.summary,{wifi:{...base,values:null},process_memory:{...base,values:null},process_cpu:{...base,values:null},hardware:{...base,values:null},filesystem:{...base,values:null},routing:{...base,values:null},conntrack:{...base,values:null},services:{...base,values:null},cake_tins:{...base,values:null},sqm:{...base,values:null},connectivity:{...base,values:null,selective:{ipv4_reachable:true,ipv4_latency_ms:22}}});
+    }
    }
    else if(path.endsWith('/structural_versions')){
     const p=new URL(r.url()).searchParams;
@@ -146,7 +150,17 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     expect(left||right).toBe(true);expect(p.get('receipt_key')).toBe('lte.9007199254740995');expect(p.get('source_ms')).toBe('gte.300000');expect(p.getAll('source_ms')).toContain('lt.3600000');expect(p.get('limit')).toBe('501');expect(p.get('stream_id')).toBe('eq.1');
     data=[{producer_key:left?producerA:producerB,seq:1,source_ms:310000,interval_start_ms:300000,status:1,cpu_pct:left?0:20},{producer_key:left?producerA:producerB,seq:2,source_ms:320000,interval_start_ms:310000,status:1,cpu_pct:left?10:40}];
    }
-   else if(path.endsWith('/collector_latest')){const p=new URL(r.url()).searchParams;expect(p.get('select')).toBe('detail');expect(p.get('commit_revision')).toBe('eq.2');expect(p.get('producer_key')).toBe('eq.'+(p.get('stream_id')==='eq.7'?producerA:producerB));data=p.get('stream_id')==='eq.17'?{detail:health}:p.get('stream_id')==='eq.7'?{detail:{wifi:{available:false,radios:[]}}}:{detail:{cores:[25,26]}};}
+   else if(path.endsWith('/collector_latest')){const p=new URL(r.url()).searchParams;expect(p.get('select')).toBe('detail');expect(p.get('commit_revision')).toBe('eq.2');expect(p.get('producer_key')).toBe('eq.'+(!productFixture&&p.get('stream_id')==='eq.7'?producerA:producerB));const stream=p.get('stream_id');
+    const client={client_id:clientId,signal_dbm:-52,rx_rate_mbps:433,tx_rate_mbps:300,interval_s:10,rx_bytes:'2000000',tx_bytes:'1000000',rx_bytes_delta:'1000000',tx_bytes_delta:'500000'};
+    const resource={name:'nicx-telemetry',usage_usec:100,user_usec:50,system_usec:50,memory_bytes:8192,peak_bytes:16384,swap_bytes:null,anon_bytes:4096,file_bytes:null,kernel_bytes:null,slab_bytes:null,oom:0,oom_kill:0,memory_state:'active',verified_instances:1,memory_instances:1,window_s:null,core_equivalent_pct:null,cpu_pct:null};
+    const rich:Record<string,unknown>={
+     'eq.6':{connectivity:{ipv4:{available:true,reachable:true,latency_ms:22,packets_sent:2,packets_received:2,loss_pct:0,observation_uptime_s:10}},connectivity_uptime_s:10},
+     'eq.7':{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:2,clients:[client],survey:{frequency:5180,window_s:10,interval_busy_pct:12}}]},wifi_uptime_s:10},
+     'eq.8':queueDetail,
+     'eq.11':{process_accounting:{observed:2,scanned:2,pss_measured:1,omitted:0,rss_kb:100,measured_pss_kb:40},process_groups:[],processes:[],processes_uptime_s:10,service_resources:{scope:'procd_parent',online_cores:4,discovered_services:1,reported_services:1,omitted_or_unverified:0,mapping_limit_reached:false,agent_membership_verified:true,rows:[resource]},service_resources_uptime_s:10},
+     'eq.15':hardwareDetail
+    };
+    data={detail:productFixture&&stream&&rich[stream]?rich[stream]:stream==='eq.17'?health:stream==='eq.7'?{wifi:{available:false,radios:[]},wifi_uptime_s:10}:{cores:[25,26]}};}
    else if(path.endsWith('/rpc/device_export_page')){
     const args=r.postDataJSON(),snap={active_producer:producerA,state_revision:'7',revision:'9007199254740995',retention_epoch:'7'};
     expect(args.p_device).toBe(device);expect(args.p_limit).toBe(100);expect(args.p_after).toBeNull();
@@ -192,7 +206,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
      {bucket:new Date(Date.parse(b)+3600000).toISOString(),mean:null,min:null,max:null,count:0,sample_count:1,valid_status_count:0,secondary_mean:null,secondary_min:null,secondary_max:null,secondary_count:0}
     ]:[{bucket:b,mean:25,min:10,max:40,count:2,sample_count:2,valid_status_count:1,secondary_mean:1,secondary_count:1,cpu_interval_mean:30,cpu_window_ms:10000}]};
     const result=data as {rows?:Record<string,unknown>[]};
-    if(args.p_resolution==='hour')result.rows=result.rows?.map(row=>({...row,bucket_end:new Date(Date.parse(String(row.bucket))+3600000).toISOString(),...(args.p_stream==='traffic'?{rx_bytes:'1000000',rx_count:1}: {})}));
+    if(!reset)Object.assign(result,{stream:args.p_stream,resolution:args.p_resolution,from:args.p_from,to:args.p_to,range_truncated:false});
+    if(args.p_resolution==='hour')result.rows=result.rows?.map(row=>({...row,bucket_end:new Date(Date.parse(String(row.bucket))+3600000).toISOString(),...(args.p_stream==='traffic'?{rx_bytes:'1000000',rx_count:1,tx_bytes:'0',tx_count:1}: {})}));
    }
    else if(path.endsWith('/alert_rules')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(p.get('limit')).toBe('65');expect(p.get('select')).toContain('rule_id,default_rule');data=alertRules;}
    else if(path.endsWith('/alert_incidents')){const p=new URL(r.url()).searchParams;expect(p.get('device_id')).toBe('eq.'+device);expect(['100','5']).toContain(p.get('limit'));if(p.get('limit')==='100')expect(p.get('select')).toContain('quota_lower_bound_bytes');expect(p.get('order')).toBe('resolved_at.desc.nullsfirst,opened_at.desc,id.asc');data=[...alertIncidents,...closedRows].sort((a,b)=>a.resolved_at===null?(b.resolved_at===null?b.opened_at.localeCompare(a.opened_at):-1):b.resolved_at===null?1:b.resolved_at.localeCompare(a.resolved_at)||b.opened_at.localeCompare(a.opened_at)||a.id.localeCompare(b.id)).slice(0,Number(p.get('limit')));}
@@ -246,7 +261,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   }else if(path.endsWith('/daily-usage')){
    dailyReads++;
    const from=url.searchParams.get('from')!,to=url.searchParams.get('to')!,scope=url.searchParams.get('scope')!,timezone=url.searchParams.get('timezone')!;
-   expect(scope).toBe('usbwan');expect(timezone).toBe('Asia/Kolkata');
+   expect(scope).toBe(productFixture?'combined':'usbwan');expect(timezone).toBe('Asia/Kolkata');
    const rows=Array.from({length:(Date.parse(to)-Date.parse(from))/86400000},(_,i)=>{
     const day=new Date(Date.parse(from)+i*86400000).toISOString().slice(0,10),start=Date.parse(day)-19800000;
     return {day,start_at:new Date(start).toISOString(),end_at:new Date(start+86400000).toISOString(),totals:{rx_bytes_exact:i===0?maxCounter:null,tx_bytes_exact:i===0?'0':null,rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'0',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86400000',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
@@ -1028,6 +1043,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  // Reflow: 320 CSS px approximates a 1280px desktop at 400% zoom.
  // CSS zoom is a reproducible enlarged-content stress test, not manual browser zoom.
  // Product navigation and data budgets are exercised separately from legacy bookmarks.
+ productFixture=true;
  const primary=page.getByRole('navigation',{name:'V2 workspace sections'});
  await primary.getByRole('button',{name:'Home',exact:true}).click();
  await expect(page.getByRole('region',{name:'Current measurements',exact:true})).toBeVisible();
@@ -1035,26 +1051,68 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await primary.getByRole('button',{name:'Network',exact:true}).click();
  await expect(page.getByRole('navigation',{name:'Network views'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Connectivity evidence'})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Connectivity probes (not proof of internet availability)'})).toBeVisible();
+ await audit(page,'Product Network internet');
  await page.getByRole('button',{name:'Wi-Fi',exact:true}).click();
  await expect(page.getByText(/bounded association snapshot/)).toBeVisible();
  await expect(page.getByRole('region',{name:'Wi-Fi evidence'})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).toBeVisible();
+ await page.getByLabel('Sort Wi-Fi clients').selectOption('rx');
+ await expect(page.getByText('Client list incomplete: 1 of 2 stations reported individually.')).toBeVisible();
  await audit(page,'Product Network Wi-Fi');
+ await page.getByRole('button',{name:'Traffic management',exact:true}).click();
+ await audit(page,'Product Network SQM');
+ await page.getByRole('button',{name:'Interfaces & services',exact:true}).click();
+ await audit(page,'Product Network interfaces');
  await primary.getByRole('button',{name:'System',exact:true}).click();
  await expect(page.getByRole('region',{name:'Current measurements'})).toContainText('Available RAM');
+ await audit(page,'Product System resources');
  await page.getByRole('button',{name:'Tasks & services',exact:true}).click();
  await expect(page.getByRole('region',{name:'Process memory evidence'})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Service cgroup resources'})).toBeVisible();
+ await page.getByRole('button',{name:'Process groups',exact:true}).click();
+ await expect(page.getByLabel('Search process groups')).toBeVisible();
+ await page.getByRole('button',{name:'Individual tasks',exact:true}).click();
+ await expect(page.getByLabel('Search memory tasks')).toBeVisible();
+ await page.getByRole('button',{name:'Service cgroups',exact:true}).click();
  await audit(page,'Product System tasks');
+ await page.getByRole('button',{name:'Kernel & hardware',exact:true}).click();
+ await audit(page,'Product System kernel');
+ await page.getByRole('button',{name:'Firmware & packages',exact:true}).click();
+ await audit(page,'Product System firmware');
  expect(paths.filter(p=>p.includes('/rpc/owner_overview')).length).toBe(sharedOverviewReads);
+ await primary.getByRole('button',{name:'Usage',exact:true}).click();
+ await audit(page,'Product Usage period');
+ await page.getByRole('button',{name:'Daily history',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Daily usage history'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Daily usage table scroll area'})).toBeVisible();
+ await audit(page,'Product Usage daily');
+ await page.getByRole('button',{name:'Imported archive',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Imported telemetry archive view'})).toBeVisible();
+ await audit(page,'Product Usage archive');
  await primary.getByRole('button',{name:'Activity',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Incidents',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Threshold rules',exact:true})).toHaveCount(0);
+ await audit(page,'Product Activity incidents');
+ await page.getByRole('button',{name:'Logs & critical events',exact:true}).click();
+ await audit(page,'Product Activity logs');
+ await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
+ await audit(page,'Product Activity diagnostics');
  await primary.getByRole('button',{name:'Settings',exact:true}).click();
+ await audit(page,'Product Settings connection');
+ await page.getByRole('button',{name:'Display & account',exact:true}).click();
+ await audit(page,'Product Settings display');
  await page.getByRole('button',{name:'Alert rules & notifications',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Incidents',exact:true})).toHaveCount(0);
+ await audit(page,'Product Settings alerts');
  await page.getByRole('button',{name:'Data & privacy',exact:true}).click();
  await expect(page.getByRole('region',{name:'Data deletion',exact:true})).toBeVisible();
  await expect(page.getByRole('region',{name:'Existing device access',exact:true})).toHaveCount(0);
+ await audit(page,'Product Settings privacy');
+ await page.getByRole('button',{name:'Reporting evidence',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Reporting evidence',exact:true})).toBeVisible();
+ await audit(page,'Product Reporting evidence');
  await primary.getByRole('button',{name:'Explore',exact:true}).click();
  await page.getByRole('button',{name:'Slow internet',exact:true}).click();
  await page.getByRole('button',{name:'Load comparison',exact:true}).click();
@@ -1072,6 +1130,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:'CPU sample mean comparison track'})).toBeVisible();
  await expect.poll(()=>historyReads).toBe(pairedReads+1);
  await audit(page,'Product Explore comparison');
+ productFixture=false;
  const original=page.viewportSize()!;
  const headings:Record<string,string>={Overview:'Router live state',History:'Historical telemetry',Logs:'System events',Usage:'Monthly internet usage',Diagnostics:'Diagnostic requests',Alerts:'Threshold rules',Settings:'Router credentials'};
  await page.setViewportSize({width:320,height:900});

@@ -25,9 +25,9 @@ async function serve(root){
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  return {server,files,url:'http://127.0.0.1:'+server.address().port};
 }
-async function run(browser,root){
+async function run(browser,root,product=null){
  const {server,files,url}=await serve(path.resolve(root));
- const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'});
+ const context=await browser.newContext({viewport:product?.mobile?{width:390,height:844}:{width:1280,height:900},serviceWorkers:'block'});
  const page=await context.newPage(),errors=[],counts={};
  page.setDefaultTimeout(15000);
  let currentOverviewReads=0,legacyLiveReads=0;
@@ -42,10 +42,27 @@ async function run(browser,root){
  const readCount=name=>counts[name]?.requests??0;
  const response=async(name,route,data)=>route.fulfill({status:200,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:record(name,data)});
  try{
+  if(product){
+   await page.addInitScript(()=>{
+    const metrics={lcp:null,cls:0};
+    Object.defineProperty(window,'__fixtureVitals',{value:metrics});
+    new PerformanceObserver(list=>{for(const e of list.getEntries())metrics.lcp=e.startTime;}).observe({type:'largest-contentful-paint',buffered:true});
+    new PerformanceObserver(list=>{for(const e of list.getEntries())if(!e.hadRecentInput)metrics.cls+=e.value;}).observe({type:'layout-shift',buffered:true});
+   });
+   const session=await context.newCDPSession(page);
+   await session.send('Network.enable');
+   await session.send('Network.setCacheDisabled',{cacheDisabled:true});
+   await session.send('Emulation.setCPUThrottlingRate',{rate:product.mobile?4:2});
+   await session.send('Network.emulateNetworkConditions',{offline:false,latency:product.mobile?100:40,downloadThroughput:product.mobile?200000:1000000,uploadThroughput:100000});
+  }
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{
    const u=new URL(route.request().url());
    if(u.origin===url)return route.continue();
+   if(product&&u.origin==='https://fixture-api.example.test'&&u.pathname.endsWith('/monthly-usage')){
+    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null}};
+    return response('billing',route,{mode:'billing_cycle',scope:'combined',start_date:'2026-11-08',end_date:'2026-12-08',start_at:'2026-11-08T00:00:00Z',end_at:'2026-12-08T00:00:00Z',previous_start_date:'2026-10-08',timezone:'UTC',billing_start_day:8,policy_revision:'1',current:totals,previous:totals});
+   }
    if(u.origin!=='https://fixture.supabase.co')return route.abort();
    const p=u.pathname;
    if(p.endsWith('/token'))return response('auth',route,{access_token:token,refresh_token:'fixture-refresh-token',token_type:'bearer',expires_in:86400,user});
@@ -83,11 +100,28 @@ async function run(browser,root){
   await page.routeWebSocket('wss://fixture.supabase.co/**',socket=>socket.close());
   await page.clock.install({time:stamp});
   // Keep the identical legacy Overview workload on both builds. Product Home has a different read budget.
-  await page.goto(url+'/#v2/Overview');
+  await page.goto(url+(product?'':'/#v2/Overview'));
   await page.getByLabel('Email address').fill('fixture@example.test');
   await page.getByLabel('Password',{exact:true}).fill('fixture-password');
   const login=performance.now();
   await page.getByRole('button',{name:/sign in/i}).click();
+  if(product){
+   const ready=product.candidate?page.getByRole('region',{name:'Current measurements',exact:true}):page.getByText('26%',{exact:true});
+   await ready.waitFor();
+   if(product.candidate)await page.getByRole('region',{name:'Current billing cycle'}).getByText('1.50 GB',{exact:true}).waitFor();
+   // Authenticated cold navigation. Do not measure the login form as Home LCP.
+   const before={live:readCount('live'),billing:readCount('billing'),devices:readCount('devices')};
+   const started=performance.now();
+   await page.reload({waitUntil:'domcontentloaded'});
+   await ready.waitFor();
+   if(product.candidate)await page.getByRole('region',{name:'Current billing cycle'}).getByText('1.50 GB',{exact:true}).waitFor();
+   const ready_ms=performance.now()-started;
+   await new Promise(resolve=>setTimeout(resolve,1000));
+   const vitals=await page.evaluate(()=>window.__fixtureVitals);
+   const reads=Object.fromEntries(Object.keys(before).map(k=>[k,readCount(k)-before[k]]));
+   assert.equal(reads.live,1);assert.equal(reads.billing,product.candidate?1:0);assert.deepEqual(errors,[]);
+   return {ready_ms:+ready_ms.toFixed(2),...vitals,reads,profile:product.mobile?'390px 4x CPU 1.6Mbps 100ms RTT':'1280px 2x CPU 8Mbps 40ms RTT'};
+  }
   await page.getByText('26%',{exact:true}).waitFor();
   const overview_ms=performance.now()-login,initialFiles=[...files.keys()];
   const chartStart=performance.now();
@@ -136,7 +170,14 @@ async function run(browser,root){
  const browser=await chromium.launch({headless:true,executablePath:process.env.NICX_CHROMIUM_PATH||undefined});
  try{
   const summary=rows=>({...rows[0],overview_ms:stats(rows.map(x=>x.overview_ms)).median_ms,chart_ms:stats(rows.map(x=>x.chart_ms)).median_ms,metric_switch:stats(rows.flatMap(x=>x.metric_switch_samples))});
-  if(process.argv[2]==='--single'){
+  if(process.env.NICX_PRODUCT_VIEWER==='1'){
+   assert.equal(process.argv[2],'--native-pair');
+   const profiles={desktop:{baseline:[],candidate:[]},mobile:{baseline:[],candidate:[]}};
+   for(const [profile,variants] of Object.entries(profiles))for(let i=0;i<5;i++)for(const variant of i%2?['candidate','baseline']:['baseline','candidate']){
+    variants[variant].push(await run(browser,process.argv[variant==='baseline'?3:4],{candidate:variant==='candidate',mobile:profile==='mobile'}));
+   }
+   console.log(JSON.stringify({profiles,scope:'Five alternating authenticated cold reloads per variant/profile; synthetic only; CLS is sum of non-input shifts during observation, not field CLS.'}));
+  }else if(process.argv[2]==='--single'){
    assert.ok(process.argv[3],'usage: --single <production dist>');
    const runs=[];
    for(let i=0;i<3;i++){

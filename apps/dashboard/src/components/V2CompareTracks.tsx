@@ -7,6 +7,7 @@ import type {HistoryResult,HistoryRow} from '../lib/v2-history-cache';
 import type {ViewIntent} from '../lib/v2-view-intent';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
+import {comparisonSnapshot} from '../lib/v2-comparison';
 import {Button,QueryState} from './ui/primitives';
 import V2PlotFrame,{plotScale} from './V2PlotFrame';
 
@@ -17,8 +18,8 @@ const metrics={
  memory:{label:'Available memory',unit:'KiB',value:(r:HistoryRow)=>r.mean},
  pressure:{label:'Memory PSI some avg10',unit:'%',value:(r:HistoryRow)=>r.mean},
  temperature:{label:'Temperature',unit:'°C',value:(r:HistoryRow)=>r.mean},
- wifi:{label:'Weakest reported radio mean signal',unit:'dBm',value:(r:HistoryRow)=>r.mean},
- sqm:{label:'Highest reported CAKE tin peak delay',unit:'ms',value:(r:HistoryRow)=>r.mean},
+ wifi:{label:'Mean of weakest reported radio signals',unit:'dBm',value:(r:HistoryRow)=>r.mean},
+ sqm:{label:'Mean reported CAKE tin peak delay',unit:'ms',value:(r:HistoryRow)=>r.mean},
  conntrack:{label:'Tracked connections',unit:'connections',value:(r:HistoryRow)=>r.mean}
 };
 type Metric=keyof typeof metrics;
@@ -48,8 +49,8 @@ function Track({id,stream,actual,cursor,manual,viewport,requested}:{id:string;st
  useEffect(()=>{const f=()=>{if(document.visibilityState==='visible')setResume(x=>x+1);};document.addEventListener('visibilitychange',f);return()=>document.removeEventListener('visibilitychange',f);},[]);
  const q=useV2Query<HistoryResult>(async signal=>{
   const r=await db!.schema('monitor_v2').rpc('rollup_history',{p_device:id,p_stream:stream,p_resolution:actual.tier,p_from:range.from,p_to:range.to}).abortSignal(signal);
-  if(r.error)return {data:null,error:r.error};const value=r.data as HistoryResult&{stream?:string;resolution?:string;from?:string;to?:string};
-  if(!value||value.reset_required||!Array.isArray(value.rows)||value.rows.length>2160||value.stream!==undefined&&value.stream!==stream||value.resolution!==undefined&&value.resolution!==actual.tier||value.from!==undefined&&Date.parse(value.from)!==Date.parse(range.from)||value.to!==undefined&&Date.parse(value.to)!==Date.parse(range.to))throw Error('Comparison snapshot unavailable or mismatched; retry this track.');
+  if(r.error)return {data:null,error:r.error};const value=comparisonSnapshot(r.data,stream,actual.tier as Exclude<typeof actual.tier,'raw'>,range);
+
   return {data:value,error:null};
  },[id,stream,actual.tier,range.from,range.to],[manual,resume]);
  const points=useMemo(()=> (q.data?.rows??[]).flatMap(r=>{const t=Date.parse(r.bucket??''),end=Date.parse(r.bucket_end??''),v=metric.value(r);return Number.isFinite(t)&&Number.isFinite(end)&&end>t&&typeof v==='number'&&Number.isFinite(v)?[{t,end,v,row:r}]:[];}),[q.data,metric]);
@@ -69,18 +70,18 @@ function Track({id,stream,actual,cursor,manual,viewport,requested}:{id:string;st
  <line x1={x(cursor)} x2={x(cursor)} y1={16} y2={206} stroke="currentColor" strokeDasharray="4 4"/>
  </V2PlotFrame>:<p>No numeric retained buckets in this viewport.</p>}
  <div className="monitor-point-inspector"><strong>{selected?(stream==='traffic'?selected.row.rx_bytes:selected.v.toLocaleString(undefined,{maximumFractionDigits:2}))+' '+metric.unit:'No numeric bucket at selected time'}</strong>{selected&&<p className="small muted">{when(selected.t)} → {when(selected.end)} · {selected.row.count??selected.row.rx_count??'Unknown'} contributing observations/intervals. Full bucket, not instantaneous reading.</p>}</div>
- <p className="small muted">{points.length} numeric buckets of {q.data.rows?.length??0} returned records. Missing values are not zero; each track is independently read.</p>
+ <p className="small muted">Read {when(q.refreshedAt)} · {stream==='traffic'?'Chart byte positions are rounded; exact integers are retained below. ':'Values are bucket means, not instantaneous readings. '}{points.length} numeric buckets of {q.data.rows?.length??0} returned records. Missing values are not zero; each track is independently read.</p>
  <details><summary>Exact retained records</summary><div className="table-wrap" role="region" aria-label={metric.label+' records'} tabIndex={0}><table><caption>Returned {actual.tier} buckets</caption><thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col">Value ({metric.unit})</th><th scope="col">Contributing count</th></tr></thead><tbody>{(q.data.rows??[]).map((r,i)=><tr key={i}><td>{when(r.bucket)}</td><td>{when(r.bucket_end)}</td><td>{stream==='traffic'?r.rx_bytes??'—':metric.value(r)??'—'}</td><td>{r.count??r.rx_count??'—'}</td></tr>)}</tbody></table></div></details>
- <Button disabled={!!q.refreshError||q.refreshing||!q.data.rows?.length} onClick={()=>{try{downloadV2Export({device:id,kind:'comparison-'+stream,timezone:'UTC',metadata:{resolution:actual.tier,range,revision:q.data!.revision,retention_epoch:q.data!.retention_epoch,generation:q.data!.generation??null}},q.data!.rows!,'json');setError('');}catch(e){setError(actionError(e));}}}>Export {metric.label} records</Button>{error&&<p role="alert">{error}</p>}</>}</QueryState></section>;
+ <Button disabled={!!q.refreshError||q.refreshing||!q.data.rows?.length} onClick={()=>{try{downloadV2Export({device:id,kind:'comparison-'+stream,timezone:'UTC',metadata:{resolution:actual.tier,range,revision:q.data!.revision,retention_epoch:q.data!.retention_epoch,generation:q.data!.generation??null,rollup_epoch:q.data!.rollup_epoch??null,requested_range:requested,retention_floor:q.data!.retention_floor,range_truncated:q.data!.range_truncated,metric:metric.label,unit:metric.unit}},q.data!.rows!,'json');setError('');}catch(e){setError(actionError(e));}}}>Export {metric.label} records</Button>{error&&<p role="alert">{error}</p>}</>}</QueryState></section>;
 }
 export default function V2CompareTracks({id,intent,manual,onLoad,onBack,onEvents}:{id:string;intent:ViewIntent;manual:number;onLoad:(v:ViewIntent)=>void;onBack:()=>void;onEvents:()=>void}){
- const when=useDisplayTime(),request=intent.range!,actual=comparisonRange(request,intent.tier??'auto'),[cursor,setCursor]=useState(Date.parse(request.from)),[window,setWindow]=useState<{start:number;end:number}|null>(null);
+ const when=useDisplayTime(),request=intent.range!,actual=comparisonRange(request,intent.tier??'auto'),[cursor,setCursor]=useState(Date.parse(request.from)),[viewWindow,setViewWindow]=useState<{start:number;end:number}|null>(null);
  if(!actual||!intent.tracks?.every(known))return <p role="alert">Unsupported comparison range or metrics.</p>;
  const fullStart=Date.parse(actual.range.from),fullEnd=Date.parse(actual.range.to);
- const start=window?.start??fullStart,end=window?.end??fullEnd,at=Math.max(start,Math.min(end-1,cursor));
+ const start=viewWindow?.start??fullStart,end=viewWindow?.end??fullEnd,at=Math.max(start,Math.min(end-1,cursor));
  const width=end-start;
- function pan(direction:number){const next=Math.max(fullStart,Math.min(fullEnd-width,start+direction*Math.floor(width/2)));setWindow({start:next,end:next+width});}
- function zoom(){const nextWidth=Math.max(3600000,Math.floor(width/2));const next=Math.max(fullStart,Math.min(fullEnd-nextWidth,at-Math.floor(nextWidth/2)));setWindow({start:next,end:next+nextWidth});}
- return <div className="stack"><CompareControls key={JSON.stringify([intent.tracks,intent.range])} initial={intent} onLoad={onLoad}/><section className="product-preview"><h3>Frozen investigation</h3><p>Requested {when(request.from)} → {when(request.to)} (end exclusive)</p><p className="small muted">Full UTC-aligned {actual.tier} buckets: {when(actual.range.from)} → {when(actual.range.to)}. Shaded margins are outside the requested range. Buckets may extend beyond it; no prorating.</p><div className="product-actions" role="group" aria-label="Shared chart viewport"><Button disabled={width<=3600000} onClick={zoom}>Zoom in</Button><Button disabled={start===fullStart} onClick={()=>pan(-1)}>Earlier</Button><Button disabled={end===fullEnd} onClick={()=>pan(1)}>Later</Button><Button disabled={!window} onClick={()=>setWindow(null)}>Reset zoom</Button></div><p className="small muted">Visible window: {when(start)} → {when(end)}. Zoom and pan operate on loaded buckets only.</p><label>Inspect common time<input type="range" className="monitor-observation-slider" min={start} max={end-1} step={Math.max(1,Math.floor((end-start)/360))} value={at} aria-valuetext={when(at)} onChange={e=>setCursor(e.currentTarget.valueAsNumber)}/></label><p>{when(at)}</p><div className="product-actions"><Button disabled={Date.parse(request.to)-Date.parse(request.from)>7*86400000} onClick={onEvents}>Events around requested range</Button>{Date.parse(request.to)-Date.parse(request.from)>7*86400000&&<span className="small muted">Select a range of seven days or less to inspect raw events.</span>}<Button onClick={onBack}>Single metric history</Button></div></section>
+ function pan(direction:number){const next=Math.max(fullStart,Math.min(fullEnd-width,start+direction*Math.floor(width/2)));setViewWindow({start:next,end:next+width});}
+ function zoom(){const nextWidth=Math.max(3600000,Math.floor(width/2));const next=Math.max(fullStart,Math.min(fullEnd-nextWidth,at-Math.floor(nextWidth/2)));setViewWindow({start:next,end:next+nextWidth});}
+ return <div className="stack"><CompareControls key={JSON.stringify([intent.tracks,intent.range])} initial={intent} onLoad={onLoad}/><section className="product-preview"><h3>Frozen investigation</h3><p>Requested {when(request.from)} → {when(request.to)} (end exclusive)</p><p className="small muted">Full UTC-aligned {actual.tier} buckets: {when(actual.range.from)} → {when(actual.range.to)}. Shaded margins are outside the requested range. Buckets may extend beyond it; no prorating.</p><div className="product-actions" role="group" aria-label="Shared chart viewport"><Button disabled={width<=3600000} onClick={zoom}>Zoom in</Button><Button disabled={start===fullStart} onClick={()=>pan(-1)}>Earlier</Button><Button disabled={end===fullEnd} onClick={()=>pan(1)}>Later</Button><Button disabled={!viewWindow} onClick={()=>setViewWindow(null)}>Reset zoom</Button></div><p className="small muted">Visible window: {when(start)} → {when(end)}. Zoom and pan operate on loaded buckets only.</p><label>Inspect common time<input type="range" className="monitor-observation-slider" min={start} max={end-1} step={Math.max(1,Math.floor((end-start)/360))} value={at} aria-valuetext={when(at)} onChange={e=>setCursor(e.currentTarget.valueAsNumber)}/></label><p>{when(at)}</p><div className="product-actions"><Button disabled={Date.parse(request.to)-Date.parse(request.from)>7*86400000} onClick={onEvents}>Events around requested range</Button>{Date.parse(request.to)-Date.parse(request.from)>7*86400000&&<span className="small muted">Select a range of seven days or less to inspect raw events.</span>}<Button onClick={onBack}>Single metric history</Button></div></section>
  {intent.tracks.map(stream=><Track key={stream+':'+actual.range.from+':'+actual.range.to} id={id} stream={stream as Metric} actual={actual} cursor={at} manual={manual} viewport={{start,end}} requested={request}/>)}</div>;
 }

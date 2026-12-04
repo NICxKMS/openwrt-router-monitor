@@ -1,3 +1,4 @@
+import type {UsageTotals} from '@nicx/shared/v2/billing';
 import type {Overview} from '@nicx/shared/v2/overview';
 import {receiptFreshness} from '@nicx/shared/v2/overview';
 import {observationState,currentSelective,coreValues,memoryUsed} from './v2-live';
@@ -20,4 +21,18 @@ export function healthEvidence(o:Overview,current:boolean){
 export function availableMemory(o:Overview){
  const v=coreValues(o,'memory');
  return memoryUsed(v)===null?null:{availableKiB:v!.mem_available_kb as number,totalKiB:v!.mem_total_kb as number};
+}
+
+// Floor each independently observed wall-time share; never turn a missing
+// direction or uncertain interval into complete coverage.
+export function billingEvidence(value:UsageTotals){
+ const c=value.wall_coverage,elapsed=c?BigInt(c.elapsed_ms):0n;
+ const share=(n:string)=>elapsed>0n?Number(BigInt(n)*10000n/elapsed)/100:null;
+ return {
+  rx:c?share(c.rx_observed_wall_ms):null,
+  tx:c?share(c.tx_observed_wall_ms):null,
+  limited:!!c&&(c.retention_limited||c.rx_fragment_limit||c.tx_fragment_limit),
+  boundary:value.rx_possible_additional!==null||value.tx_possible_additional!==null,
+  unallocated:value.unallocated_all_retained.rx_bytes!==null||value.unallocated_all_retained.tx_bytes!==null
+ };
 }
