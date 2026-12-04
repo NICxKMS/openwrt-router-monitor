@@ -1033,22 +1033,25 @@ static J *tin_row(struct builder *b,const struct nv_qdisc_row *r){
     }
     field(b,o,"tins",a,true);return o;
 }
-static enum wire_result qdisc_detail(unsigned code,const struct nv_meta *m,const struct nv_qdiscs *q,bool oversize,char *out,size_t cap,size_t *len){
+static enum wire_result qdisc_detail(unsigned code,const struct nv_meta *m,const struct nv_qdiscs *q,
+    const struct nv_qdisc_row *const *rows,unsigned retained,char *out,size_t cap,size_t *len){
     static const char *const status[]={"unavailable","query_failed","observed","oversize"};
+    unsigned total=code==8?q->count:q->tin_count;
+    bool oversize=total&&!retained;
     bool observed=q->status==NV_QDISC_OBSERVED&&!oversize;
     struct builder b={.ok=true};J *o=base(&b,code,m,false,0,observed?"partial":"unavailable",true),*d=object(&b);
     if(code==8){
         J *a=observed?array(&b):NULL;
-        if(observed)for(unsigned i=0;i<q->count;i++)append(&b,a,qdisc_row(&b,&q->row[i]));
+        if(observed)for(unsigned i=0;i<retained;i++)append(&b,a,qdisc_row(&b,rows[i]));
         field(&b,d,"qdiscs",a,observed);str(&b,d,"qdisc_status",status[oversize?NV_QDISC_OVERSIZE:q->status]);
-        if(observed)field(&b,d,"qdisc_incomplete",json_object_new_boolean(q->incomplete),true);
+        if(observed)field(&b,d,"qdisc_incomplete",json_object_new_boolean(q->incomplete||retained<total),true);
         num(&b,d,"qdisc_uptime_s",true,(double)q->source_ms/1000);
     }else{
         J *t=NULL;
         if(observed){
             t=object(&b);J *a=array(&b);
-            for(unsigned i=0;i<q->tin_count;i++)append(&b,a,tin_row(&b,&q->tin[i]));
-            field(&b,t,"queues",a,true);integer(&b,t,"queue_count",true,q->tin_total);integer(&b,t,"reported_count",true,q->tin_count);
+            for(unsigned i=0;i<retained;i++)append(&b,a,tin_row(&b,rows[i]));
+            field(&b,t,"queues",a,true);integer(&b,t,"queue_count",true,q->tin_total);integer(&b,t,"reported_count",true,retained);
         }
         field(&b,d,"cake_tins",t,observed);num(&b,d,"cake_tins_uptime_s",true,(double)q->source_ms/1000);
     }
@@ -1060,8 +1063,21 @@ bool nv_wire_qdiscs(unsigned code,const struct nv_meta *m,const struct nv_qdiscs
        (q->status!=NV_QDISC_OBSERVED&&(q->count||q->tin_count||q->tin_total)))return false;
     for(unsigned i=0;i<q->count;i++)if(!qrow_ok(&q->row[i]))return false;
     for(unsigned i=0;i<q->tin_count;i++)if(!qrow_ok(&q->tin[i])||!q->tin[i].tin_count)return false;
-    enum wire_result r=qdisc_detail(code,m,q,false,out,cap,len);
-    return r==WIRE_OK||(r==WIRE_SIZE&&qdisc_detail(code,m,q,true,out,cap,len)==WIRE_OK);
+    const struct nv_qdisc_row *rows[NV_QDISC_MAX];
+    unsigned count=code==8?q->count:q->tin_count;
+    for(unsigned i=0;i<count;i++)rows[i]=code==8?&q->row[i]:&q->tin[i];
+    enum wire_result result=qdisc_detail(code,m,q,rows,count,out,cap,len);
+    while(result==WIRE_SIZE&&count){
+        unsigned drop=--count;
+        // Keep CAKE shapers ahead of other qdiscs when the SQM payload must shrink.
+        if(code==8){
+            while(drop&&rows[drop]->kind==NV_QDISC_CAKE)drop--;
+            if(rows[drop]->kind==NV_QDISC_CAKE)drop=count;
+            memmove(&rows[drop],&rows[drop+1],(count-drop)*sizeof rows[0]);
+        }
+        result=qdisc_detail(code,m,q,rows,count,out,cap,len);
+    }
+    return result==WIRE_OK;
 }
 
 /* Wi-Fi snapshots are private typed replies, never raw station dumps. */

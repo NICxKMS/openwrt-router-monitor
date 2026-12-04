@@ -175,7 +175,17 @@ bool nv_qdisc_collect_row(struct nv_qdiscs *out,const struct nv_qdisc_row *row){
     if(!out||!row||out->count>NV_QDISC_MAX||out->tin_count>NV_CAKE_QUEUES)return false;
     for(unsigned i=0;i<out->count;i++)if(same(&out->row[i],row))return false;
     if(out->count<NV_QDISC_MAX)out->row[out->count++]=*row;
-    else out->incomplete=true;
+    else {
+        out->incomplete=true;
+        if(row->kind==NV_QDISC_CAKE){
+            for(unsigned i=out->count;i>0;i--){
+                if(out->row[i-1].kind==NV_QDISC_CAKE)continue;
+                memmove(&out->row[i-1],&out->row[i],(out->count-i)*sizeof out->row[0]);
+                out->row[out->count-1]=*row;
+                break;
+            }
+        }
+    }
     if(row->tin_count){
         out->tin_total++;
         if(out->tin_count<NV_CAKE_QUEUES)out->tin[out->tin_count++]=*row;
