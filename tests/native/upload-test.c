@@ -22,6 +22,9 @@ static unsigned stage,receipts,claims;
 static bool diagnostic_ready_flag;
 static uint32_t allowed=NV_PRIVATE_MASK;
 static bool consent_read_ok=true;
+static bool identity_ready=true;
+static unsigned identity_checks;
+static bool environment_ready(void *arg){(void)arg;identity_checks++;return identity_ready;}
 static int credentials_dir;
 static char old_batch[37];
 static bool consent(void *arg,uint32_t *out){(void)arg;*out=allowed;return consent_read_ok;}
@@ -97,6 +100,16 @@ static void poll(struct uloop_timeout *t){
     }else if(stage==8&&u.status==NV_UPLOAD_AUTH){
         assert(u.retry.paused&&q.state.pending&&!q.state.recover_poison);
         memcpy(old_batch,q.state.batch,37);
+        // Refresh destination identity while auth remains paused. Neither
+        // the failed proof nor its recovery should clear the auth status.
+        identity_ready=false;identity_checks=0;stage=80;assert(nv_upload_kick(&u));
+    }else if(stage==80&&identity_checks){
+        assert(u.status==NV_UPLOAD_AUTH&&u.retry.paused&&q.state.pending&&!strcmp(old_batch,q.state.batch));
+        assert(!u.sender.busy);
+        identity_ready=true;identity_checks=0;stage=81;assert(nv_upload_kick(&u));
+    }else if(stage==81&&identity_checks){
+        assert(u.status==NV_UPLOAD_AUTH&&u.retry.paused&&q.state.pending&&!strcmp(old_batch,q.state.batch));
+        assert(!u.sender.busy);
         credential('b');stage=9;assert(nv_upload_kick(&u));
     }else if(stage==10&&u.registered&&!q.state.pending&&!q.state.count&&!u.sender.busy){
         assert(!claims&&u.route==NV_ROUTE_TELEMETRY&&u.diagnostic_hint==NV_HINT_EMPTY);
@@ -131,7 +144,7 @@ int main(int argc,char **argv){
     assert(sp>=0&&credentials_dir>=0);
     credential('a');assert(nv_spool_open(&q,sp,device,boot,producer,true));
     assert(!uloop_init());
-    struct nv_upload_ops ops={.consent=consent,.settled=settled,.diagnostic_ready=diagnostic_ready,.diagnostic=diagnostic};
+    struct nv_upload_ops ops={.environment_ready=environment_ready,.consent=consent,.settled=settled,.diagnostic_ready=diagnostic_ready,.diagnostic=diagnostic};
     assert(nv_upload_init(&u,&q,argv[1],credentials_dir,"auth",origin,allowed,&ops,NULL));
     consent_read_ok=false;assert(nv_upload_reload(&u,NV_PRIVATE_MASK));
     assert(!u.permitted&&u.allowed==NV_PRIVATE_MASK);

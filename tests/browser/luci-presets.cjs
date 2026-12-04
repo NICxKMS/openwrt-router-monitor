@@ -25,6 +25,10 @@ assert.match(channelUi.actionError('v2_channel_config_pending'),/Save & Apply or
 assert.match(channelUi.actionError('v2_channel_origin_mismatch'),/does not match/);
 assert.match(channelUi.actionError('v2_channel_switch_required'),/Preserve the source queue/);
 assert.match(channelUi.actionError('v2_channel_source_credential_refused'),/cannot be reused/);
+const partialBindingGuidance=channelUi.actionError('v2_binding_recovery_required');
+assert.match(partialBindingGuidance,/Reload LuCI to verify the committed settings/);
+assert.match(partialBindingGuidance,/If Destination switch required is shown, keep telemetry disabled, preserve the source queue, and use Bind existing V2 device again with the same device ID and a fresh destination credential/);
+assert.match(partialBindingGuidance,/Otherwise use Recover saved V2 binding/);
 console.log('Native destination identity/status/error presentation PASS');
 
 const initial={release_channel:'stable',target_environment:'production',expected_origin:'https://router.nicx.me',channel_state:'configured',protocol_version:2,native:true,running:true,router_uptime_s:'1000',status_uptime_s:'995',last_ack_uptime_ms:980000,successful_uploads:387,failed_uploads:1,queue_bytes:24576,queue_limit_bytes:1572864,effective_sample_interval:10,effective_upload_interval:30,local_sample_interval:10,local_upload_interval:30,clock_synced:true,version:'fixture',parent_rss_kb:1644,parent_peak_rss_kb:1644,parent_cpu_pct:.11,local_diagnostics_enabled:true,cloud_diagnostics_enabled:true,logs_enabled:true,privacy_addresses:false,boot_id:'fixture'};

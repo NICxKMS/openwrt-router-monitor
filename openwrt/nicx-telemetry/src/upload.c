@@ -223,7 +223,9 @@ static void tick(struct uloop_timeout *t){
     // No credential load or request until the token-free destination
     // identity probe has succeeded. Keep the original queue offline.
     if(!environment_ready(u)){
-        cancel_inflight(u);u->status=NV_UPLOAD_BACKOFF;
+        cancel_inflight(u);
+        // Identity refresh must not hide a sticky authentication pause.
+        u->status=u->retry.paused?NV_UPLOAD_AUTH:NV_UPLOAD_BACKOFF;
         (void)arm(u,CONSENT_INTERVAL_MS);return;
     }
     // Consent and credential rechecks continue even on auth pause.
