@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a private, local-only V2 Beta rehearsal artifact set.
+"""Check a private, local-only V2 Alpha/Beta rehearsal artifact set.
 
 No published-release event, deployment, live database check or signing occurs.
 The supplied public key is used for local test verification only. A successful
@@ -32,8 +32,10 @@ SMALL = {"SOURCE_COMMIT": 80, "SIGNING_KEY_SHA256": 80,
 
 def expected_packages(tag):
     version = ReleaseVersion.parse(tag)
-    if version.series != "2.0" or version.channel != "beta":
-        raise ValueError("Expected a local V2.0 Beta candidate")
+    if version.channel == "alpha":
+        version.require_local_alpha_release()
+    elif version.series != "2.0" or version.channel != "beta":
+        raise ValueError("Expected a local V2.0 Beta candidate or initial Alpha")
     return {
         f"nicx-telemetry-{version.apk_version}.apk":
             {"name": "nicx-telemetry", "version": version.apk_version,
@@ -108,7 +110,8 @@ def verify(directory, commit, tag, apk, test_key):
     # no release unpacker or deployment config is invoked.
     result = json.loads(subprocess.check_output(
         [sys.executable, "-B", str(ROOT / "scripts/monitor-bundle.py"),
-         "inspect-local-beta", str(directory / BUNDLE), "--source-commit",
+         "inspect-local-alpha" if ReleaseVersion.parse(tag).channel == "alpha" else "inspect-local-beta",
+         str(directory / BUNDLE), "--source-commit",
          commit, "--release-tag", tag], cwd=ROOT, stderr=subprocess.PIPE,
         timeout=60))
     if (result.get("bundle_sha256") != manifest[BUNDLE]
@@ -216,7 +219,7 @@ def main():
                               args.source_commit, args.release_tag, args.apk_bin, args.test_monitor_key)
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, subprocess.SubprocessError):
-        print("Local Beta artifact inspection failed; check exact inputs and test signature", file=sys.stderr)
+        print("Local Alpha/Beta artifact inspection failed; check exact inputs and test signature", file=sys.stderr)
         return 1
     return 0
 

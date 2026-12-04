@@ -17,7 +17,7 @@ import tarfile
 import tempfile
 from release_version import ReleaseVersion
 from schema_identity import schema_identity
-from release_source import verify_source
+from release_source import verify_source, verify_local_alpha_source
 
 ROOT = Path(__file__).resolve().parents[1]
 MONITOR = ROOT
@@ -97,15 +97,24 @@ def local_beta_metadata(source_commit, release_tag):
     version = ReleaseVersion.parse(release_tag)
     if version.series != "2.0" or version.channel != "beta":
         raise ValueError("Expected a local V2.0 Beta candidate")
+    return local_candidate_metadata(source_commit, release_tag, version.channel)
+
+
+def local_alpha_metadata(source_commit, release_tag):
+    ReleaseVersion.parse(release_tag).require_local_alpha_release()
+    return local_candidate_metadata(source_commit, release_tag, "alpha")
+
+
+def local_candidate_metadata(source_commit, release_tag, channel):
     schema = schema_identity(source_commit, ROOT)
     # Read configuration at the same immutable source as the selected schema.
     raw = subprocess.check_output(
         ["git", "--no-replace-objects", "show", source_commit + ":apps/worker/wrangler.jsonc"],
         cwd=ROOT, stderr=subprocess.DEVNULL, timeout=15)
-    database = database_for_build(json.loads(raw), "beta")
+    database = database_for_build(json.loads(raw), channel)
     return {"candidate_only": True, "protocol": 2,
             "source_commit": source_commit, "release_tag": release_tag,
-            "channel": "beta", "supabase_url": database,
+            "channel": channel, "supabase_url": database,
             "schema_sha256": schema["schema_sha256"]}
 
 
@@ -133,6 +142,13 @@ def inspect_local_beta(archive_path, source_commit, release_tag):
     """Verify local-only bundle provenance and limits without unpack/deploy."""
     expected = local_beta_metadata(source_commit, release_tag)
     result = inspect_bundle_identity(archive_path, expected, "Local Beta bundle provenance mismatch")
+    result["scope"] = "offline bundle identity only; no release or deployment readiness"
+    return result
+
+
+def inspect_local_alpha(archive_path, source_commit, release_tag):
+    expected = local_alpha_metadata(source_commit, release_tag)
+    result = inspect_bundle_identity(archive_path, expected, "Local Alpha bundle provenance mismatch")
     result["scope"] = "offline bundle identity only; no release or deployment readiness"
     return result
 
@@ -290,11 +306,19 @@ def check_local_preview(scratch, worker, dashboard, config, env):
         raise ValueError("Preview dry-run changed the verified Worker bytes")
 
 
-def build(destination, source_commit, channel, release_tag=None, *, local_beta=False):
-    if local_beta:
-        if channel != "beta" or release_tag is None:
-            raise ValueError("Local candidate requires an explicit Beta tag")
-        provenance = local_beta_metadata(source_commit, release_tag)
+def build(destination, source_commit, channel, release_tag=None, *, local_beta=False, local_alpha=False):
+    if local_beta and local_alpha:
+        raise ValueError("Choose one local candidate channel")
+    if local_beta or local_alpha:
+        if local_alpha:
+            if channel != "alpha" or release_tag is None:
+                raise ValueError("Local candidate requires an explicit Alpha tag")
+            verify_local_alpha_source(source_commit, release_tag)
+            provenance = local_alpha_metadata(source_commit, release_tag)
+        else:
+            if channel != "beta" or release_tag is None:
+                raise ValueError("Local candidate requires an explicit Beta tag")
+            provenance = local_beta_metadata(source_commit, release_tag)
         if destination.name != "monitor-candidate.tar.gz":
             raise ValueError("Local candidate must use the candidate-only archive name")
         if destination.is_symlink():
@@ -363,6 +387,8 @@ def build(destination, source_commit, channel, release_tag=None, *, local_beta=F
             write_bundle(staged, worker / "index.js", dashboard, provenance)
             if local_beta:
                 inspect_local_beta(staged, source_commit, release_tag)
+            elif local_alpha:
+                inspect_local_alpha(staged, source_commit, release_tag)
             else:
                 inspect_release_bundle(staged, source_commit, release_tag)
             os.link(staged, destination)
@@ -384,6 +410,14 @@ def main():
     candidate.add_argument("archive", type=Path)
     candidate.add_argument("--source-commit", required=True)
     candidate.add_argument("--release-tag", required=True)
+    alpha = commands.add_parser("build-local-alpha", help="Build first-Alpha candidate-only bytes; never publish")
+    alpha.add_argument("archive", type=Path)
+    alpha.add_argument("--source-commit", required=True)
+    alpha.add_argument("--release-tag", required=True)
+    alpha_inspect = commands.add_parser("inspect-local-alpha", help="Offline first-Alpha candidate identity; no deployment")
+    alpha_inspect.add_argument("archive", type=Path)
+    alpha_inspect.add_argument("--source-commit", required=True)
+    alpha_inspect.add_argument("--release-tag", required=True)
     official = commands.add_parser("inspect-release", help="Offline release identity only; does not extract or deploy")
     official.add_argument("archive", type=Path)
     official.add_argument("--source-commit", required=True)
@@ -398,6 +432,10 @@ def main():
             raise ValueError("Expected an exact source commit")
         if args.command == "inspect-local-beta":
             print(json.dumps(inspect_local_beta(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "inspect-local-alpha":
+            print(json.dumps(inspect_local_alpha(args.archive, args.source_commit, args.release_tag), sort_keys=True))
+        elif args.command == "build-local-alpha":
+            build(args.archive, args.source_commit, "alpha", args.release_tag, local_alpha=True)
         elif args.command == "inspect-release":
             print(json.dumps(inspect_release_bundle(args.archive, args.source_commit, args.release_tag), sort_keys=True))
         elif args.command == "build-local-beta":

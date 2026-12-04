@@ -57,7 +57,10 @@ browser variable or router setting. The production admin owner UUID is an
 identity, not a secret. Keep public signup disabled and use exact approved
 Auth redirect origins. Do not copy legacy backend credentials to Preview.
 
-The workflow verifies immutable release assets and exact protected-main push
+The first Alpha is a private local release from the exact successful
+integration tip, targeting the named Beta Preview only. See
+[Alpha preparation](alpha-first.md). The ordinary official workflow is
+unchanged: it verifies immutable release assets and exact protected-main push
 CI on publication; activation is a separate owner-confirmed dispatch at
 the published tag. Both channel-specific approvals and exact environment
 readiness must pass. Never activate an intermediate component PR or a
@@ -77,7 +80,7 @@ Compatible Alpha/Beta upgrades retain the existing Beta binding, credentials
 and queue. For a later Stable transition, use the one-time private interval
 transfer in the release policy; keep the router disabled until the prepared
 Production binding and fresh credential are verified. Record the first-use
-Beta baseline before initial ingestion.
+Alpha/Beta baseline before initial Alpha ingestion.
 
 Only after authorized activation, verify the selected HTTPS origin using the
 V2 smoke helper, for example:
@@ -106,6 +109,6 @@ retry; email delivery is not implemented. No notification delivery or
 provider traffic is part of local preparation.
 
 Physical router testing, hosted measurements and the 72-hour soak remain
-deferred until after initial Beta installation and are required before
-Stable. See [acceptance checklist](implementation-checklist.md) and
+performed during Alpha daily use before Beta promotion to main. They have
+not yet passed. See [acceptance checklist](implementation-checklist.md) and
 [limitations](limitations.md).

@@ -2,8 +2,11 @@
 
 ## Release identity and current status
 
-The next coordinated major release is `v2.0.0-beta.1`, mapping to APK version
-`2.0.0_beta1-r1`. It consists of a native AArch64 `nicx-telemetry` APK,
+The first V2 installation is a private local Alpha, `v2.0.0-alpha.1`,
+mapping to APK version `2.0.0_alpha1-r1`, from the exact current
+`beta-integration/v2` tip. The sole router will use the persistent Beta
+environment during Alpha before the official `v2.0.0-beta.1` /
+`2.0.0_beta1-r1` release is promoted to main. It consists of a native AArch64 `nicx-telemetry` APK,
 a noarch `luci-app-nicx-telemetry` APK, a Worker/dashboard bundle and the
 selected protocol/schema 2 identity, all built from the same exact commit.
 Internal workspace package versions are not public release identifiers.
@@ -29,6 +32,12 @@ together. Historical releases and backups remain emergency recovery evidence,
 not a supported mixed-version runtime.
 
 ## Qualification and publication
+
+For the initial Alpha, follow [private Alpha preparation and installation](alpha-first.md).
+The steps below describe the existing official Beta publication path and
+its local Beta rehearsal. Alpha uses separate local candidate commands; no
+public GitHub Alpha release or main promotion is needed for Alpha preparation.
+The protected live activation gate remains in effect.
 
 1. Integrate independently reviewable component PRs into the approved
    integration branch, then promote the coherent tree to protected main only
@@ -283,7 +292,9 @@ Ordinary V2 updates require strict expected-device, current-producer and
 accepted-telemetry readiness plus exact schema, access and target identity.
 The first cutover requires its own reviewed pre-activation prerequisites
 and post-binding witness; it must not be a generic readiness bypass.
-The exact Preview/production activation order is a separate owner decision.
+The initial Alpha targets only the existing named Beta Preview and isolated
+Beta database; do not deploy V2 to Production. The actual cutover still
+requires separate owner authorization and verified live prerequisites.
 
 The developer-only DEV-39 launcher remains fenced: selected schema, seed
 and health-response mock contracts are not a full startup qualification.
@@ -301,12 +312,12 @@ plan and verified authorization.
 ## Eventual Stable cutover: one-time Beta usage interval only
 
 This is a later, independently qualified and separately authorized operation,
-not a prerequisite for the initial V2 Beta publication. Use the private local
+not a prerequisite for the initial V2 Alpha installation. Use the private local
 migration utility outside the repository, not a release hook, CI workflow,
 runtime synchronization service or automatic reverse migration. Retain the
 same logical device UUID and ownership.
 
-Before first Beta ingestion, privately capture the exact native-history
+Before first Alpha ingestion, privately capture the exact native-history
 baseline (ideally no prior native V2 observations, while preserving the
 separate imported V1 archive) and a verified backup. Record the UTC
 preactivation time, first accepted receipt identity/time and boot/producer.
@@ -330,12 +341,12 @@ before binding Stable. Preserve the V1 rollback/history separately; this
 operation does not restore V1 records deleted from Production. Do not reset
 or delete Beta history. Require destination readiness and fresh Production
 credential before enabling the Stable package. Full Stable-specific
-qualification is required before that release, not before first Beta.
+qualification is required before that release, not before first Alpha.
 
 ## Deferred acceptance
 
 Physical router testing, hosted provider measurements and the 72-hour soak
-are deferred until after the first Beta installation. They are not passed
-and remain required before Stable promotion. Local validation and exact
+take place during Alpha daily use after the first Alpha installation. They
+are not passed and remain required before Beta promotion to main. Local validation and exact
 artifact qualification remain mandatory before that initial installation.
 Do not generate hosted synthetic traffic or consume free-tier test resources.

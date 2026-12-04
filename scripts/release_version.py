@@ -30,6 +30,11 @@ class ReleaseVersion:
         if self.version.split(".", 1)[0] != "2":
             raise ValueError("Native V2 packages require a V2 release tag")
 
+    def require_local_alpha_release(self) -> None:
+        """Local first-Alpha identity only; no publication or activation authority."""
+        if self.version != "2.0.0" or self.alpha != "1":
+            raise ValueError("Local Alpha preparation requires v2.0.0-alpha.1")
+
     def require_official_release(self) -> None:
         """Publication tag policy only; source, trust and CI gates remain mandatory."""
         if self.version != "2.0.0" or self.beta != "1":

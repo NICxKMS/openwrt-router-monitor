@@ -1,6 +1,8 @@
 # Fresh native V2 router configuration and removal
 
-Use this procedure only during the separately authorized coordinated V2 cutover, with the verified firmware-compatible package pair and a ready V2 backend. Do not apply these steps to a live V1 installation for testing.
+Use this procedure only during the separately authorized coordinated V2 cutover, with the verified firmware-compatible package pair and a ready V2 backend. Do not apply these steps to a live V1 installation for testing. For the sole router
+initially transitioning to Alpha, see [Alpha preparation](alpha-first.md);
+Alpha and Beta both select the persistent Beta environment.
 
 1. Disable and stop monitoring only. Preserve the original signed packages, full router configuration and private credential/state backup for rollback; verify the same original cloud device UUID and owner. Reconcile legacy obligations and complete the approved private archive migration. Do not reuse V1 settings, salts or credentials.
 2. From the independently verified matching native V2 APK, extract its packaged `etc/config/nicx-telemetry` into a private staging directory using the approved package verifier/extractor. Review the file before replacing anything. After the packages are installed and monitoring remains stopped, replace only `/etc/config/nicx-telemetry` with that complete stock file (root-owned, private permissions). Do not merge the old UCI sections or simply edit the old protocol marker. Keep `protocol_version '2'`, `enabled '0'`, empty `endpoint` and `device_id`, and `logs_enabled '0'`, `diagnostics_enabled '0'`, `v2_remote_diagnostics '0'`. Check those fields locally before opening LuCI. Never start the daemon with old credentials.

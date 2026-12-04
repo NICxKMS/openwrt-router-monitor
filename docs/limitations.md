@@ -8,7 +8,7 @@
 | Development firmware feed | Earlier offline matching-feed and AArch64 loader rehearsals | Repeat with exact integrated V2 Beta pair |
 | Host and emulated targets | Native local fixture and sanitizer evidence, not router performance | Exact final regression, controlled physical forwarding/Wi-Fi and memory measurements |
 | Disposable PostgreSQL 17 | Local schema, transaction, concurrency and migration rehearsals | Exact integrated selected-schema rehearsal, then approved live readiness |
-| Hosted Supabase and Cloudflare | Prior release observations are historical | Approved live schema/ledger, owner isolation, credential and producer readiness, and applicable notification-delivery checks; deferred provider measurements, physical testing and 72-hour soak before Stable |
+| Hosted Supabase and Cloudflare | Prior release observations are historical | Approved live schema/ledger, owner isolation, credential and producer readiness, and applicable notification-delivery checks; deferred provider measurements, physical testing and 72-hour soak during Alpha before Beta promotion |
 
 ## Requested capabilities that remain unavailable or narrower
 
@@ -166,7 +166,7 @@ capacity or real-time runtime measurement.
 
 ## Cutover limits
 
-The initial Beta is a coordinated protocol-2 transition, not a mixed-version
+The initial Alpha is a coordinated protocol-2 transition, not a mixed-version
 rollout. Only retained telemetry and necessary logical device identity are
 eligible for the private local-only import. Original timestamps, exact totals,
 source coverage and owner association must be preserved; unsupported or
@@ -174,7 +174,7 @@ unrepresentable records require explicit reconciliation. Existing settings,
 preferences and credentials are not transferred. Fresh V2 credential binding
 and freezing legacy writers and reconciling all storage/deletion, object-reference and notification obligations are mandatory before activation; verify no unresolved pending or in-flight obligations.
 Physical router testing, hosted testing, provider measurements and the
-72-hour soak are deferred until after initial Beta installation, not passed.
+72-hour soak are performed during Alpha before Beta promotion, not passed.
 The official release fence remains until the exact coherent candidate is
 independently accepted.
 

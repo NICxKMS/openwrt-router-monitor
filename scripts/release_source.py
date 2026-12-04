@@ -19,6 +19,15 @@ from release_trust import PUBLIC_KEY, FIRMWARE_PEM_SHA256, require_digest
 def verify_source(commit, tag):
     release = ReleaseVersion.parse(tag)
     release.require_official_release()
+    return _verify_exact_source(commit)
+
+
+def verify_local_alpha_source(commit, tag):
+    ReleaseVersion.parse(tag).require_local_alpha_release()
+    return _verify_exact_source(commit)
+
+
+def _verify_exact_source(commit):
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", *args],
                                        cwd=ROOT, stderr=subprocess.DEVNULL, timeout=20)
@@ -49,5 +58,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--release-tag", required=True)
+    parser.add_argument("--local-alpha", action="store_true", help="Verify clean first-Alpha source; no CI or live authorization")
     args = parser.parse_args()
-    print(json.dumps(verify_source(args.source_commit, args.release_tag), sort_keys=True))
+    verify = verify_local_alpha_source if args.local_alpha else verify_source
+    print(json.dumps(verify(args.source_commit, args.release_tag), sort_keys=True))

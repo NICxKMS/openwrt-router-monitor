@@ -3,10 +3,12 @@
 Status describes the exact release candidate, not earlier development passes.
 The prior V1 acceptance record and transitional V2 checkpoints remain in Git
 history and [verification](verification.md); they do not qualify this release.
-Target: `v2.0.0-beta.1` / `2.0.0_beta1-r1`. Only the initial Beta publication tag is eligible; exact source, CI, trust
+Target: private `v2.0.0-alpha.1` / `2.0.0_alpha1-r1` from the exact integration tip.
+Only the initial Beta publication tag is eligible for the official path; exact source, CI, trust
 and independent artifact acceptance remain mandatory. Live activation is fenced.
+See [Alpha preparation](alpha-first.md).
 
-## Required before initial Beta qualification
+## Required before initial Alpha qualification
 
 - [ ] Native agent only: remove old active runtime, settings conversion,
   protocol flags and obsolete package dependencies. Verify retained native
@@ -32,10 +34,10 @@ and independent artifact acceptance remain mandatory. Live activation is fenced.
 - [ ] Exact same-source candidate-only web bundle and selected schema identity,
   isolated Preview config dry-run, strict checksum manifest and candidate
   verifier. Test-key artifacts are not firmware-trusted official assets.
-- [ ] Independent acceptance and explicit owner approval of promotion,
-  official signing and publication, with protected main push CI and
-  immutable source/tag/channel/asset verification. Publication alone does
-  not authorize deployment.
+- [ ] Independent acceptance of exact successful integration push CI and
+  explicit owner approval of firmware-trusted Alpha signing and Preview-only
+  activation. No public Alpha release or main promotion. Later official Beta
+  publication retains the protected main push CI and immutable asset gates.
 
 ## Separate authorized cutover
 
@@ -49,14 +51,14 @@ and independent artifact acceptance remain mandatory. Live activation is fenced.
   logical device, explicit counter/boot baseline and cutover gap.
   No automatic mixed-version fallback or reverse settings migration.
 
-## Deferred until after initial Beta installation
+## During Alpha, before Beta promotion
 
 - [ ] Actual router failure/recovery, controlled network/Wi-Fi forwarding,
   process-tree CPU/RAM/buffer and TLS costs.
 - [ ] Hosted schema/owner/credential/readiness, notification delivery and
   provider allocation/usage measurements.
 - [ ] 72-hour soak and sustained correctness, storage churn, resource
-  utilization and retention validation before Stable.
+  utilization and retention validation before Beta promotion.
 
 These deferred checks have not passed. Do not consume hosted test resources
 during preparation or claim physical or deployment readiness from local
