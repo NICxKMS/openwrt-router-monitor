@@ -91,3 +91,20 @@
 .monitor-daily-bar {display:block;height:100%;background:var(--chart-primary)}
 .monitor-daily-track[data-direction=tx] .monitor-daily-bar {background:var(--chart-secondary)}
 .monitor-history-plot {display:block;max-height:24rem;min-height:130px}
+
+.monitor-axis-label {fill:currentColor;font-size:12px}
+.monitor-axis-unit {fill:currentColor;font-size:10px}
+.monitor-comparison-summary {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-block:1px solid var(--border)}
+.monitor-comparison-metric {padding:14px 12px;display:grid;gap:6px}
+.monitor-comparison-metric+.monitor-comparison-metric {border-inline-start:1px solid var(--border)}
+.monitor-comparison-metric h4 {font-size:20px;font-variant-numeric:tabular-nums}
+.monitor-filter-wide {grid-column:1/-1}
+.monitor-incident {border-inline-start:3px solid var(--border);padding-inline-start:12px}
+.monitor-incident[data-state=open] {border-inline-start-color:var(--accent)}
+.monitor-table {border:1px solid var(--border);border-radius:4px;max-width:100%;min-width:0}
+.monitor-table table {margin:0}
+.monitor-table caption {text-align:left;padding:10px;font-weight:600}
+.monitor-table thead {background:var(--surface-2)}
+.monitor-table th {text-align:left}
+.monitor-table tbody tr:not(:last-child) {border-block-end:1px solid var(--border)}
+@media(max-width:440px){.monitor-comparison-summary{grid-template-columns:1fr}.monitor-comparison-metric+.monitor-comparison-metric{border-inline-start:0;border-block-start:1px solid var(--border)}}

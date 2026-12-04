@@ -23,7 +23,7 @@ export function V2PackageInventory({snapshot}:{snapshot:PackageInventorySnapshot
   <p>{rows.length} reported of {total_rows===null?'unknown':total_rows} installed packages.</p>
   {status==='observed_partial'&&<p className="notice warn">{total_rows===null?'The full installed count is unknown.':(total_rows-rows.length)+' installed packages were not reported.'} This partial snapshot may omit entries due to capture, privacy or byte limits. Search covers reported rows only.</p>}
   {status==='observed'&&rows.length===0?<p>The coherent inventory reported zero installed packages.</p>:rows.length===0?<p>No package rows were reported. This does not establish that no packages are installed.</p>:<>
-   <div className="two-col">
+   <div className="monitor-filter-grid">
     <label>Search installed packages <Input maxLength={128} value={text} onChange={e=>setText(e.target.value)}/></label>
     <label>Sort installed packages <select value={order} onChange={e=>setOrder(e.target.value as Order)}><option value="name_asc">Name A–Z</option><option value="name_desc">Name Z–A</option><option value="version_asc">Version text ascending</option><option value="version_desc">Version text descending</option></select></label>
    </div>

@@ -2,7 +2,8 @@ import {useEffect,useRef,useState} from 'react';
 import {selectedHistorySchema,selectedQueueIdentities,selectedServiceNames,type SelectedHistory,type SelectedQueueIdentity} from '@nicx/shared/v2/selected-history';
 import {db} from '../lib/client';
 import {actionError,withTimeout} from '../lib/async';
-import {useDisplayTime} from '../lib/v2-timezone';
+import {useDisplayTime,useDisplayZone} from '../lib/v2-timezone';
+import V2PlotFrame,{plotScale} from './V2PlotFrame';
 import {Button,Card,Input} from './ui/primitives';
 
 export type HistorySelection={stream:'process_memory';selectors:string[]}|{stream:'sqm';selectors:SelectedQueueIdentity[]};
@@ -44,15 +45,15 @@ export function selectedPoints(page:Page,metric:Metric):Point[]{
 }
 function Plot({page}:{page:Page}){
  const [metric,setMetric]=useState<Metric>(page.stream==='process_memory'?'cpu':'applied');
+ const when=useDisplayTime(),zone=useDisplayZone();
  const choices: [Metric,string,string][]=page.stream==='process_memory'?[['cpu','CPU share of total capacity','%'],['memory','Complete charged service memory','bytes']]:[['applied','Reported applied bandwidth','bit/s'],['capacity','Separate capacity estimate','bit/s'],['average','Average tin delay','ms'],['peak','Peak tin delay','ms']];
  const choice=choices.find(x=>x[0]===metric)??choices[0];
  const points=selectedPoints(page,choice[0]),max=Math.max(1,...points.map(p=>p.value));
  const minTime=Math.min(...points.map(p=>p.t)),maxTime=Math.max(...points.map(p=>p.t));
  return <div className="stack"><label>Comparison metric <select value={choice[0]} onChange={e=>setMetric(e.target.value as Metric)}>{choices.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
-  {points.length?<><svg role="img" aria-label={choice[1]+' scatter chart'} aria-describedby="selected-history-chart-summary" viewBox="0 0 700 210" style={{width:'100%',maxHeight:'16rem'}}>
-   {[0,1,2,3,4].map(i=><line key={i} x1="10" x2="690" y1={10+i*47.5} y2={10+i*47.5} stroke="currentColor" opacity=".18"/>)}
-   {points.map((p,i)=>{const x=10+(p.t-minTime)/Math.max(1,maxTime-minTime)*680,y=200-p.value/max*190;return p.index===0?<circle key={i} cx={x} cy={y} r="3" fill="currentColor"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]}</title></circle>:<rect key={i} x={x-3} y={y-3} width="6" height="6" fill="none" stroke="currentColor"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]}</title></rect>;})}
-  </svg><p id="selected-history-chart-summary" className="small muted">{points.length} measured points · {choice[2]} · circles: {label(page.selectors[0])}{page.selectors.length===2?' · squares: '+label(page.selectors[1]):''}. Positions use observation effective time, not independent source capture time. No interpolated lines or joined intervals. Exact values and quality are in the table.</p></>:<p>No numeric measurements for this comparison metric in the loaded page.</p>}
+  {points.length?<><V2PlotFrame label={choice[1]+' scatter chart'} summaryId="selected-history-chart-summary" xMin={minTime} xMax={maxTime} yMin={0} yMax={max} yUnit={choice[2]} xLabel={v=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(v)}>
+   {points.map((p,i)=>{const scale=plotScale(minTime,maxTime,0,max),x=scale.x(p.t),y=scale.y(p.value);return p.index===0?<circle key={i} cx={x} cy={y} r="3" fill="var(--chart-primary)"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]} at {when(p.t)}</title></circle>:<rect key={i} x={x-3} y={y-3} width="6" height="6" fill="var(--chart-secondary)"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]} at {when(p.t)}</title></rect>;})}
+  </V2PlotFrame><p id="selected-history-chart-summary" className="small muted">{points.length} measured points · {choice[2]} · circles: {label(page.selectors[0])}{page.selectors.length===2?' · squares: '+label(page.selectors[1]):''}. Positions use observation effective time, not independent source capture time. No interpolated lines or joined intervals. Exact values and quality are in the table.</p></>:<p>No numeric measurements for this comparison metric in the loaded page.</p>}
  </div>;
 }
 export function SelectedHistoryRecords({page}:{page:Page}){
@@ -123,7 +124,7 @@ export default function V2SelectedHistory({device,selection,onBack}:{device:stri
  }
  return <Card title={selection.stream==='process_memory'?'Selected service history':'Selected SQM history'} action={<Button onClick={onBack}>Back to collector details</Button>} description="Manual retained comparison. One page of at most 120 observations, up to two identities, no automatic polling. Retention may limit available history.">
   <p>Selected: {selection.selectors.map(label).join(' / ')}</p><p className="small muted">{selection.stream==='process_memory'?'Charged cgroup memory is not additive with PSS. Partial measured subsets remain visible in the table but are not plotted as complete memory.':'Cumulative bytes are not throughput. Applied bandwidth, estimated capacity and delay are distinct; no counter subtraction or implied probe timing.'}</p>
-  <form className="stack" onSubmit={e=>{e.preventDefault();void read();}}><div className="two-col"><label>From (UTC)<Input type="datetime-local" value={draft.from} onChange={e=>edit('from',e.target.value)} required/></label><label>To (UTC, exclusive)<Input type="datetime-local" value={draft.to} onChange={e=>edit('to',e.target.value)} required/></label></div><Button type="submit" disabled={busy}>Read first comparison page</Button></form>
+  <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();void read();}}><div className="two-col"><label>From (UTC)<Input type="datetime-local" value={draft.from} onChange={e=>edit('from',e.target.value)} required/></label><label>To (UTC, exclusive)<Input type="datetime-local" value={draft.to} onChange={e=>edit('to',e.target.value)} required/></label></div><Button type="submit" disabled={busy}>Read first comparison page</Button></form>
   {busy&&<p role="status">Loading selected history…</p>}{error&&<p role="alert">{error}</p>}
   {page&&<><p>Snapshot {page.revision} · {page.rows.length} retained observations in this page. {page.has_more?'More retained rows available.':'End of retained rows.'}</p>{page.rows.length?<><Plot key={page.stream+':'+page.revision+':'+page.cursor?.seq} page={page}/><SelectedHistoryRecords page={page}/></>:<p>No retained observations in this range.</p>}
    {page.has_more&&<Button disabled={busy} onClick={()=>void read(true)}>Next comparison page</Button>}

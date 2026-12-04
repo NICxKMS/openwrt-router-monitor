@@ -13,7 +13,7 @@ function Raw({detail}:{detail:unknown}){
  return <details><summary>Raw retained detail</summary><RawText detail={detail}/></details>;
 }
 function Table({caption,columns,rows}:{caption:string;columns:string[];rows:unknown[][]}){
- return <div role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table><caption>{caption}</caption><thead><tr>{columns.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=>j===0?<th key={j} scope="row">{fmt(v)}</th>:<td key={j}>{fmt(v)}</td>)}</tr>)}</tbody></table></div>;
+ return <div className="monitor-table" role="region" aria-label={caption+' table scroll area'} tabIndex={0} style={{overflowX:'auto'}}><table><caption>{caption}</caption><thead><tr>{columns.map(c=><th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}>{r.map((v,j)=>j===0?<th key={j} scope="row">{fmt(v)}</th>:<td key={j}>{fmt(v)}</td>)}</tr>)}</tbody></table></div>;
 }
 type SortOption<T>={id:string;label:string;value:(row:T)=>string|number|null|undefined;descending?:boolean};
 function LocalBrowse<T>({rows,label,search,sorts,defaultSort,band,bandLabel="Client band",render}:{rows:T[];label:string;search:(row:T)=>string;sorts:SortOption<T>[];defaultSort?:string;band?:(row:T)=>string;bandLabel?:string;render:(rows:T[])=>ReactNode}){
@@ -28,7 +28,7 @@ function LocalBrowse<T>({rows,label,search,sorts,defaultSort,band,bandLabel="Cli
   const order=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y));
   return (mode.descending?-order:order)||a.index-b.index;
  }).map(r=>r.row);
- return <div className="stack"><div className="two-col"><label>Search {label}<input className="input" value={text} maxLength={128} onChange={e=>setText(e.target.value)}/></label>
+ return <div className="stack"><div className="monitor-filter-grid"><label>Search {label}<input className="input" value={text} maxLength={128} onChange={e=>setText(e.target.value)}/></label>
   <label>Sort {label}<select value={mode.id} onChange={e=>setSelected(e.target.value)}>{sorts.map(s=><option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
   {band&&<label>{bandLabel}<select value={active} onChange={e=>setFilter(e.target.value)}><option value="all">All bands</option>{bands.map(b=><option key={b}>{b}</option>)}</select></label>}</div>
   <p role="status" className="small muted">{visible.length} of {rows.length} reported {label}. Local filters only; unknown sort values last.</p>
