@@ -463,3 +463,16 @@
 .product-daily-presets{gap:5px}
 .product-usage-leading .billing-breakdown{margin:0}
 .product-usage-leading .billing-breakdown>div{padding:10px}
+
+/* Keep narrow domain controls readable and search records in a local layout. */
+@media(max-width:600px){
+ .product-domain-heading{flex-direction:column;align-items:stretch;gap:8px}
+ .product-domain-heading>.button{align-self:flex-start;max-width:100%;overflow-wrap:normal;word-break:normal}
+ .product-log-search-table table{display:block;width:100%;min-width:0}
+ .product-log-search-table caption,.product-log-search-table tbody{display:block}
+ .product-log-search-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .product-log-search-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid var(--border);padding:8px 0}
+ .product-log-search-table td{min-width:0;white-space:normal;overflow-wrap:anywhere;padding:6px;border:0}
+ .product-log-search-table .product-log-time,.product-log-search-table .product-log-message{grid-column:1/-1}
+ .product-log-search-table .product-log-time{font-size:12px;color:var(--muted)}
+}

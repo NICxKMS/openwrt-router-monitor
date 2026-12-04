@@ -656,6 +656,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(historyReads-beforeSearch).toBe(5);
  await page.getByRole('button',{name:'Continue search'}).click();
  await expect(page.getByText('needle beyond first page',{exact:true})).toBeVisible();
+ await expect(page.getByRole('table',{name:'Matching retained event groups'})).toContainText('Notice');
  await expect(page.getByRole('table',{name:'Matching retained event groups'}).getByRole('button',{name:'Copy message'})).toBeVisible();
  await expect(page.getByText(/501 grouped records searched.*Reached the end/)).toBeVisible();
  expect(historyReads-beforeSearch).toBe(6);
@@ -1058,6 +1059,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('navigation',{name:'Network views'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Connectivity evidence'})).toBeVisible();
  await expect(page.getByRole('table',{name:'Connectivity probes (not proof of internet availability)'})).toBeVisible();
+ await expect(page.getByLabel('Reported probe outcomes')).toContainText('Reached target');
+ await page.getByText('Probe sample counts and capture details',{exact:true}).click();
+ await expect(page.getByRole('table',{name:'Probe sample quality'})).toBeVisible();
+ await page.getByText('Probe sample counts and capture details',{exact:true}).click();
  await audit(page,'Product Network internet');
  await page.getByRole('button',{name:'Wi-Fi',exact:true}).click();
  await expect(page.getByText(/bounded association snapshot/)).toBeVisible();
@@ -1183,6 +1188,17 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:'CPU sample mean comparison track'})).toBeVisible();
  await expect.poll(()=>historyReads).toBe(pairedReads+1);
  await audit(page,'Product Explore comparison');
+ await primary.getByRole('button',{name:'Network',exact:true}).click();
+ await page.getByRole('button',{name:'Traffic management',exact:true}).click();
+ await page.getByRole('checkbox',{name:'wan · cake · 1: · root'}).check();
+ const selectedBeforeReturn=selectedReads;
+ await page.getByRole('button',{name:'Open selected history'}).click();
+ await expect(page.getByRole('heading',{name:'Selected SQM history'})).toBeVisible();
+ expect(selectedReads).toBe(selectedBeforeReturn);
+ await page.getByRole('button',{name:'Back to collector details'}).click();
+ await expect(page.getByRole('region',{name:'Network section',exact:true})).toBeFocused();
+ await expect(page.getByRole('button',{name:'Traffic management',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(page.getByRole('table',{name:'Reported queue snapshot'})).toBeVisible();
  productFixture=false;
  const original=page.viewportSize()!;
  const headings:Record<string,string>={Overview:'Router live state',History:'Historical telemetry',Logs:'System events',Usage:'Monthly internet usage',Diagnostics:'Diagnostic requests',Alerts:'Threshold rules',Settings:'Router credentials'};

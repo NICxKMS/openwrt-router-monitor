@@ -192,7 +192,7 @@ function ProductCurrent({id,intent,refresh,manual,paused,onRouterZone,go,onSelec
    {intent.page==='System'&&section.id==='kernel'&&<p className="small muted">Linux-managed memory, kernel reconciliation, hardware reservations and packet processing are separate measurements.</p>}
    <div className="product-domain-list">{section.streams.map(stream=>{
     const st=observationState(overview,stream),c=st.observation,selected=expanded===stream;
-    return <section className="product-domain-row" key={stream} aria-label={labels[stream]+' evidence'}><div className="product-domain-heading"><div><h3>{labels[stream]}</h3><p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy':st.freshness}{c?' · '+when(c.effective_at):''}</p></div>{c&&<Button aria-expanded={selected} onClick={()=>setDetail({scope:detailScope,stream:selected?'':stream})}>{selected?'Hide '+labels[stream]:'Inspect '+labels[stream]}</Button>}</div>
+    return <section className="product-domain-row" key={stream} aria-label={labels[stream]+' evidence'}><div className="product-domain-heading"><div><h3>{labels[stream]}</h3><p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy':st.freshness}{c?' · '+when(c.effective_at):''}{!current?' · retained server read':''}</p></div>{c&&<Button aria-expanded={selected} onClick={()=>setDetail({scope:detailScope,stream:selected?'':stream})}>{selected?'Hide '+labels[stream]:'Inspect '+labels[stream]}</Button>}</div>
      {selected&&c&&<div className="product-domain-detail"><Detail productMode id={id} stream={stream} revision={c.revision} producer={c.producer_key} onSelectedHistory={onSelectedHistory}/></div>}
      <Button variant="ghost" onClick={()=>go({page:'Explore',stream})}>View {labels[stream]} history</Button>
     </section>;
@@ -359,7 +359,7 @@ export default function V2Workspace({session}:{session:Session}){
  const [removedNotice,setRemovedNotice]=useState(''),[inventoryScope,setInventoryScope]=useState(0);
  const [refresh,setRefresh]=useState(0),[manualRefresh,setManualRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[intent,setIntent]=useState(()=>parseViewHash(location.hash)),[error,setError]=useState('');
  const page=intent.page;
- const [selectedHistory,setSelectedHistory]=useState<{device:string;owner:string;selection:HistorySelection}|null>(null);
+ const [selectedHistory,setSelectedHistory]=useState<{device:string;owner:string;selection:HistorySelection;returnView:ViewIntent}|null>(null);
  const [routeEpoch,setRouteEpoch]=useState(0);
  const acceptedHash=useRef(viewHash(intent));
  const [investigation,setInvestigation]=useState<{device:string;owner:string;incident:string;legacy:boolean}|null>(null);
@@ -497,7 +497,7 @@ export default function V2Workspace({session}:{session:Session}){
  }
  function openSelectedHistory(selection:HistorySelection){
   if(!id||!openView({page:'Explore',stream:selection.stream}))return;
-  setSelectedHistory({device:id,owner:session.user.id,selection});
+  setSelectedHistory({device:id,owner:session.user.id,selection,returnView:page==='Network'||page==='System'||page==='Reporting'?intent:{page:'Overview',detail:selection.stream}});
  }
  function bookmarkHistory(next:ViewIntent){
   // Explicitly freeze the selected range into the address bar without
@@ -525,7 +525,7 @@ export default function V2Workspace({session}:{session:Session}){
     {(page==='Overview'||page==='Reporting')&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone} initialDetail={intent.detail} initialFilter={page==='Reporting'?'all':undefined} onUsage={()=>navigate("Usage")} onHistory={stream=>openView({page:page==='Overview'?'History':'Explore',stream})} onSelectedHistory={openSelectedHistory}/>}
     {page==='Explore'&&intent.tracks&&intent.range&&<CompareTracks id={id} intent={intent} manual={manualRefresh} onLoad={openView} onBack={()=>openView({page:'Explore',stream:intent.tracks?.[0]})} onEvents={()=>openView({page:'Activity',section:'logs',stream:'critical',...(intent.range&&Date.parse(intent.range.to)-Date.parse(intent.range.from)<=7*86400000?{range:intent.range,tier:'raw' as const}:{})})}/>}
     {page==='Explore'&&!intent.tracks&&!currentSelectedHistory&&<CompareControls initial={intent} onLoad={openView}/>}
-    {(page==='History'||page==='Explore'&&!intent.tracks&&!intent.scenario)&&(currentSelectedHistory?<SelectedHistoryView key={session.user.id+':'+id+':'+routeEpoch} device={id} selection={currentSelectedHistory} onBack={()=>openView({page:'Overview',detail:currentSelectedHistory.stream})}/>:<History id={id} ownerId={session.user.id} initial={intent} onSelectedHistory={openSelectedHistory} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>)}
+    {(page==='History'||page==='Explore'&&!intent.tracks&&!intent.scenario)&&(currentSelectedHistory?<SelectedHistoryView key={session.user.id+':'+id+':'+routeEpoch} device={id} selection={currentSelectedHistory} onBack={()=>openView(selectedHistory?.returnView??{page:'Overview',detail:currentSelectedHistory.stream})}/>:<History id={id} ownerId={session.user.id} initial={intent} onSelectedHistory={openSelectedHistory} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>)}
     {(page==='Logs'||activitySection==='logs')&&<History id={id} ownerId={session.user.id} events initial={intent} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Usage'&&<UsagePage key={session.user.id+':'+id} owner={session.user.id} device={id} refresh={refresh} manualRefresh={manualRefresh} billing={currentInvestigation?intent.billing:undefined} section={intent.section} cycle={intent.cycle}/>}
     {(page==='Diagnostics'||activitySection==='diagnostics')&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}

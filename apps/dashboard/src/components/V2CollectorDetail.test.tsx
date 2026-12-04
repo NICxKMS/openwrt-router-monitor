@@ -237,3 +237,9 @@ it('retains filter reset when a compact Wi-Fi table shrinks',()=>{
  fireEvent.click(screen.getByRole('button',{name:'Reset wireless interfaces filters'}));
  expect(screen.getByRole('row',{name:/wlan0/})).toBeTruthy();
 });
+
+it('shows captured probe outcomes without treating unavailable tests as unreachable',()=>{
+ render(<V2CollectorDetail productMode stream="connectivity" detail={{connectivity:{ipv4:{available:true,reachable:false,packets_sent:2,packets_received:0,loss_pct:100,observation_uptime_s:10},gateway:{available:false,reason:'probe_failed_or_incomplete',observation_uptime_s:10},dns:{available:true,reachable:true,latency_ms:0,observation_uptime_s:10}},connectivity_uptime_s:10}}/>);
+ const outcomes=screen.getByLabelText('Reported probe outcomes');
+ for(const text of ['Target not reached','Test unavailable','Reached target','Not reported'])expect(within(outcomes).getAllByText(text).length).toBeGreaterThan(0);
+});
