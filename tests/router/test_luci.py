@@ -232,25 +232,32 @@ const poll={add:callback=>pollStatus=callback};
 const view=new Function('view','form','rpc','ui','poll','uci','E','_','L','window',source)(
   {extend:x=>x},{Map:FormMap},rpc,ui,poll,uci,element,text=>text,{resource:path=>path},{confirm:()=>true});
 (async()=>{
-  nextStatus={running:false,protocol_version:2,native:true,enrolled:false};
+  nextStatus={running:false,protocol_version:2,native:true,enrolled:false,release_channel:'beta',target_environment:'beta',expected_origin:'https://beta.router.nicx.me',channel_state:'needs_binding',destination_identity_verified:false};
   await view.render([null,nextStatus]);
   if(elements.some(node=>node.contents==='Snapshot: Memory'))throw Error('retired snapshot action still rendered');
   const enroll=elements.find(node=>node.contents==='Enroll router');
   if(enroll.disabled)throw Error('fresh disabled V2 enrollment unavailable');
   enroll.attrs.click();
   const origin=elements.find(node=>node.attrs.type==='url');
-  origin.value='https://before.workers.dev';
+  if(!origin||origin.attrs.readonly!=='readonly'||origin.value!=='https://beta.router.nicx.me')throw Error('canonical readonly Beta origin missing');
   const submit=elements.find(node=>node.contents==='Enroll');
   await submit.attrs.click();
   if(sent||!elements.some(node=>node.textContent==='Enter a device name before enrolling.'))throw Error('empty name submitted or feedback absent');
   elements.find(node=>node.attrs['aria-label']==='Device name').value='Fixture router';
   elements.find(node=>node.attrs['aria-label']==='One-use enrollment token').value='nxe_'+'a'.repeat(64);
+  origin.value='https://router.nicx.me';
+  await submit.attrs.click();
+  if(sent)throw Error('tampered destination submitted');
+  origin.value='https://beta.router.nicx.me';
   const enrollment=submit.attrs.click();
   await Promise.resolve();await Promise.resolve();
+  if(!sent||!enroll.disabled||!origin.disabled)throw Error('enrollment did not lock actions while pending');
   origin.value='https://edited.workers.dev';
-  saved.endpoint=sent[0];saved.device_id='device';respond({ok:true,device_id:'device'});
+  saved.endpoint=sent[0];saved.device_id='device';
+  nextStatus={...nextStatus,enrolled:true,channel_state:'configured'};
+  respond({ok:true,device_id:'device'});
   await enrollment;
-  if(sent[3]!==2||sent[2]!=='Fixture router'||sent[0]!=='https://before.workers.dev' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
+  if(sent[3]!==2||sent[2]!=='Fixture router'||sent[0]!=='https://beta.router.nicx.me' || saved.endpoint!==sent[0] || displayed.endpoint!==sent[0])
     throw Error('submitted, committed and displayed origins differ');
   if(enroll.disabled)throw Error('verified enrollment did not restore registered action');
 })().catch(error=>{console.error(error);process.exitCode=1});
