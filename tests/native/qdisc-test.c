@@ -68,10 +68,28 @@ int main(void){
         assert(capped.count==(i<NV_QDISC_MAX?i+1:NV_QDISC_MAX));
         assert(capped.incomplete==(i==NV_QDISC_MAX));
     }
+    assert(nv_qdisc_collect_row(&capped,&q.row[0]));
+    assert(capped.count==NV_QDISC_MAX&&capped.incomplete);
+    assert(capped.row[NV_QDISC_MAX-2].handle==NV_QDISC_MAX-1);
+    assert(capped.row[NV_QDISC_MAX-1].kind==NV_QDISC_CAKE&&capped.tin_count==1);
     q.status=NV_QDISC_OBSERVED;q.source_ms=1000;q.count=2;q.incomplete=true;q.tin_total=q.tin_count=1;q.tin[0]=q.row[0];
     emit(8,16385);emit(9,16385);emit(8,300);
     q.count=q.tin_count=q.tin_total=0;emit(8,16385);emit(9,16385);
     q.status=NV_QDISC_FAILED;emit(8,16385);emit(9,16385);
+    // A full set of wide counters exceeds the normal SQM stream budget.
+    // Put CAKE last to verify that reporting it does not depend on dump order.
+    struct nv_qdisc_row cake=q.row[0],fq=q.row[1];
+    q.status=NV_QDISC_OBSERVED;q.count=NV_QDISC_MAX;q.incomplete=false;
+    for(unsigned i=0;i<q.count;i++){
+        struct nv_qdisc_row *row=&q.row[i];
+        *row=i==q.count-1?cake:fq;
+        row->handle=i+1;
+        assert(snprintf(row->name,sizeof row->name,"if-long-name-%02u",i)==15);
+        for(unsigned k=NV_Q_BYTES;k<NV_Q_BANDWIDTH;k++)row->value[k]=(struct nv_value){.present=true,.value=UINT64_MAX};
+    }
+    emit(8,16385);
+    q.tin_total=q.tin_count=2;q.tin[0]=cake;q.tin[1]=cake;q.tin[1].handle++;
+    emit(9,1000);
     // Real GETQDISC is read-only and runs on the local test machine, not
     // the router. No configuration or namespace changes.
     assert(nv_capture_qdiscs(&q)&&q.source_ms>0);
