@@ -112,3 +112,11 @@
  .nicx-monitor .nicx-nav button{min-width:0;white-space:normal}
  .nicx-monitor .nicx-status-actions .nicx-toolbar .nicx-action{border:0;padding:0}
 }
+
+/* Identity-preserving recovery and new-device enrollment are separate tasks. */
+.nicx-monitor .nicx-recovery-group{border-top:1px solid var(--nicx-line);padding:.8rem 0 0;margin:.65rem 0 1rem}
+.nicx-monitor .nicx-recovery-group h4{font-size:1rem;margin:0 0 .35rem}
+.nicx-monitor .nicx-recovery-group .nicx-action-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.65rem}
+.nicx-monitor .nicx-recovery-group .nicx-action-grid>.nicx-action{padding:.65rem;border:1px solid var(--nicx-line);border-radius:.35rem}
+.nicx-monitor .nicx-new-identity .nicx-action-grid{grid-template-columns:minmax(0,22rem)}
+@media(max-width:600px){.nicx-monitor .nicx-recovery-group .nicx-action-grid{grid-template-columns:minmax(0,1fr)}}

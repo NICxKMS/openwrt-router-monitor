@@ -276,3 +276,31 @@ it('keeps tiny usage visible and quota arithmetic exact without implying remaini
  expect(quotaProgress('999999999','0',1)?.reached).toBe(false);
  expect(quotaProgress('999999999','0',1)?.percent).toBe(99.99);
 });
+
+it('keeps product scope controls mounted during a ledger change and a failed read',async()=>{
+ let release:((value:unknown)=>void)|undefined;
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const scope=new URLSearchParams(path.split('?')[1]).get('scope');
+  if(scope==='wan')return new Promise(resolve=>{release=resolve;});
+  if(scope==='usbwan')throw new Error('Ledger unavailable');
+  return {...summary('calendar_month'),scope:'combined'};
+ });
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} periodDaily/>);
+ await screen.findByText(/2026-11-01 → 2026-12-01/);
+ const selector=screen.getByLabelText('Traffic scope');
+ selector.focus();
+ fireEvent.change(selector,{target:{value:'wan'}});
+ await waitFor(()=>expect(release).toBeDefined());
+ expect(screen.getByLabelText('Traffic scope')).toBe(selector);
+ expect(document.activeElement).toBe(selector);
+ expect(screen.queryByText('Exactly attributed observed bytes (not ISP meter)')).toBeNull();
+ release!({...summary('calendar_month'),scope:'wan'});
+ await screen.findByText('Calendar month · WAN uplink');
+ expect(screen.getByLabelText('Traffic scope')).toBe(selector);
+ fireEvent.change(selector,{target:{value:'usbwan'}});
+ await screen.findByText('Ledger unavailable');
+ expect(screen.getByLabelText('Traffic scope')).toBe(selector);
+ expect(screen.queryByText('Exactly attributed observed bytes (not ISP meter)')).toBeNull();
+ fireEvent.change(selector,{target:{value:'combined'}});
+ await screen.findByText('Calendar month · Combined WAN');
+});

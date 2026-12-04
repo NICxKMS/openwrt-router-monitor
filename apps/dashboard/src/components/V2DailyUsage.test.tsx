@@ -49,6 +49,15 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  expect(Date.parse(monthQuery.get('to')!)-Date.parse(monthQuery.get('from')!)).toBe(30*86400000);
  expect(ownerApi).toHaveBeenCalledTimes(4);
  expect(screen.getByRole('region',{name:'Today recorded usage'}).textContent).toContain('—');
+ const chart=screen.getByRole('figure');
+ expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(7);
+ fireEvent.click(screen.getByRole('button',{name:'Show all 30 days'}));
+ expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(30);
+ fireEvent.click(screen.getByRole('button',{name:'Show last seven days'}));
+ expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(7);
+ fireEvent.change(screen.getByLabelText('Selected calendar day'),{target:{value:monthQuery.get('from')}});
+ expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('18,44,67,44,073.71 GB');
+ expect(ownerApi).toHaveBeenCalledTimes(4);
 });
 
 it('plots exact decimal strings proportionately without treating missing as zero',()=>{

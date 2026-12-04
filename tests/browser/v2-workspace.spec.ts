@@ -1094,11 +1094,21 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Product System firmware');
  expect(paths.filter(p=>p.includes('/rpc/owner_overview')).length).toBe(sharedOverviewReads);
  await primary.getByRole('button',{name:'Usage',exact:true}).click();
+ await expect(page.locator('.product-usage-leading .billing-total')).toBeVisible();
+ expect(await page.locator('.product-usage-leading').evaluate(e=>e.getBoundingClientRect().top)<await page.getByRole('region',{name:'Billing period and ledger controls'}).evaluate(e=>e.getBoundingClientRect().top)).toBe(true);
  await audit(page,'Product Usage period');
  await page.getByRole('button',{name:'Daily history',exact:true}).click();
  await expect(page.getByRole('region',{name:'Daily usage history'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Daily usage table scroll area'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Selected daily usage'})).toBeVisible();
+ const days=page.locator('.product-daily-row');
+ if(await page.getByRole('button',{name:/^Show all \d+ days$/}).count()){
+  await expect(days).toHaveCount(7);
+  await page.getByRole('button',{name:/^Show all \d+ days$/}).click();
+  expect(await days.count()).toBeGreaterThan(7);
+  await page.getByRole('button',{name:'Show last seven days'}).click();
+  await expect(days).toHaveCount(7);
+ }
  await audit(page,'Product Usage daily');
  await page.getByRole('button',{name:'Imported archive',exact:true}).click();
  await expect(page.getByRole('region',{name:'Imported telemetry archive view'})).toBeVisible();
@@ -1140,7 +1150,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Reporting evidence',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Reporting evidence',exact:true})).toBeVisible();
  await expect(page.getByRole('region',{name:'Reporting status summary'})).toBeVisible();
- await page.getByRole('button',{name:'Needs inspection or unknown',exact:true}).click();
+ await page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/}).click();
+ await expect(page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/})).toHaveAttribute('aria-pressed','true');
  await page.getByRole('button',{name:'All reported states',exact:true}).click();
  await audit(page,'Product Reporting evidence');
  await primary.getByRole('button',{name:'Explore',exact:true}).click();
@@ -1166,6 +1177,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Reset zoom',exact:true}).click();
  await page.getByRole('slider',{name:'Inspect common time'}).press('ArrowRight');
  expect(historyReads).toBe(pairedReads);
+ await page.getByText('Edit comparison range or metrics',{exact:true}).click();
  await page.getByRole('checkbox',{name:'CPU sample mean',exact:true}).check();
  await page.getByRole('button',{name:'Load comparison'}).click();
  await expect(page.getByRole('region',{name:'CPU sample mean comparison track'})).toBeVisible();

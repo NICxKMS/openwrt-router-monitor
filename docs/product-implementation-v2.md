@@ -89,3 +89,15 @@ technology testing and complete historical visual/latency benchmarking are
 not certified by synthetic tests. The old hard UI bundle budget remains
 superseded. Preserve collection limits and efficient cloud reads. No merge,
 deployment, or real device operations are authorized by this refinement.
+
+## Data-first and recovery refinement (2026-12-04)
+
+- Billing periods lead with recorded totals, then period and ledger controls. The selector retains focus across pending and failed ledger reads; no previous-ledger total is presented as the new ledger.
+- Daily history leads with its own reported day values; the monthly evidence and export remain available in a separate disclosure. Seven recent days are shown initially with an explicit full-range option, an independent date inspector, fixed full-range scale and a bounded exact table. Local inspection/expansion performs no extra reads.
+- Loaded comparisons show the requested investigation before their editable range/metric configuration. A connectivity-only entry initializes a second distinct track. Reporting collector counts act as local filters, with clear selected-state and reset controls.
+- Phone navigation uses two readable rows. Visual inspection rejected an overly compact seven-column variant that wrapped labels.
+- LuCI groups identity-preserving binding and recovery separately from creating a new identity. Existing RPC calls, destination checks, permissions and saved-configuration rules are unchanged.
+
+Local validation: 390/390 repository unit tests (54 files); typecheck and production-profile build; 12/12 dashboard browser tests (four viewport profiles, both themes, four workers); 11/11 focused Python LuCI tests; all three LuCI browser fixture suites across desktop/mobile/narrow. The earlier exact-head run 47373452459 passed all 13 jobs. Final new-head remote CI must be checked independently. Actual synthetic screenshot evidence and logs remain in the private qualification directory; manual screen-reader testing and real-owner usability/physical-router and hosted validation are not established by fixtures.
+
+Matched static production asset sizes against original integration fca717c, bytes gzip: initial JS 199033 → 212512; overview + history JS 209695 → 224882; all JS 269686 → 296287; CSS 15783 → 21462; LuCI 29507 → 31103. No new dependency or endpoint. These are compressed asset measurements, not latency or router RAM measurements. Earlier matched cold-Home timing evidence remains historical, not a claim about this head. Owner removed the hard UI asset-size gate; preserve efficient reads and native resource safeguards.

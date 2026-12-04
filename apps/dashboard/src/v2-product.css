@@ -419,3 +419,47 @@
  .product-log-table th:first-child,.product-log-table td:first-child{width:32%;white-space:normal}
 }
 .product-daily-values>span{display:block}
+
+/* Put the answer before accounting controls; keep full evidence close by. */
+.product-usage-leading{display:grid;gap:9px;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:9px}
+.product-usage-leading .billing-total{margin:0}
+.product-usage-leading .billing-total>strong{line-height:1.1}
+.product-usage-filters{display:grid;gap:8px;border-block-start:1px solid var(--border);padding-top:10px}
+.product-usage-filters .monitor-filter-grid{margin:0}
+.product-usage-filters>.button{justify-self:start}
+.product-scope-help summary{min-height:32px}
+.product-day-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.product-day-heading label{min-width:min(100%,170px);flex:0 1 220px}
+.product-daily-window{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.product-daily-exact{max-height:26rem;overflow:auto!important;border:1px solid var(--border);border-radius:6px}
+.product-daily-exact thead th{position:sticky;top:0;background:var(--surface-2);z-index:1}
+@media(max-width:800px){
+ .monitor-shell[data-product="true"] .monitor-header{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+ .monitor-shell[data-product="true"] .monitor-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}
+ .monitor-shell[data-product="true"] .monitor-nav-group{display:contents}
+ .monitor-shell[data-product="true"] .monitor-nav .button{min-width:0;min-height:44px;padding-inline:2px;font-size:11px;letter-spacing:normal}
+ .monitor-shell[data-product="true"] .monitor-nav .button svg{width:17px;height:17px}
+ .monitor-shell[data-product="true"] .product-usage-filters .monitor-filter-grid{grid-template-columns:minmax(0,1fr)}
+ .product-usage-leading{padding:10px}
+ .product-usage-leading .billing-total strong{font-size:32px}
+ .product-billing-card>.card-heading{margin-bottom:0}
+ .product-daily-exact{max-height:20rem}
+}
+@media(max-width:350px){
+ .monitor-shell[data-product="true"] .monitor-nav{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .monitor-shell[data-product="true"] .monitor-nav .button{font-size:11px}
+}
+.product-report-counts button.product-count{cursor:pointer}
+.product-report-row-text{display:grid;gap:4px}
+.product-report-row-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;font-size:14px}
+.product-report-row-title [data-state="attention"]{color:var(--amber)}
+.product-report-row-title [data-state="unknown"],.product-report-row-title [data-state="disabled"]{color:var(--muted)}
+.product-comparison-edit{padding-block:0}
+.product-comparison-edit>.product-preview{border:0;padding:4px 0 12px;background:transparent}
+.product-comparison-edit>summary{font-weight:600;color:var(--accent)}
+
+.product-period-evidence{border-top:1px solid var(--border);padding-top:8px}
+.product-primary-daily{padding-bottom:10px;border-bottom:1px solid var(--border)}
+.product-daily-presets{gap:5px}
+.product-usage-leading .billing-breakdown{margin:0}
+.product-usage-leading .billing-breakdown>div{padding:10px}

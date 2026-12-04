@@ -1,4 +1,4 @@
-import {lazy,Suspense,useState} from 'react';
+import {lazy,Suspense,useState,type ReactNode} from 'react';
 const DailyUsage=lazy(()=>import('./V2DailyUsage'));
 import {monthlyUsageSchema,trafficScopeSchema,billingScopeCatalogSchema,uplinkScopeIdSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
 import {ownerApi} from '../lib/client';
@@ -50,6 +50,9 @@ function WallCoverage({value}:{value:Totals['wall_coverage']}){
   {value.retention_limited&&<p className="notice warn">This period extends beyond the billing retention window. Older observations may have expired.</p>}
   <p className="small muted">Overlapping reported wall intervals count once. Unconfirmed time may include time before enrollment, offline or unavailable measurements, uncertain clocks and retention gaps. This is not verified uptime or proof of billing completeness.</p>
  </section>;
+}
+function PeriodEvidence({compact,children}:{compact:boolean;children:ReactNode}){
+ return compact?<details className="product-period-evidence"><summary>Selected billing period summary and export</summary><div className="stack">{children}</div></details>:<>{children}</>;
 }
 function Usage({value}:{value:Totals}){
  return <>
@@ -147,11 +150,20 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   }catch(e){setError(actionError(e));const status=(e as {status?:number})?.status;if(status===undefined||status===409||status>=500)setRefresh(v=>v+1);}
   finally{setSaving(false);}
  }
- const dailyPanel=summary?<section className="monitor-band monitor-billing-daily" aria-label="Daily breakdown"><h3>Daily breakdown</h3><p className="small muted">See today's recorded usage and compare individual days without loading extra history until requested.</p>
-    <Button aria-expanded={daily} onClick={()=>setDaily(v=>!v)}>{daily?'Hide daily usage':'Show daily usage'}</Button>
-    {daily&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone+(periodDaily?':'+summary.start_date+':'+summary.end_date:'')} device={deviceId} scope={scope} zone={summary.timezone} initialPeriod={periodDaily?{from:summary.start_date,to:summary.end_date}:undefined} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
+ const dailyPanel=summary?<section className={initialDaily&&periodDaily?"stack product-primary-daily":"monitor-band monitor-billing-daily"} aria-label="Daily breakdown">{!(initialDaily&&periodDaily)&&<><h3>Daily breakdown</h3><p className="small muted">See today's recorded usage and compare individual days without loading extra history until requested.</p>
+    <Button aria-expanded={daily} onClick={()=>setDaily(v=>!v)}>{daily?'Hide daily usage':'Show daily usage'}</Button></>}
+    {(daily||initialDaily&&periodDaily)&&<Suspense fallback={<p role="status">Loading daily history…</p>}><DailyUsage key={deviceId+':'+scope+':'+summary.timezone+(periodDaily?':'+summary.start_date+':'+summary.end_date:'')} device={deviceId} scope={scope} zone={summary.timezone} initialPeriod={periodDaily?{from:summary.start_date,to:summary.end_date}:undefined} manualRefreshBucket={manualRefreshBucket}/></Suspense>}
     </section>:null;
- return <Card anchor="Billing cycle" title={initialDaily?'Daily internet usage':'Monthly internet usage'} className="billing-card" description="Track recorded internet consumption by calendar month or your ISP billing cycle.">
+ const editControl=summary?reference===null&&!edit&&<Button disabled={saving||!query.isCurrent||query.refreshing||!!query.refreshError} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.policy_scope===scope?summary.quota_gb?.toString()??"":"",hadQuota:summary.policy_scope===scope&&summary.quota_gb!=null});}}>Edit billing settings</Button>:null;
+ const editor=edit&&<form className="monitor-form-row" onSubmit={e=>{e.preventDefault();void save();}}>
+   <label>Billing start day <input type="number" min={1} max={31} step={1} required value={edit.day} disabled={saving} onChange={e=>setEdit({...edit,day:e.currentTarget.valueAsNumber})}/></label>
+   <label>Billing timezone <input required maxLength={128} value={edit.zone} disabled={saving} onChange={e=>setEdit({...edit,zone:e.currentTarget.value})}/></label>
+   <label>ISP billing quota (GB, optional) <input type="number" min={1} max={100000} step={1} value={edit.quota} disabled={saving} onChange={e=>setEdit({...edit,quota:e.currentTarget.value})}/></label>
+   <Button type="submit" disabled={saving||!Number.isInteger(edit.day)||edit.day<1||edit.day>31||!edit.zone.trim()}>Save billing settings</Button>
+   <Button type="button" disabled={saving} onClick={()=>setEdit(null)}>Cancel</Button>
+  </form>;
+ const scopeNote=<p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>;
+ const controls=<section className={periodDaily?"product-usage-filters":"stack"} aria-label="Billing period and ledger controls">
   <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period">
    <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
    <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
@@ -159,23 +171,33 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>{scope}</option>}</select></label></div>
   <Button aria-expanded={catalogOpen} disabled={saving||!!edit} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
-  <p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>
+  {periodDaily?<details className="product-scope-help"><summary>How traffic scopes are counted</summary>{scopeNote}</details>:scopeNote}
+ </section>;
+ return <Card anchor="Billing cycle" title={initialDaily?'Daily internet usage':'Monthly internet usage'} className={"billing-card"+(periodDaily?" product-billing-card":"")} description={periodDaily?undefined:"Track recorded internet consumption by calendar month or your ISP billing cycle."}>
+  {!periodDaily&&controls}
   {incident&&<section className="notice" aria-label="Original incident billing context"><p>Original incident scope: <code>{incident.scope}</code> · Policy revision {incident.revision} · {incident.start} → {incident.end} (UTC). Showing retained usage only if the cycle matches; not a reconstruction of the alert's original evidence.</p><Button onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Open current billing period</Button></section>}
   <QueryState {...query}>
    {summary&&<>
+    {periodDaily&&!initialDaily&&<div className="product-usage-leading"><p className="small muted">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p><Usage value={summary.current}/><p className="small muted">Recorded traffic only. Gaps or uncertain observations may understate usage.</p></div>}
     <p className="monitor-billing-date">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
      <strong>V1 to V2 cutover context</strong>
      <p>Verified archive frozen at <code>{archiveFrozenAt}</code> (UTC). {freezeRelationText[freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at)]}</p>
      <p>The selected ledger below contains only V2 exactly attributed observations. Original V1 rows are available separately in the open archive. Clock-uncertain bytes are retained separately, not allocated to this period. The first trusted V2 interval and any gap at cutover are not reported by these reads; no combined historical total or gap size can be inferred.</p>
     </section>}
+    {initialDaily&&periodDaily&&dailyPanel}
     <div role="group" aria-label="Period navigation">
      <Button disabled={saving||!!edit} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
      <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setIncident(undefined);setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
      <Button disabled={saving||!!edit||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Current period</Button>
     </div>
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
-    {initialDaily&&dailyPanel}
-    <Usage value={summary.current}/>
+   </>}
+  </QueryState>
+  {periodDaily&&<>{controls}{editControl}{editor}</>}
+  {!query.loading&&!query.error&&summary&&<>
+    {initialDaily&&!periodDaily&&dailyPanel}
+    <PeriodEvidence compact={initialDaily&&periodDaily}>
+    {(!periodDaily||initialDaily)&&<Usage value={summary.current}/>}
     {periodDaily&&summary.current.wall_coverage&&<div className="product-usage-coverage"><strong>Recorded elapsed-time coverage</strong><span>Download {reportedHours(summary.current.wall_coverage.rx_observed_wall_ms)} · Upload {reportedHours(summary.current.wall_coverage.tx_observed_wall_ms)} of {reportedHours(summary.current.wall_coverage.elapsed_ms)} elapsed</span><p className="small muted">Coverage is a lower bound. See measurement evidence below for uncertain time and retention gaps.</p></div>}
     {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<section className="product-quota"><div className="product-incident-head"><h3>ISP quota: {summary.quota_gb.toLocaleString()} GB</h3>{quota&&<strong>{quota.percent.toLocaleString(undefined,{maximumFractionDigits:2})}% recorded</strong>}</div>{quota?<><progress max={100} value={Math.min(100,quota.percent)} aria-label="Known usage as a share of quota"/><p>{quota.reached?'Recorded bytes meet or exceed the configured quota.':decimalGB(quota.remaining)+' difference between quota and recorded bytes'}</p><p className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage. This difference is not guaranteed remaining allowance.</p></>:<p>Not enough attributed data to estimate quota usage.</p>}</section>}
     <PeriodComparison current={summary.current} previous={summary.previous}/>
@@ -192,17 +214,10 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     }catch(e){setExportError(actionError(e));}}}>Export usage {format.toUpperCase()}</Button>)}</div>
     <p className="small muted">Export includes the selected ledger and comparison period, exact byte strings, calendar policy, coverage and uncertainty; no other ledger is added and no additional query is made.</p>
     {exportError&&<p role="alert">{exportError}</p>}
-
-    {reference===null&&!edit&&<Button disabled={saving||!query.isCurrent||query.refreshing||!!query.refreshError} onClick={()=>{setError('');setEdit({day:summary.billing_start_day,zone:summary.timezone,revision:summary.policy_revision,quota:summary.policy_scope===scope?summary.quota_gb?.toString()??"":"",hadQuota:summary.policy_scope===scope&&summary.quota_gb!=null});}}>Edit billing settings</Button>}
+    {!periodDaily&&editControl}
+    </PeriodEvidence>
    </>}
-  </QueryState>
-  {edit&&<form className="monitor-form-row" onSubmit={e=>{e.preventDefault();void save();}}>
-   <label>Billing start day <input type="number" min={1} max={31} step={1} required value={edit.day} disabled={saving} onChange={e=>setEdit({...edit,day:e.currentTarget.valueAsNumber})}/></label>
-   <label>Billing timezone <input required maxLength={128} value={edit.zone} disabled={saving} onChange={e=>setEdit({...edit,zone:e.currentTarget.value})}/></label>
-   <label>ISP billing quota (GB, optional) <input type="number" min={1} max={100000} step={1} value={edit.quota} disabled={saving} onChange={e=>setEdit({...edit,quota:e.currentTarget.value})}/></label>
-   <Button type="submit" disabled={saving||!Number.isInteger(edit.day)||edit.day<1||edit.day>31||!edit.zone.trim()}>Save billing settings</Button>
-   <Button type="button" disabled={saving} onClick={()=>setEdit(null)}>Cancel</Button>
-  </form>}
+  {!periodDaily&&editor}
   {error&&<p role="alert" className="notice danger">{error}</p>}
  </Card>;
 }
