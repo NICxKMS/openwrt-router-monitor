@@ -21,6 +21,7 @@ assert.match(channelUi.destinationIdentityText({...identityFixture,running:false
 assert.match(channelUi.destinationIdentityText({...identityFixture,expected_origin:'https://router.nicx.me'}),/Not currently verified/);
 assert.equal(channelUi.healthState({...identityFixture,destination_identity_verified:false},{enabled:'1'}).title,'Destination identity unverified');
 assert.match(channelUi.actionError('v2_channel_metadata_unavailable'),/matching telemetry and LuCI/);
+assert.match(channelUi.actionError('v2_channel_config_pending'),/Save & Apply or Reset pending changes/);
 assert.match(channelUi.actionError('v2_channel_origin_mismatch'),/does not match/);
 assert.match(channelUi.actionError('v2_channel_switch_required'),/Preserve the source queue/);
 assert.match(channelUi.actionError('v2_channel_source_credential_refused'),/cannot be reused/);

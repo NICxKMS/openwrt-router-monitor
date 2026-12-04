@@ -29,6 +29,7 @@ function actionError(error) {
         invalid_https_origin: _('The destination must match the installed package channel.'),
         v2_destination_binding_required: _('Destination binding is required. Verify the installed channel and use a fresh destination credential for the same device.'),
         v2_channel_metadata_unavailable: _('Installed package channel could not be verified. Check the matching telemetry and LuCI packages before retrying.'),
+        v2_channel_config_pending: _('Telemetry configuration could not be verified as committed. Save & Apply or Reset pending changes, refresh status, and retry. If the error persists, check local configuration access.'),
         v2_channel_origin_mismatch: _('The requested origin does not match the installed package. Use the selected environment in Connection.'),
         v2_channel_switch_required: _('A destination switch requires disabled telemetry, the original device ID, an approved transfer and a fresh destination credential. Preserve the source queue.'),
         v2_channel_source_credential_refused: _('The retained source credential cannot be reused. Obtain a fresh credential for the same device from the selected destination.'),
