@@ -233,7 +233,8 @@ channel_rpc_error test https://beta.router.nicx.me 11111111-1111-4111-8111-11111
             probe = package/'nicx-http'
             probe.write_text("""#!/bin/sh
 [ "$#" = 2 ] && [ "$1" = --environment ] &&
-[ "$2" = beta ] && [ -z "${FIXTURE_SENTINEL+x}" ]
+[ "$2" = beta ] && [ -z "${FIXTURE_SENTINEL+x}" ] &&
+[ ! -e "/proc/$$/fd/8" ] && [ ! -e "/proc/$$/fd/9" ]
 """)
             probe.chmod(0o755)
             shell = ([os.environ['NICX_BUSYBOX'], 'ash']
@@ -244,7 +245,9 @@ channel_rpc_error test https://beta.router.nicx.me 11111111-1111-4111-8111-11111
                 ('https://custom.example', 1),
             ]:
                 result = subprocess.run(
-                    shell + ['-c', '. "$NICX_LIB/common.sh"; channel_identity_ready "$1"',
+                    shell + ['-c', '. "$NICX_LIB/common.sh"; '
+                             'exec 8>/dev/null 9>/dev/null; channel_identity_ready "$1"; rc=$?; '
+                             '[ -e "/proc/$$/fd/8" ] && [ -e "/proc/$$/fd/9" ] || exit 99; exit "$rc"',
                              'fixture', origin],
                     env=dict(os.environ, NICX_LIB=str(package),
                              FIXTURE_SENTINEL='ordinary fixture context'),

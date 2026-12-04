@@ -130,8 +130,12 @@ channel_identity_ready() {
         https://router.nicx.me) environment=production;;
         *) return 1;;
     esac
-    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C timeout 15 "$LIB/nicx-http" --environment "$environment" >/dev/null 2>&1
+    # This read-only helper and its timeout watchdog must not retain
+    # either RPC lock after the owning process exits.
+    env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C timeout 15 "$LIB/nicx-http" --environment "$environment" 8>&- 9>&- >/dev/null 2>&1
 }
+# RPC management transport only. The native daemon uploads through its
+# own asynchronous identity gate, not this synchronous helper.
 https() {
     # Credentials reside in a private config file, never curl arguments.
     valid_endpoint "$endpoint" || return 1
