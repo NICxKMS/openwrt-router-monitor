@@ -126,3 +126,13 @@ if(fixtureDir)it('renders actual retained 120/240-row native-shaped local PG pag
   }
  }
 });
+
+it('labels observations within one minute with seconds on the selected-history axis',async()=>{
+ const times=['2026-12-02T10:00:00Z','2026-12-02T10:00:10Z','2026-12-02T10:00:20Z'];
+ rpc.mockReturnValue(reply({...queueResponse,has_more:false,cursor:{at:times[2],producer:row.producer_key,seq:3},rows:times.map((effective_at,i)=>({...row,effective_at,seq:i+1,selected:[queueValue]}))}));
+ render(<V2SelectedHistory device="fixture-device" selection={qselection} onBack={()=>{}}/>);dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ const chart=await screen.findByRole('img',{name:'Reported applied bandwidth scatter chart'});
+ const labels=[...chart.querySelectorAll('text')].map(t=>t.textContent??'').filter(t=>/\d{2}:\d{2}:\d{2}/.test(t));
+ expect(labels).toHaveLength(3);expect(new Set(labels).size).toBe(3);
+});

@@ -1,7 +1,7 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useState,useRef} from 'react';
 import type {Overview} from '@nicx/shared/v2/overview';
 import {Activity,ArrowUpRight} from 'lucide-react';
-import {appendSessionTrend,emptyTrend,trendMetrics,type TrendPoint} from '../lib/v2-session-trend';
+import {appendSessionTrend,emptyTrend,pruneSessionTrend,trendMetrics,type TrendPoint} from '../lib/v2-session-trend';
 import {useDisplayTime} from '../lib/v2-timezone';
 import {Button} from './ui/primitives';
 import type {NavigateProduct} from './V2ProductHome';
@@ -22,7 +22,19 @@ function TrendPlot({points,label,unit}:{points:TrendPoint[];label:string;unit:st
 }
 export default function V2SessionTrends({overview,current,go}:{overview:Overview;current:boolean;go:NavigateProduct}){
  const [trend,setTrend]=useState(emptyTrend);
- useEffect(()=>{setTrend(old=>appendSessionTrend(old,overview,current));},[overview,current]);
+ const anchor=useRef<{snapshot:Overview;localAt:number}|null>(null);
+ useEffect(()=>{
+  if(anchor.current?.snapshot!==overview)anchor.current={snapshot:overview,localAt:performance.now()};
+  const serverAt=Date.parse(overview.observed_at),localAt=anchor.current.localAt;
+  const estimatedNow=()=>serverAt+Math.max(0,performance.now()-localAt);
+  setTrend(old=>pruneSessionTrend(appendSessionTrend(old,overview,current),estimatedNow()));
+  // Age relative to the accepted server snapshot, not the browser wall clock.
+  // Pausing or hiding the tab cannot extend the lifetime of retained points.
+  const expire=()=>setTrend(old=>pruneSessionTrend(old,estimatedNow()));
+  const timer=setInterval(expire,15000);
+  document.addEventListener('visibilitychange',expire);
+  return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',expire);};
+ },[overview,current]);
  const identity=overview.device_id+':'+(overview.live?.active_producer_key??'')+':'+(overview.cadence?.revision??'');
  const series=trend.identity===identity?trend.series:{};
  const ready=trendMetrics.filter(m=>(series[m.id]?.length??0)>=2);

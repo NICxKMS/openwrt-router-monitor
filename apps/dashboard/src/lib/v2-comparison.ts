@@ -6,6 +6,12 @@ const revision=(v:unknown)=>typeof v==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(v
 const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
 const numberOrNull=(v:unknown)=>v===null||typeof v==='number'&&Number.isFinite(v);
 const bytesOrNull=(v:unknown)=>v===null||typeof v==='string'&&/^[0-9]{1,40}$/.test(v);
+// Floating-point rollup sums may drift slightly outside exact extrema.
+function validMean(min:number,mean:number,max:number){
+ if(min>max)return false;
+ const tolerance=Math.max(Math.abs(min),Math.abs(mean),Math.abs(max))*1e-9;
+ return mean>=min-tolerance&&mean<=max+tolerance;
+}
 const instant=(v:unknown)=>typeof v==='string'?Date.parse(v):NaN;
 
 /** Validate the full, independent rollup RPC snapshot before plotting or exporting.
@@ -30,9 +36,10 @@ export function comparisonSnapshot(value:unknown,stream:string,tier:Exclude<Hist
    !count(row.sample_count)||!count(row.count)||!count(row.valid_status_count)||
    Number(row.count)>Number(row.sample_count)||Number(row.valid_status_count)>Number(row.sample_count)||
    !numberOrNull(row.mean)||!numberOrNull(row.min)||!numberOrNull(row.max)||
-   (row.count===0)!==(row.mean===null)|| (row.mean!==null&&
-    (typeof row.min!=='number'||typeof row.max!=='number'||Number(row.min)>Number(row.mean)||Number(row.mean)>Number(row.max))))return bad();
+   (row.count===0)!==(row.mean===null)|| (row.count===0&&(row.min!==null||row.max!==null))|| (row.mean!==null&&
+    (typeof row.min!=='number'||typeof row.max!=='number'||!validMean(row.min,Number(row.mean),row.max))))return bad();
   if(stream==='traffic'&&(!bytesOrNull(row.rx_bytes)||!bytesOrNull(row.tx_bytes)||!count(row.rx_count)||!count(row.tx_count)||
+   Number(row.rx_count)>Number(row.sample_count)||Number(row.tx_count)>Number(row.sample_count)||
    (row.rx_count===0)!==(row.rx_bytes===null)||(row.tx_count===0)!==(row.tx_bytes===null)))return bad();
   previous=end;
  }

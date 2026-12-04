@@ -21,3 +21,18 @@ it('only plots confirmed distinct samples and opens retained history',()=>{
  rerender(<V2SessionTrends overview={c} current={false} go={go}/>);
  expect(screen.queryByRole('img')).toBeNull();
 });
+
+it('expires a paused session chart even if no new snapshot arrives',()=>{
+ const a=fixture(),go=vi.fn();
+ let elapsed=0;
+ const clock=vi.spyOn(performance,'now').mockImplementation(()=>elapsed);
+ try{
+  const {rerender}=render(<V2SessionTrends overview={a} current go={go}/>);
+  const b=fixture();b.observed_at='2026-12-04T00:01:00Z';Object.assign(b.live!.summary.cpu,{revision:'2',effective_at:b.observed_at,values:{cpu_pct:35}});
+  rerender(<V2SessionTrends overview={b} current go={go}/>);
+  expect(screen.getByRole('img',{name:/CPU observed session samples/})).toBeTruthy();
+  elapsed=1800001;
+  rerender(<V2SessionTrends overview={b} current={false} go={go}/>);
+  expect(screen.queryByRole('img')).toBeNull();
+ }finally{clock.mockRestore();}
+});

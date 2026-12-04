@@ -14,3 +14,13 @@ it('rejects wrong identity, reset, absent fences, or inconsistent retention',()=
 it('rejects duplicate, overlapping, unaligned, out-of-range and malformed bucket values',()=>{
  for(const rows of [[row,row],[{...row,bucket_end:range.to}],[{...row,bucket:range.to}],[{...row,rx_bytes:'1e6'}],[{...row,tx_count:1}],[{...row,mean:null}],[{...row,count:2}]])expect(()=>parse({...snapshot,rows})).toThrow();
 });
+
+it('allows accumulated floating-point error but rejects material extrema violations',()=>{
+ for(const mean of [0.10000000000000002,0.09999999999999999])expect(parse({...snapshot,rows:[{...row,min:0.1,max:0.1,mean}]}).rows[0].mean).toBe(mean);
+ for(const bounds of [{min:.1,max:.1,mean:.11},{min:.1,max:.1,mean:.09},{min:.2,max:.1,mean:.15},{min:0,max:0,mean:1e-20}])expect(()=>parse({...snapshot,rows:[{...row,...bounds}]})).toThrow();
+});
+
+it('rejects impossible contributor counts and extrema on an empty gauge bucket',()=>{
+ for(const patch of [{rx_count:2},{tx_count:2,tx_bytes:'0'},{count:0,mean:null,min:0,max:0}])expect(()=>parse({...snapshot,rows:[{...row,...patch}]})).toThrow();
+ expect(parse({...snapshot,rows:[{...row,count:0,mean:null,min:null,max:null}]}).rows).toHaveLength(1);
+});

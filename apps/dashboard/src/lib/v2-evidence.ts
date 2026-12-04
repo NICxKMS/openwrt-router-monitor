@@ -32,7 +32,7 @@ export function billingEvidence(value:UsageTotals){
   rx:c?share(c.rx_observed_wall_ms):null,
   tx:c?share(c.tx_observed_wall_ms):null,
   limited:!!c&&(c.retention_limited||c.rx_fragment_limit||c.tx_fragment_limit),
-  boundary:value.rx_possible_additional!==null||value.tx_possible_additional!==null,
-  unallocated:value.unallocated_all_retained.rx_bytes!==null||value.unallocated_all_retained.tx_bytes!==null
+  boundary:BigInt(value.rx_possible_additional??'0')>0n||BigInt(value.tx_possible_additional??'0')>0n,
+  unallocated:BigInt(value.unallocated_all_retained.rx_bytes??'0')>0n||BigInt(value.unallocated_all_retained.tx_bytes??'0')>0n
  };
 }

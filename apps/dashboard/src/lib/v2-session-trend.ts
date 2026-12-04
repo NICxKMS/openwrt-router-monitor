@@ -13,16 +13,29 @@ export type TrendPoint={key:string;at:number;value:number};
 export type SessionTrend={identity:string;series:Partial<Record<Metric,TrendPoint[]>>};
 export const emptyTrend:SessionTrend={identity:'',series:{}};
 const windowMs=30*60*1000;
+export function pruneSessionTrend(trend:SessionTrend,end:number):SessionTrend{
+ if(!Number.isFinite(end))return trend;
+ let changed=false;
+ const series={...trend.series};
+ for(const m of trendMetrics){
+  const prior=series[m.id];
+  if(!prior)continue;
+  const kept=prior.filter(p=>p.at>=end-windowMs&&p.at<=end);
+  if(kept.length!==prior.length){series[m.id]=kept;changed=true;}
+ }
+ return changed?{identity:trend.identity,series}:trend;
+}
 
 // Browser session only. Never interpolate, persist, or repeat the same
 // accepted observation. Clock-uncertain and prior-policy values are excluded.
 export function appendSessionTrend(previous:SessionTrend,o:Overview,current:boolean):SessionTrend{
  const identity=o.device_id+':'+(o.live?.active_producer_key??'')+':'+(o.cadence?.revision??'');
  const base=previous.identity===identity?previous:{identity,series:{}};
- if(!current||!o.live||!o.cadence)return base;
  const end=Date.parse(o.observed_at);
  if(!Number.isFinite(end))return base;
- const series={...base.series};
+ const pruned=pruneSessionTrend(base,end);
+ if(!current||!o.live||!o.cadence)return pruned;
+ const series={...pruned.series};
  const memory=availableMemory(o),traffic=coreValues(o,'traffic'),duration=measuredInterval(o.live.summary.traffic);
  const values:Record<Metric,unknown>={
   download:intervalMbps(traffic?.rx_bytes_delta,duration),
@@ -32,7 +45,7 @@ export function appendSessionTrend(previous:SessionTrend,o:Overview,current:bool
  };
  for(const m of trendMetrics){
   const st=observationState(o,m.stream),r=st.observation,raw=values[m.id];
-  const old=(series[m.id]??[]).filter(p=>p.at>=end-windowMs&&p.at<=end);
+  const old=[...(series[m.id]??[])];
   const value=raw==null?NaN:Number(raw);
   const at=Date.parse(r?.effective_at??'');
   if(r&&st.quality==='Valid'&&st.policy==='enabled'&&!st.prior&&!st.priorPolicy&&

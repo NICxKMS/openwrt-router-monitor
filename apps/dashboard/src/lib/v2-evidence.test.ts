@@ -38,3 +38,10 @@ it('keeps independent billing coverage and uncertainty, including zero elapsed t
  expect(billingEvidence({...value,wall_coverage:undefined})).toMatchObject({rx:null,tx:null});
  expect(billingEvidence({...value,wall_coverage:{...value.wall_coverage,elapsed_ms:'0',rx_observed_wall_ms:'0'}})).toMatchObject({rx:null,tx:null});
 });
+
+it('does not confuse measured zero boundary or unallocated bytes with positive uncertainty',async()=>{
+ const {billingEvidence}=await import('./v2-evidence');
+ const zero={rx_bytes_exact:'0',tx_bytes_exact:'0',rx_possible_additional:'0',tx_possible_additional:'0',unallocated_all_retained:{rx_bytes:'0',tx_bytes:'0'}};
+ expect(billingEvidence(zero)).toMatchObject({boundary:false,unallocated:false});
+ expect(billingEvidence({...zero,rx_possible_additional:'1',unallocated_all_retained:{rx_bytes:'0',tx_bytes:'18446744073709551615'}})).toMatchObject({boundary:true,unallocated:true});
+});

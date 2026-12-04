@@ -131,6 +131,11 @@ def main():
     args = parser.parse_args()
     if (args.native_viewer_log or args.native_pair) and not args.viewer:
         parser.error('--native-viewer-log and --native-pair require --viewer')
+    if os.environ.get('NICX_PRODUCT_VIEWER') == '1' and args.viewer:
+        if not args.native_pair:
+            parser.error('NICX_PRODUCT_VIEWER=1 requires --native-pair with --viewer')
+        if args.native_viewer_log:
+            parser.error('Product viewer profiles do not support --native-viewer-log')
     baseline = git('rev-parse', '--verify', '--end-of-options', args.baseline + '^{commit}').decode().strip()
     changed = set(git('diff', '--name-only', baseline, '--', *UNCHANGED).decode().splitlines())
     if 'package.json' in changed:

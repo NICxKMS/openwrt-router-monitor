@@ -1,0 +1,42 @@
+// @vitest-environment jsdom
+import {afterEach,it,expect,vi} from 'vitest';
+import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import V2Alerts,{RuleEditor} from './V2Alerts';
+const {from,ownerApi}=vi.hoisted(()=>({from:vi.fn(),ownerApi:vi.fn()}));
+vi.mock('../lib/client',()=>({db:{schema:()=>({from})},ownerApi}));
+const id='10000000-0000-4000-8000-000000000001';
+const rule={rule_id:'10000000-0000-4000-8000-000000000002',default_rule:false,metric:'cpu' as const,enabled:true,operator:'gt' as const,threshold:90,hysteresis:5,duration_s:60,max_gap_s:120,cooldown_s:0};
+const incident={id:'10000000-0000-4000-8000-000000000003',metric:'cpu',rule_id:rule.rule_id,opened_at:'2026-12-04T00:00:00Z',resolved_at:null,acknowledged_at:null,value:99};
+function fixture(){
+ from.mockImplementation((table:string)=>{
+  const builder={select:()=>builder,eq:()=>builder,order:()=>builder,limit:()=>builder,abortSignal:()=>Promise.resolve({data:table==='alert_rules'?[rule]:[incident],error:null})};
+  return builder;
+ });
+}
+afterEach(()=>{cleanup();vi.resetAllMocks();});
+it('preserves small nonzero recovery thresholds',()=>{
+ render(<RuleEditor id={id} existing={{...rule,threshold:5e-9,hysteresis:1e-9}} close={()=>{}} onSaved={()=>{}}/>);
+ expect(screen.getByText(/Recovery threshold:/).textContent).toContain('4e-9');
+});
+it('fetches newly visible alert modes without reading the hidden section',async()=>{
+ fixture();const {rerender}=render(<V2Alerts id={id} refresh={0} mode="incidents"/>);
+ await screen.findByRole('region',{name:'Incident '+incident.id});
+ expect(from.mock.calls.map(c=>c[0])).toEqual(['alert_incidents']);
+ rerender(<V2Alerts id={id} refresh={0} mode="rules"/>);
+ await screen.findByRole('region',{name:'Rule '+rule.rule_id});
+ expect(from.mock.calls.map(c=>c[0])).toEqual(['alert_incidents','alert_rules']);
+ rerender(<V2Alerts id={id} refresh={0} mode="incidents"/>);
+ await screen.findByRole('region',{name:'Incident '+incident.id});
+ expect(from.mock.calls.map(c=>c[0])).toEqual(['alert_incidents','alert_rules','alert_incidents']);
+});
+it('keeps a failed deletion visible in rules-only mode',async()=>{
+ fixture();ownerApi.mockRejectedValue(new Error('Fixture deletion not confirmed'));
+ render(<V2Alerts id={id} refresh={0} mode="rules"/>);
+ const section=await screen.findByRole('region',{name:'Rule '+rule.rule_id});
+ fireEvent.click(within(section).getByRole('button',{name:'Delete rule'}));
+ fireEvent.click(within(section).getByRole('button',{name:'Confirm delete rule'}));
+ await screen.findByText('Fixture deletion not confirmed');
+ expect(screen.getByRole('alert').textContent).toContain('Fixture deletion not confirmed');
+ expect(screen.getByRole('region',{name:'Rule '+rule.rule_id})).toBeTruthy();
+ await waitFor(()=>expect(ownerApi).toHaveBeenCalledTimes(1));
+});
