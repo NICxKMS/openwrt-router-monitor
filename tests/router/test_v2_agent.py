@@ -225,7 +225,16 @@ v2_structural_scan(){ return 0; }
 if [ -e "$NICX_STATE/fixture-fast-ticks" ];then v2_structural_finish(){ return 0; };fi
 # The synthetic clock controls retry deadlines, independent of wall time.
 sleep(){
-    if [ "$1" = 1 ] && [ -e "$root/fixture-fast-ticks" ];then command sleep 0.08
+    if [ "$1" = 1 ] && [ -e "$root/fixture-fast-ticks" ];then
+        # The pinned main loop sleeps only after processing child completion,
+        # sealing, launching sends and publishing status. Expose a completed
+        # idle tick for the test that needs a deterministic clock barrier.
+        if [ -e "$root/fixture-observe-idle" ] && [ -z "${send_pid:-}" ];then
+            fixture_idle_tick=$((${fixture_idle_tick:-0}+1))
+            printf '%s %s\n' "$now_ms" "$fixture_idle_tick" > "$root/fixture-idle-tick.new" &&
+                mv "$root/fixture-idle-tick.new" "$root/fixture-idle-tick" || exit 1
+        fi
+        command sleep 0.08
     else command sleep "$@";fi
 }
 v2_capture(){
@@ -449,6 +458,7 @@ v2_main
 
     def test_real_main_loop_rate_limit_pinned_queue_and_slow_recovery(self):
         start,state=self.fault_runtime('rate-limit-small-spool-slow-03')
+        (self.state/'fixture-observe-idle').touch()
         (self.state/'fixture-wifi-enabled').touch()
         small=self.state/'fixture-small-spool';small.touch()
         block=self.state/'fixture-slow-block';block.touch()
@@ -495,6 +505,20 @@ v2_main
         self.wait_until(lambda:any(json.loads(p.read_text()).get('detail',{}).get('collection_failure') for p in (state/'spool').glob('*.wifi.*')))
         self.fault_clock(270000)
         self.wait_until(lambda:any(json.loads(p.read_text()).get('detail',{}).get('wifi',{}).get('available') for p in (state/'spool').glob('*.wifi.*')))
+        # A newly published slow sample is not an idle supervisor. A
+        # request at 270000 can still be in flight; advancing the clock
+        # during its ACK would move next_send beyond the frozen 360000.
+        # Require a NEW idle tick at the current time after observation,
+        # not a fixed wall-clock sleep or a stale idle marker.
+        idle = self.state/'fixture-idle-tick'
+        def idle_tick():
+            try:
+                stamp, sequence = map(int, idle.read_text().split())
+                return sequence if stamp == 270000 else -1
+            except FileNotFoundError:
+                return -1
+        previous_idle = idle_tick()
+        self.wait_until(lambda:idle_tick()>previous_idle)
         self.fault_step(360000,'telemetry',200)
         self.wait_until(lambda:not (state/'pending').exists())
         ledger=self.assert_fault_conservation()
