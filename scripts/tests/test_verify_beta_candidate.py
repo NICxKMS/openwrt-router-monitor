@@ -68,6 +68,29 @@ class LocalBetaCandidateTest(unittest.TestCase):
         self.assertEqual(result["source_commit"], self.commit)
         self.assertEqual(len(result["files"]), 6)
 
+    def test_initial_alpha_pair_and_bundle_must_match(self):
+        tag = "v2.0.0-alpha.1"
+        for name in self.packages:
+            (self.directory / name).unlink()
+        self.packages = candidate.expected_packages(tag)
+        for name in self.packages:
+            self.assertIn("2.0.0_alpha1-r1",name)
+            (self.directory/name).write_bytes(b"synthetic Alpha APK")
+        self.make_bundle(bundle.local_alpha_metadata(self.commit,tag))
+        self.manifest()
+        with patch.object(candidate,"verify_test_pair") as check:
+            self.assertEqual(self.verify(tag)["trust"],"local-test-key-only")
+            check.assert_called_once()
+            check.reset_mock()
+            self.make_bundle(bundle.local_beta_metadata(self.commit,self.tag))
+            self.manifest()
+            with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                self.verify(tag)
+            self.assertIn("inspect-local-alpha",rejected.exception.cmd)
+            check.assert_not_called()
+        with self.assertRaisesRegex(ValueError,"Local Alpha"):
+            candidate.expected_packages("v2.0.0-alpha.2")
+
     def test_tampering_missing_extra_and_symlink_rejected_before_apk(self):
         with patch.object(candidate, "verify_test_pair") as check:
             path = self.directory / next(iter(self.packages))

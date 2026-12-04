@@ -213,6 +213,31 @@ class MonitorBundleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "local V2.0 Beta"):
                 bundle.inspect_local_beta(self.archive, commit, version)
 
+    def test_initial_alpha_candidate_is_distinct_and_never_release_unpack(self):
+        commit = subprocess.check_output(["git","rev-parse","HEAD"], cwd=bundle.ROOT, text=True).strip()
+        alpha = bundle.local_alpha_metadata(commit,"v2.0.0-alpha.1")
+        beta = bundle.local_beta_metadata(commit,"v2.0.0-beta.1")
+        self.assertTrue(alpha["candidate_only"])
+        self.assertEqual(alpha["channel"],"alpha")
+        self.assertEqual(alpha["supabase_url"],beta["supabase_url"])
+        self.assertEqual(alpha["schema_sha256"],beta["schema_sha256"])
+        self.make_archive(metadata=alpha)
+        self.assertEqual(bundle.inspect_local_alpha(self.archive,commit,"v2.0.0-alpha.1")["metadata"],alpha)
+        with self.assertRaisesRegex(ValueError,"Local Beta bundle provenance mismatch"):
+            bundle.inspect_local_beta(self.archive,commit,"v2.0.0-beta.1")
+        with self.assertRaisesRegex(ValueError,"Local candidate"):
+            bundle.unpack(self.archive,self.destination,commit,"v2.0.0-alpha.1")
+        with self.assertRaisesRegex(ValueError,"Local Alpha"):
+            bundle.local_alpha_metadata(commit,"v2.0.0-alpha.2")
+        self.assertFalse(self.destination.exists())
+
+    def test_initial_alpha_build_refuses_unqualified_source(self):
+        with patch.object(bundle,"verify_local_alpha_source",side_effect=ValueError("source not qualified")), \
+                patch.object(bundle.subprocess,"run") as run:
+            with self.assertRaisesRegex(ValueError,"source not qualified"):
+                bundle.build(self.archive,self.revision,"alpha","v2.0.0-alpha.1",local_alpha=True)
+            run.assert_not_called()
+
     def test_candidate_writer_matches_inspector_and_never_release_unpack(self):
         worker = self.root / "worker.js"
         dashboard = self.root / "dashboard"
