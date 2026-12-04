@@ -117,7 +117,14 @@ async function main(){
   },{source,initial});
 
   const nav=page.getByRole('navigation',{name:'Monitoring sections'});
-  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  if(process.env.NICX_SCREENSHOTS){
+   for(const section of ['Status','Connection','Collection & privacy','Support']){
+    await nav.getByRole('button',{name:section,exact:true}).click();
+    await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-'+name+'-'+section.toLowerCase()+'.png'),fullPage:true});
+   }
+   await nav.getByRole('button',{name:'Status',exact:true}).click();
+  }
+  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   assert.equal(await page.getByLabel('Enrolled protocol',{exact:true}).count(),0);
   const choice=page.getByLabel('Collection preset',{exact:true});
   const load=page.getByRole('button',{name:'Load preset into draft'});
@@ -238,7 +245,7 @@ async function main(){
   const recover=page.getByRole('button',{name:'Recover interrupted V2 replacement',exact:true});
   assert.equal(await replace.isDisabled(),true);assert.equal(await recover.isDisabled(),true);
   // Unsaved disable is insufficient.
-  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   await input('Enable telemetry').fill('0');
   await nav.getByRole('button',{name:'Connection',exact:true}).click();
   assert.equal(await replace.isDisabled(),true);
@@ -286,19 +293,19 @@ async function main(){
   await page.getByText(/no predecessor scope retirement reported/).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   // Saved V2 never enables V1 snapshot controls even with old V1 status.
-  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
   await page.evaluate(()=>{window.fixture.status={...window.fixture.status,protocol_version:1};});
   await page.getByRole('button',{name:'Refresh status',exact:true}).click();
-  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
   await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
   assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await page.evaluate(async()=>{await window.fixture.render();});
-  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
   await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
 
   assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
   await page.evaluate(async()=>{window.fixture.status=null;await window.fixture.render();});
-  await nav.getByRole('button',{name:'Diagnostics',exact:true}).click();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
   await page.getByText(/For V2, enable Allow requested snapshots/).waitFor();
 
   assert.equal(await page.getByRole('button',{name:/^Snapshot: /}).count(),0);
@@ -313,11 +320,11 @@ async function main(){
   await dialog.getByRole('button',{name:'Cancel'}).click();
   await page.evaluate(async()=>{window.fixture.readOnly=true;await window.fixture.render();});
   await openConnection();assert.equal(await replace.isDisabled(),true);assert.equal(await recover.isDisabled(),true);
-  await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
+  await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Collection & privacy',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
   assert.equal(await choice.isDisabled(),true);
   await page.evaluate(async()=>{window.fixture.readOnly=false;window.fixture.saved.protocol_version='1';await window.fixture.render();});
-  await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Settings',exact:true}).click();
+  await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Collection & privacy',exact:true}).click();
   assert.equal(await load.isDisabled(),true);
   assert.equal(await page.getByLabel('Uplink accounting mode').isVisible(),false);
   // Stale V1 settings are never converted, even when disabled.
@@ -343,11 +350,11 @@ async function main(){
    assert.equal(await page.getByRole('dialog').count(),0);
   }
   assert.equal(await oldConfigCalls(),preflightCount);
-  await page.getByText(/Disable telemetry in Settings and Save & Apply before initial binding/).first().waitFor();
-  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.getByText(/Disable telemetry in Collection & privacy and Save & Apply before initial binding/).first().waitFor();
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
   const testCount=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length);
   await page.getByRole('button',{name:'Test connection',exact:true}).click();
-  await page.getByText(/Disable telemetry in Settings and Save & Apply before initial binding/).first().waitFor();
+  await page.getByText(/Disable telemetry in Collection & privacy and Save & Apply before initial binding/).first().waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length),testCount);
   assert.equal(await page.evaluate(()=>window.fixture.writes.length),0);
   // Fresh configuration, disabled, binds the original ID without enrollment.
@@ -378,7 +385,7 @@ async function main(){
    window.fixture.status={protocol_version:2,native:true,running:false,release_channel:'alpha',target_environment:'beta',expected_origin:'https://beta.router.nicx.me',channel_state:'switch_required'};
    window.fixture.freshBind='disabled';await window.fixture.render();
   },oldId);
-  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
   await page.getByRole('heading',{name:'Destination switch required'}).waitFor();
   assert.equal(await page.getByRole('link',{name:'Open monitoring dashboard'}).getAttribute('href'),'https://beta.router.nicx.me');
   const beforeSwitch=await oldConfigCalls();
@@ -425,7 +432,7 @@ async function main(){
   console.log(name+': selected destination and same-UUID disabled switch UI PASS');
 
   await page.evaluate(async()=>{window.fixture.freshBind=false;window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
-  await nav.getByRole('button',{name:'Settings',exact:true}).click();
+  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   const mode=page.getByLabel('Uplink accounting mode'), add=page.getByRole('button',{name:'Add uplink identity'});
   const row=i=>page.getByLabel('Logical interface for uplink '+i,{exact:true});
   const ids=()=>page.locator('section').filter({has:page.getByRole('heading',{name:'Uplink identity mapping'})}).locator('code').allTextContents();
@@ -482,7 +489,7 @@ async function main(){
   await page.evaluate(()=>{window.fixture.rejectSave=true;});
   assert.match(await save(),/save failure/);assert.equal(await mode.isDisabled(),true);
   await page.evaluate(async()=>{window.fixture.rejectSave=false;window.fixture.readOnly=true;await window.fixture.render();});
-  await nav.getByRole('button',{name:'Settings',exact:true}).click();assert.equal(await mode.isDisabled(),true);
+  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();assert.equal(await mode.isDisabled(),true);
   assert.deepEqual(errors,[]);
   console.log(name+': immutable uplink mapping draft, grammar/duplicate reject, parse failure, explicit replacement, rename, reset, dormant default, empty set, ambiguous save and read-only PASS');
   console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, explicit successor/recovery, offline consent, axe, read-only/stale config and reflow PASS');

@@ -1,5 +1,6 @@
 import {useDisplayTime} from '../lib/v2-timezone';
 import {useState} from 'react';
+import {Clock3,CheckCircle2,AlertCircle,FileSearch} from 'lucide-react';
 import {diagnosticRequests,diagnosticResult,diagnosticJob,diagnosticKind,packageInventorySnapshot} from '@nicx/shared/v2/diagnostics';
 import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
@@ -9,6 +10,8 @@ import {V2CollectorDetail} from './V2CollectorDetail';
 import {V2PackageInventory} from './V2PackageInventory';
 import {downloadV2Export} from '../lib/v2-export';
 type Kind=typeof diagnosticKind.options[number];
+const jobLabels={pending:'Waiting for router',claimed:'Capture in progress',expired:'Expired',completed:'Completed',cancelled:'Cancelled',failed:'Capture failed'} as const;
+const explanations:Record<Kind,string>={system:'Capture a bounded hardware and connection-tracking evidence snapshot.',ppe:'Inspect reported Qualcomm packet-processing engine counters. Availability depends on the firmware and driver.',edma:'Inspect reported Qualcomm Ethernet DMA ring and error counters. Availability depends on the firmware and driver.',packages:'Requests a bounded installed name/version inventory with existing local and V2 remote diagnostics consent. Capture may be partial; no periodic collection or additional package metadata.'};
 const labels:Record<Kind,string>={system:'System',ppe:'Qualcomm PPE',edma:'Qualcomm EDMA',packages:'Installed packages'};
 function Result({deviceId,id,kind,completedAt,revision}:{deviceId:string;id:string;kind:Kind;completedAt:string|null;revision:number}){
  const [exportError,setExportError]=useState('');
@@ -45,15 +48,18 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
  const [error,setError]=useState('');
  const [cancelBusy,setCancelBusy]=useState<string|null>(null);
  const [opened,setOpened]=useState<string|null>(null);
+ const [filter,setFilter]=useState<'all'|'active'|'finished'>('all');
  const q=useQuery(async signal=>({data:diagnosticRequests.parse((await ownerApi(path,undefined,'GET',signal)).requests),error:null}),[deviceId],[refreshBucket,revision],true);
- const outstanding=q.data?.some(r=>r.status==='pending'||r.status==='claimed');
+ const active=(r:NonNullable<typeof q.data>[number])=>r.status==='pending'||r.status==='claimed';
+ const outstanding=q.data?.some(active);
+ const shown=(q.data??[]).filter(r=>filter==='all'||(filter==='active'?active(r):!active(r)));
  async function submit(){
   if(busy)return;
   // Keep the same request ID on ambiguous failure so retry cannot create
   // a second job. Changing kind requires explicit discard of this attempt.
   const job=pending??{id:crypto.randomUUID(),kind};
   setPending(job);setBusy(true);setError('');
-  try{diagnosticJob.parse(await ownerApi(path,job,'POST'));setPending(null);}
+  try{const result=diagnosticJob.parse(await ownerApi(path,job,'POST'));if(result.id!==job.id||result.kind!==job.kind)throw new Error('Request identity was not confirmed. Retry the same request.');setPending(null);}
   catch(e){setError(actionError(e));}
   finally{setBusy(false);setRevision(v=>v+1);}
  }
@@ -65,19 +71,24 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   finally{setCancelBusy(null);setRevision(v=>v+1);}
  }
  return <Card title="Diagnostic requests" description="Read-only snapshots. Requires local diagnostics and V2 remote diagnostics opt-in. Requests expire after ten minutes.">
-  <form onSubmit={e=>{e.preventDefault();void submit();}}>
+  <form className="product-diagnostic-form" onSubmit={e=>{e.preventDefault();void submit();}}>
    <label>Snapshot type <select value={kind} disabled={busy||!!pending} onChange={e=>setKind(e.currentTarget.value as Kind)}>
     {Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
    </select></label>
-   {kind==='packages'&&<p className="small muted">Requests a bounded installed name/version inventory with existing local and V2 remote diagnostics consent. Capture may be partial; no periodic collection or additional package metadata.</p>}
-   <Button type="submit" disabled={busy||(!pending&&(!q.data||!!outstanding))}>{pending?'Retry same request':'Request snapshot'}</Button>
+   <p className="small muted">{explanations[kind]}</p>
+   <div className="product-actions"><Button variant="default" type="submit" disabled={busy||(!pending&&(!q.data||!!outstanding||q.refreshing||!!q.refreshError||!!q.error))}>{pending?'Retry same request':'Request snapshot'}</Button>
    {pending&&<Button type="button" disabled={busy} onClick={()=>{setPending(null);setError('');}}>Discard local retry</Button>}
-   <Button type="button" disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh</Button>
+   <Button type="button" disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh</Button></div>
+   {outstanding&&!pending&&<p className="small muted">A request is already waiting or being captured. Review its status below before requesting another.</p>}
+   {pending&&<p className="notice warn">Request confirmation is missing. Retry uses the same request ID. Discarding the local retry does not cancel a server-side job.</p>}
   </form>
   {error&&<p role="alert" className="notice warn">{error}</p>}
   <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
-   {!q.data?.length?<p>No diagnostic requests yet.</p>:q.data.map(r=><section key={r.id} className="stack" aria-label={labels[r.kind]+' diagnostic '+r.id}>
-    <div><strong>{labels[r.kind]}</strong> · {r.status} · <time dateTime={r.created_at}>{when(r.created_at)}</time></div>
+   {q.data&&q.data.length>0&&<div className="product-actions" role="group" aria-label="Diagnostic request filter">{([['all','All requests'],['active','Active'],['finished','Finished']] as const).map(([key,label])=><Button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</Button>)}</div>}
+   {!q.data?.length?<p>No diagnostic requests yet.</p>:!shown.length?<p>No requests match this filter.</p>:shown.map(r=><section key={r.id} className="monitor-band product-diagnostic-record"  aria-label={labels[r.kind]+' diagnostic '+r.id}>
+    <div className="product-incident-head"><div><h3>{labels[r.kind]}</h3><time className="small muted" dateTime={r.created_at}>{when(r.created_at)}</time></div><span className="product-state-label" data-state={active(r)?'open':r.status==='failed'?'failed':'closed'}>{active(r)?<Clock3 size={15} aria-hidden="true"/>:r.status==='completed'?<CheckCircle2 size={15} aria-hidden="true"/>:r.status==='failed'?<AlertCircle size={15} aria-hidden="true"/>:<FileSearch size={15} aria-hidden="true"/>}{jobLabels[r.status]}</span></div>
+    {r.completed_at&&<p className="small muted">Finished {when(r.completed_at)}</p>}
+    {r.status==='expired'&&<p className="small muted">The request expired before a result was confirmed. Check the router's reporting status and local consent before retrying.</p>}
     {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {when(r.expires_at)} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
     {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}
     {(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'View result'}</Button>}

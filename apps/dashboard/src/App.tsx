@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { Activity, ArrowUpRight, Database, ShieldCheck, Eye, EyeOff } from 'lucide-react';
+import { ArrowUpRight, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { Card, Input, Notice } from './components/ui/primitives';
 import { ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
@@ -101,12 +101,7 @@ function Login({ initialError }: { initialError: string }) {
   useEffect(() => () => dismissLogin.current?.(), []);
 
   return (
-    <main className="auth-wrap auth-layout">
-      <div className="auth-story">
-        <Brand />
-        <div><p className="eyebrow">PRIVATE ROUTER WORKSPACE</p><h1>Your network.<br/>In focus.</h1><p>Observe performance, diagnose problems and understand your internet usage from one place.</p></div>
-        <div className="auth-points"><span><Activity size={19}/> Live telemetry and history</span><span><ShieldCheck size={19}/> Outbound-only monitoring</span><span><Database size={19}/> Detailed memory and traffic accounting</span></div>
-      </div>
+    <main className="auth-wrap">
       <Card className="auth-card">
         <Brand />
         <div className="auth-intro">

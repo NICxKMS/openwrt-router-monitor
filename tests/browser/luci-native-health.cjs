@@ -34,6 +34,15 @@ async function run(){
   },{prefix,fixture});
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
   await page.getByText(/spool allocation limit used; pending count not inferred/).waitFor();
+  const pending=page.locator('.nicx-status-cell').filter({hasText:'Pending records at capture'});
+  const oldest=page.locator('.nicx-status-cell').filter({hasText:'Oldest pending record at capture'});
+  assert.equal(await pending.locator('dd').innerText(),'Unknown');
+  assert.equal(await oldest.locator('dd').innerText(),'Unknown');
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:7,queue_oldest_age_ms:2500}));
+  assert.equal(await pending.locator('dd').innerText(),'7 records');
+  assert.equal(await oldest.locator('dd').innerText(),'2 s');
+  await page.evaluate(()=>window.panel.update(window.statusFixture));
+  if(process.env.NICX_SCREENSHOTS)await page.screenshot({path:path.join(process.env.NICX_SCREENSHOTS,'luci-health-'+name+'.png'),fullPage:true});
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).evaluate(el=>el.value),1.5625);
   const summary=page.getByText('Applied native schedules and collector timing',{exact:true});
   await summary.focus();await page.keyboard.press('Enter');

@@ -28,3 +28,19 @@ it('keeps exact incident billing context in memory rather than bookmark URLs',()
  expect(quotaInvestigation('invalid','2026-11-08T00:00:00Z','2026-12-08T00:00:00Z','1')).toBeNull();
  expect(exactCycleInstant('2026-11-08T00:00:00.123456Z')).toBeNull();
 });
+
+it('validates product routes, sections and bounded comparison bookmarks',()=>{
+ expect(parseViewHash('',now)).toEqual({page:'Home'});
+ expect(parseViewHash('#v2/Network?section=wifi',now)).toEqual({page:'Network',section:'wifi'});
+ expect(parseViewHash('#v2/Settings?section=alerts',now)).toEqual({page:'Settings',section:'alerts'});
+ expect(parseViewHash('#v2/Usage?section=period&cycle=1',now)).toEqual({page:'Usage',section:'period',cycle:true});
+ const view={page:'Explore' as const,tracks:['traffic','connectivity'],range:{from:'2026-12-02T10:00:00.000Z',to:'2026-12-02T11:00:00.000Z'},tier:'hour' as const};
+ expect(parseViewHash(viewHash(view),now)).toMatchObject(view);
+ for(const hash of ['#v2/Network?section=private','#v2/Explore?tracks=cpu,cpu','#v2/Explore?tracks=cpu,process_memory','#v2/Reporting?device=secret','#v2/System?section=tasks&section=resources'])expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
+});
+
+it('keeps a chart direction in a canonical history bookmark without introducing query parameters',()=>{
+ const view={page:'Explore' as const,stream:'traffic',chartMetric:'secondary' as const};
+ expect(parseViewHash(viewHash(view),now)).toEqual(view);
+ for(const hash of ['#v2/Explore?stream=traffic&metric=secondary&metric=secondary','#v2/History?stream=temperature&metric=secondary','#v2/Logs?metric=secondary','#v2/Explore?stream=traffic&metric=weighted','#v2/Explore?tracks=traffic,cpu&metric=secondary'])expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
+});

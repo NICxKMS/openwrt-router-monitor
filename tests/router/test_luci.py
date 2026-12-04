@@ -211,7 +211,7 @@ String.prototype.format=function(...values){return this.replace(/%s/g,()=>values
 const elements=[], saved={protocol_version:'2',enabled:'0'}, displayed={};
 function element(tag,attrs,contents){
   const node={tag,attrs,contents,textContent:contents,value:attrs.value,disabled:false,dataset:{},style:{},
-    classList:new Set(),setAttribute(){},removeAttribute(){}};
+    classList:new Set(),setAttribute(){},removeAttribute(){},appendChild(child){this.contents=Array.isArray(this.contents)?this.contents.concat(child):[this.contents,child];return child;}};
   node.classList.remove=node.classList.delete;
   elements.push(node);
   return node;
