@@ -8,7 +8,7 @@ import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
 import {V2LogMessage} from './V2LogMessage';
 import V2PlotFrame,{plotScale} from './V2PlotFrame';
-import {parseViewHash,viewHash,type ViewIntent} from '../lib/v2-view-intent';
+import {parseViewHash,viewHash,type ViewIntent,type ChartMetric} from '../lib/v2-view-intent';
 import {HistoryCache,historyDeltaArgs,historyFence,mergeHistory,type HistoryResult as Result,type HistoryRow as Row,type HistoryCursor as Cursor} from '../lib/v2-history-cache';
 export {mergeHistory} from '../lib/v2-history-cache';
 import {utcInput,relativeHistoryRange,resolveHistoryRange,pastHistorySnapshot,utcFloor,utcShift,type HistoryTier as Tier,type HistoryRange,type ResolutionChoice} from '../lib/v2-history-range';
@@ -34,7 +34,6 @@ export function historyRange(tier:Tier,now=new Date(),offset=0){
  const to=utcShift(currentEnd,tier,offset*spans[tier]);
  return {from:utcShift(to,tier,-spans[tier]).toISOString(),to:to.toISOString()};
 }
-type ChartMetric='primary'|'secondary'|'weighted';
 export function historyScalar(r:Row,stream:string,metric:ChartMetric){
  const value=r.values;
  if(richMetrics[stream]){
@@ -156,7 +155,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
  const [searchMode,setSearchMode]=useState(false),[compareMode,setCompareMode]=useState(!!initial?.compare);
  const [seed]=useState(()=>initial?.range?resolveHistoryRange(initial.range,initial.tier??'auto',new Date(),!events&&chartStreams.has(initial.stream??'cpu'),events):null);
  const [bookmarkStatus,setBookmarkStatus]=useState('');
- const [chartMetric,setChartMetric]=useState<ChartMetric>('primary'),[exportError,setExportError]=useState('');
+ const [chartMetric,setChartMetric]=useState<ChartMetric>(initial?.chartMetric??'primary'),[exportError,setExportError]=useState('');
  const [stream,setStream]=useState(initial?.stream??(events?'logs':'cpu')),[tier,setTier]=useState<Tier>(seed?.tier??'raw'),[offset,setOffset]=useState(0),[anchor,setAnchor]=useState(()=>new Date()),[page,setPage]=useState<{cursor:Cursor;revision:string;epoch:string;generation?:string}|null>(null),[reload,setReload]=useState(0),[opened,setOpened]=useState<string|null>(null);
  const [rangeMode,setRangeMode]=useState(seed?'custom':'window'),[requested,setRequested]=useState<HistoryRange|null>(seed?initial!.range!:null),[explicit,setExplicit]=useState<HistoryRange|null>(seed?.range??null);
  const [choice,setChoice]=useState<ResolutionChoice>(seed?initial!.tier??'auto':'raw'),[draft,setDraft]=useState({from:seed?initial!.range!.from.slice(0,16):'',to:seed?initial!.range!.to.slice(0,16):''}),[rangeError,setRangeError]=useState('');
@@ -205,7 +204,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
  function applyRange(next:HistoryRange,preference:ResolutionChoice,mode:string,metric=stream){
   const resolved=resolveHistoryRange(next,preference,new Date(),!events&&chartStreams.has(metric),events);
   if(!resolved){setRangeError(events?'Choose a positive UTC range of at most seven days.':'Choose a positive supported UTC range (raw: up to three days; rollups: at most 2,160 aligned buckets and twelve years).');return false;}
-  setRangeError('');setRequested(next);setExplicit(resolved.range);setTier(resolved.tier);setChoice(preference);setRangeMode(mode);setOffset(0);setChartMetric('primary');reset();return true;
+  setRangeError('');setRequested(next);setExplicit(resolved.range);setTier(resolved.tier);setChoice(preference);setRangeMode(mode);setOffset(0);if(metric!==stream||chartMetric==='weighted'&&resolved.tier==='raw')setChartMetric('primary');reset();return true;
  }
  function chooseRange(mode:string){
   if(mode==='window'){setRangeMode(mode);setRequested(null);setExplicit(null);setChoice(tier);setRangeError('');setOffset(0);reset();return;}
@@ -215,7 +214,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
  function changeResolution(next:ResolutionChoice){
   if(requested){applyRange(requested,next,rangeMode);return;}
   if(next==='auto'){applyRange(range,next,'custom');setDraft({from:range.from.slice(0,16),to:range.to.slice(0,16)});return;}
-  setChoice(next);setTier(next);setChartMetric('primary');setOffset(0);setRangeError('');reset();
+  setChoice(next);setTier(next);if(chartMetric==='weighted'&&next==='raw')setChartMetric('primary');setOffset(0);setRangeError('');reset();
  }
  function changeStream(next:string){
   setStream(next);setChartMetric('primary');
@@ -259,7 +258,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   <p>{when(range.from)} → {when(range.to)} (end exclusive)</p>
   {onBookmark&&<div><Button onClick={()=>{
    const selected=requested??range,now=new Date(),to=new Date(Math.min(Date.parse(selected.to),+now)).toISOString();
-   const view:ViewIntent={page:events?'Logs':'History',stream,range:{from:selected.from,to},tier};
+   const view:ViewIntent={page:events?'Logs':'History',stream,range:{from:selected.from,to},tier,...(!events&&chartMetric!=='primary'?{chartMetric}:{})};
    const parsed=parseViewHash(viewHash(view),now);
    if(!parsed.range){setBookmarkStatus('This range cannot be bookmarked. Choose a supported completed time window.');return;}
    onBookmark(parsed);setBookmarkStatus('Address bar updated with the fixed UTC range and selected resolution. The loaded page is unchanged.');

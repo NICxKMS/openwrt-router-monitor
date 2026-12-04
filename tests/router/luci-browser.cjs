@@ -57,6 +57,8 @@ async function main(){
   },{source,initial});
   const nav=page.getByRole('navigation',{name:'Monitoring sections'});
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+  assert.equal(await page.evaluate(()=>Boolean(document.querySelector('.nicx-status-actions').compareDocumentPosition(document.querySelector('.nicx-section-heading'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
+  assert.equal(await page.getByRole('button',{name:'Test connection',exact:true}).isVisible(),true);
   assert.equal(await page.getByText('20 s ago',{exact:true}).count(),1);
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).evaluate(el=>el.value),1.5625);
   await page.getByText('Runtime counters and agent resources',{exact:true}).click();

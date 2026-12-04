@@ -38,3 +38,9 @@ it('validates product routes, sections and bounded comparison bookmarks',()=>{
  expect(parseViewHash(viewHash(view),now)).toMatchObject(view);
  for(const hash of ['#v2/Network?section=private','#v2/Explore?tracks=cpu,cpu','#v2/Explore?tracks=cpu,process_memory','#v2/Reporting?device=secret','#v2/System?section=tasks&section=resources'])expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
 });
+
+it('keeps a chart direction in a canonical history bookmark without introducing query parameters',()=>{
+ const view={page:'Explore' as const,stream:'traffic',chartMetric:'secondary' as const};
+ expect(parseViewHash(viewHash(view),now)).toEqual(view);
+ for(const hash of ['#v2/Explore?stream=traffic&metric=secondary&metric=secondary','#v2/History?stream=temperature&metric=secondary','#v2/Logs?metric=secondary','#v2/Explore?stream=traffic&metric=weighted','#v2/Explore?tracks=traffic,cpu&metric=secondary'])expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
+});

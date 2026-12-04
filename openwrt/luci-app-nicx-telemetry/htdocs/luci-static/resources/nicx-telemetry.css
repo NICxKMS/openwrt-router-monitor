@@ -87,3 +87,22 @@
 .nicx-monitor .nicx-setup-paths strong {display:block;margin-bottom:.25rem}
 .nicx-monitor .nicx-setup-paths p {margin:0}
 @media(max-width:600px){.nicx-monitor .nicx-setup-paths{grid-template-columns:1fr}}
+
+/* Put recovery controls next to the status they act on. Keep local evidence
+   readable on a phone without depending on any cloud dashboard resource. */
+.nicx-monitor .nicx-status-actions:empty{display:none}
+.nicx-monitor .nicx-status-actions{margin:.75rem 0 1rem}
+.nicx-monitor .nicx-status-actions .nicx-toolbar{padding:0;display:flex;align-items:stretch;gap:.5rem}
+.nicx-monitor .nicx-status-actions .nicx-toolbar>*{min-width:0}
+.nicx-monitor .nicx-status-actions .nicx-toolbar>.cbi-button{min-height:2.75rem}
+.nicx-monitor .nicx-health{padding:1rem;border-radius:.4rem}
+.nicx-monitor .nicx-health h3{font-size:1.2rem;line-height:1.35;margin:.25rem 0}
+.nicx-monitor .nicx-status-cell dt{opacity:.9}
+.nicx-monitor .nicx-status-cell dd{font-size:1.1rem;line-height:1.35}
+.nicx-monitor .nicx-nav button{border-radius:.35rem .35rem 0 0}
+@media(max-width:600px){
+ .nicx-monitor .nicx-status-actions .nicx-toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem}
+ .nicx-monitor .nicx-status-actions .nicx-dashboard-link{grid-column:1/-1}
+ .nicx-monitor .nicx-health{padding:.75rem}
+ .nicx-monitor .nicx-status-cell dd{font-size:1rem}
+}
