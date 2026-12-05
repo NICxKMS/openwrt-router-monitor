@@ -6,7 +6,8 @@ import {ownerApi} from '../lib/client';
 import {useV2Query as useQuery} from '../lib/query';
 import {downloadV2Export} from '../lib/v2-export';
 import {actionError} from '../lib/async';
-import {decimalGB,readableBytes} from '../lib/v2-format';
+import {readableBytes} from '../lib/v2-format';
+import {displayUsage} from './v2-analytics-format';
 import {Button,Input,QueryState} from './ui/primitives';
 
 type Range={from:string;to:string};
@@ -80,7 +81,7 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
   <div className="analytics-heading"><h3>Daily usage history</h3><span className="analytics-count">{zone}</span></div>
   <p className="small muted">Independent calendar-day view · {zone} · selected {scope} ledger. End date exclusive. Exact attributed bytes only; gaps and ambiguous boundary intervals are not allocated to a day. Never add overlapping ledger totals or possible additional bytes. This snapshot is refreshed only on request.</p>
   {initialPeriod&&<p className="small muted">Selected billing dates: {initialPeriod.from} → {initialPeriod.to} (exclusive). {range.from===initialPeriod.from&&range.to===initialPeriod.to?'Showing this complete calendar range.':range.from===initialPeriod.from&&range.to<initialPeriod.to?'Showing dates through today only.':'Showing an independent bounded date range; it may differ from the selected billing dates.'}</p>}
-  {!query.loading&&!query.error&&!query.refreshError&&result&&result.rows.some(row=>row.day===today)&&<section className="monitor-today" aria-label="Today recorded usage"><span>Today · {today}</span><strong>{decimalGB(todayBytes)}</strong><p className="small muted">Recorded download + upload only; day is in progress and may have gaps.</p></section>}
+  {!query.loading&&!query.error&&!query.refreshError&&result&&result.rows.some(row=>row.day===today)&&<section className="monitor-today" aria-label="Today recorded usage"><span>Today · {today}</span><strong>{displayUsage(todayBytes)}</strong><p className="small muted">Recorded download + upload only; day is in progress and may have gaps.</p></section>}
   <div role="group" aria-label="Daily history presets" className="product-daily-presets"><Button aria-pressed={range.from===today&&range.to===initialRange(zone,1).to} onClick={()=>apply(initialRange(zone,1))}>Today</Button><Button aria-pressed={range.from===initialRange(zone).from&&range.to===initialRange(zone).to} onClick={()=>apply(initialRange(zone))}>Last seven calendar days</Button><Button aria-pressed={range.from===initialRange(zone,30).from&&range.to===initialRange(zone,30).to} onClick={()=>apply(initialRange(zone,30))}>Last 30 calendar days</Button></div>
   <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();apply(draft);}}>
    <label>Daily history start <Input type="date" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>

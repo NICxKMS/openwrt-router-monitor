@@ -3,6 +3,7 @@
 import {afterEach,describe,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup,within} from '@testing-library/react';
 import {V2MonthlyUsage,decimalGB,reportedHours,periodWidths} from './V2MonthlyUsage';
+import {displayUsage} from './v2-analytics-format';
 import {quotaProgress,readableBytes} from '../lib/v2-format';
 import {freezeRelation} from '../lib/v2-cutover';
 import {ownerApi} from '../lib/client';
@@ -334,5 +335,23 @@ it('compares unequal recorded totals with independent partial coverage and no ex
  expect(total.compareDocumentPosition(secondary)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(within(secondary).getByRole('button',{name:'Browse retained uplink identities'})).toBeTruthy();
 
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+
+it('distinguishes positive below-scale usage from measured zero without inflating bars or quota',async()=>{
+ expect(displayUsage('1')).toBe('1 B');
+ expect(displayUsage('0')).toBe('0.00 GB');
+ expect(displayUsage(null)).toBe('—');
+ expect(displayUsage('500000000')).toBe('0.50 GB');
+ vi.mocked(ownerApi).mockResolvedValue({...summary('billing_cycle'),scope:'combined',policy_scope:'combined',quota_gb:1000,current:{...usage,rx_bytes_exact:'1',tx_bytes_exact:'0'},previous:{...usage,rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0'}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} initialCycle/>);
+ const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
+ const selected=comparison.querySelector('.monitor-period-row') as HTMLElement;
+ expect(within(selected).getByText('1 B')).toBeTruthy();
+ expect(within(selected).getByText('Nonzero direction below bar scale')).toBeTruthy();
+ expect(selected.querySelector('[data-zero=true]')).toBeNull();
+ expect((selected.querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('0%');
+ expect(screen.getByText('<0.01% recorded')).toBeTruthy();
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
