@@ -108,6 +108,7 @@ class PackageInstallerTests(unittest.TestCase):
         result = INSTALLER.router_identity(["ssh"], INSTALLER.BOARD, "6.18.65~matching-r1")
         self.assertEqual((result.source, result.build_id, result.target), ("b"*40,"c"*32,"qualcommbe/ipq95xx"))
         self.assertIn("/rom/etc/jidu6111-build", remote.call_args_list[2].args[1][2])
+        self.assertIsNone(remote.call_args_list[2].kwargs.get("stderr"))
 
     @patch.object(INSTALLER, "remote")
     def test_rom_read_failures_do_not_fall_back_to_legacy(self, remote):
