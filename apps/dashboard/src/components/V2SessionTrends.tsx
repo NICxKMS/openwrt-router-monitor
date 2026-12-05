@@ -4,6 +4,7 @@ import type {Overview} from '@nicx/shared/v2/overview';
 import {Activity,ArrowUpRight} from 'lucide-react';
 import {appendSessionTrend,emptyTrend,pruneSessionTrend,trendMetrics,type TrendPoint} from '../lib/v2-session-trend';
 import {useDisplayTime} from '../lib/v2-timezone';
+import {formatMbps} from '../lib/v2-display-rate';
 import {Button} from './ui/primitives';
 import type {NavigateProduct} from './V2ProductHome';
 
@@ -11,13 +12,13 @@ function TrendPlot({points,label,unit}:{points:TrendPoint[];label:string;unit:st
  const when=useDisplayTime(),first=points[0],last=points.at(-1)!;
  const min=Math.min(...points.map(p=>p.value)),max=Math.max(...points.map(p=>p.value));
  const low=unit==='%'?0:min,high=unit==='%'?100:max;
- const fmt=(v:number)=>v.toLocaleString(undefined,{maximumFractionDigits:2,notation:v>=100000?'compact':'standard'});
+ const fmt=(v:number)=>unit==='Mbps'?formatMbps(v):v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit;
  return <figure className="product-session-plot">
-  <div className="analytics-session-value"><strong>{fmt(last.value)} <span>{unit}</span></strong><span className="small muted">Latest sample</span></div><svg viewBox="0 0 240 64" role="img" aria-label={label+' observed session samples: '+points.length+' points; minimum '+fmt(min)+' '+unit+', maximum '+fmt(max)+' '+unit}>
+  <div className="analytics-session-value"><strong>{fmt(last.value)}</strong><span className="small muted">Latest sample</span></div><svg viewBox="0 0 240 64" role="img" aria-label={label+' observed session samples: '+points.length+' points; minimum '+fmt(min)+', maximum '+fmt(max)}>
    {[8,32,56].map(y=><line key={y} x1="6" x2="234" y1={y} y2={y} stroke="currentColor" opacity=".12"/>)}
-   {points.map(p=><circle key={p.key} cx={6+228*(last.at===first.at?.5:(p.at-first.at)/(last.at-first.at))} cy={56-48*(high===low?.5:(p.value-low)/(high-low))} r={p.key===last.key?4:2.5} fill="var(--chart-primary)"><title>{when(new Date(p.at).toISOString())}: {fmt(p.value)} {unit}</title></circle>)}
+   {points.map(p=><circle key={p.key} cx={6+228*(last.at===first.at?.5:(p.at-first.at)/(last.at-first.at))} cy={56-48*(high===low?.5:(p.value-low)/(high-low))} r={p.key===last.key?4:2.5} fill="var(--chart-primary)"><title>{when(new Date(p.at).toISOString())}: {fmt(p.value)}</title></circle>)}
   </svg>
-  <figcaption className="small muted">{points.length} samples · {fmt(min)}–{fmt(max)} {unit}</figcaption>
+  <figcaption className="small muted">{points.length} samples · {fmt(min)} – {fmt(max)}</figcaption>
   <span className="small muted">Last: {when(new Date(last.at).toISOString())}</span>
  </figure>;
 }
