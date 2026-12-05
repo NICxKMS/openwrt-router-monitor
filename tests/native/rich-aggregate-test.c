@@ -14,10 +14,10 @@ static void emit_dns(const struct nv_adguard *a){
     assert(fwrite(out,1,len,stdout)==len&&putchar('\n')!=EOF);
 }
 int main(int argc,char **argv){
-    if(argc==3){
+    if(argc==3||argc==4||argc==5){
         struct nv_adguard a;char *end;
         unsigned long port=strtoul(argv[1],&end,10);assert(*end==0&&port<=65535);
-        assert(nv_adguard_capture(true,(unsigned)port,argv[2],&a));
+        assert(nv_adguard_capture_extended(true,argc==5,(unsigned)port,argc>=4?argv[3]:"127.0.0.1",argv[2],&a));
         emit_dns(&a);return 0;
     }
     assert(argc==1);
@@ -49,7 +49,9 @@ int main(int argc,char **argv){
     d.source_ms=1000;emit_dns(&d);
     const char *bad[]={"{\"num_dns_queries\":0,\"num_blocked_filtering\":1}","{\"num_dns_queries\":-1,\"num_blocked_filtering\":0}","{\"num_dns_queries\":9007199254740992,\"num_blocked_filtering\":0}","{\"num_dns_queries\":\"100\",\"num_blocked_filtering\":1}","[]","{}","{}{}"};
     for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++)assert(!nv_adguard_parse(bad[i],strlen(bad[i]),&d));
-    assert(nv_adguard_capture(false,0,NULL,&d)&&d.status==NV_AG_DISABLED);
-    assert(nv_adguard_capture(true,0,NULL,&d)&&d.status==NV_AG_INVALID_CONFIG);
+    assert(nv_adguard_capture(false,0,NULL,NULL,&d)&&d.status==NV_AG_DISABLED);
+    assert(nv_adguard_capture(true,0,NULL,NULL,&d)&&d.status==NV_AG_INVALID_CONFIG);
+    assert(nv_adguard_capture(true,8080,"0.0.0.0","/nonexistent",&d)&&d.status==NV_AG_INVALID_CONFIG);
+    assert(nv_adguard_capture(true,8080,"localhost","/nonexistent",&d)&&d.status==NV_AG_INVALID_CONFIG);
     return 0;
 }

@@ -17,8 +17,9 @@ struct nv_driver_sources {
     int proc,zone,netfilter,overlay,tmp;
     const char *clock_proof,*helper,*ubus_socket,*net_class,*proc_path,*credentials;
     struct nv_offload offload;
-    bool adaptive_sampling,adguard_enabled;
+    bool adaptive_sampling,adguard_enabled,autorate_enabled,adguard_details_enabled;
     unsigned adguard_port;
+    char adguard_address[16];
     struct nv_probe_config probes;
     struct nv_uplink_config uplinks;
     bool (*pressure_enter)(void *arg);

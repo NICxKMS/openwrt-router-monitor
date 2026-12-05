@@ -180,6 +180,10 @@ static bool settings(struct uci_context *ctx,struct uci_package *pkg,struct uci_
     struct uci_option *port=uci_lookup_option(ctx,s,"adguard_stats_port");
     v.adguard_port=3000;
     if(port&&(port->type!=UCI_TYPE_STRING||parse_u32(port->v.string,&v.adguard_port)))v.adguard_port=0;
+    if(!local_text(ctx,s,"adguard_stats_address",v.adguard_address,sizeof v.adguard_address))v.adguard_port=0;
+    if(!v.adguard_address[0])memcpy(v.adguard_address,"127.0.0.1",10);
+    if(!flag(ctx,s,"adguard_details_enabled",false,&v.adguard_details_enabled))v.adguard_details_enabled=false;
+    if(!flag(ctx,s,"autorate_stats_enabled",false,&v.autorate_enabled))v.autorate_enabled=false;
     if(!flag(ctx,s,"adguard_stats_enabled",false,&v.adguard_enabled)){v.adguard_enabled=true;v.adguard_port=0;}
     v.log_severity=5;
     if(severity[0]){

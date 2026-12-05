@@ -180,7 +180,27 @@ class LocalBetaCandidateTest(unittest.TestCase):
                 data = b"synthetic"
             path.write_bytes(data)
             path.chmod(mode)
+        metadata = root / "lib/apk/packages" / package
+        listing = [rel for rel in modes if not rel.startswith("lib/apk/packages/")]
+        metadata.with_suffix(".list").write_text("".join("/"+rel+"\n" for rel in sorted(listing)))
+        if package == "nicx-telemetry":
+            conffile = "/etc/config/nicx-telemetry"
+            digest = hashlib.sha256((root / conffile.lstrip("/")).read_bytes()).hexdigest()
+            metadata.with_suffix(".conffiles").write_text(conffile+"\n")
+            metadata.with_suffix(".conffiles_static").write_text(conffile+" "+digest+"\n")
         return root
+
+    def test_payload_metadata_matches_exact_files(self):
+        for package in ("nicx-telemetry","luci-app-nicx-telemetry"):
+            root=self.payload_fixture(package)
+            check=lambda: candidate.check_payload(root,package,self.commit,"2.0.0_beta1-r1")
+            check()
+            for path in (root/"lib/apk/packages").iterdir():
+                data=path.read_bytes()
+                path.write_bytes(data+b"unexpected\n")
+                with self.subTest(path=path),self.assertRaisesRegex(ValueError,"metadata"):
+                    check()
+                path.write_bytes(data)
 
     def test_native_recipe_installs_only_the_verified_static_and_binary_payload(self):
         recipe = (candidate.ROOT / "openwrt/nicx-telemetry/Makefile").read_text()

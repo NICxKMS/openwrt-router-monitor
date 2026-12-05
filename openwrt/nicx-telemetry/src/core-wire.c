@@ -713,9 +713,42 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
     if(!meta_ok(m)||!s||m->source_ms!=(s->completed_ms?s->completed_ms:s->source_ms)||s->source_ms>m->source_ms||s->dns.source_ms>m->source_ms||s->dns.status>NV_AG_AUTH_REQUIRED||s->dns.queries>NV_JSON_INT_MAX||s->dns.blocked>s->dns.queries||
        (s->dns.status!=NV_AG_OBSERVED&&(s->dns.queries||s->dns.blocked||s->dns.average_valid))||
        (s->dns.average_valid&&(!s->dns.queries||!isfinite(s->dns.average_ms)||s->dns.average_ms<0||s->dns.average_ms>3600000))||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
+    if(s->dns.protection_present>7||s->dns.query_log>NV_AG_LOG_DISABLED||
+       (s->dns.status!=NV_AG_OBSERVED&&(s->dns.protection_present||s->dns.query_log)))return false;
+    for(unsigned i=0;i<3;i++){
+        if((s->dns.protection_present&(1u<<i))?s->dns.protection[i]>s->dns.queries:s->dns.protection[i]!=0)return false;
+    }
+    const struct nv_ag_sample *sample=&s->dns.sample;
+    if(sample->status>NV_AG_SAMPLE_OBSERVED||(sample->status&&s->dns.query_log!=NV_AG_LOG_ENABLED))return false;
+    uint64_t responses=0;for(unsigned i=0;i<6;i++)responses+=sample->response[i];
+    if(sample->status==NV_AG_SAMPLE_OBSERVED){
+        if(sample->records>NV_AG_SAMPLE_LIMIT||responses!=sample->records||sample->cache_known>sample->records||
+           sample->cache_hits>sample->cache_known||sample->latency_known>sample->records||
+           !isfinite(sample->average_ms)||sample->average_ms<0||sample->average_ms>3600000||
+           (!sample->latency_known&&sample->average_ms!=0))return false;
+    }else if(responses||sample->records||sample->cache_known||sample->cache_hits||sample->latency_known||sample->average_ms!=0)return false;
+    if(s->autorate.status>NV_AUTORATE_OBSERVED)return false;
+    for(unsigned dir=0;dir<2;dir++){
+        const uint32_t *r=s->autorate.rate[dir];
+        if(s->autorate.status==NV_AUTORATE_OBSERVED){
+            if(!r[0]||r[0]>r[1]||r[1]>r[2]||r[2]>1000000000u)return false;
+        }else if(r[0]||r[1]||r[2])return false;
+    }
+    const struct nv_autorate_log *l=&s->autorate_log;
+    if(l->status>NV_AL_OBSERVED||l->age_s>120)return false;
+    for(unsigned d=0;d<2;d++){
+        if(l->status==NV_AL_OBSERVED){
+            if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!l->shaper[d]||l->shaper[d]>1000000000u||l->achieved[d]>1000000000u||l->delay_count[d]>1000000u||l->delta_us[d]<-200000000||l->delta_us[d]>200000000)return false;
+        }else if(l->age_s||l->shaper[d]||l->achieved[d]||l->delay_count[d]||l->delta_us[d])return false;
+    }
+    const struct nv_autorate_changes *ch=&s->autorate_changes;
+    if(ch->status>NV_AL_OBSERVED||ch->age_s>120)return false;
+    if(ch->status==NV_AL_OBSERVED){
+        if(s->flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_RUNNING||!ch->count||ch->count>NV_AUTORATE_TAIL_LIMIT/7||!ch->last_rate_kbps||ch->last_rate_kbps>1000000000u)return false;
+    }else if(ch->count||ch->age_s||ch->last_rate_kbps)return false;
     static const char *const nft[]={"nft_unavailable","nft_table_present","nft_query_unknown","nft_table_absent"};
     static const char *const adblock[]={"procd_status_unavailable","procd_status_success","procd_status_stopped","procd_status_failed","procd_status_transition"};
-    bool known=s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED;
+    bool known=(s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED)||s->autorate.status==NV_AUTORATE_OBSERVED;
     for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
         if(s->flag[i]>NV_SERVICE_RUNNING)return false;
         if(s->flag[i]>=NV_SERVICE_STOPPED)known=true;
@@ -730,12 +763,71 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
     str(&b,checks,"firewall",nft[s->firewall]);str(&b,checks,"adblock-fast",adblock[s->adblock]);
     field(&b,d,"services",v,true);field(&b,d,"service_checks",checks,true);
     num(&b,d,"source_uptime_s",true,(double)s->source_ms/1000);
+    if(s->autorate.status!=NV_AUTORATE_UNREPORTED){
+        static const char *const states[]={"unreported","unavailable","unsupported","observed"};
+        J *a=object(&b);str(&b,a,"status",states[s->autorate.status]);
+        if(s->autorate.status==NV_AUTORATE_OBSERVED){
+            for(unsigned dir=0;dir<2;dir++){
+                J *r=object(&b);integer(&b,r,"min_kbps",true,s->autorate.rate[dir][0]);
+                integer(&b,r,"base_kbps",true,s->autorate.rate[dir][1]);integer(&b,r,"max_kbps",true,s->autorate.rate[dir][2]);
+                field(&b,a,dir?"upload":"download",r,true);
+            }
+        }
+        field(&b,d,"cake_autorate_config",a,true);
+    }
+    if(l->status!=NV_AL_UNREPORTED){
+        static const char *const states[]={"unreported","unavailable","no_recent_record","stale","observed"};
+        J *a=object(&b);str(&b,a,"status",states[l->status]);
+        if(l->status==NV_AL_OBSERVED){
+            integer(&b,a,"record_age_s",true,l->age_s);
+            for(unsigned dir=0;dir<2;dir++){
+                J *r=object(&b);
+                integer(&b,r,"achieved_kbps",true,l->achieved[dir]);
+                integer(&b,r,"controller_rate_kbps",true,l->shaper[dir]);
+                integer(&b,r,"delay_count",true,l->delay_count[dir]);
+                field(&b,r,"average_owd_delta_us",json_object_new_int64(l->delta_us[dir]),true);
+                field(&b,a,dir?"upload":"download",r,true);
+            }
+        }
+        field(&b,d,"cake_autorate_summary",a,true);
+    }
+    if(ch->status!=NV_AL_UNREPORTED){
+        static const char *const states[]={"unreported","unavailable","no_recent_record","stale","observed"};
+        J *a=object(&b);str(&b,a,"status",states[ch->status]);
+        if(ch->status==NV_AL_OBSERVED){
+            integer(&b,a,"record_age_s",true,ch->age_s);
+            integer(&b,a,"tail_attempts",true,ch->count);
+            integer(&b,a,"last_requested_kbps",true,ch->last_rate_kbps);
+        }
+        field(&b,d,"cake_autorate_changes",a,true);
+    }
     if(s->dns.source_ms){
         static const char *const status[]={"disabled","invalid_configuration","query_failed","invalid_response","observed","authentication_required"};
         const struct nv_adguard *a=&s->dns;J *dns=object(&b);str(&b,dns,"status",status[a->status]);
         if(a->status==NV_AG_OBSERVED){
             integer(&b,dns,"queries",true,a->queries);integer(&b,dns,"blocked_filtering",true,a->blocked);
             integer(&b,dns,"requested_window_s",true,3600);
+            if(a->protection_present){
+                static const char *const keys[]={"safe_browsing","safe_search","parental"};
+                J *p=object(&b);
+                for(unsigned i=0;i<3;i++)if(a->protection_present&(1u<<i))integer(&b,p,keys[i],true,a->protection[i]);
+                field(&b,dns,"protection",p,true);
+            }
+            if(a->query_log!=NV_AG_LOG_UNREPORTED)field(&b,dns,"query_log_enabled",
+                a->query_log==NV_AG_LOG_UNKNOWN?NULL:json_object_new_boolean(a->query_log==NV_AG_LOG_ENABLED),a->query_log!=NV_AG_LOG_UNKNOWN);
+
+            if(sample->status!=NV_AG_SAMPLE_UNREPORTED){
+                J *q=object(&b);str(&b,q,"status",sample->status==NV_AG_SAMPLE_OBSERVED?"observed":"unavailable");
+                if(sample->status==NV_AG_SAMPLE_OBSERVED){
+                    static const char *const names[]={"noerror","nxdomain","servfail","refused","other","unknown"};
+                    J *r=object(&b);for(unsigned k=0;k<6;k++)integer(&b,r,names[k],true,sample->response[k]);
+                    field(&b,q,"responses",r,true);
+                    integer(&b,q,"records",true,sample->records);integer(&b,q,"cache_known",true,sample->cache_known);
+                    integer(&b,q,"cache_hits",true,sample->cache_hits);integer(&b,q,"latency_known",true,sample->latency_known);
+                    if(sample->latency_known)num(&b,q,"average_processing_ms",true,sample->average_ms);
+                }
+                field(&b,dns,"query_log_sample",q,true);
+            }
             if(a->queries){
                 num(&b,dns,"blocked_pct",true,100.0*(double)a->blocked/(double)a->queries);
                 if(a->average_valid)num(&b,dns,"average_processing_ms",true,a->average_ms);

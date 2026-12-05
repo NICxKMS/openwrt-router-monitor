@@ -57,6 +57,9 @@ static int service_handler(struct ubus_context *ctx,struct ubus_object *obj,stru
     blobmsg_add_u32(&b,"pid",42);blobmsg_add_u8(&b,"running",1);
     blobmsg_add_string(&b,"command","nxd_private_fixture_must_not_escape");
     blobmsg_close_table(&b,instance);blobmsg_close_table(&b,instances);blobmsg_close_table(&b,service);
+    service=blobmsg_open_table(&b,"cake-autorate");instances=blobmsg_open_table(&b,"instances");instance=blobmsg_open_table(&b,"primary");
+    blobmsg_add_u8(&b,"running",1);
+    blobmsg_close_table(&b,instance);blobmsg_close_table(&b,instances);blobmsg_close_table(&b,service);
     void *ad=blobmsg_open_table(&b,"adblock-fast"),*data=blobmsg_open_table(&b,"data");
     blobmsg_add_string(&b,"status","statusStarting");blobmsg_close_table(&b,data);blobmsg_close_table(&b,ad);
     ubus_send_reply(ctx,req,b.head);blob_buf_free(&b);return 0;
@@ -176,8 +179,8 @@ int main(int argc,char **argv){
     puts("PASS private netifd routing dump, default candidates and standard link errors");
     struct nv_services svc;
     assert(nv_capture_services(argv[2],net,&svc)&&svc.query_ok&&svc.flag[0]==NV_SERVICE_RUNNING&&svc.flag[1]==NV_SERVICE_STOPPED);
-    assert(svc.flag[2]==NV_SERVICE_MISSING&&svc.adblock==NV_ADBLOCK_TRANSITION&&svc.flag[10]==NV_SERVICE_UNKNOWN);
-    assert(nv_capture_services("/no-fixture-service-bus",net,&svc)&&!svc.query_ok&&svc.flag[0]==NV_SERVICE_UNKNOWN&&svc.flag[1]==NV_SERVICE_UNKNOWN);
+    assert(svc.flag[2]==NV_SERVICE_MISSING&&svc.adblock==NV_ADBLOCK_TRANSITION&&svc.flag[10]==NV_SERVICE_UNKNOWN&&svc.flag[NV_SERVICE_CAKE_AUTORATE]==NV_SERVICE_RUNNING);
+    assert(nv_capture_services("/no-fixture-service-bus",net,&svc)&&!svc.query_ok&&svc.flag[0]==NV_SERVICE_UNKNOWN&&svc.flag[1]==NV_SERVICE_UNKNOWN&&svc.flag[NV_SERVICE_CAKE_AUTORATE]==NV_SERVICE_UNKNOWN);
     puts("PASS native private procd service states, missing/stopped/unknown and transition");
     // Disposable local bus fixture: a listening socket whose test peer
     // deliberately supplies no response. No running router bus is touched.

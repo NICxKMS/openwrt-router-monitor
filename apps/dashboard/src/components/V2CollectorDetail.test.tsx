@@ -243,3 +243,26 @@ it('shows captured probe outcomes without treating unavailable tests as unreacha
  const outcomes=screen.getByLabelText('Reported probe outcomes');
  for(const text of ['Target not reached','Test unavailable','Reached target','Not reported'])expect(within(outcomes).getAllByText(text).length).toBeGreaterThan(0);
 });
+
+it('shows autorate file limits separately from running service and absent DNS aggregates',()=>{
+ const rate={min_kbps:10000,base_kbps:25000,max_kbps:95000};
+ render(<V2CollectorDetail productMode stream="services" detail={{services:{adguardhome:true,'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_config:{status:'observed',download:rate,upload:rate},adguard_stats:{status:'authentication_required'}}}/>);
+ expect(screen.getByRole('table',{name:'Configured autorate rate limits (kbit/s)'})).toBeTruthy();
+ expect(screen.getByText(/not the effective running settings/)).toBeTruthy();
+ expect(screen.getByText(/Local API authentication required/)).toBeTruthy();
+});
+
+it('renders opt-in controller and DNS log aggregates with evidence boundaries',()=>{
+ const direction={achieved_kbps:0,controller_rate_kbps:25000,delay_count:0,average_owd_delta_us:-100};
+ const sample={status:'observed',records:1,responses:{noerror:1,nxdomain:0,servfail:0,refused:0,other:0,unknown:0},cache_known:0,cache_hits:0,latency_known:1,average_processing_ms:0};
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{services:{adguardhome:true,'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_summary:{status:'observed',record_age_s:2,download:direction,upload:direction},cake_autorate_changes:{status:'observed',record_age_s:1,tail_attempts:2,last_requested_kbps:25000},adguard_stats:{status:'observed',queries:1,blocked_filtering:0,requested_window_s:3600,blocked_pct:0,query_log_enabled:true,query_log_sample:sample}}}/>);
+ expect(screen.getByRole('table',{name:'Latest controller summary (kbit/s and ms)'})).toBeTruthy();
+ expect(screen.getByRole('table',{name:'Recent logged shaping attempts'})).toBeTruthy();
+ expect(screen.getByRole('table',{name:'Aggregate recent query-log sample'})).toBeTruthy();
+ expect(screen.getByText(/attempts are not confirmed changes/)).toBeTruthy();
+ expect(screen.getByText(/Samples may overlap; do not sum/)).toBeTruthy();
+ expect(within(screen.getByRole('row',{name:/Cache hits \(known records\)/})).getByText('Not reported')).toBeTruthy();
+ rerender(<V2CollectorDetail productMode stream="services" detail={{services:{'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_summary:{status:'stale'},cake_autorate_changes:{status:'no_recent_record'}}}/>);
+ expect(screen.getByText(/Controller summary is stale/)).toBeTruthy();
+ expect(screen.getByText(/No recent shaping attempt record/)).toBeTruthy();
+});

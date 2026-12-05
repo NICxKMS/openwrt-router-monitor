@@ -104,16 +104,25 @@ int main(int argc,char **argv){
         if(sys>=0)close(sys);
         return ok&&reply(&r,sizeof r)?0:1;
     }
-    if((argc==4||argc==7)&&!strcmp(argv[1],"services")){
+    if((argc==4||argc==7||argc==8||argc==9||argc==10)&&!strcmp(argv[1],"services")){
         struct nv_services s={0};
 #ifndef NV_CAPTURE_NO_UBUS
         int init=directory(argv[3]);
         bool ok=nv_capture_services(argv[2],init,&s);
         if(init>=0)close(init);
-        if(ok&&argc==7){
+        if(argc>=9&&strcmp(argv[8],"0")&&strcmp(argv[8],"1"))return 2;
+        if(argc>=9&&!strcmp(argv[8],"1")){
+            if(ok&&s.flag[NV_SERVICE_CAKE_AUTORATE]!=NV_SERVICE_MISSING){
+                nv_autorate_capture(&s.autorate);
+                if(s.flag[NV_SERVICE_CAKE_AUTORATE]==NV_SERVICE_RUNNING)nv_autorate_log_capture(&s.autorate_log,&s.autorate_changes);
+                else s.autorate_log.status=s.autorate_changes.status=NV_AL_UNAVAILABLE;
+            }
+        }else s.flag[NV_SERVICE_CAKE_AUTORATE]=NV_SERVICE_MISSING;
+        if(argc==10&&strcmp(argv[9],"0")&&strcmp(argv[9],"1"))return 2;
+        if(ok&&argc>=7){
             char *end=NULL;errno=0;unsigned long port=strtoul(argv[5],&end,10);
             if((strcmp(argv[4],"0")&&strcmp(argv[4],"1"))||errno||!end||*end||port>UINT32_MAX)return 2;
-            ok=nv_adguard_capture(!strcmp(argv[4],"1"),(unsigned)port,argv[6],&s.dns)&&nv_boot_ms(&s.completed_ms);
+            ok=nv_adguard_capture_extended(!strcmp(argv[4],"1"),argc==10&&!strcmp(argv[9],"1"),(unsigned)port,argc>=8?argv[7]:"127.0.0.1",argv[6],&s.dns)&&nv_boot_ms(&s.completed_ms);
         }
 #else
         bool ok=nv_boot_ms(&s.source_ms);
