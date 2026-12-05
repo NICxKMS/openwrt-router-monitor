@@ -93,3 +93,10 @@
 .ui04-auth .stack .action-fieldset > .button { width:100%; align-self:stretch; justify-content:space-between; }
 .ui04-auth .ui04-auth-footer { display:flex; flex-direction:row; justify-content:flex-start; align-items:center; gap:8px; }
 .ui04-auth .ui04-auth-footer > svg { flex-shrink:0; }
+
+.ui04-auth .input:focus-visible,.ui04-auth .password-toggle:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.ui04-auth .action-status { scroll-margin-block:16px; }
+@media(max-height:600px) {
+  .ui04-auth.auth-wrap { align-items:start; }
+  .ui04-auth-inner { gap:20px; }
+}

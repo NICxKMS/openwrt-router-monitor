@@ -3,7 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import { ArrowRight, ShieldCheck, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { configured, db } from './lib/client';
 import { Input, Notice } from './components/ui/primitives';
-import { ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
+import { ActionFeedback, ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
 import { assertResult, withTimeout } from './lib/async';
 import { Brand } from './components/Brand';
 import { PageBoundary } from './components/PageBoundary';
@@ -115,6 +115,7 @@ function Login({ initialError }: { initialError: string }) {
         <ActionForm
           className="stack"
           actionKey="auth-login"
+          feedback="inline"
           onDismissRef={dismissLogin}
           pending="Signing in securely…"
           success="Signed in. Your router workspace is ready."
@@ -147,6 +148,7 @@ function Login({ initialError }: { initialError: string }) {
               {initialError}
             </p>
           )}
+          <ActionFeedback />
           <ActionSubmit variant="default" pendingLabel="Signing in…">
             Sign in securely <ArrowRight size={18} aria-hidden="true" />
           </ActionSubmit>
