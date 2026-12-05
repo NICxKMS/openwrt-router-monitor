@@ -114,3 +114,5 @@
   .ui04-search-export { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
   .ui04-search-export .button { justify-content:flex-start; min-width:0; white-space:normal; }
 }
+
+.ui04-inline-error { color:var(--red); font-weight:550; overflow-wrap:anywhere; }
