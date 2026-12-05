@@ -57,7 +57,7 @@ function PeriodEvidence({compact,children}:{compact:boolean;children:ReactNode})
 }
 function Usage({value}:{value:Totals}){
  return <>
-  <div className="billing-total"><span className="analytics-kicker">Recorded total</span><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
+  <div className="billing-total"><span className="analytics-kicker">Recorded total</span><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter). Missing observations may understate usage.</span></div>
   <div className="billing-breakdown analytics-direction-split">
    <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong><span className="small muted">{value.rx_bytes_exact===null?'Exact bytes unknown':value.rx_bytes_exact+' B (exact)'}</span></div>
    <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong><span className="small muted">{value.tx_bytes_exact===null?'Exact bytes unknown':value.tx_bytes_exact+' B (exact)'}</span></div>
@@ -184,38 +184,40 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
    <Button type="submit" disabled={saving||!Number.isInteger(edit.day)||edit.day<1||edit.day>31||!edit.zone.trim()}>Save billing settings</Button>
    <Button type="button" disabled={saving} onClick={()=>setEdit(null)}>Cancel</Button>
   </form>;
- const scopeNote=<p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. They are separate views of potentially overlapping bytes; never add them to the combined total. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>;
- const controls=<section className={periodDaily?"product-usage-filters":"stack"} aria-label="Billing period and ledger controls">
+ const scopeNote=<p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>;
+ const controls=<section className="analytics-billing-controls" aria-label="Billing period and ledger controls">
   <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period">
    <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
    <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
   </div>
   <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>{scope}</option>}</select></label></div>
-  <Button aria-expanded={catalogOpen} disabled={saving||!!edit} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
+  <div className="analytics-ledger-actions"><Button aria-expanded={catalogOpen} disabled={saving||!!edit} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
+  <details className="product-scope-help"><summary>How traffic scopes are counted</summary>{scopeNote}</details></div>
+  <p className="small muted analytics-ledger-note">Uplink ledgers may overlap; never add them to the combined total.</p>
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
-  {periodDaily?<details className="product-scope-help"><summary>How traffic scopes are counted</summary>{scopeNote}</details>:scopeNote}
  </section>;
  return <Card anchor="Billing cycle" title={initialDaily?'Daily internet usage':'Monthly internet usage'} className={"billing-card analytics-billing"+(periodDaily?" product-billing-card":"")} description={periodDaily?undefined:"Track recorded internet consumption by calendar month or your ISP billing cycle."}>
-  {(!periodDaily||initialDaily)&&controls}
+  {controls}
   {incident&&<section className="notice" aria-label="Original incident billing context"><p>Original incident scope: <code>{incident.scope}</code> · Policy revision {incident.revision} · {incident.start} → {incident.end} (UTC). Showing retained usage only if the cycle matches; not a reconstruction of the alert's original evidence.</p><Button onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Open current billing period</Button></section>}
   <QueryState {...query}>
    {summary&&<>
-    <p className="monitor-billing-date analytics-range">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
-     <strong>V1 to V2 cutover context</strong>
-     <p>Verified archive frozen at <code>{archiveFrozenAt}</code> (UTC). {freezeRelationText[freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at)]}</p>
-     <p>The selected ledger below contains only V2 exactly attributed observations. Original V1 rows are available separately in the open archive. Clock-uncertain bytes are retained separately, not allocated to this period. The first trusted V2 interval and any gap at cutover are not reported by these reads; no combined historical total or gap size can be inferred.</p>
-    </section>}
-    {periodDaily&&!initialDaily&&<div className="product-usage-leading"><p className="small muted">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p><Usage value={summary.current}/><p className="small muted">Recorded traffic only. Gaps or uncertain observations may understate usage.</p></div>}
+    <div className="analytics-period-context"><p className="monitor-billing-date analytics-range">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>
     <div className="analytics-toolbar" role="group" aria-label="Period navigation">
      <Button disabled={saving||!!edit} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
      <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setIncident(undefined);setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
      <Button disabled={saving||!!edit||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Current period</Button>
     </div>
+    </div>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
+     <strong>V1 to V2 cutover context</strong>
+     <p>Verified archive frozen at <code>{archiveFrozenAt}</code> (UTC). {freezeRelationText[freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at)]}</p>
+     <p>The selected ledger below contains only V2 exactly attributed observations. Original V1 rows are available separately in the open archive. Clock-uncertain bytes are retained separately, not allocated to this period. The first trusted V2 interval and any gap at cutover are not reported by these reads; no combined historical total or gap size can be inferred.</p>
+    </section>}
+    {periodDaily&&!initialDaily&&<div className="product-usage-leading"><p className="small muted">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p><Usage value={summary.current}/></div>}
     {initialDaily&&periodDaily&&dailyPanel}
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
    </>}
   </QueryState>
-  {periodDaily&&<>{!initialDaily&&controls}{editControl}{editor}</>}
+  {periodDaily&&<>{editControl}{editor}</>}
   {!query.loading&&!query.error&&summary&&<>
     {initialDaily&&!periodDaily&&dailyPanel}
     <PeriodEvidence compact={initialDaily&&periodDaily}>

@@ -248,12 +248,12 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   </div>
   {!events&&richMetrics[stream]&&<p className="small muted">{richMetrics[stream].description} Raw details remain available on demand. Summaries begin when aggregation was enabled. Counts describe accepted observations, not scheduled slots.</p>}
   {!events&&!chartStreams.has(stream)&&<p className="small muted">This collector retains full observations only; older summaries are not yet available for this family.</p>}
-  <div className="monitor-range-presets" role="group" aria-label="Quick history ranges">{[['1','1h','Last hour'],['24','24h','Last 24 hours'],['72','3d','Last 3 days'],...(events||chartStreams.has(stream)?[['168','7d','Last 7 days']]:[]),...(!events&&chartStreams.has(stream)?[['720','30d','Last 30 days']]:[])].map(([value,label,description])=><Button key={value} aria-label={label+' — '+description} aria-pressed={rangeMode===value} onClick={()=>{if(rangeMode!==value)chooseRange(value);}}>{label}</Button>)}</div>
+  <div className="analytics-history-context"><div className="monitor-range-presets" role="group" aria-label="Quick history ranges">{[['1','1h','Last hour'],['24','24h','Last 24 hours'],['72','3d','Last 3 days'],...(events||chartStreams.has(stream)?[['168','7d','Last 7 days']]:[]),...(!events&&chartStreams.has(stream)?[['720','30d','Last 30 days']]:[])].map(([value,label,description])=><Button key={value} aria-label={label+' — '+description} aria-pressed={rangeMode===value} onClick={()=>{if(rangeMode!==value)chooseRange(value);}}>{label}</Button>)}</div>
   <label>History period <select aria-label="History period" value={rangeMode} onChange={e=>chooseRange(e.target.value)}>
    <option value="window">Navigate resolution windows</option><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="72">Last 3 days</option>
    {(events||chartStreams.has(stream))&&<option value="168">Last 7 days</option>}
    {!events&&chartStreams.has(stream)&&<><option value="720">Last 30 days</option><option value="2160">Last 90 days</option><option value="8760">Last 365 days</option></>}
-   <option value="custom">Custom UTC range</option></select></label>
+   <option value="custom">Custom UTC range</option></select></label></div>
   {rangeMode==='custom'&&<form className="monitor-form-row" onSubmit={e=>{e.preventDefault();const from=utcInput(draft.from),to=utcInput(draft.to);if(!from||!to){setRangeError('Enter valid UTC start and end times.');return;}applyRange({from,to},events||!chartStreams.has(stream)?'raw':choice,'custom');}}>
    <label>Start (UTC) <Input type="datetime-local" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
    <label>End (UTC, exclusive) <Input type="datetime-local" required value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
@@ -263,14 +263,14 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   {requested&&<p className="small muted">{choice==='auto'?'Automatically selected ':'Selected '}{labels[tier].toLowerCase()}. {range.from!==requested.from||range.to!==requested.to?'Rollup bounds expanded to complete UTC calendar buckets.':'Exact requested bounds.'} No overlapping tiers are combined.</p>}
   {past&&<p className="small muted">Past range snapshot: automatic history reads are paused. Use Refresh or return to this tab to recheck retention, deletion and access. Displayed rows are not guaranteed to still be retained.</p>}
   <div className="analytics-range"><span className="analytics-kicker">Loaded time window</span><p>{when(range.from)} → {when(range.to)} (end exclusive)</p></div>
-  {onBookmark&&<div><Button onClick={()=>{
+  <div className="analytics-history-actions">{onBookmark&&<div><Button onClick={()=>{
    const selected=requested??range,now=new Date(),to=new Date(Math.min(Date.parse(selected.to),+now)).toISOString();
    const view:ViewIntent={page:events?'Logs':'History',stream,range:{from:selected.from,to},tier,...(!events&&chartMetric!=='primary'?{chartMetric}:{})};
    const parsed=parseViewHash(viewHash(view),now);
    if(!parsed.range){setBookmarkStatus('This range cannot be bookmarked. Choose a supported completed time window.');return;}
    onBookmark(parsed);setBookmarkStatus('Address bar updated with the fixed UTC range and selected resolution. The loaded page is unchanged.');
   }}>Bookmark this history range</Button>{bookmarkStatus&&<p role="status">{bookmarkStatus}</p>}</div>}
-  <div className="analytics-toolbar" role="group" aria-label="History range"><Button disabled={!!explicit||rangeMode==='custom'} onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={!!explicit||rangeMode==='custom'||offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div>
+  <div className="analytics-toolbar" role="group" aria-label="History range"><Button disabled={!!explicit||rangeMode==='custom'} onClick={()=>{setOffset(v=>v-1);reset();}}>Earlier</Button><Button disabled={!!explicit||rangeMode==='custom'||offset>=0} onClick={()=>{setOffset(v=>v+1);reset();}}>Later</Button><Button onClick={current}>Current window / refresh</Button></div></div>
   {events&&<Button aria-pressed={searchMode} onClick={()=>{setSearchMode(v=>!v);reset();}}>{searchMode?'Browse event pages':'Search retained range'}</Button>}
   {events&&searchMode?<Suspense fallback={<p role="status">Loading search…</p>}><V2LogSearch key={scope} id={id} stream={stream} range={range}/></Suspense>:<QueryState {...query} loading={query.loading||invalid&&!query.refreshError&&!query.error} error={query.error||query.refreshError} refreshError={undefined}>{result?.reset_required?<p role="alert">Retention changed. <Button onClick={()=>{cache.clear();reset();}}>Restart history page</Button></p>:<>
    {result?.range_truncated&&<p className="notice warn">Earlier buckets are outside this tier's retention horizon. Select a coarser tier.</p>}
