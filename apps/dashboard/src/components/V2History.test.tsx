@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {mergeHistory,historyScalar,observedSpacing,stepViewport} from './V2History';
+import {mergeHistory,historyScalar,historyDisplayValue,observedSpacing,stepViewport} from './V2History';
 const base={reset_required:false,revision:'10',retention_epoch:'2',has_more:false};
 const point=(seq:number,at:string)=>({producer_key:'1',seq,effective_at:at,values:{cpu_pct:seq}});
 describe('V2 bounded history deltas',()=>{
@@ -66,4 +66,12 @@ it('bounds local viewport zoom and pan, including edges and reset',()=>{
  for(let i=0;i<30;i++)v=stepViewport(v,'right');
  expect(v.end).toBe(1);
  expect(stepViewport(v,'reset')).toEqual({start:0,end:1});
+});
+
+it('keeps exact traffic literals in chart inspectors even above numeric precision',()=>{
+ const row={bucket:'2026-12-01',rx_bytes:'18446744073709551615',tx_bytes:'0'};
+ expect(historyDisplayValue(row,'traffic','primary')).toBe('18446744073709551615');
+ expect(historyDisplayValue(row,'traffic','secondary')).toBe('0');
+ expect(historyDisplayValue({values:{rx_bytes_delta:'9007199254740993'}},'traffic','primary')).toBe('9007199254740993');
+ expect(historyDisplayValue({bucket:'2026-12-01',tx_bytes:null},'traffic','secondary')).toBe('—');
 });

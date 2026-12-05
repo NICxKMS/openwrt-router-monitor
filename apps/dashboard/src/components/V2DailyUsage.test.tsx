@@ -21,6 +21,8 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  await screen.findByText('18446744073709551615 B');
  const firstDay=screen.getByRole('button',{name:/Download\s*18,44,67,44,073\.71 GB/});
  expect(firstDay).toBeTruthy();
+ expect(firstDay.querySelector('[data-zero=true]')).not.toBeNull();
+ expect(document.querySelector('[data-missing=true]')).not.toBeNull();
  fireEvent.click(firstDay!);
  expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('18,44,67,44,073.71 GB');
  expect(ownerApi).toHaveBeenCalledTimes(1);

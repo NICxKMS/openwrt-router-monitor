@@ -1,3 +1,4 @@
+import './v2-analytics.css';
 import {lazy,Suspense,useState,type ReactNode} from 'react';
 const DailyUsage=lazy(()=>import('./V2DailyUsage'));
 import {monthlyUsageSchema,trafficScopeSchema,billingScopeCatalogSchema,uplinkScopeIdSchema,type TrafficScope,type UsageTotals} from '@nicx/shared/v2/billing';
@@ -33,14 +34,14 @@ function WallCoverage({value}:{value:Totals['wall_coverage']}){
   // Floor instead of rounding up: never turn near-complete into 100%.
   return elapsed===0n?0:Number(BigInt(covered)*10000n/elapsed)/100;
  }
- return <section className="stack" aria-label="Reported wall-time coverage">
+ return <section className="stack analytics-coverage" aria-label="Reported wall-time coverage">
   <strong>Reported wall-time coverage (lower bound)</strong>
   {elapsed===0n?<p>No elapsed time in this period.</p>:<>
    <p className="small muted">Elapsed period: {reportedHours(value.elapsed_ms)}. Future time is excluded.</p>
    {(['rx','tx'] as const).map(direction=>{
     const label=direction==='rx'?'Download':'Upload',known=direction==='rx'?value.rx_observed_wall_ms:value.tx_observed_wall_ms,unknown=direction==='rx'?value.rx_unconfirmed_ms:value.tx_unconfirmed_ms;
     const percent=share(known);
-    return <div className="stack" key={direction}><span>{label}: {percent.toFixed(2)}% of elapsed wall time reported</span>
+    return <div className="analytics-coverage-row" data-direction={direction} key={direction}><span>{label}: {percent.toFixed(2)}% of elapsed wall time reported</span>
      <progress max={100} value={percent} aria-label={label+' reported wall-time coverage'}/>
      <span className="small muted">{reportedHours(known)} recorded · {reportedHours(unknown)} unconfirmed</span>
     </div>;
@@ -56,11 +57,12 @@ function PeriodEvidence({compact,children}:{compact:boolean;children:ReactNode})
 }
 function Usage({value}:{value:Totals}){
  return <>
-  <div className="billing-total"><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
-  <div className="billing-breakdown">
+  <div className="billing-total"><span className="analytics-kicker">Recorded total</span><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
+  <div className="billing-breakdown analytics-direction-split">
    <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong><span className="small muted">{value.rx_bytes_exact===null?'Exact bytes unknown':value.rx_bytes_exact+' B (exact)'}</span></div>
    <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong><span className="small muted">{value.tx_bytes_exact===null?'Exact bytes unknown':value.tx_bytes_exact+' B (exact)'}</span></div>
   </div>
+  <CoverageBrief value={value}/>
  </>;
 }
 function UsageCoverage({value}:{value:Totals}){
@@ -74,13 +76,33 @@ function UsageCoverage({value}:{value:Totals}){
   {(value.rx_possible_additional!==null||value.tx_possible_additional!==null)&&<p className="notice warn">Possible additional boundary usage: download {exactDescription(value.rx_possible_additional)}, upload {exactDescription(value.tx_possible_additional)}. Exact attribution is unavailable.</p>}
  </>;
 }
+// BigInt arithmetic preserves proportions of byte strings above MAX_SAFE_INTEGER.
+// Unknown directions never become a zero or a combined total.
+export function periodWidths(rx:string|null,tx:string|null,max:bigint){
+ if(rx===null||tx===null||max<=0n)return null;
+ return [Number(BigInt(rx)*10000n/max)/100,Number(BigInt(tx)*10000n/max)/100] as const;
+}
+function CoverageBrief({value,compact=false}:{value:Totals;compact?:boolean}){
+ const c=value.wall_coverage;
+ if(!c)return <p className="small muted">Reported elapsed-time coverage unavailable.</p>;
+ const elapsed=BigInt(c.elapsed_ms);
+ if(elapsed===0n)return <p className="small muted">Coverage not applicable: period has not elapsed.</p>;
+ const share=(known:string)=>{const n=BigInt(known)*10000n/elapsed;return String(n/100n)+'.'+String(n%100n).padStart(2,'0')+'%';};
+ return <div className={"analytics-coverage-brief"+(compact?" analytics-coverage-compact":"")}><span className="analytics-kicker">Reported wall-time coverage · lower bound</span><span>Download <strong>{share(c.rx_observed_wall_ms)}</strong> · Upload <strong>{share(c.tx_observed_wall_ms)}</strong></span><span className="small muted">Of {reportedHours(c.elapsed_ms)} elapsed. Not verified uptime or complete ISP accounting.{c.retention_limited?' Retention limited.':''}{c.rx_fragment_limit||c.tx_fragment_limit?' Fragmented coverage.':''}</span></div>;
+}
 function PeriodComparison({current,previous}:{current:Totals;previous:Totals}){
- const values=[{name:'Selected period',total:combined(current.rx_bytes_exact,current.tx_bytes_exact)},{name:'Previous period',total:combined(previous.rx_bytes_exact,previous.tx_bytes_exact)}];
+ const values=[{name:'Selected period',usage:current,total:combined(current.rx_bytes_exact,current.tx_bytes_exact)},{name:'Previous period',usage:previous,total:combined(previous.rx_bytes_exact,previous.tx_bytes_exact)}];
  const max=values.reduce((m,v)=>v.total!==null&&BigInt(v.total)>m?BigInt(v.total):m,0n);
- return <section className="monitor-period-comparison" aria-label="Reported usage comparison">
-  <h3>Compare periods</h3>
-  {values.map(v=><div key={v.name} className="monitor-period-row"><span>{v.name}</span><strong>{decimalGB(v.total)}</strong><div aria-hidden="true" className="monitor-period-track" data-missing={v.total===null||undefined}>{v.total!==null&&<span style={{width:(max>0n?Number(BigInt(v.total)*10000n/max)/100:0)+'%'}}/>}</div></div>)}
-  <p className="small muted">Recorded bytes only. Periods may have different elapsed times and missing coverage; this is not a like-for-like growth estimate.</p>
+ return <section className="monitor-period-comparison analytics-period" aria-label="Reported usage comparison">
+  <div className="analytics-heading"><h3>Compare periods</h3><span className="analytics-count">Recorded bytes only</span></div>
+  <div className="analytics-legend analytics-direction-legend"><span>Download</span><span>Upload</span><span className="analytics-zero-key">Zero total</span><span className="analytics-missing-key">Unknown total</span></div>
+  {values.map(v=>{
+   const widths=periodWidths(v.usage.rx_bytes_exact,v.usage.tx_bytes_exact,max);
+   return <div key={v.name} className="monitor-period-row"><span>{v.name}</span><strong>{decimalGB(v.total)}</strong><div aria-hidden="true" className="monitor-period-track" data-missing={v.total===null||undefined} data-zero={v.total==='0'||undefined}>{widths?.map((width,i)=><span key={i} data-direction={i===0?'rx':'tx'} style={{width:width+'%'}}/>)}</div>
+   <div className="analytics-period-detail"><span>Download {decimalGB(v.usage.rx_bytes_exact)}</span><span>Upload {decimalGB(v.usage.tx_bytes_exact)}</span></div>
+   <CoverageBrief value={v.usage} compact/></div>;
+  })}
+  <p className="small muted">Common byte scale, with direction shown only when both directions are known. Periods may have different elapsed times and missing coverage; this is not a like-for-like growth estimate.</p>
  </section>;
 }
 function initialMode(device:string):Mode{
@@ -173,32 +195,31 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
   {periodDaily?<details className="product-scope-help"><summary>How traffic scopes are counted</summary>{scopeNote}</details>:scopeNote}
  </section>;
- return <Card anchor="Billing cycle" title={initialDaily?'Daily internet usage':'Monthly internet usage'} className={"billing-card"+(periodDaily?" product-billing-card":"")} description={periodDaily?undefined:"Track recorded internet consumption by calendar month or your ISP billing cycle."}>
-  {!periodDaily&&controls}
+ return <Card anchor="Billing cycle" title={initialDaily?'Daily internet usage':'Monthly internet usage'} className={"billing-card analytics-billing"+(periodDaily?" product-billing-card":"")} description={periodDaily?undefined:"Track recorded internet consumption by calendar month or your ISP billing cycle."}>
+  {(!periodDaily||initialDaily)&&controls}
   {incident&&<section className="notice" aria-label="Original incident billing context"><p>Original incident scope: <code>{incident.scope}</code> · Policy revision {incident.revision} · {incident.start} → {incident.end} (UTC). Showing retained usage only if the cycle matches; not a reconstruction of the alert's original evidence.</p><Button onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Open current billing period</Button></section>}
   <QueryState {...query}>
    {summary&&<>
-    {periodDaily&&!initialDaily&&<div className="product-usage-leading"><p className="small muted">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p><Usage value={summary.current}/><p className="small muted">Recorded traffic only. Gaps or uncertain observations may understate usage.</p></div>}
-    <p className="monitor-billing-date">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
+    <p className="monitor-billing-date analytics-range">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
      <strong>V1 to V2 cutover context</strong>
      <p>Verified archive frozen at <code>{archiveFrozenAt}</code> (UTC). {freezeRelationText[freezeRelation(archiveFrozenAt,summary.start_at,summary.end_at)]}</p>
      <p>The selected ledger below contains only V2 exactly attributed observations. Original V1 rows are available separately in the open archive. Clock-uncertain bytes are retained separately, not allocated to this period. The first trusted V2 interval and any gap at cutover are not reported by these reads; no combined historical total or gap size can be inferred.</p>
     </section>}
-    {initialDaily&&periodDaily&&dailyPanel}
-    <div role="group" aria-label="Period navigation">
+    {periodDaily&&!initialDaily&&<div className="product-usage-leading"><p className="small muted">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p><Usage value={summary.current}/><p className="small muted">Recorded traffic only. Gaps or uncertain observations may understate usage.</p></div>}
+    <div className="analytics-toolbar" role="group" aria-label="Period navigation">
      <Button disabled={saving||!!edit} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous period</Button>
      <Button disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setIncident(undefined);setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next period</Button>
      <Button disabled={saving||!!edit||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Current period</Button>
     </div>
+    {initialDaily&&periodDaily&&dailyPanel}
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
    </>}
   </QueryState>
-  {periodDaily&&<>{controls}{editControl}{editor}</>}
+  {periodDaily&&<>{!initialDaily&&controls}{editControl}{editor}</>}
   {!query.loading&&!query.error&&summary&&<>
     {initialDaily&&!periodDaily&&dailyPanel}
     <PeriodEvidence compact={initialDaily&&periodDaily}>
     {(!periodDaily||initialDaily)&&<Usage value={summary.current}/>}
-    {periodDaily&&summary.current.wall_coverage&&<div className="product-usage-coverage"><strong>Recorded elapsed-time coverage</strong><span>Download {reportedHours(summary.current.wall_coverage.rx_observed_wall_ms)} · Upload {reportedHours(summary.current.wall_coverage.tx_observed_wall_ms)} of {reportedHours(summary.current.wall_coverage.elapsed_ms)} elapsed</span><p className="small muted">Coverage is a lower bound. See measurement evidence below for uncertain time and retention gaps.</p></div>}
     {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<section className="product-quota"><div className="product-incident-head"><h3>ISP quota: {summary.quota_gb.toLocaleString()} GB</h3>{quota&&<strong>{quota.percent.toLocaleString(undefined,{maximumFractionDigits:2})}% recorded</strong>}</div>{quota?<><progress max={100} value={Math.min(100,quota.percent)} aria-label="Known usage as a share of quota"/><p>{quota.reached?'Recorded bytes meet or exceed the configured quota.':decimalGB(quota.remaining)+' difference between quota and recorded bytes'}</p><p className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage. This difference is not guaranteed remaining allowance.</p></>:<p>Not enough attributed data to estimate quota usage.</p>}</section>}
     <PeriodComparison current={summary.current} previous={summary.previous}/>
     <p className="small muted">Previous period: {summary.previous_start_date} → {summary.start_date} (end exclusive).</p>
