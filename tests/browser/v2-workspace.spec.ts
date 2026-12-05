@@ -20,13 +20,30 @@ async function auditTheme(page:Page,name:string){
  const tiny=await page.locator(['button:not(:disabled)','select:not(:disabled)','input:not(:disabled):not([type=hidden])','textarea:not(:disabled)','summary'].map(selector=>scope+' '+selector).join(',')).evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
  expect.soft(tiny,name+' undersized targets').toEqual([]);
 }
+// Secondary workspace actions now live behind a native disclosure. Keep all
+// interactions as real clicks and restore the closed state for visual evidence.
+async function setPreferences(page:Page,open:boolean){
+ const details=page.locator('details.ops-preferences');
+ await expect(details).toHaveCount(1);
+ if((await details.getAttribute('open')!==null)!==open){
+  await details.locator(':scope > summary').click();
+  await expect(details).toHaveJSProperty('open',open);
+ }
+}
+async function switchTheme(page:Page,theme:'light'|'dark'){
+ await setPreferences(page,true);
+ await page.getByRole('button',{name:'Switch to '+theme+' theme'}).click();
+ await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+ await setPreferences(page,false);
+}
 async function audit(page:Page,name:string){
+ await setPreferences(page,false);
  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
  await auditTheme(page,name+' (dark)');
- await page.getByRole('button',{name:'Switch to light theme'}).click();
+ await switchTheme(page,'light');
  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
  await auditTheme(page,name+' (light)');
- await page.getByRole('button',{name:'Switch to dark theme'}).click();
+ await switchTheme(page,'dark');
  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
 }
 
@@ -71,12 +88,12 @@ async function openLegacyView(page:Page,section:string){
 }
 
 test('V2 owner workspace keeps data and controls separate from V1',async({page})=>{
- test.setTimeout(180000);
+ test.setTimeout(process.env.NICX_VIEWPORT_SCREENSHOTS==='1'?300000:180000);
  const owner='00000000-0000-4000-8000-000000000001',device='10000000-0000-4000-8000-000000000001',diag='20000000-0000-4000-8000-000000000001';
  const now=new Date().toISOString();
  const diagComplete='20000000-0000-4000-8000-000000000002',diagPackages='20000000-0000-4000-8000-000000000003';
  const packageSnapshot={status:'observed_partial',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'},{name:'busybox',version:'1:1.37.0-r2'}],total_rows:3};
- let packageResultReads=0;let productFixture=false;
+ let packageResultReads=0;let productFixture=false,realisticHome=false;
  const bootA='30000000-0000-4000-8000-000000000001',bootB='40000000-0000-4000-8000-000000000002';
  const producerA='9007199254740993',producerB='9007199254740994';
  let erased=false,eraseAttempts:unknown[]=[];
@@ -168,6 +185,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
     connectivity:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:3,clock_quality:2,values:null},
     temperature:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:5,clock_quality:2,values:null},
     agent_health:{revision:'2',producer_key:producerB,source_ms:10000,effective_at:now,status:2,clock_quality:1,values:null,selective:{queue_record_count:3,queue_oldest_age_ms:123000,queue_allocated_kb:64,adaptive_active:true,local_loss_count:0,skipped_slots:null,server_rejected_count:0}}}},cadence:{revision:1,streams:{cpu:{publish_ms:60000,sample_ms:10000,points:6},memory:{publish_ms:60000,sample_ms:10000,points:0},traffic:{publish_ms:60000,sample_ms:10000,points:6},pressure:{publish_ms:120000,sample_ms:60000,points:0},wifi:{publish_ms:300000,sample_ms:60000,points:0},sqm:{publish_ms:300000,sample_ms:60000,points:0},connectivity:{publish_ms:120000,sample_ms:60000,points:0},temperature:{publish_ms:60000,sample_ms:10000,points:0},filesystem:{publish_ms:300000,sample_ms:60000,points:0},agent_health:{publish_ms:120000,sample_ms:60000,points:2}}},maintenance:{status:'delayed',last_run_at:new Date(Date.parse(now)-360000).toISOString(),gap_started_at:null,gap_detected_at:null}};
+    if(realisticHome){
+     const summary=(data as any).live.summary;
+     Object.assign(summary.traffic,{revision:'3',source_ms:20000,interval_start_ms:10000,values:{rx_bytes_delta:'100000000',tx_bytes_delta:'12500000'}});
+     Object.assign(summary.memory,{status:1,policy_revision:1,values:{mem_total_kb:444272,mem_available_kb:144192}});
+     Object.assign(summary.temperature,{status:1,values:{temp_c:54}});
+    }
     if(productFixture){
      const live=(data as any).live,base=live.summary.cpu;
      Object.assign(live.summary,{wifi:{...base,values:null},process_memory:{...base,values:null},process_cpu:{...base,values:null},hardware:{...base,values:null},filesystem:{...base,values:null},routing:{...base,values:null},conntrack:{...base,values:null},services:{...base,values:null},cake_tins:{...base,values:null},sqm:{...base,values:null},connectivity:{...base,values:null,selective:{ipv4_reachable:true,ipv4_latency_ms:22}}});
@@ -292,7 +315,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    if(path.includes(otherDevice)){expect(url.searchParams.get('scope')).toBe('combined');expect(url.searchParams.get('reference')).toBeNull();expect(url.searchParams.get('revision')).toBeNull();}
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
    data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
-   if(usageReads===1&&billing){
+   if((usageReads===1||realisticHome)&&billing){
     const local=new Date(Date.parse(now)+19800000),y=local.getUTCFullYear(),m=local.getUTCMonth()-(local.getUTCDate()<8?1:0);
     const day=(offset:number)=>new Date(Date.UTC(y,m+offset,8)).toISOString().slice(0,10);
     data={...data as object,start_date:day(0),end_date:day(1),start_at:day(0)+'T00:00:00+05:30',end_at:day(1)+'T00:00:00+05:30',previous_start_date:day(-1)};
@@ -368,6 +391,33 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('button',{name:'Open incident activity'})).toBeVisible();
  await expect(page.getByRole('region',{name:'CPU collector',exact:true})).toHaveCount(0);
  await audit(page,'Product Home');
+ // Preserve the uint64 boundary fixture above; also render a typical home router
+ // with a realistic 10-second observation. Restore the original data for legacy
+ // exact-counter and accounting assertions.
+ realisticHome=true;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ const measurements=page.getByRole('region',{name:'Current measurements',exact:true});
+ await expect(measurements).toContainText('80 Mbps');
+ await expect(measurements).toContainText('10 Mbps');
+ await expect(measurements).toContainText('54 °C');
+ await expect(measurements).toContainText('140.81 MiB');
+ const firstVital=measurements.locator('.product-vital').first();
+ console.log('Home layout',test.info().project.name,await firstVital.evaluate(el=>({viewport:innerWidth,firstMeasurementY:Math.round(el.getBoundingClientRect().top+scrollY),height:Math.round(el.getBoundingClientRect().height)})));
+ await audit(page,'Product Home realistic');
+ const preferences=page.locator('details.ops-preferences'),summary=preferences.locator(':scope > summary');
+ await expect(preferences).toHaveJSProperty('open',false);
+ await summary.focus();
+ await page.keyboard.press('Enter');
+ await expect(preferences).toHaveJSProperty('open',true);
+ await page.keyboard.press('Tab');
+ await expect(preferences.locator('details.monitor-timezone > summary')).toBeFocused();
+ await auditTheme(page,'Home preferences open (dark)');
+ await page.keyboard.press('Escape');
+ await expect(preferences).toHaveJSProperty('open',false);
+ await expect(summary).toBeFocused();
+
+ realisticHome=false;
+
  await openLegacyView(page,'Overview');
  await page.reload();
 
@@ -427,6 +477,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
 
  // The timezone preference changes rendering only, without another read.
  const beforeZone=paths.length;
+ await setPreferences(page,true);
  await page.locator('summary').filter({hasText:'Display timezone:'}).click();
  await page.getByLabel('Display timezone (IANA)').fill('invalid/zone');
  await page.getByRole('button',{name:'Apply display timezone'}).click();
@@ -438,6 +489,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(paths.length).toBe(beforeZone);
  await page.getByRole('button',{name:'Use reported router timezone'}).click();
  await page.locator('summary').filter({hasText:'Display timezone:'}).click();
+ await setPreferences(page,false);
  await page.getByRole('button',{name:/^View details:/}).first().click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
  await expect(page.getByRole('button',{name:'View CPU history',exact:true})).toBeVisible();
@@ -1033,6 +1085,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect.poll(()=>rotationBodies.length).toBe(1);
  await page.getByRole('button',{name:'Home',exact:true}).click();
  await expect(page.getByRole('alert').filter({hasText:'A credential action is still in progress'})).toBeVisible();
+ await setPreferences(page,true);
  await page.getByRole('button',{name:'Sign out',exact:true}).click();
  expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(true);
  releaseRotation();
@@ -1043,7 +1096,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   expect(dialog.type()).toBe('confirm');await dialog.dismiss();await pending;
  };
  await confirmDismiss(()=>page.getByRole('button',{name:'Home',exact:true}).click());
+ await setPreferences(page,true);
  await confirmDismiss(()=>page.getByRole('button',{name:'Sign out',exact:true}).click());
+ await setPreferences(page,false);
  await confirmDismiss(()=>page.getByRole('button',{name:'Discard unconfirmed attempt'}).click());
  await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
  await expect(page.getByLabel('Replacement device token')).toHaveCount(0);
@@ -1104,6 +1159,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('table',{name:'Probe sample quality'})).toBeVisible();
  await page.getByText('Probe sample counts and capture details',{exact:true}).click();
  await audit(page,'Product Network internet');
+ await setPreferences(page,true);
+ await auditTheme(page,'Network preferences open (dark)');
+ await setPreferences(page,false);
+
  await page.getByRole('button',{name:'Wi-Fi',exact:true}).click();
  await expect(page.getByText(/bounded association snapshot/)).toBeVisible();
  await expect(page.getByRole('region',{name:'Wi-Fi evidence'})).toBeVisible();
@@ -1199,6 +1258,13 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/})).toHaveAttribute('aria-pressed','true');
  await page.getByRole('button',{name:'All reported states',exact:true}).click();
  await audit(page,'Product Reporting evidence');
+ await expect(primary.getByRole('button',{name:'Reporting',exact:true})).toHaveAttribute('aria-current','page');
+ await primary.getByRole('button',{name:'Home',exact:true}).click();
+ await primary.getByRole('button',{name:'Reporting',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Reporting status summary'})).toBeVisible();
+ await expect(primary.getByRole('button',{name:'Reporting',exact:true})).toHaveAttribute('aria-current','page');
+ await expect(primary.locator('[aria-current=page]')).toHaveCount(1);
+
  await primary.getByRole('button',{name:'Explore',exact:true}).click();
  await page.getByRole('button',{name:'Slow internet',exact:true}).click();
  const beforeRangeChange=historyReads;
@@ -1360,6 +1426,10 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:/sign in/i}).click();
  await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
  expect(deviceReads).toBe(1);expect(liveReads).toBe(0);
+ const nav=page.getByRole('navigation',{name:'V2 workspace sections'});
+ await expect(nav.getByRole('button',{name:'Settings',exact:true})).toHaveAttribute('aria-current','page');
+ await expect(nav.getByRole('button',{name:'Reporting',exact:true})).toBeDisabled();
+ await expect(nav.locator('[aria-current=page]')).toHaveCount(1);
  await captureState(page,'No routers');
 
  inventory='error';
@@ -1513,6 +1583,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  expect(liveReads).toBe(seeded);
  // A browser preference applies regardless of selected router, and reset
  // seeds only the newly selected router if necessary.
+ await setPreferences(page,true);
  await zoneSummary.click();
  await page.getByLabel('Display timezone (IANA)').fill('Asia/Tokyo');
  await page.getByRole('button',{name:'Apply display timezone'}).click();
@@ -1522,6 +1593,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:'Use reported router timezone'}).click();
  await expect(zoneSummary).toContainText('UTC (reported router timezone)');
  expect(liveReads).toBe(seeded+1);
+ await setPreferences(page,false);
  await openLegacyView(page,'Settings');
  await page.getByLabel('New router name').fill('Fixture enrollment');
  await page.getByRole('button',{name:'Create V2 enrollment code'}).click();
@@ -1535,6 +1607,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await ask(()=>picker.selectOption(secondId));await expect(picker).toHaveValue(id);await expect(code).toBeVisible();
  await ask(()=>picker.selectOption(secondId),true);await expect(picker).toHaveValue(secondId);await expect(code).toHaveCount(0);
  expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(false);
+ await setPreferences(page,true);
  const signout=page.getByRole('button',{name:'Sign out',exact:true});
  // Local sign-out clears the browser session before the server revocation
  // request settles. A rejected server response must not restore that session.
@@ -1549,6 +1622,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:/sign in/i}).click();
  await openLegacyView(page,'Settings');
  await expect(code).toHaveCount(0);
+ await setPreferences(page,true);
  await signout.click();await expect(page.getByRole('button',{name:/sign in/i})).toBeVisible();
  expect(errors).toEqual([]);
 });
