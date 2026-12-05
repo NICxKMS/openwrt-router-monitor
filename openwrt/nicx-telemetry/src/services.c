@@ -196,11 +196,13 @@ void nv_autorate_log_capture(struct nv_autorate_log *out,struct nv_autorate_chan
     if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=0||(st.st_mode&022)||st.st_nlink!=1||st.st_size<0)goto done;
     off_t start=st.st_size>(off_t)sizeof buf?st.st_size-(off_t)sizeof buf:0;
     size_t want=(size_t)(st.st_size-start);
+    char previous=0;
+    if(start&&pread(fd,&previous,1,start-1)!=1)goto done;
     ssize_t got=pread(fd,buf,want,start);
     struct stat after;
     if(got<0||(size_t)got!=want||fstat(fd,&after)||after.st_size<st.st_size)goto done;
     time_t now=time(NULL);
-    nv_autorate_log_parse(buf,want,start!=0,now>0?(uint64_t)now:0,out,changes);
+    nv_autorate_log_parse(buf,want,start!=0&&previous!='\n',now>0?(uint64_t)now:0,out,changes);
 done:
     close(fd);
 }

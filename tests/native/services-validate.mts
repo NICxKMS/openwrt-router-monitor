@@ -6,7 +6,7 @@ const raw=readFileSync(0,'utf8');
 assert(!raw.includes('private-if'));
 const rows=raw.trim().split('\n').map(s=>observationSchema.parse(JSON.parse(s)));
 assert.equal(rows.length,3);
-for(const row of rows)observationSchema.parse({...row,detail:sanitizeCollectorDetail(row.stream,row.detail)});
+for(const row of rows){const sanitized=sanitizeCollectorDetail(row.stream,row.detail);observationSchema.parse({...row,detail:sanitized});assert.deepEqual(sanitized,row.detail);}
 assert.equal(rows[0].detail.services.dnsmasq,true);
 assert.equal(rows[0].detail.services.odhcpd,false);
 assert.equal(rows[0].detail.services.sysntpd,null);

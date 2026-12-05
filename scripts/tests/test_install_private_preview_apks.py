@@ -30,6 +30,53 @@ class PrivatePreviewInstallTest(unittest.TestCase):
             with self.subTest(plan=plan), self.assertRaises(ValueError):
                 installer.check_plan(plan, PACKAGES)
 
+
+    def test_reviewed_lifecycle_templates(self):
+        from apk_identity import check_maintainer_scripts
+        native = """scripts:
+  post-install: |
+    #!/bin/sh
+    [ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+    [ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0
+    . ${IPKG_INSTROOT}/lib/functions.sh
+    export root="${IPKG_INSTROOT}"
+    export pkgname="nicx-telemetry"
+    add_group_and_user
+    default_postinst
+  pre-deinstall: |
+    #!/bin/sh
+    [ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0
+    . ${IPKG_INSTROOT}/lib/functions.sh
+    export root="${IPKG_INSTROOT}"
+    export pkgname="nicx-telemetry"
+    default_prerm
+  post-upgrade: |
+    #!/bin/sh
+    export PKG_UPGRADE=1
+    [ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
+    [ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0
+    . ${IPKG_INSTROOT}/lib/functions.sh
+    export root="${IPKG_INSTROOT}"
+    export pkgname="nicx-telemetry"
+    add_group_and_user
+    default_postinst
+"""
+        check_maintainer_scripts(native,"nicx-telemetry")
+        for changed in (native.replace("    default_postinst\n","    # changed\n",1),
+                        native+"  unexpected: |\n    # extra hook\n",
+                        native+"triggers: # 1 items\n  - /tmp\n",native+native,""):
+            with self.subTest(changed=changed),self.assertRaises(ValueError):
+                check_maintainer_scripts(changed,"nicx-telemetry")
+
+    def test_capacity_report_requires_both_mounts_and_reserves(self):
+        report="Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+        good=report+"tmpfs 244012 11912 232100 5% /tmp\n/dev/ubi0_2 183724 19764 159124 11% /overlay\n"
+        installer.check_space(good,1024*1024)
+        for value in (good.replace("232100","1024"),good.replace("159124","1024"),
+                      good.replace("/overlay","/"),good+good.splitlines()[1]+"\n"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                installer.check_space(value,1024*1024)
+
     def test_signed_snapshot_metadata_and_checksums(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

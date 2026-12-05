@@ -19,12 +19,14 @@ class RedirectTarget(http.server.BaseHTTPRequestHandler):
 target=http.server.ThreadingHTTPServer(("127.0.0.1",0),RedirectTarget)
 target_thread=threading.Thread(target=target.serve_forever,daemon=True);target_thread.start()
 calls = []
+peers = []
 secret = "fixture-user:fixture-pass"
 expected = "Basic " + base64.b64encode(secret.encode()).decode()
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*_): pass
     def do_GET(self):
         calls.append((self.path,self.headers.get("Authorization")))
+        peers.append(self.client_address[0])
         if self.path=="/control/querylog/config":
             body=json.dumps({"enabled":mode!="log_disabled","ignored":["private.example"]}).encode()
             self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
@@ -59,7 +61,7 @@ try:
             assert data["status"]==status,(data,status)
             assert len(calls)-before==expected_calls
             return data
-        run("invalid_configuration",0,"192.0.2.123")
+        run("invalid_configuration",0,"0.0.0.0")
         run("invalid_configuration",0,"localhost")
         assert run("observed")["queries"]==12
         mode="auth";run("authentication_required")
@@ -97,21 +99,21 @@ try:
 
 
         # Exercise an assigned non-loopback listener without external traffic.
-        if shutil.which("ip"):
-            interfaces=json.loads(subprocess.check_output(["ip","-j","-4","addr","show","up"],text=True))
-            local=next((a["local"] for i in interfaces for a in i.get("addr_info",[])
-                        if a.get("family")=="inet" and a.get("scope")=="global"),None)
-            if local:
-                lan=http.server.ThreadingHTTPServer((local,0),Handler)
-                worker=threading.Thread(target=lan.serve_forever,daemon=True);worker.start()
-                try:
-                    mode="auth";run("authentication_required",address=local,port=lan.server_port)
-                    path.write_text(f"machine {local} login fixture-user password fixture-pass\n");path.chmod(0o600)
-                    assert run("observed",address=local,port=lan.server_port)["queries"]==12
-                    assert calls[-1][1]==expected
-                    print("PASS explicitly assigned local IPv4 AdGuard listener")
-                finally:
-                    lan.shutdown();lan.server_close();worker.join()
+        assert shutil.which("ip"), "iproute2 required for assigned IPv4 fixture"
+        interfaces=json.loads(subprocess.check_output(["ip","-j","-4","addr","show","up"],text=True))
+        local=next((a["local"] for i in interfaces for a in i.get("addr_info",[])
+                    if a.get("family")=="inet" and a.get("scope")=="global"),None)
+        assert local, "Non-loopback assigned IPv4 required for fixture"
+        lan=http.server.ThreadingHTTPServer((local,0),Handler)
+        worker=threading.Thread(target=lan.serve_forever,daemon=True);worker.start()
+        try:
+            mode="auth";run("authentication_required",address=local,port=lan.server_port)
+            path.write_text(f"machine {local} login fixture-user password fixture-pass\n");path.chmod(0o600)
+            assert run("observed",address=local,port=lan.server_port)["queries"]==12
+            assert calls[-1][1]==expected and peers[-2:]==[local,local]
+            print("PASS explicitly assigned local IPv4 AdGuard listener and peer")
+        finally:
+            lan.shutdown();lan.server_close();worker.join()
 
     print("PASS local-only AdGuard HTTP, aggregate projection, netrc, auth refusal, symlink/mode, redirect and size cap")
 finally:

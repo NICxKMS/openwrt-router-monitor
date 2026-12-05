@@ -101,6 +101,19 @@ def check_payload(root, package, commit, version):
                 raise ValueError("Local candidate payload version mismatch")
     if seen != set(expected):
         raise ValueError("Incomplete local candidate payload")
+    # OpenWrt's reviewed lifecycle hooks consume these files. Verify their
+    # contents as well as their names and modes, against the payload itself.
+    base = root / "lib/apk/packages" / package
+    listing = "".join("/" + name + "\n" for name in sorted(modes)).encode()
+    if base.with_suffix(".list").read_bytes() != listing:
+        raise ValueError("Unexpected APK file-list metadata")
+    if package == "nicx-telemetry":
+        conffile = "/etc/config/nicx-telemetry"
+        digest = hashlib.sha256((root / conffile.lstrip("/")).read_bytes()).hexdigest()
+        if base.with_suffix(".conffiles").read_bytes() != (conffile + "\n").encode() or \
+                base.with_suffix(".conffiles_static").read_bytes() != (conffile + " " + digest + "\n").encode():
+            raise ValueError("Unexpected APK configuration metadata")
+
     if package == "nicx-telemetry" and not (root / "etc/nicx-telemetry").is_dir():
         raise ValueError("Missing local candidate credential directory")
 
@@ -115,6 +128,37 @@ def check_luci_pair_dependency(report, version):
     native = [dep for dep in dependencies if re.match(r"^nicx-telemetry(?:[<>=~]|$)", dep)]
     if len(dependencies) != int(count) or native != ["nicx-telemetry=" + version]:
         raise ValueError("LuCI requires the exact matching native APK version")
+
+
+def check_maintainer_scripts(report, package):
+    """Exact reviewed OpenWrt package-pack.mk and LuCI lifecycle templates.
+
+    No arbitrary script or trigger is accepted. An intentional SDK template
+    update requires a new source review of the expected script bodies.
+    """
+    if package not in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+        raise ValueError("Unexpected package lifecycle identity")
+    if re.search(r"^\s*triggers:", report, re.M):
+        raise ValueError("Unexpected APK trigger metadata")
+    header = [
+        '[ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0',
+        '. ${IPKG_INSTROOT}/lib/functions.sh',
+        'export root="${IPKG_INSTROOT}"',
+        f'export pkgname="{package}"',
+    ]
+    install = ['[ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0',
+               *header, "add_group_and_user", "default_postinst"]
+    if package == "luci-app-nicx-telemetry":
+        install += ['[ -n "${IPKG_INSTROOT}" ] || { rm -f /tmp/luci-indexcache.*',
+                    "\trm -rf /tmp/luci-modulecache/",
+                    "\t/etc/init.d/rpcd reload 2>/dev/null", "\texit 0", "}"]
+    expected = ["scripts:"]
+    for key, body in (("post-install", install), ("pre-deinstall", [*header, "default_prerm"]),
+                      ("post-upgrade", ["export PKG_UPGRADE=1", *install])):
+        expected += [f"  {key}: |", "    #!/bin/sh", *("    " + line for line in body)]
+    sections = re.findall(r"^scripts:\n(?:[ \t][^\n]*\n)*", report, re.M)
+    if sections != ["\n".join(expected) + "\n"]:
+        raise ValueError("APK lifecycle hooks differ from reviewed SDK templates")
 
 
 def verify_apk_pair(directory, packages, apk, public_key, fingerprint, source_commit=None):
@@ -148,6 +192,7 @@ def verify_apk_pair(directory, packages, apk, public_key, fingerprint, source_co
             if expected["name"] == "luci-app-nicx-telemetry":
                 check_luci_pair_dependency(report, expected["version"])
             if source_commit is not None:
+                check_maintainer_scripts(report, expected["name"])
                 root = scratch / ("payload-" + expected["name"])
                 root.mkdir()
                 subprocess.run([str(apk), "--network=no", "--keys-dir", str(keys),

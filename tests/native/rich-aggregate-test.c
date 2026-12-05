@@ -51,7 +51,7 @@ int main(int argc,char **argv){
     for(unsigned i=0;i<sizeof bad/sizeof bad[0];i++)assert(!nv_adguard_parse(bad[i],strlen(bad[i]),&d));
     assert(nv_adguard_capture(false,0,NULL,NULL,&d)&&d.status==NV_AG_DISABLED);
     assert(nv_adguard_capture(true,0,NULL,NULL,&d)&&d.status==NV_AG_INVALID_CONFIG);
-    assert(nv_adguard_capture(true,8080,"192.0.2.123","/nonexistent",&d)&&d.status==NV_AG_INVALID_CONFIG);
+    assert(nv_adguard_capture(true,8080,"0.0.0.0","/nonexistent",&d)&&d.status==NV_AG_INVALID_CONFIG);
     assert(nv_adguard_capture(true,8080,"localhost","/nonexistent",&d)&&d.status==NV_AG_INVALID_CONFIG);
     return 0;
 }

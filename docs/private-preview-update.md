@@ -63,13 +63,13 @@ firmware-trusted signing, run the installer from that exact clean checkout.
 It defaults to preflight, validates source, pinned APK tool, package
 signatures, checksums, matching native/LuCI identity and exact installed
 firmware/feed. It stages only the two APKs under /tmp and uses the installed
-base to simulate the dependency plan without network or repositories.
+base to simulate the dependency plan without network or repositories. It checks available RAM staging and overlay space and validates exact reviewed OpenWrt lifecycle hooks; unknown hooks or triggers are rejected.
 
     python3 -B scripts/install-private-preview-apks.py root@ROUTER_IP --packages /path/to/verified-pair --apk-bin /path/to/verified-apk.static --release-tag v2.0.0-alpha.2 --ci-run "$CI_RUN"
 
 Only append --apply after reviewing that plan. The installer is restricted
 to the post-sysupgrade case where both packages are absent and an existing
-V2 Beta configuration remains. It saves a private WSL rollback archive,
+V2 Beta configuration remains. Preserve the previous trusted signed package pair separately before --apply. The installer saves a private WSL retained-state archive and installed-package inventory (not a complete rollback image),
 leaves the monitor disabled, preserves the original device, credentials and
 other monitor settings, and refuses unrelated package transactions. It does
 not flash firmware, modify AdGuard Home or CAKE autorate, change endpoints,

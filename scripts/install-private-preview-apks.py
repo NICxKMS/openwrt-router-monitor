@@ -7,6 +7,7 @@ identity, rotates credentials, or reconfigures other router services.
 """
 import argparse
 import hashlib
+import json
 import importlib.util
 import os
 from pathlib import Path
@@ -77,6 +78,24 @@ def check_plan(output, names):
         raise ValueError("Only the matching monitor pair may be installed")
 
 
+def check_space(report, archive_bytes):
+    """Conservative workspace reserves, not a guarantee against concurrent writes."""
+    rows = {}
+    for line in report.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) != 6 or fields[-1] not in ("/tmp", "/overlay"):
+            raise ValueError("Unrecognized router capacity report")
+        mount = fields[-1]
+        if mount in rows or not fields[3].isdigit():
+            raise ValueError("Ambiguous router capacity report")
+        rows[mount] = int(fields[3]) * 1024
+    if set(rows) != {"/tmp", "/overlay"}:
+        raise ValueError("Required router filesystems unavailable")
+    reserve = 16 * 1024 * 1024
+    if rows["/tmp"] < reserve + archive_bytes or rows["/overlay"] < reserve + 4 * archive_bytes:
+        raise ValueError("Insufficient router RAM staging or overlay headroom")
+
+
 # Only the current owner-approved same-environment, post-firmware-install
 # case is supported. No generic V1 migration or installed-pair upgrade.
 PREFLIGHT = r'''
@@ -118,12 +137,18 @@ uci set nicx-telemetry.main.autorate_stats_enabled=0
 uci set nicx-telemetry.main.adguard_details_enabled=0
 uci commit nicx-telemetry
 cp -p /etc/config/nicx-telemetry disabled-uci
+# Keep retained settings disabled even if APK installation fails.
+restore_disabled() {
+    if ! cmp -s disabled-uci /etc/config/nicx-telemetry; then
+        cp -p disabled-uci /etc/config/nicx-telemetry
+    fi
+}
+trap restore_disabled EXIT
 apk --network=no --no-cache --repositories-file /dev/null add "$@"
 # An absent package database entry can cause a stock conffile to replace the
 # retained one. Restore only the previously verified disabled V2 configuration.
-if ! cmp -s disabled-uci /etc/config/nicx-telemetry; then
-    cp -p disabled-uci /etc/config/nicx-telemetry
-fi
+restore_disabled
+trap - EXIT
 test "$(uci -q get nicx-telemetry.main.enabled)" = 0
 test "$(uci -q get nicx-telemetry.main.protocol_version)" = 2
 test "$(uci -q get nicx-telemetry.main.endpoint)" = https://beta.router.nicx.me
@@ -166,6 +191,7 @@ def install(args):
         with tarfile.open(archive, "w") as tar:
             for name in packages:
                 tar.add(scratch / name, arcname=name, recursive=False)
+        check_space(remote(ssh, ["df", "-Pk", "/tmp", "/overlay"], capture=True, timeout=10).stdout, archive.stat().st_size)
         stage = remote(ssh, ["sh", "-c", "umask 077; mktemp -d /tmp/nicx-preview.XXXXXX"],
                        capture=True, timeout=10).stdout.strip()
         if not re.fullmatch(r"/tmp/nicx-preview\.[A-Za-z0-9]+", stage):
@@ -191,6 +217,7 @@ def install(args):
             # the approved mutation. Backup never prints credential contents.
             gate.qualify(commit, args.ci_run, args.release_tag)
             remote(ssh, ["sh", "-c", PREFLIGHT], timeout=10)
+            check_space(remote(ssh, ["df", "-Pk", "/tmp", "/overlay"], capture=True, timeout=10).stdout, archive.stat().st_size)
             current = installer.packages(ssh, installer.APK, "installed")
             if current != installed:
                 raise ValueError("Installed package state changed since preflight")
@@ -211,13 +238,15 @@ def install(args):
             with (backup / "router-state.tar").open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             (backup / "SHA256SUMS").write_text(f"{digest}  router-state.tar\n")
-            print(f"Private rollback backup: {backup}")
+            (backup / "installed-packages.json").write_text(json.dumps(installed, sort_keys=True, indent=2)+"\n")
+            print(f"Private retained-state backup (not a full package rollback): {backup}")
             remote(ssh, ["sh", "-c", PREFLIGHT], timeout=10)
             next_plan = remote(ssh, ["apk", "--network=no", "--no-cache", "--repositories-file", "/dev/null",
                                     "add", "--simulate", *filenames], capture=True, stderr=subprocess.STDOUT, timeout=45).stdout
             check_plan(next_plan, packages)
             if next_plan != plan:
                 raise ValueError("Package plan changed after backup")
+            check_space(remote(ssh, ["df", "-Pk", "/tmp", "/overlay"], capture=True, timeout=10).stdout, archive.stat().st_size)
             remote(ssh, ["sh", "-c", APPLY, "install-preview", stage, config_digest, *filenames], timeout=None)
             current = installer.packages(ssh, installer.APK, "installed")
             for expected in packages.values():
