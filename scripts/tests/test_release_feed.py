@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 from pathlib import Path
 import sys
 import tarfile
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from release_feed import PENDING, RouterIdentity, SelectedFeed, channel_release, download_feed, extract_feed, select_feed
+from release_feed import PENDING, RouterIdentity, SelectedFeed, channel_release, download_feed, extract_feed, select_feed, release_manifest
 
 
 BOARD = "jiorouter,ax6000-jidu6111"
@@ -102,6 +103,57 @@ class SelectionTests(unittest.TestCase):
         read.return_value = manifest(feed="missing.tar.gz")
         with self.assertRaisesRegex(RuntimeError, "asset"):
             select_feed(self.router, "stable")
+
+    @patch("release_feed.read_json")
+    def test_current_development_tag(self, read):
+        read.return_value = [release("v1.1.0-dev.2", prerelease=True)]
+        self.assertEqual(channel_release("development")["tag_name"], "v1.1.0-dev.2")
+
+    @patch("release_feed.urlopen")
+    def test_canonical_manifest_actual_digest_verification(self, open_url):
+        current = release("v1.1.0-dev.2", prerelease=True)
+        data = manifest()
+        data["build"] = data.pop("profiles")[0]
+        raw = json.dumps(data).encode()
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        for value in (None, "sha256:"+"0"*64, "invalid", digest):
+            with self.subTest(digest=value):
+                current["assets"][0]["digest"] = value
+                open_url.return_value.__enter__.return_value.read.return_value = raw
+                if value == digest:
+                    self.assertEqual(release_manifest(current), data)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        release_manifest(current)
+        data["profiles"] = []
+        raw = json.dumps(data).encode()
+        current["assets"][0]["digest"] = "sha256:"+hashlib.sha256(raw).hexdigest()
+        open_url.return_value.__enter__.return_value.read.return_value = raw
+        with self.assertRaisesRegex(RuntimeError, "unsupported manifest"):
+            release_manifest(current)
+
+    @patch("release_feed.release_manifest")
+    @patch("release_feed.channel_release")
+    def test_canonical_feed_requires_exact_rom_build_and_github_asset_digest(self, channel, read):
+        current = release("v1.1.0-dev.2", prerelease=True)
+        current["assets"][1].update(size=10, digest="sha256:" + "c" * 64)
+        channel.return_value = current
+        build = manifest()["profiles"][0]
+        build.update(build_id="d" * 32, target="qualcommbe/ipq95xx")
+        read.return_value = {"schema": 1, "source_commit": "b" * 40, "build": build,
+                             "assets": {"feed.tar.gz": {"sha256": "c" * 64, "size": 10}}}
+        router = RouterIdentity(BOARD, ARCH, KERNEL, frozenset({KEY}), "b"*40, "d"*32, "qualcommbe/ipq95xx")
+        self.assertEqual(select_feed(router, "development").profile, "canonical")
+        for source, build_id, target in ((None, None, None), ("e"*40,"d"*32,"qualcommbe/ipq95xx"),
+                                          ("b"*40,"e"*32,"qualcommbe/ipq95xx"), ("b"*40,"d"*32,"wrong")):
+            with self.subTest(source=source, build_id=build_id, target=target), self.assertRaisesRegex(RuntimeError, "No compatible"):
+                select_feed(RouterIdentity(BOARD, ARCH, KERNEL, frozenset({KEY}), source, build_id, target), "development")
+        del current["assets"][1]["digest"]
+        with self.assertRaisesRegex(RuntimeError, "inconsistent"):
+            select_feed(router, "development")
+        read.return_value = manifest()
+        with self.assertRaisesRegex(RuntimeError, "No compatible"):
+            select_feed(router, "development")
 
 
 class ArchiveTests(unittest.TestCase):

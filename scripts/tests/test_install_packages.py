@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -76,6 +77,7 @@ class PackageInstallerTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, INSTALLER.BOARD + "\n"),
             subprocess.CompletedProcess([], 0, "aarch64_cortex-a53\n"),
             subprocess.CompletedProcess([], 0, "a" * 64 + "  /etc/apk/keys/public-key.pem\n"),
+            subprocess.CompletedProcess([], 3, ""),
         ]
         packages.return_value = {"kernel": {"version": "6.18.60~matching-r1"}}
         select.return_value.channel = "development"
@@ -93,6 +95,45 @@ class PackageInstallerTests(unittest.TestCase):
         self.assertEqual(channel, "development")
         self.assertIsNone(profile)
         self.assertEqual(install_with_feed.call_args.args[4], Path("verified"))
+
+    @patch.object(INSTALLER, "remote")
+    def test_canonical_identity_reads_rom_marker_and_target(self, remote):
+        remote.side_effect = [
+            subprocess.CompletedProcess([], 0, "aarch64_cortex-a53\n"),
+            subprocess.CompletedProcess([], 0, "a" * 64 + "  /etc/apk/keys/public-key.pem\n"),
+            subprocess.CompletedProcess([], 0, "source_commit=" + "b"*40 + "\nbuild_id=" + "c"*32+"\n"),
+            subprocess.CompletedProcess([], 0, json.dumps({"board_name": INSTALLER.BOARD,
+                "release": {"target": "qualcommbe/ipq95xx"}})),
+        ]
+        result = INSTALLER.router_identity(["ssh"], INSTALLER.BOARD, "6.18.65~matching-r1")
+        self.assertEqual((result.source, result.build_id, result.target), ("b"*40,"c"*32,"qualcommbe/ipq95xx"))
+        self.assertIn("/rom/etc/jidu6111-build", remote.call_args_list[2].args[1][2])
+        self.assertIsNone(remote.call_args_list[2].kwargs.get("stderr"))
+
+    @patch.object(INSTALLER, "remote")
+    def test_rom_read_failures_do_not_fall_back_to_legacy(self, remote):
+        for code in (1, 2, 126, 127, 255):
+            with self.subTest(code=code):
+                remote.side_effect = [
+                    subprocess.CompletedProcess([], 0, "aarch64_cortex-a53\n"),
+                    subprocess.CompletedProcess([], 0, "a"*64+"  key.pem\n"),
+                    subprocess.CompletedProcess([], code, ""),
+                ]
+                with self.assertRaisesRegex(RuntimeError, "Could not read"):
+                    INSTALLER.router_identity(["ssh"], INSTALLER.BOARD, "kernel")
+
+    @patch.object(INSTALLER, "remote")
+    def test_invalid_board_info_fails_cleanly(self, remote):
+        for result in ("null", "[]", '{"release":null}', '{"release":{"target":12}}', "broken"):
+            with self.subTest(result=result):
+                remote.side_effect = [
+                    subprocess.CompletedProcess([], 0, "aarch64_cortex-a53\n"),
+                    subprocess.CompletedProcess([], 0, "a"*64+"  key.pem\n"),
+                    subprocess.CompletedProcess([], 0, "source_commit="+"b"*40+"\nbuild_id="+"c"*32),
+                    subprocess.CompletedProcess([], 0, result),
+                ]
+                with self.assertRaisesRegex(RuntimeError, "firmware target"):
+                    INSTALLER.router_identity(["ssh"], INSTALLER.BOARD, "kernel")
 
     @patch("builtins.input", side_effect=["1", "y", "n", "q"])
     @patch.object(INSTALLER, "remote")
