@@ -253,11 +253,21 @@ for(const width of sizes)for(const dark of [false,true]){
  await shot('status');
  assert.match(await page.locator('.nicx-buffer').innerText(),/4\.7% of spool allocation/);
  const nav=page.getByRole('navigation',{name:'Monitoring sections'});
+ if(width===320){
+  const connection=nav.getByRole('button',{name:'Connection',exact:true});
+  assert.equal(await connection.evaluate(el=>{
+   const range=document.createRange();range.selectNodeContents(el);
+   return range.getClientRects().length;
+  }),1,'Connection label must not break across lines at 320px');
+ }
  await nav.getByRole('button',{name:'Connection'}).click();
  await page.getByText('Enrollment and credential recovery',{exact:true}).click();
  await shot('connection');
  await nav.getByRole('button',{name:'Collection & privacy'}).click();
  await shot('settings');
+ if(width===320){
+  assert.equal(await page.locator('.nicx-preset-controls .nicx-action-grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),1,'Preset buttons must stack at 320px');
+ }
  for(const label of ['Collection','Core schedules','Network schedules','System schedules','Privacy & diagnostics','Reachability','Service statistics']){
   await page.locator('.cbi-tabmenu').getByText(label,{exact:true}).click();
   await shot('settings-'+label.toLowerCase().replace(/[^a-z]+/g,'-'));
