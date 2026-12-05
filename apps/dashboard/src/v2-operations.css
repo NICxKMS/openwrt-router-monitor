@@ -196,3 +196,12 @@
  .v2-workspace .product-vitals[data-area=all] .ops-measurement-note {padding:4px 0}
 }
 .v2-workspace .ops-domain-disabled {font-weight:650;color:var(--text)}
+
+/* The open mobile preferences disclosure participates in layout instead of
+   covering router selection and navigation. Actions remain reachable even
+   when credential guards reject a requested sign-out. */
+@media(max-width:800px){
+ .v2-workspace.monitor-shell .monitor-header>[role=group]:has(.ops-preferences[open]) {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .v2-workspace .ops-preferences[open] {grid-column:1/-1}
+ .v2-workspace .ops-preferences-panel {position:static;width:100%;max-height:min(60dvh,480px);margin-block-start:4px;box-shadow:none}
+}
