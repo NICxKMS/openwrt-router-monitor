@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
-import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {Credentials,type LeaveState,type RegisterLeaveCheck} from './V2Management';
 
 const {ownerApi}=vi.hoisted(()=>({ownerApi:vi.fn()}));
@@ -14,10 +14,11 @@ vi.mock('./V2ClientNames',()=>({default:()=>null,V2RouterName:()=>null}));
 const id='10000000-0000-4000-8000-000000000001';
 function mount(device=id){
  let check:(()=>LeaveState|null)|undefined;
- const registerLeaveCheck:RegisterLeaveCheck=fn=>{check=fn;return()=>{if(check===fn)check=undefined;};};
+ const registrations:(LeaveState|null)[]=[];
+ const registerLeaveCheck:RegisterLeaveCheck=fn=>{check=fn;registrations.push(fn());return()=>{if(check===fn)check=undefined;};};
  const onLock=vi.fn(),onRefresh=vi.fn();
  render(<Credentials id={device} deviceName="Fixture router" section="connection" registerLeaveCheck={registerLeaveCheck} onLock={onLock} onRefresh={onRefresh} onRemoved={vi.fn()} onRenamed={vi.fn()}/>);
- return {check:()=>check?.(),onLock,onRefresh};
+ return {check:()=>check?.(),registrations,onLock,onRefresh};
 }
 afterEach(()=>{cleanup();vi.resetAllMocks();vi.unstubAllGlobals();});
 
@@ -114,4 +115,34 @@ it('reports clipboard failure beside the revealed enrollment code without claimi
   if(original)Object.defineProperty(navigator,'clipboard',original);
   else Reflect.deleteProperty(navigator,'clipboard');
  }
+});
+
+it('notifies the workspace when an enrollment request settles without a pending credential',async()=>{
+ let reject!:(error:Error)=>void;
+ ownerApi.mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+ const {check,registrations}=mount('');
+ fireEvent.change(screen.getByLabelText('New router name'),{target:{value:'Fixture'}});
+ fireEvent.click(screen.getByRole('button',{name:'Create V2 enrollment code'}));
+ expect(check()).toMatchObject({inFlight:true});
+ expect(registrations.at(-1)).toMatchObject({inFlight:true});
+ await act(async()=>reject(new Error('Fixture enrollment unavailable')));
+ expect(check()).toBeNull();
+ expect(registrations.at(-1)).toBeNull();
+});
+
+it('notifies the workspace when successor creation settles before a revision is obtained',async()=>{
+ let reject!:(error:Error)=>void;
+ ownerApi.mockResolvedValueOnce({daily_used:1,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,storage_status:'available',next_day_at:'2026-12-06T00:00:00Z'})
+  .mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
+ const {check,registrations}=mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ fireEvent.click(await screen.findByRole('button',{name:'Retire exhausted device and create successor'}));
+ fireEvent.click(screen.getByRole('button',{name:'Confirm permanent retirement'}));
+ expect(check()).toMatchObject({inFlight:true});
+ expect(registrations.at(-1)).toMatchObject({inFlight:true});
+ await act(async()=>reject(new Error('Fixture revision unavailable')));
+ expect(check()).toMatchObject({inFlight:false});
+ expect(registrations.at(-1)).toMatchObject({inFlight:false});
+ fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
+ expect(check()).toBeNull();
 });

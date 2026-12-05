@@ -109,11 +109,12 @@ export function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registe
  const enrollmentName=useRef<HTMLInputElement>(null),rotate=useRef<HTMLButtonElement>(null),revoke=useRef<HTMLButtonElement>(null),confirmPanel=useRef<HTMLElement>(null),retryPanel=useRef<HTMLElement>(null),secretField=useRef<HTMLTextAreaElement>(null);
  const restoreFocus=useRef<{current:HTMLElement|null}|null>(null);
  const running=useRef(false),successorRunning=useRef(false),successorHeld=useRef(false);
+ const [successorBusy,setSuccessorBusy]=useState(false);
  // As with the legacy leave guard, register only the reason, never the secret.
  // In-flight work is blocked, whereas settled/unconfirmed recovery can be
  // deliberately abandoned. Browser/forced auth teardown is never prevented.
  const holdSuccessor=(value:boolean)=>{successorHeld.current=value;setSuccessorLocked(value);};
- const successorInFlight=(value:boolean)=>{successorRunning.current=value;};
+ const successorInFlight=(value:boolean)=>{successorRunning.current=value;setSuccessorBusy(value);};
  useLayoutEffect(()=>{
   const check=():LeaveState|null=>{
    if(running.current||successorRunning.current||eraseLocked||historyLocked||exportLocked)return {inFlight:true,reason:'A credential action is still in progress. Wait for its result before leaving.'};
@@ -124,7 +125,7 @@ export function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registe
   const beforeUnload=(event:BeforeUnloadEvent)=>{if(check()){event.preventDefault();event.returnValue='';}};
   window.addEventListener('beforeunload',beforeUnload);
   return()=>{unregister();window.removeEventListener('beforeunload',beforeUnload);};
- },[registerLeaveCheck,pending,secret,eraseLocked,historyLocked,exportLocked]);
+ },[registerLeaveCheck,pending,secret,busy,successorBusy,eraseLocked,historyLocked,exportLocked]);
  useLayoutEffect(()=>{if(restoreFocus.current){const target=restoreFocus.current;restoreFocus.current=null;target.current?.focus();}else if(confirm&&!pending&&!busy)confirmPanel.current?.focus();else if(pending&&!busy)retryPanel.current?.focus();else if(secret)secretField.current?.focus();},[confirm,!!pending,busy,secret]);
  function cancelConfirmation(){restoreFocus.current=confirm==='rotate'?rotate:revoke;setConfirm(null);}
 
