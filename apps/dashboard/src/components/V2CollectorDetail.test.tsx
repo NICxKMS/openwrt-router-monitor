@@ -235,7 +235,7 @@ it('retains filter reset when a compact Wi-Fi table shrinks',()=>{
  rerender(<V2CollectorDetail stream="wifi" detail={detail(['wlan0'])} productMode/>);
  expect(screen.getByText('No matching reported wireless interfaces.')).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'Reset wireless interfaces filters'}));
- expect(screen.getByRole('row',{name:/wlan0/})).toBeTruthy();
+ expect(within(screen.getByRole('table',{name:'Wireless interfaces'})).getByRole('row',{name:/wlan0/})).toBeTruthy();
 });
 
 it('shows captured probe outcomes without treating unavailable tests as unreachable',()=>{
@@ -265,4 +265,23 @@ it('renders opt-in controller and DNS log aggregates with evidence boundaries',(
  rerender(<V2CollectorDetail productMode stream="services" detail={{services:{'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_summary:{status:'stale'},cake_autorate_changes:{status:'no_recent_record'}}}/>);
  expect(screen.getByText(/Controller summary is stale/)).toBeTruthy();
  expect(screen.getByText(/No recent shaping attempt record/)).toBeTruthy();
+});
+
+it('keeps a compact radio summary and complete survey evidence separate',()=>{
+ const first='a'.repeat(31)+'1',second='a'.repeat(31)+'2';
+ render(<V2CollectorDetail productMode stream="wifi" detail={{wifi:{available:true,radios:[
+  {name:'wlan0',frequency:5180,stations_available:true,stations:2,clients:[{client_id:first},{client_id:second}],survey:{window_s:30,interval_busy_pct:0,frequency:5180}},
+  {name:'wlan1',stations_available:false,clients:[],survey:{}}
+ ]},wifi_uptime_s:10}}/>);
+ const summary=within(screen.getByRole('table',{name:'Wireless interfaces'}));
+ expect(summary.queryByRole('columnheader',{name:'Survey window (s)'})).toBeNull();
+ expect(summary.getByRole('row',{name:/wlan0/}).textContent).toContain('5 GHz');
+ expect(summary.getByRole('row',{name:/wlan1/}).textContent).toContain('Not reported');
+ const details=screen.getByText('Exact radio measurements and survey details',{exact:true}).closest('details')!;
+ expect(details.open).toBe(false);
+ details.open=true;fireEvent(details,new Event('toggle'));
+ expect(within(screen.getByRole('table',{name:'Exact wireless interface measurements'})).getByRole('columnheader',{name:'Survey window (s)'})).toBeTruthy();
+ const clients=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}));
+ expect(clients.getByRole('rowheader',{name:first})).toBeTruthy();
+ expect(clients.getByRole('rowheader',{name:second})).toBeTruthy();
 });
