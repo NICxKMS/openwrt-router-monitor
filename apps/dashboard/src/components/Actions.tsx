@@ -69,10 +69,11 @@ export function ActionButton({onAction,pendingLabel='Working…',successMessage,
   return <span className="action-control"><Button {...props} variant={variant} disabled={disabled||action.pending} aria-busy={action.pending} onClick={()=>{if(!beforeAction||beforeAction())void action.run({pending:pendingLabel,success:successMessage},onAction);}}>{action.pending?<><Loader2 size={14} className="pending-spin"/>{pendingLabel}</>:children}</Button><ActionStatus action={action} compact/></span>;
 }
 const FormContext=createContext<ActionController|null>(null);
-export function ActionForm({children,onSubmit,pending,success,className,actionKey,onDismissRef}:{children:ReactNode;onSubmit:(form:HTMLFormElement,context:ActionContext,values:FormData)=>PromiseLike<unknown>|unknown;pending:string;success:string;className?:string;actionKey?:string;onDismissRef?:React.MutableRefObject<(()=>void)|null>}) {
+export function ActionForm({children,onSubmit,pending,success,className,actionKey,onDismissRef,feedback="after"}:{children:ReactNode;onSubmit:(form:HTMLFormElement,context:ActionContext,values:FormData)=>PromiseLike<unknown>|unknown;pending:string;success:string;className?:string;actionKey?:string;onDismissRef?:React.MutableRefObject<(()=>void)|null>;feedback?:"after"|"inline"}) {
   const action=useAction(actionKey);
   if(onDismissRef)onDismissRef.current=action.dismiss;
   const submit=(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();const form=event.currentTarget;const values=new FormData(form);void action.run({pending,success},context=>onSubmit(form,context,values));};
-  return <FormContext.Provider value={action}><form className={className} onSubmit={submit} aria-busy={action.pending}><fieldset disabled={action.pending} className="action-fieldset">{children}</fieldset><ActionStatus action={action}/></form></FormContext.Provider>;
+  return <FormContext.Provider value={action}><form className={className} onSubmit={submit} aria-busy={action.pending}><fieldset disabled={action.pending} className="action-fieldset">{children}</fieldset>{feedback==="after"&&<ActionStatus action={action}/>}</form></FormContext.Provider>;
 }
+export function ActionFeedback(){const action=useContext(FormContext);return action?<ActionStatus action={action}/>:null;}
 export function ActionSubmit({children,pendingLabel='Working…',variant='outline',...props}:ButtonHTMLAttributes<HTMLButtonElement>&{pendingLabel?:string;variant?:'default'|'outline'|'ghost'|'destructive'}) {const action=useContext(FormContext);return <Button {...props} variant={variant} type="submit" disabled={props.disabled||action?.pending} aria-busy={action?.pending}>{action?.pending?<><Loader2 className="pending-spin" size={14}/>{pendingLabel}</>:children}</Button>;}

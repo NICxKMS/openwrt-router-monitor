@@ -40,6 +40,7 @@ it('keeps rejected login feedback local and removes it when a session begins',as
  fireEvent.change(screen.getByLabelText('Password'),{target:{value:'fixture-password'}});
  fireEvent.click(screen.getByRole('button',{name:'Sign in securely'}));
  await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Invalid login credentials'));
+ expect(screen.getByRole('alert').compareDocumentPosition(screen.getByRole('button',{name:'Sign in securely'}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(screen.queryByLabelText('Action activity')).toBeNull();
  act(()=>auth.onAuthStateChange.mock.calls[0][0]('SIGNED_IN',{user:{id:'fixture-owner'}}));
  await screen.findByText('Authenticated workspace fixture');
