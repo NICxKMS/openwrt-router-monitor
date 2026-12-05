@@ -39,7 +39,7 @@ it('separates recovery from new enrollment and restores focus without mutating c
 
 it('retains exact unconfirmed revoke revision and leave protection until a retry confirms',async()=>{
  ownerApi.mockResolvedValueOnce({revision:'9007199254740993'})
-  .mockRejectedValueOnce(new Error('Fixture connection interrupted'))
+  .mockRejectedValueOnce(new Error('Could not confirm completion. The connection was interrupted; refresh to check the result before trying again.'))
   .mockResolvedValueOnce({ok:true,revision:'9007199254740994'});
  const {check,onLock,onRefresh}=mount();
  fireEvent.click(screen.getByRole('button',{name:'Revoke device access'}));
@@ -47,7 +47,8 @@ it('retains exact unconfirmed revoke revision and leave protection until a retry
  const retry=await screen.findByRole('button',{name:'Retry credential change'});
  await waitFor(()=>expect((retry as HTMLButtonElement).disabled).toBe(false));
  const retryPanel=screen.getByRole('region',{name:'Credential change status'});
- expect(within(retryPanel).getByRole('alert').textContent).toContain('Fixture connection interrupted');
+ expect(within(retryPanel).getByRole('alert').textContent).toContain('The connection was interrupted. Check your connection before retrying here.');
+ expect(within(retryPanel).getByRole('alert').textContent).not.toMatch(/refresh/i);
  expect(retryPanel.textContent).toContain('unconfirmed revocation attempt');
  expect(retryPanel.textContent).not.toContain('in-memory replacement');
  expect(check()).toMatchObject({inFlight:false});
