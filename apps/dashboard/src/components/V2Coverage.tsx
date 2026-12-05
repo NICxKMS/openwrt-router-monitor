@@ -11,11 +11,11 @@ export function V2Coverage({detail,labels={}}:{detail:unknown;labels?:Record<str
   <p className="small muted">Cumulative counters for this producer's RAM scope; not counts for the selected billing period. Closed missed slots are counted during collection sessions; an open slot is not a miss. Unobserved restart tails, unreported failures and partial observations may be absent.</p>
   <p className="small muted">Reported spool allocation {v.queue_allocated_kb.toLocaleString()} KiB · {v.adaptive_active===1?'Adaptive pressure deferral active':'Normal collection policy'}</p>
   <p className="small muted">Allocation is not the number of queued observations or their age. Current backlog and delivery state cannot be inferred from this accepted snapshot.</p>
-  <div className="two-col">
-   <div><strong>{v.skipped_slots.toLocaleString()}</strong> missed schedule slots</div>
-   <div><strong>{v.local_loss_count.toLocaleString()}</strong> local losses</div>
-   <div><strong>{v.server_rejected_count.toLocaleString()}</strong> rejected observations</div>
-   <div><strong>{v.reader_dropped_occurrences?.toLocaleString()??'Not reported'}</strong> dropped log occurrences (current reader)</div>
+  <div className="ops-counter-grid">
+   <div><span>Missed schedule slots</span><strong>{v.skipped_slots.toLocaleString()}</strong></div>
+   <div><span>Local losses</span><strong>{v.local_loss_count.toLocaleString()}</strong></div>
+   <div><span>Rejected observations</span><strong>{v.server_rejected_count.toLocaleString()}</strong></div>
+   <div><span>Dropped log occurrences (current reader)</span><strong>{v.reader_dropped_occurrences?.toLocaleString()??'Not reported'}</strong></div>
   </div>
   {rows.length===0?<p>No losses reported by this snapshot. Complete coverage is not established.</p>:<div role="region" aria-label="Per-stream loss counters table scroll area" tabIndex={0} style={{overflowX:'auto'}}><table><caption>Per-stream counters (reported only)</caption><thead><tr><th scope="col">Stream</th>{coverageReasons.map((r,i)=><th key={r} scope="col">{reasonLabels[i]}</th>)}</tr></thead><tbody>{rows.map(([id,row])=><tr key={id}><th scope="row">{id==='unknown'?'Unattributed / older counters':labels[id]??id.replaceAll('_',' ')}</th>{row!.map((n,i)=><td key={i}>{n.toLocaleString()}</td>)}</tr>)}</tbody></table></div>}
   {v.session_gap_uncertain&&<p className="notice warn">The agent restarted in this producer scope. Time between collection sessions and the unobserved remainder of a prior session are not included in exact missed-slot counts.</p>}

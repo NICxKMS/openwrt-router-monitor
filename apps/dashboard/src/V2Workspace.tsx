@@ -1,25 +1,24 @@
 import {lazy,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {House,Network,ChartNoAxesCombined,Cpu,Activity,Search,Settings2,RefreshCw,Pause,Play,Sun,Moon,LogOut} from 'lucide-react';
+import {House,Network,ChartNoAxesCombined,Cpu,Activity,Search,Settings2,Radio,RefreshCw,Pause,Play,Sun,Moon,LogOut} from 'lucide-react';
 import './v2-accessibility.css';
 import './v2-product.css';
+import './v2-operations.css';
 import {readPreference,writePreference} from './lib/v2-preferences';
 import {parseViewHash,viewHash,productPages,type ViewIntent,type ViewPage,type QuotaInvestigation} from './lib/v2-view-intent';
-import {useViewCompletion} from './lib/v2-view-completion';
 import type {HistorySelection,SelectionOpen} from './components/V2SelectedHistory';
 import type {Session} from '@supabase/supabase-js';
-import {db,ownerApi} from './lib/client';
+import {db} from './lib/client';
 import {useV2Query as useQuery,pauseV2Polling} from './lib/query';
-import {actionError,copyText} from './lib/async';
+import {actionError} from './lib/async';
 import {Button,Card,Input,QueryState} from './components/ui/primitives';
 import {Brand} from './components/Brand';
-import {EnvironmentGuidance,useEnvironmentVerification} from './components/EnvironmentGuidance';
 import {PageBoundary} from './components/PageBoundary';
 import {decimalGB} from './lib/v2-format';
 import V2ProductHome,{EvidenceStatus,VitalSummary,type NavigateProduct} from './components/V2ProductHome';
 import {evidenceCurrent} from './lib/v2-evidence';
 import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes,intervalMbps,measuredInterval,currentSelective,reportedQueue} from './lib/v2-live';
 import {DisplayZoneContext,defaultDisplayZone,validDisplayZone,useDisplayTime} from './lib/v2-timezone';
-import V2ClientNames,{V2RouterName} from './components/V2ClientNames';
+import {Credentials,type LeaveState,type RegisterLeaveCheck} from './components/V2Management';
 import {streamCode} from '@nicx/shared/v2/streams';
 import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
 const V2LegacyArchive=lazy(()=>import('./components/V2LegacyArchive'));
@@ -27,10 +26,7 @@ const V2MonthlyUsage=lazy(()=>import('./components/V2MonthlyUsage').then(m=>({de
 const V2Diagnostics=lazy(()=>import('./components/V2Diagnostics').then(m=>({default:m.V2Diagnostics})));
 const V2CollectorDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2CollectorDetail})));
 const V2StructuralDetail=lazy(()=>import('./components/V2CollectorDetail').then(m=>({default:m.V2StructuralDetail})));
-const V2DeviceExport=lazy(()=>import('./components/V2DeviceExport'));
 const Alerts=lazy(()=>import('./components/V2Alerts'));
-const V2HistoryErase=lazy(()=>import('./components/V2HistoryErase'));
-const V2DeviceErase=lazy(()=>import('./components/V2DeviceErase'));
 const History=lazy(()=>import('./components/V2History'));
 const CompareTracks=lazy(()=>import('./components/V2CompareTracks'));
 const CompareControls=lazy(()=>import('./components/V2CompareTracks').then(m=>({default:m.CompareControls})));
@@ -39,7 +35,7 @@ function UsagePage({owner,device,refresh,manualRefresh,billing,section,cycle}:{o
  const [frozenAt,setFrozenAt]=useState<string|null>(null);
  return <div className="stack">{section!=="archive"&&<V2MonthlyUsage deviceId={device} refreshBucket={refresh} manualRefreshBucket={manualRefresh} archiveFrozenAt={frozenAt} initialBilling={billing} initialCycle={cycle} initialDaily={section==="daily"} periodDaily={!!section}/>}{(!section||section==="archive")&&<Suspense fallback={<p role="status">Loading archive controls…</p>}><V2LegacyArchive owner={owner} device={device} onFrozenAt={setFrozenAt}/></Suspense>}</div>;
 }
-const productIcons={Home:House,Network,Usage:ChartNoAxesCombined,System:Cpu,Activity,Explore:Search,Settings:Settings2};
+const productIcons={Home:House,Network,Usage:ChartNoAxesCombined,System:Cpu,Activity,Explore:Search,Settings:Settings2,Reporting:Radio};
 const labels:Record<string,string>={cpu:'CPU',memory:'Memory',traffic:'WAN traffic',pressure:'Memory pressure & softnet',temperature:'Temperature',connectivity:'Connectivity',wifi:'Wi-Fi',sqm:'SQM',cake_tins:'CAKE tins',process_cpu:'Process CPU',process_memory:'Process memory',conntrack:'Connection tracking',routing:'Routing',services:'Services',hardware:'Hardware',filesystem:'Filesystem',agent_health:'Agent health'};
 const collectorGroups=[
  {name:'System resources',streams:['cpu','memory','pressure','temperature','process_cpu','process_memory','hardware','filesystem']},
@@ -115,7 +111,7 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
   {q.error&&<p className="notice warn">Cloud read unavailable. Current router receipt and observation state cannot be established.</p>}
   <QueryState {...q}>{overview&&<>
    <p className="small muted monitor-snapshot">Server snapshot as of {when(overview.observed_at)}. Last successful view refresh: {when(q.refreshedAt)}. {q.refreshError?'Cached view; refresh failed. Cloud read degraded.':'Values represent each collector’s last accepted observation, not a simultaneous snapshot.'}</p>
-   {l&&<div className="monitor-explorer" role="group" aria-label="Measurement categories">{explorerChoices.map(choice=><Button key={choice.id} aria-pressed={filter===choice.id} onClick={()=>chooseFilter(choice.id)}>{choice.name}</Button>)}</div>}
+
    {reporting?<section className="product-report-overview" aria-label="Reporting status summary"><div className="product-count-strip product-report-counts" role="group" aria-label="Collector state filters">{([['within','Valid within reported window'],['attention','Needs inspection'],['unknown','Unknown'],['disabled','Disabled by policy']] as const).map(([key,label])=><button type="button" key={key} className="product-count" aria-pressed={reportFilter===key} onClick={()=>{setReportFilter(v=>v===key?'all':key);setOpened('');}}><span>{label}</span><strong>{counts[key]}</strong></button>)}</div><p className="small muted">{reportCurrent?'Counts classify the last accepted server snapshot.':'Retained snapshot classification; current reporting state not confirmed.'} They do not measure collection completeness or router uptime.</p><EvidenceStatus overview={overview} current={reportCurrent} go={()=>{}} showActions={false}/></section>:<div role="region" className="monitor-status-strip" aria-label="Connection and reporting health">
     <section className="monitor-status" aria-label="Internet probe">
      <span className="monitor-status-label">Internet (IPv4 probe)</span>
@@ -151,6 +147,7 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
    <section className="monitor-band" aria-label="Collector freshness and applied cadence">
    <h2>{filter==="network"?"Network & client measurements":filter==="system"?"System resource measurements":filter==="service"?"Monitoring & service measurements":"Explore router measurements"}</h2>
    <p className="small muted">Choose an area to investigate. Opening details retrieves only the selected observation.</p>
+   {l&&<div className="monitor-explorer" role="group" aria-label="Measurement categories">{explorerChoices.map(choice=><Button key={choice.id} aria-pressed={filter===choice.id} onClick={()=>chooseFilter(choice.id)}>{choice.name}</Button>)}</div>}
 
    {reporting&&<div role="group" aria-label="Reporting collector filters"><Button aria-pressed={reportFilter==='all'} onClick={()=>setReportFilter('all')}>All reported states</Button><span className="small muted">{reportFilter==='all'?'All states shown. ':'Filtered by collector state. '}Select a count above to filter.</span></div>}
    <p className="small muted" role="status">{visibleGroups.reduce((n,g)=>n+g.streams.length,0)} of {Object.keys(labels).length} collectors shown</p>
@@ -192,9 +189,8 @@ function ProductCurrent({id,intent,refresh,manual,paused,onRouterZone,go,onSelec
    {intent.page==='System'&&section.id==='kernel'&&<p className="small muted">Linux-managed memory, kernel reconciliation, hardware reservations and packet processing are separate measurements.</p>}
    <div className="product-domain-list">{section.streams.map(stream=>{
     const st=observationState(overview,stream),c=st.observation,selected=expanded===stream;
-    return <section className="product-domain-row" key={stream} aria-label={labels[stream]+' evidence'}><div className="product-domain-heading"><div><h3>{labels[stream]}</h3><p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy':st.freshness}{c?' · '+when(c.effective_at):''}{!current?' · retained server read':''}</p></div>{c&&<Button aria-expanded={selected} onClick={()=>setDetail({scope:detailScope,stream:selected?'':stream})}>{selected?'Hide '+labels[stream]:'Inspect '+labels[stream]}</Button>}</div>
+    return <section className="product-domain-row" data-expanded={selected||undefined} key={stream} aria-label={labels[stream]+' evidence'}><div className="product-domain-heading"><div><h3>{labels[stream]}</h3><p className="small muted">{st.quality} · {st.policy==='disabled'?'Disabled by reported policy':st.freshness}{c?' · '+when(c.effective_at):''}{!current?' · retained server read':''}</p></div><div className="ops-domain-actions"><Button variant="ghost" onClick={()=>go({page:'Explore',stream})}>View {labels[stream]} history</Button>{c&&<Button variant="outline" aria-expanded={selected} onClick={()=>setDetail({scope:detailScope,stream:selected?'':stream})}>{selected?'Hide '+labels[stream]:'Inspect '+labels[stream]}</Button>}</div></div>
      {selected&&c&&<div className="product-domain-detail"><Detail productMode id={id} stream={stream} revision={c.revision} producer={c.producer_key} onSelectedHistory={onSelectedHistory}/></div>}
-     <Button variant="ghost" onClick={()=>go({page:'Explore',stream})}>View {labels[stream]} history</Button>
     </section>;
    })}</div>
    {(section.id==='sqm'||section.id==='firmware')&&<section className="product-preview"><Button aria-expanded={structure} onClick={()=>setStructureScope(structure?null:detailScope)}>{structure?'Hide':'Inspect'} reported configuration and inventory</Button>{structure&&<Structure kinds={section.id==='sqm'?['sqm_config']:['inventory','capabilities','package_dependencies']} id={id} revision={overview.live.active_producer_key+':'+overview.live.structure_revision} producer={overview.live.active_producer_key}/>}</section>}
@@ -213,148 +209,6 @@ function Structure({id,revision,producer,kinds}:{id:string;revision:string;produ
  const names={inventory:'Firmware inventory',capabilities:'Kernel capabilities',cadence:'Collection policy',timezone:'Router timezone',sqm_config:'SQM configuration',package_dependencies:'Package dependencies'};
  return <section aria-label="Router configuration and inventory" className="stack"><h2>Configuration and inventory</h2><Button disabled={q.loading||q.refreshing} onClick={()=>setRetry(v=>v+1)}>Refresh configuration</Button><QueryState {...q}><Suspense fallback={<p role="status">Loading configuration views…</p>}><div className="stack">{Object.entries(names).filter(([kind])=>!kinds||kinds.includes(kind)).map(([kind,name])=><section key={kind} className="stack"><h3>{name}</h3>{data?.[kind]?<><p className="small muted">Last reported: {when(data[kind].effective_at??null)}{data[kind].producer_key!==producer?' · not confirmed by active producer':' · active producer'}</p><V2StructuralDetail kind={kind} payload={data[kind].payload}/></>:<p>Not received.</p>}</section>)}</div></Suspense></QueryState></section>;
 }
-type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean;predecessor_id?:string|null;successor_id?:string|null;permanently_retired?:true};
-type SuccessorAttempt={revision:string;id:string;token:string;hash:string};
-type LeaveState={inFlight:boolean;reason:string};
-type RegisterLeaveCheck=(check:()=>LeaveState|null)=>()=>void;
-function SuccessorRecovery({id,onRefresh,onLock,onRetired,onInFlight}:{id:string;onRefresh:()=>void;onLock:(v:boolean)=>void;onRetired:()=>void;onInFlight:(v:boolean)=>void}){
- const [confirm,setConfirm]=useState(false),[pending,setPending]=useState<SuccessorAttempt|null>(null);
- const [done,setDone]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const completed=useRef<HTMLParagraphElement>(null),start=useRef<HTMLButtonElement>(null),confirmation=useRef<HTMLElement>(null),retry=useRef<HTMLElement>(null),revealed=useRef<HTMLTextAreaElement>(null);
- const restoreFocus=useRef(false),running=useRef(false);
- useLayoutEffect(()=>{if(restoreFocus.current){restoreFocus.current=false;start.current?.focus();}else if(confirm&&!pending&&!busy)confirmation.current?.focus();else if(pending&&!done&&!busy)retry.current?.focus();else if(done&&pending)revealed.current?.focus();else if(done&&!pending)completed.current?.focus();},[confirm,!!pending,done,busy]);
-
- async function create(){
-  if(running.current)return;
-  running.current=true;onInFlight(true);setBusy(true);setError('');onLock(true);
-  try{
-   let a=pending;
-   if(!a){
-    const status=await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET');
-    if(typeof status.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(status.revision))throw new Error('Credential revision unavailable');
-    const token='nxd_'+Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
-    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,'0')).join('');
-    a={revision:status.revision,id:crypto.randomUUID(),token,hash};setPending(a);
-   }
-   const reply=await ownerApi('/api/v2/devices/'+id+'/successor',{expected_revision:a.revision,successor_id:a.id,credential_hash:a.hash});
-   if(reply.ok!==true||reply.predecessor_id!==id||reply.successor_id!==a.id)throw new Error('Successor creation was not confirmed');
-   setDone(true);onRetired();onRefresh();
-  }catch(e){setError(actionError(e));}finally{running.current=false;onInFlight(false);setBusy(false);}
- }
- return <div className="stack">
- {!confirm&&!pending&&!done&&<button ref={start} type="button" className="button destructive" onClick={()=>setConfirm(true)}>Retire exhausted device and create successor</button>}
- {confirm&&!pending&&<section ref={confirmation} tabIndex={-1} aria-label="Confirm permanent retirement" className="notice warn"><p>Stop telemetry on the router first. Confirming permanently retires this device credential and creates a new linked device. Old history remains subject to normal retention. The successor starts with a separate empty ledger, not a combined billing total. Both identities count toward the five-device limit.</p><Button variant="destructive" disabled={busy} onClick={()=>void create()}>Confirm permanent retirement</Button><Button disabled={busy} onClick={()=>{restoreFocus.current=true;setConfirm(false);onLock(false);}}>Cancel</Button></section>}
- {pending&&!done&&<section ref={retry} tabIndex={-1} aria-label="Successor creation status" className="notice warn"><p role="status">{busy?'Confirming successor…':'Successor not confirmed. Keep this page open and retry the same request.'}</p><Button disabled={busy} onClick={()=>void create()}>Retry successor creation</Button><Button disabled={busy} onClick={()=>{if(!window.confirm('Discard this unconfirmed successor attempt? Its in-memory replacement token will be lost.'))return;restoreFocus.current=true;setPending(null);setConfirm(false);onLock(false);setError('Previous creation may have committed. Check registration capacity before another attempt; rotate the linked successor if its token was lost.');}}>Discard unconfirmed successor attempt</Button></section>}
- {pending&&done&&<div className="stack"><p>Successor created. Bind the replacement credential and this new device ID in LuCI; do not reuse the retired binding.</p><p>Successor device ID: <code>{pending.id}</code></p><Button onClick={()=>void copyText(pending.id).catch(e=>setError(actionError(e)))}>Copy successor ID</Button><label>Successor replacement token<textarea ref={revealed} readOnly value={pending.token}/></label><Button onClick={()=>void copyText(pending.token).catch(e=>setError(actionError(e)))}>Copy successor token</Button><Button onClick={()=>{setPending(null);setConfirm(false);onLock(false);onRefresh();}}>Hide successor credential</Button></div>}
- {done&&!pending&&<p ref={completed} tabIndex={-1}>Successor created. Select it in the router list to manage its credential.</p>}
- {error&&<p role="alert" className="notice danger">{error}</p>}
- </div>;
-}
-function RegistrationCapacity({id,onRefresh,onLock,onRetired,locked,disabled,onInFlight}:{id:string;onRefresh:()=>void;onLock:(v:boolean)=>void;onRetired:()=>void;locked:boolean;disabled:boolean;onInFlight:(v:boolean)=>void}){
- const when=useDisplayTime();
- const [result,setResult]=useState<RegistrationStatus|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
- async function read(){
-  setBusy(true);setError('');setResult(null);
-  try{const status=await ownerApi('/api/v2/devices/'+id+'/registration-status',undefined,'GET') as RegistrationStatus;setResult(status);if(status.successor_id||status.permanently_retired)onRetired();}
-  catch(e){setError(actionError(e));}finally{setBusy(false);}
- }
- return <div className="stack"><Button disabled={busy||locked||disabled} onClick={()=>void read()}>{busy?'Checking registration capacity…':'Check registration capacity'}</Button>
- {error&&<p role="alert" className="notice danger">{error}</p>}
- {result&&<div className="notice" role="status"><strong>New registration capacity (snapshot)</strong>
- <p>Today: {result.daily_used} / {result.daily_limit}. Daily allowance resets {when(result.next_day_at)}.</p>
- <p>Lifetime: {result.lifetime_used} / {result.lifetime_limit}.</p>
- <p>Storage admission: {result.storage_status==='available'?'Available':result.storage_status==='unavailable'?'Waiting for fresh storage measurement':'Hard storage limit reached'}. {result.revoked?'Device access revoked.':''}</p>
- {result.predecessor_id&&<p>Previous device: <code>{result.predecessor_id}</code>. Its retained history is separate.</p>}
- {result.successor_id&&<p>This device is permanently retired. Linked successor: <code>{result.successor_id}</code>.</p>}
- {result.permanently_retired&&<p>This device is permanently retired. Its former successor was erased.</p>}
- {result.lifetime_used>=result.lifetime_limit&&<p>Existing identities remain protected. Rotating the token does not reset this limit. A linked successor starts a separate accounting history.</p>}
- {result.lifetime_used>=result.lifetime_limit&&!result.successor_id&&!result.permanently_retired&&result.storage_status==='available'&&!disabled&&<SuccessorRecovery key={id} id={id} onRefresh={onRefresh} onLock={onLock} onRetired={onRetired} onInFlight={onInFlight}/>}
- </div>}</div>;
-}
-type CredentialChange={kind:'rotate'|'revoke';revision:string;token?:string;hash?:string};
-function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registerLeaveCheck,onLock,section}:{id:string;deviceName:string;onRefresh:()=>void;onRemoved:(message:string)=>void;onRenamed:()=>void;registerLeaveCheck:RegisterLeaveCheck;onLock:(locked:boolean)=>void;section?:string}){
- const when=useDisplayTime();
- const connection=section!=='data',dataControls=!section||section==='data';
- const environmentVerification=useEnvironmentVerification();
- const credentialBlocked=environmentVerification.credentialsBlocked;
- // A section error or forced teardown may detach this keyed Settings view.
- // Detached completions may revalidate data, but must not redirect or unlock
- // another view. Ordinary mounted completions keep their original behavior.
- const completeRemoval=useViewCompletion(onRemoved,onRefresh);
- const [copiedIdentity,setCopiedIdentity]=useState(false);
- const [name,setName]=useState(''),[secret,setSecret]=useState<{token:string;expires_at?:string;kind:string}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirm,setConfirm]=useState<'rotate'|'revoke'|null>(null);
- const [pending,setPending]=useState<CredentialChange|null>(null);
- const [successorLocked,setSuccessorLocked]=useState(false),[retired,setRetired]=useState(false),[eraseLocked,setEraseLocked]=useState(false),[historyLocked,setHistoryLocked]=useState(false),[exportLocked,setExportLocked]=useState(false),[exportOpen,setExportOpen]=useState(false);
- useLayoutEffect(()=>{onLock(busy||!!pending||!!secret||!!confirm||successorLocked||eraseLocked||historyLocked||exportLocked);},[onLock,busy,pending,secret,confirm,successorLocked,eraseLocked,historyLocked,exportLocked]);
- const enrollmentName=useRef<HTMLInputElement>(null),rotate=useRef<HTMLButtonElement>(null),revoke=useRef<HTMLButtonElement>(null),confirmPanel=useRef<HTMLElement>(null),retryPanel=useRef<HTMLElement>(null),secretField=useRef<HTMLTextAreaElement>(null);
- const restoreFocus=useRef<{current:HTMLElement|null}|null>(null);
- const running=useRef(false),successorRunning=useRef(false),successorHeld=useRef(false);
- // As with the legacy leave guard, register only the reason, never the secret.
- // In-flight work is blocked, whereas settled/unconfirmed recovery can be
- // deliberately abandoned. Browser/forced auth teardown is never prevented.
- const holdSuccessor=(value:boolean)=>{successorHeld.current=value;setSuccessorLocked(value);};
- const successorInFlight=(value:boolean)=>{successorRunning.current=value;};
- useLayoutEffect(()=>{
-  const check=():LeaveState|null=>{
-   if(running.current||successorRunning.current||eraseLocked||historyLocked||exportLocked)return {inFlight:true,reason:'A credential action is still in progress. Wait for its result before leaving.'};
-   if(pending||successorHeld.current||secret)return {inFlight:false,reason:'Leaving discards the in-memory credential or unconfirmed recovery attempt. You may need to rotate or recover the device again.'};
-   return null;
-  };
-  const unregister=registerLeaveCheck(check);
-  const beforeUnload=(event:BeforeUnloadEvent)=>{if(check()){event.preventDefault();event.returnValue='';}};
-  window.addEventListener('beforeunload',beforeUnload);
-  return()=>{unregister();window.removeEventListener('beforeunload',beforeUnload);};
- },[registerLeaveCheck,pending,secret,eraseLocked,historyLocked,exportLocked]);
- useLayoutEffect(()=>{if(restoreFocus.current){const target=restoreFocus.current;restoreFocus.current=null;target.current?.focus();}else if(confirm&&!pending&&!busy)confirmPanel.current?.focus();else if(pending&&!busy)retryPanel.current?.focus();else if(secret)secretField.current?.focus();},[confirm,!!pending,busy,secret]);
- function cancelConfirmation(){restoreFocus.current=confirm==='rotate'?rotate:revoke;setConfirm(null);}
-
- async function act(kind:'enrollment'|'rotate'|'revoke'){
-  if(credentialBlocked||running.current||successorHeld.current||(pending&&pending.kind!==kind)||(!pending&&secret))return;
-  running.current=true;setBusy(true);setError('');
-  try{
-   if(kind==='enrollment'){
-    const result=await ownerApi('/api/v2/enrollment',{name});
-    if(typeof result.token!=='string')throw new Error('Credential response was unreadable');
-    setSecret({token:result.token,expires_at:result.expires_at,kind});
-   }else{
-    let change=pending;
-    if(!change){
-     const status=await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET');
-     if(typeof status.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(status.revision))throw new Error('Credential revision unavailable');
-     change={kind,revision:status.revision};
-     if(kind==='rotate'){
-      const token='nxd_'+Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
-      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,'0')).join('');
-      change={...change,token,hash};
-     }
-     setPending(change);
-     if(secret?.kind==='rotate')setSecret(null);
-    }
-    const result=await ownerApi('/api/v2/devices/'+id+'/'+change.kind,{expected_revision:change.revision,...(change.hash?{credential_hash:change.hash}:{})});
-    if(result.ok!==true||result.revision!==(BigInt(change.revision)+1n).toString())throw new Error('Credential change was not confirmed');
-    setSecret(change.token?{token:change.token,kind:'rotate'}:null);
-    setPending(null);
-   }
-   setConfirm(null);onRefresh();
-  }catch(e){setError(actionError(e));}finally{running.current=false;setBusy(false);}
- }
- return <Card className="monitor-settings" title={connection?"Router credentials":"Data and privacy"} description={connection?"For an existing router, rotate its credential and bind the same device ID in LuCI. This preserves its telemetry history.":"Manage client labels, exports and irreversible deletion."}>
-  {connection&&<EnvironmentGuidance state={environmentVerification}/>}
-  {connection&&<div className="monitor-settings-intro"><strong>{id?'Keep the existing device identity when reconnecting':'Connect your first router'}</strong><p className="small muted">{id?'Use a replacement credential with the same device ID to keep its existing history. Only enroll if this is a different router.':'Create a one-use enrollment code, then open Enrollment and credential recovery in LuCI. The code expires after ten minutes.'}</p></div>}
-  {id&&!section&&<div className="monitor-settings-nav" role="group" aria-label="Settings shortcuts">{[['access','Router access'],['clients','Client names'],['export','Export data'],['delete','Delete data'],['enroll','Add router']].map(([key,label])=><Button key={key} onClick={()=>document.getElementById('monitor-setting-'+key)?.focus()}>{label}</Button>)}</div>}
-
-  {id&&connection&&<section className="monitor-band" id="monitor-setting-access" tabIndex={-1} aria-label="Existing device access"><h3>Existing router and access</h3><p className="small muted">Manage the identity and credential of the selected router.</p><div className="product-device-identity"><div><span className="small muted">Existing device ID</span><code>{id}</code></div><Button onClick={()=>void copyText(id).then(()=>setCopiedIdentity(true)).catch(e=>setError(actionError(e)))}>Copy device ID</Button>{copiedIdentity&&<p role="status" className="small">Device ID copied.</p>}</div><V2RouterName device={id} name={deviceName} disabled={busy||!!pending||!!confirm||successorLocked||eraseLocked||historyLocked||exportLocked||!!secret} onSaved={onRenamed}/><RegistrationCapacity key={id} id={id} onRefresh={onRefresh} onLock={holdSuccessor} onInFlight={successorInFlight} onRetired={()=>setRetired(true)} locked={successorLocked} disabled={credentialBlocked||busy||!!pending||!!confirm||!!secret||eraseLocked||historyLocked||exportLocked}/><div className="product-recovery-steps"><h4>Reconnect this router</h4><ol><li>Confirm the package and dashboard environment match.</li><li>Rotate the device token only if a replacement is needed.</li><li>In LuCI, use Bind existing V2 device with this ID and the new token. Enable collection and confirm an acknowledged upload.</li></ol><p className="small muted">History remains attached to this device. Do not create a new enrollment for ordinary recovery.</p></div><button ref={rotate} className="button btn-outline" type="button" disabled={credentialBlocked||busy||!!pending||!!secret||successorLocked||retired||eraseLocked||historyLocked||exportLocked} onClick={()=>setConfirm('rotate')}>Rotate device token</button><button ref={revoke} className="button destructive" type="button" disabled={credentialBlocked||busy||!!pending||!!secret||successorLocked||retired||eraseLocked||historyLocked||exportLocked} onClick={()=>setConfirm('revoke')}>Revoke device access</button>{confirm&&!pending&&<section ref={confirmPanel} tabIndex={-1} aria-label={'Confirm '+confirm+' device credential'} className="notice warn"><p>{confirm==='rotate'?'This immediately invalidates the current token. Copy the replacement into LuCI.':'This stops all uploads until a new token is installed.'}</p><Button disabled={credentialBlocked||busy} onClick={()=>void act(confirm)}>Confirm {confirm}</Button><Button disabled={busy} onClick={cancelConfirmation}>Cancel</Button></section>}</section>}
-  {pending&&<section ref={retryPanel} tabIndex={-1} aria-label="Credential change status" className="notice warn"><p role="status">{busy?'Confirming credential change…':'Credential change not confirmed. Retry the same operation; it cannot overwrite a newer credential revision.'} Keep this page open until confirmed. Leaving this page loses the in-memory replacement.</p><Button disabled={credentialBlocked||busy} onClick={()=>void act(pending.kind)}>Retry credential change</Button><Button disabled={busy} onClick={()=>{if(!window.confirm('Discard this unconfirmed credential attempt? Any in-memory replacement will be lost.'))return;restoreFocus.current=pending.kind==='rotate'?rotate:revoke;setPending(null);setConfirm(null);setError('Previous change may have committed. Read the latest revision before making another change.');}}>Discard unconfirmed attempt</Button></section>}
-  {secret&&<div className="secret"><label>{secret.kind==='enrollment'?'Enrollment code':'Replacement device token'}<textarea ref={secretField} readOnly value={secret.token}/></label>{secret.expires_at&&<p>Expires {when(secret.expires_at)}</p>}<Button onClick={()=>void copyText(secret.token).catch(e=>setError(actionError(e)))}>Copy</Button><Button onClick={()=>{restoreFocus.current=secret.kind==='enrollment'?enrollmentName:rotate;setSecret(null);}}>Hide credential</Button></div>}
-  {connection&&<section className="monitor-band" id="monitor-setting-enroll" tabIndex={-1} aria-label="New device enrollment"><h3>Add a router</h3><p className="small muted">New devices only. Use the code within ten minutes in LuCI → Enrollment and credential recovery → Enroll router.</p><form className="monitor-form-row" onSubmit={e=>{e.preventDefault();void act('enrollment');}}><label>New router name <input ref={enrollmentName} className="input" required maxLength={128} value={name} onChange={e=>setName(e.target.value)}/></label><Button type="submit" disabled={credentialBlocked||busy||!!pending||!!confirm||!!secret||successorLocked||eraseLocked||historyLocked||exportLocked}>Create V2 enrollment code</Button></form></section>}
-  {id&&dataControls&&<section className="monitor-band" id="monitor-setting-clients" tabIndex={-1} aria-label="Client names"><Suspense fallback={<p role="status">Loading client labels…</p>}><V2ClientNames key={id} device={id} disabled={busy||!!pending||!!confirm||successorLocked||eraseLocked||historyLocked||exportLocked||!!secret}/></Suspense></section>}
-  {id&&dataControls&&<section className="monitor-band" id="monitor-setting-export" tabIndex={-1} aria-label="Data export"><h3>Data portability</h3><Button aria-expanded={exportOpen} disabled={exportLocked||eraseLocked||historyLocked||successorLocked||busy||!!pending||!!confirm} onClick={()=>setExportOpen(v=>!v)}>{exportOpen?'Close retained data export':'Open retained data export'}</Button>
-  {exportOpen&&<Suspense fallback={<p role="status">Loading export controls…</p>}><V2DeviceExport key={id} id={id} disabled={busy||!!pending||!!confirm||successorLocked||eraseLocked||historyLocked||!!secret} onLock={setExportLocked}/></Suspense>}</section>}
-  {id&&dataControls&&<section className="monitor-band monitor-danger-zone" id="monitor-setting-delete" tabIndex={-1} aria-label="Data deletion"><h3>Data deletion</h3><Suspense fallback={<p role="status">Loading history deletion controls…</p>}><V2HistoryErase key={id} id={id} name={deviceName} disabled={busy||!!pending||!!confirm||successorLocked||!!secret||exportLocked||eraseLocked} onLock={setHistoryLocked} onRefresh={onRefresh}/></Suspense><Suspense fallback={<p role="status">Loading router deletion controls…</p>}><V2DeviceErase key={id} id={id} name={deviceName} disabled={busy||!!pending||!!confirm||successorLocked||!!secret||exportLocked||historyLocked} onLock={setEraseLocked} onRemoved={completeRemoval}/></Suspense></section>}
-  {error&&<p role="alert" className="notice danger">{error}</p>}
- </Card>;
-}
-
 export default function V2Workspace({session}:{session:Session}){
  const [removedNotice,setRemovedNotice]=useState(''),[inventoryScope,setInventoryScope]=useState(0);
  const [refresh,setRefresh]=useState(0),[manualRefresh,setManualRefresh]=useState(0),[inventoryRefresh,setInventoryRefresh]=useState(0),[paused,setPaused]=useState(false),[selection,setSelection]=useState(''),[intent,setIntent]=useState(()=>parseViewHash(location.hash)),[error,setError]=useState('');
@@ -403,10 +257,10 @@ export default function V2Workspace({session}:{session:Session}){
   setSelection(previous=>list.some(d=>d.id===previous)?previous:(list[0]?.id??''));
  },[devices.isCurrent,devices.data,credentialsLocked]);
  const holdCredential=useCallback((locked:boolean)=>setCredentialLock(locked?id:null),[id]);
- const navigation=[{label:"Monitor",pages:productPages.slice(0,5)},{label:"Tools",pages:productPages.slice(5)}];
+ const navigation=[{label:"Monitor",pages:['Home','Network','System','Usage'] as const},{label:"Investigate",pages:['Activity','Explore','Reporting','Settings'] as const}];
  const inventoryPending=!id&&(devices.loading||!!devices.error);
  const activePage=id||inventoryPending?page:'Settings';
- const navPage=page==='Overview'?'Home':page==='History'?'Explore':page==='Logs'||page==='Diagnostics'||page==='Alerts'?'Activity':page==='Reporting'?'Settings':page;
+ const navPage=activePage==='Overview'?'Home':activePage==='History'?'Explore':activePage==='Logs'||activePage==='Diagnostics'||activePage==='Alerts'?'Activity':activePage;
  const productCurrent=['Home','Network','System'].includes(page);
  const productShell=(productPages.some(p=>p===page)&&!(page==='Usage'&&!intent.section||page==='Settings'&&!intent.section))||page==='Reporting';
  const currentDomain=productCurrent||page==='Reporting'||page==='Overview';
@@ -513,11 +367,11 @@ export default function V2Workspace({session}:{session:Session}){
   {!!id&&!currentDomain&&!zoneOverride&&routerZone?.id!==id&&<RouterZoneSeed key={id} id={id} refresh={manualRefresh} onRouterZone={onRouterZone}/>}</aside>
   <nav className="monitor-nav" aria-label="V2 workspace sections">{navigation.map(group=><div key={group.label} className="monitor-nav-group"><span className="monitor-nav-label">{group.label}</span>{group.pages.map(p=>{const Icon=productIcons[p];return <Button key={p} aria-pressed={p===navPage} aria-current={p===navPage?'page':undefined} disabled={signoutPending||inventoryPending||(!id&&p!=='Settings')} onClick={()=>navigate(p)}><Icon aria-hidden="true" size={18}/><span>{p}</span></Button>;})}</div>)}</nav>
   <section className="monitor-main" id="v2-section-content" ref={content} tabIndex={-1} aria-label={activePage+' section'} inert={signoutPending||undefined}>
-  <div className="monitor-page-title"><p className="small muted">{selected?.name??"Workspace"}</p><h2>{activePage}</h2></div>
+  <div className="monitor-page-title"><div><p className="small muted">{selected?.name??"Workspace"}</p><h2>{activePage}</h2></div><span className="ops-refresh-state" data-paused={paused||undefined}>{paused?'Auto-refresh paused':'Auto-refresh on'}</span></div>
   {intent.notice&&(!investigation||currentInvestigation)&&<p className="notice">{intent.notice}</p>}
   {currentInvestigation&&<Button onClick={backToIncident}>Return to incident</Button>}
   {id&&page==='Activity'&&<nav className="product-subnav" aria-label="Activity views">{[['incidents','Incidents'],['logs','Logs & critical events'],['diagnostics','Diagnostics']].map(([key,label])=><Button key={key} aria-pressed={activitySection===key} onClick={()=>openView({page:'Activity',section:key})}>{label}</Button>)}</nav>}
-  {id&&(page==='Reporting'||page==='Settings'&&intent.section)&&<nav className="product-subnav" aria-label="Settings views">{[['connection','Router & connection'],['display','Display & account'],['alerts','Alert rules & notifications'],['data','Data & privacy']].map(([key,label])=><Button key={key} aria-pressed={intent.section===key} onClick={()=>openView({page:'Settings',section:key})}>{label}</Button>)}<Button aria-pressed={page==='Reporting'} onClick={()=>openView({page:'Reporting'})}>Reporting evidence</Button></nav>}
+  {id&&page==='Settings'&&intent.section&&<nav className="product-subnav" aria-label="Settings views">{[['connection','Router & connection'],['display','Display & account'],['alerts','Alert rules & notifications'],['data','Data & privacy']].map(([key,label])=><Button key={key} aria-pressed={intent.section===key} onClick={()=>openView({page:'Settings',section:key})}>{label}</Button>)}<Button onClick={()=>openView({page:'Reporting'})}>Reporting evidence</Button></nav>}
   {id&&page==='Usage'&&intent.section&&<nav className="product-subnav" aria-label="Usage views">{[['period','Billing periods'],['daily','Daily history'],['archive','Imported archive']].map(([key,label])=><Button key={key} aria-pressed={intent.section===key} onClick={()=>openView({page:'Usage',section:key})}>{label}</Button>)}</nav>}
   <PageBoundary key={viewKey} resetKey={viewHash(intent)}> <Suspense fallback={<p role="status">Loading view…</p>}>
    {inventoryPending?<div className="product-preview" role="status">{devices.loading?'Reading your router inventory…':'Router inventory unavailable. Retry in the router selector.'}</div>:(!id||page==='Settings'&&intent.section!=='alerts'&&intent.section!=='display')?<Credentials key={id} id={id} section={id?intent.section:undefined} registerLeaveCheck={registerLeaveCheck} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={refreshAll} onLock={holdCredential}/>:<div key={productCurrent?id+':product-current':id+page}>

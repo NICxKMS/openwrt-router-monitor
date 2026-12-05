@@ -57,11 +57,11 @@ export default function V2ClientNames({device,clients=[],disabled=false,onSaved,
    setSelected('');setDraft('');setExpected(null);onSaved?.();
   }catch(e){setError(actionError(e));}finally{setRefresh(v=>v+1);lock.current=false;setBusy(false);}
  }
- const controls=<section className="stack" aria-label="Wi-Fi client labels"><h3>Wi-Fi client labels</h3>
+ const controls=<section className="stack ops-client-labels" aria-label="Wi-Fi client labels"><h3>Wi-Fi client labels</h3>
   <p className="small muted">Labels belong to this router and its full salted client ID. They do not identify a MAC address or follow a client after its privacy salt changes. Up to 256 labels can be retained. Remove an unused label to free a slot.</p>
   <Button disabled={busy||disabled} onClick={()=>setRefresh(v=>v+1)}>Refresh client labels</Button>
   <QueryState {...q}>
-   {q.data&&<><p>{q.data.length} of 256 saved labels</p>{ids.length===0?<p>No client IDs or saved labels reported.</p>:<form className="stack" onSubmit={e=>{e.preventDefault();void save(draft.trim()||null);}}>
+   {q.data&&<><p>{q.data.length} of 256 saved labels</p>{ids.length===0?<p>No client IDs or saved labels reported.</p>:<form className="stack ops-client-label-form" onSubmit={e=>{e.preventDefault();void save(draft.trim()||null);}}>
     <label>Client to label <select aria-label="Client to label" value={selected} disabled={!ready||busy||disabled} onChange={e=>choose(e.target.value)}><option value="">Choose a client</option>{ids.map(id=><option key={id} value={id}>{q.data?.find(x=>x.client_id===id)?.name??'Unnamed'} · {id}</option>)}</select></label>
     {selected&&<><label>Client label <Input maxLength={80} value={draft} disabled={!ready||busy||disabled} onChange={e=>setDraft(e.target.value)}/></label>
      {current!==expected&&<p role="status">The saved label changed. Reselect the client to review its current label.</p>}

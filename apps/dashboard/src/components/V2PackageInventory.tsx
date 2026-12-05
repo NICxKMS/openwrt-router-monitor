@@ -17,7 +17,7 @@ export function V2PackageInventory({snapshot}:{snapshot:PackageInventorySnapshot
   const result=version?compare(a.version,b.version):compare(a.name,b.name);
   return (order.endsWith('_desc')?-result:result)||compare(a.name,b.name);
  });
- return <section className="stack" aria-label="Installed-package inventory">
+ return <section className="stack ops-package-inventory" aria-label="Installed-package inventory">
   <h3>Installed packages</h3>
   <p>Capture uptime: {snapshot.started_uptime_s}–{snapshot.finished_uptime_s} s. This is an on-demand snapshot, not a live package list.</p>
   <p>{rows.length} reported of {total_rows===null?'unknown':total_rows} installed packages.</p>
