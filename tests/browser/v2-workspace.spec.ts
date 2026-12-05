@@ -1113,6 +1113,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  releaseRotation();
  await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
  await expect(page.getByRole('region',{name:'Credential change status'})).toBeFocused();
+ await expect(page.getByRole('alert').filter({hasText:'A credential action is still in progress'})).toHaveCount(0);
  const confirmDismiss=async(action:()=>Promise<unknown>)=>{
   const prompt=page.waitForEvent('dialog',{timeout:10000});const pending=action();const dialog=await Promise.race([prompt,pending.then(()=>prompt)]);
   expect(dialog.type()).toBe('confirm');await dialog.dismiss();await pending;
