@@ -1,22 +1,37 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { ArrowUpRight, ShieldCheck, Eye, EyeOff } from 'lucide-react';
+import { ArrowRight, ShieldCheck, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { configured, db } from './lib/client';
-import { Card, Input, Notice } from './components/ui/primitives';
+import { Input, Notice } from './components/ui/primitives';
 import { ActionForm, ActionProvider, ActionSubmit } from './components/Actions';
 import { assertResult, withTimeout } from './lib/async';
 import { Brand } from './components/Brand';
 import { PageBoundary } from './components/PageBoundary';
+import { readPreference } from './lib/v2-preferences';
+import './ui04-interactions.css';
 
 // Load the native workspace only after authentication.
 const AuthenticatedWorkspace = lazy(() => import('./V2Workspace'));
 
 export default function App() {
-  return (
-    <ActionProvider>
-      <SessionApp />
-    </ActionProvider>
-  );
+  // Apply the same V2 browser preference before the first auth/loading paint.
+  // The mounted workspace owns later changes to the preference.
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = readPreference<string>('theme','dark') === 'light' ? 'light' : 'dark';
+  }, []);
+  return <SessionApp />;
+}
+
+function AuthFrame({children}:{children:React.ReactNode}) {
+  return <main className="auth-wrap ui04-auth"><div className="ui04-auth-inner">
+    <header className="ui04-auth-brand"><Brand /></header>
+    <div className="ui04-auth-content">{children}</div>
+    <footer className="ui04-auth-footer"><ShieldCheck size={16} aria-hidden="true"/> Private router workspace</footer>
+  </div></main>;
+}
+
+function AuthLoading({message}:{message:string}) {
+  return <AuthFrame><div role="status" className="ui04-auth-loading"><LoaderCircle size={22} className="pending-spin" aria-hidden="true"/><h1>{message}</h1><p className="muted">Your router data will appear when the workspace is ready.</p></div></AuthFrame>;
 }
 
 function SessionApp() {
@@ -56,25 +71,17 @@ function SessionApp() {
 
   if (!configured) return <Setup />;
   if (loading) {
-    return (
-      <main className="auth-wrap">
-        <div role="status" className="loading">
-          Restoring session…
-        </div>
-      </main>
-    );
+    return <AuthLoading message="Restoring session…"/>;
   }
   if (!session) return <Login initialError={error} />;
   return (
-    <PageBoundary key={session.user.id} workspace><Suspense fallback={<main className="auth-wrap"><div role="status" className="loading">Loading your workspace…</div></main>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary>
+    <ActionProvider key={session.user.id}><PageBoundary workspace><Suspense fallback={<AuthLoading message="Loading your workspace…"/>}><AuthenticatedWorkspace session={session}/></Suspense></PageBoundary></ActionProvider>
   );
 }
 
 function Setup() {
   return (
-    <main className="auth-wrap">
-      <Card className="auth-card">
-        <Brand />
+    <AuthFrame>
         <p className="eyebrow">Configuration required</p>
         <h1>Connect your Supabase project.</h1>
         <p className="muted">Configure the environment variables below before signing in. No demo metrics or simulated routers are bundled.</p>
@@ -88,8 +95,7 @@ function Setup() {
           <li>Create your owner account in Supabase Auth, then rebuild the dashboard.</li>
         </ol>
         <Notice>Only the publishable or anon key belongs in this dashboard. The service-role key remains in the Worker.</Notice>
-      </Card>
-    </main>
+    </AuthFrame>
   );
 }
 
@@ -101,12 +107,10 @@ function Login({ initialError }: { initialError: string }) {
   useEffect(() => () => dismissLogin.current?.(), []);
 
   return (
-    <main className="auth-wrap">
-      <Card className="auth-card">
-        <Brand />
+    <AuthFrame>
         <div className="auth-intro">
           <h1>Sign in to your router workspace</h1>
-          <p className="muted">View live telemetry, system logs, and diagnostics from your OpenWrt devices.</p>
+          <p className="muted">Monitor your OpenWrt devices, investigate incidents and manage access.</p>
         </div>
         <ActionForm
           className="stack"
@@ -144,13 +148,10 @@ function Login({ initialError }: { initialError: string }) {
             </p>
           )}
           <ActionSubmit variant="default" pendingLabel="Signing in…">
-            Sign in securely <ArrowUpRight size={16} />
+            Sign in securely <ArrowRight size={18} aria-hidden="true" />
           </ActionSubmit>
         </ActionForm>
-        <p className="small muted auth-foot">
-          <ShieldCheck size={15} /> Private access. Accounts are provisioned by your project administrator.
-        </p>
-      </Card>
-    </main>
+        <p className="small muted ui04-auth-help">Accounts are provisioned by your project administrator. Contact them if you need access.</p>
+    </AuthFrame>
   );
 }

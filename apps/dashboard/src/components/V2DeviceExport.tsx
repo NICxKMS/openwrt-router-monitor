@@ -57,14 +57,14 @@ export default function V2DeviceExport({id,disabled,onLock}:{id:string;disabled:
    if(running.current===controller){running.current=null;setBusy(false);lock.current(false);}
   }
  }
- return <section className="stack" aria-label="Export retained router data">
+ return <section className="stack ui04-export" aria-label="Export retained router data">
   <h3>Export retained router data</h3>
   <p className="small muted">Includes retained raw data and redacted detail, all numeric tiers, exact billing ledgers and owner-visible settings, alerts and diagnostics. Credentials, internal hashes, expired history and V1 archives are excluded. Export can be large and consumes your free-tier egress. Stop router uploads before starting; a telemetry revision or retention change requires restart. Settings and alerts are observed per page, not in one database transaction.</p>
   <p className="small muted">JSON Lines includes a manifest and a completion footer. On supported browsers, stream directly to a file (up to 64 MiB or 512 requests per action). Otherwise download bounded parts (up to 8 MiB or 64 requests per action). Keep every part of the same export ID, and check that the final footer says complete.</p>
-  {state&&<p role="status">{Math.min(state.section,exportSections.length)} of {exportSections.length} sections finished · {Object.values(state.counts).reduce((a,b)=>a+(b??0),0).toLocaleString()} rows · {state.part-1} parts requested. {complete?'All listed sections traversed.':exportSections[state.section][1]}</p>}
-  <div role="group" aria-label="Export actions">
+  {state&&<div className="ui04-export-progress"><progress aria-label="Export sections completed" max={exportSections.length} value={Math.min(state.section,exportSections.length)}/><p role="status">{Math.min(state.section,exportSections.length)} of {exportSections.length} sections finished · {Object.values(state.counts).reduce((a,b)=>a+(b??0),0).toLocaleString()} rows · {state.part-1} parts requested. {complete?'All listed sections traversed.':exportSections[state.section][1]}</p></div>}
+  <div className="ui04-action-row" role="group" aria-label="Export actions">
    {!!savePicker()&&<Button disabled={disabled||busy||complete} onClick={()=>void run(true)}>{state?'Stream next export part':'Stream retained data to file'}</Button>}
-   <Button disabled={disabled||busy||complete} onClick={()=>void run(false)}>{state?'Download next export part':'Start retained data export'}</Button>
+   <Button variant="default" disabled={disabled||busy||complete} onClick={()=>void run(false)}>{state?'Download next export part':'Start retained data export'}</Button>
    {busy&&<Button onClick={()=>running.current?.abort()}>Cancel export</Button>}
    {state&&!busy&&<Button disabled={disabled} onClick={()=>{setState(null);setNotice('Previous export parts are separate; do not combine them with a new export.');setError('');}}>Start a new export</Button>}
   </div>

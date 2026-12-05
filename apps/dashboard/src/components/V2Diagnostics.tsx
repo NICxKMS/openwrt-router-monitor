@@ -70,7 +70,7 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
   catch(e){setError(actionError(e));}
   finally{setCancelBusy(null);setRevision(v=>v+1);}
  }
- return <Card title="Diagnostic requests" description="Read-only snapshots. Requires local diagnostics and V2 remote diagnostics opt-in. Requests expire after ten minutes.">
+ return <Card className="ui04-diagnostics" title="Diagnostic requests" description="Read-only snapshots. Requires local diagnostics and V2 remote diagnostics opt-in. Requests expire after ten minutes.">
   <form className="product-diagnostic-form" onSubmit={e=>{e.preventDefault();void submit();}}>
    <label>Snapshot type <select value={kind} disabled={busy||!!pending} onChange={e=>setKind(e.currentTarget.value as Kind)}>
     {Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
@@ -78,18 +78,18 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
    <p className="small muted">{explanations[kind]}</p>
    <div className="product-actions"><Button variant="default" type="submit" disabled={busy||(!pending&&(!q.data||!!outstanding||q.refreshing||!!q.refreshError||!!q.error))}>{pending?'Retry same request':'Request snapshot'}</Button>
    {pending&&<Button type="button" disabled={busy} onClick={()=>{setPending(null);setError('');}}>Discard local retry</Button>}
-   <Button type="button" disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh</Button></div>
+   <Button variant="ghost" type="button" disabled={busy} onClick={()=>setRevision(v=>v+1)}>Refresh</Button></div>
    {outstanding&&!pending&&<p className="small muted">A request is already waiting or being captured. Review its status below before requesting another.</p>}
    {pending&&<p className="notice warn">Request confirmation is missing. Retry uses the same request ID. Discarding the local retry does not cancel a server-side job.</p>}
   </form>
   {error&&<p role="alert" className="notice warn">{error}</p>}
   <QueryState loading={q.loading} error={q.error} refreshError={q.refreshError}>
    {q.data&&q.data.length>0&&<div className="product-actions" role="group" aria-label="Diagnostic request filter">{([['all','All requests'],['active','Active'],['finished','Finished']] as const).map(([key,label])=><Button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</Button>)}</div>}
-   {!q.data?.length?<p>No diagnostic requests yet.</p>:!shown.length?<p>No requests match this filter.</p>:shown.map(r=><section key={r.id} className="monitor-band product-diagnostic-record"  aria-label={labels[r.kind]+' diagnostic '+r.id}>
+   {!q.data?.length?<div className="ui04-empty"><FileSearch size={22} aria-hidden="true"/><p>No diagnostic requests yet.</p><p className="small muted">Select a snapshot type to request a read-only capture when the router permits it.</p></div>:!shown.length?<p>No requests match this filter.</p>:shown.map(r=><section key={r.id} className="monitor-band product-diagnostic-record"  aria-label={labels[r.kind]+' diagnostic '+r.id}>
     <div className="product-incident-head"><div><h3>{labels[r.kind]}</h3><time className="small muted" dateTime={r.created_at}>{when(r.created_at)}</time></div><span className="product-state-label" data-state={active(r)?'open':r.status==='failed'?'failed':'closed'}>{active(r)?<Clock3 size={15} aria-hidden="true"/>:r.status==='completed'?<CheckCircle2 size={15} aria-hidden="true"/>:r.status==='failed'?<AlertCircle size={15} aria-hidden="true"/>:<FileSearch size={15} aria-hidden="true"/>}{jobLabels[r.status]}</span></div>
     {r.completed_at&&<p className="small muted">Finished {when(r.completed_at)}</p>}
     {r.status==='expired'&&<p className="small muted">The request expired before a result was confirmed. Check the router's reporting status and local consent before retrying.</p>}
-    {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {when(r.expires_at)} <Button disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
+    {(r.status==='pending'||r.status==='claimed')&&<p className="small muted">Expires {when(r.expires_at)} <Button variant="ghost" disabled={!!cancelBusy} onClick={()=>void cancel(r.id)}>Cancel request</Button></p>}
     {r.status==='failed'&&<p className="notice warn">{r.failure_reason==='capacity_priority'?'Snapshot rejected under storage pressure.':'Snapshot unavailable or exceeded the safe capture limit.'}</p>}
     {(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Button aria-expanded={opened===r.id} onClick={()=>setOpened(v=>v===r.id?null:r.id)}>{opened===r.id?'Hide result':'View result'}</Button>}
     {opened===r.id&&(r.status==='completed'||r.status==='failed'&&r.result_seq!==null)&&<Result deviceId={deviceId} id={r.id} kind={r.kind} completedAt={r.completed_at} revision={revision}/>}

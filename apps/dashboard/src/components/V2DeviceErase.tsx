@@ -51,13 +51,13 @@ export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:st
   finally{setBusy(false);}
  }
  function cancel(){restore.current=true;setIntent(null);setConfirm('');setError('');setUncertain(false);onLock(false);}
- return <section className="stack" aria-label="Delete router and retained history">
-  <h3>Delete router and retained history</h3>
+ return <section className="stack ui04-danger-operation" aria-label="Delete router and retained history">
+  <h3>Delete router and retained history</h3><dl className="ui04-delete-scope"><dt>Removes</dt><dd>Selected router, its credential, history and exact billing records</dd><dt>Keeps</dt><dd>Other routers and separately preserved V1 archives</dd></dl>
   <p className="small muted">Unlike revocation, this permanently deletes the selected V2 device, its credential and retained database history, including exact billing records. Export anything you need first. It does not delete other routers or separately preserved V1 archives.</p>
   {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing deletion…':'Review router deletion'}</button>}
-  {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm router deletion" className="notice warn">
+  {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm router deletion" className="notice warn ui04-confirmation">
    <p>Delete <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Stop the router agent first; linked devices remain separate. If its successor is deleted, an already retired predecessor remains retired.</p>
-   <p className="small">Confirmation expires {when(intent.expires_at)}.</p>
+   <p className="small ui04-expiration">Confirmation expires {when(intent.expires_at)}.</p>
    <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
     <label>Type the full device ID to confirm <Input value={confirm} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirm(e.target.value)}/></label>
     <Button type="submit" variant="destructive" disabled={busy||uncertain||confirm!==id}>Permanently delete selected router</Button>

@@ -32,3 +32,26 @@ it('uses distinct recovery guidance when the entire workspace fails',()=>{
   expect(screen.getByRole('alert').textContent).toContain('continue using the workspace');
  }finally{consoleError.mockRestore();}
 });
+
+it('keeps rejected login feedback local and removes it when a session begins',async()=>{
+ render(<App/>);
+ const email=await screen.findByLabelText('Email address');
+ fireEvent.change(email,{target:{value:'fixture@example.test'}});
+ fireEvent.change(screen.getByLabelText('Password'),{target:{value:'fixture-password'}});
+ fireEvent.click(screen.getByRole('button',{name:'Sign in securely'}));
+ await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Invalid login credentials'));
+ expect(screen.queryByLabelText('Action activity')).toBeNull();
+ act(()=>auth.onAuthStateChange.mock.calls[0][0]('SIGNED_IN',{user:{id:'fixture-owner'}}));
+ await screen.findByText('Authenticated workspace fixture');
+ expect(screen.queryByText('Invalid login credentials')).toBeNull();
+});
+
+it.each(['light','dark'] as const)('honors saved %s theme before workspace authentication',async(theme)=>{
+ localStorage.setItem('nicx-v2:theme',JSON.stringify(theme));
+ try{
+  render(<App/>);
+  expect(document.documentElement.dataset.theme).toBe(theme);
+  await screen.findByRole('button',{name:'Sign in securely'});
+  expect(document.documentElement.dataset.theme).toBe(theme);
+ }finally{localStorage.removeItem('nicx-v2:theme');delete document.documentElement.dataset.theme;}
+});

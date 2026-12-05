@@ -1,4 +1,5 @@
 import {useRef,useState} from 'react';
+import {Copy} from 'lucide-react';
 import {copyText} from '../lib/async';
 import {Button} from './ui/primitives';
 
@@ -14,8 +15,8 @@ export function V2LogMessage({message}:{message:unknown}){
   catch{setState('failed');}
   finally{running.current=false;}
  }
- return <div className="stack"><span style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{typeof message==='string'?message:'Not reported'}</span>
- {typeof message==='string'&&message.length>0&&<Button disabled={state==='pending'} onClick={()=>void copy()}>Copy message</Button>}
+ return <div className="ui04-log-message"><span style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{typeof message==='string'?message:'Not reported'}</span>
+ {typeof message==='string'&&message.length>0&&<Button variant="ghost" className="ui04-copy-log" disabled={state==='pending'} onClick={()=>void copy()}><Copy size={14} aria-hidden="true"/>Copy message</Button>}
  {state==='pending'&&<span role="status">Copying message…</span>}
  {state==='copied'&&<span role="status">Message copied.</span>}
  {state==='failed'&&<span role="alert">Could not copy message. Select the retained text and copy it manually.</span>}</div>;
