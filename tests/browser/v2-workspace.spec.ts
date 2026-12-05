@@ -391,10 +391,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('button',{name:'Open incident activity'})).toBeVisible();
  await expect(page.getByRole('region',{name:'CPU collector',exact:true})).toHaveCount(0);
  await audit(page,'Product Home');
- const health=page.getByRole('region',{name:'Connection and reporting health'});
- await expect(health.getByRole('button',{name:/Inspect probes/})).toBeVisible();
- await expect(health.getByRole('button',{name:/Check reporting/})).toBeVisible();
- const healthDisclosure=health.locator('details.ops-health-disclosure');
+ const homeHealth=page.getByRole('region',{name:'Connection and reporting health'});
+ await expect(homeHealth.getByRole('button',{name:/Inspect probes/})).toBeVisible();
+ await expect(homeHealth.getByRole('button',{name:/Check reporting/})).toBeVisible();
+ const healthDisclosure=homeHealth.locator('details.ops-health-disclosure');
  const healthSummary=healthDisclosure.locator('summary');
  await healthSummary.focus();
  await page.keyboard.press('Enter');
