@@ -205,3 +205,12 @@
  .v2-workspace .ops-preferences[open] {grid-column:1/-1}
  .v2-workspace .ops-preferences-panel {position:static;width:100%;max-height:min(60dvh,480px);margin-block-start:4px;box-shadow:none}
 }
+
+/* The exact 390px fixture missed the initial-value hierarchy gate by 15px.
+   Reduce redundant inter-section whitespace, not text or touch targets. */
+@media(max-width:800px){
+ .v2-workspace.monitor-shell[data-page="Home"] .monitor-main {gap:6px}
+ .v2-workspace[data-page="Home"] .stack:has(>.product-home) {gap:8px}
+ .v2-workspace[data-page="Home"] .product-home {gap:8px}
+ .v2-workspace[data-page="Home"] .monitor-page-title {padding-block-end:4px}
+}

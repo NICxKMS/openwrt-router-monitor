@@ -11,9 +11,9 @@ it('preserves independent compact health states, direct destinations, and detail
  const go=vi.fn(),o=fixture();
  const {rerender}=render(<EvidenceStatus overview={o} current go={go} compact/>);
  const region=within(screen.getByRole('region',{name:'Connection and reporting health'}));
- fireEvent.click(region.getByRole('button',{name:/Internet probe: IPv4 probe reached target.*Inspect probes/}));
+ fireEvent.click(region.getByRole('button',{name:/Internet probe IPv4 probe reached target.*Inspect probes/}));
  expect(go).toHaveBeenLastCalledWith({page:'Network',section:'internet'});
- fireEvent.click(region.getByRole('button',{name:/Router reporting: Recent upload received.*Check reporting/}));
+ fireEvent.click(region.getByRole('button',{name:/Router reporting Recent upload received.*Check reporting/}));
  expect(go).toHaveBeenLastCalledWith({page:'Reporting'});
  expect(region.getByText('Maintenance delayed')).toBeTruthy();
  const details=region.getByText('Health evidence').closest('details')!;
