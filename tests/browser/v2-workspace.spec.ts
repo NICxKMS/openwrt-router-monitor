@@ -3,15 +3,21 @@ import {createHash} from 'node:crypto';
 import {test,expect,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
-async function auditTheme(page:Page,name:string){
+// Full-page evidence alone hides above-the-fold hierarchy and obscures fixed UI.
+async function captureState(page:Page,name:string){
  if(process.env.NICX_SCREENSHOTS){
-  const file=name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/-$/,'');
-  await page.screenshot({path:process.env.NICX_SCREENSHOTS+'/'+test.info().project.name+'-'+file+'.png',fullPage:true});
+  const file=process.env.NICX_SCREENSHOTS+'/'+test.info().project.name+'-'+name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/-$/,'');
+  await page.screenshot({path:file+'.png',fullPage:true});
+  if(process.env.NICX_VIEWPORT_SCREENSHOTS==='1')await page.screenshot({path:file+'-viewport.png'});
  }
+}
+async function auditTheme(page:Page,name:string){
+ await captureState(page,name);
  const result=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),name+' accessibility').toEqual([]);
  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' horizontal overflow').toBe(true);
- const tiny=await page.locator('.v2-workspace button:not(:disabled),.v2-workspace select:not(:disabled),.v2-workspace input:not(:disabled),.v2-workspace textarea:not(:disabled),.v2-workspace summary').evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ const scope=await page.locator('.v2-workspace').count()?'.v2-workspace':'main';
+ const tiny=await page.locator(['button:not(:disabled)','select:not(:disabled)','input:not(:disabled):not([type=hidden])','textarea:not(:disabled)','summary'].map(selector=>scope+' '+selector).join(',')).evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
  expect.soft(tiny,name+' undersized targets').toEqual([]);
 }
 async function audit(page:Page,name:string){
@@ -22,6 +28,40 @@ async function audit(page:Page,name:string){
  await auditTheme(page,name+' (light)');
  await page.getByRole('button',{name:'Switch to dark theme'}).click();
  await expect(page.locator('html')).toHaveAttribute('data-theme','dark');
+}
+
+// A saved theme must apply before the authenticated workspace mounts. An
+// unsuccessful sign-in must not retain the entered password or open telemetry.
+for(const theme of ['dark','light'] as const){
+ test('Sign-in preserves '+theme+' preference and safely reports rejection',async({page})=>{
+  let tokenRequests=0;
+  await page.addInitScript(value=>localStorage.setItem('nicx-v2:theme',JSON.stringify(value)),theme);
+  await page.route('https://fixture.supabase.co/**',async route=>{
+   const path=new URL(route.request().url()).pathname;
+   expect(path).toBe('/auth/v1/token');
+   tokenRequests++;
+   await route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({message:'Fixture sign-in refused',error_code:'invalid_credentials'})});
+  });
+  await page.goto('/');
+  await expect(page.getByLabel('Email address')).toBeVisible();
+  await expect.soft(page.locator('html')).toHaveAttribute('data-theme',theme,{timeout:1500});
+  await auditTheme(page,'Sign-in '+theme);
+  await page.getByLabel('Email address').fill('fixture@example.test');
+  const password=page.getByLabel('Password',{exact:true});
+  await password.fill('fixture-password');
+  await expect(password).toHaveAttribute('type','password');
+  await page.getByRole('button',{name:'Show password',exact:true}).click();
+  await expect(password).toHaveAttribute('type','text');
+  await page.getByRole('button',{name:'Hide password',exact:true}).click();
+  await expect(password).toHaveAttribute('type','password');
+  await page.getByRole('button',{name:/sign in/i}).click();
+  await expect(page.getByText('Fixture sign-in refused',{exact:true}).first()).toBeVisible();
+  await expect(password).toHaveValue('');
+  await expect(password).toHaveAttribute('type','password');
+  await expect(page.getByRole('region',{name:'Home section',exact:true})).toHaveCount(0);
+  expect(tokenRequests).toBe(1);
+  await auditTheme(page,'Sign-in rejected '+theme);
+ });
 }
 
 // Exercise retained V2 bookmarks as well as the new product navigation.
@@ -1320,11 +1360,13 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:/sign in/i}).click();
  await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
  expect(deviceReads).toBe(1);expect(liveReads).toBe(0);
+ await captureState(page,'No routers');
 
  inventory='error';
  await page.clock.fastForward(61000);
  await expect(page.getByText('Fixture inventory unavailable')).toBeVisible();
  expect(deviceReads).toBe(2);expect(liveReads).toBe(0);
+ await captureState(page,'Inventory failure');
 
  inventory='one';
  await page.clock.fastForward(61000);
@@ -1407,15 +1449,18 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((afterManual+5)+'%',{exact:true})).toBeVisible();
  expect(liveReads).toBe(afterManual+5);
  await expect(page.getByText(/Auto-refresh paused. Displayed freshness/)).toBeVisible();
+ await captureState(page,'Auto-refresh paused');
  // Cloud read failure must not be mistaken for a new disconnected receipt.
  liveMode='error';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/Cached view; refresh failed. Cloud read degraded/)).toBeVisible();
+ await captureState(page,'Cached view refresh failure');
  await expect(page.getByRole('region',{name:'CPU measurement',exact:true}).getByText((afterManual+5)+'%',{exact:true})).toBeVisible();
  await expect(page.getByText(/Transport disconnected or delayed/)).toHaveCount(0);
  liveMode='disconnected';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/Transport disconnected or delayed/)).toBeVisible();
+ await captureState(page,'Transport disconnected');
  await expect(page.getByText(/Cached view; refresh failed/)).toHaveCount(0);
  liveMode='unregistered';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
@@ -1424,6 +1469,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  liveMode='awaiting';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/Awaiting first active upload/)).toBeVisible();
+ await captureState(page,'Awaiting first upload');
  liveMode='wrong-device';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText('Unexpected overview device')).toBeVisible();
