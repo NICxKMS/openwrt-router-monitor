@@ -151,4 +151,3 @@ export function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registe
   {error&&<p role="alert" className="notice danger">{error}</p>}
  </Card>;
 }
-
