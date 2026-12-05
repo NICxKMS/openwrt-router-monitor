@@ -1,7 +1,7 @@
 /* V2 workspace: stable semantic layout independent of legacy page styles. */
 .monitor-shell {
   --monitor-gap: 20px;
-  --radius: 6px;
+  --radius: 8px;
   display: grid;
   grid-template-columns: minmax(190px, 230px) minmax(0, 1fr);
   grid-template-areas: "header header" "context content" "nav content";
@@ -23,7 +23,7 @@
 .monitor-timezone form {padding-bottom:12px}
 .monitor-shell .monitor-nav {grid-area:nav;display:flex;align-items:stretch;flex-direction:column;gap:16px;border-inline-end:1px solid var(--border);padding-inline-end:12px}
 .monitor-nav-group {display:flex;flex-direction:column;gap:2px}
-.monitor-nav-label {font-size:11px;color:var(--muted);font-weight:650;letter-spacing:.06em;text-transform:uppercase;padding:3px 10px}
+.monitor-nav-label {font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.015em;padding:3px 10px}
 .monitor-shell .monitor-nav .button {justify-content:flex-start;background:transparent;border:1px solid transparent;margin:0;border-radius:4px;padding-inline:10px}
 .monitor-shell .monitor-nav .button:hover:not(:disabled) {background:var(--surface-2)}
 .monitor-shell .monitor-nav .button[aria-pressed=true] {border-inline-start:3px solid var(--accent);background:var(--accent-bg);font-weight:650;text-decoration:none}
@@ -163,7 +163,7 @@
 .product-home,.product-domain-list {display:grid;gap:16px;min-width:0}
 .product-home-grid {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:18px;align-items:start}
 .product-status,.product-vitals,.product-preview,.product-domain-row {background:var(--surface);border:1px solid var(--border);border-radius:6px;min-width:0;padding:14px;display:grid;gap:10px}
-.product-status {padding:0 14px;gap:0;grid-template-columns:repeat(3,minmax(0,1fr))}
+.product-status {background:var(--surface-2);padding:0 14px;gap:0;grid-template-columns:repeat(3,minmax(0,1fr))}
 .product-status-row {padding:12px 10px;display:grid;gap:8px;align-content:start;min-width:0}
 .product-status-row+.product-status-row {border-inline-start:1px solid var(--border)}
 .product-status-row h3,.product-preview h3,.product-vitals h3,.product-domain-row h3 {font-size:15px;line-height:1.4;margin:0;font-weight:650}
@@ -288,39 +288,39 @@
 
 /* Product visual system: distinct navigation, readable evidence and a clear
    action hierarchy. Native controls, no gradients or decorative animation. */
-.monitor-shell[data-product="true"] {--radius:6px;--monitor-gap:24px}
+.monitor-shell[data-product="true"] {--radius:8px;--monitor-gap:24px}
 .monitor-shell[data-product="true"] .monitor-header {border-bottom-color:var(--border)}
 .monitor-shell[data-product="true"] .monitor-brand h1{font-size:16px;color:var(--muted);font-weight:500}
 .monitor-shell[data-product="true"] .monitor-nav .button{min-height:44px;justify-content:flex-start;gap:12px;border-radius:4px;font-size:14px;font-weight: 500}
-.monitor-shell[data-product="true"] .monitor-nav .button[aria-current="page"]{background:var(--accent-bg);color:var(--text);border-color:transparent;box-shadow:inset 3px 0 var(--accent);text-decoration:none;font-weight: 650}
+.monitor-shell[data-product="true"] .monitor-nav .button[aria-current="page"]{background:var(--accent-bg);color:var(--accent);border-color:var(--accent);box-shadow:none;text-decoration:none;font-weight: 650}
 .monitor-shell[data-product="true"] .monitor-nav .button[aria-current="page"] svg{color:var(--accent)}
 .monitor-shell[data-product="true"] .monitor-nav-group {gap:4px}
 .monitor-shell[data-product="true"] .monitor-main {gap:16px}
-.monitor-shell[data-product="true"] .monitor-page-title h2 {font-size:clamp(24px,2.2vw,32px);letter-spacing:-.03em}
+.monitor-shell[data-product="true"] .monitor-page-title h2 {font-family: "Ubuntu", "Ubuntu Sans", "Aptos", sans-serif;font-size:clamp(26px,2.5vw,34px);font-weight:700;letter-spacing:-.025em}
 .monitor-shell[data-product="true"] .card,.product-preview,.product-vitals,.product-status,.product-domain-row{border-radius:var(--radius)}
 .monitor-shell[data-product="true"] .card{padding:20px}
 .product-home,.product-home-grid{gap:16px}
 .product-status {padding:0 16px}
 .product-status-row {padding:16px 12px}
-.product-status-row h3 {display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px;font-weight:500}
+.product-status-row h3 {display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px;font-weight:600}
 .product-status-row h3 svg {color:var(--muted)}
 .product-status-row strong{font-size:18px;display:flex;align-items:baseline;gap:8px;line-height:1.35}
 .product-status-dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none;align-self:center}
-.product-status-row .button{border-color:transparent;background:transparent;color:var(--accent);padding-inline:0;min-height:40px}
+.product-status-row .button{border-color:transparent;background:transparent;color:var(--accent);padding-inline:0;min-height:40px;text-decoration:underline;text-underline-offset:3px}
 .product-section-title{display:flex;align-items:flex-start;gap:10px}
 .product-section-title>svg{margin-top:2px;color:var(--muted)}
 .product-section-title h3{font-size:17px;letter-spacing:-.015em}
 .product-vitals,.product-preview,.product-domain-row{padding:20px;gap:14px}
 .product-vital-grid{gap:0}
 .product-vital-head{display:flex;align-items:center;justify-content:space-between;gap:4px}
-.product-vital-head>span{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:13px;font-weight:500}
+.product-vital-head>span{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:13px;font-weight:600}
 .product-vital-head svg{color:var(--muted)}
 .product-vital-head .product-icon-link{min-width:40px;min-height:40px;padding:4px;border-color:transparent;background:transparent;margin:0;color: var(--accent)}
-.product-vital strong,.product-home-grid .product-vital strong{font-size:clamp(20px,2.1vw,30px);letter-spacing:-.035em;font-weight: 600;font-variant-numeric: tabular-nums}
+.product-vital strong,.product-home-grid .product-vital strong{font-size:clamp(20px,2.1vw,30px);letter-spacing:-.025em;font-weight: 700;font-variant-numeric: tabular-nums}
 .product-vital-meter{height:7px}
 .product-vital-provenance{padding-top:4px;border-top:1px solid var(--border)}
 .product-vital-provenance[data-current=true]{color:var(--muted)}
-.product-total{font-size:clamp(32px,3.5vw,46px);letter-spacing:-.045em;line-height:1.15;font-weight: 600;font-variant-numeric: tabular-nums}
+.product-total{font-size:clamp(32px,3.5vw,46px);letter-spacing:-.045em;line-height:1.15;font-weight: 700;font-variant-numeric: tabular-nums}
 .product-billing-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .product-billing-split>div{display:grid;gap:4px}
 .product-billing-split span{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
@@ -341,7 +341,7 @@
 @media(max-width:950px){.product-session-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:800px){
  .monitor-shell[data-product="true"] .monitor-nav .button{min-height:46px;flex-direction:column;justify-content:center;gap:3px;font-size:12px;padding:4px 2px;border-radius: 4px;font-weight: 500}
- .monitor-shell[data-product="true"] .monitor-nav .button[aria-current="page"]{box-shadow:inset 0 -2px var(--accent);font-weight: 650}
+ .monitor-shell[data-product="true"] .monitor-nav .button[aria-current="page"]{box-shadow:none;font-weight:650}
  .monitor-shell[data-product="true"] .monitor-header>[role=group]>.button{min-height:38px;gap:5px}
  .monitor-shell[data-product="true"] .monitor-main{gap:10px}
  .monitor-shell[data-product="true"] .card,.product-vitals,.product-preview,.product-domain-row{padding:12px;gap:10px}
