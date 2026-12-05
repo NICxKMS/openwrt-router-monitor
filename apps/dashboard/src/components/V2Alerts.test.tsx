@@ -40,3 +40,16 @@ it('keeps a failed deletion visible in rules-only mode',async()=>{
  expect(screen.getByRole('region',{name:'Rule '+rule.rule_id})).toBeTruthy();
  await waitFor(()=>expect(ownerApi).toHaveBeenCalledTimes(1));
 });
+
+it('focuses rule deletion confirmation and returns focus on cancellation',async()=>{
+ fixture();
+ render(<V2Alerts id={id} refresh={0} mode="rules"/>);
+ const section=await screen.findByRole('region',{name:'Rule '+rule.rule_id});
+ const trigger=within(section).getByRole('button',{name:'Delete rule'});
+ fireEvent.click(trigger);
+ const panel=within(section).getByRole('region',{name:'Confirm rule deletion'});
+ expect(document.activeElement).toBe(panel);
+ fireEvent.click(within(panel).getByRole('button',{name:'Cancel deletion'}));
+ expect(document.activeElement).toBe(trigger);
+ expect(ownerApi).not.toHaveBeenCalled();
+});
