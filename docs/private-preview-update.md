@@ -82,6 +82,6 @@ accepted telemetry before the ordinary Preview activation. AdGuard Home
 aggregate export is explicit opt-in; enter its exact local IPv4 and HTTP
 port, with the existing root-only adguard.netrc authentication file if
 required. Do not disable AdGuard authentication or move its listener.
-Only enable the new CAKE autorate export toggle after the matching Worker
-is deployed; old Workers reject unknown service fields. No new stream,
+Only enable the new CAKE autorate and additional AdGuard detail export toggles after the matching Worker
+is deployed; old Workers reject unknown service fields. Afterward these toggles can stay enabled even if the underlying logs are disabled. Future controller SUMMARY/SHAPER logging or AdGuard query logging will automatically provide bounded numeric detail without a package upgrade. The monitor never enables underlying logging itself. No new stream,
 endpoint, SQL schema or polling schedule is required.

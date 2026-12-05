@@ -60,6 +60,7 @@ class PrivatePreviewInstallTest(unittest.TestCase):
         for script in (installer.PREFLIGHT,installer.BACKUP,installer.APPLY):
             subprocess.run(["sh","-n"],input=script,text=True,check=True)
         self.assertIn("autorate_stats_enabled=0",installer.APPLY)
+        self.assertIn("adguard_details_enabled=0",installer.APPLY)
         self.assertIn("nicx-telemetry.main.enabled=0",installer.APPLY)
         self.assertNotIn("/etc/init.d/cake-autorate",installer.APPLY)
         self.assertNotIn("/etc/init.d/adguardhome",installer.APPLY)

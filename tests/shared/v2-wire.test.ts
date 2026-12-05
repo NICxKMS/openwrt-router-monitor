@@ -185,6 +185,19 @@ it('validates rich queue, service, routing and process projections without priva
  const rate={min_kbps:10000,base_kbps:25000,max_kbps:95000};
  const auto={...services,services:{'cake-autorate':true},cake_autorate_config:{status:'observed',download:rate,upload:rate}};
  expect(observationSchema.safeParse(item('services',auto)).success).toBe(true);
+ const direction={achieved_kbps:0,controller_rate_kbps:25000,delay_count:2,average_owd_delta_us:-100};
+ const summary={status:'observed',record_age_s:2,download:direction,upload:direction};
+ const changes={status:'observed',record_age_s:0,tail_attempts:1,last_requested_kbps:25000};
+ expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_summary:summary,cake_autorate_changes:changes})).success).toBe(true);
+ expect(observationSchema.safeParse(item('services',{...auto,services:{'cake-autorate':false},cake_autorate_summary:summary})).success).toBe(false);
+ expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_changes:{...changes,tail_attempts:0}})).success).toBe(false);
+ const sample={status:'observed',records:1,responses:{noerror:1,nxdomain:0,servfail:0,refused:0,other:0,unknown:0},cache_known:1,cache_hits:0,latency_known:1,average_processing_ms:0};
+ const ad={...services.adguard_stats,query_log_enabled:true,query_log_sample:sample,protection:{safe_browsing:0,safe_search:3}};
+ expect(observationSchema.safeParse(item('services',{...services,adguard_stats:ad})).success).toBe(true);
+ expect(observationSchema.safeParse(item('services',{...services,adguard_stats:{...ad,query_log_enabled:false}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('services',{...services,adguard_stats:{...ad,query_log_sample:{...sample,cache_hits:2}}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('services',{...services,adguard_stats:{...ad,query_log_sample:{...sample,client:'private'}}})).success).toBe(false);
+
  expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_config:{...auto.cake_autorate_config,download:{...rate,min_kbps:30000}}})).success).toBe(false);
  expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_config:{status:'unavailable',download:rate}})).success).toBe(false);
  expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_config:{...auto.cake_autorate_config,log:'private'}})).success).toBe(false);

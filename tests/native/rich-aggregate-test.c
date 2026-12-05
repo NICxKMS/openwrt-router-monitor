@@ -14,10 +14,10 @@ static void emit_dns(const struct nv_adguard *a){
     assert(fwrite(out,1,len,stdout)==len&&putchar('\n')!=EOF);
 }
 int main(int argc,char **argv){
-    if(argc==3||argc==4){
+    if(argc==3||argc==4||argc==5){
         struct nv_adguard a;char *end;
         unsigned long port=strtoul(argv[1],&end,10);assert(*end==0&&port<=65535);
-        assert(nv_adguard_capture(true,(unsigned)port,argc==4?argv[3]:"127.0.0.1",argv[2],&a));
+        assert(nv_adguard_capture_extended(true,argc==5,(unsigned)port,argc>=4?argv[3]:"127.0.0.1",argv[2],&a));
         emit_dns(&a);return 0;
     }
     assert(argc==1);

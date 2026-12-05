@@ -14,7 +14,26 @@ int main(void){
     s.flag[NV_SERVICE_CAKE_AUTORATE]=NV_SERVICE_RUNNING;
     const char *rates="min_dl_shaper_rate_kbps=10000\nbase_dl_shaper_rate_kbps=25000\nmax_dl_shaper_rate_kbps=95000\n"
         "min_ul_shaper_rate_kbps=10000\nbase_ul_shaper_rate_kbps=25000\nmax_ul_shaper_rate_kbps=90000 # comment\n";
-    assert(nv_autorate_parse(rates,strlen(rates),&s.autorate));emit(&s);
+    assert(nv_autorate_parse(rates,strlen(rates),&s.autorate));
+    const char *logs="SUMMARY; 2026-12-05-09:00:00; 1000.123456; 5000; 0; 3; 2; -50; 700; low; high; 25000; 24000\n"
+        "SHAPER; 2026-12-05-09:00:01; 1001.000000; tc qdisc change root dev private-if cake bandwidth 26000Kbit\n"
+        "SHAPER; 2026-12-05-09:00:02; 1002.000000; tc qdisc change root dev private-if cake bandwidth 27000Kbit\n"
+        "SUMMARY; incomplete";
+    nv_autorate_log_parse(logs,strlen(logs),false,1003,&s.autorate_log,&s.autorate_changes);
+    assert(s.autorate_log.status==NV_AL_OBSERVED&&s.autorate_log.age_s==3&&s.autorate_log.delta_us[0]==-50&&s.autorate_log.achieved[1]==0);
+    assert(s.autorate_changes.status==NV_AL_OBSERVED&&s.autorate_changes.count==2&&s.autorate_changes.last_rate_kbps==27000);
+    emit(&s);
+    struct nv_autorate_log l;struct nv_autorate_changes ch;
+    nv_autorate_log_parse(logs,strlen(logs),false,1200,&l,&ch);
+    assert(l.status==NV_AL_STALE&&ch.status==NV_AL_STALE);
+    nv_autorate_log_parse(logs,strlen(logs),false,900,&l,&ch);
+    assert(l.status==NV_AL_STALE&&ch.status==NV_AL_STALE);
+    nv_autorate_log_parse(logs,strlen(logs),true,1003,&l,&ch);
+    assert(l.status==NV_AL_NO_RECORD&&ch.count==2);
+    nv_autorate_log_parse("",0,false,1003,&l,&ch);
+    assert(l.status==NV_AL_NO_RECORD&&ch.status==NV_AL_NO_RECORD);
+    nv_autorate_log_parse("SUMMARY; invalid\n",strlen("SUMMARY; invalid\n"),false,1003,&l,&ch);
+    assert(l.status==NV_AL_NO_RECORD&&ch.status==NV_AL_NO_RECORD);
     struct nv_autorate_config bad;
     const char *invalid[]={"min_dl_shaper_rate_kbps=1\n","min_dl_shaper_rate_kbps=$(echo 1)\n",
         "min_dl_shaper_rate_kbps=1000000001\n","min_dl_shaper_rate_kbps=1\nmin_dl_shaper_rate_kbps=2\n",

@@ -368,10 +368,11 @@ static void reload(struct uloop_signal *sig){
         if(!nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job)){stop(d,true);return;}
     }
     if(d->driver.slow_child.active&&d->driver.slow_child.job.code==14&&
-       (d->cfg.local.autorate_enabled!=next.local.autorate_enabled||d->cfg.local.adguard_enabled!=next.local.adguard_enabled||d->cfg.local.adguard_port!=next.local.adguard_port||strcmp(d->cfg.local.adguard_address,next.local.adguard_address))){
+       (d->cfg.local.adguard_details_enabled!=next.local.adguard_details_enabled||d->cfg.local.autorate_enabled!=next.local.autorate_enabled||d->cfg.local.adguard_enabled!=next.local.adguard_enabled||d->cfg.local.adguard_port!=next.local.adguard_port||strcmp(d->cfg.local.adguard_address,next.local.adguard_address))){
         if(!nv_child_cancel(&d->driver.slow_child,&d->driver.slow_child.job)){stop(d,true);return;}
     }
     if(!nv_driver_set_uplinks(&d->driver,&next.local.uplinks)){stop(d,true);return;}
+    d->driver.src.adguard_details_enabled=next.local.adguard_details_enabled;
     d->driver.src.autorate_enabled=next.local.autorate_enabled;
     d->driver.src.adguard_enabled=next.local.adguard_enabled;
     d->driver.src.adguard_port=next.local.adguard_port;
@@ -427,7 +428,7 @@ int nv_daemon_run(const struct nv_daemon_paths *p){
         .overlay=dir(p->overlay),.tmp=dir(p->tmp),.clock_proof=p->clock_proof,
         .proc_path=p->proc,.helper=p->capture_helper,.credentials=p->credentials,.ubus_socket=p->ubus_socket,.net_class=p->net_class,
         .adaptive_sampling=d.cfg.local.adaptive_sampling,.probes=d.cfg.local.probes,.uplinks=d.cfg.local.uplinks,
-        .autorate_enabled=d.cfg.local.autorate_enabled,.adguard_enabled=d.cfg.local.adguard_enabled,.adguard_port=d.cfg.local.adguard_port,
+        .adguard_details_enabled=d.cfg.local.adguard_details_enabled,.autorate_enabled=d.cfg.local.autorate_enabled,.adguard_enabled=d.cfg.local.adguard_enabled,.adguard_port=d.cfg.local.adguard_port,
         .pressure_enter=pressure_enter,.pressure_arg=&d};
     memcpy(src.adguard_address,d.cfg.local.adguard_address,sizeof src.adguard_address);
     (void)nv_load_offload(p->config,&src.offload);

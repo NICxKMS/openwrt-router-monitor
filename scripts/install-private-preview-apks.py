@@ -115,6 +115,7 @@ test "$actual" = "$expected_config"
 cp -p /etc/config/nicx-telemetry saved-uci
 uci set nicx-telemetry.main.enabled=0
 uci set nicx-telemetry.main.autorate_stats_enabled=0
+uci set nicx-telemetry.main.adguard_details_enabled=0
 uci commit nicx-telemetry
 cp -p /etc/config/nicx-telemetry disabled-uci
 apk --network=no --no-cache --repositories-file /dev/null add "$@"

@@ -257,7 +257,7 @@ static enum nv_start_result start(void *arg,const struct nv_job *job){
         char port[16];int n=snprintf(port,sizeof port,"%u",d->src.adguard_port);
         if(n<0||(size_t)n>=sizeof port)break;
         char *args[]={(char *)d->src.helper,"services",(char *)d->src.ubus_socket,"/etc/init.d",
-            d->src.adguard_enabled?"1":"0",port,(char *)(d->src.credentials?d->src.credentials:""),d->src.adguard_address,d->src.autorate_enabled?"1":"0",NULL};
+            d->src.adguard_enabled?"1":"0",port,(char *)(d->src.credentials?d->src.credentials:""),d->src.adguard_address,d->src.autorate_enabled?"1":"0",d->src.adguard_details_enabled?"1":"0",NULL};
         d->slow_publish=period;
         if(nv_child_start(&d->slow_child,d->src.helper,args,job,sizeof(struct nv_services),child_done,d))return NV_START_ASYNC;
         break;
