@@ -117,3 +117,29 @@
  .analytics-period-context{align-items:start;flex-direction:column}
  .analytics-history-context>label{min-width:100%}
 }
+
+/* Keep selected context and period navigation above the measurement;
+   persistent ledger selection and discovery follow it. */
+.analytics-billing-controls{padding-block:0 8px}
+.analytics-ledger-secondary{display:grid;gap:8px;border-block-start:1px solid var(--border);padding-block:10px;margin-top:8px}
+.analytics-period-context .analytics-toolbar{gap:4px}
+.analytics-coverage-row[data-direction=rx] progress::-webkit-progress-value{background:var(--chart-primary)}
+.analytics-coverage-row[data-direction=rx] progress::-moz-progress-bar{background:var(--chart-primary)}
+.analytics-coverage-row[data-direction=tx] progress::-webkit-progress-value{background:var(--chart-secondary)}
+.analytics-coverage-row[data-direction=tx] progress::-moz-progress-bar{background:var(--chart-secondary)}
+@media(max-width:600px){
+ .analytics-billing-controls .monitor-usage-controls>[role=group]{display:grid;grid-template-columns:1fr 1fr;width:100%}
+ .analytics-billing-controls .monitor-usage-controls>[role=group] .button{min-height:44px}
+ .analytics-period-context{margin:8px 0;gap:6px}
+ .analytics-period-context .analytics-toolbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+ .analytics-period-context .analytics-toolbar .button{padding-inline:5px;min-height:44px}
+ .analytics-daily .monitor-daily-row{grid-template-columns:42px minmax(0,1fr);gap:5px 8px;min-height:44px}
+ .analytics-daily .product-daily-values{grid-column:2;max-width:none;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;text-align:start}
+ .analytics-daily .product-daily-values>span{white-space:nowrap;max-width:100%}
+ .analytics-ledger-actions .button,.analytics-ledger-actions summary{min-height:44px}
+}
+
+.analytics-selected-ledger{margin:0;font-weight:600}
+.analytics-usage-leading,.analytics-billing .product-usage-leading{display:grid;gap:8px;padding-block:4px 12px}
+.analytics-billing-controls{border-top:1px solid var(--border);border-bottom:0;padding-block:10px 0}
+.analytics-ledger-secondary{border-top:0;padding-top:0}
