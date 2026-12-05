@@ -44,8 +44,8 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
   else {setError('History deletion was not confirmed.');setUncertain(true);}
  }
  return <section className="stack ui04-danger-operation" aria-label="Delete telemetry history only">
-  <h3>Delete telemetry history only</h3><dl className="ui04-delete-scope"><dt>Removes</dt><dd>Telemetry, logs, diagnostic captures and rollups</dd><dt>Keeps</dt><dd>Router, access credentials, exact billing and alert records</dd></dl>
-  <p className="small muted">Permanently clears retained measurements, logs, diagnostics, structural snapshots, live collector details and chart rollups. Keeps this router, credentials, billing totals, alert records, notification settings and replay protection. Export first and stop the router agent to avoid new uploads during deletion. Previously unaccepted queued data may still arrive later. This is not secure physical disk wiping.</p>
+  <h3>Delete telemetry history only</h3><dl className="ui04-delete-scope"><dt>Removes</dt><dd>Retained measurements, logs, diagnostics, structural snapshots, live collector details and rollups</dd><dt>Keeps</dt><dd>Router, credentials, exact billing totals, alert records, notification settings and replay protection</dd></dl>
+  <p className="small muted">Irreversible. Export first and stop the router agent to avoid new uploads. Previously unaccepted queued data may still arrive later. This is not secure physical disk wiping.</p>
   {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing history deletion…':'Review history deletion'}</button>}
   {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm history deletion" className="notice warn ui04-confirmation">
    <p>Delete telemetry history for <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Billing and device access will remain.</p>

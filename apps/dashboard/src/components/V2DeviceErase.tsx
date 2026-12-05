@@ -53,7 +53,7 @@ export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:st
  function cancel(){restore.current=true;setIntent(null);setConfirm('');setError('');setUncertain(false);onLock(false);}
  return <section className="stack ui04-danger-operation" aria-label="Delete router and retained history">
   <h3>Delete router and retained history</h3><dl className="ui04-delete-scope"><dt>Removes</dt><dd>Selected router, its credential, history and exact billing records</dd><dt>Keeps</dt><dd>Other routers and separately preserved V1 archives</dd></dl>
-  <p className="small muted">Unlike revocation, this permanently deletes the selected V2 device, its credential and retained database history, including exact billing records. Export anything you need first. It does not delete other routers or separately preserved V1 archives.</p>
+  <p className="small muted">Irreversible, unlike revoking access. Export anything you need and stop the router agent first.</p>
   {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing deletion…':'Review router deletion'}</button>}
   {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm router deletion" className="notice warn ui04-confirmation">
    <p>Delete <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Stop the router agent first; linked devices remain separate. If its successor is deleted, an already retired predecessor remains retired.</p>

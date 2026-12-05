@@ -59,3 +59,13 @@ it('blocks a cross-origin API configuration even if the page origin matches the 
   expect(result.current.credentialsBlocked).toBe(true);
   expect(fetcher).not.toHaveBeenCalled();
 });
+
+it('keeps cross-environment safety instructions visible without opening release detail',()=>{
+ vi.stubEnv('VITE_MONITOR_CHANNEL','stable');
+ render(<Fixture/>);
+ const caution=screen.getByText(/Keep telemetry disabled until the approved transfer/);
+ expect(caution.closest('details')).toBeNull();
+ expect(caution.textContent).toContain('never reuse the source credential or discard queued observations');
+ const scope=screen.getByText('Release channels and migration scope').closest('details');
+ expect(scope?.open).toBe(false);
+});
