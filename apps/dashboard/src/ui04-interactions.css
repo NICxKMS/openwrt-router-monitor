@@ -88,3 +88,8 @@
 .ui04-secret textarea { width:100%; overflow-wrap:anywhere; }
 .ui04-confirmation:focus-visible,.ui04-rules [tabindex="-1"]:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 @media(max-width:680px){ .ui04-credential-actions { grid-template-columns:minmax(0,1fr); } }
+/* Higher specificity intentionally protects the auth layout from global
+   workspace form and footer rules, independent of stylesheet import order. */
+.ui04-auth .stack .action-fieldset > .button { width:100%; align-self:stretch; justify-content:space-between; }
+.ui04-auth .ui04-auth-footer { display:flex; flex-direction:row; justify-content:flex-start; align-items:center; gap:8px; }
+.ui04-auth .ui04-auth-footer > svg { flex-shrink:0; }
