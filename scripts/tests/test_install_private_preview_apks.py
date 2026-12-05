@@ -33,40 +33,23 @@ class PrivatePreviewInstallTest(unittest.TestCase):
 
     def test_reviewed_lifecycle_templates(self):
         from apk_identity import check_maintainer_scripts
-        native = """scripts:
-  post-install: |
-    #!/bin/sh
-    [ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
-    [ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0
-    . ${IPKG_INSTROOT}/lib/functions.sh
-    export root="${IPKG_INSTROOT}"
-    export pkgname="nicx-telemetry"
-    add_group_and_user
-    default_postinst
-  pre-deinstall: |
-    #!/bin/sh
-    [ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0
-    . ${IPKG_INSTROOT}/lib/functions.sh
-    export root="${IPKG_INSTROOT}"
-    export pkgname="nicx-telemetry"
-    default_prerm
-  post-upgrade: |
-    #!/bin/sh
-    export PKG_UPGRADE=1
-    [ "${IPKG_NO_SCRIPT}" = "1" ] && exit 0
-    [ -s ${IPKG_INSTROOT}/lib/functions.sh ] || exit 0
-    . ${IPKG_INSTROOT}/lib/functions.sh
-    export root="${IPKG_INSTROOT}"
-    export pkgname="nicx-telemetry"
-    add_group_and_user
-    default_postinst
-"""
-        check_maintainer_scripts(native,"nicx-telemetry")
-        for changed in (native.replace("    default_postinst\n","    # changed\n",1),
-                        native+"  unexpected: |\n    # extra hook\n",
-                        native+"triggers: # 1 items\n  - /tmp\n",native+native,""):
-            with self.subTest(changed=changed),self.assertRaises(ValueError):
-                check_maintainer_scripts(changed,"nicx-telemetry")
+        # Captured verbatim from apk.static adbdump of the actual SDK-built
+        # Alpha 2 package pair, not generated from the verifier's templates.
+        fixtures = Path(__file__).parent / "fixtures/apk-lifecycle"
+        for package in ("nicx-telemetry", "luci-app-nicx-telemetry"):
+            report = (fixtures / (package + ".txt")).read_text()
+            check_maintainer_scripts(report, package)
+            changes = [
+                report.replace("    default_postinst\n", "    # changed\n", 1),
+                report + "  unexpected: |\n    # extra hook\n",
+                report + "triggers: # 1 items\n  - /tmp\n",
+                report + report, "",
+            ]
+            if package == "luci-app-nicx-telemetry":
+                changes.append(report.replace("/etc/init.d/rpcd reload", "/etc/init.d/rpcd restart", 1))
+            for changed in changes:
+                with self.subTest(package=package, changed=changed), self.assertRaises(ValueError):
+                    check_maintainer_scripts(changed, package)
 
     def test_capacity_report_requires_both_mounts_and_reserves(self):
         report="Filesystem 1024-blocks Used Available Capacity Mounted on\n"

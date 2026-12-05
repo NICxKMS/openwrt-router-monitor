@@ -93,7 +93,7 @@ def check_space(report, archive_bytes):
         raise ValueError("Required router filesystems unavailable")
     reserve = 16 * 1024 * 1024
     if rows["/tmp"] < reserve + archive_bytes or rows["/overlay"] < reserve + 4 * archive_bytes:
-        raise ValueError("Insufficient router RAM staging or overlay headroom")
+        raise ValueError("Insufficient router /tmp or overlay filesystem headroom")
 
 
 # Only the current owner-approved same-environment, post-firmware-install
