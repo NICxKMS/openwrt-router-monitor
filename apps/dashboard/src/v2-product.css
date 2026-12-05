@@ -29,8 +29,8 @@
 .monitor-shell .monitor-nav .button[aria-pressed=true] {border-inline-start:3px solid var(--accent);background:var(--accent-bg);font-weight:650;text-decoration:none}
 .monitor-main {grid-area:content;display:flex;flex-direction:column;gap:12px;min-width:0}
 .monitor-page-title {padding:0 0 4px}
-.monitor-page-title h2 {font-size:24px;letter-spacing:-.025em;line-height:1.25}
-.monitor-shell .card {border-radius:6px;box-shadow:none}
+.monitor-page-title h2 {font-family: "Ubuntu", "Ubuntu Sans", "Aptos", sans-serif;font-size:clamp(26px,2.5vw,34px);font-weight:700;letter-spacing:-.025em;line-height:1.2}
+.monitor-shell .card {border-radius:var(--radius);box-shadow:none}
 .monitor-shell .card-heading {align-items:flex-start;gap:12px}
 .monitor-metrics {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-block:1px solid var(--border);margin:8px 0}
 .monitor-metric {padding:14px 12px;display:flex;flex-direction:column;gap:6px;border-inline-end:1px solid var(--border);min-width:0}
@@ -49,7 +49,7 @@
 .monitor-form-row label {flex:1 1 220px}
 .monitor-settings .monitor-band>.button {justify-self:start}
 .monitor-danger-zone {border-top-color:var(--red)}
-.monitor-shell :where(input,textarea,select,.button) {border-radius:5px}
+.monitor-shell :where(input,textarea,select,.button) {border-radius:var(--radius-control)}
 @media(max-width:1100px) {
  .monitor-metrics {grid-template-columns:repeat(3,minmax(0,1fr))}
  .monitor-metric {border-bottom:1px solid var(--border)}
@@ -186,8 +186,8 @@
 .product-total {font-size:32px;font-weight: 600;font-variant-numeric: tabular-nums}
 .product-vital .small {overflow-wrap:anywhere}
 .product-actions,.product-subnav {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.product-subnav {border-block-end:1px solid var(--border);padding-bottom:8px}
-.product-subnav .button[aria-pressed=true] {background:var(--accent-bg);border-color:var(--accent)}
+.product-subnav {border-block-end:1px solid var(--border);padding-bottom:6px}
+
 .product-domain-list {gap:10px}
 .product-domain-heading {display:flex;align-items:start;justify-content:space-between;gap:12px}
 .product-domain-row>.button {justify-self:start}
@@ -246,7 +246,7 @@
  .monitor-shell[data-product="true"] .monitor-main {padding-top:6px;gap:6px}
  .monitor-shell[data-product="true"] .monitor-page-title>p {display:none}
  .monitor-shell[data-product="true"] .monitor-page-title {padding:0}
- .monitor-shell[data-product="true"] .monitor-page-title h2 {font-size:22px}
+ .monitor-shell .monitor-page-title h2 {font-size:26px}
  .monitor-shell[data-product="true"] .product-read-state {font-size:13px;line-height:1.4}
  .product-home {gap:10px}
  .product-home-grid {gap:10px}
@@ -296,7 +296,7 @@
 .monitor-shell[data-product="true"] .monitor-nav .button[aria-current="page"] svg{color:var(--accent)}
 .monitor-shell[data-product="true"] .monitor-nav-group {gap:4px}
 .monitor-shell[data-product="true"] .monitor-main {gap:16px}
-.monitor-shell[data-product="true"] .monitor-page-title h2 {font-family: "Ubuntu", "Ubuntu Sans", "Aptos", sans-serif;font-size:clamp(26px,2.5vw,34px);font-weight:700;letter-spacing:-.025em}
+
 .monitor-shell[data-product="true"] .card,.product-preview,.product-vitals,.product-status,.product-domain-row{border-radius:var(--radius)}
 .monitor-shell[data-product="true"] .card{padding:20px}
 .product-home,.product-home-grid{gap:16px}
@@ -315,7 +315,8 @@
 .product-vital-head{display:flex;align-items:center;justify-content:space-between;gap:4px}
 .product-vital-head>span{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:13px;font-weight:600}
 .product-vital-head svg{color:var(--muted)}
-.product-vital-head .product-icon-link{min-width:40px;min-height:40px;padding:4px;border-color:transparent;background:transparent;margin:0;color: var(--accent)}
+.product-vital-head .product-icon-link{min-width:40px;min-height:40px;padding:4px;border-color:transparent;background:transparent;margin:0;color:var(--accent)}
+.product-vital-head .product-icon-link:hover:not(:disabled){background:var(--accent-bg);text-decoration:underline;text-underline-offset:3px}
 .product-vital strong,.product-home-grid .product-vital strong{font-size:clamp(20px,2.1vw,30px);letter-spacing:-.025em;font-weight: 700;font-variant-numeric: tabular-nums}
 .product-vital-meter{height:7px}
 .product-vital-provenance{padding-top:4px;border-top:1px solid var(--border)}
@@ -335,9 +336,22 @@
 .product-session-item>.button{justify-content:flex-start;color:var(--accent);padding:4px 0;border-color:transparent;min-height:36px}
 .product-session-plot{display:grid;gap:4px}
 .product-session-plot svg{width:100%;height:auto;display:block}
-.product-subnav{gap:6px}
-.product-subnav .button{border-radius:8px}
-.product-subnav .button[aria-pressed=true]{border-color:var(--accent);text-decoration:none}
+/* Subnavigation is not a toolbar of command buttons. The selected view has
+   a visible boundary, tint and weight; other views remain quiet text controls. */
+.monitor-shell .product-subnav {gap:4px}
+.monitor-shell .product-subnav .button {
+  margin:0;min-height:40px;border-radius:var(--radius-control);
+  border:1px solid transparent;background:transparent;color:var(--muted);
+  padding:8px 12px;font-weight:500;
+}
+.monitor-shell .product-subnav .button:hover:not(:disabled) {background:var(--surface-2);color:var(--text)}
+.monitor-shell .product-subnav .button[aria-pressed=true] {
+  border-color:var(--accent);background:var(--accent-bg);color:var(--accent);
+  text-decoration:none;font-weight:650;
+}
+@media(pointer:coarse) {
+  .monitor-shell .product-subnav .button {min-height:44px}
+}
 @media(max-width:950px){.product-session-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:800px){
  .monitor-shell[data-product="true"] .monitor-nav .button{min-height:46px;flex-direction:column;justify-content:center;gap:3px;font-size:12px;padding:4px 2px;border-radius: 4px;font-weight: 500}
