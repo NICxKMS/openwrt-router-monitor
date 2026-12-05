@@ -391,6 +391,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('button',{name:'Open incident activity'})).toBeVisible();
  await expect(page.getByRole('region',{name:'CPU collector',exact:true})).toHaveCount(0);
  await audit(page,'Product Home');
+ const health=page.getByRole('region',{name:'Connection and reporting health'});
+ await expect(health.getByRole('button',{name:/Inspect probes/})).toBeVisible();
+ await expect(health.getByRole('button',{name:/Check reporting/})).toBeVisible();
+ const healthDisclosure=health.locator('details.ops-health-disclosure');
+ const healthSummary=healthDisclosure.locator('summary');
+ await healthSummary.focus();
+ await page.keyboard.press('Enter');
+ await expect(healthDisclosure).toHaveJSProperty('open',true);
+ await expect(healthDisclosure).toContainText('Latency unknown');
+ await expect(healthDisclosure).toContainText('Last upload:');
+ await expect(healthDisclosure).toContainText('Last completion:');
+ await auditTheme(page,'Home health evidence open (dark)');
+ await healthSummary.focus();
+ await page.keyboard.press('Space');
+ await expect(healthDisclosure).toHaveJSProperty('open',false);
+
  // Preserve the uint64 boundary fixture above; also render a typical home router
  // with a realistic 10-second observation. Restore the original data for legacy
  // exact-counter and accounting assertions.
@@ -402,7 +418,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(measurements).toContainText('54 °C');
  await expect(measurements).toContainText('140.81 MiB');
  const firstVital=measurements.locator('.product-vital').first();
- console.log('Home layout',test.info().project.name,await firstVital.evaluate(el=>({viewport:innerWidth,firstMeasurementY:Math.round(el.getBoundingClientRect().top+scrollY),height:Math.round(el.getBoundingClientRect().height)})));
+ const geometry=await firstVital.locator('strong').evaluate(el=>({viewport:innerWidth,viewportHeight:innerHeight,firstValueY:Math.round(el.getBoundingClientRect().top+scrollY),firstValueBottom:Math.round(el.getBoundingClientRect().bottom+scrollY)}));
+ console.log('Home layout',test.info().project.name,geometry);
+ if(geometry.viewport<=390){
+  expect.soft(geometry.firstValueBottom,'first throughput value must fit initial viewport').toBeLessThanOrEqual(geometry.viewportHeight);
+  if(geometry.viewport===390)expect.soft(geometry.firstValueY,'390px home measurement hierarchy').toBeLessThanOrEqual(600);
+ }
  await audit(page,'Product Home realistic');
  const preferences=page.locator('details.ops-preferences'),summary=preferences.locator(':scope > summary');
  await expect(preferences).toHaveJSProperty('open',false);
@@ -1087,12 +1108,13 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('alert').filter({hasText:'A credential action is still in progress'})).toBeVisible();
  await setPreferences(page,true);
  await page.getByRole('button',{name:'Sign out',exact:true}).click();
+ await expect(page.locator('details.ops-preferences')).toHaveJSProperty('open',false);
  expect(await page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})))).toBe(true);
  releaseRotation();
  await expect(page.getByRole('button',{name:'Retry credential change'})).toBeEnabled();
  await expect(page.getByRole('region',{name:'Credential change status'})).toBeFocused();
  const confirmDismiss=async(action:()=>Promise<unknown>)=>{
-  const prompt=page.waitForEvent('dialog');const pending=action();const dialog=await prompt;
+  const prompt=page.waitForEvent('dialog',{timeout:10000});const pending=action();const dialog=await Promise.race([prompt,pending.then(()=>prompt)]);
   expect(dialog.type()).toBe('confirm');await dialog.dismiss();await pending;
  };
  await confirmDismiss(()=>page.getByRole('button',{name:'Home',exact:true}).click());
