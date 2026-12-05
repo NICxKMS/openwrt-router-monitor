@@ -88,6 +88,7 @@ async function main(){
   assert.equal(await page.getByRole('button',{name:'Test connection',exact:true}).isVisible(),true);
   assert.equal(await page.getByText('20 s ago',{exact:true}).count(),1);
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).evaluate(el=>el.value),1.5625);
+  assert.match(await page.locator('.nicx-buffer').innerText(),/1\.6% of spool allocation/);
   await page.getByText('Runtime counters and agent resources',{exact:true}).click();
   await page.getByText('Admission paused; retrying queue maintenance',{exact:true}).waitFor();
   await page.getByText('3 / 1 / 2 / 0',{exact:true}).waitFor();
@@ -203,4 +204,72 @@ async function main(){
  }
  } finally {await browser.close();}
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+// Optional real-host test using extracted stock luci-base and Bootstrap assets.
+// NICX_LUCI_STOCK_ROOT points at their www directory. No router, HTTP server,
+// secrets, package install or real RPC: all requests are intercepted in Chromium.
+const config={'.name':'main','.type':'telemetry','.anonymous':false,'.index':0,protocol_version:'2',enabled:'1',endpoint:'https://router.nicx.me',device_id:'10000000-0000-4000-8000-000000000001',adaptive_sampling:'1',logs_enabled:'0',log_severity:'5',diagnostics_enabled:'0',v2_remote_diagnostics:'0',probes_enabled:'1',probe_ipv4:'1.1.1.1',probe_ipv6:'2606:4700:4700::1111',adguard_stats_enabled:'0',adguard_details_enabled:'0',adguard_stats_address:'127.0.0.1',adguard_stats_port:'3000',autorate_stats_enabled:'0',v2_cpu_sample:'10',v2_cpu_publish:'60',v2_cpu_points:'0',uplink_scopes_enabled:'0'};
+function rpc(m){
+ let result;
+ if(m.method==='list')return {jsonrpc:'2.0',id:m.id,result:[]};
+ const [,obj,method,args]=m.params||[];
+ if(obj==='uci'&&method==='get')result={values:args.config==='nicx-telemetry'?{main:config}:{}};
+ else if(obj==='session'&&method==='access')result={access:true};
+ else if(obj==='luci'&&method==='getFeatures')result={};
+ else if(obj==='file'&&method==='list')result={entries:[]};
+ else if(obj==='nicx.telemetry'&&method==='status')result={...initial,queue_limit_bytes:524288};
+ else if(obj==='uci'&&method==='changes')result={changes:{}};
+ else return {jsonrpc:'2.0',id:m.id,result:[4]};
+ return {jsonrpc:'2.0',id:m.id,result:[0,result]};
+}
+function html(dark,readonly=false){return `<!doctype html><html lang="en" data-darkmode="${dark}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/luci-static/bootstrap/cascade.css"><link rel="stylesheet" media="only screen and (max-device-width:854px)" href="/luci-static/bootstrap/mobile.css"><script>window._=s=>s;window.N_=(s,p,n)=>n===1?s:p;</script><script src="/luci-static/resources/cbi.js"></script></head><body class="lang_en" data-page="admin-services-nicx-telemetry"><header><a class="brand" href="/">Fixture OpenWrt</a><ul class="nav" id="topmenu"></ul><div id="indicators" class="pull-right"></div></header><div id="maincontent" class="container"><div id="tabmenu" style="display:none"></div><div id="view"></div></div><script src="/luci-static/resources/luci.js"></script><script>L=new LuCI({media:'/luci-static/bootstrap',resource:'/luci-static/resources',scriptname:'/cgi-bin/luci',pathinfo:'/admin/services/nicx-telemetry',documentroot:'/www',requestpath:['admin','services','nicx-telemetry'],dispatchpath:['admin','services','nicx-telemetry'],pollinterval:60,ubuspath:'/ubus/',sessionid:'00000000000000000000000000000000',token:'fixture',nodespec:{satisfied:true,readonly:${readonly}},apply_rollback:90,apply_holdoff:4,apply_timeout:5,apply_display:1.5});L.require('view.nicx-telemetry').catch(e=>console.error(e));</script></body></html>`;}
+async function stockMain(){
+const stockRoot=path.resolve(process.env.NICX_LUCI_STOCK_ROOT);
+for(const asset of ['luci-static/resources/luci.js','luci-static/resources/form.js','luci-static/bootstrap/cascade.css'])assert.ok(fs.existsSync(path.join(stockRoot,asset)),'Missing stock LuCI asset: '+asset);
+const evidence=process.env.NICX_LUCI_EVIDENCE;
+if(evidence)fs.mkdirSync(evidence,{recursive:true});
+const browser=await chromium.launch({executablePath:process.env.NICX_CHROMIUM_PATH||undefined,headless:true});
+try{
+const sizes=process.env.NICX_LUCI_MATRIX==='1'?[1440,1024,768,390,360,320]:[1440,390];
+for(const width of sizes)for(const dark of [false,true]){
+ const tag=width+'-'+(dark?'dark':'light');
+ const page=await browser.newPage({viewport:{width,height:900},colorScheme:dark?'dark':'light',deviceScaleFactor:1,isMobile:width<700,hasTouch:width<700});
+ const errors=[],rejected=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')console.log(tag,m.text().slice(0,250));});
+ await page.route('**/*',async route=>{
+ const u=new URL(route.request().url());
+ if(u.origin!=='http://fixture.invalid'){rejected.push(u.origin);return route.abort();}
+ if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:html(dark)});
+ if(u.pathname.startsWith('/ubus')){const payload=route.request().postDataJSON();return route.fulfill({json:Array.isArray(payload)?payload.map(rpc):rpc(payload)});}
+ if(u.pathname.startsWith('/luci-static/')){
+ const relative=u.pathname.slice(1);
+ const candidate=relative.startsWith('luci-static/resources/')?path.join(resources,relative.slice('luci-static/resources/'.length)):null;
+ const file=candidate&&fs.existsSync(candidate)?candidate:path.join(stockRoot,relative);
+ if(fs.existsSync(file)&&fs.statSync(file).isFile())return route.fulfill({path:file});
+ }
+ return route.fulfill({status:404,body:'Fixture: unhandled request'});
+ });
+ await page.goto('http://fixture.invalid/');
+ await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor({timeout:12000});
+ const shot=async(name)=>{await page.waitForTimeout(300);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,tag+' '+name+' page overflow');if(evidence)await page.screenshot({path:path.join(evidence,tag+'-'+name+'.png'),fullPage:true});};
+ await shot('status');
+ assert.match(await page.locator('.nicx-buffer').innerText(),/4\.7% of spool allocation/);
+ const nav=page.getByRole('navigation',{name:'Monitoring sections'});
+ await nav.getByRole('button',{name:'Connection'}).click();
+ await page.getByText('Enrollment and credential recovery',{exact:true}).click();
+ await shot('connection');
+ await nav.getByRole('button',{name:'Collection & privacy'}).click();
+ await shot('settings');
+ for(const label of ['Collection','Core schedules','Network schedules','System schedules','Privacy & diagnostics','Reachability','Service statistics']){
+  await page.locator('.cbi-tabmenu').getByText(label,{exact:true}).click();
+  await shot('settings-'+label.toLowerCase().replace(/[^a-z]+/g,'-'));
+  if(label==='Core schedules'){const cpu=page.locator('[data-name=v2_cpu_sample] input'); assert.equal(await cpu.isEnabled(),true);await cpu.fill('20'); await page.locator('.cbi-tabmenu').getByText('Network schedules',{exact:true}).click();await page.locator('.cbi-tabmenu').getByText('Core schedules',{exact:true}).click();assert.equal(await cpu.inputValue(),'20');await cpu.fill('10');}
+  if(label==='Privacy & diagnostics'){const log=page.locator('[data-name=logs_enabled] input');assert.equal(await log.isEnabled(),true);assert.equal(await log.isChecked(),false);assert.equal(await page.locator('[data-name=log_severity]').isVisible(),false);await log.check();assert.equal(await page.locator('[data-name=log_severity]').isVisible(),true);await log.uncheck();}
+ }
+ await nav.getByRole('button',{name:'Support'}).click();
+ await shot('support');
+ assert.deepEqual(errors,[]);assert.deepEqual(rejected,[]);
+ console.log(tag+' real LuCI form + Bootstrap theme PASS');
+ await page.close();
+}
+}finally{await browser.close();}
+}
+(process.env.NICX_LUCI_STOCK_ROOT?stockMain:main)().catch(e=>{console.error(e);process.exitCode=1;});

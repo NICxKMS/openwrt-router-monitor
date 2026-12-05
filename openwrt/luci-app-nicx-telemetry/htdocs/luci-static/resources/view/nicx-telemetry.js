@@ -308,7 +308,7 @@ function makeStatusPanel(initial,config) {
         var q=finite(s.queue_bytes),limit=finite(s.queue_limit_bytes);
         bar.hidden=q===null||limit===null||limit===0;
         bar.setAttribute('aria-label',_('Allocated spool as share of limit'));
-        if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,_('%s% of spool allocation limit used; pending count not inferred').format((q/limit*100).toFixed(1)));}else set(barLabel,_('Spool allocation unavailable'));
+        if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,_('%s of spool allocation limit used; pending count not inferred').format((q/limit*100).toFixed(1)+'%'));}else set(barLabel,_('Spool allocation unavailable'));
     }
     update(initial);
     return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),primary,bar,barLabel]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),cadence,advanced,nativePanel.node]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
@@ -1125,12 +1125,12 @@ return view.extend({
             function select(index){panels.forEach(function(panel,i){panel.hidden=i!==index;buttons[i].setAttribute('aria-current',i===index?'page':'false');});if(index===1&&originText&&!busy)updateConnection();refreshDisplay();}
             var nav=E('nav',{'class':'nicx-nav','aria-label':_('Monitoring sections')},[_('Status'),_('Connection'),_('Collection & privacy'),_('Support')].map(function(label,index){
                 panels[index].setAttribute('aria-label',label);
-                var button=E('button',{'type':'button','class':'cbi-button','aria-controls':'nicx-view-'+index,'click':function(){select(index);}},label);buttons.push(button);return button;
+                var button=E('button',{'type':'button','class':'cbi-button','aria-label':label,'aria-controls':'nicx-view-'+index,'click':function(){select(index);}},index===2?_('Collection'):label);buttons.push(button);return button;
             }));
             select(0);
             return E('div', {'class':'nicx-monitor'}, [
                 E('link', {'rel':'stylesheet','href':L.resource('nicx-telemetry.css')}),
-                E('header',{'class':'nicx-header'},[E('h2',{},_('Nicx Router Monitor')),E('p',{'class':'nicx-muted'},_('Local service, connection and collection controls. Historical analytics stay in the cloud dashboard.'))]),nav
+                E('div',{'class':'nicx-header'},[E('h2',{},_('Nicx Router Monitor')),E('p',{'class':'nicx-muted'},_('Local service, connection and collection controls. Historical analytics stay in the cloud dashboard.'))]),nav
             ].concat(writable?[]:[E('p',{'class':'nicx-save-note','role':'status'},_('Read-only session: configuration and diagnostic actions are unavailable.'))],panels));
         });
     }
