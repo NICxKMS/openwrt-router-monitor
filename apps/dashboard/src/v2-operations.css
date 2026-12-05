@@ -123,3 +123,28 @@
 }
 
 .v2-workspace .ops-exact-rate {overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+
+/* Secondary controls are deliberate disclosures; the same DOM and focus order
+   are retained at all widths. The panel never changes polling or router identity. */
+.v2-workspace .ops-preferences {position:relative;min-width:0}
+.v2-workspace .ops-preferences>summary {display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:6px 9px;cursor:pointer;border:1px solid transparent;border-radius:6px;color:var(--text);font-size:13px;line-height:1.3;list-style:none}
+.v2-workspace .ops-preferences>summary::-webkit-details-marker {display:none}
+.v2-workspace .ops-preferences>summary:hover,.v2-workspace .ops-preferences[open]>summary {background:var(--surface-2);border-color:var(--border)}
+.v2-workspace .ops-preferences>summary:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+.v2-workspace .ops-preferences-panel {position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:20;width:min(360px,calc(100vw - 28px));padding:12px;display:grid;gap:6px;background:var(--surface);border:1px solid var(--border);border-radius:6px;box-shadow:0 6px 20px rgb(0 0 0 / .18)}
+.v2-workspace .ops-preferences-panel>.button {justify-content:flex-start;min-height:44px;width:100%;white-space:normal}
+.v2-workspace .ops-preferences-panel .monitor-timezone {padding:0 0 8px;margin:0;border-bottom:1px solid var(--border)}
+.v2-workspace .ops-preferences-panel .monitor-timezone summary {min-height:44px;padding:6px;line-height:1.4}
+.v2-workspace .ops-preferences-panel .monitor-timezone form {padding:8px 0}
+.v2-workspace .ops-preferences-panel .monitor-timezone form>.stack {min-width:0}
+.v2-workspace.monitor-shell[data-product="true"] .monitor-brand h1 {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:800px){
+ .v2-workspace.monitor-shell .monitor-header {gap:3px;margin-bottom:4px;padding-block:4px}
+ .v2-workspace.monitor-shell .monitor-header>[role=group] {display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,1.5fr);gap:4px;width:100%}
+ .v2-workspace.monitor-shell .monitor-header>[role=group]>.button,.v2-workspace .ops-preferences>summary {font-size:12px;min-height:44px;flex-direction:row;padding:3px;gap:5px}
+ .v2-workspace .ops-preferences>summary {white-space:normal;text-align:center}
+ .v2-workspace .ops-preferences>summary svg {flex-shrink:0}
+ .v2-workspace .ops-preferences-panel {width:min(360px,calc(100vw - 28px));max-height:calc(100dvh - 130px);overflow:auto}
+ .v2-workspace .monitor-page-title>div>p {display:none}
+ .v2-workspace .monitor-context {padding-block-end:4px}
+}
