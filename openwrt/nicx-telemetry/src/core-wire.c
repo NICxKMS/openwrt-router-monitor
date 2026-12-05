@@ -713,9 +713,16 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
     if(!meta_ok(m)||!s||m->source_ms!=(s->completed_ms?s->completed_ms:s->source_ms)||s->source_ms>m->source_ms||s->dns.source_ms>m->source_ms||s->dns.status>NV_AG_AUTH_REQUIRED||s->dns.queries>NV_JSON_INT_MAX||s->dns.blocked>s->dns.queries||
        (s->dns.status!=NV_AG_OBSERVED&&(s->dns.queries||s->dns.blocked||s->dns.average_valid))||
        (s->dns.average_valid&&(!s->dns.queries||!isfinite(s->dns.average_ms)||s->dns.average_ms<0||s->dns.average_ms>3600000))||s->firewall>NV_NFT_ABSENT||s->adblock>NV_ADBLOCK_TRANSITION)return false;
+    if(s->autorate.status>NV_AUTORATE_OBSERVED)return false;
+    for(unsigned dir=0;dir<2;dir++){
+        const uint32_t *r=s->autorate.rate[dir];
+        if(s->autorate.status==NV_AUTORATE_OBSERVED){
+            if(!r[0]||r[0]>r[1]||r[1]>r[2]||r[2]>1000000000u)return false;
+        }else if(r[0]||r[1]||r[2])return false;
+    }
     static const char *const nft[]={"nft_unavailable","nft_table_present","nft_query_unknown","nft_table_absent"};
     static const char *const adblock[]={"procd_status_unavailable","procd_status_success","procd_status_stopped","procd_status_failed","procd_status_transition"};
-    bool known=s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED;
+    bool known=(s->dns.source_ms&&s->dns.status==NV_AG_OBSERVED)||s->autorate.status==NV_AUTORATE_OBSERVED;
     for(unsigned i=0;i<NV_SERVICE_FLAGS;i++){
         if(s->flag[i]>NV_SERVICE_RUNNING)return false;
         if(s->flag[i]>=NV_SERVICE_STOPPED)known=true;
@@ -730,6 +737,18 @@ bool nv_wire_services(const struct nv_meta *m,const struct nv_services *s,char *
     str(&b,checks,"firewall",nft[s->firewall]);str(&b,checks,"adblock-fast",adblock[s->adblock]);
     field(&b,d,"services",v,true);field(&b,d,"service_checks",checks,true);
     num(&b,d,"source_uptime_s",true,(double)s->source_ms/1000);
+    if(s->autorate.status!=NV_AUTORATE_UNREPORTED){
+        static const char *const states[]={"unreported","unavailable","unsupported","observed"};
+        J *a=object(&b);str(&b,a,"status",states[s->autorate.status]);
+        if(s->autorate.status==NV_AUTORATE_OBSERVED){
+            for(unsigned dir=0;dir<2;dir++){
+                J *r=object(&b);integer(&b,r,"min_kbps",true,s->autorate.rate[dir][0]);
+                integer(&b,r,"base_kbps",true,s->autorate.rate[dir][1]);integer(&b,r,"max_kbps",true,s->autorate.rate[dir][2]);
+                field(&b,a,dir?"upload":"download",r,true);
+            }
+        }
+        field(&b,d,"cake_autorate_config",a,true);
+    }
     if(s->dns.source_ms){
         static const char *const status[]={"disabled","invalid_configuration","query_failed","invalid_response","observed","authentication_required"};
         const struct nv_adguard *a=&s->dns;J *dns=object(&b);str(&b,dns,"status",status[a->status]);

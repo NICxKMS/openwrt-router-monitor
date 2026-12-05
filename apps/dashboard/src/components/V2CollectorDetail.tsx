@@ -199,9 +199,11 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
  }
  if(stream==='services'){
   const r=collectorDetails.services.safeParse(detail);
-  if(r.success){const a=r.data.adguard_stats;return <div className="stack"><Table caption="Service checks" columns={['Service','Reported active']} rows={Object.entries(r.data.services)}/>
+  if(r.success){const a=r.data.adguard_stats,c=r.data.cake_autorate_config;return <div className="stack"><Table caption="Service checks" columns={['Service','Reported active']} rows={Object.entries(r.data.services)}/>
    <p>Firewall: {r.data.service_checks.firewall}. Adblock: {r.data.service_checks['adblock-fast']}.</p>
-   {r.data.adguard_stats_omitted&&<p>DNS statistics omitted by payload budget.</p>}{a&&<><p>AdGuard Home statistics: {a.status}</p>{a.status==='observed'&&<Table caption="Aggregate DNS statistics (requested one-hour window)" columns={['Metric','Value']} rows={ [['Queries',a.queries],['Blocked',a.blocked_filtering],['Blocked (%)',a.blocked_pct],['Processing (ms)',a.average_processing_ms]]}/>}</>}
+   {c&&<><h4>CAKE autorate configuration</h4>{c.status==='observed'?<><Table compact={productMode} caption="Configured autorate rate limits (kbit/s)" columns={['Direction','Minimum','Base','Maximum']} rows={([['Download',c.download],['Upload',c.upload]] as const).map(([name,v])=>[name,v.min_kbps,v.base_kbps,v.max_kbps])}/><p className="small muted">Literal settings from the primary controller configuration file, not the effective running settings. Inspect kernel queue bandwidth for applied rates.</p></>:<p>{c.status==='unsupported'?'Controller configuration is not a supported literal format.':'Controller configuration unavailable.'}</p>}</>}
+   {r.data.adguard_stats_omitted&&<p>DNS statistics omitted by payload budget.</p>}{a&&<><p>AdGuard Home statistics: {a.status==='disabled'?'Aggregate export disabled':a.status==='authentication_required'?'Local API authentication required':a.status==='query_failed'?'Local API unreachable or query failed':a.status==='invalid_configuration'?'Invalid local monitoring configuration':a.status==='invalid_response'?'Unsupported API response':'Observed'}</p>{a.status==='observed'&&<Table caption="Aggregate DNS statistics (requested one-hour window)" columns={['Metric','Value']} rows={ [['Queries',a.queries],['Blocked',a.blocked_filtering],['Blocked (%)',a.blocked_pct],['Processing (ms)',a.average_processing_ms]]}/>}</>}
+   {r.data.services.adguardhome!==undefined&&!a&&!r.data.adguard_stats_omitted&&<p>AdGuard Home aggregate statistics not reported.</p>}
    <Raw detail={detail}/></div>;}
  }
  if(stream==='process_memory'){

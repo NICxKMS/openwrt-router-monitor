@@ -34,8 +34,8 @@ for n in eth0 usb0 eth2 eth3;do
   printf '9007199254740993\n' > "$t/net/$n/statistics/rx_bytes"
   printf '0\n' > "$t/net/$n/statistics/tx_bytes"
 done
-touch "$t/net/dnsmasq" "$t/net/odhcpd"
-chmod 700 "$t/net/dnsmasq" "$t/net/odhcpd"
+touch "$t/net/dnsmasq" "$t/net/odhcpd" "$t/net/cake-autorate"
+chmod 700 "$t/net/dnsmasq" "$t/net/odhcpd" "$t/net/cake-autorate"
 mkdir "$t/net/42"
 printf '42 (dnsmasq) S 1 2 3 4 5 6 7 8 9 10 11 0 0 0 0 0 0 0 7 0\n' > "$t/net/42/stat"
 printf 'Name:\tdnsmasq\nPid:\t42\nPPid:\t1\nVmRSS:\t100 kB\n' > "$t/net/42/status"

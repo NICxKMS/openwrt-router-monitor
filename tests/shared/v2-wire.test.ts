@@ -182,6 +182,13 @@ it('validates rich queue, service, routing and process projections without priva
  expect(observationSchema.safeParse(item('routing',{...route,routing_status:{...route.routing_status,rows:[{...route.routing_status.rows[0],address:'192.168.0.1'}]}})).success).toBe(false);
  const services={services:{dnsmasq:true,firewall:null},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,adguard_stats:{status:'observed',queries:100,blocked_filtering:0,requested_window_s:3600,blocked_pct:0}};
  expect(observationSchema.safeParse(item('services',services)).success).toBe(true);
+ const rate={min_kbps:10000,base_kbps:25000,max_kbps:95000};
+ const auto={...services,services:{'cake-autorate':true},cake_autorate_config:{status:'observed',download:rate,upload:rate}};
+ expect(observationSchema.safeParse(item('services',auto)).success).toBe(true);
+ expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_config:{...auto.cake_autorate_config,download:{...rate,min_kbps:30000}}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_config:{status:'unavailable',download:rate}})).success).toBe(false);
+ expect(observationSchema.safeParse(item('services',{...auto,cake_autorate_config:{...auto.cake_autorate_config,log:'private'}})).success).toBe(false);
+
  expect(observationSchema.safeParse(item('services',{...services,adguard_stats:{...services.adguard_stats,top_queries:['private.example']}})).success).toBe(false);
  const failed={process_accounting:{reason:'scan timed out or unavailable'},process_groups:[],processes:[],processes_uptime_s:10};
  expect(observationSchema.safeParse(item('process_memory',failed,'unavailable')).success).toBe(true);

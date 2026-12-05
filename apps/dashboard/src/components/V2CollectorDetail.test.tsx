@@ -243,3 +243,11 @@ it('shows captured probe outcomes without treating unavailable tests as unreacha
  const outcomes=screen.getByLabelText('Reported probe outcomes');
  for(const text of ['Target not reached','Test unavailable','Reached target','Not reported'])expect(within(outcomes).getAllByText(text).length).toBeGreaterThan(0);
 });
+
+it('shows autorate file limits separately from running service and absent DNS aggregates',()=>{
+ const rate={min_kbps:10000,base_kbps:25000,max_kbps:95000};
+ render(<V2CollectorDetail productMode stream="services" detail={{services:{adguardhome:true,'cake-autorate':true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'},source_uptime_s:10,cake_autorate_config:{status:'observed',download:rate,upload:rate},adguard_stats:{status:'authentication_required'}}}/>);
+ expect(screen.getByRole('table',{name:'Configured autorate rate limits (kbit/s)'})).toBeTruthy();
+ expect(screen.getByText(/not the effective running settings/)).toBeTruthy();
+ expect(screen.getByText(/Local API authentication required/)).toBeTruthy();
+});

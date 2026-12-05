@@ -1,7 +1,8 @@
-"""Loopback-only AdGuard projection and authorization tests."""
+"""Local-only AdGuard projection and authorization tests."""
 import base64
 import http.server
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -40,14 +41,16 @@ thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
 try:
     with tempfile.TemporaryDirectory(prefix="nicx-ag-") as d:
         path=Path(d)/"adguard.netrc"
-        def run(status,expected_calls=1):
+        def run(status,expected_calls=1,address="127.0.0.1",port=None):
             before=len(calls)
-            output=subprocess.check_output([*sys.argv[1:],str(server.server_port),d],timeout=5,text=True)
+            output=subprocess.check_output([*sys.argv[1:],str(port or server.server_port),d,address],timeout=5,text=True)
             assert "private.example" not in output and "fixture-pass" not in output
             data=json.loads(output)["detail"]["adguard_stats"]
             assert data["status"]==status,(data,status)
             assert len(calls)-before==expected_calls
             return data
+        run("invalid_configuration",0,"192.0.2.123")
+        run("invalid_configuration",0,"localhost")
         assert run("observed")["queries"]==12
         mode="auth";run("authentication_required")
         path.write_text("machine 127.0.0.1 login fixture-user password fixture-pass\n");path.chmod(0o600)
@@ -64,7 +67,24 @@ try:
         path.unlink()
         mode="bad";run("invalid_response")
         mode="oversize";run("query_failed")
-    print("PASS loopback-only AdGuard HTTP, aggregate projection, netrc, auth refusal, symlink/mode, redirect and size cap")
+        # Exercise an assigned non-loopback listener without external traffic.
+        if shutil.which("ip"):
+            interfaces=json.loads(subprocess.check_output(["ip","-j","-4","addr","show","up"],text=True))
+            local=next((a["local"] for i in interfaces for a in i.get("addr_info",[])
+                        if a.get("family")=="inet" and a.get("scope")=="global"),None)
+            if local:
+                lan=http.server.ThreadingHTTPServer((local,0),Handler)
+                worker=threading.Thread(target=lan.serve_forever,daemon=True);worker.start()
+                try:
+                    mode="auth";run("authentication_required",address=local,port=lan.server_port)
+                    path.write_text(f"machine {local} login fixture-user password fixture-pass\n");path.chmod(0o600)
+                    assert run("observed",address=local,port=lan.server_port)["queries"]==12
+                    assert calls[-1][1]==expected
+                    print("PASS explicitly assigned local IPv4 AdGuard listener")
+                finally:
+                    lan.shutdown();lan.server_close();worker.join()
+
+    print("PASS local-only AdGuard HTTP, aggregate projection, netrc, auth refusal, symlink/mode, redirect and size cap")
 finally:
     server.shutdown();server.server_close();thread.join()
     target.shutdown();target.server_close();target_thread.join()

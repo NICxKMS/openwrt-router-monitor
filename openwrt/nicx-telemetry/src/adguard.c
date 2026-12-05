@@ -2,6 +2,9 @@
 #include "adguard.h"
 #include "clock.h"
 #include <curl/curl.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <json-c/json.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -51,12 +54,37 @@ static bool private_dir(int fd){
 static bool private_file(int fd){
     struct stat s;return !fstat(fd,&s)&&S_ISREG(s.st_mode)&&s.st_uid==geteuid()&&(s.st_mode&0777)==0600&&s.st_nlink==1&&s.st_size>0&&s.st_size<=4096;
 }
-bool nv_adguard_capture(bool enabled,unsigned port,const char *credentials,struct nv_adguard *out){
+/* Only an exact address assigned to an up interface on this router.
+ * Numeric IPv4, no names, redirects, proxies or network discovery. */
+static bool local_ipv4(const char *address){
+    struct in_addr ip;char canonical[INET_ADDRSTRLEN];
+    if(!address||inet_pton(AF_INET,address,&ip)!=1||!inet_ntop(AF_INET,&ip,canonical,sizeof canonical)||strcmp(address,canonical))return false;
+    uint32_t value=ntohl(ip.s_addr);
+    if(!value||value==UINT32_MAX||(value>>28)==14u)return false;
+    struct ifaddrs *interfaces=NULL;
+    if(getifaddrs(&interfaces))return false;
+    bool found=false;
+    for(const struct ifaddrs *i=interfaces;i;i=i->ifa_next){
+        if(i->ifa_addr&&i->ifa_addr->sa_family==AF_INET&&(i->ifa_flags&IFF_UP)){
+            const struct sockaddr_in *a=(const struct sockaddr_in *)(const void *)i->ifa_addr;
+            if(a->sin_addr.s_addr==ip.s_addr){found=true;break;}
+        }
+    }
+    freeifaddrs(interfaces);return found;
+}
+static int local_connection(void *arg,char *peer,char *source,int peer_port,int source_port){
+    (void)peer_port;(void)source_port;
+    const char *address=arg;
+    return peer&&source&&!strcmp(peer,address)&&!strcmp(source,address)&&local_ipv4(address)?
+        CURL_PREREQFUNC_OK:CURL_PREREQFUNC_ABORT;
+}
+bool nv_adguard_capture(bool enabled,unsigned port,const char *address,const char *credentials,struct nv_adguard *out){
     if(!out)return false;
     *out=(struct nv_adguard){.status=NV_AG_DISABLED};
     if(!enabled)return nv_boot_ms(&out->source_ms);
     out->status=NV_AG_INVALID_CONFIG;
-    if(!port||port>65535||!credentials||credentials[0]!='/')return nv_boot_ms(&out->source_ms);
+    if(!address||!*address)address="127.0.0.1";
+    if(!port||port>65535||!local_ipv4(address)||!credentials||credentials[0]!='/')return nv_boot_ms(&out->source_ms);
     int dir=open(credentials,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),auth=-1;
     if(dir>=0){
         if(!private_dir(dir))goto done;
@@ -69,11 +97,14 @@ bool nv_adguard_capture(bool enabled,unsigned port,const char *credentials,struc
     CURL *c=curl_easy_init();
     if(!c){curl_global_cleanup();goto done;}
     struct reply r={0};char url[96],path[64];long code=0;
-    int n=snprintf(url,sizeof url,"http://127.0.0.1:%u/control/stats?recent=3600000",port);
+    int n=snprintf(url,sizeof url,"http://%s:%u/control/stats?recent=3600000",address,port);
     bool ok=n>0&&(size_t)n<sizeof url;
 #define OPT(k,v) do{if(ok&&curl_easy_setopt(c,k,v)!=CURLE_OK)ok=false;}while(0)
     OPT(CURLOPT_URL,url);OPT(CURLOPT_PROTOCOLS_STR,"http");OPT(CURLOPT_PROXY,"");
     OPT(CURLOPT_FOLLOWLOCATION,0L);OPT(CURLOPT_NOSIGNAL,1L);
+    OPT(CURLOPT_IPRESOLVE,(long)CURL_IPRESOLVE_V4);
+    OPT(CURLOPT_INTERFACE,address);
+    OPT(CURLOPT_PREREQFUNCTION,local_connection);OPT(CURLOPT_PREREQDATA,address);
     OPT(CURLOPT_CONNECTTIMEOUT_MS,500L);OPT(CURLOPT_TIMEOUT_MS,2000L);
     OPT(CURLOPT_MAXFILESIZE_LARGE,(curl_off_t)LIMIT);
     OPT(CURLOPT_WRITEFUNCTION,receive);OPT(CURLOPT_WRITEDATA,&r);

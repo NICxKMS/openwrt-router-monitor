@@ -11,10 +11,82 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <limits.h>
+#include <sys/stat.h>
 #include "clock.h"
 
-static const char *const names[]={"dnsmasq","odhcpd","sysntpd","https-dns-proxy","adguardhome","hostapd","rpcd","network","uhttpd","firewall","adblock-fast"};
+static const char *const names[]={"dnsmasq","odhcpd","sysntpd","https-dns-proxy","adguardhome","hostapd","rpcd","network","uhttpd","firewall","adblock-fast","cake-autorate"};
 const char *nv_service_name(unsigned i){return i<NV_SERVICE_FLAGS?names[i]:NULL;}
+/* Refuse dynamic blocks, continuations and multiline shell strings.
+ * Only a bounded, single-line assignment format is supported. */
+static bool literal_assignment(const char *line){
+    if(!*line||*line=='#'||(*line=='\r'&&!line[1]))return true;
+    const char *p=line;
+    if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||*p=='_'))return false;
+    do{p++;}while((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='_');
+    if(*p++!='=')return false;
+    char quote=0;unsigned parentheses=0;bool space=false;
+    for(;*p;p++){
+        char c=*p;
+        if(!quote&&!parentheses&&c=='#'&&space)break;
+        if(c=='\\'||c=='$'||c==96||c==';'||c=='|'||c=='&'||c=='<'||c=='>')return false;
+        if(quote){if(c==quote)quote=0;}
+        else if(c=='\''||c=='"')quote=c;
+        else if(c=='('){if(parentheses)return false;parentheses=1;}
+        else if(c==')'){if(!parentheses)return false;parentheses=0;}
+        space=c==' '||c=='\t'||c=='\r';
+    }
+    return !quote&&!parentheses;
+}
+/* Literal values only; never source or execute controller configuration.
+ * Observed means static file literals, not the running shell's effective state. */
+bool nv_autorate_parse(const char *data,size_t len,struct nv_autorate_config *out){
+    if(!out)return false;
+    *out=(struct nv_autorate_config){.status=NV_AUTORATE_UNSUPPORTED};
+    if(!data||!len||len>NV_AUTORATE_CONFIG_LIMIT||memchr(data,0,len))return false;
+    static const char *const keys[6]={"min_dl_shaper_rate_kbps","base_dl_shaper_rate_kbps","max_dl_shaper_rate_kbps",
+        "min_ul_shaper_rate_kbps","base_ul_shaper_rate_kbps","max_ul_shaper_rate_kbps"};
+    struct nv_autorate_config result={.status=NV_AUTORATE_OBSERVED};unsigned seen=0;
+    char buf[NV_AUTORATE_CONFIG_LIMIT+1];memcpy(buf,data,len);buf[len]=0;
+    char *save=NULL;
+    for(char *line=strtok_r(buf,"\n",&save);line;line=strtok_r(NULL,"\n",&save)){
+        while(*line==' '||*line=='\t')line++;
+        if(!literal_assignment(line))return false;
+        for(unsigned i=0;i<6;i++){
+            size_t n=strlen(keys[i]);
+            if(strncmp(line,keys[i],n))continue;
+            if(line[n]!='=')continue;
+            if(seen&(1u<<i))return false;
+            const char *v=line+n+1;uint32_t value=0;
+            if(*v<'0'||*v>'9')return false;
+            do{uint32_t digit=(uint32_t)(*v-'0');if(value>(1000000000u-digit)/10u)return false;value=value*10u+digit;v++;}while(*v>='0'&&*v<='9');
+            if(*v&&*v!=' '&&*v!='\t'&&*v!='\r')return false;
+            while(*v==' '||*v=='\t'||*v=='\r')v++;
+            if(*v&&*v!='#')return false;
+            if(!value)return false;
+            result.rate[i/3][i%3]=value;seen|=1u<<i;
+        }
+    }
+    if(seen!=63u)return false;
+    for(unsigned d=0;d<2;d++)if(result.rate[d][0]>result.rate[d][1]||result.rate[d][1]>result.rate[d][2])return false;
+    *out=result;return true;
+}
+void nv_autorate_capture(struct nv_autorate_config *out){
+    if(!out)return;
+    *out=(struct nv_autorate_config){.status=NV_AUTORATE_UNAVAILABLE};
+    int fd=open("/etc/cake-autorate/config.primary.sh",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0)return;
+    struct stat st;char buf[NV_AUTORATE_CONFIG_LIMIT+1];size_t len=0;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=0||(st.st_mode&022)||st.st_size<=0||st.st_size>NV_AUTORATE_CONFIG_LIMIT)goto done;
+    while(len<sizeof buf){
+        ssize_t n=read(fd,buf+len,sizeof buf-len);
+        if(n<0&&errno==EINTR)continue;
+        if(n<0)goto done;
+        if(!n){(void)nv_autorate_parse(buf,len,out);break;}
+        len+=(size_t)n;
+    }
+done:
+    close(fd);
+}
 enum nv_adblock_check nv_adblock_state(const char *s){
     if(!s)return NV_ADBLOCK_UNAVAILABLE;
     if(!strcmp(s,"statusSuccess"))return NV_ADBLOCK_SUCCESS;

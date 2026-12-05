@@ -54,3 +54,34 @@ Manual preparation from a clean checkout of the exact merged tip:
 
 Preparation is independent of the live activation gate. It does not
 certify firmware compatibility or hosted readiness.
+
+
+## Current firmware replacement: retained V2 installation
+
+After the reviewed integration tip has passed CI and the owner authorizes
+firmware-trusted signing, run the installer from that exact clean checkout.
+It defaults to preflight, validates source, pinned APK tool, package
+signatures, checksums, matching native/LuCI identity and exact installed
+firmware/feed. It stages only the two APKs under /tmp and uses the installed
+base to simulate the dependency plan without network or repositories.
+
+    python3 -B scripts/install-private-preview-apks.py root@ROUTER_IP --packages /path/to/verified-pair --apk-bin /path/to/verified-apk.static --release-tag v2.0.0-alpha.2 --ci-run "$CI_RUN"
+
+Only append --apply after reviewing that plan. The installer is restricted
+to the post-sysupgrade case where both packages are absent and an existing
+V2 Beta configuration remains. It saves a private WSL rollback archive,
+leaves the monitor disabled, preserves the original device, credentials and
+other monitor settings, and refuses unrelated package transactions. It does
+not flash firmware, modify AdGuard Home or CAKE autorate, change endpoints,
+enroll a second device, or automatically apply a recovery operation. If
+dependencies are missing, resolve them using the exact firmware feed
+separately and repeat preflight.
+
+Use LuCI to verify the original binding, enable monitoring and observe
+accepted telemetry before the ordinary Preview activation. AdGuard Home
+aggregate export is explicit opt-in; enter its exact local IPv4 and HTTP
+port, with the existing root-only adguard.netrc authentication file if
+required. Do not disable AdGuard authentication or move its listener.
+Only enable the new CAKE autorate export toggle after the matching Worker
+is deployed; old Workers reject unknown service fields. No new stream,
+endpoint, SQL schema or polling schedule is required.

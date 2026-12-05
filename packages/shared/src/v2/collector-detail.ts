@@ -107,9 +107,11 @@ const routing=obj({routing_status:obj({status:z.enum(['observed','query_failed']
  c.addIssue({code:'custom',message:'Inconsistent routing availability'});
 });
 const serviceFlag=z.boolean().nullable().optional();
-const services=obj({services:obj({dnsmasq:serviceFlag,odhcpd:serviceFlag,sysntpd:serviceFlag,'https-dns-proxy':serviceFlag,adguardhome:serviceFlag,hostapd:serviceFlag,rpcd:serviceFlag,network:serviceFlag,uhttpd:serviceFlag,firewall:serviceFlag,'adblock-fast':serviceFlag}),
+const autorateRate=obj({min_kbps:count.positive().max(1000000000),base_kbps:count.positive().max(1000000000),max_kbps:count.positive().max(1000000000)}).refine(v=>v.min_kbps<=v.base_kbps&&v.base_kbps<=v.max_kbps);
+const autorateConfig=z.union([obj({status:z.literal('observed'),download:autorateRate,upload:autorateRate}),obj({status:z.enum(['unavailable','unsupported'])})]);
+const services=obj({services:obj({dnsmasq:serviceFlag,odhcpd:serviceFlag,sysntpd:serviceFlag,'https-dns-proxy':serviceFlag,adguardhome:serviceFlag,hostapd:serviceFlag,rpcd:serviceFlag,network:serviceFlag,uhttpd:serviceFlag,firewall:serviceFlag,'adblock-fast':serviceFlag,'cake-autorate':serviceFlag}),
  service_checks:obj({firewall:z.enum(['nft_unavailable','nft_table_present','nft_query_unknown','nft_table_absent']),'adblock-fast':z.enum(['procd_status_unavailable','procd_status_success','procd_status_stopped','procd_status_failed','procd_status_transition'])}),
- source_uptime_s:n,adguard_stats:obj({status:z.enum(['disabled','invalid_configuration','query_failed','invalid_response','observed','authentication_required']),queries:count.optional(),blocked_filtering:count.optional(),requested_window_s:z.literal(3600).optional(),blocked_pct:pct.optional(),average_processing_ms:n.optional()}).optional(),adguard_stats_uptime_s:n.optional(),adguard_stats_omitted:z.literal('combined_byte_budget').optional()}).superRefine((v,c)=>{
+ source_uptime_s:n,cake_autorate_config:autorateConfig.optional(),adguard_stats:obj({status:z.enum(['disabled','invalid_configuration','query_failed','invalid_response','observed','authentication_required']),queries:count.optional(),blocked_filtering:count.optional(),requested_window_s:z.literal(3600).optional(),blocked_pct:pct.optional(),average_processing_ms:n.optional()}).optional(),adguard_stats_uptime_s:n.optional(),adguard_stats_omitted:z.literal('combined_byte_budget').optional()}).superRefine((v,c)=>{
  const a=v.adguard_stats;if(!a)return;
  if(a.status==='observed'?(a.queries===undefined||a.blocked_filtering===undefined||a.blocked_filtering>a.queries||a.requested_window_s!==3600):[a.queries,a.blocked_filtering,a.requested_window_s,a.blocked_pct,a.average_processing_ms].some(x=>x!==undefined))
  c.addIssue({code:'custom',message:'Inconsistent DNS statistics'});
@@ -275,7 +277,7 @@ export function validateCollectorDetail(stream:string,status:string,detail:unkno
  }
  if(stream==='services'){
   const s=(parsed.data as z.infer<typeof services>);
-  return status===(Object.values(s.services).some(v=>typeof v==='boolean')||s.adguard_stats?.status==='observed'?'partial':'unavailable');
+  return status===(Object.values(s.services).some(v=>typeof v==='boolean')||s.adguard_stats?.status==='observed'||s.cake_autorate_config?.status==='observed'?'partial':'unavailable');
  }
  if(stream==='hardware'){
   const h=(parsed.data as z.infer<typeof hardware>),m=h.memory;

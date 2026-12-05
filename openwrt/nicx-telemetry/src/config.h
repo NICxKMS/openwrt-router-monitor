@@ -14,7 +14,8 @@ struct nv_local_settings {
     bool enabled,protocol_v2,adaptive_sampling;
     uint32_t private_allowed;
     unsigned log_severity,adguard_port;
-    bool adguard_enabled;
+    char adguard_address[16];
+    bool adguard_enabled,autorate_enabled;
     struct nv_probe_config probes;
     struct nv_uplink_config uplinks;
     char origin[NV_ORIGIN_BYTES],device[37];

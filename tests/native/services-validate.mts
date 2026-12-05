@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {observationSchema} from '../../packages/shared/src/v2/wire';
+import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
 const rows=readFileSync(0,'utf8').trim().split('\n').map(s=>observationSchema.parse(JSON.parse(s)));
 assert.equal(rows.length,3);
+for(const row of rows)observationSchema.parse({...row,detail:sanitizeCollectorDetail(row.stream,row.detail)});
 assert.equal(rows[0].detail.services.dnsmasq,true);
 assert.equal(rows[0].detail.services.odhcpd,false);
 assert.equal(rows[0].detail.services.sysntpd,null);
 assert.equal(rows[0].detail.services.adguardhome,undefined);
 assert.equal(rows[0].detail.services['adblock-fast'],null);
+assert.equal(rows[0].detail.services['cake-autorate'],true);
+assert.deepEqual(rows[0].detail.cake_autorate_config,{status:'observed',download:{min_kbps:10000,base_kbps:25000,max_kbps:95000},upload:{min_kbps:10000,base_kbps:25000,max_kbps:90000}});
 assert.equal(rows[1].status,'unavailable');
 assert.equal(rows[1].detail.services.firewall,null);
 assert.equal(rows[2].detail.services.firewall,false);
