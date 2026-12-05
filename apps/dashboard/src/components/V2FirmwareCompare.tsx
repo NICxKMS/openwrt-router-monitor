@@ -58,7 +58,7 @@ export default function V2FirmwareCompare({id}:{id:string}){
   return {data:{...compareBootSamples(left,right,request.metric,request.start,request.end),revision:before.commit_revision,epoch:before.retention_epoch},error:null};
  },[id,request]);
  const result=comparison.data;
- const min=Math.min(0,...(result?.points??[]).flatMap(p=>[p.a,p.b])),max=Math.max(1,...(result?.points??[]).flatMap(p=>[p.a,p.b]));
+ const min=Math.min(0,...(result?.points??[]).flatMap(p=>[p.a,p.b])),max=Math.max(request?.metric==='cpu'?100:1,...(result?.points??[]).flatMap(p=>[p.a,p.b]));
  const change=(fn:()=>void)=>{fn();setRequest(null);setError('');};
  const valid=!!a&&!!b&&a!==b&&validBootWindow(Number(start),Number(end));
  return <section aria-label="Firmware comparison" className="stack analytics-firmware">
@@ -83,9 +83,9 @@ export default function V2FirmwareCompare({id}:{id:string}){
     <div className="analytics-heading"><h4>Matched uptime bins</h4><span className="analytics-count">{result.points.length} of {result.possibleBins} matched</span></div><div className="analytics-legend analytics-shape-legend"><span data-series="0">Baseline</span><span data-series="1">Comparison</span></div>
     <V2PlotFrame label="Matched uptime bin comparison chart" xMin={request.start} xMax={request.end} yMin={min} yMax={max} yUnit={bootMetrics[request.metric].unit} compact={result.points.length<=2} xLabel={v=>fmt(v)+' s'}>{({x,y})=>result.points.map(p=>{
       const px=x(p.start_s);
-      return <g key={p.start_s}><line x1={px} x2={px} y1={y(p.a)} y2={y(p.b)} stroke="currentColor" opacity=".3"/><circle cx={px-2} cy={y(p.a)} r="4" fill="var(--chart-primary)"><title>Baseline: {fmt(p.a)} {bootMetrics[request.metric].unit}</title></circle><rect x={px+1} y={y(p.b)-3} width="6" height="6" fill="var(--chart-secondary)"><title>Comparison: {fmt(p.b)} {bootMetrics[request.metric].unit}</title></rect></g>;
+      return <g key={p.start_s}><line x1={px} x2={px} y1={y(p.a)} y2={y(p.b)} stroke="currentColor" opacity=".3"/><circle cx={px-2} cy={y(p.a)} r="4" fill="var(--chart-primary)"><title>Baseline: {fmt(p.a)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.a_count} samples</title></circle><rect x={px+1} y={y(p.b)-3} width="6" height="6" fill="var(--chart-secondary)"><title>Comparison: {fmt(p.b)} {bootMetrics[request.metric].unit} · uptime {p.start_s}–{p.end_s} s · {p.b_count} samples</title></rect></g>;
     })}</V2PlotFrame>
-    <p className="small muted">Circles: baseline. Squares: comparison. Exact plotted bin means and sample counts below.</p>
+    <p className="small muted">Circles: baseline. Squares: comparison. Plotted bin means and sample counts are in the horizontally scrollable table below.</p>
     <div className="analytics-table" role="region" tabIndex={0} aria-label="Matched uptime bins scroll area" style={{overflowX:'auto'}}><table><caption>Matched uptime bins ({bootMetrics[request.metric].unit})</caption><thead><tr>{['Uptime (s)','Baseline mean','Baseline samples','Comparison mean','Comparison samples'].map(x=><th key={x} scope="col">{x}</th>)}</tr></thead><tbody>{result.points.map(p=><tr key={p.start_s}><td>{p.start_s}–{p.end_s}</td><td>{fmt(p.a)}</td><td>{p.a_count}</td><td>{fmt(p.b)}</td><td>{p.b_count}</td></tr>)}</tbody></table></div>
     <div role="group" aria-label="Export matched uptime comparison">{(['json','csv'] as const).map(format=><Button key={format} disabled={comparison.refreshing||!!comparison.refreshError} onClick={()=>{try{
      downloadV2Export({device:id,kind:'firmware-comparison',timezone:'UTC',metadata:{baseline:boots.find(x=>x.boot_id===request.a),comparison:boots.find(x=>x.boot_id===request.b),metric:request.metric,unit:bootMetrics[request.metric].unit,start_uptime_s:request.start,end_uptime_s:request.end,revision:result.revision,retention_epoch:result.epoch,matched_bins:result.points.length,possible_bins:result.possibleBins,scope:'matched retained one-minute bins only; equal-weight sample means; not causal evidence'}},result.points,format);setError('');

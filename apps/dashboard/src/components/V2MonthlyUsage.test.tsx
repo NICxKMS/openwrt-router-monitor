@@ -1,7 +1,7 @@
 
 // @vitest-environment jsdom
 import {afterEach,describe,it,expect,vi} from 'vitest';
-import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
+import {render,screen,fireEvent,waitFor,cleanup,within} from '@testing-library/react';
 import {V2MonthlyUsage,decimalGB,reportedHours,periodWidths} from './V2MonthlyUsage';
 import {quotaProgress,readableBytes} from '../lib/v2-format';
 import {freezeRelation} from '../lib/v2-cutover';
@@ -310,4 +310,21 @@ it('compares directions with a common exact byte denominator, not floating point
  expect(periodWidths('0','0',100n)).toEqual([0,0]);
  expect(periodWidths('1',null,100n)).toBeNull();
  expect(periodWidths('0','0',0n)).toBeNull();
+});
+
+it('compares unequal recorded totals with independent partial coverage and no extra read',async()=>{
+ const coverage={elapsed_ms:'100000',rx_observed_wall_ms:'75000',tx_observed_wall_ms:'25000',rx_unconfirmed_ms:'25000',tx_unconfirmed_ms:'75000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,wall_coverage:coverage},previous:{...usage,rx_bytes_exact:'250000000',tx_bytes_exact:'250000000',wall_coverage:{...coverage,rx_observed_wall_ms:'50000',rx_unconfirmed_ms:'50000'}}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0} periodDaily/>);
+ const compare=await screen.findByRole('region',{name:'Reported usage comparison'});
+ const rows=compare.querySelectorAll('.monitor-period-row');
+ expect(rows).toHaveLength(2);
+ expect(within(rows[0] as HTMLElement).getByText('1.50 GB')).toBeTruthy();
+ expect(within(rows[1] as HTMLElement).getByText('0.50 GB')).toBeTruthy();
+ expect(rows[0].textContent).toContain('75.00%');
+ expect(rows[1].textContent).toContain('50.00%');
+ expect((rows[1].querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('16.66%');
+ const nav=screen.getByRole('group',{name:'Period navigation'});
+ expect(nav.compareDocumentPosition(compare)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(ownerApi).toHaveBeenCalledTimes(1);
 });
