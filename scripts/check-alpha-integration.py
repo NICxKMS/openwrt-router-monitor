@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 from release_source import verify_local_alpha_source, _verify_exact_source
 from release_version import ReleaseVersion
@@ -44,6 +45,40 @@ def remote_head():
          "refs/heads/" + BRANCH], text=True, timeout=30).split()
 
 
+def wait_for_ci(commit, *, wait_seconds=1500):
+    """Bound the entire wait, including slow or temporarily failed API calls."""
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("Expected exact source SHA")
+    endpoint = (f"repos/{REPO}/actions/workflows/ci.yml/runs?"
+                f"branch=beta-integration%2Fv2&event=push&head_sha={commit}&per_page=20")
+    deadline = time.monotonic() + wait_seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = json.loads(subprocess.check_output(
+                ["gh", "api", endpoint], timeout=min(30, remaining),
+                stderr=subprocess.DEVNULL))
+        except (subprocess.SubprocessError, OSError, ValueError):
+            print("CI lookup unavailable; retrying.", file=sys.stderr)
+        else:
+            if not isinstance(result, dict) or not isinstance(result.get("workflow_runs"), list):
+                raise ValueError("Unexpected CI lookup response")
+            runs = result["workflow_runs"]
+            if runs:
+                run = runs[0]
+                if (not isinstance(run, dict) or run.get("head_sha") != commit
+                        or run.get("head_branch") != BRANCH or run.get("event") != "push"
+                        or type(run.get("id")) is not int or run["id"] <= 0):
+                    raise ValueError("CI lookup returned an unexpected run")
+                if run.get("status") == "completed":
+                    if run.get("conclusion") != "success":
+                        raise ValueError("Exact integration CI was unsuccessful")
+                    return str(run["id"])
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(15, remaining))
+    raise ValueError("Timed out waiting for exact integration CI")
+
+
 def qualify(commit, run_id, tag=TAG):
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or not re.fullmatch(r"[1-9][0-9]{0,19}", run_id):
         raise ValueError("Expected exact source SHA and CI run ID")
@@ -65,6 +100,11 @@ def qualify(commit, run_id, tag=TAG):
     if type(attempt) is not int or attempt < 1:
         raise ValueError("CI attempt identity missing")
     check_ci(commit, run, read(endpoint + f"/attempts/{attempt}/jobs?per_page=100"))
+    latest = read(endpoint)
+    if (str(latest.get("id")) != run_id or latest.get("run_attempt") != attempt
+            or latest.get("head_sha") != commit or latest.get("status") != "completed"
+            or latest.get("conclusion") != "success"):
+        raise ValueError("CI attempt changed during Alpha qualification")
     if remote_head() != expected:
         raise ValueError("Integration tip changed during Alpha qualification")
     return {"scope": "source and CI only; no signing or activation authorization",
@@ -75,11 +115,17 @@ def qualify(commit, run_id, tag=TAG):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-commit", required=True)
-    parser.add_argument("--ci-run", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--ci-run")
+    mode.add_argument("--wait-for-ci", action="store_true")
     parser.add_argument("--release-tag", default=TAG)
     args = parser.parse_args()
     try:
-        print(json.dumps(qualify(args.source_commit, args.ci_run, args.release_tag), sort_keys=True))
+        if args.wait_for_ci:
+            ReleaseVersion.parse(args.release_tag).require_private_alpha_update()
+            print(wait_for_ci(args.source_commit))
+        else:
+            print(json.dumps(qualify(args.source_commit, args.ci_run, args.release_tag), sort_keys=True))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print("Alpha source/CI qualification failed: " + type(error).__name__, file=sys.stderr)
         sys.exit(1)

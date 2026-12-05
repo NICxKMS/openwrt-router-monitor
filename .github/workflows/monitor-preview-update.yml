@@ -19,7 +19,7 @@ jobs:
   prepare:
     if: github.repository == 'NICxKMS/openwrt-router-monitor' && github.ref == 'refs/heads/beta-integration/v2'
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -34,19 +34,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -B -c 'import sys;sys.path.insert(0,"scripts");from release_version import ReleaseVersion;ReleaseVersion.parse(sys.argv[1]).require_private_alpha_update()' "$PRIVATE_RELEASE_TAG"
-          run=
-          for attempt in {1..100}; do
-            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=beta-integration%2Fv2&event=push&head_sha=$GITHUB_SHA&per_page=20" --jq '.workflow_runs[0] // {}')
-            status=$(jq -r '.status // ""' <<< "$result")
-            if [[ "$status" = completed ]]; then
-              test "$(jq -r .conclusion <<< "$result")" = success
-              run=$(jq -er '.id | tostring' <<< "$result")
-              break
-            fi
-            sleep 15
-          done
-          test -n "$run"
-          python3 -B scripts/check-alpha-integration.py --source-commit "$GITHUB_SHA" --ci-run "$run" --release-tag "$PRIVATE_RELEASE_TAG"
+          run=$(python3 -B scripts/check-alpha-integration.py --source-commit "$GITHUB_SHA" --wait-for-ci --release-tag "$PRIVATE_RELEASE_TAG")
           echo "ci_run=$run" >> "$GITHUB_OUTPUT"
           echo "release_tag=$PRIVATE_RELEASE_TAG" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-project

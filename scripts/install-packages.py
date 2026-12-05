@@ -233,18 +233,29 @@ def router_identity(connection, board, kernel):
     )
     if not architecture or not fingerprints:
         raise RuntimeError("The router's APK architecture or trusted signing keys could not be determined.")
-    marker = remote(connection, ["cat", "/rom/etc/jidu6111-build"], capture=True,
-                    check=False, stderr=subprocess.DEVNULL, timeout=10)
+    # Only explicit absence on an accessible ROM permits legacy selection.
+    marker = remote(connection, ["sh", "-c",
+        'test -d /rom/etc && test -r /rom/etc && test -x /rom/etc || exit 2; '
+        'p=/rom/etc/jidu6111-build; '
+        'if [ -e "$p" ] || [ -L "$p" ]; then '
+        '[ -f "$p" ] && [ ! -L "$p" ] || exit 2; '
+        'cat "$p" || exit 2; else exit 3; fi'],
+        capture=True, check=False, stderr=subprocess.DEVNULL, timeout=10)
     if marker.returncode == 0:
         identity = re.fullmatch(r"source_commit=([0-9a-f]{40})\nbuild_id=([0-9a-f]{32})", marker.stdout.strip())
         if identity is None:
             raise RuntimeError("Invalid firmware build marker in /rom.")
-        board_info = json.loads(remote(connection, ["ubus", "call", "system", "board"],
-                                       capture=True, timeout=10).stdout)
-        target = board_info.get("release", {}).get("target")
-        if board_info.get("board_name") != board or not isinstance(target, str) or not target:
-            raise RuntimeError("Could not verify the firmware target.")
+        try:
+            board_info = json.loads(remote(connection, ["ubus", "call", "system", "board"],
+                                           capture=True, timeout=10).stdout)
+            target = board_info["release"]["target"]
+            if board_info["board_name"] != board or not isinstance(target, str) or not target:
+                raise ValueError("Invalid board identity")
+        except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            raise RuntimeError("Could not verify the firmware target.") from error
         return RouterIdentity(board, architecture, kernel, fingerprints, identity[1], identity[2], target)
+    if marker.returncode != 3:
+        raise RuntimeError("Could not read the firmware ROM build identity.")
     return RouterIdentity(board, architecture, kernel, fingerprints)
 
 

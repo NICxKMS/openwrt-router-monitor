@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 from pathlib import Path
 import sys
 import tarfile
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from release_feed import PENDING, RouterIdentity, SelectedFeed, channel_release, download_feed, extract_feed, select_feed
+from release_feed import PENDING, RouterIdentity, SelectedFeed, channel_release, download_feed, extract_feed, select_feed, release_manifest
 
 
 BOARD = "jiorouter,ax6000-jidu6111"
@@ -107,6 +108,29 @@ class SelectionTests(unittest.TestCase):
     def test_current_development_tag(self, read):
         read.return_value = [release("v1.1.0-dev.2", prerelease=True)]
         self.assertEqual(channel_release("development")["tag_name"], "v1.1.0-dev.2")
+
+    @patch("release_feed.urlopen")
+    def test_canonical_manifest_actual_digest_verification(self, open_url):
+        current = release("v1.1.0-dev.2", prerelease=True)
+        data = manifest()
+        data["build"] = data.pop("profiles")[0]
+        raw = json.dumps(data).encode()
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        for value in (None, "sha256:"+"0"*64, "invalid", digest):
+            with self.subTest(digest=value):
+                current["assets"][0]["digest"] = value
+                open_url.return_value.__enter__.return_value.read.return_value = raw
+                if value == digest:
+                    self.assertEqual(release_manifest(current), data)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        release_manifest(current)
+        data["profiles"] = []
+        raw = json.dumps(data).encode()
+        current["assets"][0]["digest"] = "sha256:"+hashlib.sha256(raw).hexdigest()
+        open_url.return_value.__enter__.return_value.read.return_value = raw
+        with self.assertRaisesRegex(RuntimeError, "unsupported manifest"):
+            release_manifest(current)
 
     @patch("release_feed.release_manifest")
     @patch("release_feed.channel_release")

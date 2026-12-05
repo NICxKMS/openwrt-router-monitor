@@ -1,5 +1,6 @@
 """First Alpha exact-source, channel and integration gates; no network or signing."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -51,6 +52,44 @@ class AlphaIntegrationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"current integration tip"):
                 gate.qualify(self.commit,"123")
             gh.assert_not_called()
+
+    def test_wait_retries_transient_failure_and_selects_exact_run(self):
+        run = {**self.run, "id": 123}
+        with patch.object(gate.subprocess, "check_output", side_effect=[
+            subprocess.TimeoutExpired("gh", 30), b'{"workflow_runs":[]}',
+            json.dumps({"workflow_runs":[{**run, "status":"in_progress"}]}).encode(),
+            json.dumps({"workflow_runs":[run]}).encode()]) as api, \
+                patch.object(gate.time, "sleep") as sleep:
+            self.assertEqual(gate.wait_for_ci(self.commit), "123")
+            self.assertEqual(sleep.call_count, 3)
+            self.assertTrue(all(self.commit in c.args[0][-1] for c in api.call_args_list))
+
+    def test_wait_rejects_wrong_identity_and_completed_failure(self):
+        for patch_fields in ({"head_sha":"b"*40}, {"id":True}, {"conclusion":"failure"}):
+            with self.subTest(fields=patch_fields), \
+                    patch.object(gate.subprocess,"check_output",return_value=json.dumps(
+                        {"workflow_runs":[{**self.run,"id":123,**patch_fields}]}).encode()), \
+                    self.assertRaises(ValueError):
+                gate.wait_for_ci(self.commit)
+
+    def test_wait_respects_total_deadline(self):
+        with patch.object(gate.time,"monotonic",side_effect=[0,0,9,10]), \
+                patch.object(gate.time,"sleep") as sleep, \
+                patch.object(gate.subprocess,"check_output",return_value=b'{"workflow_runs":[]}') as api:
+            with self.assertRaisesRegex(ValueError,"Timed out"):
+                gate.wait_for_ci(self.commit,wait_seconds=10)
+            self.assertEqual(api.call_args.kwargs["timeout"],10)
+            sleep.assert_called_once_with(1)
+
+    def test_qualification_rejects_attempt_change_after_job_verification(self):
+        run = {**self.run,"id":123,"run_attempt":1}
+        jobs = {"total_count":len(self.jobs),"jobs":self.jobs}
+        with patch.object(gate,"verify_local_alpha_source",return_value={"schema_sha256":"fixture"}), \
+                patch.object(gate,"remote_head",return_value=[self.commit,"refs/heads/"+gate.BRANCH]), \
+                patch.object(gate.subprocess,"check_output",side_effect=[
+                    json.dumps(run),json.dumps(jobs),json.dumps({**run,"run_attempt":2})]):
+            with self.assertRaisesRegex(ValueError,"CI attempt changed"):
+                gate.qualify(self.commit,"123")
 
     def test_local_alpha_does_not_expand_official_policy(self):
         version = ReleaseVersion.parse(gate.TAG)

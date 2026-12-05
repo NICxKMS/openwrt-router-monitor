@@ -58,7 +58,7 @@ class PrivatePreviewPreparation(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed during"):
                 prep.prepare("a"*40, "123", "v2.0.0-alpha.2")
             build.assert_called_once_with()
-            self.assertEqual(qualify.call_count, 2)
+            self.assertEqual([c.args for c in qualify.call_args_list], [("a"*40, "123", "v2.0.0-alpha.2")]*2)
 
     def test_workflow_is_secretless_and_branch_only(self):
         source = (ROOT / ".github/workflows/monitor-preview-update.yml").read_text()
@@ -67,11 +67,13 @@ class PrivatePreviewPreparation(unittest.TestCase):
         self.assertEqual(set(workflow["on"]), {"push", "workflow_dispatch"})
         self.assertEqual(set(workflow["jobs"]), {"prepare"})
         job = workflow["jobs"]["prepare"]
-        self.assertIn("refs/heads/beta-integration/v2", job["if"])
+        self.assertEqual(job["if"], "github.repository == 'NICxKMS/openwrt-router-monitor' && github.ref == 'refs/heads/beta-integration/v2'")
         self.assertNotIn("environment", job)
         for text in ("secrets.", "CLOUDFLARE_API_TOKEN", "SUPABASE_DB_URL", "upload-artifact",
                      "wrangler preview", "release publish"):
             self.assertNotIn(text, source)
-        self.assertIn("head_sha=$GITHUB_SHA", source)
+        self.assertIn('--source-commit "$GITHUB_SHA" --wait-for-ci', source)
         self.assertIn("scripts/check-alpha-integration.py", source)
+        self.assertEqual(job["timeout-minutes"], "60")
+        self.assertEqual(workflow["permissions"], {"contents": "read", "actions": "read"})
         self.assertIn("scripts/private-preview-prepare.py", source)

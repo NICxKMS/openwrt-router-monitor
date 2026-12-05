@@ -15,11 +15,14 @@ secrets, publishes Alpha artifacts, signs packages or deploys.
 The proposed next identity is v2.0.0-alpha.2 / 2.0.0_alpha2-r1.
 The separate update version gate accepts later V2.0 Alpha updates without
 changing official publication or first-cutover policy. The dispatch UI
-requires the workflow on the default branch; the push trigger enables
-preparation while main remains paused.
+requires the workflow on the default branch and must select beta-integration/v2
+as the ref. Until then the push trigger enables preparation while main remains paused.
 
 Manual preparation from a clean checkout of the exact merged tip:
 
+    COMMIT=$(git rev-parse HEAD)
+    CI_RUN=$(gh run list --workflow ci.yml --branch beta-integration/v2 --commit "$COMMIT" --event push --limit 1 --json databaseId,status,conclusion --jq '.[] | select(.status=="completed" and .conclusion=="success") | .databaseId')
+    test -n "$CI_RUN" || { echo "Exact integration CI not successful"; exit 1; }
     python3 -B scripts/check-alpha-integration.py --source-commit "$COMMIT" --ci-run "$CI_RUN" --release-tag v2.0.0-alpha.2
     python3 -B scripts/private-preview-prepare.py --source-commit "$COMMIT" --ci-run "$CI_RUN" --release-tag v2.0.0-alpha.2
 
