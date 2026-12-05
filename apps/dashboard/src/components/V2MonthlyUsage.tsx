@@ -13,10 +13,11 @@ import {Button,Card,QueryState} from './ui/primitives';
 type Mode='calendar_month'|'billing_cycle';
 type Totals=UsageTotals;
 
-import {decimalGB,quotaProgress} from '../lib/v2-format';
+import {quotaProgress} from '../lib/v2-format';
 import {freezeRelation,freezeRelationText} from '../lib/v2-cutover';
 export {decimalGB} from '../lib/v2-format';
-const exactDescription=(v:string|null)=>v===null?'Unknown':decimalGB(v)+' ('+v+' B exact)';
+import {displayUsage} from './v2-analytics-format';
+const exactDescription=(v:string|null)=>v===null?'Unknown':displayUsage(v)+' ('+v+' B exact)';
 function combined(rx:string|null,tx:string|null){
  return rx===null||tx===null?null:String(BigInt(rx)+BigInt(tx));
 }
@@ -57,10 +58,10 @@ function PeriodEvidence({compact,children}:{compact:boolean;children:ReactNode})
 }
 function Usage({value}:{value:Totals}){
  return <>
-  <div className="billing-total"><span className="analytics-kicker">Recorded total</span><strong>{decimalGB(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
+  <div className="billing-total"><span className="analytics-kicker">Recorded total</span><strong>{displayUsage(combined(value.rx_bytes_exact,value.tx_bytes_exact))}</strong><span className="small muted">Exactly attributed observed bytes (not ISP meter)</span></div>
   <div className="billing-breakdown analytics-direction-split">
-   <div><span>Downloaded</span><strong>{decimalGB(value.rx_bytes_exact)}</strong><span className="small muted">{value.rx_bytes_exact===null?'Exact bytes unknown':value.rx_bytes_exact+' B (exact)'}</span></div>
-   <div><span>Uploaded</span><strong>{decimalGB(value.tx_bytes_exact)}</strong><span className="small muted">{value.tx_bytes_exact===null?'Exact bytes unknown':value.tx_bytes_exact+' B (exact)'}</span></div>
+   <div><span>Downloaded</span><strong>{displayUsage(value.rx_bytes_exact)}</strong><span className="small muted">{value.rx_bytes_exact===null?'Exact bytes unknown':value.rx_bytes_exact+' B (exact)'}</span></div>
+   <div><span>Uploaded</span><strong>{displayUsage(value.tx_bytes_exact)}</strong><span className="small muted">{value.tx_bytes_exact===null?'Exact bytes unknown':value.tx_bytes_exact+' B (exact)'}</span></div>
   </div>
   <CoverageBrief value={value}/>
  </>;
@@ -98,8 +99,9 @@ function PeriodComparison({current,previous}:{current:Totals;previous:Totals}){
   <div className="analytics-legend analytics-direction-legend"><span>Download</span><span>Upload</span><span className="analytics-zero-key">Zero total</span><span className="analytics-missing-key">Unknown total</span></div>
   {values.map(v=>{
    const widths=periodWidths(v.usage.rx_bytes_exact,v.usage.tx_bytes_exact,max);
-   return <div key={v.name} className="monitor-period-row"><span>{v.name}</span><strong>{decimalGB(v.total)}</strong><div aria-hidden="true" className="monitor-period-track" data-missing={v.total===null||undefined} data-zero={v.total==='0'||undefined}>{widths?.map((width,i)=><span key={i} data-direction={i===0?'rx':'tx'} style={{width:width+'%'}}/>)}</div>
-   <div className="analytics-period-detail"><span>Download {decimalGB(v.usage.rx_bytes_exact)}</span><span>Upload {decimalGB(v.usage.tx_bytes_exact)}</span></div>
+   const belowScale=widths?.some((width,i)=>width===0&&BigInt((i===0?v.usage.rx_bytes_exact:v.usage.tx_bytes_exact)!)>0n);
+   return <div key={v.name} className="monitor-period-row"><span>{v.name}</span><strong>{displayUsage(v.total)}</strong><div aria-hidden="true" className="monitor-period-track" data-missing={v.total===null||undefined} data-zero={v.total==='0'||undefined}>{widths?.map((width,i)=><span key={i} data-direction={i===0?'rx':'tx'} style={{width:width+'%'}}/>)}</div>
+   <div className="analytics-period-detail"><span>Download {displayUsage(v.usage.rx_bytes_exact)}</span><span>Upload {displayUsage(v.usage.tx_bytes_exact)}</span>{belowScale&&<span>Nonzero direction below bar scale</span>}</div>
    <CoverageBrief value={v.usage} compact/></div>;
   })}
   <p className="small muted">Common byte scale, with direction shown only when both directions are known. Periods may have different elapsed times and missing coverage; this is not a like-for-like growth estimate.</p>
@@ -227,7 +229,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     {initialDaily&&!periodDaily&&dailyPanel}
     <PeriodEvidence compact={initialDaily&&periodDaily}>
     {initialDaily&&<Usage value={summary.current}/>}
-    {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<section className="product-quota"><div className="product-incident-head"><h3>ISP quota: {summary.quota_gb.toLocaleString()} GB</h3>{quota&&<strong>{quota.percent.toLocaleString(undefined,{maximumFractionDigits:2})}% recorded</strong>}</div>{quota?<><progress max={100} value={Math.min(100,quota.percent)} aria-label="Known usage as a share of quota"/><p>{quota.reached?'Recorded bytes meet or exceed the configured quota.':decimalGB(quota.remaining)+' difference between quota and recorded bytes'}</p><p className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage. This difference is not guaranteed remaining allowance.</p></>:<p>Not enough attributed data to estimate quota usage.</p>}</section>}
+    {summary.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null&&<section className="product-quota"><div className="product-incident-head"><h3>ISP quota: {summary.quota_gb.toLocaleString()} GB</h3>{quota&&<strong>{quota.percent===0&&combined(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact)!=='0'?'<0.01%':quota.percent.toLocaleString(undefined,{maximumFractionDigits:2})+'%'} recorded</strong>}</div>{quota?<><progress max={100} value={Math.min(100,quota.percent)} aria-label="Known usage as a share of quota"/><p>{quota.reached?'Recorded bytes meet or exceed the configured quota.':displayUsage(quota.remaining)+' difference between quota and recorded bytes'}</p><p className="small muted">Known attributed bytes only; uncertain and missing observations may increase actual ISP usage. This difference is not guaranteed remaining allowance.</p></>:<p>Not enough attributed data to estimate quota usage.</p>}</section>}
     <PeriodComparison current={summary.current} previous={summary.previous}/>
     <p className="small muted">Previous period: {summary.previous_start_date} → {summary.start_date} (end exclusive).</p>
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}

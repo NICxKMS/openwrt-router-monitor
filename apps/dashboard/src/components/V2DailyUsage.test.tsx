@@ -70,3 +70,20 @@ it('plots exact decimal strings proportionately without treating missing as zero
  expect(dailyBarWidth(null,max)).toBeNull();
  expect(dailyBarWidth(null,0n)).toBeNull();
 });
+
+
+it('shows a positive one-byte day as nonzero in the daily summary',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const p=new URLSearchParams(path.split('?')[1]),from=p.get('from')!,to=p.get('to')!;
+  const rows=Array.from({length:(Date.parse(to)-Date.parse(from))/86400000},(_,i)=>{
+   const start=new Date(Date.parse(from)+i*86400000).toISOString(),end=new Date(Date.parse(start)+86400000).toISOString();
+   return {day:start.slice(0,10),start_at:start,end_at:end,totals:{rx_bytes_exact:'1',tx_bytes_exact:'0',rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'10000',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86390000',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
+  });
+  return {device_id:device,scope:'usbwan',timezone:'UTC',from,to,computed_at:'2026-12-05T00:00:00Z',rows};
+ });
+ render(<V2DailyUsage device={device} scope="usbwan" zone="UTC"/>);
+ const today=await screen.findByRole('region',{name:'Today recorded usage'});
+ expect(today.textContent).toContain('1 B');
+ expect(today.textContent).not.toContain('0.00 GB');
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
