@@ -326,5 +326,13 @@ it('compares unequal recorded totals with independent partial coverage and no ex
  expect((rows[1].querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('16.66%');
  const nav=screen.getByRole('group',{name:'Period navigation'});
  expect(nav.compareDocumentPosition(compare)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ const primary=screen.getByRole('region',{name:'Billing period and ledger controls'});
+ const secondary=screen.getByRole('region',{name:'Additional ledger controls'});
+ const total=screen.getByText('Recorded total');
+ expect(total.compareDocumentPosition(primary)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(nav.compareDocumentPosition(total)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(total.compareDocumentPosition(secondary)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(within(secondary).getByRole('button',{name:'Browse retained uplink identities'})).toBeTruthy();
+
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
