@@ -31,6 +31,9 @@ class RouterIdentity:
     architecture: str
     kernel: str
     key_fingerprints: frozenset[str]
+    source: str | None = None
+    build_id: str | None = None
+    target: str | None = None
 
 
 @dataclass(frozen=True)
@@ -78,7 +81,7 @@ def managed_release(release, *, development):
         return False
     body = release.get("body") or ""
     tag = release.get("tag_name") or ""
-    pattern = VERSION + (r"-dev\.[0-9]+\.[0-9]+" if development else "")
+    pattern = VERSION + (r"-dev\.[0-9]+(?:\.[0-9]+)?" if development else "")
     return (
         isinstance(body, str) and MANAGED in body and PENDING not in body
         and isinstance(tag, str) and re.fullmatch(pattern, tag) is not None
@@ -114,10 +117,16 @@ def release_manifest(release):
     matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == MANIFEST]
     if len(matches) != 1:
         raise RuntimeError(f"Release {release['tag_name']} is missing its manifest asset.")
-    manifest = read_json(asset_url(release["tag_name"], MANIFEST), expected_digest=matches[0].get("digest"))
+    digest = matches[0].get("digest")
+    manifest = read_json(asset_url(release["tag_name"], MANIFEST), expected_digest=digest)
     if (
         not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 1
-        or not isinstance(manifest.get("assets"), dict) or not isinstance(manifest.get("profiles"), list)
+        or not isinstance(manifest.get("assets"), dict)
+        or (("build" in manifest) == ("profiles" in manifest))
+        or ("build" in manifest and (not isinstance(manifest["build"], dict)
+                                      or not isinstance(digest, str)
+                                      or re.fullmatch(r"sha256:[a-f0-9]{64}", digest) is None))
+        or ("profiles" in manifest and not isinstance(manifest["profiles"], list))
     ):
         raise RuntimeError(f"Release {release['tag_name']} has an unsupported manifest.")
     return manifest
@@ -130,8 +139,24 @@ def select_feed(router, channel="auto", profile=None):
         if release is None:
             continue
         manifest = release_manifest(release)
+        canonical = "build" in manifest
+        if canonical:
+            build = manifest["build"]
+            # A new firmware build is matched by immutable ROM identity, not
+            # just architecture or kernel ABI. Never guess an absent marker.
+            if (not isinstance(router.source, str) or not re.fullmatch(r"[a-f0-9]{40}", router.source)
+                    or not isinstance(router.build_id, str) or not re.fullmatch(r"[a-f0-9]{32}", router.build_id)
+                    or not router.target or manifest.get("source_commit") != router.source
+                    or build.get("build_id") != router.build_id or build.get("target") != router.target):
+                continue
+            entries = [{**build, "id": "canonical"}]
+        else:
+            if router.source is not None or router.build_id is not None:
+                # Historical profile manifests cannot prove an exact new build.
+                continue
+            entries = manifest["profiles"]
         compatible = [
-            entry for entry in manifest["profiles"] if isinstance(entry, dict)
+            entry for entry in entries if isinstance(entry, dict)
             and isinstance(entry.get("id"), str) and (profile is None or entry["id"] == profile)
             and entry.get("board") == router.board and entry.get("architecture") == router.architecture
             and entry.get("kernel") == router.kernel
@@ -157,6 +182,7 @@ def select_feed(router, channel="auto", profile=None):
             or not isinstance(digest, str) or SHA256.fullmatch(digest) is None
             or files[0].get("size", size) != size
             or files[0].get("digest") not in (None, f"sha256:{digest}")
+            or (canonical and (files[0].get("size") != size or files[0].get("digest") != f"sha256:{digest}"))
         ):
             raise RuntimeError(f"Release {release['tag_name']} has inconsistent package feed asset metadata.")
         return SelectedFeed(current, release["tag_name"], entry["id"], filename, size, digest)

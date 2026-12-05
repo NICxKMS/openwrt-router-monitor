@@ -103,6 +103,34 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "asset"):
             select_feed(self.router, "stable")
 
+    @patch("release_feed.read_json")
+    def test_current_development_tag(self, read):
+        read.return_value = [release("v1.1.0-dev.2", prerelease=True)]
+        self.assertEqual(channel_release("development")["tag_name"], "v1.1.0-dev.2")
+
+    @patch("release_feed.release_manifest")
+    @patch("release_feed.channel_release")
+    def test_canonical_feed_requires_exact_rom_build_and_github_asset_digest(self, channel, read):
+        current = release("v1.1.0-dev.2", prerelease=True)
+        current["assets"][1].update(size=10, digest="sha256:" + "c" * 64)
+        channel.return_value = current
+        build = manifest()["profiles"][0]
+        build.update(build_id="d" * 32, target="qualcommbe/ipq95xx")
+        read.return_value = {"schema": 1, "source_commit": "b" * 40, "build": build,
+                             "assets": {"feed.tar.gz": {"sha256": "c" * 64, "size": 10}}}
+        router = RouterIdentity(BOARD, ARCH, KERNEL, frozenset({KEY}), "b"*40, "d"*32, "qualcommbe/ipq95xx")
+        self.assertEqual(select_feed(router, "development").profile, "canonical")
+        for source, build_id, target in ((None, None, None), ("e"*40,"d"*32,"qualcommbe/ipq95xx"),
+                                          ("b"*40,"e"*32,"qualcommbe/ipq95xx"), ("b"*40,"d"*32,"wrong")):
+            with self.subTest(source=source, build_id=build_id, target=target), self.assertRaisesRegex(RuntimeError, "No compatible"):
+                select_feed(RouterIdentity(BOARD, ARCH, KERNEL, frozenset({KEY}), source, build_id, target), "development")
+        del current["assets"][1]["digest"]
+        with self.assertRaisesRegex(RuntimeError, "inconsistent"):
+            select_feed(router, "development")
+        read.return_value = manifest()
+        with self.assertRaisesRegex(RuntimeError, "No compatible"):
+            select_feed(router, "development")
+
 
 class ArchiveTests(unittest.TestCase):
     def setUp(self):

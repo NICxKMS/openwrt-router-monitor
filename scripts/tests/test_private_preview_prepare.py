@@ -48,6 +48,18 @@ class PrivatePreviewPreparation(unittest.TestCase):
                 prep.prepare("a"*40, "123", "v2.0.0-alpha.1")
             loader.assert_not_called()
 
+    def test_rechecks_source_after_real_web_build_boundary(self):
+        prep = load("prep", "private-preview-prepare.py")
+        gate = load("gate", "check-alpha-integration.py")
+        identity = {"ci_attempt": 1}
+        with patch.object(prep, "load", return_value=gate), \
+                patch.object(gate, "qualify", side_effect=[identity, {"ci_attempt": 2}]) as qualify, \
+                patch.object(prep, "rehearse_web", return_value="https://beta.router.nicx.me") as build:
+            with self.assertRaisesRegex(ValueError, "changed during"):
+                prep.prepare("a"*40, "123", "v2.0.0-alpha.2")
+            build.assert_called_once_with()
+            self.assertEqual(qualify.call_count, 2)
+
     def test_workflow_is_secretless_and_branch_only(self):
         source = (ROOT / ".github/workflows/monitor-preview-update.yml").read_text()
         workflow = yaml.load(source, Loader=yaml.BaseLoader)

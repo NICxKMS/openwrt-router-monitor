@@ -22,11 +22,8 @@ def load(name, filename):
     return module
 
 
-def prepare(commit, run_id, tag):
-    version = ReleaseVersion.parse(tag)
-    version.require_private_alpha_update()
-    gate = load("integration_gate", "check-alpha-integration.py")
-    identity = gate.qualify(commit, run_id, tag)
+def rehearse_web():
+    """Synthetic-key build only; can be exercised in an isolated PR checkout."""
     bundle = load("monitor_bundle", "monitor-bundle.py")
     preview = load("preview_config", "preview-config.py")
     config_path = ROOT / "apps/worker/wrangler.jsonc"
@@ -44,12 +41,21 @@ def prepare(commit, run_id, tag):
                         str(worker), "--assets", str(dashboard)],
                        cwd=ROOT, env=env, check=True, timeout=180)
         bundle.check_local_preview(scratch, worker / "index.js", dashboard, config, env)
+    return preview.PREVIEW_ORIGIN
+
+
+def prepare(commit, run_id, tag):
+    version = ReleaseVersion.parse(tag)
+    version.require_private_alpha_update()
+    gate = load("integration_gate", "check-alpha-integration.py")
+    identity = gate.qualify(commit, run_id, tag)
+    origin = rehearse_web()
     if gate.qualify(commit, run_id, tag) != identity:
         raise ValueError("Source or CI attempt changed during Preview preparation")
     return {"scope": "offline rehearsal only; no signing, installation or activation",
             "source": identity, "apk_version": version.apk_version,
             "native_arch": "aarch64_cortex-a53", "luci_arch": "noarch",
-            "preview_origin": preview.PREVIEW_ORIGIN, "preview_dry_run": True}
+            "preview_origin": origin, "preview_dry_run": True}
 
 
 def main():

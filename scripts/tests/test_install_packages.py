@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -76,6 +77,7 @@ class PackageInstallerTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, INSTALLER.BOARD + "\n"),
             subprocess.CompletedProcess([], 0, "aarch64_cortex-a53\n"),
             subprocess.CompletedProcess([], 0, "a" * 64 + "  /etc/apk/keys/public-key.pem\n"),
+            subprocess.CompletedProcess([], 1, ""),
         ]
         packages.return_value = {"kernel": {"version": "6.18.60~matching-r1"}}
         select.return_value.channel = "development"
@@ -93,6 +95,19 @@ class PackageInstallerTests(unittest.TestCase):
         self.assertEqual(channel, "development")
         self.assertIsNone(profile)
         self.assertEqual(install_with_feed.call_args.args[4], Path("verified"))
+
+    @patch.object(INSTALLER, "remote")
+    def test_canonical_identity_reads_rom_marker_and_target(self, remote):
+        remote.side_effect = [
+            subprocess.CompletedProcess([], 0, "aarch64_cortex-a53\n"),
+            subprocess.CompletedProcess([], 0, "a" * 64 + "  /etc/apk/keys/public-key.pem\n"),
+            subprocess.CompletedProcess([], 0, "source_commit=" + "b"*40 + "\nbuild_id=" + "c"*32+"\n"),
+            subprocess.CompletedProcess([], 0, json.dumps({"board_name": INSTALLER.BOARD,
+                "release": {"target": "qualcommbe/ipq95xx"}})),
+        ]
+        result = INSTALLER.router_identity(["ssh"], INSTALLER.BOARD, "6.18.65~matching-r1")
+        self.assertEqual((result.source, result.build_id, result.target), ("b"*40,"c"*32,"qualcommbe/ipq95xx"))
+        self.assertEqual(remote.call_args_list[2].args[1], ["cat", "/rom/etc/jidu6111-build"])
 
     @patch("builtins.input", side_effect=["1", "y", "n", "q"])
     @patch.object(INSTALLER, "remote")
