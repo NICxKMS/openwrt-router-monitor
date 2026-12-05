@@ -148,3 +148,51 @@
  .v2-workspace .monitor-page-title>div>p {display:none}
  .v2-workspace .monitor-context {padding-block-end:4px}
 }
+
+/* Home health: actionable status first; exact timestamps and diagnostics stay
+   together in one keyboard-native disclosure. No additional query. */
+.v2-workspace .ops-health-quick {
+ display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+ background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius,6px);min-width:0;
+}
+.v2-workspace .ops-health-quick > * {min-width:0}
+.v2-workspace .ops-health-quick > * + * {border-inline-start:1px solid var(--border)}
+.v2-workspace .ops-health-link {
+ width:100%;min-height:64px;display:grid;grid-template-columns:minmax(0,1fr) 16px;
+ gap:4px 8px;align-content:start;align-items:center;text-align:start;
+ padding:10px 12px;margin:0;border:0;border-radius:0;color:var(--text);
+ background:transparent;white-space:normal;cursor:pointer;list-style:none;
+}
+.v2-workspace .ops-health-link:hover {background:var(--surface)}
+.v2-workspace .ops-health-link:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.v2-workspace .ops-health-link::-webkit-details-marker {display:none}
+.v2-workspace .ops-health-name {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px;font-weight:600;line-height:1.25;min-width:0}
+.v2-workspace .ops-health-name svg {flex:none}
+.v2-workspace .ops-health-name small {display:block;font-size:12px;font-weight:400;line-height:1.25}
+.v2-workspace .ops-health-link > strong {display:flex;align-items:baseline;gap:6px;grid-column:1/-1;font-size:15px;line-height:1.35;font-weight:650;min-width:0;overflow-wrap:anywhere}
+.v2-workspace .ops-health-link > svg {grid-column:2;grid-row:1;color:var(--accent);justify-self:end}
+.v2-workspace .ops-health-link > strong[data-tone=good] {color:var(--green)}
+.v2-workspace .ops-health-link > strong[data-tone=attention] {color:var(--amber)}
+.v2-workspace .ops-health-disclosure[open] > summary > svg {transform:rotate(180deg)}
+.v2-workspace .ops-health-evidence {display:grid;gap:8px;margin:0;padding:10px 12px;border-block-start:1px solid var(--border);font-size:13px;line-height:1.4}
+.v2-workspace .ops-health-evidence dt {font-weight:600;color:var(--text)}
+.v2-workspace .ops-health-evidence dd {margin:2px 0 0;color:var(--muted);overflow-wrap:anywhere}
+.v2-workspace .product-vitals[data-area=all] .ops-metric-band:first-child {border-block-start:0}
+.v2-workspace .ops-metric-band > header h3 {font-size:15px}
+.v2-workspace .ops-measurement-note {margin:4px 0 0;padding:0 6px;line-height:1.35}
+@media(max-width:800px){
+ .v2-workspace .ops-health-quick {grid-template-columns:1fr}
+ .v2-workspace .ops-health-quick > * + * {border-inline-start:0;border-block-start:1px solid var(--border)}
+ .v2-workspace .ops-health-link {min-height:44px;grid-template-columns:minmax(0, .8fr) minmax(0,1.2fr) 15px;align-content:center;gap:5px;padding:6px 10px}
+ .v2-workspace .ops-health-name {font-size:12px;line-height:1.25}
+ .v2-workspace .ops-health-name svg {display:none}
+ .v2-workspace .ops-health-link > strong {grid-column:2;grid-row:1;font-size:14px;line-height:1.25}
+ .v2-workspace .ops-health-link > svg {grid-column:3;grid-row:1}
+ .v2-workspace .ops-health-link .product-status-dot {width:6px;height:6px}
+ .v2-workspace .product-vitals[data-area=all] {padding:8px 12px;gap:4px}
+ .v2-workspace .product-vitals[data-area=all] .ops-metric-band > header {padding-block:0;gap:4px}
+ .v2-workspace .product-vitals[data-area=all] .ops-traffic-grid .product-vital {padding-block:0 8px;gap:3px}
+ .v2-workspace .product-vitals[data-area=all] .ops-traffic-grid .product-vital strong {font-size:clamp(22px,6vw,30px)}
+ .v2-workspace .product-vitals[data-area=all] .ops-measurement-note {padding:4px 0}
+}
+.v2-workspace .ops-domain-disabled {font-weight:650;color:var(--text)}
