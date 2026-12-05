@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 import {afterEach,describe,it,expect,vi} from 'vitest';
 import {render,screen,fireEvent,waitFor,cleanup} from '@testing-library/react';
-import {V2MonthlyUsage,decimalGB,reportedHours} from './V2MonthlyUsage';
+import {V2MonthlyUsage,decimalGB,reportedHours,periodWidths} from './V2MonthlyUsage';
 import {quotaProgress,readableBytes} from '../lib/v2-format';
 import {freezeRelation} from '../lib/v2-cutover';
 import {ownerApi} from '../lib/client';
@@ -303,4 +303,11 @@ it('keeps product scope controls mounted during a ledger change and a failed rea
  expect(screen.queryByText('Exactly attributed observed bytes (not ISP meter)')).toBeNull();
  fireEvent.change(selector,{target:{value:'combined'}});
  await screen.findByText('Calendar month · Combined WAN');
+});
+
+it('compares directions with a common exact byte denominator, not floating point totals',()=>{
+ expect(periodWidths('18446744073709551615','18446744073709551615',36893488147419103230n)).toEqual([50,50]);
+ expect(periodWidths('0','0',100n)).toEqual([0,0]);
+ expect(periodWidths('1',null,100n)).toBeNull();
+ expect(periodWidths('0','0',0n)).toBeNull();
 });

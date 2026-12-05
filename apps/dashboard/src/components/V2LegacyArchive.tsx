@@ -1,3 +1,4 @@
+import './v2-analytics.css';
 import {useEffect,useRef,useState} from 'react';
 import {archiveSections,type ArchiveSection} from '@nicx/shared/v2/archive';
 import {archiveGet,archivePath,archivePagePath,verifiedManifest,verifiedPage,sameArchive,archivePageCount,exportArchivePart,ArchiveReadError,type VerifiedManifest,type VerifiedPage} from '../lib/v2-archive';
@@ -25,7 +26,7 @@ function rows(v:VerifiedPage){
   if(key==='record'&&typeof x==='string')return <ImportedRecordText record={x} rowNumber={rowNumber}/>;
   return x===null?'Unknown (null)':String(x);
  }
- return <div className="table-wrap" role="region" aria-label="Imported records scroll area" tabIndex={0}><table aria-label="Imported records"><thead><tr>{fields.map(key=><th scope="col" key={key}>{key==='object'?'Private diagnostic object metadata':fieldLabels[key]??key}</th>)}</tr></thead><tbody>{v.page.rows.map((row,i)=><tr key={i}>{fields.map(key=><td key={key}>{value(row,key,i+1)}</td>)}</tr>)}</tbody></table></div>;
+ return <div className="table-wrap analytics-table" role="region" aria-label="Imported records scroll area" tabIndex={0}><table aria-label="Imported records"><thead><tr>{fields.map(key=><th scope="col" key={key}>{key==='object'?'Private diagnostic object metadata':fieldLabels[key]??key}</th>)}</tr></thead><tbody>{v.page.rows.map((row,i)=><tr key={i}>{fields.map(key=><td key={key}>{value(row,key,i+1)}</td>)}</tr>)}</tbody></table></div>;
 }
 export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;device:string;onFrozenAt?:(value:string|null)=>void}){
  const [root,setRoot]=useState<VerifiedManifest|null>(null),[page,setPage]=useState<VerifiedPage|null>(null),[section,setSection]=useState<ArchiveSection>('daily'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[offset,setOffset]=useState(0),[exportDone,setExportDone]=useState(false);
@@ -57,13 +58,13 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
   setOffset(result.next);setExportDone(result.complete);setNotice(result.complete?'All listed archive pages verified and download requested. Verify every saved part and the final footer.':'Verified part download requested. Continue with the next part.');
  });}
  const descriptor=root?.manifest.sections[section],total=root?archivePageCount(root):0;
- return <section aria-label="Imported telemetry archive view"><Card title="Imported telemetry archive" description="Original telemetry preserved for the same device. These observations are separate from current V2 accounting; no live legacy service is required. Sanitized diagnostic observations are available; private diagnostic objects are not exposed.">
+ return <section className="analytics-archive" aria-label="Imported telemetry archive view"><Card title="Imported telemetry archive" description="Original telemetry preserved for the same device. These observations are separate from current V2 accounting; no live legacy service is required. Sanitized diagnostic observations are available; private diagnostic objects are not exposed.">
   {!root&&<Button disabled={busy} onClick={open}>Open imported telemetry archive</Button>}
   {busy&&<><p role="status">Verifying archive access and exact source bytes…</p><Button onClick={()=>running.current?.abort()}>Cancel archive read</Button></>}
   {error&&<p role="alert" className="notice warn">{error}</p>}
   {root&&<>
-   <p>Source: {lineages[root.manifest.source_lineage]} · Historical billing day {root.manifest.billing_day} · {root.manifest.billing_timezone}</p>
-   <p>Original telemetry frozen boundary (UTC): <code>{root.manifest.frozen_at}</code></p>
+   <div className="analytics-range"><span className="analytics-kicker">Historical archive · read only</span><p>Source: {lineages[root.manifest.source_lineage]} · Historical billing day {root.manifest.billing_day} · {root.manifest.billing_timezone}</p>
+   <p>Original telemetry frozen boundary (UTC): <code>{root.manifest.frozen_at}</code></p></div>
    <p className="small muted">Preserved device identity <code>{root.manifest.device_id}</code> · Archive <code>{root.reply.archive_id}</code> · Manifest SHA-256 <code>{root.reply.manifest_sha256}</code></p>
    <p className="notice">Imported rows retain original decimal precision, nulls, estimates and signed corrections. V2 measured totals and unallocated intervals remain separate. A billing cycle crossing this boundary may have incomplete or differently attributed contributions. Do not add daily, bucket or import representations together.</p>
    <Button disabled={busy} onClick={clear}>Close imported telemetry archive</Button>
@@ -71,12 +72,12 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
    {descriptor?.state==='absent_in_source'?<p>This relation was absent in the original source. No values inferred.</p>:descriptor?.rows===0?<p>Source relation present, known empty (0 rows).</p>:descriptor&&<>
     <p>{descriptor.rows} original rows · {descriptor.pages.length} verified manifest page descriptors. One page loaded at a time.</p>
     {!page?<Button disabled={busy} onClick={()=>navigate(section,0)}>Read first archive page</Button>:<>
-     <div role="group" aria-label="Archive page navigation"><Button disabled={busy||page.page.page===0} onClick={()=>navigate(section,page.page.page-1)}>Previous archive page</Button><Button disabled={busy||page.reply.next_page===null} onClick={()=>navigate(section,page.reply.next_page!)}>Next archive page</Button></div>
+     <div className="analytics-toolbar" role="group" aria-label="Archive page navigation"><Button disabled={busy||page.page.page===0} onClick={()=>navigate(section,page.page.page-1)}>Previous archive page</Button><Button disabled={busy||page.reply.next_page===null} onClick={()=>navigate(section,page.reply.next_page!)}>Next archive page</Button></div>
      <p role="status">Verified page {page.page.page+1} of {descriptor.pages.length} · {page.page.rows.length} rows</p>
      {rows(page)}
     </>}
    </>}
-   <section className="stack" aria-label="Imported archive export"><h3>Export original archive records</h3>
+   <section className="stack analytics-archive-export" aria-label="Imported archive export"><h3>Export original archive records</h3>
     <p className="small muted">Separate JSON Lines parts contain the exact original UTF-8 manifest and verified page text, including the final newline, and their SHA-256 values. At most 16 pages and 8 MiB per action. No private diagnostic objects. Keep every part with the same archive and manifest hash; completion is not a restore backup.</p>
     <p>{offset} of {total} pages traversed for export.</p>
     <Button disabled={busy||exportDone} onClick={exportPart}>{offset?'Download next imported archive part':'Start imported archive export'}</Button>
