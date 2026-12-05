@@ -23,11 +23,11 @@ export function EvidenceStatus({overview,current,go,showActions=true,compact=fal
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
  const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason;
  if(compact&&showActions)return <section className="ops-health-quick" aria-label="Connection and reporting health">
-  <Button className="ops-health-link" variant="ghost" aria-label={'Internet probe: '+probeText+'. Inspect probes'} onClick={()=>go({page:'Network',section:'internet'})}>
-   <span className="ops-health-name"><Wifi size={15} aria-hidden="true"/>Internet probe</span><strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{probeText}</strong><ArrowUpRight size={15} aria-hidden="true"/>
+  <Button className="ops-health-link" variant="ghost" onClick={()=>go({page:'Network',section:'internet'})}>
+   <span className="ops-health-name"><Wifi size={15} aria-hidden="true"/>Internet probe</span>{' '}<strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{probeText}</strong><ArrowUpRight size={15} aria-hidden="true"/><span className="sr-only"> Inspect probes</span>
   </Button>
-  <Button className="ops-health-link" variant="ghost" aria-label={'Router reporting: '+reportingText+'. Check reporting'} onClick={()=>go({page:'Reporting'})}>
-   <span className="ops-health-name"><Radio size={15} aria-hidden="true"/>Router reporting</span><strong data-tone={e.reporting.tone}><span className="product-status-dot" aria-hidden="true"/>{reportingText}</strong><ArrowUpRight size={15} aria-hidden="true"/>
+  <Button className="ops-health-link" variant="ghost" onClick={()=>go({page:'Reporting'})}>
+   <span className="ops-health-name"><Radio size={15} aria-hidden="true"/>Router reporting</span>{' '}<strong data-tone={e.reporting.tone}><span className="product-status-dot" aria-hidden="true"/>{reportingText}</strong><ArrowUpRight size={15} aria-hidden="true"/><span className="sr-only"> Check reporting</span>
   </Button>
   <details className="ops-health-disclosure">
    <summary className="ops-health-link"><span className="ops-health-name"><Cloud size={15} aria-hidden="true"/><span>Cloud maintenance <small>Health evidence</small></span></span><strong data-tone={e.maintenance.tone}><span className="product-status-dot" aria-hidden="true"/>{maintenanceText}</strong><ChevronDown size={15} aria-hidden="true"/></summary>
