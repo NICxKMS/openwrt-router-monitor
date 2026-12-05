@@ -1612,6 +1612,8 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('combobox',{name:/^Router/}).selectOption(id);
  await expect(zoneSummary).toContainText('Asia/Tokyo (browser preference)');
  expect(liveReads).toBe(seeded);
+ await setPreferences(page,true);
+ if(!await page.getByLabel('Display timezone (IANA)').isVisible())await zoneSummary.click();
  await page.getByRole('button',{name:'Use reported router timezone'}).click();
  await expect(zoneSummary).toContainText('UTC (reported router timezone)');
  expect(liveReads).toBe(seeded+1);
