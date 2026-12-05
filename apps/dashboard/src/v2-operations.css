@@ -121,3 +121,5 @@
  .v2-workspace .ops-service-counts {grid-template-columns:1fr}
  .v2-workspace .ops-service-counts > div + div {border-inline-start:0;border-top:1px solid var(--border)}
 }
+
+.v2-workspace .ops-exact-rate {overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
