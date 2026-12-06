@@ -44,6 +44,23 @@ it('labels failed native diagnostic timestamp as server receipt, not actual capt
  expect(document.body.textContent).not.toContain('Finished 30');
  expect(screen.queryByRole('table',{name:'Cumulative interrupt counts'})).toBeNull();
 });
+it('exports system diagnostic gauges and counters as mixed measurement evidence, never counter-only',async()=>{
+ const snapshot={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:42};
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[completed]}:{result:{kind:'system',request_id:id,snapshot}});
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Inspect retained result'}));
+ await screen.findByRole('button',{name:'Export selected snapshot JSON'});
+ fireEvent.click(screen.getByRole('button',{name:'Export selected snapshot JSON'}));
+ fireEvent.click(screen.getByRole('button',{name:'Export selected snapshot CSV'}));
+ expect(downloadV2Export).toHaveBeenCalledTimes(2);
+ for(const [scope,rows,format] of vi.mocked(downloadV2Export).mock.calls){
+  expect(scope).toMatchObject({device,kind:'diagnostic-system',metadata:{request_id:id,completed_at:completed.completed_at,measurement_semantics:expect.stringContaining('point-in-time gauges')}});
+  expect(scope.metadata).not.toHaveProperty('counter_semantics');
+  expect(rows).toEqual([{kind:'system',request_id:id,snapshot}]);
+  expect(['json','csv']).toContain(format);
+ }
+ expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[0]===path+'/'+id)).toHaveLength(1);
+});
 it('retries the same request identity after an ambiguous failure',async()=>{
  const sent:unknown[]=[];
  vi.mocked(ownerApi).mockImplementation(async(url,body,method)=>{
@@ -134,6 +151,8 @@ it('groups exact counter rows by the validated source tuple without merging thei
  expect(container.querySelectorAll('.ui04-counter-group')).toHaveLength(2);
  expect(screen.getAllByText('Source measurements unavailable; reason unknown.')).toHaveLength(2);
  expect(screen.getByText('Scroll sideways when needed to see all counter columns.')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Export selected snapshot JSON'}));
+ expect(downloadV2Export).toHaveBeenLastCalledWith(expect.objectContaining({kind:'diagnostic-edma',metadata:expect.objectContaining({counter_semantics:expect.stringContaining('cumulative hardware counters')})}),expect.any(Array),'json');
  expect(screen.getByRole('region',{name:'rx_ring_stats counters scroll area'}).classList.contains('ui04-diagnostic-counter-scroll')).toBe(true);
  expect(screen.getByRole('region',{name:'rx_ring_stats counters scroll area'}).getAttribute('tabindex')).toBe('0');
 
