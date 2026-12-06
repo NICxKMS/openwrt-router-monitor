@@ -104,6 +104,31 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(result["installed_packages"]["selected"]["luci-app-sqm"]["status"], "unknown")
                 self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
 
+    def test_optional_backend_package_presence_is_independent_of_luci_and_procd(self):
+        rows = json.loads(INSTALLED) + [
+            {"name":"cake-autorate","version":"1.0-r1","arch":"noarch"},
+            {"name":"nlbwmon","version":"1.0-r2","arch":"aarch64_cortex-a53"},
+        ]
+        result=mod.package_snapshot(json.dumps(rows),"6.18.65",(len(rows),"d"*64))
+        self.assertEqual(result["status"],"observed_complete")
+        self.assertEqual(result["selected"]["cake-autorate"]["status"],"installed")
+        self.assertEqual(result["selected"]["nlbwmon"]["status"],"installed")
+        self.assertEqual(result["selected"]["luci-app-nlbwmon"]["status"],"not_installed")
+        self.assertEqual(result["selected"]["sqm-scripts"]["status"],"not_installed")
+        self.assertEqual(result["selected"]["luci-app-qosify"]["status"],"not_installed")
+        self.assertEqual(mod.package_snapshot(json.dumps(rows[:-1]),"6.18.65",(len(rows),"d"*64))["selected"]["nlbwmon"]["status"],"unknown")
+
+    def test_cake_autorate_and_sqm_config_source_only_report_read_access(self):
+        fixture=Fixture()
+        result=mod.inspect("192.168.1.1",fixture)
+        self.assertEqual(result["source_access_not_value"]["cake_autorate_config"]["status"],"readable_not_validated")
+        self.assertEqual(result["source_access_not_value"]["sqm_config"]["status"],"readable_not_validated")
+        fixture.data["sh -c "+mod.PROBES] = SOURCE_RESPONSE.replace("cake_autorate_config=readable","cake_autorate_config=unavailable")
+        result=mod.inspect("192.168.1.1",fixture)
+        self.assertEqual(result["source_access_not_value"]["cake_autorate_config"]["status"],"unavailable")
+        self.assertEqual(result["installed_packages"]["selected"]["nicx-telemetry"]["status"],"installed")
+        self.assertEqual(result["installed_packages"]["selected"]["cake-autorate"]["status"],"not_installed")
+
     def test_duplicate_packages_not_complete(self):
         entries = json.loads(INSTALLED)
         entries.append(dict(entries[0]))

@@ -31,11 +31,12 @@ PACKAGES = (
     "kernel",
     "nicx-telemetry", "luci-app-nicx-telemetry",
     "adguardhome", "luci-app-adguardhome",
-    "sqm-scripts", "sqm-autorate", "luci-app-sqm", "qosify",
+    "sqm-scripts", "sqm-autorate", "cake-autorate", "luci-app-sqm",
+    "qosify", "luci-app-qosify",
     "adblock-fast", "luci-app-adblock-fast",
     "https-dns-proxy", "luci-app-https-dns-proxy",
     "wireguard-tools", "luci-proto-wireguard",
-    "zram-swap", "luci-app-nlbwmon",
+    "zram-swap", "nlbwmon", "luci-app-nlbwmon",
 )
 SOURCE_FILES = (
     ("meminfo", "/proc/meminfo"),
@@ -46,6 +47,8 @@ SOURCE_FILES = (
     ("conntrack", "/proc/net/nf_conntrack"),
     ("nicx_status", "/tmp/nicx-telemetry/status.json"),
     ("apk_db", "/lib/apk/db/installed"),
+    ("cake_autorate_config", "/etc/cake-autorate/config.primary.sh"),
+    ("sqm_config", "/etc/config/sqm"),
 )
 
 KEY_HASH = re.compile(r"^[0-9a-f]{64}$")
@@ -53,7 +56,7 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,79}$")
 VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}$")
 KERNEL = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-._+~][A-Za-z0-9._+~-]+)?$")
 COMMIT = re.compile(r"^source_commit=([0-9a-f]{40})\nbuild_id=([0-9a-f]{32})$")
-PROBES = r"""for pair in meminfo:/proc/meminfo softnet_stat:/proc/net/softnet_stat psi_cpu:/proc/pressure/cpu psi_memory:/proc/pressure/memory psi_io:/proc/pressure/io conntrack:/proc/net/nf_conntrack nicx_status:/tmp/nicx-telemetry/status.json apk_db:/lib/apk/db/installed; do key=${pair%%:*}; file=${pair#*:}; if [ -r "$file" ]; then printf '%s=readable\n' "$key"; else printf '%s=unavailable\n' "$key"; fi; done"""
+PROBES = r"""for pair in meminfo:/proc/meminfo softnet_stat:/proc/net/softnet_stat psi_cpu:/proc/pressure/cpu psi_memory:/proc/pressure/memory psi_io:/proc/pressure/io conntrack:/proc/net/nf_conntrack nicx_status:/tmp/nicx-telemetry/status.json apk_db:/lib/apk/db/installed cake_autorate_config:/etc/cake-autorate/config.primary.sh sqm_config:/etc/config/sqm; do key=${pair%%:*}; file=${pair#*:}; if [ -r "$file" ]; then printf '%s=readable\n' "$key"; else printf '%s=unavailable\n' "$key"; fi; done"""
 ROM_CHECK = r"""if test -d /rom/etc && test -r /rom/etc && test -x /rom/etc; then p=/rom/etc/jidu6111-build; if test -f "$p" && test ! -L "$p"; then cat "$p"; else exit 3; fi; else exit 3; fi"""
 # Independent package-manager inventory attestation. This reads only the
 # installed APK DB count and digest; never emits package names or raw DB.
