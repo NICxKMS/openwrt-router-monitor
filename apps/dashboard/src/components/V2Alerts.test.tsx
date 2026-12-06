@@ -81,3 +81,15 @@ it('retains the selected incident category when it disappears from returned reco
  fireEvent.change(select,{target:{value:'all'}});
  expect(screen.getByText(/1 matching of 1 returned incidents/)).toBeTruthy();
 });
+
+it('keeps incident counts informational and uses one native status filter',async()=>{
+ fixture();
+ render(<V2Alerts id={id} refresh={0} mode="incidents"/>);
+ await screen.findByRole('region',{name:'Incident '+incident.id});
+ const counts=screen.getByLabelText('Returned incident counts');
+ expect(within(counts).queryByRole('button')).toBeNull();
+ expect(within(counts).getByText('Unacknowledged')).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Incident filter'),{target:{value:'closed'}});
+ expect(screen.getByText(/0 matching of 1 returned incidents/)).toBeTruthy();
+ expect(ownerApi).not.toHaveBeenCalled();
+});

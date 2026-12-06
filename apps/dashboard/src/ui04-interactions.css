@@ -156,3 +156,6 @@
 .ui04-activity-receipts { display:grid; gap:8px; min-width:0; }
 .ui04-activity .action-toast { box-shadow:none; min-width:0; }
 .ui04-activity .action-toast button { flex-shrink:0; }
+
+/* Counts describe returned evidence; the native incident select owns filtering. */
+.ui04-incidents .ui04-count-summary { cursor:default; }
