@@ -430,7 +430,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('Email address').fill('fixture@example.test');
  await page.getByLabel('Password',{exact:true}).fill('fixture-password');
  await page.getByRole('button',{name:/sign in/i}).click();
- await expect(page.getByRole('heading',{name:'Router Monitor V2'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Home',level:1,exact:true})).toBeVisible();
  await expect(page.getByRole('region',{name:'Home section',exact:true})).toBeVisible();
  await expect(page.getByRole('region',{name:'Connection and reporting health'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Current billing cycle',exact:true})).toBeVisible();
@@ -510,7 +510,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.keyboard.press('Shift+Tab');
  await expect(page.getByRole('button',{name:'View internet usage'})).toBeFocused();
  await page.keyboard.press('Shift+Tab');
- await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
+ if(await page.locator('.ops-secondary-nav > summary').isVisible())await expect(page.locator('.ops-secondary-nav > summary')).toBeFocused();
+ else await expect(page.getByRole('button',{name:'Settings',exact:true})).toBeFocused();
  for(const name of ['AuthenticatedWorkspace','V2CollectorDetail','V2Diagnostics','V2MonthlyUsage','V2History','V2FirmwareCompare','V2LogSearch','Chart'])expect(loaded(name)).toBe(false);
  expect(paths.some(p=>p.endsWith('/collector_latest'))).toBe(false);
  // The initial view is compact; the full inventory and category views are local filters.
@@ -1539,8 +1540,8 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await expect(page.getByRole('combobox',{name:/^Router/})).toContainText('No V2 routers');
  expect(deviceReads).toBe(1);expect(liveReads).toBe(0);
  const nav=page.getByRole('navigation',{name:'V2 workspace sections'});
- await expect(nav.getByRole('button',{name:'Settings',exact:true})).toHaveAttribute('aria-current','page');
- await expect(nav.getByRole('button',{name:'Reporting',exact:true})).toBeDisabled();
+ await expect(nav.getByRole('button',{name:'Settings',exact:true,includeHidden:true})).toHaveAttribute('aria-current','page');
+ await expect(nav.getByRole('button',{name:'Reporting',exact:true,includeHidden:true})).toBeDisabled();
  await expect(nav.locator('[aria-current=page]')).toHaveCount(1);
  await captureState(page,'No routers');
 
