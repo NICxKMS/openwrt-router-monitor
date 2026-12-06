@@ -10,6 +10,24 @@ const V2DeviceExport=lazy(()=>import('./V2DeviceExport'));
 const V2HistoryErase=lazy(()=>import('./V2HistoryErase'));
 const V2DeviceErase=lazy(()=>import('./V2DeviceErase'));
 
+// The dashboard deliberately has no direct Zod dependency. Require the exact
+// server-issued shape before displaying a one-use secret; no partial receipt
+// can prove the token or its expiry was issued correctly.
+function confirmedEnrollment(value:unknown):{token:string;expires_at:string}|null{
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const v=value as Record<string,unknown>;
+ if(Object.keys(v).length!==2||typeof v.token!=='string'||!/^nxe_[a-f0-9]{64}$/.test(v.token)||typeof v.expires_at!=='string')return null;
+ const match=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(v.expires_at);
+ if(!match)return null;
+ const instant=Date.parse(v.expires_at);
+ if(!Number.isFinite(instant))return null;
+ const offset=match[7]==='Z'?0:(match[8]==='+'?1:-1)*(Number(match[9])*60+Number(match[10]));
+ if(!Number.isFinite(offset)||Math.abs(offset)>1439)return null;
+ const local=new Date(instant+offset*60000).toISOString();
+ const expectedLocal=match[1]+'-'+match[2]+'-'+match[3]+'T'+match[4]+':'+match[5]+':'+match[6];
+ if(local.slice(0,19)!==expectedLocal)return null;
+ return {token:v.token,expires_at:v.expires_at};
+}
 type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean;predecessor_id?:string|null;successor_id?:string|null;permanently_retired?:true};
 type SuccessorAttempt={revision:string;id:string;token:string;hash:string};
 export type LeaveState={inFlight:boolean;reason:string};
@@ -134,9 +152,9 @@ export function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registe
   running.current=true;setBusy(true);setError('');setErrorFor(kind==='enrollment'?'enrollment':'credential');
   try{
    if(kind==='enrollment'){
-    const result=await ownerApi('/api/v2/enrollment',{name});
-    if(typeof result.token!=='string')throw new Error('Credential response was unreadable');
-    setSecret({token:result.token,expires_at:result.expires_at,kind});
+    const reply=confirmedEnrollment(await ownerApi('/api/v2/enrollment',{name}));
+    if(!reply)throw new Error('Enrollment code was not verified. No credential was displayed; check registration limits before requesting another code.');
+    setSecret({token:reply.token,expires_at:reply.expires_at,kind});
    }else{
     let change=pending;
     if(!change){

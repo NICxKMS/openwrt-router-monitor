@@ -16,6 +16,8 @@ vi.mock('./V2ClientNames',()=>({default:()=>null,V2RouterName:({device}:{device:
 }}));
 
 const id='10000000-0000-4000-8000-000000000001';
+const enrollmentToken='nxe_'+'a'.repeat(64);
+const enrollmentExpiry='2026-12-06T18:00:00+00:00';
 function mount(device=id){
  let check:(()=>LeaveState|null)|undefined;
  const registrations:(LeaveState|null)[]=[];
@@ -68,7 +70,7 @@ it('retains exact unconfirmed revoke revision and leave protection until a retry
 });
 
 it('uses enrollment as primary only for an unbound first router and holds its in-memory code until hidden',async()=>{
- ownerApi.mockResolvedValueOnce({token:'fixture-only-code',expires_at:'2026-12-05T14:00:00Z'});
+ ownerApi.mockResolvedValueOnce({token:enrollmentToken,expires_at:enrollmentExpiry});
  const {check,onLock}=mount('');
  expect(screen.queryByRole('region',{name:'Existing device access'})).toBeNull();
  const name=screen.getByLabelText('New router name');
@@ -77,7 +79,7 @@ it('uses enrollment as primary only for an unbound first router and holds its in
  fireEvent.change(name,{target:{value:'New fixture router'}});
  fireEvent.click(create);
  const secret=await screen.findByLabelText('Enrollment code');
- expect((secret as HTMLTextAreaElement).value).toBe('fixture-only-code');
+ expect((secret as HTMLTextAreaElement).value).toBe(enrollmentToken);
  expect(document.activeElement).toBe(secret);
  expect(check()).toMatchObject({inFlight:false});
  expect(onLock).toHaveBeenLastCalledWith(true);
@@ -87,6 +89,35 @@ it('uses enrollment as primary only for an unbound first router and holds its in
  expect(check()).toBeNull();
 });
 
+it.each([
+ ['null response',null],
+ ['empty receipt',{}],
+ ['array receipt',[]],
+ ['unverified token',{token:'untrusted',expires_at:enrollmentExpiry}],
+ ['wrong token prefix',{token:'nxd_'+'a'.repeat(64),expires_at:enrollmentExpiry}],
+ ['wrong token length',{token:'nxe_'+'a'.repeat(63),expires_at:enrollmentExpiry}],
+ ['uppercase token',{token:'nxe_'+'A'.repeat(64),expires_at:enrollmentExpiry}],
+ ['missing expiry',{token:enrollmentToken}],
+ ['unparseable expiry',{token:enrollmentToken,expires_at:'not-an-instant'}],
+ ['invalid calendar day',{token:enrollmentToken,expires_at:'2026-02-30T18:00:00Z'}],
+ ['invalid timezone offset',{token:enrollmentToken,expires_at:'2026-12-06T18:00:00+24:00'}],
+ ['timezone missing',{token:enrollmentToken,expires_at:'2026-12-06T18:00:00'}],
+ ['wrong expiry type',{token:enrollmentToken,expires_at:123}],
+ ['unexpected private field',{token:enrollmentToken,expires_at:enrollmentExpiry,private_secret:'unexpected'}],
+] as const)('rejects malformed enrollment HTTP200 %s without revealing a credential or refreshing router state',async(_scenario,receipt)=>{
+ ownerApi.mockResolvedValueOnce(receipt);
+ const {onRefresh,check}=mount('');
+ const form=screen.getByRole('region',{name:'New device enrollment'});
+ fireEvent.change(within(form).getByLabelText('New router name'),{target:{value:'Fixture router'}});
+ fireEvent.click(within(form).getByRole('button',{name:'Create V2 enrollment code'}));
+ expect((await within(form).findByRole('alert')).textContent).toContain('Enrollment code was not verified');
+ expect(screen.queryByLabelText('Enrollment code')).toBeNull();
+ expect(screen.queryByRole('button',{name:'Copy'})).toBeNull();
+ expect(onRefresh).not.toHaveBeenCalled();
+ expect(check()).toBeNull();
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+ expect(ownerApi).toHaveBeenCalledWith('/api/v2/enrollment',{name:'Fixture router'});
+});
 it('locates an enrollment failure next to the enrollment form',async()=>{
  ownerApi.mockRejectedValueOnce(new Error('Fixture enrollment unavailable'));
  mount();
@@ -98,7 +129,7 @@ it('locates an enrollment failure next to the enrollment form',async()=>{
 });
 
 it('reports clipboard failure beside the revealed enrollment code without claiming success',async()=>{
- ownerApi.mockResolvedValueOnce({token:'fixture-only-code'});
+ ownerApi.mockResolvedValueOnce({token:enrollmentToken,expires_at:enrollmentExpiry});
  const original=Object.getOwnPropertyDescriptor(navigator,'clipboard');
  const writeText=vi.fn().mockRejectedValueOnce(new Error('Clipboard write failed')).mockResolvedValueOnce(undefined);
  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
@@ -114,7 +145,7 @@ it('reports clipboard failure beside the revealed enrollment code without claimi
   fireEvent.click(within(reveal).getByRole('button',{name:'Copy'}));
   await within(reveal).findByText('Credential copied.');
   expect(within(reveal).queryByRole('alert')).toBeNull();
-  expect(writeText).toHaveBeenCalledWith('fixture-only-code');
+  expect(writeText).toHaveBeenCalledWith(enrollmentToken);
  }finally{
   if(original)Object.defineProperty(navigator,'clipboard',original);
   else Reflect.deleteProperty(navigator,'clipboard');
