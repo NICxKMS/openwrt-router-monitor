@@ -30,6 +30,7 @@ export function formatMbps(value:string|number|null):string{
 export function quotaUsage(total:string,quotaGb:number){
  const bytes=unsignedInteger(total);
  if(bytes===null||!Number.isSafeInteger(quotaGb)||quotaGb<=0)return null;
- const limit=BigInt(quotaGb)*1000000000n,bp=bytes*10000n/limit;
- return {progress:Math.min(100,Number(bp)/100),label:ratioLabel(bytes,limit)};
+ const limit=BigInt(quotaGb)*1000000000n;
+ const progress=bytes>=limit?100:Math.min(99.99999999999999,Number(bytes)/Number(limit)*100);
+ return {progress,label:ratioLabel(bytes,limit)};
 }

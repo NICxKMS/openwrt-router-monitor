@@ -11,7 +11,9 @@ describe('operational display quantities',()=>{
  });
  it('keeps exact quota arithmetic, clamps only the progress indicator',()=>{
   expect(quotaUsage('1500000000',1000)).toEqual({progress:.15,label:'0.15%'});
-  expect(quotaUsage('1',1000)).toEqual({progress:0,label:'<0.01%'});
+  expect(quotaUsage('1',1000)?.label).toBe('<0.01%');
+  expect(quotaUsage('1',1000)?.progress).toBeGreaterThan(0);
+  expect(quotaUsage('999999999',1)?.progress).toBeLessThan(100);
   expect(quotaUsage('0',1000)).toEqual({progress:0,label:'0.00%'});
   expect(quotaUsage('2000000000',1)).toEqual({progress:100,label:'200.00%'});
  });
