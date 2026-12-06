@@ -70,3 +70,19 @@ it('exposes complete exact measured byte tokens and duration in bounded named re
  expect(rx.querySelector('.ops-exact-byte-token')?.textContent).toBe('18446744073709551615 B');
  expect(screen.getAllByText('Over 60 s (exact interval)')).toHaveLength(2);
 });
+
+it('does not round unequal small managed-memory values to the same apparent amount',()=>{
+ const o=fixture();
+ function memory(available:number,total:number){
+  o.live!.summary.memory={revision:'1',producer_key:'1',source_ms:61000,effective_at:at,status:1,clock_quality:2,values:{mem_available_kb:available,mem_total_kb:total}};
+  return <VitalSummary overview={o} area="system" current go={vi.fn()}/>;
+ }
+ const {rerender}=render(memory(99,100));
+ expect(screen.getByText('99 KiB')).toBeTruthy();
+ expect(screen.getByText('of 100 KiB Linux-managed')).toBeTruthy();
+ expect((screen.getByRole('progressbar',{name:'Available share of managed RAM'}) as HTMLProgressElement).value).toBe(99);
+ rerender(memory(100,100));expect(screen.getByText('100 KiB',{exact:true})).toBeTruthy();
+ rerender(memory(0,100));expect(screen.getByText('0 KiB')).toBeTruthy();
+ rerender(memory(144192,444272));expect(screen.getByText('140.81 MiB')).toBeTruthy();
+ rerender(memory(101,100));expect(screen.getByText('Managed memory unavailable')).toBeTruthy();
+});

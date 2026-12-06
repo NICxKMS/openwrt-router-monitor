@@ -51,10 +51,13 @@ export function EvidenceStatus({overview,current,go,compact=false}:{overview:Ove
 }
 export function VitalSummary({overview,area='all',current,go}:{overview:Overview;area?:'all'|'network'|'system';current:boolean;go:NavigateProduct}){
  const memory=availableMemory(overview),traffic=coreValues(overview,'traffic'),duration=measuredInterval(overview.live?.summary.traffic),cpu=coreValues(overview,'cpu')?.cpu_pct,temp=coreValues(overview,'temperature')?.temp_c,pressure=currentSelective(overview,'pressure');
+ // A rounded pair must not visually equate unequal managed-memory values.
+ const exactMemory=!!memory&&(memory.totalKiB<1024||(memory.availableKiB!==memory.totalKiB&&fmt(memory.availableKiB/1024,'MiB')===fmt(memory.totalKiB/1024,'MiB')));
+ const memoryLabel=(kib:number)=>exactMemory?fmt(kib,'KiB'):fmt(kib/1024,'MiB');
  const metrics=[
   {id:'download',direction:'rx',chartMetric:'primary' as const,stream:'traffic',icon:ArrowDown,name:'Download',value:formatMeasuredRate(traffic?.rx_bytes_delta,duration),rawBytes:traffic?.rx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
   {id:'upload',direction:'tx',chartMetric:'secondary' as const,stream:'traffic',icon:ArrowUp,name:'Upload',value:formatMeasuredRate(traffic?.tx_bytes_delta,duration),rawBytes:traffic?.tx_bytes_delta,hint:duration===null?'Measured interval unknown':duration+' s measured interval'},
-  {id:'available-memory',stream:'memory',icon:MemoryStick,gauge:memory?100*memory.availableKiB/memory.totalKiB:null,name:'Available RAM',value:memory?fmt(memory.availableKiB/1024,'MiB'):'—',hint:memory?'of '+fmt(memory.totalKiB/1024,'MiB')+' Linux-managed':'Managed memory unavailable'},
+  {id:'available-memory',stream:'memory',icon:MemoryStick,gauge:memory?100*memory.availableKiB/memory.totalKiB:null,name:'Available RAM',value:memory?memoryLabel(memory.availableKiB):'—',hint:memory?'of '+memoryLabel(memory.totalKiB)+' Linux-managed':'Managed memory unavailable'},
   {id:'cpu',stream:'cpu',icon:Cpu,gauge:typeof cpu==='number'&&cpu>=0&&cpu<=100?cpu:null,name:'CPU',value:typeof cpu==='number'&&cpu>=0&&cpu<=100?fmt(cpu,'%'):'—',hint:'Overall utilization'},
   {id:'memory-stalls',chartMetric:'secondary' as const,stream:'pressure',icon:Activity,name:'Memory pressure',value:fmt(pressure?.psi_full_avg10,'%'),hint:'Full PSI avg10 · Some '+fmt(pressure?.psi_some_avg10,'%')},
   {id:'temperature',stream:'temperature',icon:Thermometer,name:'Temperature',value:typeof temp==='number'&&temp>=-100&&temp<=200?fmt(temp,'°C'):'Not reported',hint:'Reported sensor'}
