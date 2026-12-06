@@ -48,7 +48,7 @@ export function plotScale(xMin:number,xMax:number,yMin:number,yMax:number,width=
 type Scale=ReturnType<typeof plotScale>;
 /** Responsive geometry is measured in CSS pixels, keeping labels legible and
  * marks aligned at every width. Caller supplies observations, never interpolation. */
-export default function V2PlotFrame({label,summaryId,xMin,xMax,yMin,yMax,xLabel,yUnit,compact=false,aligned=false,integer=false,byteAxis=false,children}:{label:string;summaryId?:string;xMin:number;xMax:number;yMin:number;yMax:number;xLabel:(v:number)=>string;yUnit:string;compact?:boolean;aligned?:boolean;integer?:boolean;byteAxis?:boolean;children:(scale:Scale)=>ReactNode}){
+export default function V2PlotFrame({label,summaryId,xMin,xMax,yMin,yMax,xLabel,yUnit,compact=false,aligned=false,integer=false,byteAxis=false,hideTimeAxis=false,rulerOnly=false,children}:{label:string;summaryId?:string;xMin:number;xMax:number;yMin:number;yMax:number;xLabel:(v:number)=>string;yUnit:string;compact?:boolean;aligned?:boolean;integer?:boolean;byteAxis?:boolean;hideTimeAxis?:boolean;rulerOnly?:boolean;children:(scale:Scale)=>ReactNode}){
  const frame=useRef<HTMLDivElement>(null),[width,setWidth]=useState(plotWidth);
  useLayoutEffect(()=>{
   const node=frame.current;
@@ -59,7 +59,7 @@ export default function V2PlotFrame({label,summaryId,xMin,xMax,yMin,yMax,xLabel,
   const observer=new ResizeObserver(measure);observer.observe(node);
   return()=>observer.disconnect();
  },[]);
- const narrow=width<500,height=compact?(narrow?164:168):(narrow?218:238),bottom=narrow?48:34;
+ const narrow=width<500,height=rulerOnly?60:compact?(narrow?164:168):(narrow?218:238),bottom=rulerOnly?42:hideTimeAxis?12:narrow?48:34;
  const axis=measureTicks(yMin,yMax,integer,byteAxis,narrow||compact?3:5);
  const yTicks=axis.ticks;
  const estimated=Math.max(...yTicks.map(t=>t.label.length))*7+18;
@@ -67,13 +67,19 @@ export default function V2PlotFrame({label,summaryId,xMin,xMax,yMin,yMax,xLabel,
  const scale=plotScale(xMin,xMax,yMin,yMax,width,height,left,bottom),{x,y}=scale;
  const xTicks=xMin===xMax?[xMin]:narrow?[xMin,xMax]:[xMin,(xMin+xMax)/2,xMax];
  let xLabels=xTicks.map(xLabel);
- const duplicate=new Set(xLabels).size!==xLabels.length;
- if(duplicate)xLabels=xTicks.map(v=>xMax>100000000000?new Date(v).toISOString().slice(11,23)+' UTC':String(v));
- const insufficient=width<180||estimated>left+8||scale.right-left<70;
+ if(new Set(xLabels).size!==xLabels.length)xLabels=xTicks.map(v=>xMax>100000000000?new Date(v).toISOString().slice(11,23)+'Z':String(v));
+ if(new Set(xLabels).size!==xLabels.length)xLabels=xTicks.map(v=>xMax>100000000000?new Date(v).toISOString().slice(0,10):String(v));
+ const labelWidth=(s:string)=>s.length*7;
+ const availableWidth=scale.right-left;
+ // Preserve endpoint positions and labels; drop interior labels rather than squeeze text.
+ const indices=xTicks.length===3&&labelWidth(xLabels[0])/2+labelWidth(xLabels[1])/2+12>availableWidth/2?[0,2]:xTicks.map((_,i)=>i);
+ const stagger=indices.length===2&&indices.reduce((sum,i)=>sum+labelWidth(xLabels[i]),0)+12>availableWidth;
+ const insufficient=width<180||!rulerOnly&&estimated>left+8||availableWidth<70;
  return <div className="analytics-plot" ref={frame}>{insufficient?<p className="small muted" role="status">Plot needs more space for readable axes. Use the exact observations and chart summary below.</p>:<svg className="monitor-history-plot" role="img" aria-label={label} aria-describedby={summaryId} viewBox={`0 0 ${width} ${height}`}>
-  {yTicks.map(({value,label},i)=><g key={i}><line x1={left} x2={scale.right} y1={y(value)} y2={y(value)} className="analytics-gridline"/><text x={left-8} y={y(value)+4} textAnchor="end" className="monitor-axis-label">{label}</text></g>)}
-  {xTicks.map((v,i)=><text key={i} x={x(v)} y={scale.bottom+18+(narrow&&i===1?17:0)} textAnchor={xTicks.length===1?'middle':i===0?'start':i===xTicks.length-1?'end':'middle'} className="monitor-axis-label">{xLabels[i]}</text>)}
-  <text x={left} y={12} className="monitor-axis-unit">{byteAxis?axis.unit+" · "+yUnit:yUnit}</text>
+  {!rulerOnly&&yTicks.map(({value,label},i)=><g key={i}><line x1={left} x2={scale.right} y1={y(value)} y2={y(value)} className="analytics-gridline"/><text x={left-8} y={y(value)+4} textAnchor="end" className="monitor-axis-label">{label}</text></g>)}
+  {!hideTimeAxis&&indices.map((i,j)=><text key={i} x={Math.max(4,Math.min(width-4,x(xTicks[i])))} y={scale.bottom+18+(stagger&&j===1?17:0)} textAnchor={xTicks.length===1?'middle':i===0?'start':i===xTicks.length-1?'end':'middle'} className="monitor-axis-label">{xLabels[i]}</text>)}
+  {!rulerOnly&&<text x={left} y={12} className="monitor-axis-unit">{byteAxis?axis.unit+" · "+yUnit:yUnit}</text>}
+  {rulerOnly&&<line className="analytics-gridline" x1={left} x2={scale.right} y1={scale.bottom} y2={scale.bottom}/>}
   {children(scale)}
  </svg>}</div>;
 }
