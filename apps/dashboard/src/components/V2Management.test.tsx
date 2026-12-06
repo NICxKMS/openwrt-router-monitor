@@ -119,6 +119,36 @@ it.each([
  expect(ownerApi).toHaveBeenCalledTimes(1);
  expect(ownerApi).toHaveBeenCalledWith('/api/v2/enrollment',{name:'Fixture router'});
 });
+it('does not copy an expired one-use enrollment code or retain an earlier Copy success',async()=>{
+ const started=Date.now(),expires_at=new Date(started+600000).toISOString();
+ ownerApi.mockResolvedValueOnce({token:enrollmentToken,expires_at});
+ const {onRefresh}=mount('');
+ fireEvent.change(screen.getByLabelText('New router name'),{target:{value:'Fixture new router'}});
+ fireEvent.click(screen.getByRole('button',{name:'Create V2 enrollment code'}));
+ const field=await screen.findByLabelText('Enrollment code');
+ const reveal=field.closest('.ui04-secret') as HTMLElement;
+ const saved=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+ const writeText=vi.fn().mockResolvedValue(undefined);
+ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+ const clock=vi.spyOn(Date,'now').mockReturnValue(started+10000);
+ try{
+  fireEvent.click(within(reveal).getByRole('button',{name:'Copy'}));
+  await within(reveal).findByText('Credential copied.');
+  expect(writeText).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(started+660000);
+  fireEvent.click(within(reveal).getByRole('button',{name:'Copy'}));
+  expect((await within(reveal).findByRole('alert')).textContent).toMatch(/expiry has passed according to this browser clock/);
+  expect(within(reveal).queryByText('Credential copied.')).toBeNull();
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect((field as HTMLTextAreaElement).value).toBe(enrollmentToken);
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+  expect(ownerApi).toHaveBeenCalledTimes(1);
+ }finally{
+  clock.mockRestore();
+  if(saved)Object.defineProperty(navigator,'clipboard',saved);else Reflect.deleteProperty(navigator,'clipboard');
+ }
+});
+
 it('locates an enrollment failure next to the enrollment form',async()=>{
  ownerApi.mockRejectedValueOnce(new Error('Fixture enrollment unavailable'));
  mount();
