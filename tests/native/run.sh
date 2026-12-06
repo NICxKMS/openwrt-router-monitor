@@ -358,7 +358,11 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${diagnostic_sources[@]}" -lubox -ljson-c -lm -o "$out/diagnostic-target"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${package_sources[@]}" -ljson-c -Wl,--wrap=lstat -o "$out/package-inventory-target"
   "${em[@]}" "$out/package-inventory-target"
-  printf '#!/bin/sh\nexec "%s" -cpu cortex-a53 -L "%s" -E LD_LIBRARY_PATH=/lib:/usr/lib "%s" "$@"\n' "$NICX_QEMU" "$NICX_TARGET_ROOT" "$out/diagnostic-target" > "$out/diagnostic-helper"
+  # The diagnostic fixture reads the O_NOFOLLOW `.package-mode` sidecar
+  # relative to argv[0]. QEMU normally changes guest argv[0] to the ELF
+  # path while the parent writes it for this wrapper. `-0` preserves the
+  # exact wrapper-selected identity; never forward a private env selector.
+  printf '#!/bin/sh\nexec "%s" -0 "%s" -cpu cortex-a53 -L "%s" -E LD_LIBRARY_PATH=/lib:/usr/lib "%s" "$@"\n' "$NICX_QEMU" "$out/diagnostic-helper" "$NICX_TARGET_ROOT" "$out/diagnostic-target" > "$out/diagnostic-helper"
   chmod 700 "$out/diagnostic-helper"
   timeout 15 "${em[@]}" "$out/diagnostic-target" "$out/diagnostic-helper" > "$out/diagnostic-target.jsonl"
   node --import tsx "$tests/diagnostic-validate.mts" < "$out/diagnostic-target.jsonl"
