@@ -124,3 +124,7 @@
 .ui04-rule-field { display:grid; gap:6px; min-width:0; }
 .ui04-rule-field .input { min-width:0; width:100%; }
 .ui04-rule-editor .product-rule-summary { border-inline-start:2px solid var(--border); background:none; }
+
+.ui04-archive-record { min-width:0; border-block-start:1px solid var(--border); padding-block-start:12px; }
+.ui04-archive-record pre { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; max-height:28rem; overflow:auto; }
+.analytics-archive details code { overflow-wrap:anywhere; }
