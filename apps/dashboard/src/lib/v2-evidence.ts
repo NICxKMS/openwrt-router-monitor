@@ -14,7 +14,7 @@ export function healthEvidence(o:Overview,current:boolean){
  const receipt=receiptFreshness(o);
  const maintenance=o.maintenance.status;
  return {
-  internet:{text:probe?.ipv4_reachable===true?'IPv4 probe reached target':probe?.ipv4_reachable===false?'IPv4 probe failed':'Reachability not established',tone:fresh&&probe?.ipv4_reachable===true?'good':fresh&&probe?.ipv4_reachable===false?'attention':'neutral',fresh,latency:probe?.ipv4_latency_ms??null,reason:state.quality+' · '+state.freshness},
+  internet:{text:probe?.ipv4_reachable===true?'IPv4 probe reached target':probe?.ipv4_reachable===false?'IPv4 probe failed':'Reachability not established',tone:fresh&&probe?.ipv4_reachable===true?'good':fresh&&probe?.ipv4_reachable===false?'attention':'neutral',fresh,policy:state.policy,latency:probe?.ipv4_latency_ms??null,reason:(state.policy==='disabled'?'Disabled by reported policy · ':'')+state.quality+' · '+state.freshness},
   reporting:{text:receipt==='Recently connected'?'Recent upload received':receipt==='No recent active receipt'?'No recent upload received':receipt,tone:current&&receipt==='Recently connected'?'good':current&&receipt==='No recent active receipt'?'attention':'neutral'},
   maintenance:{text:maintenance==='current'?'Recently completed':maintenance==='delayed'?'Maintenance delayed':maintenance==='never_run'?'Not yet observed':'Clock uncertain',tone:current&&maintenance==='delayed'?'attention':'neutral'}
  } as const;

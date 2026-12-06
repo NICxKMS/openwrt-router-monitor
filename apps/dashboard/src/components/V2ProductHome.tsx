@@ -18,10 +18,14 @@ export type NavigateProduct=(view:ViewIntent)=>void;
 const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v!==0&&Math.abs(v)<.01?(v<0?'>-0.01':'<0.01')+' '+unit:v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'Not reported';
 export function EvidenceStatus({overview,current,go,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;compact?:boolean}){
  const when=useDisplayTime(),e=healthEvidence(overview,current);
- const probeText=(e.internet.fresh||e.internet.text==='Reachability not established'?'':'Last report: ')+e.internet.text;
+ const probeDisabled=e.internet.policy==='disabled';
+ const hasProbeResult=e.internet.text!=='Reachability not established';
+ const probeText=probeDisabled
+  ? current?'Probe disabled by reported policy':'Last reported policy: probe disabled'
+  : (e.internet.fresh||!hasProbeResult?'':'Last report: ')+e.internet.text;
  const reportingText=(current?'':'Last report: ')+e.reporting.text;
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
- const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason+(!e.internet.fresh&&e.internet.text!=='Reachability not established'?' · Current reachability unconfirmed':'');
+ const probeDetail=(probeDisabled&&hasProbeResult?'Last report: '+e.internet.text+' · ':'')+(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason+(!e.internet.fresh&&(hasProbeResult||probeDisabled)?' · Current reachability unconfirmed':'');
  if(compact)return <section className="ops-health-quick" aria-label="Connection and reporting health">
   <div className="ops-health-signals">
    <button type="button" className="ops-health-cell ops-health-action" aria-label={'Internet probe — '+probeText+' — Inspect probes'} onClick={()=>go({page:'Network',section:'internet'})}>
@@ -44,7 +48,7 @@ export function EvidenceStatus({overview,current,go,compact=false}:{overview:Ove
   </details>
  </section>;
  return <section className="product-status" aria-label="Connection and reporting health">
-  <div className="product-status-row"><div className="ops-health-heading"><h3><Wifi size={17} aria-hidden="true"/> Internet probe</h3></div><strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{e.internet.fresh?'':'Last report: '}{e.internet.text}</strong><p className="small muted">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')} · {e.internet.reason}</p></div>
+  <div className="product-status-row"><div className="ops-health-heading"><h3><Wifi size={17} aria-hidden="true"/> Internet probe</h3></div><strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{probeText}</strong><p className="small muted">{probeDetail}</p></div>
   <div className="product-status-row"><div className="ops-health-heading"><h3><Radio size={17} aria-hidden="true"/> Router reporting</h3></div><strong data-tone={e.reporting.tone}><span className="product-status-dot" aria-hidden="true"/>{current?'':'Last report: '}{e.reporting.text}</strong><p className="small muted">Last upload: {when(overview.live?.last_active_receipt_at)}</p></div>
   <div className="product-status-row"><div className="ops-health-heading"><h3><Cloud size={17} aria-hidden="true"/> Cloud maintenance</h3></div><strong data-tone={e.maintenance.tone}><span className="product-status-dot" aria-hidden="true"/>{current?'':'Last report: '}{e.maintenance.text}</strong><p className="small muted">Last completion: {when(overview.maintenance.last_run_at)}</p></div>
  </section>;

@@ -87,3 +87,31 @@ it('does not round unequal small managed-memory values to the same apparent amou
  rerender(memory(144192,444272));expect(screen.getByText('140.81 MiB')).toBeTruthy();
  rerender(memory(101,100));expect(screen.getByText('Managed memory unavailable')).toBeTruthy();
 });
+
+it('makes a known disabled internet probe explicit without suggesting the router stopped reporting',()=>{
+ const o=fixture();
+ o.cadence={revision:2,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:6}}};
+ o.live!.summary.connectivity.policy_revision=1;
+ const valid=overviewSchema.parse(o);
+ const {rerender}=render(<EvidenceStatus overview={valid} current go={vi.fn()} compact/>);
+ const health=within(screen.getByRole('region',{name:'Connection and reporting health'}));
+ const probe=health.getByRole('button',{name:/Internet probe/});
+ expect(probe.textContent).toMatch(/disabled/i);
+ expect(probe.querySelector('strong')?.getAttribute('data-tone')).toBe('neutral');
+ expect(health.getByText('Recent upload received')).toBeTruthy();
+ const details=health.getByText('Health evidence').closest('details')!;
+ details.open=true;fireEvent(details,new Event('toggle'));
+ expect(details.textContent).toMatch(/IPv4 probe reached target/);
+ expect(details.textContent).toMatch(/0 ms/);
+ expect(details.textContent).toMatch(/Current reachability unconfirmed/);
+ rerender(<EvidenceStatus overview={o} current={false} go={vi.fn()} compact/>);
+ expect(probe.textContent).toMatch(/Last reported policy.*disabled/i);
+ rerender(<EvidenceStatus overview={o} current go={vi.fn()}/>);
+ expect(screen.getByText('Probe disabled by reported policy',{exact:true})).toBeTruthy();
+ const unknown=overviewSchema.parse({...o,cadence:null});
+ rerender(<EvidenceStatus overview={unknown} current go={vi.fn()} compact/>);
+ expect(screen.getByRole('button',{name:/Internet probe/}).textContent).not.toMatch(/disabled/i);
+ delete o.live!.summary.connectivity;
+ rerender(<EvidenceStatus overview={overviewSchema.parse(o)} current go={vi.fn()} compact/>);
+ expect(screen.getByRole('button',{name:/Internet probe/}).textContent).toMatch(/disabled/i);
+});
