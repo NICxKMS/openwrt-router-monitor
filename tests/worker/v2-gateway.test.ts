@@ -661,10 +661,17 @@ it('rejects substituted or stale billing policy replies while allowing exact ide
   method:'PUT',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},
   body:JSON.stringify({scope:'usbwan',expected_revision:'3',start_day:25,timezone:'UTC'}),
  }),env);
- expect((await put()).status).toBe(200);
+ const success=await put();
+ expect(success.status).toBe(200);expect(await success.json()).toEqual(valid);
+ // A backend response that adds unreviewed fields must not become a
+ // successful mutation acknowledgment or disclose those fields to the owner.
  for(const bad of [{...valid,scope:'combined'},{...valid,revision:'2'},{...valid,start_day:24},
-  {...valid,timezone:'Asia/Kolkata'},{...valid,effective_at:null},{ok:true}]){
-  reply=bad;expect((await put()).status).toBe(503);
+  {...valid,timezone:'Asia/Kolkata'},{...valid,effective_at:null},{ok:true},
+  {...valid,private_unverified:'do-not-expose'}]){
+  reply=bad;
+  const res=await put();
+  expect(res.status).toBe(503);
+  expect(JSON.stringify(await res.json())).not.toContain('do-not-expose');
  }
 });
 
