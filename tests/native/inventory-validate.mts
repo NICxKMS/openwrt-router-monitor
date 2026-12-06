@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {batchV2Schema} from '../../packages/shared/src/v2/wire';
-const rows=batchV2Schema.parse(JSON.parse(readFileSync(0,'utf8'))).items;
+const batches=readFileSync(0,'utf8').trim().split('\n').map(s=>batchV2Schema.parse(JSON.parse(s)));
+assert.equal(batches.length,2);
+const rows=batches[0].items;
 assert.equal(rows.length,2);
 const inventory=rows.find(r=>r.detail.kind==='inventory')!.detail.payload;
 const caps=rows.find(r=>r.detail.kind==='capabilities')!.detail.payload.kernel_capabilities;
@@ -11,9 +13,17 @@ assert.equal(inventory.kernel_config.CPU_FREQ_STAT,'y');
 assert.equal(inventory.kernel_config.TASKSTATS,'y');
 assert.equal(inventory.kernel_config.SCHEDSTATS,'y');
 assert.equal(inventory.kernel_config.IRQ_TIME_ACCOUNTING,'y');
-assert.equal(inventory.kernel_config.NET_FLOW_LIMIT,undefined); // schema-only, not native emitter
+assert.equal(inventory.kernel_config.NET_FLOW_LIMIT,undefined); // absent input means unknown, never infer disabled
 assert.equal(caps.scheduler_stats.compiled,'y');
 assert.equal(caps.scheduler_stats.state,'interface_unavailable');
 assert.equal(inventory.description,'');assert.equal(caps.pss.state,'active');assert.equal(caps.service_memory.state,'not_compiled');
 assert.equal(caps.slab.compiled,'unknown');
-console.log('PASS inventory and kernel capabilities schema, receipt witness, bounded unknown handling');
+const positive=batches[1].items;
+assert.equal(positive.length,2);
+const positiveInventory=positive.find(r=>r.detail.kind==='inventory')!.detail.payload;
+const positiveCaps=positive.find(r=>r.detail.kind==='capabilities')!.detail.payload.kernel_capabilities;
+assert.equal(positiveInventory.build_id,'0123456789abcdef0123456789abcdef');
+assert.equal(positiveInventory.kernel_config.SLUB_DEBUG,'y');
+assert.equal(positiveInventory.kernel_config.NET_FLOW_LIMIT,'y');
+assert.deepEqual(positiveCaps.slab,{compiled:'y',state:'interface_exposed'});
+console.log('PASS inventory capabilities: source-issued valid build ID, SLUB_DEBUG and NET_FLOW_LIMIT, invalid/duplicate distinction, bounded receipt');

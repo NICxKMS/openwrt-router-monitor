@@ -100,6 +100,17 @@ int main(void){
     assert(nv_cpu_parse(partial_cpu,sizeof partial_cpu-1,20000,&now));
     assert(nv_cpu_measure(&old,&now,&m));meta.seq++;
     assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
+    // All optional scheduler counters are independently evidenced after
+    // malformed/duplicate source tests. No counter is defaulted to zero.
+    const char full_sched[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\nctxt 18446744073709551615\nintr 9007199254740999 0 1\nsoftirq 0\nprocs_running 0\nprocs_blocked 2\nprocesses 7\n";
+    assert(nv_cpu_parse(full_sched,sizeof full_sched-1,20000,&now));
+    assert(nv_cpu_measure(&old,&now,&m));meta.seq++;
+    assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
+    // Positive independent reclaimable/unreclaimable fields: not inferred
+    // from total or slab, and an observed zero is still a reading.
+    const char reclaimable_mem[]="MemTotal: 100 kB\nMemAvailable: 20 kB\nMemFree: 0 kB\nCached: 6 kB\nSlab: 8 kB\nSReclaimable: 4 kB\nSUnreclaim: 0 kB\n";
+    assert(nv_memory_parse(reclaimable_mem,sizeof reclaimable_mem-1,&mem));meta.seq++;
+    assert(nv_wire_memory(&meta,&mem,out,sizeof out,&len));emit(out,len);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }

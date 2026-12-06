@@ -15,6 +15,7 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
    assert.deepEqual(h.hardware.irq_rows[0].delta,[null,null]);
    assert.equal(h.hardware.irq_window_s,null);
    assert.equal(h.conntrack_events.counters.insert_failed,'8589934590');
+   assert.deepEqual(h.conntrack_events.counters,{insert_failed:'8589934590',drop:'4',invalid:'6',early_drop:'8',error:'10',icmp_error:'12',search_restart:'14',clashres:'16',chainlength:'18'});
    assert.equal(h.cpu_softirq.NET_RX,'9007199254740994');
    assert.deepEqual(h.cpu_frequency[0],{policy:'policy0',scaling_cur_freq:1800000,scaling_min_freq:400000,scaling_max_freq:2000000});
    for(const key of ['HI','TIMER','NET_TX','NET_RX','BLOCK','IRQ_POLL','TASKLET','SCHED','HRTIMER','RCU'])assert.equal(typeof h.cpu_softirq[key],'string');

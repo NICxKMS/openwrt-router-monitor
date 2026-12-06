@@ -84,7 +84,7 @@ int main(int argc,char **argv){
         struct nv_hardware h={0};
         const char irq[]=" CPU0 CPU3\n 97: 9007199254740993 100 GIC ce1\n";
         assert(nv_boot_ms(&h.source_ms)&&nv_irq_parse(irq,sizeof irq-1,&h.irq));
-        const char conntrack[]="entries insert_failed drop invalid\n00000000 ffffffff 00000001 00000002\n00000000 ffffffff 00000003 00000004\n";
+        const char conntrack[]="entries insert_failed drop invalid early_drop error icmp_error search_restart clashres chainlength\n00000000 ffffffff 00000001 00000002 00000003 00000004 00000005 00000006 00000007 00000008\n00000000 ffffffff 00000003 00000004 00000005 00000006 00000007 00000008 00000009 0000000a\n";
         const char soft[]=" CPU0 CPU3\nHI: 0 0\nTIMER: 2 3\nNET_TX: 0 1\nNET_RX: 9007199254740993 1\nBLOCK: 0 0\nIRQ_POLL: 0 0\nTASKLET: 4 5\nSCHED: 6 7\nHRTIMER: 8 9\nRCU: 10 11\n";
         assert(nv_ct_events_parse(conntrack,sizeof conntrack-1,&h.ct)&&h.ct.complete);
         assert(nv_softirq_parse(soft,sizeof soft-1,h.softirq));

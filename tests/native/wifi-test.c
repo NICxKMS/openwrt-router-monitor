@@ -83,11 +83,13 @@ int main(void){
     attr(&sta,NL80211_STA_INFO_PAD,NULL,0);attr(&sta,NL80211_STA_INFO_TX_BYTES64,&tx,8);attr(&sta,NL80211_STA_INFO_TX_RETRIES,&retries,4);
     attr(&sta,NL80211_STA_INFO_TX_FAILED,&failed,4);attr(&sta,NL80211_STA_INFO_CONNECTED_TIME,&age,4);
     attr(&sta,NL80211_STA_INFO_SIGNAL,&signal,1);attr(&sta,NL80211_STA_INFO_RX_BITRATE|NLA_F_NESTED,rate.b,rate.n);
+    attr(&sta,NL80211_STA_INFO_TX_BITRATE|NLA_F_NESTED,rate.b,rate.n);
     attr(&f,NL80211_ATTR_IFINDEX,&index,4);attr(&f,NL80211_ATTR_MAC,mac,6);attr(&f,NL80211_ATTR_STA_INFO|NLA_F_NESTED,sta.b,sta.n);
     struct nv_wifi w={.source_ms=10000,.available=true,.interfaces_complete=true,.radios=1,.clients=1,.country="IN"};
     struct nv_wifi_radio *r=&w.radio[0];*r=(struct nv_wifi_radio){.name="phy0-ap0",.index=4,.frequency=5180,.width=80,.survey_frequency=5180,.station_ms=9900,.survey_ms=10000,.stations_available=true,.stations=1,.signal_samples=1,.signal_sum=-115,.clients=1,.noise_present=true,.noise=-120,.active={true,rx},.busy={true,rx-1000}};
     CHECK(nv_wifi_parse_station(f.b,f.n,index,salt,&w.station[0],got)&&!memcmp(mac,got,6)&&!strcmp(id,w.station[0].id));
     CHECK(w.station[0].counter[0].value==rx&&w.station[0].wide==3&&!strcmp(w.station[0].phy[0],"HE/MCS11/NSS2/80MHz/GI1"));
+    CHECK(w.station[0].rate[1].present&&w.station[0].rate[1].value==bitrate&&!strcmp(w.station[0].phy[1],"HE/MCS11/NSS2/80MHz/GI1"));
     struct nv_wifi_station missing;CHECK(nv_wifi_parse_station(f.b,f.n,index,NULL,&missing,got)&&!missing.id[0]);
     CHECK(!nv_wifi_parse_station(f.b,f.n-1,index,salt,&missing,got));
     CHECK(!nv_wifi_parse_station(f.b,f.n,index+1,salt,&missing,got));

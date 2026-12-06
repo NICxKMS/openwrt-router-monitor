@@ -36,5 +36,21 @@ int main(int argc,char **argv){
     nv_inventory_read(root,&i);for(size_t k=0;k<NV_KERNEL_FLAGS;k++)assert(!i.flags[k]);
     assert(!renameat(root,"proc/config.large.gz",root,"proc/config.gz"));
     nv_inventory_read(root,&i);for(size_t k=0;k<NV_KERNEL_FLAGS;k++)assert(!i.flags[k]);
+    // A second real source snapshot proves valid build ID and single
+    // SLUB_DEBUG=y are positive, not inferred from missing/duplicate input.
+    assert(!unlinkat(root,"proc/config.gz",0));
+    assert(!renameat(root,"proc/config.positive.gz",root,"proc/config.gz"));
+    assert(!unlinkat(root,"rom/etc/jidu6111-build",0));
+    assert(!renameat(root,"rom/etc/jidu6111-build.positive",root,"rom/etc/jidu6111-build"));
+    nv_inventory_read(root,&i);nv_capabilities_read(root,&i,&c);
+    assert(!strcmp(i.build_id,"0123456789abcdef0123456789abcdef"));
+    assert(i.flags[3]=='y'&&i.flags[10]=='y'&&c.state[2]==NV_CAP_EXPOSED);
+    fd=openat(root,"spool-positive",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
+    assert(nv_spool_open(&spool,fd,"12345678-1234-4123-8123-123456789abc","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",true));
+    assert(nv_structural_inventory(&spool,&i,&c,2,3000)&&spool.state.count==2);
+    assert(nv_spool_seal(&spool,"44444444-4444-4444-8444-444444444444",4000,false,2)==NV_SPOOL_STORED);
+    assert(nv_spool_read_pending(&spool,body,sizeof body,&len));
+    assert(fwrite(body,1,len,stdout)==len&&putchar('\n')!=EOF);
+    nv_spool_close(&spool);close(fd);
     close(root);return 0;
 }

@@ -1,7 +1,7 @@
 #ifndef NICX_INVENTORY_H
 #define NICX_INVENTORY_H
 #include <stdbool.h>
-#define NV_KERNEL_FLAGS 10u
+#define NV_KERNEL_FLAGS 11u
 #define NV_CAPABILITIES 7u
 struct nv_inventory {
     char agent_version[81],model[257],kernel[257],version[257],revision[257],target[257],description[257];

@@ -59,5 +59,12 @@ int main(void){
     s=(struct nv_services){.source_ms=2000,.firewall=NV_NFT_UNKNOWN,.adblock=NV_ADBLOCK_UNAVAILABLE};
     s.flag[0]=s.flag[9]=s.flag[10]=NV_SERVICE_UNKNOWN;emit(&s);
     s.firewall=NV_NFT_ABSENT;s.adblock=NV_ADBLOCK_FAILED;s.flag[9]=s.flag[10]=NV_SERVICE_STOPPED;emit(&s);
+    // All named procd service states, with one independently observed DNS
+    // protection counter at genuine zero, not package-presence inference.
+    s=(struct nv_services){.source_ms=3000,.query_ok=true,.firewall=NV_NFT_PRESENT,.adblock=NV_ADBLOCK_SUCCESS};
+    for(unsigned i=0;i<NV_SERVICE_FLAGS;i++)s.flag[i]=i%2?NV_SERVICE_STOPPED:NV_SERVICE_RUNNING;
+    s.dns=(struct nv_adguard){.status=NV_AG_OBSERVED,.source_ms=3000,.queries=100,.blocked=10,
+        .protection_present=7,.protection={5,0,2},.query_log=NV_AG_LOG_DISABLED};
+    emit(&s);
     return 0;
 }
