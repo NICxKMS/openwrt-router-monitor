@@ -1248,6 +1248,31 @@ cat "$STATE/dropped"
         self.assertEqual(status['protocol_version'], 2)
         self.assertTrue(status['native'])
 
+    def test_current_status_live_owner_missing_or_corrupt_cache_is_unavailable(self):
+        self.write_tool('uci', '''#!/bin/sh
+case "$3" in
+  *.protocol_version) echo 2;;
+  *.enabled) echo 1;;
+  *.endpoint) echo https://beta.router.nicx.me;;
+  *.device_id) echo 11111111-1111-4111-8111-111111111111;;
+  *) exit 1;;
+esac
+''')
+        (self.state/'lock').mkdir()
+        owner=self.state/'lock'/'pid'
+        owner.write_text(str(os.getpid())+'\n')
+        cache=self.state/'status.json'
+        for contents in (None, '{invalid'):
+            if contents is not None:
+                cache.write_text(contents)
+            result=self.rpc('status', {})
+            self.assertEqual(result.get('error'), 'local_state_unavailable')
+            self.assertNotIn('running', result)
+        cache.write_text(json.dumps({'running': True, 'native': True, 'protocol_version': 2}))
+        self.assertTrue(self.rpc('status', {})['running'])
+        owner.unlink()
+        self.assertFalse(self.rpc('status', {})['running'])
+
     def test_current_channel_status_reports_mismatched_saved_origin_without_network(self):
         # Use the exact current RPC and package-shaped fixture; no credential,
         # transport, live service or host configuration is used.
