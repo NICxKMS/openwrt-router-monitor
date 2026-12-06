@@ -198,6 +198,34 @@ async function verifyInterruptMatrix(page:Page,context:string,exactCounter:strin
  console.log('Interrupt matrix geometry '+JSON.stringify({context,results}));
  await cumulative.click();
 }
+async function verifyNarrowTaskNav(page:Page,name:string){
+ const width=page.viewportSize()?.width??0;
+ if(width>390)return;
+ const nav=page.getByRole('navigation',{name:name+' views',exact:true});
+ await expect(nav).toBeVisible();
+ const results=[];
+ for(const enlarged of [false,true]){
+  const style=enlarged?await page.addStyleTag({content:'html{font-size:200% !important}'}):null;
+  try{
+   const geometry=await nav.evaluate(e=>{
+    const b=e.getBoundingClientRect();
+    const buttons=[...e.querySelectorAll('button')].map(button=>{
+     const r=button.getBoundingClientRect(),range=document.createRange();
+     range.selectNodeContents(button);
+     const clipped=[...range.getClientRects()].some(t=>t.left<r.left-1||t.right>r.right+1||t.top<r.top-1||t.bottom>r.bottom+1);
+     return {label:button.textContent,width:r.width,height:r.height,top:r.top,clipped};
+    });
+    return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,width:b.width,height:b.height,display:getComputedStyle(e).display,buttons,rows:new Set(buttons.map(b=>Math.round(b.top))).size};
+   });
+   expect(geometry.buttons.every(b=>!b.clipped),name+' label containment').toBe(true);
+   expect(Math.min(...geometry.buttons.map(b=>b.height))).toBeGreaterThanOrEqual(44);
+   if(!enlarged&&name==='Activity'&&width===390)expect(geometry.rows).toBe(1);
+   if(enlarged&&name!=='Activity'&&name!=='Usage')expect(geometry.rows).toBe(4);
+   results.push({enlarged,...geometry});
+  }finally{if(style)await style.evaluate(e=>e.remove());}
+ }
+ console.log('Task nav text geometry '+JSON.stringify({name,results}));
+}
 async function openLegacyView(page:Page,section:string){
  await page.evaluate(value=>{location.hash='#v2/'+value;},section);
  await expect(page.getByRole('region',{name:section+' section',exact:true})).toBeVisible();
@@ -506,6 +534,22 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect.poll(()=>paths.filter(p=>p.endsWith('/alert_incidents')).length).toBe(1);
  await expect(page.getByRole('button',{name:'Open incident activity'})).toBeVisible();
  await expect(page.getByRole('region',{name:'CPU collector',exact:true})).toHaveCount(0);
+ const exactHomeRegions=[['Download',maxCounter+' B'],['Upload','0 B']] as const;
+ for(const [name,value] of exactHomeRegions){
+  const region=page.getByRole('region',{name:name+' exact interval bytes',exact:true});
+  const token=region.locator('.ops-exact-byte-token');
+  await expect(region).toHaveAttribute('tabindex','0');
+  await expect(token).toHaveText(value);
+  const geometry=await region.evaluate(e=>{
+   const token=e.querySelector('.ops-exact-byte-token')!,range=document.createRange();
+   range.selectNodeContents(token);
+   return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,rects:range.getClientRects().length,parentWidth:e.parentElement!.clientWidth};
+  });
+  expect(geometry.rects).toBe(1);
+  expect(geometry.documentWidth).toBeLessThanOrEqual(geometry.viewport+1);
+  expect(geometry.clientWidth).toBeLessThanOrEqual(geometry.parentWidth+1);
+  console.log('Exact Home byte geometry '+JSON.stringify({name,...geometry}));
+ }
  await audit(page,'Product Home');
  if((page.viewportSize()?.width??0)>800){
   const rails=await page.getByRole('navigation',{name:'V2 workspace sections'}).getByRole('button').evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return {name:e.textContent,left:r.left,right:r.right,width:r.width};}).filter(r=>r.width>0));
@@ -807,6 +851,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const richReads=historyReads;
  await page.getByLabel('Chart metric').selectOption('secondary');
  await expect(page.getByRole('img',{name:'Historical Highest reported channel busy interval · Hourly scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0 %.*1 numeric observations/);
+ const wifiPlot=page.getByRole('img',{name:'Historical Highest reported channel busy interval · Hourly scatter chart'});
+ await expect(wifiPlot.locator('text.monitor-axis-label').filter({hasText:/^[-−]/})).toHaveCount(0);
+ if((page.viewportSize()?.width??0)<=600)await expect(page.getByText('Selected measure: Highest reported channel busy interval (%)',{exact:true})).toBeVisible();
  expect(historyReads).toBe(richReads);
  await audit(page,'Wi-Fi historical summaries with independent coverage');
  await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
@@ -1381,6 +1428,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('Sort Wi-Fi clients').selectOption('rx');
  await expect(page.getByText('Comparable interval rates reported: Rx 1/2 · Tx 1/2. Unknown rates sort last.')).toBeVisible();
  await expect(page.getByText('Client list incomplete: 1 of 2 stations reported individually.')).toBeVisible();
+ await verifyNarrowTaskNav(page,'Network');
  await audit(page,'Product Network Wi-Fi');
  await page.getByRole('button',{name:'Traffic management',exact:true}).click();
  await expect(page.getByRole('region',{name:'Reported queue delay'})).toBeVisible();
@@ -1426,6 +1474,10 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   await page.getByRole('button',{name:/^Show all \d+ days$/}).click();
   await expect(days).toHaveCount(fullDays);
  }
+ if((page.viewportSize()?.width??0)===390){
+  const rowCount=await page.getByRole('navigation',{name:'Usage views'}).getByRole('button').evaluateAll(es=>new Set(es.map(e=>Math.round(e.getBoundingClientRect().top))).size);
+  console.log('Three-task nav geometry '+JSON.stringify({name:'Usage',width:390,rows:rowCount}));
+ }
  await audit(page,'Product Usage daily');
  await page.getByRole('button',{name:'Imported archive',exact:true}).click();
  await expect(page.getByRole('region',{name:'Imported telemetry archive view'})).toBeVisible();
@@ -1436,6 +1488,11 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByLabel('Returned incident counts')).toBeVisible();
  await page.getByLabel('Incident filter').selectOption('unacknowledged');
  await page.getByLabel('Incident filter').selectOption('all');
+ if((page.viewportSize()?.width??0)===390){
+  const rowCount=await page.getByRole('navigation',{name:'Activity views'}).getByRole('button').evaluateAll(es=>new Set(es.map(e=>Math.round(e.getBoundingClientRect().top))).size);
+  console.log('Three-task nav geometry '+JSON.stringify({name:'Activity',width:390,rows:rowCount}));
+  expect(rowCount).toBe(1);
+ }
  await audit(page,'Product Activity incidents');
  await page.getByRole('button',{name:'Logs & critical events',exact:true}).click();
  await audit(page,'Product Activity logs');
@@ -1445,6 +1502,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('group',{name:'Diagnostic request filter'}).getByRole('button',{name:'All returned',exact:true}).click();
  await audit(page,'Product Activity diagnostics');
  await navigatePrimary(page,'Settings');
+ await verifyNarrowTaskNav(page,'Settings');
  await audit(page,'Product Settings connection');
  await page.getByRole('button',{name:'Display & account',exact:true}).click();
  await expect(page.getByRole('group',{name:'Display theme'})).toBeVisible();
