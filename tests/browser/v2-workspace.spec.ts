@@ -703,7 +703,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('Start (UTC)',{exact:true}).fill(oldStart.toISOString().slice(0,16));
  await page.getByLabel('End (UTC, exclusive)',{exact:true}).fill(oldEnd.toISOString().slice(0,16));
  await page.getByRole('button',{name:'Apply range',exact:true}).click();
- await expect(page.getByText(/Past range snapshot/)).toBeVisible();
+ await expect(page.getByText(/Past range: automatic reads paused/)).toBeVisible();
  await expect(page.getByText(/Mean 25/)).toBeVisible();
  await audit(page,'Custom UTC history range');
  const beforePastRefresh=historyReads;
@@ -712,7 +712,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const beforeDraftResolution=historyReads;
  await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  expect(historyReads).toBe(beforeDraftResolution);
- await expect(page.getByText(/Loaded resolution: Hourly/)).toBeVisible();
+ await expect(page.getByText(/Loaded: Hourly/)).toBeVisible();
  await page.getByRole('button',{name:'Apply range',exact:true}).click();
  await expect(page.getByText(/Selected full resolution/)).toBeVisible();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
