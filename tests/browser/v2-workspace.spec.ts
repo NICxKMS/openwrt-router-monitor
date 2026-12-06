@@ -34,6 +34,24 @@ async function auditTheme(page:Page,name:string){
  const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);
 }).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
  expect.soft(tiny,name+' undersized targets').toEqual([]);
+ if(process.env.NICX_PROFILE==='1'){
+  const plots=await page.locator('.analytics-plot svg.monitor-history-plot').evaluateAll(svgs=>svgs.map(svg=>{
+   const b=svg.getBoundingClientRect();
+   const labels=Array.from(svg.querySelectorAll('text.monitor-axis-label,text.monitor-axis-unit')).map(e=>{
+    const r=e.getBoundingClientRect();
+    return {text:e.textContent,x:r.x-b.x,y:r.y-b.y,width:r.width,height:r.height};
+   }).filter(r=>r.width>0&&r.height>0);
+   const clipped=labels.filter(r=>r.x< -1||r.y< -1||r.x+r.width>b.width+1||r.y+r.height>b.height+1);
+   const overlaps=[];
+   for(let i=0;i<labels.length;i++)for(let j=i+1;j<labels.length;j++){
+    const a=labels[i],c=labels[j];
+    if(Math.min(a.x+a.width,c.x+c.width)-Math.max(a.x,c.x)>1&&Math.min(a.y+a.height,c.y+c.height)-Math.max(a.y,c.y)>1)overlaps.push([a.text,c.text]);
+   }
+   return {name:svg.getAttribute('aria-label'),width:b.width,height:b.height,labels,clipped,overlaps};
+  }));
+  if(plots.length)console.log('Axis geometry '+JSON.stringify({viewport:page.viewportSize()?.width,state:name,plots}));
+ }
+
 }
 // Secondary workspace actions now live behind a native disclosure. Keep all
 // interactions as real clicks and restore the closed state for visual evidence.
@@ -452,6 +470,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('button',{name:'Open incident activity'})).toBeVisible();
  await expect(page.getByRole('region',{name:'CPU collector',exact:true})).toHaveCount(0);
  await audit(page,'Product Home');
+ if((page.viewportSize()?.width??0)>800){
+  const rails=await page.getByRole('navigation',{name:'V2 workspace sections'}).getByRole('button').evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return {name:e.textContent,left:r.left,right:r.right,width:r.width};}).filter(r=>r.width>0));
+  expect(rails).toHaveLength(8);
+  expect(Math.max(...rails.map(r=>r.left))-Math.min(...rails.map(r=>r.left))).toBeLessThanOrEqual(1);
+  expect(Math.max(...rails.map(r=>r.right))-Math.min(...rails.map(r=>r.right))).toBeLessThanOrEqual(1);
+  console.log('Desktop rail geometry '+JSON.stringify({viewport:page.viewportSize()?.width,rails}));
+ }
+
  const homeHealth=page.getByRole('region',{name:'Connection and reporting health'});
  await expect(homeHealth.getByRole('button',{name:/Inspect probes/})).toBeVisible();
  await expect(homeHealth.getByRole('button',{name:/Check reporting/})).toBeVisible();
@@ -703,7 +729,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('Start (UTC)',{exact:true}).fill(oldStart.toISOString().slice(0,16));
  await page.getByLabel('End (UTC, exclusive)',{exact:true}).fill(oldEnd.toISOString().slice(0,16));
  await page.getByRole('button',{name:'Apply range',exact:true}).click();
- await expect(page.getByText(/Past range: automatic reads paused/)).toBeVisible();
+ await expect(page.getByText(/Past range snapshot: automatic reads paused/)).toBeVisible();
  await expect(page.getByText(/Mean 25/)).toBeVisible();
  await audit(page,'Custom UTC history range');
  const beforePastRefresh=historyReads;
@@ -1380,7 +1406,17 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:'Reporting status summary'})).toBeVisible();
  await page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/}).click();
  await expect(page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/})).toHaveAttribute('aria-pressed','true');
- await page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/^All reported states/}).click();
+ await page.getByRole('group',{name:'Measurement categories'}).getByRole('button',{name:'System resources',exact:true}).click();
+ await expect(page.locator('.ops-applied-report-filter')).toContainText('Category: System resources. Reported state: Needs inspection.');
+ await page.getByRole('button',{name:'Reset collector filters',exact:true}).click();
+ await expect(page.locator('.ops-applied-report-filter')).toContainText('Category: All collectors. Reported state: All reported states.');
+ await expect(page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/^All reported states/})).toHaveAttribute('aria-pressed','true');
+ const beforeDirectHistoryDetails=paths.filter(p=>p.endsWith('/collector_latest')).length;
+ await expect(collector('CPU').getByRole('button',{name:/^View details:/})).toHaveAttribute('aria-expanded','false');
+ await collector('CPU').getByRole('button',{name:'View CPU history',exact:true}).click();
+ await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('cpu');
+ expect(paths.filter(p=>p.endsWith('/collector_latest')).length).toBe(beforeDirectHistoryDetails);
+ await navigatePrimary(page,'Reporting');
  await audit(page,'Product Reporting evidence');
  await expect(primary.getByRole('button',{name:'Reporting',exact:true,includeHidden:true})).toHaveAttribute('aria-current','page');
  await navigatePrimary(page,'Home');
