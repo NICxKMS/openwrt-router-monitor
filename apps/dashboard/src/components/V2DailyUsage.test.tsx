@@ -19,15 +19,17 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  });
  render(<V2DailyUsage device={device} scope="usbwan" zone="UTC"/>);
  await screen.findByText('18446744073709551615 B');
- const firstDay=screen.getByRole('button',{name:/Download\s*18,44,67,44,073\.71 GB/});
+ const firstDay=screen.getByRole('button',{name:/Download\s*≈18\.45 EB/});
  expect(firstDay).toBeTruthy();
  expect(firstDay.querySelector('[data-zero=true]')).not.toBeNull();
  expect(document.querySelector('[data-missing=true]')).not.toBeNull();
  fireEvent.click(firstDay!);
- expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('18,44,67,44,073.71 GB');
+ expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('≈18.45 EB');
  expect(ownerApi).toHaveBeenCalledTimes(1);
  expect(screen.getAllByText('Not reported').length).toBeGreaterThan(0);
  expect(dailyCoverage('99999','100000')).toBe('99.99%');
+ expect(dailyCoverage('1','86400000')).toBe('<0.01%');
+ expect(dailyCoverage('0','86400000')).toBe('0.00%');
  fireEvent.change(screen.getByLabelText('Daily history start'),{target:{value:'2026-11-01'}});
  fireEvent.change(screen.getByLabelText('Daily history end (exclusive)'),{target:{value:'2026-12-03'}});
  fireEvent.click(screen.getByRole('button',{name:'Apply daily range'}));
@@ -41,7 +43,7 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  expect(ownerApi).toHaveBeenCalledTimes(2);
  fireEvent.click(screen.getByRole('button',{name:'Today'}));
  const today=await screen.findByRole('region',{name:'Today recorded usage'});
- expect(today.textContent).toContain('18,44,67,44,073.71 GB');
+ expect(today.textContent).toContain('≈18.45 EB');
  expect(ownerApi).toHaveBeenCalledTimes(3);
  const todayQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
  expect(Date.parse(todayQuery.get('to')!)-Date.parse(todayQuery.get('from')!)).toBe(86400000);
@@ -50,7 +52,7 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  const monthQuery=new URLSearchParams(vi.mocked(ownerApi).mock.calls.at(-1)![0].split('?')[1]);
  expect(Date.parse(monthQuery.get('to')!)-Date.parse(monthQuery.get('from')!)).toBe(30*86400000);
  expect(ownerApi).toHaveBeenCalledTimes(4);
- expect(screen.getByRole('region',{name:'Today recorded usage'}).textContent).toContain('—');
+ expect(screen.getByRole('region',{name:'Today recorded usage'}).textContent).toContain('Not reported');
  const chart=screen.getByRole('figure');
  expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(7);
  fireEvent.click(screen.getByRole('button',{name:'Show all 30 days'}));
@@ -58,7 +60,7 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  fireEvent.click(screen.getByRole('button',{name:'Show last seven days'}));
  expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(7);
  fireEvent.change(screen.getByLabelText('Selected calendar day'),{target:{value:monthQuery.get('from')}});
- expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('18,44,67,44,073.71 GB');
+ expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('≈18.45 EB');
  expect(ownerApi).toHaveBeenCalledTimes(4);
 });
 

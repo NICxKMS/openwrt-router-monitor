@@ -38,3 +38,11 @@ it('ages a retained snapshot without new observations and does not mutate existi
  expect(pruneSessionTrend(a,Date.parse(at)+1800001).series.cpu).toEqual([]);
  expect(a.series.cpu).toHaveLength(1);
 });
+
+it('does not round a positive measured interval rate to zero before plotting',()=>{
+ const o=fixture();Object.assign(o.live!.summary.traffic,{source_ms:60000,values:{rx_bytes_delta:'1',tx_bytes_delta:'0'}});
+ const trend=appendSessionTrend(emptyTrend,o,true);
+ expect(trend.series.download?.[0].value).toBeGreaterThan(0);
+ expect(trend.series.download?.[0].display).toBe('≈0.13 bps');
+ expect(trend.series.upload?.[0].value).toBe(0);
+});
