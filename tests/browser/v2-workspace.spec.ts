@@ -975,6 +975,32 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(logExport.records).toHaveLength(1);
  expect(logExport.records[0]).toMatchObject({producer_key:'9007199254740993',seq:501,event:{count:1000000}});
  expect(historyReads-beforeSearch).toBe(6);
+ // Real production CSS must scale workflow metadata along with root text.
+ if((page.viewportSize()?.width??0)<=390){
+  const scopeSummary=page.getByText('Search scope and limits',{exact:true});
+  const copy=page.getByRole('table',{name:'Matching retained event groups'}).getByRole('button',{name:'Copy message'});
+  const results=[];
+  for(const enlarged of [false,true]){
+   const style=enlarged?await page.addStyleTag({content:'html{font-size:200% !important}'}):null;
+   try{
+    const dimensions=[];
+    for(const [name,control] of [['scope',scopeSummary],['copy',copy]] as const){
+     const r=await control.evaluate(e=>{
+      const b=e.getBoundingClientRect(),range=document.createRange();
+      range.selectNodeContents(e);
+      const clipped=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0).some(r=>r.left<b.left-1||r.right>b.right+1||r.top<b.top-1||r.bottom>b.bottom+1);
+      return {fontPx:parseFloat(getComputedStyle(e).fontSize),rootPx:parseFloat(getComputedStyle(document.documentElement).fontSize),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,width:b.width,height:b.height,clipped};
+     });
+     expect(r.fontPx).toBeCloseTo(enlarged?26:13,1);
+     expect(r.rootPx).toBe(enlarged?32:16);
+     expect(r.clipped,name+' metadata label containment').toBe(false);
+     dimensions.push({name,...r});
+    }
+    results.push({enlarged,dimensions});
+   }finally{if(style)await style.evaluate(e=>e.remove());}
+  }
+  console.log('Workflow meta text geometry '+JSON.stringify(results));
+ }
  await audit(page,'Retained range log search');
  await page.getByLabel('Event stream',{exact:true}).selectOption('critical');
  await expect(page.getByLabel('Message contains')).toHaveValue('');
