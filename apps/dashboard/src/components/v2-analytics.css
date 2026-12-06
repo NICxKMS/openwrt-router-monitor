@@ -187,3 +187,13 @@
  .analytics-daily .monitor-daily-track[data-zero=true]:before,.analytics-period .monitor-period-track[data-zero=true]:before{border-color:CanvasText}
  .analytics-daily .monitor-daily-track[data-subpixel=true]:before{background:CanvasText}
 }
+.analytics-loss-table td{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
+.analytics-loss-table th{white-space:normal;min-width:8ch}
+.analytics-buffer-evidence{border-block-start:1px solid var(--border);padding-block-start:8px;display:grid;gap:4px}
+.analytics-buffer-evidence h4,.analytics-buffer-evidence p{margin:0}
+
+.analytics-history-values{display:grid;gap:4px;min-width:0}
+.analytics-exact-token{white-space:nowrap;font-variant-numeric:tabular-nums;overflow-wrap:normal;word-break:normal}
+.analytics-history-records table{min-width:34rem;table-layout:auto}
+.analytics-history-records td:first-child{min-width:12rem}
+.analytics-history-records td .button{white-space:nowrap;overflow-wrap:normal}
