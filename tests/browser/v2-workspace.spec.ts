@@ -485,7 +485,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.keyboard.press('Enter');
  await expect(preferences).toHaveJSProperty('open',true);
  await page.keyboard.press('Tab');
- await expect(preferences.locator('details.monitor-timezone > summary')).toBeFocused();
+ await expect(preferences.getByRole('button',{name:'Edit display timezone',exact:true})).toBeFocused();
  await auditTheme(page,'Home preferences open (dark)');
  await page.keyboard.press('Escape');
  await expect(preferences).toHaveJSProperty('open',false);
