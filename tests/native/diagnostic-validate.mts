@@ -9,6 +9,13 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
  for(const item of rows){
   assert.equal(item.stream,'diagnostics');
   assert.deepEqual(sanitizeCollectorDetail(item.stream,item.detail),item.detail);
+  if(raw.items&&item.detail.kind==='edma'){
+   const sources=item.detail.snapshot.sources;
+   assert.equal(sources.tx_ring_stats.status,'observed');
+   assert.deepEqual(sources.tx_ring_stats.rows,[{scope:'txdesc',index:31,counters:{no_desc_avail:'9007199254740993',tso_max_seg_exceed:'0'}}]);
+   assert.deepEqual(sources.rx_ring_stats,{status:'unavailable',rows:[]});
+   assert.deepEqual(sources.err_stats,{status:'unavailable',rows:[]});
+  }
  }
 }
 console.log('PASS diagnostic snapshot schema and sanitizer');

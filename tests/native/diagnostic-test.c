@@ -33,6 +33,9 @@ static void emit_and_receipt(unsigned num,bool unavailable,bool accept){
     assert(nv_spool_seal(&q,batch,now,false,128)==NV_SPOOL_STORED);
     char body[NV_BATCH_BYTES+1];size_t n;assert(nv_spool_read_pending(&q,body,sizeof body,&n));body[n]=0;
     assert(strstr(body,job.id)&&strstr(body,unavailable?"unavailable_or_oversize":job.kind==NV_DIAG_SYSTEM?"irq_rows":"observed"));
+    if(job.kind==NV_DIAG_EDMA&&!unavailable){
+        assert(strstr(body,"\"kind\":\"edma\"")&&strstr(body,"9007199254740993")&&strstr(body,"tso_max_seg_exceed"));
+    }
     if(job.kind==NV_DIAG_PACKAGES&&!unavailable){
         assert(strstr(body,"\"kind\":\"packages\"")&&strstr(body,"\"total_rows\":3")&&
             strstr(body,"observed_partial")&&strstr(body,"base-files")&&strstr(body,"busybox")&&!strstr(body,"fixture description")&&!strstr(body,"1.2.3.4"));
@@ -53,10 +56,10 @@ static void emit_and_receipt(unsigned num,bool unavailable,bool accept){
     assert(k>0&&(size_t)k<sizeof fence&&nv_spool_resolve_fence(&q,fence,(size_t)k)==NV_FENCE_SETTLED);
     assert(!q.state.pending&&!q.state.count&&q.state.loss[20][NV_PRIVACY]==num);
 }
-static int helper(const char *root){
+static int helper(enum nv_diag_kind kind,const char *root){
     if(!strcmp(root,"/hang"))for(;;)pause();
     int fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
-    struct nv_diag_reply reply;assert(nv_diag_capture(NV_DIAG_PPE,fd,&reply));close(fd);
+    struct nv_diag_reply reply;assert(nv_diag_capture(kind,fd,&reply));close(fd);
     assert(fwrite(&reply,1,sizeof reply,stdout)==sizeof reply);return 0;
 }
 static int package_helper(void){
@@ -70,7 +73,7 @@ static int package_helper(void){
 }
 int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"packages"))return package_helper();
-    if(argc==4&&!strcmp(argv[1],"qualcomm"))return helper(argv[3]);
+    if(argc==4&&!strcmp(argv[1],"qualcomm"))return helper(nv_diag_kind(argv[2]),argv[3]);
     if(argc==5&&!strcmp(argv[1],"hardware")){
         struct nv_hardware h={0};
         const char irq[]=" CPU0 CPU3\n 97: 9007199254740993 100 GIC ce1\n";
@@ -110,7 +113,19 @@ int main(int argc,char **argv){
     consent=true;ready=false;assert(nv_diagnostic_start(&d,&job,5)&&q.state.reserved[3]==5&&!busy);
     ready=true;assert(nv_diagnostic_start(&d,&job,5)&&busy);wait_done();emit_and_receipt(3,false,true);
     assert(nv_diagnostic_start(&d,&job,5)&&busy);wait_done();emit_and_receipt(4,false,false);
-    assert(completed==7&&q.state.reserved[3]==7&&!q.poisoned&&nv_spool_audit(&q));
+    // Real source-shaped EDMA files through the same capture helper, child,
+    // diagnostic queue and immutable spool, not an independently made payload.
+    assert(!mkdirat(dbg,"edma",0700));
+    int ed=openat(dbg,"edma",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(ed>=0);
+    assert(!mkdirat(ed,"stats",0700));
+    int stats=openat(ed,"stats",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(stats>=0);
+    f=openat(stats,"tx_ring_stats",O_WRONLY|O_CREAT|O_EXCL,0600);assert(f>=0);
+    const char tx[]="txdesc[31]:no_desc_avail = 9007199254740993\ntxdesc[31]:tso_max_seg_exceed = 0\n";
+    assert(write(f,tx,sizeof tx-1)==(ssize_t)(sizeof tx-1)&&!close(f));
+    job.kind=NV_DIAG_EDMA;
+    assert(nv_diagnostic_start(&d,&job,5)&&busy);wait_done();emit_and_receipt(4,false,true);
+    assert(!unlinkat(stats,"tx_ring_stats",0)&&!close(stats)&&!unlinkat(ed,"stats",AT_REMOVEDIR)&&!close(ed)&&!unlinkat(dbg,"edma",AT_REMOVEDIR));
+    assert(completed==8&&q.state.reserved[3]==8&&!q.poisoned&&nv_spool_audit(&q));
     nv_spool_close(&q);uloop_done();assert(!unlinkat(dbg,"qm",0)&&!close(dbg)&&!unlinkat(fd,"debug",AT_REMOVEDIR));
     DIR *dir=fdopendir(sp);assert(dir);struct dirent *e;
     while((e=readdir(dir)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,".."))assert(!unlinkat(dirfd(dir),e->d_name,0));
