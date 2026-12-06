@@ -19,8 +19,8 @@ int main(int argc,char **argv){
     assert(!i.description[0]&&!i.revision[0]); /* sensitive and duplicate */
     assert(!strcmp(i.source_commit,"0123456789abcdef0123456789abcdef01234567"));
     assert(!i.build_id[0]&&!strcmp(i.radio_profile,"dual-band"));
-    assert(i.flags[0]=='y'&&i.flags[1]=='y'&&i.flags[2]=='n'&&!i.flags[3]&&i.flags[8]=='y');
-    assert(c.state[0]==NV_CAP_ACTIVE&&c.state[1]==NV_CAP_ACTIVE&&c.state[2]==NV_CAP_EXPOSED&&c.state[3]==NV_CAP_INACTIVE&&c.state[4]==NV_CAP_ACTIVE&&c.state[5]==NV_CAP_UNKNOWN&&c.state[6]==NV_CAP_NOT_COMPILED);
+    assert(i.flags[0]=='y'&&i.flags[1]=='y'&&i.flags[2]=='n'&&!i.flags[3]&&i.flags[4]=='y'&&i.flags[5]=='y'&&i.flags[7]=='y'&&i.flags[8]=='y'&&i.flags[9]=='y');
+    assert(c.state[0]==NV_CAP_ACTIVE&&c.state[1]==NV_CAP_ACTIVE&&c.state[2]==NV_CAP_EXPOSED&&c.state[3]==NV_CAP_INACTIVE&&c.state[4]==NV_CAP_ACTIVE&&c.state[5]==NV_CAP_UNAVAILABLE&&c.state[6]==NV_CAP_NOT_COMPILED);
     int fd=openat(root,"spool",O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(fd>=0);
     assert(nv_spool_open(&spool,fd,"12345678-1234-4123-8123-123456789abc","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",true));
     assert(nv_structural_inventory(&spool,&i,&c,1,1000)&&spool.state.count==2);
