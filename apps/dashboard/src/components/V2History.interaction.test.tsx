@@ -104,3 +104,27 @@ it('plots reported zero channel occupancy without negative ticks and does not in
  expect(screen.getByText('Selected measure: Highest reported channel busy interval (%)')).toBeTruthy();
  expect(screen.queryByRole('img',{name:/Historical Highest reported channel busy interval/})).toBeNull();
 });
+
+it('explains missing history directions without turning zero into unavailable or guessing a cause',async()=>{
+ const rows=[{producer_key:'1',seq:1,effective_at:'2026-12-01T09:15:00Z',status:2,values:{rx_bytes_delta:'0',tx_bytes_delta:null}}];
+ rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows},error:null})}));
+ render(<V2History id="fixture-device" initial={{page:'History',stream:'traffic',tier:'raw',range:{from:'2026-12-01T09:00:00Z',to:'2026-12-01T11:00:00Z'}}}/>);
+ const table=await screen.findByRole('table');
+ expect(within(table).getByText('0 B')).toBeTruthy();
+ expect(within(table).getByText('Not reported (partial observation; reason unknown)')).toBeTruthy();
+ expect(table.textContent).not.toContain('— B');
+});
+
+it('keeps known raw CPU and memory readings while explaining absent core fields',async()=>{
+ for(const [stream,values,known,missing] of [
+  ['cpu',{load1:0},'load1: 0','cpu pct: Not reported'],
+  ['memory',{mem_total_kb:444272},'mem total kb:','mem available kb: Not reported'],
+ ] as const){
+  rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows:[{producer_key:'1',seq:1,effective_at:'2026-12-01T09:15:00Z',status:2,values}]},error:null})}));
+  const view=render(<V2History id="fixture-device" initial={{page:'History',stream,tier:'raw',range:{from:'2026-12-01T09:00:00Z',to:'2026-12-01T11:00:00Z'}}}/>);
+  const table=await screen.findByRole('table');
+  expect(table.textContent).toContain(known);
+  expect(table.textContent).toContain(missing+' (partial observation; reason unknown)');
+  view.unmount();
+ }
+});

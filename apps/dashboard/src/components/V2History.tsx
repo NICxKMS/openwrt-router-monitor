@@ -166,22 +166,33 @@ function Plot({rows,stream,range,metric,tier}:{rows:Row[];stream:string;range:{f
   <p id="v2-chart-summary" className="small muted">{stream==='traffic'?<>Exact recorded range {points.reduce((a,p)=>BigInt(p.exact)<BigInt(a)?p.exact:a,points[0].exact)} to {points.reduce((a,p)=>BigInt(p.exact)>BigInt(a)?p.exact:a,points[0].exact)} B; approximate linear plot, coincident marks may overlap.</>:<>Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}.{boundedPercent?' Percentage scale includes 0–100%.':''}</>} {points.length} numeric observations. {points.length===1?'Single observation; no continuity inferred. ':''}The retained observations table below provides the values and timestamps. {tier==='raw'?'Raw points are isolated observations.':'Horizontal segments show full bucket boundaries clipped to this viewport, not continuous measurements.'}</p></>:<div><p>No numeric observations in this chart viewport. The loaded records remain unchanged.</p><Button onClick={()=>setViewport(fullViewport)}>Reset view to loaded range</Button></div>}</section>;
 }
 const severityNames=['Emergency','Alert','Critical','Error','Warning','Notice','Info','Debug'];
+// The stored status describes the observation, not the cause of each missing field.
+export function historyMissingReason(r:Row,count?:number){
+ if(r.bucket)return count===0?'No numeric observations':'Not reported (reason unknown)';
+ if(r.status===4)return 'Not reported (observation unsupported)';
+ if(r.status===5)return 'Not reported (observation skipped)';
+ if(r.status===3)return 'Not reported (observation unavailable)';
+ if(r.status===2)return 'Not reported (partial observation; reason unknown)';
+ return 'Not reported (reason unknown)';
+}
+const coreHistoryFields:Record<string,string[]>={cpu:['cpu_pct','load1'],memory:['mem_total_kb','mem_available_kb'],temperature:['temp_c']};
 function Value({r,stream}:{r:Row;stream:string}){
  if(r.event)return <div className="product-log-entry"><div className="product-log-meta"><span data-severity={r.event.severity}>{typeof r.event.severity==='number'?severityNames[r.event.severity]??fmt(r.event.severity):fmt(r.event.severity)}</span><span>{fmt(r.event.service)}</span>{r.event.count!=null&&<span>{fmt(r.event.count)} grouped occurrence{r.event.count===1?'':'s'}</span>}</div><V2LogMessage key={String(r.event.message)} message={r.event.message}/></div>;
- if(stream==='traffic')return <div className="analytics-history-values"><span>Download <span className="analytics-exact-token">{fmt(r.bucket?r.rx_bytes:r.values?.rx_bytes_delta)} B</span></span><span>Upload <span className="analytics-exact-token">{fmt(r.bucket?r.tx_bytes:r.values?.tx_bytes_delta)} B</span></span>{r.bucket&&<p className="small muted">Rx {fmt(r.rx_count)} · Tx {fmt(r.tx_count)} reported intervals; Rx {fmt(r.rx_reported_interval_ms)} ms · Tx {fmt(r.tx_reported_interval_ms)} ms summed intervals (not wall coverage).</p>}</div>;
+ if(stream==='traffic')return <div className="analytics-history-values">{(['rx','tx'] as const).map(direction=>{const value=r.bucket?(direction==='rx'?r.rx_bytes:r.tx_bytes):r.values?.[direction+'_bytes_delta'];return <span key={direction}>{direction==='rx'?'Download':'Upload'} {value==null?<span className="small muted">{historyMissingReason(r,direction==='rx'?r.rx_count:r.tx_count)}</span>:<span className="analytics-exact-token">{fmt(value)} B</span>}</span>;})}{r.bucket&&<p className="small muted">Rx {fmt(r.rx_count)} · Tx {fmt(r.tx_count)} reported intervals; Rx {fmt(r.rx_reported_interval_ms)} ms · Tx {fmt(r.tx_reported_interval_ms)} ms summed intervals (not wall coverage).</p>}</div>;
  const rich=richMetrics[stream];
  if(rich&&r.bucket)return <div className="stack">{(['primary','secondary'] as const).map(k=>{
   const spec=rich[k],value=historyScalar(r,stream,k);
   const count=k==='primary'?r.count:r.secondary_count;
   const lo=k==='primary'?r.min:r.secondary_min,hi=k==='primary'?r.max:r.secondary_max;
-  return <div key={k}><strong>{spec.label}</strong>: {value===null?'Not reported':'Mean '+fmt(value)+' '+spec.unit}
+  return <div key={k}><strong>{spec.label}</strong>: {value===null?historyMissingReason(r,count):'Mean '+fmt(value)+' '+spec.unit}
    <div className="small muted">{value!==null&&<>Min {fmt(lo)} · max {fmt(hi)} {spec.unit} · </>}{fmt(count)} / {fmt(r.sample_count)} accepted observations with numeric value</div></div>;
  })}<div className="small muted">{fmt(r.valid_status_count)} / {fmt(r.sample_count)} observations marked valid (partial may report individual fields).</div></div>;
  if(r.bucket)return <div>Mean {fmt(r.mean)} · min {fmt(r.min)} · max {fmt(r.max)} · {fmt(r.count)}/{fmt(r.sample_count)} numeric values
  {stream==='cpu'&&<p className="small muted">Interval-weighted CPU: {fmt(r.cpu_interval_mean)} % · {fmt(r.cpu_window_ms)} ms summed windows. Load 1 mean: {fmt(r.secondary_mean)} ({fmt(r.secondary_count)} numeric values).</p>}
  {stream==='memory'&&<p className="small muted">Used-memory sample mean: {fmt(r.secondary_mean)} % ({fmt(r.secondary_count)} numeric values).</p>}
  {r.valid_status_count!==undefined&&<p className="small muted">{r.valid_status_count}/{fmt(r.sample_count)} observations marked valid; partial observations may contain values.</p>}</div>;
- return <span>{Object.entries(r.values??{}).map(([k,v])=>k.replaceAll('_',' ')+': '+fmt(v)).join(' · ')||statuses[r.status??0]||'No numeric values'}</span>;
+ const fields=[...new Set([...(coreHistoryFields[stream]??[]),...Object.keys(r.values??{})])];
+ return <span>{fields.map(k=>k.replaceAll('_',' ')+': '+(r.values?.[k]==null?historyMissingReason(r):fmt(r.values[k]))).join(' · ')||statuses[r.status??0]||'No numeric values'}</span>;
 }
 function ObservationDetail({id,stream,row,onSelectedHistory}:{id:string;stream:string;row:Row;onSelectedHistory?:SelectionOpen}){
  const displayZone=useDisplayZone();
