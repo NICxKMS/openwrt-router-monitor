@@ -110,3 +110,11 @@ describe('additive overview contract',()=>{
   expect(overviewSchema.safeParse(o).success).toBe(false);
  });
 });
+
+it('labels observation age relative to the snapshot, not the wall clock',()=>{
+ expect(ageLabel(0)).toBe('0 s before snapshot');
+ expect(ageLabel(59999)).toBe('59 s before snapshot');
+ expect(ageLabel(60000)).toBe('1 min before snapshot');
+ expect(ageLabel(3600000)).toBe('1 h before snapshot');
+ expect(ageLabel(null)).toBe('Age unknown');
+});

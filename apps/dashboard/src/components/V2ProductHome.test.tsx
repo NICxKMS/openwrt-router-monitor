@@ -82,6 +82,7 @@ it('does not round unequal small managed-memory values to the same apparent amou
  expect(screen.getByText('of 100 KiB Linux-managed')).toBeTruthy();
  expect((screen.getByRole('progressbar',{name:'Available share of managed RAM'}) as HTMLProgressElement).value).toBe(99);
  rerender(memory(100,100));expect(screen.getByText('100 KiB',{exact:true})).toBeTruthy();
+ rerender(memory(1023,1024));expect(screen.getByText('1,023 KiB')).toBeTruthy();expect(screen.getByText('of 1,024 KiB Linux-managed')).toBeTruthy();
  rerender(memory(0,100));expect(screen.getByText('0 KiB')).toBeTruthy();
  rerender(memory(144192,444272));expect(screen.getByText('140.81 MiB')).toBeTruthy();
  rerender(memory(101,100));expect(screen.getByText('Managed memory unavailable')).toBeTruthy();
