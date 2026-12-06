@@ -44,3 +44,24 @@ it('keeps a chart direction in a canonical history bookmark without introducing 
  expect(parseViewHash(viewHash(view),now)).toEqual(view);
  for(const hash of ['#v2/Explore?stream=traffic&metric=secondary&metric=secondary','#v2/History?stream=temperature&metric=secondary','#v2/Logs?metric=secondary','#v2/Explore?stream=traffic&metric=weighted','#v2/Explore?tracks=traffic,cpu&metric=secondary'])expect(parseViewHash(hash,now)).toMatchObject({page:'Home',notice:expect.any(String)});
 });
+
+
+it('refuses malformed source timestamps rather than normalizing a nonexistent quota cycle or incident time',()=>{
+ const invalid=['2026-02-30T00:00:00Z','2026-04-31T00:00:00+05:30','2026-03-02T00:00:00','2026-03-02T00:00:00+24:00'];
+ for(const at of invalid){
+  expect(exactCycleInstant(at)).toBeNull();
+  expect(quotaInvestigation('combined',at,'2026-05-20T00:00:00Z','1')).toBeNull();
+  expect(incidentView('oom',at,Date.parse('2026-05-20T00:00:00Z'))).toBeNull();
+ }
+});
+
+it('retains genuine leap-day offset instants, source microseconds, and exact billing cycle identity',()=>{
+ const start='2024-02-29T05:30:00.123000+05:30',end='2024-03-29T05:30:00+05:30';
+ expect(exactCycleInstant(start)).toBe('2024-02-29T00:00:00.123Z');
+ expect(quotaInvestigation('combined',start,end,'9007199254740993')).toEqual({
+  scope:'combined',start:'2024-02-29T00:00:00.123Z',end:'2024-03-29T00:00:00.000Z',revision:'9007199254740993'
+ });
+ expect(incidentView('oom','2024-02-29T05:30:00.123456+05:30',Date.parse('2024-02-29T07:00:00Z'))?.range).toEqual({
+  from:'2024-02-28T22:30:00.123Z',to:'2024-02-29T00:30:00.123Z'
+ });
+});
