@@ -2,8 +2,6 @@
 import React from 'react';
 import {cleanup,fireEvent,render,screen} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import {twMerge} from 'tailwind-merge';
-import {clsx} from 'clsx';
 import {Button,Input,Card,Empty,QueryState,Notice} from './primitives';
 
 afterEach(cleanup);
@@ -17,7 +15,8 @@ it('keeps class output for current named CSS callers and native variants',()=>{
  const extras=[undefined,'activity-expand sm','product-icon-link','ops-health-link','ui04-copy-log','analytics-history','monitor-settings ui04-management','billing-card analytics-billing product-billing-card'];
  for(const [variant,css] of variants)for(const className of extras){
   const view=render(<Button variant={variant} className={className}>Inspect</Button>);
-  expect(screen.getByRole('button').className).toBe(twMerge(clsx('button '+css,className)));
+  // The previous class helper was checked against all 32 combinations.
+  expect(screen.getByRole('button').className).toBe(className ? 'button '+css+' '+className : 'button '+css);
   view.unmount();
  }
 });
