@@ -245,7 +245,7 @@ if(exactSelectedWitness)it('replays all eight exact native Worker SQL selected-h
   for(const metric of metrics){
    fireEvent.change(screen.getByLabelText('Comparison metric'),{target:{value:metric}});
    const expected=metric==='memory'?row.selected.filter(v=>v&&'memory_state' in v&&v.memory_state==='active'&&v.memory_instances===v.verified_instances&&v.memory_bytes!==null).length:row.selected.filter(v=>v&&(metric==='cpu'&&'cpu_pct' in v?v.cpu_pct!==null:metric==='applied'&&'bandwidth_bps' in v?v.bandwidth_bps!==null:metric==='capacity'&&'capacity_estimate_bps' in v?v.capacity_estimate_bps!==null:metric==='average'&&'max_tin_avg_delay_ms' in v?v.max_tin_avg_delay_ms!==null:metric==='peak'&&'max_tin_peak_delay_ms' in v?v.max_tin_peak_delay_ms!==null:false)).length;
-   expect(within(screen.getByRole('region',{name:'Selected comparison plot'})).getByText(expected+' points',{exact:true})).toBeTruthy();
+   expect(within(screen.getByRole('region',{name:'Selected comparison plot'})).getByText(expected+(expected===1?' point':' points'),{exact:true})).toBeTruthy();
   }
   expect(rpc).toHaveBeenCalledTimes(1);
   console.log('EXACT_SELECTED_HISTORY '+item.label+' PASS');
