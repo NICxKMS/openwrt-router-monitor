@@ -1,4 +1,4 @@
-import {useRef,useState,type ReactNode} from 'react';
+import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {clientNamesSchema} from '@nicx/shared/v2/labels';
 import {db,ownerApi} from '../lib/client';
 import {actionError} from '../lib/async';
@@ -42,32 +42,40 @@ export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:
 
 export default function V2ClientNames({device,clients=[],disabled=false,onSaved,render,compact=false}:{compact?:boolean;device:string;clients?:string[];disabled?:boolean;onSaved?:()=>void;render?:(labels:Record<string,string>)=>ReactNode}){
  const [refresh,setRefresh]=useState(0),[selected,setSelected]=useState(''),[draft,setDraft]=useState(''),[expected,setExpected]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const lock=useRef(false);
+ const lock=useRef(false),selector=useRef<HTMLSelectElement>(null),restoreFocus=useRef(false);
+ const [receipt,setReceipt]=useState('');
  const q=useClientNames(device,refresh);
  const ids=Array.from(new Set([...clients.filter(id=>/^[a-f0-9]{32}$/.test(id)),...(q.data??[]).map(x=>x.client_id)])).sort();
  const current=q.data?.find(x=>x.client_id===selected)?.name??null;
+ const available=ids.includes(selected);
+ const observed=clients.includes(selected);
+ const trimmed=draft.trim();
  const ready=q.isCurrent&&!q.refreshing&&!q.refreshError&&!q.error;
- function choose(id:string){const old=q.data?.find(x=>x.client_id===id)?.name??null;setSelected(id);setExpected(old);setDraft(old??'');setError('');}
+ useEffect(()=>{if(restoreFocus.current&&ready&&!busy){restoreFocus.current=false;selector.current?.focus();}},[ready,busy]);
+ function choose(id:string){const old=q.data?.find(x=>x.client_id===id)?.name??null;setSelected(id);setExpected(old);setDraft(old??'');setError('');setReceipt('');}
  async function save(name:string|null){
-  if(lock.current||disabled||!ready||!selected||current!==expected||name===expected)return;
-  lock.current=true;setBusy(true);setError('');
+  if(lock.current||disabled||!ready||!selected||!available||current!==expected||name===expected||(name!==null&&!name.trim()))return;
+  lock.current=true;setBusy(true);setError('');setReceipt('');
   try{
    const r=await ownerApi('/api/v2/devices/'+device+'/client-names/'+selected,{expected,name},'PUT');
    if(r.device_id!==device||r.client_id!==selected||r.name!==name)throw new Error('Client label change was not confirmed.');
-   setSelected('');setDraft('');setExpected(null);onSaved?.();
+   setReceipt(name===null?'Label removal confirmed.':'Label saved and confirmed.');restoreFocus.current=true;setSelected('');setDraft('');setExpected(null);onSaved?.();
   }catch(e){setError(actionError(e));}finally{setRefresh(v=>v+1);lock.current=false;setBusy(false);}
  }
+ const saveDisabled=!ready||busy||disabled||!available||current!==expected||!trimmed||trimmed===expected;
  const controls=<section className="stack ops-client-labels" aria-label="Wi-Fi client labels"><h3>Wi-Fi client labels</h3>
-  <p className="small muted">Labels belong to this router and its full salted client ID. They do not identify a MAC address or follow a client after its privacy salt changes. Up to 256 labels can be retained. Remove an unused label to free a slot.</p>
+  <p className="small muted">Labels apply to a full reported pseudonymous ID on this router, including its radio associations. They are not MAC addresses and do not follow an identity after its privacy salt changes. Up to 256 labels can be retained.</p>
   <Button disabled={busy||disabled} onClick={()=>setRefresh(v=>v+1)}>Refresh client labels</Button>
   <QueryState {...q}>
-   {q.data&&<><p>{q.data.length} of 256 saved labels</p>{ids.length===0?<p>No client IDs or saved labels reported.</p>:<form className="stack ops-client-label-form" onSubmit={e=>{e.preventDefault();void save(draft.trim()||null);}}>
-    <label>Client to label <select aria-label="Client to label" value={selected} disabled={!ready||busy||disabled} onChange={e=>choose(e.target.value)}><option value="">Choose a client</option>{ids.map(id=><option key={id} value={id}>{q.data?.find(x=>x.client_id===id)?.name??'Unnamed'} · {id}</option>)}</select></label>
-    {selected&&<><label>Client label <Input maxLength={80} value={draft} disabled={!ready||busy||disabled} onChange={e=>setDraft(e.target.value)}/></label>
+   {q.data&&<><p>{q.data.length} of 256 saved labels</p>{ids.length===0&&!selected?<p>No client IDs or saved labels reported.</p>:<form className="stack ops-client-label-form" onSubmit={e=>{e.preventDefault();if(!saveDisabled)void save(trimmed);}}>
+    <label>Client to label <select ref={selector} aria-label="Client to label" value={selected} disabled={!ready||busy||disabled} onChange={e=>choose(e.target.value)}><option value="">Choose a client</option>{selected&&!available&&<option value={selected}>Selected ID no longer reported</option>}{ids.map(id=><option key={id} value={id}>{q.data?.find(x=>x.client_id===id)?.name??'Unnamed'} · {id}</option>)}</select></label>
+    {selected&&<><dl className="ops-selected-client"><div><dt>Full pseudonymous ID</dt><dd><code>{selected}</code></dd></div><div><dt>Reported scope</dt><dd>{!available?'Unavailable in current observations and saved labels':observed?'Reported association':'Saved label only'}</dd></div><div><dt>Saved label</dt><dd>{current??'Unnamed'}</dd></div></dl><label>Client label <Input maxLength={80} aria-describedby="client-label-guidance" value={draft} disabled={!ready||busy||disabled} onChange={e=>setDraft(e.target.value)}/></label>
+     <p id="client-label-guidance">{!available?"Choose an available ID before editing.":!trimmed?"Enter a nonblank label to save. Use Remove client label to delete an existing label.":trimmed===expected?"The draft matches the saved label.":"Save changes only the label for the selected full ID."}</p>
      {current!==expected&&<p role="status">The saved label changed. Reselect the client to review its current label.</p>}
-     <div role="group" aria-label="Client label actions"><Button type="submit" disabled={!ready||busy||disabled||current!==expected||(draft.trim()||null)===expected}>Save client label</Button><Button disabled={!ready||busy||disabled||current!==expected||current===null} onClick={()=>void save(null)}>Remove client label</Button></div></>}
+     <div role="group" aria-label="Client label actions"><Button type="submit" variant="default" disabled={saveDisabled}>Save client label</Button><Button disabled={!ready||busy||disabled||!available||current!==expected||current===null} onClick={()=>void save(null)}>Remove client label</Button></div></>}
     </form>}</>}
   </QueryState>
+  {receipt&&<p role="status">{receipt}</p>}
   {error&&<p role="alert">{error}</p>}
  </section>;
  return <>{render?.(Object.fromEntries((q.isCurrent?q.data??[]:[]).map(x=>[x.client_id,x.name])))}{compact?<details><summary>Manage Wi-Fi client labels</summary>{controls}</details>:controls}</>;

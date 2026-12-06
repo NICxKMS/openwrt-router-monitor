@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {Activity,ArrowDown,ArrowUp,ArrowUpRight,Cloud,Cpu,MemoryStick,Radio,Thermometer,Wifi,History,CalendarDays,ChevronDown} from 'lucide-react';
+import {Activity,ArrowDown,ArrowUp,ArrowUpRight,Cloud,Cpu,MemoryStick,Radio,Thermometer,Wifi,History,CalendarDays} from 'lucide-react';
 import V2SessionTrends from './V2SessionTrends';
 import type {Overview} from '@nicx/shared/v2/overview';
 import {monthlyUsageSchema} from '@nicx/shared/v2/billing';
@@ -23,14 +23,13 @@ export function EvidenceStatus({overview,current,go,showActions=true,compact=fal
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
  const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason;
  if(compact&&showActions)return <section className="ops-health-quick" aria-label="Connection and reporting health">
-  <Button className="ops-health-link" variant="ghost" onClick={()=>go({page:'Network',section:'internet'})}>
-   <span className="ops-health-name"><Wifi size={15} aria-hidden="true"/>Internet probe</span>{' '}<strong data-tone={e.internet.tone}><span className="product-status-dot" aria-hidden="true"/>{probeText}</strong><ArrowUpRight size={15} aria-hidden="true"/><span className="sr-only"> Inspect probes</span>
-  </Button>
-  <Button className="ops-health-link" variant="ghost" onClick={()=>go({page:'Reporting'})}>
-   <span className="ops-health-name"><Radio size={15} aria-hidden="true"/>Router reporting</span>{' '}<strong data-tone={e.reporting.tone}><span className="product-status-dot" aria-hidden="true"/>{reportingText}</strong><ArrowUpRight size={15} aria-hidden="true"/><span className="sr-only"> Check reporting</span>
-  </Button>
+  <div className="ops-health-signals">
+   <div className="ops-health-cell"><h3><Wifi size={16} aria-hidden="true"/> Internet probe</h3><strong data-tone={e.internet.tone}>{probeText}</strong><p>{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')}</p><Button variant="ghost" onClick={()=>go({page:'Network',section:'internet'})}>Inspect probes <ArrowUpRight size={14} aria-hidden="true"/></Button></div>
+   <div className="ops-health-cell"><h3><Radio size={16} aria-hidden="true"/> Router reporting</h3><strong data-tone={e.reporting.tone}>{reportingText}</strong><p>Last upload: {when(overview.live?.last_active_receipt_at)}</p><Button variant="ghost" onClick={()=>go({page:'Reporting'})}>Check reporting <ArrowUpRight size={14} aria-hidden="true"/></Button></div>
+   <div className="ops-health-cell"><h3><Cloud size={16} aria-hidden="true"/> Cloud maintenance</h3><strong data-tone={e.maintenance.tone}>{maintenanceText}</strong><p>Last completion: {when(overview.maintenance.last_run_at)}</p></div>
+  </div>
   <details className="ops-health-disclosure">
-   <summary className="ops-health-link"><span className="ops-health-name"><Cloud size={15} aria-hidden="true"/><span>Cloud maintenance <small>Health evidence</small></span></span><strong data-tone={e.maintenance.tone}><span className="product-status-dot" aria-hidden="true"/>{maintenanceText}</strong><ChevronDown size={15} aria-hidden="true"/></summary>
+   <summary>Health evidence</summary>
    <dl className="ops-health-evidence">
     <div><dt>Internet probe</dt><dd>{probeDetail}</dd></div>
     <div><dt>Router reporting</dt><dd>Last upload: {when(overview.live?.last_active_receipt_at)}</dd></div>
@@ -98,7 +97,7 @@ function RecentIncidents({id,go,manual}:{id:string;go:NavigateProduct;manual:num
 }
 export default function V2ProductHome({id,overview,current,manual,go}:{id:string;overview:Overview;current:boolean;manual:number;go:NavigateProduct}){
  const [incidents,setIncidents]=useState(false);
- return <div className="product-home"><EvidenceStatus overview={overview} current={current} go={go} compact/>{!overview.live?<section className="product-preview"><h3>Waiting for router registration</h3><p>Connect the existing identity or enroll a genuinely new router in LuCI.</p><Button onClick={()=>go({page:'Settings',section:'connection'})}>Router connection</Button></section>:<>
+ return <div className="product-home"><EvidenceStatus overview={overview} current={current} go={go} compact/>{!overview.live?<section className="product-preview"><h3>No accepted live snapshot</h3><p>No live measurements have been accepted for this router yet. Check reporting and the saved connection before taking any setup action.</p><Button onClick={()=>go({page:'Settings',section:'connection'})}>Router connection</Button></section>:<>
  <VitalSummary overview={overview} current={current} go={go}/><div className="product-home-grid ops-history-billing"><BillingPreview id={id} manual={manual} go={go}/><div className="ops-home-secondary"><V2SessionTrends overview={overview} current={current} go={go}/><section className="product-preview" aria-label="Recent activity"><div className="product-section-title"><History size={20} aria-hidden="true"/><div><h3>Recent reported activity</h3><p className="small muted">Review recorded incidents and investigate their context.</p></div></div>{incidents?<RecentIncidents id={id} go={go} manual={manual}/>:<><p className="small muted">Incidents have not been loaded.</p><div className="product-actions"><Button onClick={()=>setIncidents(true)}>Load recent incidents</Button><Button onClick={()=>go({page:'Activity',section:'incidents'})}>View activity</Button></div></>}</section></div></div></>}
  </div>;
 }
