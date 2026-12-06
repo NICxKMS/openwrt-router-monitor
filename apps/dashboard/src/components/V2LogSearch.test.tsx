@@ -11,7 +11,7 @@ it('keeps the scanned and exported filter scope separate from unsubmitted edits'
  rpc.mockReturnValue({abortSignal:()=>Promise.resolve({data:{reset_required:false,revision:'9007199254740995',retention_epoch:'7',has_more:false,rows:[row]},error:null})});
  render(<V2LogSearch id="fixture" stream="logs" range={{from:'2026-12-04T00:00:00Z',to:'2026-12-06T00:00:00Z'}}/>);
  const message=screen.getByLabelText('Message contains');
- const submit=screen.getByRole('button',{name:'Search range'});
+ const submit=screen.getByRole('button',{name:/Start new scan|Searching range/});
  await waitFor(()=>expect((submit as HTMLButtonElement).disabled).toBe(false));
  fireEvent.change(message,{target:{value:'needle'}});
  fireEvent.click(submit);
@@ -22,6 +22,16 @@ it('keeps the scanned and exported filter scope separate from unsubmitted edits'
  expect(screen.getByText(/Results and exports below use the applied filters/)).toBeTruthy();
  expect(within(applied).getByText('needle')).toBeTruthy();
  expect(rpc).toHaveBeenCalledTimes(1);
- fireEvent.click(screen.getByRole('button',{name:'Export matches JSON'}));
+ expect(screen.getByText(/Each scan reads at most 500 groups/)).toBeVisible();
+ expect(screen.getByRole('button',{name:/Copy message — event group 1/})).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Export this scan (JSON)'}));
  expect(download).toHaveBeenCalledWith(expect.objectContaining({metadata:expect.objectContaining({filter:{text:'needle',service:'',severity:''},revision:'9007199254740995',scanned:1,total_scanned:1})}),[row],'json');
+ fireEvent.click(screen.getByRole('button',{name:'Reset draft filters'}));
+ expect(message).toHaveValue('');
+ expect(within(applied).getByText('needle')).toBeTruthy();
+ fireEvent.change(message,{target:{value:'next draft'}});
+ fireEvent.click(screen.getByRole('button',{name:'Clear results'}));
+ expect(message).toHaveValue('next draft');
+ expect(screen.queryByText('fixture needle')).toBeNull();
+ expect(rpc).toHaveBeenCalledTimes(1);
 });
