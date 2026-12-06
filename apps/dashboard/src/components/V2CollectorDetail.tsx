@@ -280,7 +280,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
  if(stream==='pressure'){
   const r=collectorDetails.pressure.safeParse(detail);
   if(r.success){const {memory_activity:m,softnet:t}=r.data;return <div className="stack">
-   {'reason' in m?<p>Memory activity source unavailable.</p>:<>
+   {'reason' in m?<p>Memory activity source unavailable or timed out; the capture cannot distinguish which. No memory measurements were reported.</p>:<>
     {m.detail_omitted&&<p className="notice warn">VM and compressed swap detail omitted to fit the observation byte budget; pressure and slab gauges retained.</p>}
     <p>Memory activity window: {m.window_s==null?"Not reported":fmt(m.window_s)+" seconds"}. {m.window_s==null?"Comparable interval not established. ":""}Missing deltas are not zero activity; individual reasons are not reported.</p>
     {[m.slab.total_kb,m.slab.reclaimable_kb,m.slab.unreclaimable_kb,m.slab.reclaimable_delta_kb,m.slab.unreclaimable_delta_kb,m.swap.total_kb,m.swap.free_kb].some(v=>v!==null)?<Table caption="Memory pressure and swap (KiB)" columns={['Metric','Value']} rows={ [['Slab',m.slab.total_kb],['Reclaimable slab',m.slab.reclaimable_kb],['Unreclaimable slab',m.slab.unreclaimable_kb],['Reclaimable slab change',m.slab.reclaimable_delta_kb],['Unreclaimable slab change',m.slab.unreclaimable_delta_kb],['Swap total',m.swap.total_kb],['Swap free',m.swap.free_kb]]}/>:<p>Memory pressure and swap gauges not reported; reason unknown. Missing values are not zero activity.</p>}

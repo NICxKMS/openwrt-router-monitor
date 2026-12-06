@@ -50,7 +50,10 @@ it('displays service and process-memory completeness without guessing missing PS
 
 it('reports missing pressure baselines and per-CPU IRQ identity without inventing zeroes',()=>{
  const {rerender}=render(<V2CollectorDetail stream="pressure" detail={{memory_activity:{uptime_s:10,window_s:null,reason:'unavailable_or_timeout'},softnet:{uptime_s:10,window_s:null,reason:'unavailable_or_timeout',cores:[]},source_uptime_s:10}}/>);
- expect(screen.getByText('Memory activity source unavailable.')).toBeTruthy();
+ expect(screen.getByText('Memory activity source unavailable or timed out; the capture cannot distinguish which. No memory measurements were reported.')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Memory pressure and swap (KiB)'})).toBeNull();
+ expect(screen.queryByRole('table',{name:'Virtual memory activity'})).toBeNull();
+ expect(screen.queryByRole('table',{name:'Pressure stall information (%)'})).toBeNull();
  expect(screen.getByText('Network CPU source unavailable.')).toBeTruthy();
  rerender(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['100','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
  screen.getByText('Exact interrupt interval rows').closest('details')!.open=true;
@@ -606,7 +609,10 @@ it('does not turn invalid softnet source rows into zero network activity under u
  const base={source_uptime_s:1,memory_activity:{uptime_s:1,window_s:null,reason:'unavailable_or_timeout' as const},softnet:{uptime_s:1,window_s:null,invalid_rows:3,omitted_rows:0,cores:[],softirq:[]}};
  expect(validateCollectorDetail('pressure','unavailable',base)).toBe(true);
  const {rerender}=render(<V2CollectorDetail stream="pressure" detail={base} productMode/>);
- expect(screen.getByText('Memory activity source unavailable.')).toBeTruthy();
+ expect(screen.getByText('Memory activity source unavailable or timed out; the capture cannot distinguish which. No memory measurements were reported.')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Memory pressure and swap (KiB)'})).toBeNull();
+ expect(screen.queryByRole('table',{name:'Virtual memory activity'})).toBeNull();
+ expect(screen.queryByRole('table',{name:'Pressure stall information (%)'})).toBeNull();
  expect(screen.getByText(/No valid per-CPU network rows retained; 3 invalid source rows rejected/)).toBeTruthy();
  expect(screen.getByText(/Missing per-CPU measurements do not establish zero network activity/)).toBeTruthy();
  expect(screen.queryByRole('table',{name:'Per-CPU network processing'})).toBeNull();
