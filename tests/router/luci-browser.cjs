@@ -320,6 +320,7 @@ for(const width of sizes)for(const dark of [false,true]){
    await page.getByRole('button',{name:'Open section with invalid fields'}).click();
    assert.equal(await page.locator('[data-tab="v2core"][data-tab-active="true"]').count(),1);
    assert.equal(await cpu.inputValue(),'99999');
+   assert.equal(await cpu.evaluate(el=>document.activeElement===el),true);
    await cpu.fill('10');await cpu.blur();
    await page.getByRole('button',{name:'Open section with invalid fields'}).waitFor({state:'hidden'});
   }

@@ -155,7 +155,10 @@ async function main(){
   await choice.selectOption('balanced');await load.click();
   assert.equal(await cpuSample.inputValue(),'10');
   assert.equal(await cpuPub.inputValue(),'60');
-  await page.getByText(/six 65-second native C target fixture runs/).waitFor();
+  await page.getByText(/Reference estimates use six 65-second native C target fixture runs/).waitFor();
+  await page.getByText('Reference methodology',{exact:true}).click();
+  await page.getByText(/Reference sizes are from six 65-second native C target fixture runs/).waitFor();
+  await page.getByText('Reference methodology',{exact:true}).click();
   await cpuPub.fill('3600');await cpuPoints.fill('720');
   await page.getByRole('button',{name:'Preview V2 schedule workload'}).click();
   await page.getByText(/reaches the native 128-record queue limit/).waitFor();
@@ -436,7 +439,7 @@ async function main(){
   await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   await nav.getByRole('button',{name:'Accounting',exact:true}).click();
   const mode=page.getByLabel('Uplink accounting mode'), add=page.getByRole('button',{name:'Add uplink identity'});
-  const row=i=>page.getByLabel('Logical interface for uplink '+i,{exact:true});
+  const row=i=>page.getByLabel('Logical interface for uplink '+i+' (rename keeps identity)',{exact:true});
   const ids=()=>page.locator('section').filter({has:page.getByRole('heading',{name:'Uplink identity mapping'})}).locator('code').allTextContents();
   const save=()=>page.evaluate(async()=>{try{await window.fixture.map.save();return true;}catch(e){return e.message;}});
   const writes=()=>page.evaluate(()=>window.fixture.writes.length);

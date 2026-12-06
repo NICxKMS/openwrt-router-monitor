@@ -239,7 +239,7 @@ function makeNativeHealthPanel(){
     var keys=['name','applied','attempt','lag','duration','publication','uncertainty'];
     var labels=[_('Stream'),_('Applied schedule'),_('Last attempt'),_('Scheduling lag'),_('Run duration'),_('Attempt outcome'),_('Gap uncertainty')];
     var cells=v2ScheduleRows.map(function(row){
-        return keys.map(function(key){return E(key==='name'?'th':'td',key==='name'?{'scope':'row'}:{},'—');});
+        return keys.map(function(key){return E(key==='name'?'th':'td',key==='name'?{'scope':'row'}:key==='lag'||key==='duration'?{'class':'nicx-numeric'}:{},'—');});
     });
     var table=E('table',{'class':'nicx-native-table'},[
         E('caption',{},_('Last reported native stream schedules and attempts')),
@@ -498,7 +498,7 @@ function uplinkDraft(allowed) {
     function same(a,b){return JSON.stringify(a)===JSON.stringify(b);}
     function semantic(x){return JSON.stringify([x.mode,x.rows.map(function(r){return [r.name,r.id];}).sort(function(a,b){return JSON.stringify(a).localeCompare(JSON.stringify(b));})]);}
     var saved=read(), draft=copy(saved), used=new Set(saved.rows.map(function(r){return r.id;}));
-    var panel=E('section',{'class':'nicx-section','id':'nicx-uplink-mapping'}), feedback=E('p',{'role':'status','class':'nicx-muted'});
+    var panel=E('section',{'class':'nicx-section','id':'nicx-uplink-mapping'}), feedback=E('p',{'role':'status','class':'nicx-muted'}), mappingState=E('p',{'class':'nicx-muted'},''), mappingMode=E('p',{'class':'nicx-muted'},'');
     var mode=E('select',{'aria-label':_('Uplink accounting mode'),'style':'max-width:100%'},[
         E('option',{'value':'0'},_('Default WAN / USB roles')),
         E('option',{'value':'1'},_('Explicit immutable uplink identities')),
@@ -527,7 +527,12 @@ function uplinkDraft(allowed) {
         mode.disabled=!editable();
         add.disabled=!editable()||draft.mode!=='1'||draft.rows.length>=4;
         rowControls.forEach(function(c){c.disabled=!editable()||draft.mode!=='1';});
-        feedback.textContent=valid()||(dirty()?_('Draft changes only. Use Save & Apply to activate.'):draft.mode==='1'&&!draft.rows.length?_('Explicit empty set: no uplinks configured.'):_('Saved configuration, not proof of the applied mapping.'));
+        var state=dirty()?_('Draft changes only. Use Save & Apply to activate.'):_('Saved configuration, not proof of the applied mapping.');
+        var modeText=draft.mode==='1'&&!draft.rows.length?_('Explicit empty set: no uplinks configured.'):draft.mode==='0'&&draft.rows.length?_('Saved rows are dormant in default mode.'):'';
+        if(mappingMode.textContent!==modeText)mappingMode.textContent=modeText;
+        if(mappingState.textContent!==state)mappingState.textContent=state;
+        var error=valid();
+        if(feedback.textContent!==error)feedback.textContent=error;
     }
     function generate(){
         if(typeof crypto==='undefined'||typeof crypto.getRandomValues!=='function')throw new Error(_('Secure identity generation unavailable.'));
@@ -543,7 +548,7 @@ function uplinkDraft(allowed) {
         rowsNode.replaceChildren();rowControls=[];
         if(draft.rows.length>32){rowsNode.appendChild(E('p',{},_('Too many saved rows to display safely. Select default mode to preserve them, or repair the configuration manually.')));update();return;}
         draft.rows.forEach(function(r,index){
-            var name=E('input',{'type':'text','aria-label':_('Logical interface for uplink %s').format(index+1),'maxlength':'64','class':'cbi-input-text'});
+            var name=E('input',{'type':'text','aria-label':_('Logical interface for uplink %s (rename keeps identity)').format(index+1),'maxlength':'64','class':'cbi-input-text'});
             name.value=typeof r.name==='string'?r.name:'';
             name.addEventListener('input',function(){if(editable()&&draft.mode==='1'){r.name=name.value;update();}});
             var replace=E('button',{'type':'button','class':'cbi-button','aria-label':_('Replace identity for uplink %s').format(index+1)},_('Replace identity'));
@@ -554,7 +559,7 @@ function uplinkDraft(allowed) {
             var remove=E('button',{'type':'button','class':'cbi-button','aria-label':_('Remove uplink identity %s').format(index+1)},_('Remove'));
             remove.addEventListener('click',function(){if(editable()&&draft.mode==='1'&&window.confirm(_('Remove this uplink from collection? Its previous ledger remains separate.'))){draft.rows.splice(index,1);render();}});
             rowControls.push(name,replace,remove);
-            rowsNode.appendChild(E('div',{'class':'nicx-action nicx-uplink-row'},[E('label',{},[_('Logical interface (rename keeps identity)'),name]),E('p',{'class':'nicx-muted','style':'overflow-wrap:anywhere'},[_('Immutable identity: '),E('code',{},typeof r.id==='string'?r.id:_('Invalid'))]),E('div',{'class':'nicx-action-grid'},[replace,remove])]));
+            rowsNode.appendChild(E('div',{'class':'nicx-action nicx-uplink-row','role':'group','aria-label':_('Uplink %s').format(index+1)},[E('label',{},[_('Logical interface for uplink %s (rename keeps identity)').format(index+1),name]),E('p',{'class':'nicx-muted','style':'overflow-wrap:anywhere'},[_('Immutable identity: '),E('code',{},typeof r.id==='string'?r.id:_('Invalid'))]),E('div',{'class':'nicx-action-grid'},[replace,remove])]));
         });
         update();
     }
@@ -562,8 +567,8 @@ function uplinkDraft(allowed) {
     add.addEventListener('click',function(){if(!editable()||draft.mode!=='1'||draft.rows.length>=4)return;try{draft.rows.push({sid:null,name:'',id:generate()});render();}catch(e){feedback.textContent=e.message;}});
     panel.appendChild(E('h3',{},_('Uplink identity mapping')));
     panel.appendChild(E('p',{'class':'nicx-muted'},_('Choose explicit identities only for the uplinks you intend to count. Names are local netifd logical interfaces, not physical device names. Rename retains history; replace starts a different ledger; removing does not delete history. Default mode retains dormant rows. Mapping changes reset measurement baselines; no totals are inferred from configuration.')));
-    panel.appendChild(E('label',{},[_('Accounting mode'),mode]));
-    panel.appendChild(rowsNode);panel.appendChild(add);panel.appendChild(feedback);render();
+    panel.appendChild(E('label',{},[_('Uplink accounting mode'),mode]));
+    panel.appendChild(mappingState);panel.appendChild(mappingMode);panel.appendChild(rowsNode);panel.appendChild(add);panel.appendChild(feedback);render();
     return {node:panel,dirty:dirty,update:update,valid:valid,reset:function(){draft=copy(saved);render();},
         checkFresh:function(){
             if(!dirty())return Promise.resolve();
@@ -731,18 +736,25 @@ return view.extend({
             var saved=previewV2Cadence(scheduleRows,function(key){return uci.get('nicx-telemetry','main',key);});
             var delta=preview.attempts-saved.attempts;
             previewDetails.appendChild(E('div',{},[
-                E('p',{},_('Daily item charge: %s at protocol caps; %s using native reference sizes or cap fallback. Reference estimates include a four-byte modeling allowance per item, not a conservative expanded JSON bound or physical storage, HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.').format(mb(preview.charge),mb(preview.fixtureCharge))),
+                E('h4',{},_('Daily item charge: modeled, not measured')),
+                E('dl',{'class':'nicx-status-grid'},[
+                    E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Protocol caps')),E('dd',{},mb(preview.charge))]),
+                    E('div',{'class':'nicx-status-cell'},[E('dt',{},_('Reference sizes or cap fallback')),E('dd',{},mb(preview.fixtureCharge))])]),
+                E('p',{},_('Reference estimates include a four-byte modeling allowance per item, not a conservative expanded JSON bound or physical storage, HTTP or compressed transfer. A full identical retransmission of each item would double these item-charge totals.')),
                 E('p',{},_('Batch lower bounds assuming immediate sends at each aligned deadline: %s at caps; %s at reference sizes or cap fallback. %s cap-sized deadlines require multiple batches. Not a request forecast: real sizes, packing, heartbeat coalescing, retries, splits and backoff change results.').format(preview.capBatches,preview.fixtureBatches,preview.splitDeadlines)),
                 E('p',{},_('Largest coincident closed-window spool allocation: %s at caps / %s with reference sizes or cap fallback (4 KiB file blocks; excludes open windows, pending copies, directories and backlog).').format(kib(preview.peakAllocation),kib(preview.peakFixtureAllocation))),
+                E('h4',{},_('Last reported local allocation')),
                 E('p',{},allocation===null||limit===null?_('Local state budget not reported.'):_('Last reported local state allocation: %s / %s configured limit; this tmpfs/status subset is not total RAM or a forecast.').format(kib(allocation),kib(limit))),
+                E('h4',{},_('Stored versus draft schedule')),
                 E('p',{},saved.invalid.length?_('Stored configuration has invalid schedules; no comparison available.'):_('Stored configuration: %s planned points/day. Draft difference: %s points/day. Stored settings may include unapplied changes; neither estimate proves the running schedule.').format(saved.attempts,(delta>0?'+':'')+delta)),
-                E('p',{},_('Reference sizes are from six 65-second native C target fixture runs (three presets on emulated signed Stable and Development roots). Unavailable or skipped-only sources use protocol caps, not their small response sizes. Partial or synthetic sources can still understate real payloads; this is not router performance, database allocation, CPU cost, compressed transfer, event load or physical RAM.')),
-                preview.splitDeadlines>0?E('p',{'class':'nicx-muted'},_('Budget warning: %s aligned deadlines require multiple batches at item caps. The estimate is not a free-tier or whole-state safety guarantee.').format(preview.splitDeadlines)):null,
-                preview.deadlines>1440?E('p',{'class':'nicx-muted'},_('Budget warning: more than 1,440 aligned deadline opportunities per day. Faster reporting may consume more requests, CPU and storage.')):null,
-                preview.peakPoints>=v2SpoolLimits.records?E('p',{'class':'nicx-muted'},_('Budget warning: a coincident closed window reaches the native 128-record queue limit at planned points. Publication splits or explicit loss may occur; reduce points or shorten windows.')):null,
-                preview.peakOrdinaryAllocation>=v2SpoolLimits.ordinary?E('p',{'class':'nicx-muted'},_('Budget warning: coincident ordinary closed-window allocation at caps reaches the native 384 KiB ordinary queue budget. The 128 KiB protected reserve is not available to ordinary records.')):null,
-                preview.peakAllocation>=v2SpoolLimits.total?E('p',{'class':'nicx-muted'},_('Budget warning: coincident closed-window allocation at caps reaches the native 512 KiB queue budget. Open windows, backlog and pending copies are additional; this is not a total RAM forecast.')):null,
-                limit!==null&&preview.peakAllocation>=limit?E('p',{'class':'nicx-muted'},_('Budget warning: even estimated closed-window allocation at caps reaches the reported local allocation limit. Reduce workload before applying; this is not a total RAM measurement.')):null,
+                E('p',{},_('Reference estimates use six 65-second native C target fixture runs and may understate real payloads. This is not a router performance, storage, CPU, transfer, event-load or RAM measurement.')),
+                E('details',{'class':'nicx-details'},[E('summary',{},_('Reference methodology')),E('p',{},_('Reference sizes are from six 65-second native C target fixture runs (three presets on emulated signed Stable and Development roots). Unavailable or skipped-only sources use protocol caps, not their small response sizes. Partial or synthetic sources can still understate real payloads; this is not router performance, database allocation, CPU cost, compressed transfer, event load or physical RAM.'))]),
+                preview.splitDeadlines>0?E('p',{'class':'nicx-model-warning'},_('Budget warning: %s aligned deadlines require multiple batches at item caps. The estimate is not a free-tier or whole-state safety guarantee.').format(preview.splitDeadlines)):null,
+                preview.deadlines>1440?E('p',{'class':'nicx-model-warning'},_('Budget warning: more than 1,440 aligned deadline opportunities per day. Faster reporting may consume more requests, CPU and storage.')):null,
+                preview.peakPoints>=v2SpoolLimits.records?E('p',{'class':'nicx-model-warning'},_('Budget warning: a coincident closed window reaches the native 128-record queue limit at planned points. Publication splits or explicit loss may occur; reduce points or shorten windows.')):null,
+                preview.peakOrdinaryAllocation>=v2SpoolLimits.ordinary?E('p',{'class':'nicx-model-warning'},_('Budget warning: coincident ordinary closed-window allocation at caps reaches the native 384 KiB ordinary queue budget. The 128 KiB protected reserve is not available to ordinary records.')):null,
+                preview.peakAllocation>=v2SpoolLimits.total?E('p',{'class':'nicx-model-warning'},_('Budget warning: coincident closed-window allocation at caps reaches the native 512 KiB queue budget. Open windows, backlog and pending copies are additional; this is not a total RAM forecast.')):null,
+                limit!==null&&preview.peakAllocation>=limit?E('p',{'class':'nicx-model-warning'},_('Budget warning: even estimated closed-window allocation at caps reaches the reported local allocation limit. Reduce workload before applying; this is not a total RAM measurement.')):null,
 
                 E('details',{'class':'nicx-details nicx-estimate-details'},[E('summary',{},_('Per-stream resource estimate')),E('ul',{},rows)]),
                 E('p',{},_('Preview uses draft settings, not the running schedule. Save & Apply to change settings. The dashboard configuration view reports the applied policy revision; actual intervals may differ due to missed slots, failures and adaptive deferral.'))
@@ -1220,7 +1232,17 @@ return view.extend({
                 if(!tab)return;
                 var link=tab.querySelector('a,button');
                 select(2);
-                if(link){link.click();link.focus();}
+                if(link){
+                    link.click();
+                    var field=node.querySelector('[data-tab-active="true"] .cbi-input-invalid:not([disabled])');
+                    var target=field||link;
+                    if(field&&field.tabIndex<0)target=field.querySelector('input:not([disabled]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])')||link;
+                    target.focus({preventScroll:true});
+                    var header=document.querySelector('body > header');
+                    if(header&&['sticky','fixed'].indexOf(getComputedStyle(header).position)>=0)
+                        target.style.scrollMarginBlockStart=(Math.ceil(header.getBoundingClientRect().height)+12)+'px';
+                    target.scrollIntoView({block:'start'});
+                }
             }},_('Open section with invalid fields'));
             function showNativeValidation(){
                 var invalid=Array.from(node.querySelectorAll('.cbi-tabmenu li[data-errors]')).filter(function(tab){

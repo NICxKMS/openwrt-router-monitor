@@ -2,16 +2,24 @@
  * introducing an independent palette, font, widget framework or skin.
  * Status rails are supplementary: every state has a textual description. */
 .nicx-monitor {
-    --nicx-line: color-mix(in srgb, currentColor 23%, transparent);
-    --nicx-soft: color-mix(in srgb, currentColor 5%, transparent);
-    --nicx-hover: color-mix(in srgb, currentColor 9%, transparent);
+    --nicx-line: rgba(128,128,128,.4);
+    --nicx-soft: transparent;
+    --nicx-hover: rgba(128,128,128,.15);
     --nicx-good: #16845b;
     --nicx-warn: #b47716;
     --nicx-bad: #c34c50;
-    --nicx-accent: color-mix(in srgb, currentColor 35%, #168b91);
+    --nicx-accent: currentColor;
     --nicx-radius: 4px;
     line-height: 1.5;
     min-width: 0;
+}
+@supports (color: color-mix(in srgb, black, white)) {
+    .nicx-monitor {
+        --nicx-line: color-mix(in srgb, currentColor 23%, transparent);
+        --nicx-soft: color-mix(in srgb, currentColor 5%, transparent);
+        --nicx-hover: color-mix(in srgb, currentColor 9%, transparent);
+        --nicx-accent: color-mix(in srgb, currentColor 35%, #168b91);
+    }
 }
 .nicx-monitor *, .nicx-modal-fields * { box-sizing: border-box; }
 .nicx-monitor [hidden] { display: none !important; }
@@ -112,7 +120,8 @@
 .nicx-monitor .nicx-native-table th, .nicx-monitor .nicx-native-table td { text-align: start; vertical-align: top; padding: .65rem .6rem; border-bottom: 1px solid var(--nicx-line); }
 .nicx-monitor .nicx-native-table thead { background: var(--nicx-soft); }
 .nicx-monitor .nicx-native-table tbody tr:hover { background: var(--nicx-soft); }
-.nicx-monitor .nicx-native-table th[scope=row] { white-space: nowrap; }
+.nicx-monitor .nicx-native-table th[scope=row] { white-space: normal; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-native-table .nicx-numeric { text-align: end; }
 .nicx-monitor .nicx-schedule-preview { padding: .75rem 0; border-block-start: 1px solid var(--nicx-line); }
 .nicx-monitor .nicx-preset-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
 .nicx-monitor .nicx-preset-controls label { display: grid; gap: .35rem; margin: 0; min-width: 0; }
@@ -122,10 +131,8 @@
 .nicx-monitor .nicx-settings > .nicx-toolbar { margin: 0 0 1rem; }
 .nicx-monitor .nicx-settings > .nicx-toolbar > button { grid-column: 1/-1; }
 .nicx-monitor .nicx-schedule-preview h3 { scroll-margin-top: 1rem; }
-.nicx-monitor .nicx-settings .cbi-tabmenu { display: flex; flex-wrap: wrap; gap: .25rem; }
-.nicx-monitor .nicx-settings .cbi-tabmenu > li { min-width: 0; }
-.nicx-monitor .nicx-settings .cbi-tabmenu { background: none; border-bottom: 1px solid var(--nicx-line); margin-inline: 0; padding: 0; }
-.nicx-monitor .nicx-settings .cbi-tabmenu > li { height: auto; max-width: 100%; margin: 0; }
+.nicx-monitor .nicx-settings .cbi-tabmenu { display: flex; flex-wrap: wrap; gap: .25rem; background: none; border-bottom: 1px solid var(--nicx-line); margin-inline: 0; padding: 0; }
+.nicx-monitor .nicx-settings .cbi-tabmenu > li { min-width: 0; height: auto; max-width: 100%; margin: 0; }
 .nicx-monitor .nicx-settings .cbi-tabmenu > li > a { display: flex; align-items: center; min-height: 44px; white-space: normal; line-height: 1.3; }
 .nicx-monitor .nicx-settings [data-tab^="v2"][data-tab-active="true"] { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .5rem 1rem; }
 .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value { min-width: 0; display: flex; flex-direction: column; align-items: stretch; margin: 0; padding: .45rem 0; }
@@ -141,10 +148,13 @@
 }
 .nicx-monitor .nicx-settings .cbi-value-field, .nicx-monitor .nicx-settings .cbi-value-description { min-width: 0; overflow-wrap: anywhere; }
 .nicx-monitor .nicx-settings input:not([type=checkbox]):not([type=radio]), .nicx-monitor .nicx-settings select { max-width: 100%; }
+.nicx-monitor .nicx-uplink-row label { display: grid; gap: .35rem; }
+.nicx-monitor .nicx-uplink-row input { max-width: 100%; min-height: 44px; }
+.nicx-monitor .nicx-uplink-row code { user-select: all; }
 .nicx-monitor .nicx-uplink-row { border-top: 1px solid var(--nicx-line); margin-top: .75rem; padding-top: .75rem; }
 .nicx-modal-fields { display: grid; gap: .85rem; margin: .75rem 0; }
 .nicx-modal-fields label { display: grid; gap: .35rem; min-width: 0; }
-.nicx-modal-fields input { width: 100%; max-width: 100%; }
+.nicx-modal-fields input:not([type=checkbox]):not([type=radio]) { width: 100%; max-width: 100%; }
 @media (max-width: 650px) {
     .nicx-monitor .nicx-nav button { padding-inline: .65rem; font-size: .9375rem; }
     .nicx-monitor .nicx-status-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); }
@@ -177,7 +187,7 @@
 .nicx-modal-fields .nicx-modal-consent input { width: auto; flex: 0 0 auto; margin-top: .25rem; }
 @media (max-width: 650px) {
     .nicx-monitor .nicx-identity-grid { grid-template-columns: minmax(0,1fr); }
-    .nicx-monitor .nicx-identity-grid .nicx-status-cell { padding-right: 0; }
+    .nicx-monitor .nicx-identity-grid .nicx-status-cell { padding-inline-end: 0; }
     .nicx-monitor .nicx-connection .nicx-toolbar > * { grid-column: 1/-1; }
     .nicx-monitor .nicx-status-actions .nicx-toolbar > .nicx-action { align-self: stretch; }
 }
@@ -189,3 +199,6 @@
 
 .nicx-monitor .nicx-validation-note { margin: .5rem 0; overflow-wrap: anywhere; }
 .nicx-monitor .nicx-validation-note:empty { margin: 0; }
+
+.nicx-monitor .nicx-model-warning { border-inline-start: 3px solid var(--nicx-warn); padding-inline-start: .65rem; }
+.nicx-monitor .nicx-estimate-results h4 { margin-block: .9rem .35rem; }
