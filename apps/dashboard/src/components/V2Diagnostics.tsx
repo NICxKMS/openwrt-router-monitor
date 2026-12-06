@@ -70,7 +70,11 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
  async function cancel(id:string){
   if(cancelBusy)return;
   setCancelBusy(id);setError('');
-  try{await ownerApi(path+'/'+id+'/cancel');}
+  try{
+   const reply=await ownerApi(path+'/'+id+'/cancel');
+   if(!reply||typeof reply!=='object'||(reply as {ok?:unknown}).ok!==true)
+    throw new Error('Cancellation was not confirmed. Refresh the request status before retrying.');
+  }
   catch(e){setError(actionError(e));}
   finally{setCancelBusy(null);setRevision(v=>v+1);}
  }

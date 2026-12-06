@@ -61,6 +61,36 @@ it('exports system diagnostic gauges and counters as mixed measurement evidence,
  }
  expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[0]===path+'/'+id)).toHaveLength(1);
 });
+it('never treats an unconfirmed diagnostic cancellation as success, then retries only the same job',async()=>{
+ const waiting={...completed,status:'pending',completed_at:null,producer_key:null,result_seq:null,failure_reason:null};
+ const cancelPath=path+'/'+id+'/cancel';
+ const cancelled:string[]=[];
+ vi.mocked(ownerApi).mockImplementation(async (url,_body,method)=>{
+  if(url===cancelPath){
+   cancelled.push(url);
+   if(cancelled.length===1)return {ok:false};
+   if(cancelled.length===2)throw new Error('Cancellation response lost');
+   return {ok:true};
+  }
+  expect(url).toBe(path);
+  expect(method).toBe('GET');
+  return {requests:[waiting]};
+ });
+ render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ const cancel=await screen.findByRole('button',{name:'Cancel request'});
+ fireEvent.click(cancel);
+ await screen.findByText('Cancellation was not confirmed. Refresh the request status before retrying.');
+ expect(cancelled).toEqual([cancelPath]);
+ expect(document.body.textContent).toContain('Waiting for router');
+ fireEvent.click(await screen.findByRole('button',{name:'Cancel request'}));
+ await screen.findByText('Cancellation response lost');
+ expect(cancelled).toEqual([cancelPath,cancelPath]);
+ fireEvent.click(await screen.findByRole('button',{name:'Cancel request'}));
+ await waitFor(()=>expect(cancelled).toHaveLength(3));
+ expect(cancelled).toEqual([cancelPath,cancelPath,cancelPath]);
+ await waitFor(()=>expect(screen.queryByText('Cancellation response lost')).toBeNull());
+ expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[2]==='POST')).toHaveLength(0);
+});
 it('retries the same request identity after an ambiguous failure',async()=>{
  const sent:unknown[]=[];
  vi.mocked(ownerApi).mockImplementation(async(url,body,method)=>{
