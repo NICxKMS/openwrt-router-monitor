@@ -268,6 +268,12 @@
 @media(pointer:coarse) {
   .monitor-shell .product-subnav .button {min-height:44px}
 }
+/* Compact actual route choices on narrow screens; full labels and focus targets
+   remain intact. Leave the separate memory-accounting control group unchanged. */
+@media(max-width:390px){
+ .monitor-shell nav.product-subnav {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+ .monitor-shell nav.product-subnav .button {width:100%;min-width:0;min-height:44px;padding:6px 8px;white-space:normal;overflow-wrap:normal;word-break:normal;line-height:1.35}
+}
 @media(max-width:950px){.product-session-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:800px){
  .monitor-shell[data-product="true"] .card,.product-vitals,.product-preview,.product-domain-row{padding:12px;gap:10px}
