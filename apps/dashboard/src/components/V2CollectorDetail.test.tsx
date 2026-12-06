@@ -556,3 +556,20 @@ it('explains empty kernel measurement families without treating missing rows as 
  expect(screen.getByRole('table',{name:'Socket accounting (kernel counters; memory in pages where reported)'}).textContent).toContain('0');
  expect(screen.queryByText('Swap gauges not reported; swap presence and size unknown.')).toBeNull();
 });
+
+it('attributes omitted softirq and CPU frequency only when their source fields are actually removed by the hardware budget',()=>{
+ const base={hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:2,kernel_detail_omitted:'combined_byte_budget' as const,steering_omitted:'combined_byte_budget' as const};
+ const {rerender}=render(<V2CollectorDetail stream="hardware" detail={base}/>);
+ expect(screen.getByText('Cumulative software interrupt counters omitted by payload budget.')).toBeTruthy();
+ expect(screen.getByText('CPU frequency policies omitted by payload budget.')).toBeTruthy();
+ expect(screen.queryByText('Cumulative software interrupt counters not reported; reason unknown.')).toBeNull();
+ rerender(<V2CollectorDetail stream="hardware" detail={{...base,cpu_softirq:{},cpu_frequency:[]}}/>);
+ expect(screen.getByText('Cumulative software interrupt counters not reported; reason unknown.')).toBeTruthy();
+ expect(screen.getByText('CPU frequency policy measurements not reported.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="hardware" detail={{...base,cpu_softirq:{NET_RX:'9007199254740994'},cpu_frequency:[{policy:'policy0',scaling_cur_freq:1800000}]}}/>);
+ const softirq=screen.getByRole('table',{name:'Cumulative software interrupt counters'});
+ expect(softirq.textContent).toContain('9007199254740994');
+ expect(screen.getByRole('table',{name:'CPU frequency policies (kHz)'}).textContent).toContain('1,800,000');
+ expect(screen.queryByText('Cumulative software interrupt counters omitted by payload budget.')).toBeNull();
+ expect(screen.queryByText('CPU frequency policies omitted by payload budget.')).toBeNull();
+});
