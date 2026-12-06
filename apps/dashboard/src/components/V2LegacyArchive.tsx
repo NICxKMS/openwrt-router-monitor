@@ -38,6 +38,7 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
  const [root,setRoot]=useState<VerifiedManifest|null>(null),[page,setPage]=useState<VerifiedPage|null>(null),[section,setSection]=useState<ArchiveSection>('daily'),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[offset,setOffset]=useState(0),[exportDone,setExportDone]=useState(false);
  const running=useRef<AbortController|null>(null);
  const [requested,setRequested]=useState('');
+ const [task,setTask]=useState<'index'|'page'|'export'>('index');
  useEffect(()=>()=>{running.current?.abort();running.current=null;},[]);
  useEffect(()=>{const hide=()=>{if(document.visibilityState!=='visible')running.current?.abort();};document.addEventListener('visibilitychange',hide);return()=>document.removeEventListener('visibilitychange',hide);},[]);
  const base=archivePath(device);
@@ -45,7 +46,7 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
  async function run(work:(signal:AbortSignal)=>Promise<void>){
   if(running.current)return;
   const c=new AbortController();running.current=c;setBusy(true);setError('');setNotice('');
-  try{await work(c.signal);}catch(e){if(running.current===c){clear();setError((c.signal.aborted?'Archive read cancelled. Reopen to verify access.':e instanceof ArchiveReadError?e.message:'Archive could not be verified. Reopen to retry.')+' Earlier download requests do not establish whether files were saved.');}}
+  try{await work(c.signal);}catch(e){if(running.current===c){clear();setError((c.signal.aborted?'Archive operation interrupted or cancelled. Reopen to verify access; the local archive view and export position were cleared.':e instanceof ArchiveReadError?e.message:'Archive could not be verified. Reopen to retry.')+' Earlier download requests do not establish whether files were saved.');}}
   finally{if(running.current===c){running.current=null;setBusy(false);setRequested('');}}
  }
  async function load(signal:AbortSignal){
@@ -54,9 +55,9 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
  async function read(x:VerifiedManifest,s:ArchiveSection,index:number,signal:AbortSignal){
   const v=await verifiedPage(await archiveGet(owner,archivePagePath(x,s,index),signal),x,s,index);signal.throwIfAborted();return v;
  }
- function open(){clear();setRequested('Verifying archive index…');void run(async signal=>{const x=await load(signal);setSection('daily');setRoot(x);onFrozenAt?.(x.manifest.frozen_at);});}
- function navigate(s:ArchiveSection,index:number){if(!root)return;setPage(null);setSection(s);setRequested('Verifying '+titles[s]+', page '+(index+1)+'…');void run(async signal=>setPage(await read(root,s,index,signal)));}
- function exportPart(){if(!root)return;setRequested('Verifying next export part…');void run(async signal=>{
+ function open(){clear();setTask('index');setRequested('Verifying archive index…');void run(async signal=>{const x=await load(signal);setSection('daily');setRoot(x);onFrozenAt?.(x.manifest.frozen_at);});}
+ function navigate(s:ArchiveSection,index:number){if(!root)return;setPage(null);setSection(s);setTask('page');setRequested('Verifying '+titles[s]+', page '+(index+1)+'…');void run(async signal=>setPage(await read(root,s,index,signal)));}
+ function exportPart(){if(!root)return;setTask('export');setRequested('Verifying next export part…');void run(async signal=>{
   // Recheck current authenticated association before every explicit export.
   const current=await load(signal);
   if(!sameArchive(root,current))throw new ArchiveReadError(409,'Archive association changed. Reopen it to verify the new manifest.');
@@ -66,8 +67,9 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
  });}
  const descriptor=root?.manifest.sections[section],total=root?archivePageCount(root):0;
  return <section className="analytics-archive" aria-label="Imported telemetry archive view"><Card title="Imported telemetry archive" description="Original telemetry preserved for the same device. These observations are separate from current V2 accounting; no live legacy service is required. Sanitized diagnostic observations are available; private diagnostic objects are not exposed.">
+  <p className="small muted">Keep this tab visible during verification or export. Leaving it interrupts the active operation; reopen the archive to verify access again.</p>
   {!root&&<Button disabled={busy} onClick={open}>Open imported telemetry archive</Button>}
-  {busy&&<><p role="status">{requested||'Verifying archive access and exact source bytes…'}</p><Button onClick={()=>running.current?.abort()}>Cancel archive read</Button></>}
+  {busy&&<><p role="status">{requested||'Verifying archive access and exact source bytes…'}</p><Button onClick={()=>running.current?.abort()}>{task==='index'?'Cancel index verification':task==='page'?'Cancel page verification':'Cancel export part'}</Button></>}
   {error&&<p role="alert" className="notice warn">{error}</p>}
   {root&&<>
    <div className="analytics-range"><span className="analytics-kicker">Historical archive · read only</span><p>Source: {lineages[root.manifest.source_lineage]} · Historical billing day {root.manifest.billing_day} · {root.manifest.billing_timezone}</p>
@@ -75,7 +77,7 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
    <details className="ui04-disclosure"><summary>Verified archive identity and manifest</summary><p className="small muted">Preserved device identity <code>{root.manifest.device_id}</code> · Archive <code>{root.reply.archive_id}</code> · Manifest SHA-256 <code>{root.reply.manifest_sha256}</code></p></details>
    <p className="notice">Imported rows retain original decimal precision, nulls, estimates and signed corrections. V2 measured totals and unallocated intervals remain separate. A billing cycle crossing this boundary may have incomplete or differently attributed contributions. Do not add daily, bucket or import representations together.</p>
    <Button disabled={busy} onClick={clear}>Close imported telemetry archive</Button>
-   <p className="small">Archive index verified. Choose a section and explicitly read its first page.</p>
+   <p className="small">{page?'Archive index and selected page verified.':'Archive index verified. Choose a section and explicitly read its first page.'}</p>
    <label>Original archive section <select className="input" value={section} disabled={busy} onChange={e=>{setSection(e.target.value as ArchiveSection);setPage(null);}}>{archiveSections.map(s=><option key={s} value={s}>{titles[s]}</option>)}</select></label>
    {descriptor?.state==='absent_in_source'?<p>This relation was absent in the original source. No values inferred.</p>:descriptor?.rows===0?<p>Source relation present, known empty (0 rows).</p>:descriptor&&<>
     <p>{descriptor.rows} original rows · {descriptor.pages.length} verified manifest page descriptors. One page loaded at a time.</p>
@@ -90,7 +92,7 @@ export default function V2LegacyArchive({owner,device,onFrozenAt}:{owner:string;
     <p>{offset} of {total} pages traversed for export.</p>
     {!exportDone&&<Button disabled={busy} onClick={exportPart}>{offset?'Download next imported archive part':'Start imported archive export'}</Button>}
     {exportDone&&<p className="small"><strong>Traversal complete.</strong> Check every requested part in your downloads, verify the matching manifest and final footer. This is not a saved-file confirmation.</p>}
-    {(offset>0||exportDone)&&!busy&&<Button onClick={()=>{setOffset(0);setExportDone(false);setNotice('New export traversal started; previous downloads are separate.');}}>Restart imported archive export</Button>}
+    {(offset>0||exportDone)&&!busy&&<Button onClick={()=>{setOffset(0);setExportDone(false);setNotice('New export traversal started; previous downloads are separate.');}}>Start over from first archive page</Button>}
     {notice&&<p role="status">{notice}</p>}
    </section>
   </>}

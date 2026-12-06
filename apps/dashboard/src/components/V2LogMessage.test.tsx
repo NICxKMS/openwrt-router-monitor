@@ -49,3 +49,16 @@ it('does not show an earlier copy receipt for a changed message',async()=>{
  expect(screen.queryByText('Message copied.')).toBeNull();
  expect(screen.getByRole('button',{name:'Copy message — fixture B'})).toBeEnabled();
 });
+
+it('keeps a long retained message in a native disclosure with exact text and explicit copy',async()=>{
+ const message='Long fixture: '+('  exact line\n'.repeat(40));
+ vi.mocked(copyText).mockResolvedValue(undefined);
+ const {container}=render(<V2LogMessage message={message}/>);
+ const detail=container.querySelector('details')!;
+ expect(detail.open).toBe(false);
+ expect(detail.querySelector('.ui04-exact-log-text')?.textContent).toBe(message);
+ expect(copyText).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Copy message'}));
+ await screen.findByText('Message copied.');
+ expect(copyText).toHaveBeenCalledExactlyOnceWith(message);
+});
