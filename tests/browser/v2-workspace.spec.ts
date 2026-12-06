@@ -699,11 +699,21 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  // The timezone preference changes rendering only, without another read.
  await editDisplayTimezone(page);
  const beforeZone=paths.length;
- await page.getByLabel('Display timezone (IANA)').fill('invalid/zone');
+ const zoneInput=page.getByLabel('Display timezone (IANA)');
+ const zoneAlert=page.getByRole('alert').filter({hasText:'Enter a valid IANA timezone'});
+ await zoneInput.fill('invalid/zone');
  await page.getByRole('button',{name:'Apply display timezone'}).click();
- await expect(page.getByRole('alert')).toContainText('Enter a valid IANA timezone');
- await page.getByLabel('Display timezone (IANA)').fill('America/New_York');
+ await expect(zoneAlert).toBeVisible();
+ const zoneErrorId=await zoneAlert.getAttribute('id');
+ expect(zoneErrorId).toBeTruthy();
+ await expect(zoneInput).toHaveAttribute('aria-invalid','true');
+ await expect(zoneInput).toHaveAttribute('aria-describedby',zoneErrorId!);
+ await expect(zoneInput).toHaveAccessibleDescription('Enter a valid IANA timezone, for example Asia/Kolkata or UTC.');
+ await zoneInput.fill('America/New_York');
  await page.getByRole('button',{name:'Apply display timezone'}).click();
+ await expect(zoneAlert).toHaveCount(0);
+ await expect(zoneInput).not.toHaveAttribute('aria-invalid',/./);
+ await expect(zoneInput).not.toHaveAttribute('aria-describedby',/./);
  await expect(page.locator('.ops-zone-summary')).toContainText('America/New_York (browser preference)');
  expect(paths.length).toBe(beforeZone);
  await openLegacyView(page,'Overview');
@@ -711,6 +721,9 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(collector('CPU')).toContainText(new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',timeZoneName:'shortOffset'}).formatToParts(new Date(now)).find(p=>p.type==='timeZoneName')!.value);
  await editDisplayTimezone(page);
  await page.getByRole('button',{name:'Use reported router timezone'}).click();
+ await expect(zoneAlert).toHaveCount(0);
+ await expect(zoneInput).not.toHaveAttribute('aria-invalid',/./);
+ await expect(zoneInput).not.toHaveAttribute('aria-describedby',/./);
  await expect(page.locator('.ops-zone-summary')).toContainText('Asia/Kolkata (reported router timezone)');
  await openLegacyView(page,'Overview');
  await page.getByRole('button',{name:'All collectors',exact:true}).click();
