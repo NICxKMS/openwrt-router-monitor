@@ -110,6 +110,7 @@ it('exposes cumulative IRQ counters without converting exact uint64 strings',()=
 
 it('shows count-mode nominal spacing instead of inactive interval fallback',()=>{
  render(<V2StructuralDetail kind="cadence" payload={{revision:2,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:5},memory:{sample_ms:10000,publish_ms:60000,points:0}}}}/>);
+ expect(screen.getByRole('region',{name:'Reported sampling and publication policy table scroll area'})).toHaveClass('collector-wide-matrix');
  const cpu=within(screen.getByRole('row',{name:/cpu Count/}));
  expect(cpu.getByText('12')).toBeTruthy();
  expect(cpu.queryByText('10')).toBeNull();
