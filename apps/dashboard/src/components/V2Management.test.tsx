@@ -45,7 +45,7 @@ it('separates recovery from new enrollment and restores focus without mutating c
 });
 
 it('retains exact unconfirmed revoke revision and leave protection until a retry confirms',async()=>{
- ownerApi.mockResolvedValueOnce({revision:'9007199254740993'})
+ ownerApi.mockResolvedValueOnce({revision:'9007199254740993',revoked:false})
   .mockRejectedValueOnce(new Error('Could not confirm completion. The connection was interrupted; refresh to check the result before trying again.'))
   .mockResolvedValueOnce({ok:true,revision:'9007199254740994'});
  const {check,onLock,onRefresh}=mount();
@@ -67,6 +67,52 @@ it('retains exact unconfirmed revoke revision and leave protection until a retry
  expect(ownerApi).toHaveBeenCalledTimes(3);
  expect(check()).toBeNull();
  expect(onLock).toHaveBeenLastCalledWith(false);
+});
+
+it.each([
+ ['missing revoked boolean',{revision:'1'}],
+ ['nonboolean revoked',{revision:'1',revoked:'false'}],
+ ['extra unexpected field',{revision:'1',revoked:false,private_metadata:'unexpected'}],
+ ['bad overlong revision',{revision:'9'.repeat(20),revoked:false}],
+ ['revision exceeds PostgreSQL bigint',{revision:'9223372036854775808',revoked:false}],
+ ['null status',null],
+] as const)('rejects unconfirmed credential status HTTP200 %s before revoke mutation',async(_label,reply)=>{
+ ownerApi.mockResolvedValueOnce(reply).mockResolvedValueOnce({ok:true,revision:'2'});
+ const {onRefresh}=mount();
+ fireEvent.click(screen.getByRole('button',{name:'Revoke device access'}));
+ const panel=screen.getByRole('region',{name:'Confirm revoke device credential'});
+ fireEvent.click(within(panel).getByRole('button',{name:'Confirm revoke'}));
+ expect((await within(panel).findByRole('alert')).textContent).toContain('Credential status was not verified');
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+ expect(ownerApi).toHaveBeenCalledWith('/api/v2/devices/'+id+'/credential-status',undefined,'GET');
+ expect(onRefresh).not.toHaveBeenCalled();
+ expect(screen.queryByRole('button',{name:'Retry credential change'})).toBeNull();
+});
+
+it('accepts an exact revoked:true credential-status response for an explicit CAS revoke',async()=>{
+ ownerApi.mockResolvedValueOnce({revision:'1',revoked:true}).mockResolvedValueOnce({ok:true,revision:'2'});
+ const {onRefresh}=mount();
+ fireEvent.click(screen.getByRole('button',{name:'Revoke device access'}));
+ fireEvent.click(screen.getByRole('button',{name:'Confirm revoke'}));
+ await waitFor(()=>expect(onRefresh).toHaveBeenCalledTimes(1));
+ expect(ownerApi).toHaveBeenCalledTimes(2);
+ expect(ownerApi.mock.calls[0]).toEqual(['/api/v2/devices/'+id+'/credential-status',undefined,'GET']);
+ expect(ownerApi.mock.calls[1]).toEqual(['/api/v2/devices/'+id+'/revoke',{expected_revision:'1'}]);
+ expect(screen.queryByLabelText('Replacement device token')).toBeNull();
+});
+
+it('does not begin successor mutation from incomplete credential status readback',async()=>{
+ ownerApi.mockResolvedValueOnce({daily_used:1,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,storage_status:'available',revoked:false,next_day_at:new Date(Date.now()+86400000).toISOString()})
+  .mockResolvedValueOnce({revision:'1'});
+ const {onRefresh}=mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ fireEvent.click(await screen.findByRole('button',{name:'Retire exhausted device and create successor'}));
+ fireEvent.click(screen.getByRole('button',{name:'Confirm permanent retirement'}));
+ expect((await screen.findByRole('alert')).textContent).toContain('Credential status was not verified');
+ expect(screen.queryByText(/Successor created/)).toBeNull();
+ expect(ownerApi).toHaveBeenCalledTimes(2);
+ expect(ownerApi.mock.calls[1]).toEqual(['/api/v2/devices/'+id+'/credential-status',undefined,'GET']);
+ expect(onRefresh).not.toHaveBeenCalled();
 });
 
 it('uses enrollment as primary only for an unbound first router and holds its in-memory code until hidden',async()=>{

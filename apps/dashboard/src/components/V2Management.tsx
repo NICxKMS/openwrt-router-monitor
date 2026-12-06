@@ -25,6 +25,17 @@ function confirmedEnrollment(value:unknown):{token:string;expires_at:string}|nul
  if(instant<=Date.now())return null;
  return {token:v.token,expires_at:v.expires_at};
 }
+// Credential mutation and successor creation both require the complete
+// Worker-verified owner status, not merely a plausible revision string.
+function confirmedCredentialStatus(value:unknown):{revision:string;revoked:boolean}|null{
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const v=value as Record<string,unknown>,revision=v.revision;
+ if(Object.keys(v).length!==2||typeof revision!=='string'||
+    !/^[1-9][0-9]{0,18}$/.test(revision)||
+    (revision.length===19&&revision>'9223372036854775807')||
+    typeof v.revoked!=='boolean')return null;
+ return {revision,revoked:v.revoked};
+}
 type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean;predecessor_id?:string|null;successor_id?:string|null;permanently_retired?:true};
 // Registration status drives a one-way retirement lock. Never infer that
 // state from arbitrary HTTP200 JSON or coerce unknown capacity to zero.
@@ -76,8 +87,8 @@ function SuccessorRecovery({id,onRefresh,onLock,onRetired,onInFlight}:{id:string
   try{
    let a=pending;
    if(!a){
-    const status=await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET');
-    if(typeof status.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(status.revision))throw new Error('Credential revision unavailable');
+    const status=confirmedCredentialStatus(await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET'));
+    if(!status)throw new Error('Credential status was not verified. No credential change was requested; refresh before retrying.');
     const token='nxd_'+Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),x=>x.toString(16).padStart(2,'0')).join('');
     a={revision:status.revision,id:crypto.randomUUID(),token,hash};setPending(a);
@@ -192,8 +203,8 @@ export function Credentials({id,deviceName,onRefresh,onRemoved,onRenamed,registe
    }else{
     let change=pending;
     if(!change){
-     const status=await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET');
-     if(typeof status.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(status.revision))throw new Error('Credential revision unavailable');
+     const status=confirmedCredentialStatus(await ownerApi('/api/v2/devices/'+id+'/credential-status',undefined,'GET'));
+     if(!status)throw new Error('Credential status was not verified. No credential change was requested; refresh before retrying.');
      change={kind,revision:status.revision};
      if(kind==='rotate'){
       const token='nxd_'+Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
