@@ -275,7 +275,7 @@ it('renders opt-in controller and DNS log aggregates with evidence boundaries',(
 it('keeps a compact radio summary and complete survey evidence separate',()=>{
  const first='a'.repeat(31)+'1',second='a'.repeat(31)+'2';
  render(<V2CollectorDetail productMode stream="wifi" detail={{wifi:{available:true,radios:[
-  {name:'wlan0',frequency:5180,stations_available:true,stations:2,clients:[{client_id:first},{client_id:second}],survey:{window_s:30,interval_busy_pct:0,frequency:5180}},
+  {name:'wlan0',frequency:5180,stations_available:true,stations:2,clients:[{client_id:first},{client_id:second}],survey:{window_s:30,interval_busy_pct:0,frequency:5180,active_ms:'9007199254740999',busy_ms:'0'}},
   {name:'wlan1',stations_available:false,clients:[],survey:{}}
  ]},wifi_uptime_s:10}}/>);
  const summary=within(screen.getByRole('table',{name:'Wireless interfaces'}));
@@ -286,6 +286,10 @@ it('keeps a compact radio summary and complete survey evidence separate',()=>{
  expect(details.open).toBe(false);
  details.open=true;fireEvent(details,new Event('toggle'));
  expect(within(screen.getByRole('table',{name:'Exact wireless interface measurements'})).getByRole('columnheader',{name:'Survey window (s)'})).toBeTruthy();
+ const exact=within(screen.getByRole('table',{name:'Exact wireless interface measurements'}));
+ expect(exact.getByText('9007199254740999')).toBeTruthy();
+ expect(exact.getByRole('columnheader',{name:'Busy time (ms, cumulative)'})).toBeTruthy();
+ expect(screen.getByText(/Missing intervals or client traffic rates are not zero/)).toBeTruthy();
  const clients=within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}));
  expect(clients.getByRole('rowheader',{name:first})).toBeTruthy();
  expect(clients.getByRole('rowheader',{name:second})).toBeTruthy();
