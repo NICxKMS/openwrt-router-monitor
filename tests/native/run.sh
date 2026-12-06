@@ -139,6 +139,7 @@ cgroup_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/cgroup-test
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${cgroup_sources[@]}" "${json_libs[@]}" -lm -Wl,--wrap=nv_read_at -o "$out/cgroup"
 python3 "$tests/cgroup-fixture.py" "$out/cgroup" > "$out/cgroup.jsonl"
 node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup.jsonl"
+python3 -B "$tests/test_cgroup_parity.py"
 max_rich_sources=("${wire_sources[@]:0:${#wire_sources[@]}-1}" "$tests/max-rich-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${max_rich_sources[@]}" "${json_libs[@]}" -lm -o "$out/max-rich"
 "$out/max-rich" > "$out/max-rich.jsonl"
@@ -323,7 +324,10 @@ if [[ ${1:-} == --target ]]; then
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${cgroup_sources[@]}" -ljson-c -lm -Wl,--wrap=nv_read_at -o "$out/cgroup-target"
   python3 "$tests/cgroup-fixture.py" "${em[@]}" "$out/cgroup-target" > "$out/cgroup-target.jsonl"
   node --import tsx "$tests/cgroup-validate.mts" < "$out/cgroup-target.jsonl"
-  cmp "$out/cgroup.jsonl" "$out/cgroup-target.jsonl"
+  # Separate host/QEMU executions legitimately produce different source clocks.
+  # Only the final source_ms + two exactly correlated uptime seconds may differ;
+  # all earlier observations remain byte-identical and every other leaf strict.
+  python3 -B "$tests/cgroup-parity.py" "$out/cgroup.jsonl" "$out/cgroup-target.jsonl"
   "$NICX_TARGET_CC" "${flags[@]}" "${hard[@]}" -isystem "$NICX_TARGET_DEV/usr/include" -L"$NICX_TARGET_DEV/usr/lib" -Wl,-rpath-link,"$NICX_TARGET_DEV/usr/lib" "${spool_sources[@]}" -ljson-c -lm -Wl,--wrap=readdir -o "$out/spool-target"
   "${em[@]}" "$out/spool-target" > "$out/spool-target.json"
   node --import tsx "$tests/spool-validate.mts" < "$out/spool-target.json"
