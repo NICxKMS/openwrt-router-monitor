@@ -265,14 +265,14 @@ function makeNativeHealthPanel(){
         var countKnown=Number.isSafeInteger(count)&&count>=0&&count<=128;
         var ageKnown=countKnown&&count>0&&Number.isSafeInteger(oldest)&&oldest>=0&&stamp!==null&&oldest<=stamp*1000;
         set(queue,_('Last captured queue: %s · Oldest record at capture: %s. Count includes pinned records; not inferred from allocation.').format(
-            countKnown?_('%s records').format(count):_('Unknown'),ageKnown?_('%s ms').format(oldest):_('Unknown')));
+            countKnown?(count===0?_('No pending records'):_('%s records').format(count)):_('Unknown'),countKnown&&count===0?_('Not applicable'):ageKnown?_('%s ms').format(oldest):_('Unknown')));
         nativeHealthRows(s).forEach(function(row,i){keys.forEach(function(key,j){set(cells[i][j],row[key]);});});
     }
     return {node:details,update:update,unavailable:function(){if(!details.hidden)set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live.'));}};
 }
 function makeStatusPanel(initial,config) {
     var title=E('h3',{},''), detail=E('p',{},''), freshness=E('p',{'class':'nicx-muted'},''), serviceState=E('p',{'class':'nicx-muted nicx-service-state'},'');
-    var banner=E('div',{'class':'nicx-health'},[serviceState,E('div',{'role':'status','aria-live':'polite'},[title,detail]),freshness]);
+    var banner=E('div',{'class':'nicx-health'},[serviceState,freshness,E('div',{'class':'nicx-priority-notice','role':'status','aria-live':'polite'},[title,detail])]);
     var labels={stateBudget:_('Local state allocation / configured limit (subset)'),skipped:_('Skipped slots'),rejected:_('Server-rejected observations'),last:_('Last acknowledged upload'),queue:_('RAM queue'),drops:_('Dropped items / log occurrences'),queueMaintenance:_('Queue maintenance'),scopeDiscard:_('Last scope discard: queue records / pending batch / log files / diagnostic state'),uploads:_('Successful / failed attempts'),memory:_('Agent parent RSS / peak'),cpu:_('Agent parent CPU share'),serviceCpu:_('Service CPU share'),serviceMemory:_('Charged service RAM'),serviceCoverage:_('Service RAM coverage'),serviceAge:_('Service observation age'),clock:_('Router clock'),version:_('Agent version'),protection:_('Adaptive protection'),retry:_('Retry delay setting')};
     var cells={};
     function grid(keys,modifier){return E('dl',{'class':'nicx-status-grid'+(modifier?' '+modifier:'')},keys.map(function(key){
@@ -281,10 +281,17 @@ function makeStatusPanel(initial,config) {
     labels.pending=_('Pending records at capture');
     labels.oldest=_('Oldest pending record at capture');
     labels.queue=_('Allocated spool / limit');
-    var primary=grid(['last','queue','pending','oldest'],'nicx-primary-readouts');
+    labels.destination=_('Destination identity');
+    labels.delivery=_('Reported upload condition');
+    labels.emergency=_('Emergency protection');
+    labels.adaptive=_('Adaptive collection reduction');
+    labels.clockState=_('Reported clock state');
+    var evidence=grid(['last','delivery','destination','emergency','adaptive','clockState'],'nicx-independent-readouts');
+    var allocation=grid(['queue'],'nicx-allocation-readout');
+    var primary=grid(['pending','oldest'],'nicx-primary-readouts');
     var actions=E('div',{'class':'nicx-status-actions'},[]);
     var cadence=E('p',{'class':'nicx-muted'},_('Sampling and upload intervals are independent per stream. Expand applied native schedules to inspect the running policy.'));
-    var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('RAM queue occupancy')});
+    var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('Allocated spool as share of limit')});
     var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
     var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
     function update(s){
@@ -295,23 +302,41 @@ function makeStatusPanel(initial,config) {
         function kib(v){return finite(v)===null?'—':Math.ceil(Number(v)/1024)+' KiB';}
         function set(node,value){if(node.textContent!==value)node.textContent=value;}
         banner.dataset.state=h.tone;set(title,h.title);set(detail,h.detail);set(serviceState,s.running===true?_('Agent running'):s.running===false?_('Agent stopped'):_('Agent state unknown'));
-        set(freshness, now!==null&&stamp!==null&&now+0.010000001>=stamp?_('Local status age: %s').format(ageText(Math.max(0,now-stamp))):_('Local status freshness is not available.'));
-        var values={last:ageText(h.age==null?null:h.age),queue:kib(s.queue_bytes)+' / '+kib(s.queue_limit_bytes),drops:known(s.dropped_samples),uploads:known(s.successful_uploads)+' / '+known(s.failed_uploads),memory:known(s.parent_rss_kb,' KiB')+' / '+known(s.parent_peak_rss_kb,' KiB'),cpu:finite(s.parent_cpu_pct)===null?'—':Number(s.parent_cpu_pct).toFixed(2)+'%',clock:s.clock_synced===true?_('Synchronized'):s.clock_synced===false?_('Unverified'):'—',version:known(s.version),protection:!s.running?'—':s.adaptive_sampling?_('Actively reduced'):_('Not reducing collection'),retry:known(s.retry_s,' s')};
+        var captureKnown=now!==null&&stamp!==null&&now+0.010000001>=stamp;
+        var fresh=captureKnown&&now-stamp<=35;
+        set(freshness, captureKnown?(fresh?_('Local status age: %s'):_('Retained local status, not live: %s')).format(ageText(Math.max(0,now-stamp))):_('Local status freshness is not available.'));
+        var ack=finite(s.last_ack_uptime_ms),ackAge=now!==null&&ack!==null&&ack>0&&now>=ack/1000?now-ack/1000:null;
+        var values={last:ageText(ackAge),queue:kib(s.queue_bytes)+' / '+kib(s.queue_limit_bytes),drops:known(s.dropped_samples),uploads:known(s.successful_uploads)+' / '+known(s.failed_uploads),memory:known(s.parent_rss_kb,' KiB')+' / '+known(s.parent_peak_rss_kb,' KiB'),cpu:finite(s.parent_cpu_pct)===null?'—':Number(s.parent_cpu_pct).toFixed(2)+'%',clock:s.clock_synced===true?_('Synchronized'):s.clock_synced===false?_('Unverified'):'—',version:known(s.version),protection:!s.running?'—':s.adaptive_sampling?_('Actively reduced'):_('Not reducing collection'),retry:known(s.retry_s,' s')};
         Object.assign(values,serviceStatusFields(s),scopeStatusFields(s),{stateBudget:kib(s.state_bytes)+' / '+kib(s.state_limit_bytes),skipped:known(s.skipped_slots),rejected:known(s.server_rejected_count)});
         if(s.native===true){values.protection=s.emergency_protection===true?_('Emergency protection'):s.adaptive_sampling===true?_('Actively reduced'):s.adaptive_sampling===false?_('Not reducing collection'):_('Unknown');}
         var pending=Number.isSafeInteger(s.queue_record_count)&&s.queue_record_count>=0&&s.queue_record_count<=128?s.queue_record_count:null;
         var oldest=pending!==null&&pending>0&&Number.isSafeInteger(s.queue_oldest_age_ms)&&s.queue_oldest_age_ms>=0&&stamp!==null&&s.queue_oldest_age_ms<=stamp*1000?s.queue_oldest_age_ms:null;
-        values.pending=pending===null?_('Unknown'):_('%s records').format(pending);
-        values.oldest=oldest===null?_('Unknown'):oldest<1000?_('%s ms').format(oldest):_('%s s').format(Math.floor(oldest/1000));
+        function reportedFlag(value){return value===true?_('Reported active'):value===false?_('Reported inactive'):_('Unknown');}
+        values.destination=destinationIdentityText(s);
+        values.delivery=typeof s.last_error==='string'&&s.last_error?actionError(s.last_error):
+            s.last_error===''?_('No error reported'):_('Unknown');
+        values.emergency=reportedFlag(s.emergency_protection);
+        values.adaptive=reportedFlag(s.adaptive_sampling);
+        values.clockState=s.clock_synced===true?_('Synchronized'):s.clock_synced===false?_('Unverified'):_('Unknown');
+        values.pending=pending===null?_('Unknown'):pending===0?_('No pending records'):_('%s records').format(pending);
+        values.oldest=pending===0?_('Not applicable'):oldest===null?_('Unknown'):oldest<1000?_('%s ms').format(oldest):_('%s s').format(Math.floor(oldest/1000));
         nativePanel.update(s);
         Object.keys(cells).forEach(function(key){set(cells[key],values[key]);});
         var q=finite(s.queue_bytes),limit=finite(s.queue_limit_bytes);
+        if(Number.isSafeInteger(q)&&Number.isSafeInteger(limit))
+            set(cells.queue,_('%s B / %s B').format(q,limit));
         bar.hidden=q===null||limit===null||limit===0;
-        bar.setAttribute('aria-label',_('Allocated spool as share of limit'));
-        if(!bar.hidden){bar.value=Math.min(100,q/limit*100);set(barLabel,_('%s of spool allocation limit used; pending count not inferred').format((q/limit*100).toFixed(1)+'%'));}else set(barLabel,_('Spool allocation unavailable'));
+        if(!bar.hidden){
+            var ratio=q/limit*100, percent=ratio.toFixed(1)+'%';
+            if(q>0&&ratio<0.1)percent=_('Less than 0.1%');
+            else if(q<limit&&ratio>=99.95)percent=_('Less than 100%');
+            else if(q>limit&&ratio<100.05)percent=_('More than 100%');
+            bar.value=Math.min(100,ratio);
+            set(barLabel,_('%s of spool allocation limit used; pending count not inferred').format(percent));
+        }else set(barLabel,_('Spool allocation unavailable'));
     }
     update(initial);
-    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),primary,bar,barLabel]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),cadence,advanced,nativePanel.node]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),cadence,advanced,nativePanel.node]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
 // Estimate planned work, not actual requests or bytes. Distinct deadlines
