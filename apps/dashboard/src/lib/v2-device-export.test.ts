@@ -59,3 +59,35 @@ it('includes opaque billing identities and nested exact dynamic boundary values'
  expect(parsed[0].sections).toContain('billing_scopes');
  for(const [section,value] of Object.entries(rows))expect(parsed.find(x=>x.section===section).rows).toEqual(value);
 });
+
+
+it('refuses invalid owner page civil timestamps and offset-less time without writing a page or completion marker',async()=>{
+ const malformed=[
+  '2026-02-30T18:00:00Z',
+  '2026-04-31T00:00:00+05:30',
+  '2026-12-06T00:00:00',
+  '2026-12-06T00:00:00+24:00',
+  'not-an-instant',
+ ];
+ for(const observed_at of malformed){
+  const initial=beginDeviceExport(device),writes:string[]=[];
+  const load=vi.fn(async args=>readPage(args,{observed_at}));
+  await expect(writeDeviceExportPart(initial,load,async v=>{writes.push(v);},new AbortController().signal)).rejects.toThrow(/Invalid export page/);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0]).type).toBe('manifest');
+  expect(initial).toMatchObject({section:0,cursor:null,snapshot:null,counts:{},part:1});
+ }
+});
+
+it('accepts real leap day and offsets including fractional seconds without changing exact exported values',async()=>{
+ const times=['2024-02-29T23:59:59+05:30','2026-12-06T18:00:00.123456Z','2026-12-06T18:00:00.123456-08:00'];
+ for(const observed_at of times){
+  const outputs:string[]=[];
+  const r=await writeDeviceExportPart(beginDeviceExport(device),async args=>readPage(args,{observed_at}),async v=>{outputs.push(v);},new AbortController().signal);
+  expect(r.complete).toBe(true);
+  expect(outputs.map(x=>JSON.parse(x)).filter(x=>x.type==='page')).toHaveLength(exportSections.length);
+  expect(JSON.parse(outputs[1]).observed_at).toBe(observed_at);
+  expect(JSON.parse(outputs[1]).rows[0].rx_bytes).toBe('18446744073709551615');
+ }
+});

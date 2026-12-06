@@ -15,6 +15,21 @@ type Snapshot={unregistered:true}|{active_producer:string;state_revision:string;
 export type ExportState={id:string;device:string;section:number;cursor:string[]|null;snapshot:Snapshot|null;counts:Partial<Record<ExportSection,number>>;part:number};
 const object=(x:unknown):x is RecordValue=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const decimal=(x:unknown):x is string=>typeof x==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(x)&&BigInt(x)<=9223372036854775807n;
+// PostgreSQL exposes an offset-bearing owner timestamp. Date.parse alone
+// normalizes impossible calendar days and accepts timezone-less strings; either
+// would silently contaminate the exported page provenance.
+function offsetTimestamp(value:unknown):value is string{
+ if(typeof value!=='string')return false;
+ const parts=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
+ if(!parts)return false;
+ const at=Date.parse(value);
+ if(!Number.isFinite(at))return false;
+ const h=parts[9]===undefined?0:Number(parts[9]),m=parts[10]===undefined?0:Number(parts[10]);
+ if(h>23||m>59)return false;
+ const offset=parts[7]==='Z'?0:(parts[8]==='+'?1:-1)*(h*60+m);
+ const local=new Date(at+offset*60000).toISOString();
+ return local.slice(0,19)===parts[1]+'-'+parts[2]+'-'+parts[3]+'T'+parts[4]+':'+parts[5]+':'+parts[6];
+}
 function validSnapshot(x:unknown):x is Snapshot{
  return object(x)&&((Object.keys(x).length===1&&x.unregistered===true)||(Object.keys(x).length===4&&decimal(x.active_producer)&&x.active_producer!=='0'&&decimal(x.state_revision)&&decimal(x.revision)&&decimal(x.retention_epoch)));
 }
@@ -25,7 +40,7 @@ type Page={snapshot:Snapshot;rows:RecordValue[];next:string[]|null;observed_at:s
 function pageValue(value:unknown,state:ExportState):Page{
  if(!object(value)||value.device_id!==state.device||value.section!==exportSections[state.section][0]||!validSnapshot(value.snapshot))throw new Error('Unexpected device export response.');
  if(value.reset_required===true||state.snapshot&&!sameSnapshot(state.snapshot,value.snapshot))throw new Error('Telemetry changed during export. Discard incomplete parts and restart after stopping uploads, or try a shorter export.');
- if(value.reset_required!==false||!Array.isArray(value.rows)||value.rows.length>100||value.rows.some(x=>!object(x))||typeof value.observed_at!=='string'||!Number.isFinite(Date.parse(value.observed_at))||typeof value.has_more!=='boolean')throw new Error('Invalid export page.');
+ if(value.reset_required!==false||!Array.isArray(value.rows)||value.rows.length>100||value.rows.some(x=>!object(x))||!offsetTimestamp(value.observed_at)||typeof value.has_more!=='boolean')throw new Error('Invalid export page.');
  const next=value.next;
  if(value.has_more?(!Array.isArray(next)||!next.length||next.length>5||next.some(x=>typeof x!=='string'||!x.length||x.length>128)||!value.rows.length||equalCursor(next,state.cursor)):next!==null)throw new Error('Invalid export continuation.');
  return {snapshot:value.snapshot,rows:value.rows,next:next as string[]|null,observed_at:value.observed_at};
