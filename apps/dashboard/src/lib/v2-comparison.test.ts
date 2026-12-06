@@ -24,3 +24,31 @@ it('rejects impossible contributor counts and extrema on an empty gauge bucket',
  for(const patch of [{rx_count:2},{tx_count:2,tx_bytes:'0'},{count:0,mean:null,min:0,max:0}])expect(()=>parse({...snapshot,rows:[{...row,...patch}]})).toThrow();
  expect(parse({...snapshot,rows:[{...row,count:0,mean:null,min:null,max:null}]}).rows).toHaveLength(1);
 });
+
+
+it('rejects owner rollup timestamps whose impossible Gregorian day normalizes into a real aligned bucket',()=>{
+ const window={from:'2026-03-02T00:00:00.000Z',to:'2026-03-02T03:00:00.000Z'};
+ const aligned={...row,bucket:window.from,bucket_end:'2026-03-02T01:00:00.000Z'};
+ const coherent={...snapshot,...window,retention_floor:window.from,rows:[aligned]};
+ expect(comparisonSnapshot(coherent,'traffic','hour',window).rows).toHaveLength(1);
+ const invalid=[
+  {...coherent,retention_floor:'2026-02-30T00:00:00Z'},
+  {...coherent,from:'2026-02-30T00:00:00Z'},
+  {...coherent,to:'2026-02-30T03:00:00Z'},
+  {...coherent,rows:[{...aligned,bucket:'2026-02-30T00:00:00Z'}]},
+  {...coherent,rows:[{...aligned,bucket_end:'2026-02-30T01:00:00Z'}]},
+ ];
+ for(const value of invalid)expect(()=>comparisonSnapshot(value,'traffic','hour',window)).toThrow(/Comparison snapshot unavailable/);
+});
+
+it('accepts offset-bearing equivalent SQL bucket instants and exact uint64 values without silently rounding',()=>{
+ const window={from:'2026-03-02T00:00:00.000Z',to:'2026-03-02T03:00:00.000Z'};
+ const raw={...snapshot,from:'2026-03-02T01:00:00.000000+01:00',to:'2026-03-02T04:00:00.000000+01:00',
+  retention_floor:'2026-03-02T00:00:00.000000+00:00',range_truncated:false,rows:[
+   {...row,bucket:'2026-03-02T01:00:00.000000+01:00',bucket_end:'2026-03-02T02:00:00.000000+01:00'}
+  ]};
+ const observed=comparisonSnapshot(raw,'traffic','hour',window);
+ expect(observed.rows).toHaveLength(1);
+ expect(observed.rows[0].rx_bytes).toBe('18446744073709551615');
+ expect(observed.rows[0].bucket).toBe('2026-03-02T01:00:00.000000+01:00');
+});
