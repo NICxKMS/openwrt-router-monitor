@@ -143,3 +143,26 @@
 .analytics-usage-leading,.analytics-billing .product-usage-leading{display:grid;gap:8px;padding-block:4px 12px}
 .analytics-billing-controls{border-top:1px solid var(--border);border-bottom:0;padding-block:10px 0}
 .analytics-ledger-secondary{border-top:0;padding-top:0}
+
+/* Billing context is a deliberate secondary editor. The accepted result
+   retains its own visible scope; opening the editor does not read the catalog. */
+.analytics-context-editor{border-block-end:1px solid var(--border);padding:0 0 6px;margin:0;min-width:0}
+.analytics-context-editor>summary{font-size:.875rem;font-weight:600;cursor:pointer;min-height:36px;align-content:center}
+.analytics-context-editor .analytics-billing-controls{border:0;padding-block:8px 4px}
+.analytics-context-editor .analytics-ledger-secondary{margin-top:0;padding-block:0 8px}
+.analytics-selected-ledger{font-size:.875rem;overflow-wrap:anywhere}
+.analytics-period-context{margin:4px 0 6px}
+.analytics-period-context .analytics-range{border:0;padding:0}
+.analytics-billing .analytics-direction-split{margin:4px 0}
+.analytics-billing .analytics-direction-split>div{padding:8px 10px}
+.analytics-billing .billing-total{margin:4px 0;gap:3px}
+.analytics-coverage-brief{border:0;background:none;padding:4px 0;gap:2px}
+.analytics-exact{overflow-wrap:normal;word-break:normal;max-width:100%;overflow-x:auto}
+.analytics-daily .monitor-daily-rows{gap:0}
+.analytics-daily .monitor-daily-row{padding-block:5px}
+.analytics-daily .monitor-daily-tracks[data-skipped=true]{opacity:.5}
+@media(max-width:600px){
+ .analytics-context-editor>summary{min-height:44px}
+ .analytics-billing .analytics-direction-split>div{padding:6px 8px}
+ .analytics-daily .monitor-daily-row{min-height:44px}
+}

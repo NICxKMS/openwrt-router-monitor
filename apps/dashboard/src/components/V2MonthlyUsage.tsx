@@ -109,21 +109,21 @@ function initialMode(device:string):Mode{
 // Browse a single authenticated page at a time. A retained identity is not
 // a live interface name, and catalog status is not a connectivity claim.
 function ScopeCatalog({device,selected,choose,disabled,refresh}:{device:string;selected:TrafficScope;choose:(scope:TrafficScope)=>void;disabled:boolean;refresh:number}){
- const when=useDisplayTime(),[after,setAfter]=useState<string|null>(null),[reload,setReload]=useState(0);
+ const when=useDisplayTime(),[after,setAfter]=useState<string|null>(null),[reload,setReload]=useState(0),[filter,setFilter]=useState('');
  const q=useQuery(async signal=>{
   const params=new URLSearchParams({limit:'100'});if(after)params.set('after',after);
   const data=billingScopeCatalogSchema.parse(await ownerApi('/api/v2/devices/'+device+'/billing-scopes?'+params,undefined,'GET',signal));
   if(data.device_id!==device||after!==null&&data.scopes.some(row=>row.scope<=after))throw new Error('Unexpected billing catalog device or continuation');
   return {data,error:null};
  },[device,after],[reload,refresh]);
- const data=q.data,usable=q.isCurrent&&!q.refreshing&&!q.refreshError&&!q.error;
+ const data=q.data,filtered=data?.scopes.filter(row=>row.scope.toLowerCase().includes(filter.trim().toLowerCase()))??[],usable=q.isCurrent&&!q.refreshing&&!q.refreshError&&!q.error;
  return <section className="stack" aria-label="Retained uplink identities">
   <h3>Retained uplink identities</h3>
   <p className="small muted">Opaque accounting IDs, not interface names. The last reported topology can be stale; an inactive ID may still have valid history. Only one page of up to 100 identities is retained in this view.</p>
   <div role="group" aria-label="Uplink catalog navigation"><Button disabled={after===null||q.loading||q.refreshing} onClick={()=>setAfter(null)}>First identities</Button><Button disabled={!usable||!data?.next} onClick={()=>setAfter(data!.next)}>Next identities</Button><Button disabled={q.loading||q.refreshing} onClick={()=>setReload(v=>v+1)}>Refresh identities</Button></div>
   <QueryState {...q}>{data&&<>
    <p className="small muted">Catalog as of {when(data.observed_at)}. {data.reported_membership?'Topology reported '+when(data.reported_membership.effective_at):'Current-producer topology unknown.'}</p>
-   {!data.scopes.length?<p>No retained identities on this page.</p>:<div className="stack">{data.scopes.map(row=><div key={row.scope} className="monitor-ledger-row">
+   <label>Filter this loaded page <input type="search" value={filter} onChange={e=>setFilter(e.currentTarget.value)}/></label><p className="small muted">{filtered.length} of {data.scopes.length} identities on this page. Not a search of other pages.</p>{!filtered.length?<p>{data.scopes.length?'No matches on this page.':'No retained identities on this page.'}</p>:<div className="stack">{filtered.map(row=><div key={row.scope} className="monitor-ledger-row">
     <strong><code>{row.scope}</code></strong><p>{row.configured===true?'In last reported topology':row.configured===false?'Not in last reported topology (retained)':'Membership unknown'}</p>
     <p className="small muted">Calendar: day {row.start_day} · {row.timezone} · {row.policy_scope===row.scope?'Independent policy':'Inherited combined calendar'} · revision {row.policy_revision}. {row.quota_gb===null?'No independent quota':row.quota_gb+' GB quota'}</p>
     <Button disabled={!usable||disabled||selected===row.scope} onClick={()=>choose(row.scope)}>{selected===row.scope?'Selected ledger':'View ledger '+row.scope}</Button>
@@ -183,25 +183,27 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
    <Button type="button" disabled={saving} onClick={()=>setEdit(null)}>Cancel</Button>
   </form>;
  const scopeNote=<p className="small muted">Individual uplink totals can include valid intervals when combined measurements are incomplete. Uplinks inherit the combined billing calendar until configured separately. Combined quota is never applied to an individual uplink.</p>;
- const controls=<section className="analytics-billing-controls" aria-label="Billing period and ledger controls">
-  <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period">
-   <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
-   <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
-  </div>
-  <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN (complete intervals)</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>{scope}</option>}</select></label></div>
- </section>;
  const ledgerActions=<section className="analytics-ledger-secondary" aria-label="Additional ledger controls">
   <div className="analytics-ledger-actions"><Button aria-expanded={catalogOpen} disabled={saving||!!edit} onClick={()=>setCatalogOpen(v=>!v)}>{catalogOpen?'Hide retained uplink identities':'Browse retained uplink identities'}</Button>
   <details className="product-scope-help"><summary>How traffic scopes are counted</summary>{scopeNote}</details></div>
   <p className="small muted analytics-ledger-note">Uplink ledgers may overlap; never add them to the combined total.</p>
   {catalogOpen&&<ScopeCatalog device={deviceId} selected={scope} choose={chooseScope} disabled={saving||!!edit} refresh={refresh+manualRefreshBucket}/>}
  </section>;
+ const controls=<section className="analytics-billing-controls" aria-label="Billing period and ledger controls">
+  <div className="monitor-filter-grid monitor-usage-controls"><div role="group" aria-label="Usage period">
+   <Button aria-pressed={mode==='calendar_month'} disabled={saving||!!edit} onClick={()=>choose('calendar_month')}>Calendar month</Button>
+   <Button aria-pressed={mode==='billing_cycle'} disabled={saving||!!edit} onClick={()=>choose('billing_cycle')}>Billing cycle</Button>
+  </div>
+  <label>Traffic scope <select value={scope} disabled={saving||!!edit} onChange={e=>chooseScope(trafficScopeSchema.parse(e.target.value))}><option value="combined">Combined WAN</option><option value="wan">WAN uplink</option><option value="usbwan">USB WAN uplink</option>{uplinkScopeIdSchema.safeParse(scope).success&&<option value={scope}>Selected retained uplink</option>}</select></label></div>
+ {ledgerActions}
+ </section>;
+ const [contextOpen,setContextOpen]=useState(false);
  return <Card anchor="Billing cycle" title={initialDaily?'Daily internet usage':'Monthly internet usage'} className={"billing-card analytics-billing"+(periodDaily?" product-billing-card":"")}>
-  {initialDaily&&controls}
+  <details className="analytics-context-editor" open={contextOpen} onToggle={e=>setContextOpen(e.currentTarget.open)}><summary>Change period type or ledger</summary>{controls}</details>
   {incident&&<section className="notice" aria-label="Original incident billing context"><p>Original incident scope: <code>{incident.scope}</code> · Policy revision {incident.revision} · {incident.start} → {incident.end} (UTC). Showing retained usage only if the cycle matches; not a reconstruction of the alert's original evidence.</p><Button onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Open current billing period</Button></section>}
   <QueryState {...query}>
    {summary&&<>
-    <p className="small muted analytics-selected-ledger">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p>
+    <p className="analytics-selected-ledger">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p>
     <div className="analytics-period-context"><p className="monitor-billing-date analytics-range">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>
     <div className="analytics-toolbar" role="group" aria-label="Period navigation">
      <Button aria-label="Previous period" disabled={saving||!!edit} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous</Button>
@@ -218,8 +220,6 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
    </>}
   </QueryState>
-  {!initialDaily&&controls}
-  {ledgerActions}
   {periodDaily&&<>{editControl}{editor}</>}
   {!query.loading&&!query.error&&summary&&<>
     {initialDaily&&!periodDaily&&dailyPanel}
@@ -230,7 +230,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     <p className="small muted">Previous period: {summary.previous_start_date} → {summary.start_date} (end exclusive).</p>
     {summary.previous.wall_coverage&&<p className="small muted">Previous period unconfirmed wall time: download {reportedHours(summary.previous.wall_coverage.rx_unconfirmed_ms)}, upload {reportedHours(summary.previous.wall_coverage.tx_unconfirmed_ms)}.</p>}
     {!initialDaily&&dailyPanel}
-    <section className="monitor-band" aria-label="Measurement coverage"><h3>How complete is this measurement?</h3>{periodDaily?<details><summary>Measurement coverage and exact accounting</summary><UsageCoverage value={summary.current}/></details>:<UsageCoverage value={summary.current}/>}
+    <section className="monitor-band" aria-label="Measurement coverage"><h3>How complete is this measurement?</h3><details open={!periodDaily||undefined}><summary>Measurement coverage and exact accounting</summary><UsageCoverage value={summary.current}/></details>
     {(summary.current.unallocated_all_retained.rx_bytes!==null||summary.current.unallocated_all_retained.tx_bytes!==null)&&<p className="notice warn">Clock-uncertain bytes across all retained periods (not part of the selected total): download {exactDescription(summary.current.unallocated_all_retained.rx_bytes)}, upload {exactDescription(summary.current.unallocated_all_retained.tx_bytes)}. Reported interval duration excluded from calendar attribution: download {reportedHours(summary.current.unallocated_all_retained.rx_reported_interval_ms)}, upload {reportedHours(summary.current.unallocated_all_retained.tx_reported_interval_ms)}. These are retained totals, not a gap count for this period.</p>}
     <p className="small muted">{scope!==summary.policy_scope?'Inherited combined calendar. ':'Independent selected-scope calendar. '}Saved billing start: day {summary.billing_start_day}. Missing observations may understate usage. Historical navigation uses policy revision {summary.policy_revision}.</p>
     </section>

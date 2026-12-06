@@ -10,6 +10,7 @@ import {ownerApi} from '../lib/client';
 import {downloadV2Export} from '../lib/v2-export';
 vi.mock('../lib/v2-export',()=>({downloadV2Export:vi.fn()}));
 vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
+function openContext(){const el=screen.getByText('Change period type or ledger');if(!(el.parentElement as HTMLDetailsElement).open)fireEvent.click(el);}
 const device='00000000-0000-4000-8000-000000000001';
 const usage={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:'10000000',tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null}};
 const summary=(mode:string)=>({mode,start_date:mode==='calendar_month'?'2026-11-01':'2026-11-08',end_date:mode==='calendar_month'?'2026-12-01':'2026-12-08',start_at:mode==='calendar_month'?'2026-10-31T18:30:00Z':'2026-11-07T18:30:00Z',end_at:mode==='calendar_month'?'2026-11-30T18:30:00Z':'2026-12-07T18:30:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',current:usage,previous:usage});
@@ -24,7 +25,7 @@ describe('V2 monthly usage card',()=>{
   vi.mocked(ownerApi).mockImplementation(async(path)=>{const params=new URLSearchParams(path.split('?')[1]);const current=summary(params.get('mode')==='billing_cycle'?'billing_cycle':'calendar_month');return params.get('reference')==='2026-11-07T18:29:59.999Z'&&params.get('revision')==='1'?{...current,start_date:'2026-10-08',end_date:'2026-11-08',start_at:'2026-10-07T18:30:00Z',end_at:'2026-11-07T18:30:00Z',previous_start_date:'2026-09-08'}:current;});
   render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
   await screen.findByText(/2026-11-01 → 2026-12-01/);
-  fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
+  openContext();fireEvent.click(screen.getByRole('button',{name:'Billing cycle'}));
   await screen.findByText(/2026-11-08 → 2026-12-08/);
   expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
   fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
@@ -61,7 +62,7 @@ it('switches independent uplink ledgers without adding totals or applying combin
  localStorage.setItem('nicx-v2-usage:'+device,'billing_cycle');
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
  await screen.findByText(/ISP quota:/);
- fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await screen.findByText(/No exactly attributed observations for this uplink/);
  expect(screen.queryByText(/ISP quota:/)).toBeNull();
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan');
@@ -118,7 +119,7 @@ it('exports only the selected ledger and exact comparison values without another
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
  await screen.findByText(/2026-11-01 → 2026-12-01/);
- fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('scope=usbwan'));
  await waitFor(()=>expect((screen.getByRole('button',{name:'Export usage JSON'}) as HTMLButtonElement).disabled).toBe(false));
  const reads=vi.mocked(ownerApi).mock.calls.length;
@@ -148,7 +149,7 @@ it('edits only the selected uplink, clears old navigation on switching and shows
  await screen.findByText('ISP quota: 250 GB');
  fireEvent.click(screen.getByRole('button',{name:'Previous period'}));
  await waitFor(()=>expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).toContain('revision=1'));
- fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
+ openContext();fireEvent.change(screen.getByLabelText('Traffic scope'),{target:{value:'usbwan'}});
  await screen.findByText('ISP quota: 75 GB');
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('reference=');
  expect(vi.mocked(ownerApi).mock.calls.at(-1)?.[0]).not.toContain('revision=');
@@ -170,7 +171,7 @@ it('discovers arbitrary retained scopes lazily, pages without accumulating and p
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
  await screen.findByText(/2026-11-01 → 2026-12-01/);
  expect(vi.mocked(ownerApi).mock.calls.some(c=>c[0].includes('billing-scopes'))).toBe(false);
- fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
+ openContext();fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
  await screen.findByText(scopeA,{exact:true});
  expect(screen.getByText('Not in last reported topology (retained)')).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'View ledger '+scopeB}));
@@ -194,7 +195,7 @@ it('rejects a wrong-device catalog and an out-of-order continuation',async()=>{
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
  await screen.findByText(/2026-11-01 → 2026-12-01/);
- fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
+ openContext();fireEvent.click(screen.getByRole('button',{name:'Browse retained uplink identities'}));
  await screen.findByText('Unexpected billing catalog device or continuation');
  expect(screen.queryByRole('button',{name:'View ledger '+scopeA})).toBeNull();
  wrong=false;fireEvent.click(screen.getByRole('button',{name:'Refresh identities'}));
@@ -288,7 +289,7 @@ it('keeps product scope controls mounted during a ledger change and a failed rea
  });
  render(<V2MonthlyUsage deviceId={device} refreshBucket={0} periodDaily/>);
  await screen.findByText(/2026-11-01 → 2026-12-01/);
- const selector=screen.getByLabelText('Traffic scope');
+ openContext();const selector=screen.getByLabelText('Traffic scope');
  selector.focus();
  fireEvent.change(selector,{target:{value:'wan'}});
  await waitFor(()=>expect(release).toBeDefined());
@@ -327,12 +328,13 @@ it('compares unequal recorded totals with independent partial coverage and no ex
  expect((rows[1].querySelector('[data-direction="rx"]') as HTMLElement).style.width).toBe('16.66%');
  const nav=screen.getByRole('group',{name:'Period navigation'});
  expect(nav.compareDocumentPosition(compare)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ openContext();
  const primary=screen.getByRole('region',{name:'Billing period and ledger controls'});
  const secondary=screen.getByRole('region',{name:'Additional ledger controls'});
  const total=screen.getByText('Recorded total');
- expect(total.compareDocumentPosition(primary)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(primary.compareDocumentPosition(total)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(nav.compareDocumentPosition(total)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
- expect(total.compareDocumentPosition(secondary)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(primary.contains(secondary)).toBeTruthy();
  expect(within(secondary).getByRole('button',{name:'Browse retained uplink identities'})).toBeTruthy();
 
  expect(ownerApi).toHaveBeenCalledTimes(1);
