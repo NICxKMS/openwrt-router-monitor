@@ -444,3 +444,19 @@ it('distinguishes empty complete routing scope from unknown WireGuard interface 
  expect(screen.getByText('WireGuard: interface state not established.')).toBeTruthy();
  expect(screen.queryByText(/not installed/i)).toBeNull();
 });
+
+it('replaces empty CPU measurement tables with explicit unknown reasons and retains zero cumulative values',()=>{
+ render(<V2CollectorDetail stream="cpu" detail={{cpu:{cpu_pct:null,cores:{cpu0:null},modes:{},core_modes:{},scheduler:{ctxt:'0'},observed_cores:1,core_limit:16,window_s:null}}}/>);
+ expect(screen.getByText(/Sampling window: Not reported/)).toBeTruthy();
+ expect(screen.getByText(/Comparable interval not established/)).toBeTruthy();
+ expect(screen.getByText('Aggregate CPU time distribution (%): no rows reported.')).toBeTruthy();
+ expect(screen.getByText('Per-core CPU time modes (%): no rows reported.')).toBeTruthy();
+ expect(within(screen.getByRole('table',{name:'CPU scheduler counters (cumulative)'})).getByText('0')).toBeTruthy();
+});
+it('does not imply absence when the observed qdisc enumeration is incomplete and retains explicit unknown pressure families',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="sqm" detail={{qdiscs:[],qdisc_status:'observed',qdisc_incomplete:true,qdisc_uptime_s:1}}/>);
+ expect(screen.getByText('No supported shaper rows retained; queue enumeration incomplete.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="pressure" detail={{source_uptime_s:10,memory_activity:{uptime_s:10,window_s:null,vm:[],psi:[],zram:[],slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:null,free_kb:null}},softnet:{uptime_s:10,window_s:null,cores:[],softirq:[],invalid_rows:0,omitted_rows:0}}}/>);
+ for(const reason of ['Pressure stall measurements not reported.','Virtual memory activity counters not reported.','Compressed swap measurements not reported.','Network softirq interval counts not reported.'])expect(screen.getByText(reason)).toBeTruthy();
+ expect(screen.getByText(/Comparable network CPU interval not established/)).toBeTruthy();
+});
