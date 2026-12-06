@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {observationSchema} from '../../packages/shared/src/v2/wire';
 import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
 const rows=readFileSync(0,'utf8').trim().split('\n');
-assert.equal(rows.length,3);
+assert.equal(rows.length,4);
 for(const l of rows){
  const row=observationSchema.parse(JSON.parse(l));
  observationSchema.parse({...row,detail:sanitizeCollectorDetail(row.stream,row.detail)});
@@ -22,4 +22,10 @@ rounded.detail.service_resources.online_cores=3;
 rounded.detail.service_resources.rows[0].cpu_pct=16.667;
 rounded.detail.service_resources.rows[1].cpu_pct=16.667;
 assert(observationSchema.safeParse(rounded).success);
-console.log('PASS cgroup strict sanitized wire and rate/topology consistency');
+const partial=JSON.parse(rows[3]);
+assert.equal(partial.detail.service_resources.online_cores,0);
+assert(partial.detail.service_resources.rows.some(r=>r.memory_bytes===123456));
+for(const row of partial.detail.service_resources.rows){
+ assert.equal(row.cpu_pct,null);assert.equal(row.core_equivalent_pct,null);
+}
+console.log('PASS 4 cgroup observations, strict sanitized wire and incomplete CPU topology never fabricates service CPU share');

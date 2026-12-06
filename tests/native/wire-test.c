@@ -117,6 +117,10 @@ int main(void){
     meta.seq++;assert(nv_wire_conntrack(&meta,&offload,out,sizeof out,&len));emit(out,len);
     offload.offload.hardware=NV_ON;
     meta.seq++;assert(nv_wire_conntrack(&meta,&offload,out,sizeof out,&len));emit(out,len);
+    const char partial_core[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu1 malformed 2 3 4 5 6 7 8 9 10\n";
+    assert(nv_cpu_parse(partial_core,sizeof partial_core-1,20000,&now)&&now.incomplete);
+    assert(nv_cpu_measure(&old,&now,&m)&&!m.aggregate.valid&&m.cores[0].value.valid);
+    meta.seq++;assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }

@@ -58,5 +58,14 @@ int main(int argc,char **argv){
     old.row[0].ino++;
     assert(nv_wire_task_memory_cgroups(&meta,&m,&old,out,sizeof out,&n));puts(out);
     assert(nv_wire_task_memory_cgroups(&meta,&m,&old,out,900,&n));puts(out);
+    // A malformed individual core makes online topology incomplete. Never
+    // divide charged service CPU by the surviving subset count.
+    const char partial[]="cpu 1 0 0 1 0 0 0 0 0 0\ncpu0 1 0 0 1 0 0 0 0 0 0\ncpu1 bad 0 0 1 0 0 0 0 0 0\n";
+    int statfile=openat(proc,"stat",O_WRONLY|O_TRUNC|O_CLOEXEC);assert(statfile>=0);
+    assert(write(statfile,partial,sizeof partial-1)==(ssize_t)(sizeof partial-1)&&!close(statfile));
+    assert(nv_capture_cgroups(proc,cg,&m.roots,42,&m.cgroups));
+    assert(m.cgroups.cores==0&&m.cgroups.count>0&&nv_cgroups_ok(&m.cgroups));
+    m.memory.source_ms=m.cgroups.source_ms;meta.source_ms=m.memory.source_ms;meta.seq++;
+    assert(nv_wire_task_memory_cgroups(&meta,&m,&old,out,sizeof out,&n));puts(out);
     close(proc);close(cg);return 0;
 }

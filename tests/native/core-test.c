@@ -36,7 +36,27 @@ static void cpu(void){
     assert(now.scheduler_present[3]&&now.scheduler[3]==0&&now.scheduler_present[4]&&now.scheduler[4]==2);
     assert(nv_cpu_measure(&old,&now,&m)&&m.aggregate.valid&&m.cores[0].value.valid);
     assert(fabs(m.aggregate.busy-50.0)<1e-10);
-
+    // Malformed/duplicate cpuN rows quarantine that identity, but do not
+    // poison a separately valid aggregate row or surviving sibling cores.
+    const char lost_core[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu1 malformed 2 3 4 5 6 7 8 9 10\n";
+    assert(PARSE(nv_cpu_parse,lost_core,20000,&now)&&now.incomplete&&now.count==2);
+    // Matching row count is not proof of full topology: aggregate withheld.
+    assert(nv_cpu_measure(&old,&now,&m)&&m.interval_valid&&!m.aggregate.valid);
+    assert(m.reported_cores==1&&m.cores[0].id==0&&m.cores[0].value.valid);
+    const char duplicate_core[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu1 1 2 3 4 5 6 7 8 9 10\ncpu1 malformed 2 3 4 5 6 7 8 9 10\ncpu1 1 2 3 4 5 6 7 8 9 10\n";
+    assert(PARSE(nv_cpu_parse,duplicate_core,20000,&now)&&now.incomplete&&now.count==2);
+    assert(nv_cpu_measure(&old,&now,&m)&&!m.aggregate.valid&&m.cores[0].value.valid);
+    const char old_pair[]="cpu 9007199254740993 3 100 200 50 5 6 0 20 1\ncpu0 9007199254740993 3 100 200 50 5 6 0 20 1\ncpu1 9007199254740993 3 100 200 50 5 6 0 20 1\n";
+    const char sibling[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 malformed 2 3 4 5 6 7 8 9 10\ncpu1 9007199254741003 4 110 220 55 6 8 1 24 1\n";
+    struct nv_cpu_snapshot pair;
+    assert(PARSE(nv_cpu_parse,old_pair,10000,&pair));
+    assert(PARSE(nv_cpu_parse,sibling,20000,&now)&&now.incomplete&&now.count==2);
+    assert(nv_cpu_measure(&pair,&now,&m)&&m.interval_valid&&!m.aggregate.valid);
+    assert(m.reported_cores==1&&m.cores[0].id==1&&m.cores[0].value.valid);
+    const char bad_aggregate[]="cpu malformed 2 3 4 5 6 7 8 9 10\ncpu0 1 2 3 4 5 6 7 8 9 10\n";
+    assert(!PARSE(nv_cpu_parse,bad_aggregate,20000,&now));
+    const char orphan[]="cpu0 1 2 3 4 5 6 7 8 9 10\n";
+    assert(!PARSE(nv_cpu_parse,orphan,20000,&now));
 }
 static void memory(void){
     const char good[]="MemTotal: 444272 kB\nMemAvailable: 144192 kB\nMemFree: 0 kB\nSlab: 46240 kB\nHugePages_Total: 0\n";
