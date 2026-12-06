@@ -287,6 +287,13 @@ for(const width of sizes)for(const dark of [false,true]){
  await nav.getByRole('button',{name:'Connection'}).click();
  await page.getByText('Enrollment and credential recovery',{exact:true}).click();
  await shot('connection');
+ await page.evaluate(()=>window.scrollTo(0,0));
+ const headerClear=await page.evaluate(()=>{
+  const header=document.querySelector('body > header'),title=document.querySelector('.nicx-header h2');
+  return header&&title&&title.getBoundingClientRect().top>=header.getBoundingClientRect().bottom-1;
+ });
+ assert.ok(headerClear,tag+' native page title must clear host header at top');
+ if(evidence)await page.screenshot({path:path.join(evidence,tag+'-connection-viewport.png')});
  assert.equal(await page.getByRole('heading',{name:'Package-selected destination'}).count(),1);
  assert.equal(await page.getByRole('heading',{name:'Observed verification'}).count(),1);
  assert.equal(await page.locator('.nicx-connection-test .nicx-action p[role=status]').evaluate(el=>getComputedStyle(el).display!=='none'),true);
@@ -312,6 +319,10 @@ for(const width of sizes)for(const dark of [false,true]){
    await page.waitForFunction(()=>document.querySelectorAll('[data-tab="v2core"][data-tab-active="true"] .nicx-stream-heading').length===5&&document.querySelector('[data-name=v2_cpu_sample] input').value==='10');
    assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);
    assert.equal(await page.locator('.nicx-stream-heading').count(),17);
+   assert.equal(await page.locator('[data-tab="v2core"] .nicx-schedule-guide').count(),1);
+   assert.match(await page.locator('[data-tab="v2core"] .nicx-schedule-guide').innerText(),/Blank fields use compiled defaults.*Planned windows do not guarantee delivery/);
+   assert.match(await page.locator('[data-name=v2_cpu_sample] .cbi-value-description').innerText(),/Range: 5–300 s; default: 10 s/);
+   assert.match(await page.locator('[data-name=v2_cpu_points] .cbi-value-description').innerText(),/Range: 0–720; default: 0/);
    assert.equal(await cpu.inputValue(),'10');
    const points=page.locator('[data-name=v2_cpu_points] input');
    const summary=page.locator('[data-tab="v2core"] .nicx-stream-mode').first();
@@ -342,7 +353,26 @@ for(const width of sizes)for(const dark of [false,true]){
  await nav.getByRole('button',{name:'Accounting'}).click();
  assert.equal(await page.locator('#nicx-uplink-mapping').isVisible(),true);
  assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),false);
+ const navStates=await nav.locator('button').evaluateAll(elements=>elements.map(el=>({
+  label:el.textContent,current:el.getAttribute('aria-current'),border:getComputedStyle(el).borderBottomWidth,
+  marker:getComputedStyle(el,'::after').content,
+ })));
+ assert.equal(navStates.filter(x=>x.current==='page').length,1);
+ assert.equal(navStates.find(x=>x.current==='page').label,'Accounting');
+ assert.ok(navStates.every(x=>x.border==='0px'),tag+' host hover/focus must not draw a second current underline');
+ assert.equal(navStates.filter(x=>x.marker!=='none'&&x.marker!=='normal').length,1);
  await shot('accounting');
+ await nav.getByRole('button',{name:'Collection & privacy',exact:true}).focus();
+ await page.keyboard.press('Tab');
+ const focused=await page.evaluate(()=>{
+  const el=document.activeElement,style=getComputedStyle(el);
+  return {label:el.textContent,current:el.getAttribute('aria-current'),focusVisible:el.matches(':focus-visible'),outline:parseFloat(style.outlineWidth),marker:getComputedStyle(el,'::after').content};
+ });
+ assert.equal(focused.label,'Support');
+ assert.equal(focused.current,'false');
+ assert.ok(focused.focusVisible&&focused.outline>=2,tag+' keyboard focus must remain distinct');
+ assert.ok(focused.marker==='none'||focused.marker==='normal');
+ assert.equal(await nav.locator('[aria-current=page]').innerText(),'Accounting');
  await nav.getByRole('button',{name:'Support'}).click();
  await shot('support');
  assert.match(await page.locator('.nicx-support').innerText(),/Saved local snapshot consent[\s\S]*Disabled in saved settings/);
