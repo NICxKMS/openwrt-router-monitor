@@ -693,7 +693,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByLabel('History period').selectOption('window');
  await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  await page.getByLabel('Metric',{exact:true}).selectOption('traffic');
- await expect(page.getByText(/18446744073709551615 B/)).toBeVisible();
+ await expect(page.getByText('Rx 18446744073709551615 B · Tx 0 B',{exact:true})).toBeVisible();
+ await expect(page.getByRole('img',{name:'Historical Recorded download bytes · Full resolution scatter chart'})).toHaveAccessibleDescription(/Exact recorded range 18446744073709551615 to 18446744073709551615 B/);
  const beforeUpload=historyReads;
  await page.getByLabel('Chart metric').selectOption('secondary');
  await expect(page.getByRole('img',{name:'Historical Recorded upload bytes · Full resolution scatter chart'})).toHaveAccessibleDescription(/Exact recorded range 0 to 0 B/);
@@ -1138,7 +1139,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('heading',{name:'Export retained router data'})).toBeVisible();
  expect(exportReads).toBe(0);
  const retainedFile=page.waitForEvent('download');
- await page.getByRole('button',{name:'Start retained data export'}).click();
+ await page.getByRole('button',{name:'Download first export part'}).click();
  const records=(await readFile((await (await retainedFile).path())!,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
  expect(records[0]).toMatchObject({type:'manifest',device,part:1});
  expect(records.at(-1)).toMatchObject({type:'footer',complete:true,continuation:null});
