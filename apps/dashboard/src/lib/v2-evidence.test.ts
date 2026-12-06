@@ -2,11 +2,17 @@ import {describe,expect,it} from 'vitest';
 import {overviewSchema} from '@nicx/shared/v2/overview';
 import {availableMemory,evidenceCurrent,healthEvidence} from './v2-evidence';
 const at='2026-12-04T00:00:00Z';
-function fixture(){return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:at,last_active_receipt_at:at,summary:{connectivity:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,selective:{ipv4_reachable:true,ipv4_latency_ms:0},values:null},memory:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,values:{mem_total_kb:100,mem_available_kb:0}}}},cadence:{revision:1,streams:{connectivity:{sample_ms:30000,publish_ms:60000,points:0}}},maintenance:{status:'delayed',last_run_at:at,gap_started_at:null,gap_detected_at:null}});}
+function fixture(){return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:at,last_active_receipt_at:at,summary:{connectivity:{revision:'1',producer_key:'1',source_ms:1000,policy_revision:1,effective_at:at,status:1,clock_quality:2,selective:{ipv4_reachable:true,ipv4_latency_ms:0},values:null},memory:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,values:{mem_total_kb:100,mem_available_kb:0}}}},cadence:{revision:1,streams:{connectivity:{sample_ms:30000,publish_ms:60000,points:0}}},maintenance:{status:'delayed',last_run_at:at,gap_started_at:null,gap_detected_at:null}});}
 describe('product evidence states',()=>{
  it('keeps reachability, reporting and cloud independent',()=>{
   const o=fixture(),e=healthEvidence(o,true);
   expect(e.internet).toMatchObject({tone:'good',latency:0,fresh:true});
+  // Native positive cadence policy revision, not merely a successful probe,
+  // is necessary to call this current; missing provenance remains unknown.
+  o.live!.summary.connectivity.policy_revision=null;
+  expect(healthEvidence(o,true).internet).toMatchObject({tone:'neutral',fresh:false,policy:'unknown'});
+  o.live!.summary.connectivity.policy_revision=1;
+  expect(healthEvidence(o,true).internet).toMatchObject({tone:'good',fresh:true,policy:'enabled'});
   expect(e.reporting.tone).toBe('good');
   expect(e.maintenance.tone).toBe('attention');
   expect(healthEvidence(o,false).internet.tone).toBe('neutral');
