@@ -412,3 +412,35 @@ it('retains signed slab changes, exact PSI times and reported extended zram coun
  const io=within(screen.getByRole('table',{name:'Compressed swap page and I/O counters'}));
  expect(within(io.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['5','0','1','2','0','Not reported','Not reported','7']);
 });
+
+it('does not infer optional service package absence from false, missing or true service flags',()=>{
+ const base={source_uptime_s:10,services:{adguardhome:false,'cake-autorate':false,'https-dns-proxy':false},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'}};
+ const {rerender}=render(<V2CollectorDetail stream="services" detail={base} productMode/>);
+ for(const name of ['AdGuard Home','CAKE autorate','HTTPS DNS proxy'])expect(screen.getByText(name+': Service reported inactive; installation not established.')).toBeTruthy();
+ expect(screen.queryByText(/not installed/i)).toBeNull();
+ rerender(<V2CollectorDetail stream="services" detail={{...base,services:{adguardhome:true,'cake-autorate':true}}} productMode/>);
+ expect(screen.getByText('AdGuard Home: Service reported active; aggregate statistics not reported.')).toBeTruthy();
+ expect(screen.getByText('CAKE autorate: Service reported active; controller data not reported.')).toBeTruthy();
+ expect(screen.getByText('HTTPS DNS proxy: Service state not established.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="services" detail={{...base,services:{},adguard_stats:{status:'disabled'}}} productMode/>);
+ expect(screen.getByText('AdGuard Home statistics: Aggregate export disabled')).toBeTruthy();
+ expect(screen.queryByText(/not installed/i)).toBeNull();
+});
+it('explains an empty Wi-Fi list only to the degree supported by reported completeness',()=>{
+ const data={wifi:{available:true,radios:[],interfaces_complete:true},wifi_uptime_s:10};
+ const {rerender}=render(<V2CollectorDetail stream="wifi" detail={data} productMode/>);
+ expect(screen.getByText('No active wireless interfaces reported at capture.')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Wireless interfaces'})).toBeNull();
+ rerender(<V2CollectorDetail stream="wifi" detail={{...data,wifi:{available:true,radios:[]}}} productMode/>);
+ expect(screen.getByText('No wireless interfaces reported; enumeration completeness unknown.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="wifi" detail={{...data,wifi:{available:false,radios:[]}}} productMode/>);
+ expect(screen.getByText('Wi-Fi source unavailable.')).toBeTruthy();
+});
+it('distinguishes empty complete routing scope from unknown WireGuard interface state',()=>{
+ const data={routing_status:{status:'observed',total_interfaces:0,rows:[]},routing_status_uptime_s:10};
+ const {rerender}=render(<V2CollectorDetail stream="routing" detail={data}/>);
+ expect(screen.getByText('WireGuard: no interface reported in this snapshot.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="routing" detail={{...data,routing_status:{...data.routing_status,total_interfaces:2}}}/>);
+ expect(screen.getByText('WireGuard: interface state not established.')).toBeTruthy();
+ expect(screen.queryByText(/not installed/i)).toBeNull();
+});

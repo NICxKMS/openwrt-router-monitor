@@ -71,3 +71,8 @@ export function reportedQueue(o:Overview){
  const v=currentSelective(o,'agent_health');
  return {count:v?.queue_record_count??null,oldestMs:v?.queue_oldest_age_ms??null,allocatedKiB:v?.queue_allocated_kb??null,adaptive:v?.adaptive_active??null};
 }
+
+// The read model exposes effective_at, not necessarily a source capture time.
+export function observationTimeLabel(quality:number){
+ return quality===2?'Observation time (reported clock)':quality===1?'Estimated observation time':'Observation effective time (clock uncertain)';
+}
