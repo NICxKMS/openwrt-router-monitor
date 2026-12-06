@@ -25,7 +25,14 @@ async function auditTheme(page:Page,name:string){
  expect.soft(result.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),name+' accessibility').toEqual([]);
  expect.soft(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' horizontal overflow').toBe(true);
  const scope=await page.locator('.v2-workspace').count()?'.v2-workspace':'main';
- const tiny=await page.locator(['button:not(:disabled)','select:not(:disabled)','input:not(:disabled):not([type=hidden])','textarea:not(:disabled)','summary'].map(selector=>scope+' '+selector).join(',')).evaluateAll(els=>els.filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ const tiny=await page.locator(['button:not(:disabled)','select:not(:disabled)','input:not(:disabled):not([type=hidden])','textarea:not(:disabled)','summary'].map(selector=>scope+' '+selector).join(',')).evaluateAll(els=>els.filter(e=>{
+ // Closed native disclosures can retain nonzero layout rectangles in Chromium.
+ // Their body is not an interactive target; its summary still is.
+ for(let n=e.parentElement;n;n=n.parentElement){
+  if(n instanceof HTMLDetailsElement&&!n.open&&!n.querySelector(':scope > summary')?.contains(e))return false;
+ }
+ const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&(r.width<24||r.height<24);
+}).map(e=>({label:e.textContent,tag:e.tagName,width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
  expect.soft(tiny,name+' undersized targets').toEqual([]);
 }
 // Secondary workspace actions now live behind a native disclosure. Keep all
@@ -631,6 +638,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(chart).toHaveAccessibleDescription(/1 numeric observations.*table below/);
  await expect(page.getByRole('region',{name:'Selected chart observation'})).toContainText('25 %');
  const localReads=historyReads;
+ await page.getByText('Chart view controls',{exact:true}).click();
  const viewport=page.getByRole('group',{name:'Chart viewport'});
  await viewport.getByRole('button',{name:'Zoom in',exact:true}).click();
  await expect(viewport.getByRole('button',{name:'Zoom out',exact:true})).toBeEnabled();
@@ -740,7 +748,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Wi-Fi historical summaries with independent coverage');
  await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  await expect(page.getByLabel('Chart metric')).toHaveCount(0);
- await page.getByRole('button',{name:/^View observation detail:/}).click();
+ await page.getByRole('button',{name:/^View detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
  await expect(page.getByText('Client list incomplete: 1 of 2 stations reported individually.')).toBeVisible();
  const beforeRadio=historyReads;
@@ -753,7 +761,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(collectorA11y.violations).toEqual([]);
  await audit(page,'History with collector detail');
  await page.getByLabel('Metric',{exact:true}).selectOption('hardware');
- await page.getByRole('button',{name:/^View observation detail:/}).click();
+ await page.getByRole('button',{name:/^View detail:/}).click();
  await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
  await expect(page.getByRole('columnheader',{name:'CPU 7',exact:true})).toBeVisible();
  await expect(page.getByRole('table',{name:'Network interrupt interval counts'}).getByRole('row')).toHaveCount(25);
@@ -767,7 +775,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect.poll(()=>raw.evaluate(e=>e.scrollTop)).toBeGreaterThan(0);
  await audit(page,'Populated hardware history and raw detail');
  await page.getByLabel('Metric',{exact:true}).selectOption('sqm');
- await page.getByRole('button',{name:/^View observation detail:/}).click();
+ await page.getByRole('button',{name:/^View detail:/}).click();
  await expect(page.getByRole('table',{name:'Kernel queue disciplines'})).toBeVisible();
  await page.getByRole('checkbox',{name:'wan · cake · 1: · root'}).check();
  const beforeSelected=historyReads;
@@ -1249,6 +1257,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  if(await more.isVisible()){
   await more.focus();await page.keyboard.press('Enter');
   await expect(primary.getByRole('button',{name:'Activity',exact:true})).toBeVisible();
+  await auditTheme(page,'More navigation open (dark)');
   await primary.getByRole('button',{name:'Activity',exact:true}).focus();
   await page.keyboard.press('Escape');
   await expect(more).toBeFocused();

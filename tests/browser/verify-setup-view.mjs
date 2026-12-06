@@ -46,7 +46,7 @@ try{
    await summary.focus();await page.keyboard.press('Space');
    const closed=await summary.evaluate(e=>!e.parentElement.open);
    await page.screenshot({path:join(evidence,key+'.png')});
-   results.push({width,height,theme,forcedColors,actualTheme,open,closed,overflow,remote,axe:axe.violations.map(v=>v.id),signInFields:await page.getByLabel('Email address').count()});
+   results.push({width,height,theme,forcedColors,actualTheme,open,closed,overflow,remote,axe:axe.violations.map(v=>({id:v.id,nodes:v.nodes.map(n=>({target:n.target,summary:n.failureSummary}))})),signInFields:await page.getByLabel('Email address').count()});
   }finally{await context.close();}
  }
 }finally{if(browser)await browser.close();if(server.exitCode===null&&server.signalCode===null){server.kill();await once(server,'exit');}}
