@@ -11,12 +11,14 @@ const rateSort=(bytes:unknown,seconds:unknown)=>{
  const exact=exactBytes(bytes);
  return exact===null||typeof seconds!=='number'||formatMeasuredRate(exact,seconds)==='—'?null:Number(exact)*8/seconds;
 };
-const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):typeof v==='boolean'?v?'Yes':'No':String(v);
+const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?(!Number.isFinite(v)?'Not reported':v!==0&&Math.abs(v)<.01?(v<0?'>-0.01':'<0.01'):v.toLocaleString(undefined,{maximumFractionDigits:2})):typeof v==='boolean'?v?'Yes':'No':String(v);
 function binaryMemory(value:string|number){
- const n=BigInt(value),scale=n>=1048576n?1048576n:1024n;
+ const n=BigInt(value),units=['B','KiB','MiB','GiB','TiB','PiB','EiB'];
  if(n<1024n)return n.toString()+' B';
+ let scale=1024n,index=1;
+ while(index<units.length-1&&(n*100n+scale/2n)/scale>=102400n){scale*=1024n;index++;}
  const rounded=(n*100n+scale/2n)/scale;
- return (rounded/100n).toString()+'.'+String(rounded%100n).padStart(2,'0')+(scale===1048576n?' MiB':' KiB');
+ return (rounded/100n).toString()+'.'+String(rounded%100n).padStart(2,'0')+' '+units[index];
 }
 function RawText({detail}:{detail:unknown}){
  return <pre tabIndex={0} role="region" aria-label="Raw retained detail scroll area" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(detail,null,2)}</pre>;

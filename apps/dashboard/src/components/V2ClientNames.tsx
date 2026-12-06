@@ -16,6 +16,9 @@ export function useClientNames(device:string,refresh:number){
 export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:string;disabled:boolean;onSaved:()=>void}){
  const [draft,setDraft]=useState(name),[editing,setEditing]=useState(false),[expected,setExpected]=useState(name),[error,setError]=useState('');
  const action=useAction('v2-router-name:'+device),busy=action.pending;
+ const section=useRef<HTMLElement>(null),restore=useRef(false);
+ const [confirmed,setConfirmed]=useState<{device:string;name:string}|null>(null);
+ useEffect(()=>{if(editing)section.current?.querySelector<HTMLInputElement>('form input')?.focus();else if(restore.current&&!busy&&!disabled){restore.current=false;section.current?.querySelector<HTMLButtonElement>('button')?.focus();}},[editing,busy,disabled]);
  async function save(){
   if(busy||disabled||!draft.trim()||draft.trim()===expected||expected!==name)return;
   const outcome=await action.run({pending:'Saving router name…',success:'Router name confirmed.'},async({signal})=>{
@@ -24,18 +27,19 @@ export function V2RouterName({device,name,disabled,onSaved}:{device:string;name:
    if(reply.device_id!==device||reply.name!==draft.trim())throw new Error('Router name change was not confirmed.');
   });
   if(!outcome)return;
-  if(outcome.ok){setEditing(false);action.dismiss();}
+  if(outcome.ok){setConfirmed({device,name:draft.trim()});restore.current=true;setEditing(false);action.dismiss();}
   else setError('Router name change was not confirmed.');
   onSaved();
  }
- return <section aria-label="Router display name" className="stack">
-  <h3>Router display name</h3><p>{name}</p>
-  {!editing?<Button disabled={disabled} onClick={()=>{setDraft(name);setExpected(name);setError('');setEditing(true);}}>Rename router</Button>:
+ return <section ref={section} aria-label="Router display name" className="stack">
+  <h3>Router display name</h3><p>{name}</p><p className="small muted">Changes the display label only, not the router identity.</p>
+  {!editing?<Button disabled={disabled} onClick={()=>{setDraft(name);setExpected(name);setError('');setConfirmed(null);setEditing(true);}}>Rename router</Button>:
   <form className="stack" onSubmit={e=>{e.preventDefault();void save();}}>
    <label>Router name <Input required maxLength={128} disabled={busy||disabled} value={draft} onChange={e=>setDraft(e.target.value)}/></label>
-   {expected!==name&&<p role="status">The displayed name changed since editing began. Cancel and reopen to review the latest name.</p>}
-   <div role="group" aria-label="Router name actions"><Button type="submit" disabled={busy||disabled||!draft.trim()||draft.trim()===expected||expected!==name}>Save router name</Button><Button disabled={busy} onClick={()=>{setEditing(false);setError('');}}>Cancel rename</Button></div>
+   {expected!==name&&<p role="status">The latest inventory name differs from the name at edit start. Your draft remains unchanged. Cancel and reopen to review the latest name.</p>}
+   <div role="group" aria-label="Router name actions"><Button type="submit" disabled={busy||disabled||!draft.trim()||draft.trim()===expected||expected!==name}>Save router name</Button><Button disabled={busy} onClick={()=>{restore.current=true;setEditing(false);setError('');}}>Cancel rename</Button></div>
   </form>}
+  {confirmed?.device===device&&<p role="status">{name===confirmed.name?'Router name confirmed and shown in inventory.':'Router name change confirmed. Waiting for inventory to reflect the confirmed name.'}</p>}
   {error&&<p role="alert">{error} {action.state?.status==='error'?action.state.message:''}</p>}
  </section>;
 }
