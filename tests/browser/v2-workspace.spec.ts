@@ -638,7 +638,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(historyReads).toBe(beforeInspect);
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
  expect(deltaReads).toBeGreaterThan(0);
- await page.getByLabel('Resolution').selectOption('month');
+ await page.getByLabel('Resolution',{exact:true}).selectOption('month');
  await expect(page.getByText(/Mean 25/)).toBeVisible();
  await expect(page.getByText(/Interval-weighted CPU: 30/)).toBeVisible();
  const beforeMetric=historyReads;
@@ -667,7 +667,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/Automatically selected hourly/)).toBeVisible();
  await expect(page.getByText(/Mean 25/)).toBeVisible();
  const beforeInvalidRange=historyReads;
- await page.getByLabel('Resolution').selectOption('raw');
+ await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  await expect(page.getByText(/Choose a positive supported UTC range/)).toBeVisible();
  expect(historyReads).toBe(beforeInvalidRange);
  await page.getByLabel('History period').selectOption('custom');
@@ -684,14 +684,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect.poll(()=>historyReads).toBe(beforePastRefresh+1);
  const beforeDraftResolution=historyReads;
- await page.getByLabel('Resolution').selectOption('raw');
+ await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  expect(historyReads).toBe(beforeDraftResolution);
  await expect(page.getByText(/Loaded resolution: Hourly/)).toBeVisible();
  await page.getByRole('button',{name:'Apply range',exact:true}).click();
  await expect(page.getByText(/Selected full resolution/)).toBeVisible();
  await expect(page.getByText(/cpu pct: 25/)).toBeVisible();
  await page.getByLabel('History period').selectOption('window');
- await page.getByLabel('Resolution').selectOption('raw');
+ await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  await page.getByLabel('Metric',{exact:true}).selectOption('traffic');
  await expect(page.getByText(/18446744073709551615 B/)).toBeVisible();
  const beforeUpload=historyReads;
@@ -707,7 +707,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(historyReads).toBe(beforeUpload);
  await audit(page,'History upload and exact export');
  await page.getByLabel('Metric',{exact:true}).selectOption('wifi');
- await page.getByLabel('Resolution').selectOption('hour');
+ await page.getByLabel('Resolution',{exact:true}).selectOption('hour');
  await expect(page.getByRole('img',{name:'Historical Weakest reported radio mean signal · Hourly scatter chart'})).toHaveAccessibleDescription(/Plot range -70 to -70 dBm.*1 numeric observations/);
  await expect(page.getByText(/2 \/ 3 accepted observations with numeric value/)).toBeVisible();
  await expect(page.getByText(/1 \/ 3 accepted observations with numeric value/)).toBeVisible();
@@ -717,7 +717,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('img',{name:'Historical Highest reported channel busy interval · Hourly scatter chart'})).toHaveAccessibleDescription(/Plot range 0 to 0 %.*1 numeric observations/);
  expect(historyReads).toBe(richReads);
  await audit(page,'Wi-Fi historical summaries with independent coverage');
- await page.getByLabel('Resolution').selectOption('raw');
+ await page.getByLabel('Resolution',{exact:true}).selectOption('raw');
  await expect(page.getByLabel('Chart metric')).toHaveCount(0);
  await page.getByRole('button',{name:/^View observation detail:/}).click();
  await expect(page.getByRole('table',{name:'Wireless interfaces'})).toBeVisible();
