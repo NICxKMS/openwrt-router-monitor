@@ -64,9 +64,13 @@ async function run(){
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:98}));
   await page.getByText(/Last captured queue: 15 records · Oldest record at capture: 98 ms/).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:0,queue_oldest_age_ms:null}));
-  await page.getByText(/Last captured queue: 0 records · Oldest record at capture: Unknown/).waitFor();
+  await page.getByText(/Last captured queue: No pending records · Oldest record at capture: Not applicable/).waitFor();
+  assert.equal(await pending.locator('dd').innerText(),'No pending records');
+  assert.equal(await oldest.locator('dd').innerText(),'Not applicable');
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:0,queue_oldest_age_ms:99}));
-  await page.getByText(/Last captured queue: 0 records · Oldest record at capture: Unknown/).waitFor();
+  await page.getByText(/Last captured queue: No pending records · Oldest record at capture: Not applicable/).waitFor();
+  assert.equal(await pending.locator('dd').innerText(),'No pending records');
+  assert.equal(await oldest.locator('dd').innerText(),'Not applicable');
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:129,queue_oldest_age_ms:98}));
   await page.getByText(/Last captured queue: Unknown · Oldest record at capture: Unknown/).waitFor();
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:995001}));
@@ -74,6 +78,21 @@ async function run(){
   await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_record_count:15,queue_oldest_age_ms:98,router_uptime_s:1100}));
   await page.getByText(/Last captured queue: 15 records · Oldest record at capture: 98 ms/).waitFor();
   await page.getByText(/Retained or stale status; not live/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_bytes:1,queue_limit_bytes:1048576}));
+  await page.getByText(/Less than 0.1% of spool allocation/).waitFor();
+  assert.equal(await page.locator('.nicx-allocation-readout dd').innerText(),'1 B / 1048576 B');
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_bytes:1048575,queue_limit_bytes:1048576}));
+  await page.getByText(/Less than 100% of spool allocation/).waitFor();
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,queue_bytes:1048577,queue_limit_bytes:1048576}));
+  await page.getByText(/More than 100% of spool allocation/).waitFor();
+  assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).evaluate(el=>el.value),100);
+  await page.evaluate(()=>window.panel.update({...window.statusFixture,last_error:'credentials_rejected',emergency_protection:true,adaptive_sampling:true,clock_synced:false}));
+  await page.getByRole('heading',{name:'Credential attention required'}).waitFor();
+  const independent=page.locator('.nicx-independent-readouts');
+  assert.match(await independent.locator('.nicx-status-cell').filter({hasText:'Emergency protection'}).innerText(),/Reported active/);
+  assert.match(await independent.locator('.nicx-status-cell').filter({hasText:'Adaptive collection reduction'}).innerText(),/Reported active/);
+  assert.match(await independent.locator('.nicx-status-cell').filter({hasText:'Reported clock state'}).innerText(),/Unverified/);
+  assert.match(await independent.locator('.nicx-status-cell').filter({hasText:'Last acknowledged upload'}).innerText(),/20 s ago/);
   await page.evaluate(()=>window.panel.update(window.statusFixture));
 
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
