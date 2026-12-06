@@ -1,4 +1,4 @@
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
@@ -17,6 +17,15 @@ afterEach(()=>{vi.unstubAllEnvs();rmSync(directory,{recursive:true,force:true});
 describe('isolated browser build configuration',()=>{
  it('preserves missing configuration for the runtime setup view',()=>{
   expect(loadDashboardEnv('production',directory).VITE_SUPABASE_ANON_KEY).toBe('');
+ });
+ it('loads distinct development and production mode metadata from an isolated directory',()=>{
+  vi.stubEnv('VITE_MONITOR_CHANNEL',undefined);
+  writeFileSync(join(directory,'.env.development'),'VITE_MONITOR_CHANNEL=alpha\n');
+  writeFileSync(join(directory,'.env.production'),'VITE_MONITOR_CHANNEL=stable\n');
+  expect(loadDashboardEnv('development',directory).VITE_MONITOR_CHANNEL).toBe('alpha');
+  expect(loadDashboardEnv('production',directory).VITE_MONITOR_CHANNEL).toBe('stable');
+  vi.stubEnv('VITE_MONITOR_CHANNEL','beta');
+  expect(loadDashboardEnv('production',directory).VITE_MONITOR_CHANNEL).toBe('beta');
  });
  it('accepts synthetic public configuration and explicit channel',()=>{
   vi.stubEnv('VITE_SUPABASE_URL','https://fixture.supabase.co');
