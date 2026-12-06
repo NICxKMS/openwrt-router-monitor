@@ -166,9 +166,44 @@ it('notifies the workspace when an enrollment request settles without a pending 
  expect(registrations.at(-1)).toBeNull();
 });
 
+it.each([
+ ['null result',null],
+ ['bare retirement flag',{permanently_retired:true}],
+ ['wrong scalar daily counter',{daily_used:'0'}],
+ ['inconsistent daily limit',{daily_limit:65}],
+ ['wrong storage state',{storage_status:'unknown'}],
+ ['missing time',{next_day_at:undefined}],
+ ['bad civil date',{next_day_at:'2026-02-30T18:00:00Z'}],
+ ['wrong revoked type',{revoked:'true'}],
+ ['fake successor UUID',{successor_id:'not-a-uuid'}],
+ ['fake predecessor UUID',{predecessor_id:'not-a-uuid'}],
+ ['invalid retired flag',{permanently_retired:false}],
+ ['unexpected field',{secret:'not expected'}],
+] as const)('rejects unverified registration capacity HTTP200 %s without locking the router',async(_label,override)=>{
+ const status={daily_used:1,daily_limit:64,lifetime_used:3,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',revoked:false};
+ ownerApi.mockResolvedValueOnce(override===null?null:_label==='bare retirement flag'?override:{...status,...override});
+ mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ expect((await screen.findByRole('alert')).textContent).toContain('Registration capacity response was not verified');
+ expect(screen.queryByText('New registration capacity (snapshot)')).toBeNull();
+ expect(screen.getByRole('button',{name:'Rotate device token'}).hasAttribute('disabled')).toBe(false);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+ expect(ownerApi).toHaveBeenLastCalledWith('/api/v2/devices/'+id+'/registration-status',undefined,'GET');
+});
+
+it('retirement lock engages only after a fully validated owner registration response',async()=>{
+ ownerApi.mockResolvedValueOnce({daily_used:2,daily_limit:64,lifetime_used:7,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',revoked:false,successor_id:'10000000-0000-4000-8000-000000000002'});
+ mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ await screen.findByText('New registration capacity (snapshot)');
+ expect(screen.getByText(/This device is permanently retired. Linked successor/)).toBeTruthy();
+ expect(screen.getByRole('button',{name:'Rotate device token'}).hasAttribute('disabled')).toBe(true);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
 it('notifies the workspace when successor creation settles before a revision is obtained',async()=>{
  let reject!:(error:Error)=>void;
- ownerApi.mockResolvedValueOnce({daily_used:1,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,storage_status:'available',next_day_at:'2026-12-06T00:00:00Z'})
+ ownerApi.mockResolvedValueOnce({daily_used:1,daily_limit:64,lifetime_used:32768,lifetime_limit:32768,storage_status:'available',revoked:false,next_day_at:'2026-12-06T00:00:00Z'})
   .mockReturnValueOnce(new Promise((_,fail)=>{reject=fail;}));
  const {check,registrations}=mount();
  fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));

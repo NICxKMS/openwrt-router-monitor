@@ -13,25 +13,48 @@ const V2DeviceErase=lazy(()=>import('./V2DeviceErase'));
 // The dashboard deliberately has no direct Zod dependency. Require the exact
 // server-issued shape before displaying a one-use secret; no partial receipt
 // can prove the token or its expiry was issued correctly.
-function confirmedEnrollment(value:unknown):{token:string;expires_at:string}|null{
- if(!value||typeof value!=='object'||Array.isArray(value))return null;
- const v=value as Record<string,unknown>;
- if(Object.keys(v).length!==2||typeof v.token!=='string'||!/^nxe_[a-f0-9]{64}$/.test(v.token)||typeof v.expires_at!=='string')return null;
- const match=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(v.expires_at);
+function isoOffsetInstant(value:unknown):number|null{
+ if(typeof value!=='string')return null;
+ const match=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
  if(!match)return null;
- const instant=Date.parse(v.expires_at);
+ const instant=Date.parse(value);
  if(!Number.isFinite(instant))return null;
  const offset=match[7]==='Z'?0:(match[8]==='+'?1:-1)*(Number(match[9])*60+Number(match[10]));
  if(!Number.isFinite(offset)||Math.abs(offset)>1439)return null;
  const local=new Date(instant+offset*60000).toISOString();
  const expectedLocal=match[1]+'-'+match[2]+'-'+match[3]+'T'+match[4]+':'+match[5]+':'+match[6];
- if(local.slice(0,19)!==expectedLocal)return null;
+ return local.slice(0,19)===expectedLocal?instant:null;
+}
+function confirmedEnrollment(value:unknown):{token:string;expires_at:string}|null{
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const v=value as Record<string,unknown>;
+ if(Object.keys(v).length!==2||typeof v.token!=='string'||!/^nxe_[a-f0-9]{64}$/.test(v.token)||typeof v.expires_at!=='string')return null;
+ const instant=isoOffsetInstant(v.expires_at);
+ if(instant===null)return null;
  // Browser time is not authoritative, but already-past local expiry is not
  // proof of a usable code. Fail closed and point to possible clock skew.
  if(instant<=Date.now())return null;
  return {token:v.token,expires_at:v.expires_at};
 }
 type RegistrationStatus={daily_used:number;daily_limit:number;lifetime_used:number;lifetime_limit:number;next_day_at:string;storage_status:'available'|'unavailable'|'hard_limit';revoked:boolean;predecessor_id?:string|null;successor_id?:string|null;permanently_retired?:true};
+// Registration status drives a one-way retirement lock. Never infer that
+// state from arbitrary HTTP200 JSON or coerce unknown capacity to zero.
+function confirmedRegistrationStatus(value:unknown):RegistrationStatus|null{
+ if(!value||typeof value!=='object'||Array.isArray(value))return null;
+ const v=value as Record<string,unknown>;
+ const required=['daily_used','daily_limit','lifetime_used','lifetime_limit','next_day_at','storage_status','revoked'];
+ const optional=['predecessor_id','successor_id','permanently_retired'];
+ if(!required.every(k=>Object.hasOwn(v,k))||Object.keys(v).some(k=>!required.includes(k)&&!optional.includes(k)))return null;
+ const validCount=(x:unknown,max:number)=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=max;
+ if(!validCount(v.daily_used,64)||v.daily_limit!==64||!validCount(v.lifetime_used,32768)||v.lifetime_limit!==32768)return null;
+ if(isoOffsetInstant(v.next_day_at)===null||!['available','unavailable','hard_limit'].includes(String(v.storage_status))||typeof v.revoked!=='boolean')return null;
+ const validId=(id:unknown)=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
+ for(const key of ['predecessor_id','successor_id']){
+  if(Object.hasOwn(v,key)&&v[key]!==null&&!validId(v[key]))return null;
+ }
+ if(Object.hasOwn(v,'permanently_retired')&&v.permanently_retired!==true)return null;
+ return v as RegistrationStatus;
+}
 type SuccessorAttempt={revision:string;id:string;token:string;hash:string};
 export type LeaveState={inFlight:boolean;reason:string};
 export type RegisterLeaveCheck=(check:()=>LeaveState|null)=>()=>void;
@@ -82,7 +105,12 @@ function RegistrationCapacity({id,onRefresh,onLock,onRetired,locked,disabled,onI
  const [result,setResult]=useState<RegistrationStatus|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  async function read(){
   setBusy(true);setError('');setResult(null);
-  try{const status=await ownerApi('/api/v2/devices/'+id+'/registration-status',undefined,'GET') as RegistrationStatus;setResult(status);if(status.successor_id||status.permanently_retired)onRetired();}
+  try{
+   const status=confirmedRegistrationStatus(await ownerApi('/api/v2/devices/'+id+'/registration-status',undefined,'GET'));
+   if(!status)throw new Error('Registration capacity response was not verified. No device retirement was inferred; retry the status read.');
+   setResult(status);
+   if(status.successor_id||status.permanently_retired)onRetired();
+  }
   catch(e){setError(actionError(e));}finally{setBusy(false);}
  }
  return <div className="stack"><Button disabled={busy||locked||disabled} onClick={()=>void read()}>{busy?'Checking registration capacity…':'Check registration capacity'}</Button>
