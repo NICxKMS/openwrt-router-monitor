@@ -91,6 +91,66 @@ class LocalBetaCandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Local Alpha"):
             candidate.expected_packages("v2.0.0-alpha.2")
 
+    def test_private_update_candidate_pair_requires_explicit_mode_and_separate_test_trust(self):
+        tag = "v2.1.0-alpha.1"
+        for name in self.packages:
+            (self.directory / name).unlink()
+        self.packages = candidate.expected_packages(tag, private_update=True)
+        for name in self.packages:
+            self.assertIn("2.1.0_alpha1-r1", name)
+            (self.directory / name).write_bytes(b"synthetic minor update APK")
+        self.make_bundle(bundle.local_private_update_metadata(self.commit, tag))
+        path = self.directory / candidate.PRIVATE_UPDATE_BUNDLE
+        (self.directory / candidate.BUNDLE).rename(path)
+        self.manifest()
+        apk, key = self.root / "apk", self.root / "test.pem"
+        verify = lambda: candidate.verify(self.directory, self.commit, tag, apk, key, private_update=True)
+        with patch.object(candidate, "require_digest") as pinned, patch.object(candidate, "verify_test_pair") as check:
+            result = verify()
+            self.assertEqual(result["release_tag"], tag)
+            self.assertIn("no upgrade compatibility", result["scope"])
+            self.assertEqual(result["trust"], "local-test-key-only")
+            pinned.assert_called_once_with(apk, candidate.APK_BINARY_SHA256, candidate.MAX_BINARY)
+            check.assert_called_once()
+            check.reset_mock()
+            pinned.reset_mock()
+            native = next(name for name in self.packages if name.startswith("nicx-telemetry-"))
+            wrong = self.directory / native.replace("2.1.0_alpha1", "2.0.0_alpha2")
+            (self.directory / native).rename(wrong)
+            self.manifest()
+            with self.assertRaisesRegex(ValueError, "Unexpected or missing"):
+                verify()
+            wrong.rename(self.directory / native)
+            self.manifest()
+            check.assert_not_called()
+            with self.assertRaises(ValueError):
+                self.verify(tag)
+            pinned.side_effect = ValueError("wrong pinned APK tool")
+            with self.assertRaisesRegex(ValueError, "wrong pinned APK tool"):
+                verify()
+            check.assert_not_called()
+            pinned.side_effect = None
+            (self.directory / "SIGNING_KEY_SHA256").write_text(candidate.FIRMWARE_DER_SHA256 + "\n")
+            self.manifest()
+            with self.assertRaisesRegex(ValueError, "separate test key"):
+                verify()
+            check.assert_not_called()
+            (self.directory / "SIGNING_KEY_SHA256").write_text("a"*64 + "\n")
+            self.manifest()
+            build = self.apk_build_fixture()
+            output = self.root / "private-assembled"
+            result = candidate.assemble(output, build, path, self.commit, tag, apk, key, private_update=True)
+            self.assertEqual(result["release_tag"], tag)
+            self.assertTrue((output / candidate.PRIVATE_UPDATE_BUNDLE).is_file())
+            self.assertFalse((output / candidate.BUNDLE).exists())
+            self.assertEqual(candidate.digest(output / path.name), candidate.digest(path))
+            check.reset_mock()
+            (build / "SOURCE_COMMIT").write_text("b"*40 + "\n")
+            with self.assertRaisesRegex(ValueError, "Original APK build source"):
+                candidate.assemble(self.root / "bad", build, path, self.commit, tag, apk, key, private_update=True)
+            self.assertFalse((self.root / "bad").exists())
+            check.assert_not_called()
+
     def test_tampering_missing_extra_and_symlink_rejected_before_apk(self):
         with patch.object(candidate, "verify_test_pair") as check:
             path = self.directory / next(iter(self.packages))

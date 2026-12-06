@@ -27,6 +27,11 @@ def verify_local_alpha_source(commit, tag):
     return _verify_exact_source(commit)
 
 
+def verify_local_private_update_source(commit, tag):
+    ReleaseVersion.parse(tag).require_local_private_update_candidate()
+    return _verify_exact_source(commit)
+
+
 def _verify_exact_source(commit):
     def git(*args):
         return subprocess.check_output(["git", "--no-replace-objects", *args],

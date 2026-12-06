@@ -22,17 +22,21 @@ from release_version import ReleaseVersion
 from apk_identity import (NATIVE_STATIC, NATIVE_BINARIES, LUCI_STATIC,
                           check_payload, verify_apk_pair as verify_test_pair)
 from schema_identity import ROOT, require_schema_identity, schema_identity
+from release_trust import FIRMWARE_DER_SHA256, APK_BINARY_SHA256, MAX_BINARY, require_digest
 
 MAX_ARTIFACT = 96 * 1024 * 1024
 BUNDLE = "monitor-candidate.tar.gz"
+PRIVATE_UPDATE_BUNDLE = "monitor-private-update-candidate.tar.gz"
 SCHEMA = "SCHEMA_IDENTITY.json"
 SMALL = {"SOURCE_COMMIT": 80, "SIGNING_KEY_SHA256": 80,
          SCHEMA: 4096, "SHA256SUMS": 8192}
 
 
-def expected_packages(tag):
+def expected_packages(tag, *, private_update=False):
     version = ReleaseVersion.parse(tag)
-    if version.channel == "alpha":
+    if private_update:
+        version.require_local_private_update_candidate()
+    elif version.channel == "alpha":
         version.require_local_alpha_release()
     elif version.series != "2.0" or version.channel != "beta":
         raise ValueError("Expected a local V2.0 Beta candidate or initial Alpha")
@@ -94,9 +98,10 @@ def read_manifest(directory, names):
     return manifest
 
 
-def verify(directory, commit, tag, apk, test_key):
-    packages = expected_packages(tag)
-    names = set(packages) | {BUNDLE, SCHEMA, "SOURCE_COMMIT", "SIGNING_KEY_SHA256"}
+def verify(directory, commit, tag, apk, test_key, *, private_update=False):
+    packages = expected_packages(tag, private_update=private_update)
+    bundle_name = PRIVATE_UPDATE_BUNDLE if private_update else BUNDLE
+    names = set(packages) | {bundle_name, SCHEMA, "SOURCE_COMMIT", "SIGNING_KEY_SHA256"}
     manifest = read_manifest(directory, names)
     directory = directory.resolve(strict=True)
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or (directory / "SOURCE_COMMIT").read_text() != commit + "\n":
@@ -104,19 +109,24 @@ def verify(directory, commit, tag, apk, test_key):
     fingerprint = (directory / "SIGNING_KEY_SHA256").read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
         raise ValueError("Invalid local candidate signing fingerprint")
+    if private_update and fingerprint == FIRMWARE_DER_SHA256:
+        raise ValueError("Private update candidate requires a separate test key")
     schema = require_schema_identity(
         json.loads((directory / SCHEMA).read_text(), object_pairs_hook=unique_object), commit)
     # Reuse the bounded, inspection-only archive validation. No extraction,
     # no release unpacker or deployment config is invoked.
     result = json.loads(subprocess.check_output(
         [sys.executable, "-B", str(ROOT / "scripts/monitor-bundle.py"),
-         "inspect-local-alpha" if ReleaseVersion.parse(tag).channel == "alpha" else "inspect-local-beta",
-         str(directory / BUNDLE), "--source-commit",
+         ("inspect-local-private-update" if private_update else
+          "inspect-local-alpha" if ReleaseVersion.parse(tag).channel == "alpha" else "inspect-local-beta"),
+         str(directory / bundle_name), "--source-commit",
          commit, "--release-tag", tag], cwd=ROOT, stderr=subprocess.PIPE,
         timeout=60))
-    if (result.get("bundle_sha256") != manifest[BUNDLE]
+    if (result.get("bundle_sha256") != manifest[bundle_name]
             or result.get("metadata", {}).get("schema_sha256") != schema["schema_sha256"]):
         raise ValueError("Local candidate bundle or schema mismatch")
+    if private_update:
+        require_digest(apk, APK_BINARY_SHA256, MAX_BINARY)
     verify_test_pair(directory, packages, apk, test_key, fingerprint, commit)
     # Recheck exact artifacts after local external verification; callers must
     # also hold the agreed freeze and preserve independent build provenance.
@@ -125,17 +135,19 @@ def verify(directory, commit, tag, apk, test_key):
     return {"source_commit": commit, "release_tag": tag,
             "schema_sha256": schema["schema_sha256"], "files": manifest,
             "signing_fingerprint": fingerprint, "trust": "local-test-key-only",
-            "scope": "offline artifact identity only; no release or deployment readiness"}
+            "scope": ("offline artifact identity only; no upgrade compatibility or deployment readiness"
+                      if private_update else "offline artifact identity only; no release or deployment readiness")}
 
 
-def assemble(destination, package_directory, bundle, commit, tag, apk, test_key):
+def assemble(destination, package_directory, bundle, commit, tag, apk, test_key, *, private_update=False):
     """Assemble an existing test-key package pair and matching candidate bundle.
 
     The input directory is exactly the output of build-monitor-apks.sh.
     Keep the original APK hashes rather than bless changed input bytes.
     No build, signing, network access or publication occurs here.
     """
-    packages = expected_packages(tag)
+    packages = expected_packages(tag, private_update=private_update)
+    bundle_name = PRIVATE_UPDATE_BUNDLE if private_update else BUNDLE
     # build-monitor-apks.sh records only the two APKs in SHA256SUMS;
     # the source and public fingerprint are separate bounded metadata.
     if package_directory.is_symlink() or not package_directory.is_dir():
@@ -164,7 +176,7 @@ def assemble(destination, package_directory, bundle, commit, tag, apk, test_key)
         raise ValueError("Original APK build source mismatch")
     identity = schema_identity(commit)
     regular(bundle, MAX_ARTIFACT)
-    if bundle.name != BUNDLE:
+    if bundle.name != bundle_name:
         raise ValueError("Expected candidate-only web bundle name")
     bundle_hash = digest(bundle)
     # Require a new, private directory outside the checkout; do not mutate
@@ -180,18 +192,18 @@ def assemble(destination, package_directory, bundle, commit, tag, apk, test_key)
             target = destination / name
             shutil.copyfile(package_directory / name, target)
             target.chmod(0o600)
-        shutil.copyfile(bundle, destination / BUNDLE)
-        (destination / BUNDLE).chmod(0o600)
+        shutil.copyfile(bundle, destination / bundle_name)
+        (destination / bundle_name).chmod(0o600)
         (destination / SCHEMA).write_text(json.dumps(identity, indent=2, sort_keys=True) + "\n")
         (destination / SCHEMA).chmod(0o600)
         if any(digest(destination / name) != checksum for name, checksum in original.items()) or digest(
-                destination / BUNDLE) != bundle_hash:
+                destination / bundle_name) != bundle_hash:
             raise ValueError("Local build input changed during assembly")
-        manifest = {name: digest(destination / name) for name in names | {BUNDLE, SCHEMA}}
+        manifest = {name: digest(destination / name) for name in names | {bundle_name, SCHEMA}}
         (destination / "SHA256SUMS").write_text("".join(
             f"{manifest[name]}  {name}\n" for name in sorted(manifest)))
         (destination / "SHA256SUMS").chmod(0o600)
-        return verify(destination, commit, tag, apk, test_key)
+        return verify(destination, commit, tag, apk, test_key, private_update=private_update)
     except BaseException:
         # Only this invocation's exclusively created private directory.
         shutil.rmtree(destination)
@@ -205,6 +217,7 @@ def main():
     parser.add_argument("--release-tag", required=True)
     parser.add_argument("--apk-bin", type=Path, required=True)
     parser.add_argument("--test-monitor-key", type=Path, required=True)
+    parser.add_argument("--private-update", action="store_true", help="Explicit local private-update candidate mode; no upgrade eligibility")
     parser.add_argument("--assemble-from", type=Path, help="Original local APK build directory")
     parser.add_argument("--candidate-bundle", type=Path, help="Existing candidate-only web bundle")
     args = parser.parse_args()
@@ -213,10 +226,10 @@ def main():
     try:
         if args.assemble_from is None:
             result = verify(args.directory, args.source_commit, args.release_tag,
-                            args.apk_bin, args.test_monitor_key)
+                            args.apk_bin, args.test_monitor_key, private_update=args.private_update)
         else:
             result = assemble(args.directory, args.assemble_from, args.candidate_bundle,
-                              args.source_commit, args.release_tag, args.apk_bin, args.test_monitor_key)
+                              args.source_commit, args.release_tag, args.apk_bin, args.test_monitor_key, private_update=args.private_update)
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, subprocess.SubprocessError):
         print("Local Alpha/Beta artifact inspection failed; check exact inputs and test signature", file=sys.stderr)

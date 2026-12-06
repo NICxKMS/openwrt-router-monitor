@@ -158,6 +158,23 @@ class ReleaseVersionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ReleaseVersion.parse(tag)
 
+    def test_private_update_candidate_identity_never_grants_live_compatibility(self):
+        for tag in ("v2.0.0-alpha.2", "v2.0.0-alpha.3", "v2.1.0-alpha.1"):
+            ReleaseVersion.parse(tag).require_local_private_update_candidate()
+        for tag in ("v2.0.0-alpha.1", "v2.1.0-alpha.2", "v2.1.1-alpha.1",
+                    "v2.2.0-alpha.1", "v2.1.0-beta.1", "v2.1.0", "v3.0.0-alpha.1"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                ReleaseVersion.parse(tag).require_local_private_update_candidate()
+        version = ReleaseVersion.parse("v2.1.0-alpha.1")
+        self.assertEqual(version.apk_version, "2.1.0_alpha1-r1")
+        self.assertEqual(version.environment, "beta")
+        for gate in (version.require_local_alpha_release,
+                     version.require_private_alpha_update, version.require_official_release):
+            with self.assertRaises(ValueError):
+                gate()
+        for installed in ("2.0.0_alpha2-r1", "2.0.0_beta1-r1", "2.1.0-r1"):
+            self.assertFalse(version.compatible_with_apk(installed))
+
     def test_recipe_pair_is_bound_to_the_same_version(self):
         root = Path(__file__).resolve().parents[2]
         native = (root / "openwrt/nicx-telemetry/Makefile").read_text()
