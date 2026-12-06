@@ -22,11 +22,11 @@
 .nicx-monitor h4 { font-size: 1rem; margin: 0 0 .4rem; }
 .nicx-monitor p { overflow-wrap: anywhere; }
 .nicx-monitor .nicx-muted { font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
-.nicx-monitor .nicx-header { padding: .5rem 0 1rem; }
+.nicx-monitor .nicx-header { padding: .35rem 0 .65rem; }
 .nicx-monitor .nicx-header p { margin: 0; }
-.nicx-monitor .nicx-nav { display: flex; flex-wrap: wrap; gap: 0; border-block: 1px solid var(--nicx-line); margin: 0 0 1.5rem; }
+.nicx-monitor .nicx-nav { display: flex; flex-wrap: wrap; gap: .2rem; border-bottom: 1px solid var(--nicx-line); margin: 0 0 .75rem; }
 .nicx-monitor .nicx-nav button {
-    flex: 1 1 7rem; min-height: 44px; min-width: 0; border: 0; border-radius: 0;
+    flex: 0 1 auto; min-height: 44px; min-width: 0; border: 0; border-bottom: 3px solid transparent; border-radius: 0;
     background: transparent; color: inherit; box-shadow: none; padding: .6rem .75rem;
     font-weight: 550; white-space: normal; word-break: normal; overflow-wrap: break-word;
 }
@@ -110,7 +110,7 @@
 .nicx-monitor .nicx-native-table thead { background: var(--nicx-soft); }
 .nicx-monitor .nicx-native-table tbody tr:hover { background: var(--nicx-soft); }
 .nicx-monitor .nicx-native-table th[scope=row] { white-space: nowrap; }
-.nicx-monitor .nicx-schedule-preview { padding: 1rem; border: 1px solid var(--nicx-line); border-radius: var(--nicx-radius); }
+.nicx-monitor .nicx-schedule-preview { padding: .75rem 0; border-block-start: 1px solid var(--nicx-line); }
 .nicx-monitor .nicx-preset-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
 .nicx-monitor .nicx-preset-controls label { display: grid; gap: .35rem; margin: 0; min-width: 0; }
 .nicx-monitor .nicx-preset-controls select { min-height: 44px; max-width: 100%; }
@@ -125,14 +125,16 @@
 .nicx-monitor .nicx-settings .cbi-tabmenu > li { height: auto; max-width: 100%; margin: 0; }
 .nicx-monitor .nicx-settings .cbi-tabmenu > li > a { display: flex; align-items: center; min-height: 44px; white-space: normal; line-height: 1.3; }
 .nicx-monitor .nicx-settings [data-tab^="v2"][data-tab-active="true"] { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .5rem 1rem; }
-.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value { min-width: 0; display: flex; flex-direction: column; align-items: stretch; margin: 0; padding: .6rem 0; border-bottom: 1px solid var(--nicx-line); }
-.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value > .cbi-value-title { flex: 0 0 auto; text-align: start; padding: 0; min-height: 2.6em; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value { min-width: 0; display: flex; flex-direction: column; align-items: stretch; margin: 0; padding: .45rem 0; }
+.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value > .cbi-value-title { flex: 0 0 auto; text-align: start; padding: 0; min-height: 0; overflow-wrap: anywhere; }
 .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value > .cbi-value-field { flex: 1 1 auto; margin: 0; min-width: 0; }
-.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value input:not([type=checkbox]):not([type=radio]) { width: 100%; min-height: 36px; }
+.nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value input:not([type=checkbox]):not([type=radio]) { width: 100%; max-width: 12rem; min-height: 44px; }
+.nicx-monitor .nicx-stream-heading { grid-column: 1/-1; border-top: 1px solid var(--nicx-line); padding-top: .6rem; margin: .45rem 0 0; text-transform: capitalize; }
+.nicx-monitor .nicx-stream-mode { grid-column: 1/-1; font-size: .875rem; font-weight: 400; text-transform: none; margin: .2rem 0 0; }
+.nicx-monitor .nicx-draft-context { margin: .4rem 0 .75rem; font-size: .875rem; }
 @media (max-width: 650px) {
     .nicx-monitor .nicx-settings [data-tab^="v2"][data-tab-active="true"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
-    .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value:nth-child(4n) { border-bottom: 2px solid var(--nicx-line); }
-    .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value:nth-child(4n-1) { border-bottom: 2px solid var(--nicx-line); }
+
 }
 .nicx-monitor .nicx-settings .cbi-value-field, .nicx-monitor .nicx-settings .cbi-value-description { min-width: 0; overflow-wrap: anywhere; }
 .nicx-monitor .nicx-settings input:not([type=checkbox]):not([type=radio]), .nicx-monitor .nicx-settings select { max-width: 100%; }
@@ -141,8 +143,7 @@
 .nicx-modal-fields label { display: grid; gap: .35rem; min-width: 0; }
 .nicx-modal-fields input { width: 100%; max-width: 100%; }
 @media (max-width: 650px) {
-    .nicx-monitor .nicx-nav { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
-    .nicx-monitor .nicx-nav button { padding-inline: .15rem; font-size: .8rem; }
+    .nicx-monitor .nicx-nav button { padding-inline: .65rem; font-size: .9375rem; }
     .nicx-monitor .nicx-status-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); }
     .nicx-monitor .nicx-allocation-readout, .nicx-monitor .nicx-independent-readouts { grid-template-columns: minmax(0,1fr); }
     .nicx-monitor .nicx-primary-readouts dd { font-size: 1.08rem; }
@@ -152,7 +153,7 @@
     .nicx-monitor .nicx-toolbar .cbi-button, .nicx-monitor .nicx-action-grid .cbi-button { width: 100%; }
     .nicx-monitor .nicx-recovery-group .nicx-action-grid, .nicx-monitor .nicx-setup-paths { grid-template-columns: minmax(0,1fr); }
     .nicx-monitor .nicx-preset-controls { display: grid; grid-template-columns: minmax(0,1fr); }
-    .nicx-monitor .nicx-schedule-preview { padding: .75rem; }
+
 }
 @media (forced-colors: active) {
     .nicx-monitor .nicx-nav [aria-current=page] { outline: 2px solid Highlight; outline-offset: -2px; }
@@ -177,6 +178,5 @@
 
 /* Give longer labels room on narrow phones; preserve whole-word wrapping. */
 @media (max-width: 350px) {
-    .nicx-monitor .nicx-nav { grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr) minmax(0,1.2fr) minmax(0,.8fr); }
     .nicx-monitor .nicx-preset-controls .nicx-action-grid { grid-template-columns: minmax(0,1fr); }
 }

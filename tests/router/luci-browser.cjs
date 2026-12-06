@@ -49,8 +49,8 @@ async function main(){
       buttons[key]=E('button',{type:'button',click:()=>select(key)},label);
       return E('li',{},buttons[key]);
      }))]);
-     const select=key=>this.tabs.forEach(([id])=>{panes[id].hidden=id!==key;buttons[id].setAttribute('aria-current',id===key?'page':'false');});
-     for(const [key,label] of this.tabs)panes[key]=E('section',{'aria-label':label},this.options.filter(o=>o.tab===key).map(o=>{
+     const select=key=>this.tabs.forEach(([id])=>{panes[id].hidden=id!==key;panes[id].setAttribute('data-tab-active',id===key?'true':'false');buttons[id].setAttribute('aria-current',id===key?'page':'false');if(id===key)panes[id].dispatchEvent(new CustomEvent('cbi-tab-active'));});
+     for(const [key,label] of this.tabs)panes[key]=E('section',{'aria-label':label,'data-tab':key},this.options.filter(o=>o.tab===key).map(o=>{
       o.input.readOnly=!!o.readonly;
       if(!Object.hasOwn(saved,o.key)&&o.default!==undefined){o.input.value=o.default;saved[o.key]=o.default;}
       return E('label',{'class':'fixture-option'},[o.label,o.input,o.description?E('small',{},o.description):null]);
@@ -85,7 +85,10 @@ async function main(){
   const nav=page.getByRole('navigation',{name:'Monitoring sections'});
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
   assert.equal(await page.evaluate(()=>Boolean(document.querySelector('.nicx-status-actions').compareDocumentPosition(document.querySelector('.nicx-section-heading'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
+  assert.equal(await page.getByRole('button',{name:'Test connection',exact:true}).isVisible(),false);
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'Test connection',exact:true}).isVisible(),true);
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
   assert.equal(await page.getByText('20 s ago',{exact:true}).count(),1);
   assert.equal(await page.getByRole('progressbar',{name:'Allocated spool as share of limit'}).evaluate(el=>el.value),1.5625);
   assert.match(await page.locator('.nicx-buffer').innerText(),/1\.6% of spool allocation/);
@@ -111,9 +114,10 @@ async function main(){
 
   await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
   await capture('collection');
+  const formNav=page.getByRole('navigation',{name:'Fixture form sections'});
+  await formNav.getByRole('button',{name:'Core schedules'}).click();
   await page.getByRole('button',{name:'Schedule presets & workload estimate'}).click();
   assert.equal(await page.evaluate(()=>document.activeElement.textContent),'V2 schedule estimate');
-  const formNav=page.getByRole('navigation',{name:'Fixture form sections'});
   if(evidence){
    for(const name of ['Collection','Core schedules','Network schedules','System schedules','Privacy & diagnostics','Reachability','Service statistics']){
     await formNav.getByRole('button',{name,exact:true}).click();
@@ -130,11 +134,14 @@ async function main(){
   const pointInput=page.getByRole('textbox',{name:'cpu — points per window (0 = interval)',exact:true});
   const originalPoints=await pointInput.inputValue();
   await pointInput.fill('999');
+  await page.getByText('Estimate outdated: draft schedule fields changed. Preview again.',{exact:true}).waitFor();
   await preview.click();
   await page.getByText('Correct invalid schedules: cpu',{exact:true}).waitFor();
+  await page.getByText('No current draft estimate.',{exact:true}).waitFor();
   await page.getByRole('textbox',{name:'cpu — points per window (0 = interval)',exact:true}).fill('5');
   await preview.click();
   await page.getByText(/Stored configuration:/).waitFor();
+  await page.getByText('Estimate matches these draft schedule fields; not an applied policy.',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await pointInput.fill(originalPoints);
   await page.getByRole('textbox',{name:'cpu — sample seconds',exact:true}).fill('20');
@@ -164,13 +171,14 @@ async function main(){
   await page.getByRole('button',{name:'Restart telemetry',exact:true}).click();
   await page.getByText(/Restart completed. The status above will confirm/).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='restart').length),1);
-  await nav.getByRole('button',{name:'Status',exact:true}).click();
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
   await page.evaluate(()=>{window.fixture.testOffline=true;});
   await page.getByRole('button',{name:'Test connection',exact:true}).click();
   await page.getByText(/did not confirm/i).waitFor();
   await page.evaluate(()=>{window.fixture.testOffline=false;});
   await page.getByRole('button',{name:'Test connection',exact:true}).click();
   await page.getByText(/Connection verified: HTTPS and device authentication succeeded/).waitFor();
+  await nav.getByRole('button',{name:'Status',exact:true}).click();
   await page.evaluate(()=>{window.fixture.status=null;});
   await page.getByRole('button',{name:'Refresh status'}).click();
   await page.getByRole('heading',{name:'Status refresh failed'}).waitFor();
@@ -194,6 +202,7 @@ async function main(){
   await page.evaluate(async()=>{window.fixture.status=null;window.fixture.readOnly=true;await window.fixture.render();});
   await page.getByRole('heading',{name:'Status unavailable'}).waitFor();
   await capture('readonly');
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'Test connection'}).isDisabled(),true);
   await page.getByRole('navigation',{name:'Monitoring sections'}).getByRole('button',{name:'Collection & privacy',exact:true}).click();
   await formNav.getByRole('button',{name:'Core schedules'}).click();
@@ -266,14 +275,19 @@ for(const width of sizes)for(const dark of [false,true]){
  await nav.getByRole('button',{name:'Collection & privacy'}).click();
  await shot('settings');
  if(width===320){
+  await page.locator('.cbi-tabmenu').getByText('Core schedules',{exact:true}).click();
   assert.equal(await page.locator('.nicx-preset-controls .nicx-action-grid').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length),1,'Preset buttons must stack at 320px');
  }
  for(const label of ['Collection','Core schedules','Network schedules','System schedules','Privacy & diagnostics','Reachability','Service statistics']){
   await page.locator('.cbi-tabmenu').getByText(label,{exact:true}).click();
   await shot('settings-'+label.toLowerCase().replace(/[^a-z]+/g,'-'));
-  if(label==='Core schedules'){const cpu=page.locator('[data-name=v2_cpu_sample] input'); assert.equal(await cpu.isEnabled(),true);await cpu.fill('20'); await page.locator('.cbi-tabmenu').getByText('Network schedules',{exact:true}).click();await page.locator('.cbi-tabmenu').getByText('Core schedules',{exact:true}).click();assert.equal(await cpu.inputValue(),'20');await cpu.fill('10');}
-  if(label==='Privacy & diagnostics'){const log=page.locator('[data-name=logs_enabled] input');assert.equal(await log.isEnabled(),true);assert.equal(await log.isChecked(),false);assert.equal(await page.locator('[data-name=log_severity]').isVisible(),false);await log.check();assert.equal(await page.locator('[data-name=log_severity]').isVisible(),true);await log.uncheck();}
+  if(label==='Core schedules'){assert.equal(await page.locator('[data-tab="v2core"][data-tab-active="true"] .nicx-stream-heading').count(),5);assert.equal(await page.locator('[data-tab^="v2"][data-tab-active="true"] .nicx-stream-heading').count(),5);assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);const cpu=page.locator('[data-name=v2_cpu_sample] input'); assert.equal(await cpu.isEnabled(),true);await cpu.fill('20'); await page.locator('.cbi-tabmenu').getByText('Network schedules',{exact:true}).click();await page.locator('.cbi-tabmenu').getByText('Core schedules',{exact:true}).click();assert.equal(await cpu.inputValue(),'20');await cpu.fill('10');}
+  if(label==='Privacy & diagnostics'){assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),false);assert.equal(await page.locator('#nicx-uplink-mapping').isVisible(),false);const log=page.locator('[data-name=logs_enabled] input');assert.equal(await log.isEnabled(),true);assert.equal(await log.isChecked(),false);assert.equal(await page.locator('[data-name=log_severity]').isVisible(),false);await log.check();assert.equal(await page.locator('[data-name=log_severity]').isVisible(),true);await log.uncheck();}
  }
+ await nav.getByRole('button',{name:'Accounting'}).click();
+ assert.equal(await page.locator('#nicx-uplink-mapping').isVisible(),true);
+ assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),false);
+ await shot('accounting');
  await nav.getByRole('button',{name:'Support'}).click();
  await shot('support');
  assert.deepEqual(errors,[]);assert.deepEqual(rejected,[]);

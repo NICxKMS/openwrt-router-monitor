@@ -351,7 +351,7 @@ async function main(){
   }
   assert.equal(await oldConfigCalls(),preflightCount);
   await page.getByText(/Disable telemetry in Collection & privacy and Save & Apply before initial binding/).first().waitFor();
-  await nav.getByRole('button',{name:'Status',exact:true}).click();
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
   const testCount=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length);
   await page.getByRole('button',{name:'Test connection',exact:true}).click();
   await page.getByText(/Disable telemetry in Collection & privacy and Save & Apply before initial binding/).first().waitFor();
@@ -390,6 +390,7 @@ async function main(){
   assert.equal(await page.getByRole('link',{name:'Open monitoring dashboard'}).getAttribute('href'),'https://beta.router.nicx.me');
   const beforeSwitch=await oldConfigCalls();
   const beforeSwitchTest=await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length);
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
   await page.getByRole('button',{name:'Test connection',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.fixture.calls.filter(x=>x==='test').length),beforeSwitchTest);
   assert.equal(await oldConfigCalls(),beforeSwitch);
@@ -433,6 +434,7 @@ async function main(){
 
   await page.evaluate(async()=>{window.fixture.freshBind=false;window.fixture.saved.protocol_version='2';window.fixture.saved.enabled='0';window.fixture.saved.uplink_scopes_enabled='0';await window.fixture.render();});
   await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();
+  await nav.getByRole('button',{name:'Accounting',exact:true}).click();
   const mode=page.getByLabel('Uplink accounting mode'), add=page.getByRole('button',{name:'Add uplink identity'});
   const row=i=>page.getByLabel('Logical interface for uplink '+i,{exact:true});
   const ids=()=>page.locator('section').filter({has:page.getByRole('heading',{name:'Uplink identity mapping'})}).locator('code').allTextContents();
@@ -489,7 +491,7 @@ async function main(){
   await page.evaluate(()=>{window.fixture.rejectSave=true;});
   assert.match(await save(),/save failure/);assert.equal(await mode.isDisabled(),true);
   await page.evaluate(async()=>{window.fixture.rejectSave=false;window.fixture.readOnly=true;await window.fixture.render();});
-  await nav.getByRole('button',{name:'Collection & privacy',exact:true}).click();assert.equal(await mode.isDisabled(),true);
+  await nav.getByRole('button',{name:'Accounting',exact:true}).click();assert.equal(await mode.isDisabled(),true);
   assert.deepEqual(errors,[]);
   console.log(name+': immutable uplink mapping draft, grammar/duplicate reject, parse failure, explicit replacement, rename, reset, dormant default, empty set, ambiguous save and read-only PASS');
   console.log(name+': keyboard preset, preservation, undo, failed preflight, provisional warning, scope-conflict recovery/rotation/bind/enroll, explicit successor/recovery, offline consent, axe, read-only/stale config and reflow PASS');
