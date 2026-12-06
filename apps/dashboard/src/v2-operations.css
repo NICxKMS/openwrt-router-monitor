@@ -244,3 +244,12 @@
 @media(pointer:coarse){
  .v2-workspace .ops-health-action,.v2-workspace .ops-metric-band > header .button,.v2-workspace .product-vital-head .product-icon-link{min-height:44px}
 }
+.v2-workspace .ops-task-context {border-block-start:1px solid var(--border);padding-block:12px;display:grid;gap:6px}
+.v2-workspace .ops-task-context h2 {font-size:1.125rem;margin:0}
+.v2-workspace .ops-detail-provenance {font-size:.875rem;line-height:1.4;border-block-end:1px solid var(--border);padding-block-end:8px;margin:0}
+.v2-workspace .product-event > p,.v2-workspace .product-event > .button {grid-column:1/-1}
+.v2-workspace .product-event > .button {justify-self:start;min-height:44px}
+.v2-workspace .ops-package-table {min-width:0;overflow-x:auto}
+.v2-workspace .ops-package-table table {width:100%}
+.v2-workspace .ops-package-table caption {text-align:start}
+.v2-workspace .ops-package-table :is(th,td) {overflow-wrap:normal;word-break:normal;min-width:12ch}

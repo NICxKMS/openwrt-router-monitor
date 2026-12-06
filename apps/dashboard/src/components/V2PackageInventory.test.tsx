@@ -9,20 +9,21 @@ it('shows exact installed names and versions with local case-insensitive search 
  render(<V2PackageInventory snapshot={packageInventorySnapshot.parse(complete)}/>);
  const rows=()=>within(screen.getByRole('table',{name:'Reported installed package names and versions'})).getAllByRole('row').slice(1);
  expect(rows().map(x=>x.textContent)).toEqual(['apk-tools3.0.1-r1','busybox1:1.37.0-r2']);
- fireEvent.change(screen.getByLabelText('Sort installed packages'),{target:{value:'version_asc'}});
+ fireEvent.change(screen.getByLabelText('Sort reported packages'),{target:{value:'version_asc'}});
  expect(rows()[0].textContent).toContain('busybox');
- fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'BUSYBOX'}});
+ fireEvent.change(screen.getByLabelText('Search reported names or versions'),{target:{value:'BUSYBOX'}});
  expect(rows()).toHaveLength(1);expect(screen.getByText('2 reported of 2 installed packages.')).toBeTruthy();
- fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'no-match'}});
+ fireEvent.change(screen.getByLabelText('Search reported names or versions'),{target:{value:'no-match'}});
  expect(screen.getByText('No matching reported packages.')).toBeTruthy();
  fireEvent.click(screen.getByRole('button',{name:'Clear package search'}));
  expect(rows()).toHaveLength(2);
+ expect(document.activeElement).toBe(screen.getByLabelText('Search reported names or versions'));
 });
 it('preserves partial known counts and never interprets local filter matches as total inventory',()=>{
  render(<V2PackageInventory snapshot={{...complete,status:'observed_partial',rows:[complete.rows[1]],total_rows:3}}/>);
  expect(screen.getByText('1 reported of 3 installed packages.')).toBeTruthy();
  expect(screen.getByText(/2 installed packages were not reported/)).toBeTruthy();
- fireEvent.change(screen.getByLabelText('Search installed packages'),{target:{value:'apk'}});
+ fireEvent.change(screen.getByLabelText('Search reported names or versions'),{target:{value:'apk'}});
  expect(screen.getByText(/Search covers reported rows only/)).toBeTruthy();
  expect(screen.getByText('No matching reported packages.')).toBeTruthy();
 });

@@ -71,7 +71,7 @@ function overviewZone(o:Overview){
 function RouterZoneSeed({id,refresh,onRouterZone}:{id:string;refresh:number;onRouterZone:RouterZoneSink}){
  const q=useQuery<Overview>(signal=>readOwnerOverview(id,signal),[id],[refresh]);
  useLayoutEffect(()=>{if(q.data){const {revision,zone}=overviewZone(q.data);onRouterZone(id,revision,zone);}},[q.data,id,onRouterZone]);
- return q.error?<p className="small muted" role="status">Router timezone could not be read. Using the fallback timezone. <Button onClick={q.retry}>Retry router timezone</Button></p>:q.loading?<p className="small muted" role="status">Reading the selected router's reported timezone…</p>:null;
+ return q.error?<p className="small muted" role="status">Router timezone could not be read. Using the fallback timezone. <Button disabled={q.retrying} onClick={q.retry}>{q.retrying?"Retrying router timezone…":"Retry router timezone"}</Button></p>:q.loading?<p className="small muted" role="status">Reading the selected router's reported timezone…</p>:null;
 }
 function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHistory,onSelectedHistory,initialFilter}:{id:string;refresh:number;paused:boolean;onRouterZone:RouterZoneSink;initialDetail?:string;initialFilter?:ExplorerChoice;onUsage:()=>void;onHistory:(stream:string)=>void;onSelectedHistory:SelectionOpen}){
  const when=useDisplayTime();
@@ -108,7 +108,7 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
  // Same-boot producer changes can retain a structural revision; fence both.
  const structureScope=l?l.active_producer_key+':'+l.structure_revision:'';
  useLayoutEffect(()=>{if(overview)onRouterZone(id,structureScope,zone);},[id,!!overview,structureScope,zone,onRouterZone]);
- return <Card className="monitor-overview" title={reporting?"Reporting evidence":"Router live state"} action={<Button onClick={onUsage}>View internet usage</Button>} description={reporting?"Inspect receipt freshness, cloud maintenance, local buffer evidence and collector quality. These are independent signals.":"Check your internet connection, router resources and the health of monitoring. Measurements update independently."}>
+ return <Card className="monitor-overview" anchor={reporting?"reporting-evidence":"router-live-state"} title={reporting?"Reporting evidence":"Router live state"} action={<Button onClick={onUsage}>View internet usage</Button>} description={reporting?"Inspect receipt freshness, cloud maintenance, local buffer evidence and collector quality. These are independent signals.":"Check your internet connection, router resources and the health of monitoring. Measurements update independently."}>
   {paused&&<p className="notice">Auto-refresh paused. Displayed freshness is relative to the last server snapshot, not the current time.</p>}
   {q.error&&<p className="notice warn">Cloud read unavailable. Current router receipt and observation state cannot be established.</p>}
   <QueryState {...q}>{overview&&<>
@@ -163,9 +163,9 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
 }
 const domainViews={
  Network:[{id:'internet',label:'Internet & traffic',streams:['connectivity','traffic']},{id:'wifi',label:'Wi-Fi',streams:['wifi']},{id:'sqm',label:'Traffic management',streams:['sqm','cake_tins','services']},{id:'interfaces',label:'Interfaces & services',streams:['routing','conntrack','services']}],
- System:[{id:'resources',label:'Resources',streams:['cpu','memory','pressure','temperature']},{id:'tasks',label:'Tasks & services',streams:['process_memory','process_cpu','services']},{id:'kernel',label:'Kernel & hardware',streams:['hardware','pressure','filesystem']},{id:'firmware',label:'Firmware & packages',streams:['hardware','filesystem']}]
+ System:[{id:'resources',label:'Resources',streams:['cpu','memory','pressure','temperature']},{id:'tasks',label:'Tasks & services',streams:['process_memory','process_cpu','services']},{id:'kernel',label:'Kernel & hardware',streams:['hardware','cpu','pressure','temperature','filesystem']},{id:'firmware',label:'Firmware & packages',streams:['hardware','filesystem']}]
 } as const;
-function ProductCurrent({id,intent,refresh,manual,paused,onRouterZone,go,onSelectedHistory}:{id:string;intent:ViewIntent;refresh:number;manual:number;paused:boolean;onRouterZone:RouterZoneSink;go:NavigateProduct;onSelectedHistory:SelectionOpen}){
+function ProductCurrent({id,intent,refresh,manual,paused,onRouterZone,go,onSelectedHistory,incidentsLoaded,onLoadIncidents,onInspectIncident}:{id:string;intent:ViewIntent;refresh:number;manual:number;paused:boolean;onRouterZone:RouterZoneSink;go:NavigateProduct;onSelectedHistory:SelectionOpen;incidentsLoaded:boolean;onLoadIncidents:()=>void;onInspectIncident:(incident:string)=>void}){
  const when=useDisplayTime(),q=useQuery<Overview>(signal=>readOwnerOverview(id,signal),[id],[refresh],true);
  const [,setClock]=useState(()=>Date.now()),[visible,setVisible]=useState(()=>document.visibilityState==='visible');
  const [resumeAt,setResumeAt]=useState(0);
@@ -182,21 +182,21 @@ function ProductCurrent({id,intent,refresh,manual,paused,onRouterZone,go,onSelec
  return <div className="stack">
   {intent.page!=='Home'&&<nav className="product-subnav" aria-label={area+' views'}>{sections.map(s=><Button key={s.id} aria-pressed={s.id===section.id} onClick={()=>go({page:area,section:s.id})}>{s.label}</Button>)}</nav>}
   <QueryState {...q}>{overview&&<><p className="small muted product-read-state">{current?'Last server snapshot':'Retained server snapshot'}: {when(overview.observed_at)} · Read {when(q.refreshedAt)}{paused?' · Auto-refresh paused':q.refreshing?' · Updating':!current?' · Current state unconfirmed':''}</p>
-  {intent.page==='Home'?<V2ProductHome id={id} overview={overview} current={current} manual={manual} go={go}/>:!overview.live?<p>No accepted live snapshot. <Button onClick={()=>go({page:'Settings',section:'connection'})}>Router connection</Button></p>:<>
+  {intent.page==='Home'?<V2ProductHome id={id} overview={overview} current={current} manual={manual} go={go} incidentsLoaded={incidentsLoaded} onLoadIncidents={onLoadIncidents} onInspectIncident={onInspectIncident}/>:!overview.live?<p>No accepted live snapshot. <Button onClick={()=>go({page:'Settings',section:'connection'})}>Router connection</Button></p>:<>
    {intent.page==='Network'&&section.id==='internet'&&<><VitalSummary overview={overview} area="network" current={current} go={go}/><p className="small muted">Observed throughput, not link capacity or a speed test. The following probes measure different paths.</p><Button onClick={()=>go({page:'Explore',scenario:'slow'})}>Investigate slow internet</Button></>}
    {intent.page==='Network'&&section.id==='wifi'&&<><p className="notice">Observed Wi-Fi stations are a bounded association snapshot. Their link traffic is not complete household WAN usage; missing clients are not necessarily disconnected.</p><Button onClick={()=>go({page:'Explore',scenario:'wifi'})}>Compare Wi-Fi and traffic</Button></>}
    {intent.page==='Network'&&section.id==='sqm'&&<><section className="product-preview" aria-label="Reported queue delay"><h3>Last reported queue delay</h3><div className="product-billing-split"><div><span>Maximum reported average tin delay</span><strong>{currentSelective(overview,'sqm')?.cake_avg_delay_ms==null?'Not reported':currentSelective(overview,'sqm')!.cake_avg_delay_ms+' ms'}</strong></div><div><span>Maximum reported peak tin delay</span><strong>{currentSelective(overview,'sqm')?.cake_peak_delay_ms==null?'Not reported':currentSelective(overview,'sqm')!.cake_peak_delay_ms+' ms'}</strong></div></div><p className="small muted">{observationState(overview,'sqm').quality} · {observationState(overview,'sqm').freshness}{current?'':' · retained read'}. These are reported queue extrema, not WAN latency.</p></section><p className="small muted">Configured rates, reported queue bandwidth, measured traffic and CAKE delay are separate observations. Inspect service checks for reported CAKE autorate health and literal configured rate limits. Optional controller summaries and logged shaping attempts appear when available. They are not inferred from kernel queues; one-way delay deltas are not RTT.</p><Button onClick={()=>go({page:'Explore',scenario:'sqm'})}>Compare queue delay and traffic</Button></>}
    {intent.page==='System'&&section.id==='resources'&&<><VitalSummary overview={overview} area="system" current={current} go={go}/><div className="product-actions"><Button onClick={()=>go({page:'System',section:'tasks'})}>View task memory</Button><Button onClick={()=>go({page:'Explore',scenario:'memory'})}>Compare memory and pressure</Button></div></>}
    {intent.page==='System'&&section.id==='tasks'&&<p className="notice">Service cgroup charges, process PSS and RSS use different accounting bases. They are not additive; dependency-only packages do not have independently attributable runtime costs.</p>}
-   {intent.page==='System'&&section.id==='kernel'&&<p className="small muted">Linux-managed memory, kernel reconciliation, hardware reservations and packet processing are separate measurements.</p>}
+   {intent.page==='System'&&section.id==='kernel'&&<section className="ops-task-context"><h2>Packet processing and hardware evidence</h2><p>Inspect per-core CPU activity, interrupt and steering evidence, network CPU counters, temperature and frequency policies. Each collector has its own observation time. These measurements do not establish causation or thermal throttling.</p><p>Linux-managed memory, kernel reconciliation and hardware reservations are separate accounting scopes.</p></section>}
+   {(section.id==='sqm'||section.id==='firmware')&&<section className="product-preview"><Button aria-expanded={structure} onClick={()=>setStructureScope(structure?null:detailScope)}>{structure?'Hide':'Inspect'} {section.id==='firmware'?'reported firmware identity and package dependencies':'reported SQM configuration'}</Button>{structure&&<Structure kinds={section.id==='sqm'?['sqm_config']:['inventory','capabilities','package_dependencies']} id={id} revision={overview.live.active_producer_key+':'+overview.live.structure_revision} producer={overview.live.active_producer_key}/>}</section>}
    <div className="product-domain-list">{section.streams.map(stream=>{
     const st=observationState(overview,stream),c=st.observation,selected=expanded===stream;
-    return <section className="product-domain-row" data-expanded={selected||undefined} key={stream} aria-label={labels[stream]+' evidence'}><div className="product-domain-heading"><div><h3>{labels[stream]}</h3><p className="small muted">{st.policy==='disabled'?<><strong className="ops-domain-disabled">Disabled by reported policy</strong> · {c?'Retained observation: ':''}{st.quality}</>:<>{st.quality} · {st.freshness}</>}{c?' · '+when(c.effective_at):''}{!current?' · retained server read':''}</p></div><div className="ops-domain-actions"><Button variant="ghost" onClick={()=>go({page:'Explore',stream})}>View {labels[stream]} history</Button>{c&&<Button variant="outline" aria-expanded={selected} onClick={()=>setDetail({scope:detailScope,stream:selected?'':stream})}>{selected?'Hide '+labels[stream]:'Inspect '+labels[stream]}</Button>}</div></div>
-     {selected&&c&&<div className="product-domain-detail"><Detail productMode id={id} stream={stream} revision={c.revision} producer={c.producer_key} onSelectedHistory={onSelectedHistory}/></div>}
+    return <section className="product-domain-row" data-expanded={selected||undefined} key={stream} aria-label={labels[stream]+' evidence'}><div className="product-domain-heading"><div><h3>{labels[stream]}</h3><p className="small muted">{st.policy==='disabled'?<><strong className="ops-domain-disabled">Collection disabled by reported policy</strong> · {c?'Retained observation: ':''}{st.quality}</>:<>{st.quality} · {st.freshness}</>}{c?' · '+when(c.effective_at):''}{!current?' · retained server read':''}</p></div><div className="ops-domain-actions"><Button variant="ghost" onClick={()=>go({page:'Explore',stream})}>View {labels[stream]} history</Button>{c&&<Button variant="outline" aria-expanded={selected} onClick={()=>setDetail({scope:detailScope,stream:selected?'':stream})}>{selected?'Hide '+labels[stream]:'Inspect '+labels[stream]}</Button>}</div></div>
+     {selected&&c&&<div className="product-domain-detail"><p className="ops-detail-provenance">Observation captured {when(c.effective_at)} · {st.policy==='disabled'?'Collection disabled; retained evidence only':!current||st.freshness!=='within reported publication window'?'Current state unconfirmed':'Last accepted observation'}. Service and resource values describe that observation, not collection policy.</p><Detail productMode id={id} stream={stream} revision={c.revision} producer={c.producer_key} onSelectedHistory={onSelectedHistory}/></div>}
     </section>;
    })}</div>
-   {(section.id==='sqm'||section.id==='firmware')&&<section className="product-preview"><Button aria-expanded={structure} onClick={()=>setStructureScope(structure?null:detailScope)}>{structure?'Hide':'Inspect'} reported configuration and inventory</Button>{structure&&<Structure kinds={section.id==='sqm'?['sqm_config']:['inventory','capabilities','package_dependencies']} id={id} revision={overview.live.active_producer_key+':'+overview.live.structure_revision} producer={overview.live.active_producer_key}/>}</section>}
-   {section.id==='firmware'&&<div className="product-actions"><Button onClick={()=>go({page:'Explore',compare:true})}>Compare firmware boots</Button><Button onClick={()=>go({page:'Activity',section:'diagnostics'})}>Request package inventory</Button></div>}
+   {section.id==='firmware'&&<div className="product-actions"><Button onClick={()=>go({page:'Explore',compare:true})}>Compare firmware boots</Button><Button onClick={()=>go({page:'Activity',section:'diagnostics'})}>Open package inventory diagnostics</Button></div>}
    <Button variant="ghost" onClick={()=>go({page:'Reporting'})}>Technical collection and reporting evidence</Button>
   </>}</>}</QueryState>
  </div>;
@@ -219,7 +219,8 @@ export default function V2Workspace({session}:{session:Session}){
  const [routeEpoch,setRouteEpoch]=useState(0);
  const acceptedHash=useRef(viewHash(intent));
  const [investigation,setInvestigation]=useState<{device:string;owner:string;incident:string;legacy:boolean}|null>(null);
- const [returnIncident,setReturnIncident]=useState<{device:string;incident:string}|null>(null);
+ const [returnIncident,setReturnIncident]=useState<{device:string;owner:string;incident:string}|null>(null);
+ const [homeIncidentIntent,setHomeIncidentIntent]=useState<{device:string;owner:string}|null>(null);
  const devices=useQuery<Device[]>(async signal=>{const r=await db2().from('devices').select('id,name').order('name').abortSignal(signal);return {data:r.data as Device[]|null,error:r.error};},[session.user.id,inventoryScope],[inventoryRefresh],true);
  // Device discovery is independent of page telemetry. Keep minute retries
  // for empty/error inventories, and revalidate on resume/manual/mutations.
@@ -258,6 +259,7 @@ export default function V2Workspace({session}:{session:Session}){
   const list=devices.data;
   setSelection(previous=>list.some(d=>d.id===previous)?previous:(list[0]?.id??''));
  },[devices.isCurrent,devices.data,credentialsLocked]);
+ useLayoutEffect(()=>{if(homeIncidentIntent&&(homeIncidentIntent.device!==id||homeIncidentIntent.owner!==session.user.id))setHomeIncidentIntent(null);},[id,session.user.id,homeIncidentIntent]);
  const holdCredential=useCallback((locked:boolean)=>setCredentialLock(locked?id:null),[id]);
  const navigation=[{label:"Monitor",pages:['Home','Network','System','Usage'] as const},{label:"Investigate",pages:['Activity','Explore','Reporting','Settings'] as const}];
  const inventoryPending=!id&&(devices.loading||!!devices.error);
@@ -373,7 +375,7 @@ export default function V2Workspace({session}:{session:Session}){
  const currentInvestigation=investigation?.device===id&&investigation.owner===session.user.id?investigation:null;
  useEffect(()=>{
   if(investigation&&!currentInvestigation){setInvestigation(null);setIntent({page});writeBookmark({page},true);}
-  if(returnIncident&&returnIncident.device!==id)setReturnIncident(null);
+  if(returnIncident&&(returnIncident.device!==id||returnIncident.owner!==session.user.id))setReturnIncident(null);
  },[id,session.user.id,investigation,returnIncident,page]);
  function navigate(next:ViewPage){if(next===activePage){content.current?.focus();return;}openView({page:next,...(next==='Settings'?{section:'connection'}:next==='Usage'?{section:'period'}:{})});}
  function investigate(next:ViewIntent,incident:string){
@@ -381,9 +383,13 @@ export default function V2Workspace({session}:{session:Session}){
   if(!id||!openView(target,{keepInvestigation:true}))return;
   setInvestigation({device:id,owner:session.user.id,incident,legacy:page==='Alerts'});
  }
+ function inspectHomeIncident(incident:string){
+  if(!id||!openView({page:'Activity',section:'incidents'}))return;
+  setReturnIncident({device:id,owner:session.user.id,incident});
+ }
  function backToIncident(){
   if(!currentInvestigation||!openView(currentInvestigation.legacy?{page:'Alerts'}:{page:'Activity',section:'incidents'}))return;
-  setReturnIncident({device:id,incident:currentInvestigation.incident});
+  setReturnIncident({device:id,owner:session.user.id,incident:currentInvestigation.incident});
  }
  function openSelectedHistory(selection:HistorySelection){
   if(!id||!openView({page:'Explore',stream:selection.stream}))return;
@@ -416,7 +422,7 @@ export default function V2Workspace({session}:{session:Session}){
   {id&&page==='Usage'&&intent.section&&<nav className="product-subnav" aria-label="Usage views">{[['period','Billing periods'],['daily','Daily history'],['archive','Imported archive']].map(([key,label])=><Button key={key} aria-pressed={intent.section===key} onClick={()=>openView({page:'Usage',section:key})}>{label}</Button>)}</nav>}
   <PageBoundary key={viewKey} resetKey={viewHash(intent)}> <Suspense fallback={<p role="status">Loading view…</p>}>
    {inventoryPending?<div className="product-preview" role="status">{devices.loading?'Reading your router inventory…':'Router inventory unavailable. Retry in the router selector.'}</div>:(!id||page==='Settings'&&intent.section!=='alerts'&&intent.section!=='display')?<Credentials key={id} id={id} section={id?intent.section:undefined} registerLeaveCheck={registerLeaveCheck} deviceName={selected?.name??''} onRefresh={refreshAll} onRemoved={removed} onRenamed={refreshAll} onLock={holdCredential}/>:<div key={productCurrent?id+':product-current':id+page}>
-    {productCurrent&&<ProductCurrent id={id} intent={intent} refresh={refresh} manual={manualRefresh} paused={paused} onRouterZone={onRouterZone} go={openView} onSelectedHistory={openSelectedHistory}/>}
+    {productCurrent&&<ProductCurrent id={id} intent={intent} refresh={refresh} manual={manualRefresh} paused={paused} onRouterZone={onRouterZone} go={openView} onSelectedHistory={openSelectedHistory} incidentsLoaded={homeIncidentIntent?.device===id&&homeIncidentIntent.owner===session.user.id} onLoadIncidents={()=>setHomeIncidentIntent({device:id,owner:session.user.id})} onInspectIncident={inspectHomeIncident}/>}
     {(page==='Overview'||page==='Reporting')&&<LivePanel id={id} refresh={refresh} paused={paused} onRouterZone={onRouterZone} initialDetail={intent.detail} initialFilter={page==='Reporting'?'all':undefined} onUsage={()=>navigate("Usage")} onHistory={stream=>openView({page:page==='Overview'?'History':'Explore',stream})} onSelectedHistory={openSelectedHistory}/>}
     {page==='Explore'&&intent.tracks&&intent.range&&<CompareTracks id={id} intent={intent} manual={manualRefresh} onLoad={openView} onBack={()=>openView({page:'Explore',stream:intent.tracks?.[0]})} onEvents={()=>openView({page:'Activity',section:'logs',stream:'critical',...(intent.range&&Date.parse(intent.range.to)-Date.parse(intent.range.from)<=7*86400000?{range:intent.range,tier:'raw' as const}:{})})}/>}
     {page==='Explore'&&!intent.tracks&&!currentSelectedHistory&&<CompareControls initial={intent} onLoad={openView}/>}
@@ -424,7 +430,7 @@ export default function V2Workspace({session}:{session:Session}){
     {(page==='Logs'||activitySection==='logs')&&<History id={id} ownerId={session.user.id} events initial={intent} onBookmark={bookmarkHistory} manualRefreshBucket={manualRefresh} refreshBucket={refresh}/>}
     {page==='Usage'&&<UsagePage key={session.user.id+':'+id} owner={session.user.id} device={id} refresh={refresh} manualRefresh={manualRefresh} billing={currentInvestigation?intent.billing:undefined} section={intent.section} cycle={intent.cycle}/>}
     {(page==='Diagnostics'||activitySection==='diagnostics')&&<V2Diagnostics deviceId={id} refreshBucket={refresh}/>}
-    {(page==='Alerts'||activitySection==='incidents'||page==='Settings'&&intent.section==='alerts')&&<Alerts mode={page==='Alerts'?'both':page==='Settings'?'rules':'incidents'} key={id} id={id} refresh={refresh} onInvestigate={investigate} returnIncident={returnIncident?.device===id?returnIncident.incident:undefined}/>}
+    {(page==='Alerts'||activitySection==='incidents'||page==='Settings'&&intent.section==='alerts')&&<Alerts mode={page==='Alerts'?'both':page==='Settings'?'rules':'incidents'} key={id} id={id} refresh={refresh} onInvestigate={investigate} returnIncident={returnIncident?.device===id&&returnIncident.owner===session.user.id?returnIncident.incident:undefined}/>}
     {page==='Settings'&&intent.section==='display'&&<Card title="Display and account"><section className="monitor-band"><h3>Appearance</h3><p className="small muted">Theme is saved in this browser.</p><div role="group" aria-label="Display theme"><Button aria-pressed={theme==='light'} onClick={()=>setTheme('light')}><Sun size={18} aria-hidden="true"/>Light</Button><Button aria-pressed={theme==='dark'} onClick={()=>setTheme('dark')}><Moon size={18} aria-hidden="true"/>Dark</Button></div></section><section className="monitor-band"><h3>Display time</h3><p className="small muted">Current: {displayZone} ({zoneOverride?"browser preference":reportedZone?"reported router timezone":"fallback; router timezone unavailable"}). This changes displayed timestamps only, not billing calendar boundaries or stored UTC observations. The reported timezone comes from the last accepted overview for this router.</p><form className="monitor-form-row" onSubmit={e=>{e.preventDefault();saveZone(zoneDraft.trim());}}><label>Display timezone (IANA)<Input value={zoneDraft} maxLength={128} placeholder={reportedZone||defaultDisplayZone} onChange={e=>setZoneDraft(e.target.value)}/></label><Button type="submit">Apply display timezone</Button><Button onClick={()=>saveZone('')}>Use reported router timezone</Button></form>{zoneError&&<p role="alert">{zoneError}</p>}<Button variant="ghost" onClick={()=>openView({page:'Usage',section:'period'})}>Manage billing calendar</Button></section><section className="monitor-band"><h3>Account</h3><p className="small muted">Signed in as {session.user.email??'authenticated user'}.</p><Button disabled={signoutPending} onClick={()=>void signOut()}>Sign out of this browser</Button></section></Card>}
    </div>}
   </Suspense></PageBoundary>

@@ -5,12 +5,12 @@ describe('bounded V2 bookmarks',()=>{
  it('accepts native bookmarks and rejects legacy page aliases',()=>{
   for(const page of viewPages)expect(parseViewHash('#v2/'+page,now).page).toBe(page);
   for(const hash of ['#Memory','#Network','#Memory/'+encodeURIComponent('Available memory')])
-   expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
+   expect(parseViewHash(hash,now)).toMatchObject({page:'Home',notice:expect.any(String)});
  });
  it('roundtrips only supported canonical view fields and rejects malformed ranges',()=>{
   const view={page:'History' as const,stream:'memory',range:{from:'2026-12-02T10:00:00.000Z',to:'2026-12-02T11:00:00.000Z'},tier:'raw' as const};
   expect(parseViewHash(viewHash(view),now)).toEqual(view);
-  for(const hash of ['#%FF','#v2/History?stream=cpu&stream=memory','#v2/Overview?detail=unknown','#v2/History?device=private','#v2/History?from=bad&to=bad','#v2/History?tier=year','#v2/Settings?detail=cpu',viewHash({...view,range:{...view.range,to:'2026-12-03T11:00:00.000Z'}}),viewHash({...view,range:{from:'2026-11-01T10:00:00.000Z',to:view.range.to}})])expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
+  for(const hash of ['#%FF','#v2/History?stream=cpu&stream=memory','#v2/Overview?detail=unknown','#v2/History?device=private','#v2/History?from=bad&to=bad','#v2/History?tier=year','#v2/Settings?detail=cpu',viewHash({...view,range:{...view.range,to:'2026-12-03T11:00:00.000Z'}}),viewHash({...view,range:{from:'2026-11-01T10:00:00.000Z',to:view.range.to}})])expect(parseViewHash(hash,now)).toMatchObject({page:'Home',notice:expect.any(String)});
  });
  it('maps incident evidence by actual detection time without making a causal claim',()=>{
   expect(incidentView('oom','2026-12-02T11:50:00Z',+now)).toMatchObject({page:'History',stream:'pressure',range:{from:'2026-12-02T10:20:00.000Z',to:'2026-12-02T12:00:00.000Z'}});
@@ -36,11 +36,11 @@ it('validates product routes, sections and bounded comparison bookmarks',()=>{
  expect(parseViewHash('#v2/Usage?section=period&cycle=1',now)).toEqual({page:'Usage',section:'period',cycle:true});
  const view={page:'Explore' as const,tracks:['traffic','connectivity'],range:{from:'2026-12-02T10:00:00.000Z',to:'2026-12-02T11:00:00.000Z'},tier:'hour' as const};
  expect(parseViewHash(viewHash(view),now)).toMatchObject(view);
- for(const hash of ['#v2/Network?section=private','#v2/Explore?tracks=cpu,cpu','#v2/Explore?tracks=cpu,process_memory','#v2/Reporting?device=secret','#v2/System?section=tasks&section=resources'])expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
+ for(const hash of ['#v2/Network?section=private','#v2/Explore?tracks=cpu,cpu','#v2/Explore?tracks=cpu,process_memory','#v2/Reporting?device=secret','#v2/System?section=tasks&section=resources'])expect(parseViewHash(hash,now)).toMatchObject({page:'Home',notice:expect.any(String)});
 });
 
 it('keeps a chart direction in a canonical history bookmark without introducing query parameters',()=>{
  const view={page:'Explore' as const,stream:'traffic',chartMetric:'secondary' as const};
  expect(parseViewHash(viewHash(view),now)).toEqual(view);
- for(const hash of ['#v2/Explore?stream=traffic&metric=secondary&metric=secondary','#v2/History?stream=temperature&metric=secondary','#v2/Logs?metric=secondary','#v2/Explore?stream=traffic&metric=weighted','#v2/Explore?tracks=traffic,cpu&metric=secondary'])expect(parseViewHash(hash,now)).toMatchObject({page:'Overview',notice:expect.any(String)});
+ for(const hash of ['#v2/Explore?stream=traffic&metric=secondary&metric=secondary','#v2/History?stream=temperature&metric=secondary','#v2/Logs?metric=secondary','#v2/Explore?stream=traffic&metric=weighted','#v2/Explore?tracks=traffic,cpu&metric=secondary'])expect(parseViewHash(hash,now)).toMatchObject({page:'Home',notice:expect.any(String)});
 });
