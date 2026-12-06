@@ -186,3 +186,6 @@
 @media (max-width: 350px) {
     .nicx-monitor .nicx-preset-controls .nicx-action-grid { grid-template-columns: minmax(0,1fr); }
 }
+
+.nicx-monitor .nicx-validation-note { margin: .5rem 0; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-validation-note:empty { margin: 0; }
