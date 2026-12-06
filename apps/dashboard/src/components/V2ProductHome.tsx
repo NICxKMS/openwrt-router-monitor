@@ -18,7 +18,7 @@ export type NavigateProduct=(view:ViewIntent)=>void;
 const fmt=(v:unknown,unit:string)=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit:'—';
 export function EvidenceStatus({overview,current,go,showActions=true,compact=false}:{overview:Overview;current:boolean;go:NavigateProduct;showActions?:boolean;compact?:boolean}){
  const when=useDisplayTime(),e=healthEvidence(overview,current),evidenceId=useId();
- const probeText=(e.internet.fresh?'':'Last report: ')+e.internet.text;
+ const probeText=(e.internet.fresh||e.internet.text==='Reachability not established'?'':'Last report: ')+e.internet.text;
  const reportingText=(current?'':'Last report: ')+e.reporting.text;
  const maintenanceText=(current?'':'Last report: ')+e.maintenance.text;
  const probeDetail=(e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms'))+' · '+e.internet.reason;
@@ -26,7 +26,7 @@ export function EvidenceStatus({overview,current,go,showActions=true,compact=fal
   <div className="ops-health-signals">
    <button type="button" className="ops-health-cell ops-health-action" aria-label="Internet probe — Inspect probes" aria-describedby={evidenceId+'-probe'} onClick={()=>go({page:'Network',section:'internet'})}>
     <span className="ops-health-label"><Wifi size={16} aria-hidden="true"/> Internet probe <ArrowUpRight size={14} aria-hidden="true"/></span>
-    <strong id={evidenceId+'-probe'} data-tone={e.internet.tone}>{probeText}</strong><span className="ops-health-qualifier">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')}{!e.internet.fresh?' · Current reachability unconfirmed':''}</span>
+    <strong id={evidenceId+'-probe'} data-tone={e.internet.tone}>{probeText}</strong><span className="ops-health-qualifier">{e.internet.latency==null?'Latency unknown':fmt(e.internet.latency,'ms')}{!e.internet.fresh&&e.internet.text!=='Reachability not established'?' · Current reachability unconfirmed':''}</span>
    </button>
    <button type="button" className="ops-health-cell ops-health-action" aria-label="Router reporting — Check reporting" aria-describedby={evidenceId+'-reporting'} onClick={()=>go({page:'Reporting'})}>
     <span className="ops-health-label"><Radio size={16} aria-hidden="true"/> Router reporting <ArrowUpRight size={14} aria-hidden="true"/></span>
