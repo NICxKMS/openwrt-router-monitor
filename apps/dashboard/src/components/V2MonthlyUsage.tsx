@@ -213,7 +213,8 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
    {summary&&<>
     <p className="analytics-selected-ledger">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p>
     <div className="analytics-period-context"><p className="monitor-billing-date analytics-range">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>
-    <div className="analytics-toolbar analytics-period-stepper" role="group" aria-label="Period navigation">
+    {initialDaily&&periodDaily&&<p className="small muted" id="daily-parent-period-note">Parent calendar period. Changing it resets the independent daily range and draft to the new period (through today when applicable).</p>}
+    <div className="analytics-toolbar analytics-period-stepper" role="group" aria-label="Period navigation" aria-describedby={initialDaily&&periodDaily?'daily-parent-period-note':undefined}>
      <Button aria-label="Previous period" disabled={saving||!!edit||navigationPending} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous</Button>
      <Button aria-label="Next period" disabled={saving||!!edit||navigationPending||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setIncident(undefined);setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next</Button>
      <Button className="analytics-return-current" variant="ghost" aria-label={reference===null?'Current period':'Return to current period'} disabled={saving||!!edit||navigationPending||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>{reference===null?'Current period':'Return to current period'}</Button>
