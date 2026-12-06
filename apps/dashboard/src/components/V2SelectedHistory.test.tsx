@@ -159,3 +159,20 @@ it('preserves the comparison metric on compatible pages and uses requested time 
  expect(screen.getByRole('img',{name:'Separate capacity estimate scatter chart'})).toBeTruthy();
  expect(rpc).toHaveBeenCalledTimes(2);
 });
+
+it('inspects each coincident series without additional reads or displacement',async()=>{
+ rpc.mockReturnValue(reply(response));
+ render(<V2SelectedHistory device="fixture-device" selection={selection} onBack={()=>{}}/>);dates();
+ fireEvent.click(screen.getByRole('button',{name:'Read first comparison page'}));
+ const panel=await screen.findByRole('region',{name:'Selected comparison observation'});
+ expect(panel.textContent).toContain('network: 0 %');
+ const plot=screen.getByRole('img',{name:'CPU share of total capacity scatter chart'});
+ const group=plot.querySelector('[data-observation-group="2"]')!;
+ expect(group).toBeTruthy();
+ fireEvent.click(within(panel).getByRole('button',{name:'Previous observation'}));
+ expect(panel.textContent).toContain('dnsmasq: 0 %');
+ fireEvent.click(group);
+ expect(panel.textContent).toContain('network: 0 %');
+ expect(panel.textContent).toContain('Producer 9007199254740993 · record 1');
+ expect(rpc).toHaveBeenCalledTimes(1);
+});

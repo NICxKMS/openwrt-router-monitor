@@ -28,18 +28,18 @@ export function SelectionPicker({options,onOpen}:{options:HistorySelection;onOpe
   }}>{picked.length===2?'Compare selected history':picked.length===1?'Inspect selected history':'Open selected history'}</Button>
  </fieldset>;
 }
-type Point={t:number;value:number;index:number};
+type Point={t:number;value:number;index:number;identity:string;producer:string;seq:number;at:string};
 type Metric='cpu'|'memory'|'applied'|'capacity'|'average'|'peak';
 export function selectedPoints(page:Page,metric:Metric):Point[]{
  const points:Point[]=[];
  if(page.stream==='process_memory'){
   for(const row of page.rows)row.selected.forEach((v,index)=>{
    const value=metric==='cpu'?v?.cpu_pct:metric==='memory'&&v?.memory_state==='active'&&v.memory_instances===v.verified_instances?v.memory_bytes:null;
-   if(value!=null)points.push({t:Date.parse(row.effective_at),value,index});
+   if(value!=null)points.push({t:Date.parse(row.effective_at),value,index,identity:JSON.stringify([row.producer_key,row.seq,index]),producer:row.producer_key,seq:row.seq,at:row.effective_at});
   });
  }else for(const row of page.rows)row.selected.forEach((v,index)=>{
   const value=metric==='applied'?v?.bandwidth_bps:metric==='capacity'?v?.capacity_estimate_bps:metric==='average'?v?.max_tin_avg_delay_ms:metric==='peak'?v?.max_tin_peak_delay_ms:null;
-  if(value!=null)points.push({t:Date.parse(row.effective_at),value,index});
+  if(value!=null)points.push({t:Date.parse(row.effective_at),value,index,identity:JSON.stringify([row.producer_key,row.seq,index]),producer:row.producer_key,seq:row.seq,at:row.effective_at});
  });
  return points;
 }
@@ -49,10 +49,26 @@ function Plot({page,metric,setMetric}:{page:Page;metric:Metric;setMetric:(value:
  const choice=choices.find(x=>x[0]===metric)??choices[0];
  const points=selectedPoints(page,choice[0]),max=choice[2]==='%'?Math.max(100,...points.map(p=>p.value)):Math.max(1,...points.map(p=>p.value));
  const minTime=Date.parse(page.from),maxTime=Date.parse(page.to);
+ const [selectedIdentity,setSelectedIdentity]=useState<string|null>(null);
+ const found=points.findIndex(p=>p.identity===selectedIdentity),index=found<0?Math.max(0,points.length-1):found,selected=points[index];
+ const groups=new Map<string,Point[]>();
+ for(const p of points){const k=JSON.stringify([p.t,p.value]);const g=groups.get(k);if(g)g.push(p);else groups.set(k,[p]);}
+ const grouped=[...groups.values()].sort((a,b)=>Number(a.includes(selected))-Number(b.includes(selected)));
+ const overlapping=grouped.find(g=>g.includes(selected))?.length??0;
  return <section className="analytics-instrument stack" aria-label="Selected comparison plot"><div className="analytics-heading"><h3>{page.selectors.length===1?'Selected observation history':'Selected observation comparison'}</h3><span className="analytics-count">{points.length} points</span></div><label>Comparison metric <select value={choice[0]} onChange={e=>setMetric(e.target.value as Metric)}>{choices.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
   {points.length?<><div className="analytics-legend analytics-shape-legend">{page.selectors.map((v,i)=><span key={key(v)} data-series={i}>{label(v)}</span>)}</div><V2PlotFrame label={choice[1]+' scatter chart'} summaryId="selected-history-chart-summary" xMin={minTime} xMax={maxTime} yMin={0} yMax={max} yUnit={choice[2]} integer={choice[0]==='memory'} byteAxis={choice[0]==='memory'} compact={points.length<=2} xLabel={v=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',...(maxTime-minTime<240000?{second:'2-digit'}:{}),hourCycle:'h23'}).format(v)}>
-   {scale=>points.map((p,i)=>{const x=scale.x(p.t),y=scale.y(p.value);return p.index===0?<circle key={i} cx={x} cy={y} r="3" fill="var(--chart-primary)"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]} at {when(p.t)}</title></circle>:<rect key={i} x={x-3} y={y-3} width="6" height="6" fill="var(--chart-secondary)"><title>{label(page.selectors[p.index])}: {p.value} {choice[2]} at {when(p.t)}</title></rect>;})}
-  </V2PlotFrame><p id="selected-history-chart-summary" className="small muted">{points.length} measured points · {choice[2]} · circles: {label(page.selectors[0])}{page.selectors.length===2?' · squares: '+label(page.selectors[1]):''}. The horizontal axis is the full requested window; only this loaded page is plotted. Unloaded time is not evidence of missing observations. Positions use observation effective time, not independent source capture time. Coincident marks may overlap; the table preserves each distinct observation. No interpolated lines or joined intervals. Exact values and quality are in the table.</p></>:<p>No numeric measurements for this comparison metric in the loaded page.</p>}
+   {scale=>grouped.map(group=>{
+    const active=group.includes(selected),p=active?selected:group[0],x=scale.x(p.t),y=scale.y(p.value);
+    const select=()=>setSelectedIdentity(group[(group.indexOf(p)+Number(active))%group.length].identity);
+    return <g key={group[0].identity} data-observation-group={group.length} onClick={select}>
+     <title>{label(page.selectors[p.index])}: {p.value} {choice[2]} at {when(p.t)} · producer {p.producer}, record {p.seq}</title>
+     {p.index===0?<circle cx={x} cy={y} r="3" fill="var(--chart-primary)"/>:<rect x={x-3} y={y-3} width="6" height="6" fill="var(--chart-secondary)"/>}
+     {group.length>1&&<circle cx={x} cy={y} r="7" fill="none" stroke="currentColor" strokeDasharray="2 2"/>}
+     {active&&<circle cx={x} cy={y} r="5" fill="none" stroke="currentColor" strokeWidth="1.5"/>}
+     <circle cx={x} cy={y} r="9" fill="transparent"/>
+    </g>;
+   })}
+  </V2PlotFrame>{selected&&<section className="monitor-point-inspector" aria-label="Selected comparison observation"><div><span className="small muted">Observation {index+1} of {points.length}</span><strong>{label(page.selectors[selected.index])}: {selected.value} {choice[2]}</strong><time dateTime={selected.at}>{when(selected.at)}</time><span className="small muted">Producer {selected.producer} · record {selected.seq} · UTC {selected.at}</span></div>{overlapping>1&&<p className="small muted">{overlapping} records share plotted coordinates. Select the mark again or step through records.</p>}{points.length>1&&<div className="analytics-toolbar" role="group" aria-label="Step through comparison observations"><Button disabled={index===0} onClick={()=>setSelectedIdentity(points[index-1].identity)}>Previous observation</Button><Button disabled={index===points.length-1} onClick={()=>setSelectedIdentity(points[index+1].identity)}>Next observation</Button></div>}</section>}<p id="selected-history-chart-summary" className="small muted">{points.length} measured points · {choice[2]} · circles: {label(page.selectors[0])}{page.selectors.length===2?' · squares: '+label(page.selectors[1]):''}. The horizontal axis is the full requested window; only this loaded page is plotted. Unloaded time is not evidence of missing observations. Positions use observation effective time, not independent source capture time. Coincident marks may overlap; the table preserves each distinct observation. No interpolated lines or joined intervals. Exact values and quality are in the table.</p></>:<p>No numeric measurements for this comparison metric in the loaded page.</p>}
  </section>;
 }
 export function SelectedHistoryRecords({page}:{page:Page}){

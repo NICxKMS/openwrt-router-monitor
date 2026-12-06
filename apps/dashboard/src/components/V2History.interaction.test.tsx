@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,it,expect,vi} from 'vitest';
-import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import V2History from './V2History';
 const rpc=vi.hoisted(()=>vi.fn());
 vi.mock('../lib/client',()=>({db:{schema:()=>({rpc})}}));
@@ -50,4 +50,33 @@ it('keeps same-time rows independently inspectable with a full-width detail regi
  fireEvent.click(screen.getByRole('button',{name:'Close selected detail'}));
  expect(screen.queryByRole('region',{name:'Selected observation detail'})).toBeNull();
  expect(document.activeElement).toBe(buttons[1]);
+});
+
+it('groups coincident observations at unchanged coordinates and cycles exact producer identities locally',async()=>{
+ const at='2026-12-01T09:15:00Z';
+ const rows=['1','2'].map(producer_key=>({producer_key,seq:1,effective_at:at,status:1,values:{cpu_pct:0.0001}}));
+ rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows},error:null})}));
+ render(<V2History id="fixture-device" initial={{page:'History',stream:'cpu',tier:'raw',range:{from:'2026-12-01T09:00:00Z',to:'2026-12-01T11:00:00Z'}}}/>);
+ const plot=await screen.findByRole('img',{name:/Historical.*scatter chart/});
+ const group=plot.querySelector('[data-observation-group="2"]')!;
+ expect(group).toBeTruthy();
+ const panel=screen.getByRole('region',{name:'Selected chart observation'});
+ expect(panel.textContent).toContain('0.0001 %');
+ expect(panel.textContent).toContain('Producer / record: 2 / 1');
+ fireEvent.click(group);
+ expect(panel.textContent).toContain('Producer / record: 1 / 1');
+ fireEvent.click(within(panel).getByRole('button',{name:'Next observation'}));
+ expect(panel.textContent).toContain('Producer / record: 2 / 1');
+ expect(rpc).toHaveBeenCalledTimes(1);
+});
+it('draws an hourly summary as a bucket interval rather than a connected raw trace',async()=>{
+ const rows=[{bucket:'2026-12-01T09:00:00Z',bucket_end:'2026-12-01T10:00:00Z',mean:20}];
+ rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{revision:'10',retention_epoch:'2',has_more:false,reset_required:false,rows},error:null})}));
+ render(<V2History id="fixture-device" initial={{page:'History',stream:'cpu',tier:'hour',range:{from:'2026-12-01T09:00:00Z',to:'2026-12-01T11:00:00Z'}}}/>);
+ const plot=await screen.findByRole('img',{name:/Historical.*scatter chart/});
+ const segment=plot.querySelector('[data-observation-group] line[stroke-width="4"]')!;
+ expect(segment).toBeTruthy();
+ expect(Number(segment.getAttribute('x2'))).toBeGreaterThan(Number(segment.getAttribute('x1')));
+ expect(segment.getAttribute('y1')).toBe(segment.getAttribute('y2'));
+ expect(screen.getByText(/Horizontal segments show full bucket boundaries/)).toBeTruthy();
 });
