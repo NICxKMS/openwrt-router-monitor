@@ -618,7 +618,13 @@ it('does not turn invalid softnet source rows into zero network activity under u
  const valid={...base,softnet:{uptime_s:1,window_s:10,invalid_rows:3,omitted_rows:1,cores:[{cpu:0,processed_delta:0,dropped_delta:0,time_squeeze_delta:null,received_rps_delta:null,flow_limit_delta:null,backlog:0,input_queue:0,process_queue:0}],softirq:[]}};
  expect(validateCollectorDetail('pressure','partial',valid)).toBe(true);
  rerender(<V2CollectorDetail stream="pressure" detail={valid} productMode/>);
+ const area=screen.getByRole('region',{name:'Per-CPU network processing table scroll area'});
+ expect(area.classList.contains('collector-wide-matrix')).toBe(true);
+ expect(area.tabIndex).toBe(0);
+ expect(screen.getByText('Scroll the per-CPU table sideways for the complete queue gauges and interval counters.')).toBeTruthy();
+ expect(screen.getByText(/Reported queue gauges \(first 1 of 1 CPUs\): CPU 0 · backlog 0 · input 0 · process 0/)).toBeTruthy();
  const table=screen.getByRole('table',{name:'Per-CPU network processing'});
+ expect(within(table).getAllByRole('columnheader').map(x=>x.textContent).slice(0,4)).toEqual(['CPU','Backlog','Input queue','Process queue']);
  expect(table.textContent).toContain('0');
  expect(screen.queryByText(/No valid per-CPU network rows retained/)).toBeNull();
  expect(screen.getByText(/3 invalid and 1 omitted rows/)).toBeTruthy();

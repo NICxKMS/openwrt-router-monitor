@@ -421,3 +421,11 @@
 /* Uplink identity, byte and rate headers must stay legible inside a locally scrollable matrix. */
 .ops-uplink-scroll-hint{display:none}
 @media(max-width:600px){.ops-uplink-scroll-hint{display:block;margin:0}}
+
+/* Per-CPU queue gauges are useful even when first-interval deltas are unknown. */
+.ops-softnet-scroll-hint{display:none}
+@media(max-width:600px){.ops-softnet-scroll-hint{display:block;margin:0}}
+
+/* Reported per-CPU queue gauges are independently readable before horizontal scrolling on phones. */
+.ops-softnet-gauge-preview{display:none}
+@media(max-width:600px){.ops-softnet-gauge-preview{display:block;margin:0;overflow-wrap:anywhere}}
