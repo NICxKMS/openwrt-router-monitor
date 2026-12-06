@@ -47,9 +47,22 @@ it('shows the captured queue count and age without equating them with spool allo
  const {rerender}=render(<V2Coverage detail={{...detail,queue_record_count:3,queue_oldest_age_ms:1234}}/>);
  expect(screen.getByText(/3 queued records \(including pinned\).*1\.234 s/)).toBeTruthy();
  expect(screen.getByText(/spool allocation 16 KiB/)).toBeTruthy();
+ expect(screen.getByText(/Adaptive pressure deferral inactive at capture/)).toBeTruthy();
  rerender(<V2Coverage detail={{...detail,queue_record_count:0,queue_oldest_age_ms:null}}/>);
- expect(screen.getByText(/0 queued records.*Oldest queued age unknown/)).toBeTruthy();
+ expect(screen.getByText(/0 queued records.*Oldest queued age not applicable \(no queued records\)/)).toBeTruthy();
  rerender(<V2Coverage detail={detail}/>);
  expect(screen.getByText(/Pending record count unknown.*Oldest queued age unknown/)).toBeTruthy();
  expect(screen.getByText(/Current backlog and delivery state cannot be inferred/)).toBeTruthy();
+});
+
+it('distinguishes zero queued records from unknown queue source age without inferring delivered count',()=>{
+ const {rerender}=render(<V2Coverage detail={{...detail,queue_record_count:0,queue_oldest_age_ms:null,adaptive_active:0}}/>);
+ expect(screen.getByText(/Oldest queued age not applicable \(no queued records\)/)).toBeTruthy();
+ expect(screen.queryByText(/Oldest queued age unknown/)).toBeNull();
+ expect(screen.getByText(/Adaptive pressure deferral inactive at capture/)).toBeTruthy();
+ rerender(<V2Coverage detail={{...detail,queue_record_count:null,queue_oldest_age_ms:null}}/>);
+ expect(screen.getByText(/Pending record count unknown.*Oldest queued age unknown/)).toBeTruthy();
+ rerender(<V2Coverage detail={{...detail,queue_record_count:1,queue_oldest_age_ms:0,adaptive_active:1}}/>);
+ expect(screen.getByText(/1 queued record.*Oldest queued record at capture: 0 s/)).toBeTruthy();
+ expect(screen.getByText(/Adaptive pressure deferral active/)).toBeTruthy();
 });
