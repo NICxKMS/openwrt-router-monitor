@@ -14,7 +14,7 @@ afterEach(()=>{cleanup();vi.resetAllMocks();});
 it('loads only request metadata initially and fetches result on demand',async()=>{
  vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[completed]}:{result:{kind:'system',request_id:id,snapshot:{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:42}}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
- const view=await screen.findByRole('button',{name:'View result'});
+ const view=await screen.findByRole('button',{name:'Inspect retained result'});
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
  fireEvent.click(view);
  await screen.findByText(/"hardware_uptime_s": 42/);
@@ -43,7 +43,7 @@ it('opens installed inventory only on explicit result read and exports the whole
  const snapshot={status:'observed_partial',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'},{name:'busybox',version:'1:1.37.0-r2'}],total_rows:3};
  vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'packages'}]}:{result:{kind:'packages',request_id:id,snapshot}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
- const view=await screen.findByRole('button',{name:'View result'});
+ const view=await screen.findByRole('button',{name:'Inspect retained result'});
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
  fireEvent.click(view);
  await screen.findByText('2 reported of 3 installed packages.');
@@ -57,7 +57,7 @@ it('opens installed inventory only on explicit result read and exports the whole
 it('rejects a malformed package snapshot rather than treating it as a complete inventory',async()=>{
  vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'packages'}]}:{result:{kind:'packages',request_id:id,snapshot:{status:'observed',started_uptime_s:10,finished_uptime_s:11,rows:[{name:'apk-tools',version:'3.0.1-r1'}],total_rows:2}}});
  render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
- fireEvent.click(await screen.findByRole('button',{name:'View result'}));
+ fireEvent.click(await screen.findByRole('button',{name:'Inspect retained result'}));
  await screen.findByText(/Invalid diagnostic snapshot/);
  expect(screen.queryByRole('region',{name:'Installed-package inventory'})).toBeNull();
  expect(screen.queryByRole('button',{name:'Export selected snapshot JSON'})).toBeNull();

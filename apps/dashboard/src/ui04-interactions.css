@@ -128,3 +128,6 @@
 .ui04-archive-record { min-width:0; border-block-start:1px solid var(--border); padding-block-start:12px; }
 .ui04-archive-record pre { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; max-height:28rem; overflow:auto; }
 .analytics-archive details code { overflow-wrap:anywhere; }
+
+.ui04-diagnostic-list-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; border-block-start:1px solid var(--border); padding-block-start:12px; }
+.ui04-diagnostic-list-head h3 { margin:0; }
