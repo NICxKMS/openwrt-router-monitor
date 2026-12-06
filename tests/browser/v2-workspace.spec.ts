@@ -215,12 +215,12 @@ async function verifyNarrowTaskNav(page:Page,name:string){
      const clipped=[...range.getClientRects()].some(t=>t.left<r.left-1||t.right>r.right+1||t.top<r.top-1||t.bottom>r.bottom+1);
      return {label:button.textContent,width:r.width,height:r.height,top:r.top,clipped};
     });
-    return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,width:b.width,height:b.height,display:getComputedStyle(e).display,buttons,rows:new Set(buttons.map(b=>Math.round(b.top))).size};
+    return {viewport:innerWidth,rootFontPx:parseFloat(getComputedStyle(document.documentElement).fontSize),documentWidth:document.documentElement.scrollWidth,width:b.width,height:b.height,display:getComputedStyle(e).display,buttons,rows:new Set(buttons.map(b=>Math.round(b.top))).size};
    });
    expect(geometry.buttons.every(b=>!b.clipped),name+' label containment').toBe(true);
    expect(Math.min(...geometry.buttons.map(b=>b.height))).toBeGreaterThanOrEqual(44);
    if(!enlarged&&name==='Activity'&&width===390)expect(geometry.rows).toBe(1);
-   if(enlarged&&name!=='Activity'&&name!=='Usage')expect(geometry.rows).toBe(4);
+   if(enlarged&&name!=='Activity'&&name!=='Usage'){expect(geometry.rootFontPx).toBeGreaterThanOrEqual(results[0].rootFontPx*1.9);expect(geometry.rows).toBe(4);}
    results.push({enlarged,...geometry});
   }finally{if(style)await style.evaluate(e=>e.remove());}
  }
@@ -543,12 +543,16 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   const geometry=await region.evaluate(e=>{
    const token=e.querySelector('.ops-exact-byte-token')!,range=document.createRange();
    range.selectNodeContents(token);
-   return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,rects:range.getClientRects().length,parentWidth:e.parentElement!.clientWidth};
+   const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0).map(r=>({x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom}));
+   // React's numeric string and unit can be distinct text nodes. Rect count
+   // alone is not a line count: require their vertical extents to intersect.
+   const singleLine=rects.length>0&&Math.max(...rects.map(r=>r.y))<Math.min(...rects.map(r=>r.bottom));
+   return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,rects,singleLine,parentWidth:e.parentElement!.clientWidth};
   });
-  expect(geometry.rects).toBe(1);
+  console.log('Exact Home byte geometry '+JSON.stringify({name,...geometry}));
+  expect(geometry.singleLine).toBe(true);
   expect(geometry.documentWidth).toBeLessThanOrEqual(geometry.viewport+1);
   expect(geometry.clientWidth).toBeLessThanOrEqual(geometry.parentWidth+1);
-  console.log('Exact Home byte geometry '+JSON.stringify({name,...geometry}));
  }
  await audit(page,'Product Home');
  if((page.viewportSize()?.width??0)>800){
