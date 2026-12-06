@@ -3,6 +3,7 @@ import {ownerApi} from '../lib/client';
 import {actionError,copyText} from '../lib/async';
 import {useViewCompletion} from '../lib/v2-view-completion';
 import {useDisplayTime} from '../lib/v2-timezone';
+import {validOffsetInstant} from '../lib/v2-date-guard';
 import {Button,Card} from './ui/primitives';
 import {EnvironmentGuidance,useEnvironmentVerification} from './EnvironmentGuidance';
 import V2ClientNames,{V2RouterName} from './V2ClientNames';
@@ -13,24 +14,12 @@ const V2DeviceErase=lazy(()=>import('./V2DeviceErase'));
 // The dashboard deliberately has no direct Zod dependency. Require the exact
 // server-issued shape before displaying a one-use secret; no partial receipt
 // can prove the token or its expiry was issued correctly.
-function isoOffsetInstant(value:unknown):number|null{
- if(typeof value!=='string')return null;
- const match=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
- if(!match)return null;
- const instant=Date.parse(value);
- if(!Number.isFinite(instant))return null;
- const offset=match[7]==='Z'?0:(match[8]==='+'?1:-1)*(Number(match[9])*60+Number(match[10]));
- if(!Number.isFinite(offset)||Math.abs(offset)>1439)return null;
- const local=new Date(instant+offset*60000).toISOString();
- const expectedLocal=match[1]+'-'+match[2]+'-'+match[3]+'T'+match[4]+':'+match[5]+':'+match[6];
- return local.slice(0,19)===expectedLocal?instant:null;
-}
 function confirmedEnrollment(value:unknown):{token:string;expires_at:string}|null{
  if(!value||typeof value!=='object'||Array.isArray(value))return null;
  const v=value as Record<string,unknown>;
  if(Object.keys(v).length!==2||typeof v.token!=='string'||!/^nxe_[a-f0-9]{64}$/.test(v.token)||typeof v.expires_at!=='string')return null;
- const instant=isoOffsetInstant(v.expires_at);
- if(instant===null)return null;
+ if(!validOffsetInstant(v.expires_at))return null;
+ const instant=Date.parse(v.expires_at);
  // Browser time is not authoritative, but already-past local expiry is not
  // proof of a usable code. Fail closed and point to possible clock skew.
  if(instant<=Date.now())return null;
@@ -47,7 +36,7 @@ function confirmedRegistrationStatus(value:unknown):RegistrationStatus|null{
  if(!required.every(k=>Object.hasOwn(v,k))||Object.keys(v).some(k=>!required.includes(k)&&!optional.includes(k)))return null;
  const validCount=(x:unknown,max:number)=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=max;
  if(!validCount(v.daily_used,64)||v.daily_limit!==64||!validCount(v.lifetime_used,32768)||v.lifetime_limit!==32768)return null;
- if(isoOffsetInstant(v.next_day_at)===null||(typeof v.storage_status!=='string'||!['available','unavailable','hard_limit'].includes(v.storage_status))||typeof v.revoked!=='boolean')return null;
+ if(!validOffsetInstant(v.next_day_at)||(typeof v.storage_status!=='string'||!['available','unavailable','hard_limit'].includes(v.storage_status))||typeof v.revoked!=='boolean')return null;
  const validId=(id:unknown)=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
  for(const key of ['predecessor_id','successor_id']){
   if(Object.hasOwn(v,key)&&v[key]!==null&&!validId(v[key]))return null;
@@ -56,6 +45,10 @@ function confirmedRegistrationStatus(value:unknown):RegistrationStatus|null{
  // linked successor is erased and the device_successors row is deleted.
  if(Object.hasOwn(v,'permanently_retired')&&
     (v.permanently_retired!==true||v.successor_id!=null))return null;
+ // SQL creates every successor by atomically revoking the predecessor, and
+ // forbids credential reactivation while linked or retired without successor.
+ // A malformed owner status cannot claim retirement while not revoked.
+ if((v.successor_id!=null||v.permanently_retired===true)&&v.revoked!==true)return null;
  return v as RegistrationStatus;
 }
 type SuccessorAttempt={revision:string;id:string;token:string;hash:string};

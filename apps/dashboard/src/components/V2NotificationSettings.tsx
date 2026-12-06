@@ -1,4 +1,5 @@
 import {useDisplayTime} from '../lib/v2-timezone';
+import {validOffsetInstant} from '../lib/v2-date-guard';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {ownerApi} from '../lib/client';
 import {useV2Query} from '../lib/query';
@@ -10,22 +11,9 @@ interface Status {
   suppressed_count:string; observed_at:string; retained_limit:256;
   retained:number; pending:number; leased:number; provider_accepted:number; failed_or_unconfirmed:number;
 }
-// Worker validates z.iso.datetime({offset:true}). Date.parse alone silently
-// normalizes impossible days like February 30 and accepts offset-free strings.
-// Use a bounded civil-time roundtrip before trusting owner queue state.
-// Browser time is only used to reject implausible far-future observations; it
-// is not evidence that an older status is current or that delivery succeeded.
-function observedIsoOffset(value:unknown):boolean {
- if(typeof value!=='string')return false;
- const match=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
- if(!match)return false;
- const when=Date.parse(value);
- if(!Number.isFinite(when)||when>Date.now()+24*60*60*1000)return false;
- const offset=match[7]==='Z'?0:(match[8]==='+'?1:-1)*(Number(match[9])*60+Number(match[10]));
- if(!Number.isFinite(offset)||Math.abs(offset)>1439)return false;
- const local=new Date(when+offset*60000).toISOString();
- return local.slice(0,19)===match[1]+'-'+match[2]+'-'+match[3]+'T'+match[4]+':'+match[5]+':'+match[6];
-}
+// SQL-issued owner instants must be real offset-bearing civil dates. The
+// shared validator guards all UI readbacks; this panel also rejects implausible
+// browser-future observations without claiming current server freshness.
 function parseStatus(value:unknown,id:string):Status {
   const v=value as Partial<Status>|null;
   if(!v||typeof v!=='object'||Array.isArray(v)||
@@ -39,7 +27,7 @@ function parseStatus(value:unknown,id:string):Status {
     (v.revoked&&v.delivery_available)||
     typeof v.suppressed_count!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(v.suppressed_count)||
     BigInt(v.suppressed_count)>9223372036854775807n||
-    !observedIsoOffset(v.observed_at)||
+    (!validOffsetInstant(v.observed_at)||Date.parse(v.observed_at)>Date.now()+24*60*60*1000)||
     ![v.retained,v.pending,v.leased,v.provider_accepted,v.failed_or_unconfirmed].every(n=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=256)||
     v.retained!==v.pending!+v.leased!+v.provider_accepted!+v.failed_or_unconfirmed!)
     throw new Error('Notification status was not confirmed.');

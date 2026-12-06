@@ -246,8 +246,32 @@ it('accepts a verified permanently retired marker with no linked successor',asyn
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+ ['linked successor without revoked credential',{successor_id:'10000000-0000-4000-8000-000000000002',revoked:false}],
+ ['erased successor marker without revoked credential',{successor_id:null,permanently_retired:true,revoked:false}],
+] as const)('rejects contradictory SQL retirement credential state %s without locking legitimate actions',async(_reason,flags)=>{
+ ownerApi.mockResolvedValueOnce({daily_used:3,daily_limit:64,lifetime_used:55,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',...flags});
+ mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ expect((await screen.findByRole('alert')).textContent).toContain('Registration capacity response was not verified');
+ expect(screen.queryByText('New registration capacity (snapshot)')).toBeNull();
+ expect(screen.getByRole('button',{name:'Rotate device token'}).hasAttribute('disabled')).toBe(false);
+ expect(screen.getByRole('button',{name:'Revoke device access'}).hasAttribute('disabled')).toBe(false);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('accepts an active successor device with a reported predecessor without false retirement',async()=>{
+ ownerApi.mockResolvedValueOnce({daily_used:3,daily_limit:64,lifetime_used:55,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',revoked:false,predecessor_id:'10000000-0000-4000-8000-000000000003'});
+ mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ await screen.findByText('New registration capacity (snapshot)');
+ expect(screen.getByText(/Previous device/)).toBeTruthy();
+ expect(screen.getByRole('button',{name:'Rotate device token'}).hasAttribute('disabled')).toBe(false);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
 it('retirement lock engages only after a fully validated owner registration response',async()=>{
- ownerApi.mockResolvedValueOnce({daily_used:2,daily_limit:64,lifetime_used:7,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',revoked:false,successor_id:'10000000-0000-4000-8000-000000000002'});
+ ownerApi.mockResolvedValueOnce({daily_used:2,daily_limit:64,lifetime_used:7,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',revoked:true,successor_id:'10000000-0000-4000-8000-000000000002'});
  mount();
  fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
  await screen.findByText('New registration capacity (snapshot)');
