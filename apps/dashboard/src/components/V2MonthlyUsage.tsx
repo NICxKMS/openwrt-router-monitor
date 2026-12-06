@@ -155,11 +155,13 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   return {data,error:null};
  },[deviceId,mode,scope,reference,revision,incident?.start,incident?.end],[refresh,manualRefreshBucket,reference===null?refreshBucket:0],reference===null);
  const summary=query.data?.scope===scope&&query.data.mode===mode?query.data:null;
+ const navigationPending=!query.isCurrent||query.loading||query.refreshing||!!query.refreshError;
  const quota=summary?.policy_scope===scope&&mode==='billing_cycle'&&summary.quota_gb!=null?quotaProgress(summary.current.rx_bytes_exact,summary.current.tx_bytes_exact,summary.quota_gb):null;
  function chooseScope(next:TrafficScope){
   if(next===scope)return;setIncident(undefined);setScope(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
  }
  function choose(next:Mode){
+  if(next===mode)return;
   setIncident(undefined);setMode(next);setReference(null);setRevision(null);setEdit(null);setError('');setExportError('');
   try{localStorage.setItem('nicx-v2-usage:'+deviceId,next);}catch{}
  }
@@ -210,10 +212,10 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
    {summary&&<>
     <p className="analytics-selected-ledger">{mode==='billing_cycle'?'ISP billing cycle':'Calendar month'} · {scope==='combined'?'Combined WAN':scope==='wan'?'WAN uplink':scope==='usbwan'?'USB WAN uplink':scope}</p>
     <div className="analytics-period-context"><p className="monitor-billing-date analytics-range">{summary.start_date} → {summary.end_date} (end exclusive) <span className="small muted">· {summary.timezone}</span></p>
-    <div className="analytics-toolbar" role="group" aria-label="Period navigation">
-     <Button aria-label="Previous period" disabled={saving||!!edit} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous</Button>
-     <Button aria-label="Next period" disabled={saving||!!edit||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setIncident(undefined);setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next</Button>
-     <Button aria-label="Current period" disabled={saving||!!edit||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>Current</Button>
+    <div className="analytics-toolbar analytics-period-stepper" role="group" aria-label="Period navigation">
+     <Button aria-label="Previous period" disabled={saving||!!edit||navigationPending} onClick={()=>{setIncident(undefined);setReference(new Date(Date.parse(summary.start_at)-1).toISOString());setRevision(summary.policy_revision);}}>Previous</Button>
+     <Button aria-label="Next period" disabled={saving||!!edit||navigationPending||Date.parse(summary.end_at)>Date.now()} onClick={()=>{setIncident(undefined);setReference(summary.end_at);setRevision(summary.policy_revision);}}>Next</Button>
+     <Button className="analytics-return-current" variant="ghost" aria-label={reference===null?'Current period':'Return to current period'} disabled={saving||!!edit||navigationPending||reference===null} onClick={()=>{setIncident(undefined);setReference(null);setRevision(null);}}>{reference===null?'Current period':'Return to current period'}</Button>
     </div>
     </div>{archiveFrozenAt&&query.isCurrent&&!query.refreshError&&!query.error&&<section className="notice" aria-label="V1 to V2 cutover context">
      <strong>V1 to V2 cutover context</strong>
@@ -225,7 +227,7 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     {scope!=='combined'&&summary.current.rx_bytes_exact===null&&summary.current.tx_bytes_exact===null&&<p className="notice warn">No exactly attributed observations for this uplink in the selected period. It may be absent, unsupported or have uncertain clock data.</p>}
    </>}
   </QueryState>
-  {periodDaily&&summary&&<section className="analytics-policy-summary"><p className="small muted">Saved calendar: day {summary.billing_start_day} · {summary.timezone} · revision {summary.policy_revision}. {summary.policy_scope===scope?'Independent policy':'Inherited combined policy'}.</p>{editControl}{editor}</section>}
+  {summary&&<section className="analytics-policy-summary" aria-label="Applied billing policy"><p className="small muted">{reference===null?'Saved calendar':'Historical calendar'}: day {summary.billing_start_day} · {summary.timezone} · revision {summary.policy_revision}. {summary.policy_scope===scope?'Independent policy':'Inherited combined policy'}.</p>{editControl}{editor}</section>}
   {!query.loading&&!query.error&&summary&&<>
     {initialDaily&&!periodDaily&&dailyPanel}
     <PeriodEvidence compact={initialDaily&&periodDaily}>
@@ -244,10 +246,8 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
     }catch(e){setExportError(actionError(e));}}}>Export usage {format.toUpperCase()}</Button>)}</div>
     <p className="small muted">Export includes the selected ledger and comparison period, exact byte strings, calendar policy, coverage and uncertainty; no other ledger is added and no additional query is made.</p>
     {exportError&&<p role="alert">{exportError}</p>}
-    {!periodDaily&&editControl}
     </PeriodEvidence>
    </>}
-  {!periodDaily&&editor}
   {error&&<p role="alert" className="notice danger">{error}</p>}
  </Card>;
 }

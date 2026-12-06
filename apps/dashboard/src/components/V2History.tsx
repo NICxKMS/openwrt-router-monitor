@@ -62,7 +62,7 @@ export function historyDisplayValue(r:Row,stream:string,metric:ChartMetric):stri
  }
  return fmt(historyScalar(r,stream,metric));
 }
-const fmt=(v:unknown)=>v==null?'—':typeof v==='number'?v.toLocaleString(undefined,{maximumFractionDigits:2}):String(v);
+const fmt=(v:unknown)=>v==null?'—':typeof v==='number'?(v!==0&&Math.abs(v)<0.005?v.toString():v.toLocaleString(undefined,{maximumFractionDigits:2})):String(v);
 // Same producer and policy revision only; compare monotonic source times.
  // Missing records can lengthen these gaps; do not infer exact attempted slots.
 export function observedSpacing(rows:readonly Row[]){
@@ -103,11 +103,14 @@ function Plot({rows,stream,range,metric,tier}:{rows:Row[];stream:string;range:{f
  const all=useMemo(()=>rows.filter(r=>r.bucket||r.status===1||r.status===2).map(r=>({end:r.bucket_end,identity:r.bucket?'bucket:'+r.bucket:'observation:'+r.producer_key+':'+r.seq,t:Date.parse(r.effective_at??r.bucket??''),v:historyScalar(r,stream,metric),exact:historyDisplayValue(r,stream,metric)})).filter(p=>Number.isFinite(p.t)&&p.v!==null&&Number.isFinite(p.v)),[rows,stream,metric]);
  const start=Date.parse(range.from),end=Date.parse(range.to),duration=end-start;
  const from=start+duration*viewport.start,to=start+duration*viewport.end;
- const points=useMemo(()=>all.filter(p=>p.t>=from&&p.t<to).sort((a,b)=>a.t-b.t),[all,from,to]);
+ const points=useMemo(()=>all.filter(p=>p.t<to&&(p.t>=from||(tier!=='raw'&&!!p.end&&Date.parse(p.end)>from))).sort((a,b)=>a.t-b.t),[all,from,to,tier]);
  const matched=points.findIndex(p=>p.identity===selectedIdentity);
  const index=matched<0?points.length-1:matched,selected=points[index];
  const selectionMissing=selectedIdentity!==null&&matched<0;
- const coincident=selected?points.filter(p=>p.t===selected.t&&p.v===selected.v).length:0;
+ const groups=new Map<string,typeof points>();
+ for(const p of points){const k=JSON.stringify([p.t,p.v,p.end??null]);const g=groups.get(k);if(g)g.push(p);else groups.set(k,[p]);}
+ const grouped=[...groups.values()].sort((a,b)=>Number(a.includes(selected))-Number(b.includes(selected)));
+ const coincident=selected?grouped.find(g=>g.includes(selected))?.length??1:0;
  const rich=richMetrics[stream];
  const definition=rich?.[metric==='secondary'?'secondary':'primary'];
  const unit=definition?.unit??(stream==='cpu'?(metric==='secondary'?'load average':'%'):stream==='memory'?(metric==='secondary'?'%':'KiB'):stream==='temperature'?'°C':metric==='secondary'?'upload bytes':'download bytes');
@@ -123,16 +126,26 @@ function Plot({rows,stream,range,metric,tier}:{rows:Row[];stream:string;range:{f
   <details className="analytics-view-controls"><summary>Chart view controls</summary><div className="analytics-toolbar" role="group" aria-label="Chart viewport">{controls.map(([action,label,disabled])=><Button key={action} disabled={disabled} onClick={()=>{setViewport(v=>stepViewport(v,action));}}>{label}</Button>)}</div></details>
   <p className="small muted" role="status">Chart viewport: {when(from)} → {when(to)} (end exclusive). Zoom and pan change only this plot, not the loaded page, table or export.</p>
   {points.length?<><V2PlotFrame label={'Historical '+measure+' · '+labels[tier]+' scatter chart'} summaryId="v2-chart-summary" xMin={from} xMax={to} yMin={low} yMax={low+span} xLabel={v=>tickFormat.format(v)} yUnit={unit} integer={stream==='traffic'} byteAxis={stream==='traffic'} compact={points.length<=2}>
-   {({x,y})=>points.map((p,i)=><circle key={p.identity} cx={x(p.t)} cy={y(p.v!)} r={i===index?5:3} fill={stream==='traffic'&&metric==='secondary'?'var(--chart-secondary)':'var(--chart-primary)'} stroke={i===index?'currentColor':'none'} strokeWidth={i===index?1.5:0} onClick={()=>setSelectedIdentity(p.identity)}><title>{when(p.t)}: {p.exact} {unit} · {p.identity}</title></circle>)}
+   {({x,y})=>grouped.map(group=>{
+    const active=group.includes(selected),p=active?selected:group[0],color=stream==='traffic'&&metric==='secondary'?'var(--chart-secondary)':'var(--chart-primary)',px=x(Math.max(from,p.t)),py=y(p.v!);
+    const bucketEnd=tier!=='raw'&&p.end?Date.parse(p.end):NaN;
+    const endX=Number.isFinite(bucketEnd)&&bucketEnd>p.t?x(Math.min(to,bucketEnd)):px;
+    const select=()=>setSelectedIdentity(group[(group.indexOf(p)+Number(active))%group.length].identity);
+    return <g key={group[0].identity} data-observation-group={group.length} onClick={select}>
+     <title>{when(p.t)}: {p.exact} {unit} · {p.identity}{group.length>1?' · '+group.length+' overlapping records':''}</title>
+     {endX>px?<><line x1={px} x2={endX} y1={py} y2={py} stroke="transparent" strokeWidth="16"/><line x1={px} x2={endX} y1={py} y2={py} stroke={color} strokeWidth={active?4:2}/>{active&&<circle cx={px} cy={py} r="5" fill="none" stroke="currentColor"/>}</>:<><circle cx={px} cy={py} r="9" fill="transparent"/><circle cx={px} cy={py} r={active?5:3} fill={color} stroke={active?'currentColor':'none'} strokeWidth={active?1.5:0}/></>}
+     {group.length>1&&<circle cx={px} cy={py} r="7" fill="none" stroke={color} strokeDasharray="2 2" pointerEvents="none"/>}
+    </g>;
+   })}
   </V2PlotFrame>
   {selectionMissing&&<p className="small muted">Previously selected observation is outside this viewport or no longer in the loaded page. Showing the last visible observation.</p>}
   {selected&&<section className="monitor-point-inspector" aria-label="Selected chart observation"><div><span className="small muted">Observation {index+1} of {points.length}</span><strong>{selected.exact} {unit}</strong><time dateTime={new Date(selected.t).toISOString()}>{when(selected.t)}</time><span className="small muted">{selected.identity.startsWith('bucket:')?<>Full bucket{selected.end?' ends '+when(selected.end)+' (exclusive) · '+((Date.parse(selected.end)-selected.t)/86400000).toLocaleString()+' elapsed days':''}</>:'Producer / record: '+selected.identity.replace('observation:','').replace(':',' / ')}</span></div>
-   {coincident>1&&<p className="small muted">{coincident} observations share this exact plotted time and value. Step through each record below.</p>}
+   {coincident>1&&<p className="small muted">{coincident} records share plotted coordinates, not necessarily identical exact values. Select the mark again or step through each record below.</p>}
    {points.length>1&&<div className="analytics-toolbar" role="group" aria-label="Step through observations"><Button disabled={index===0} onClick={()=>setSelectedIdentity(points[index-1].identity)}>Previous observation</Button><Button disabled={index===points.length-1} onClick={()=>setSelectedIdentity(points[index+1].identity)}>Next observation</Button></div>}
    {points.length>1&&<label>Inspect observation <input className="monitor-observation-slider" type="range" min={0} max={points.length-1} step={1} value={index} aria-valuetext={'Observation '+(index+1)+' of '+points.length+' · '+when(selected.t)+': '+selected.exact+' '+unit} onChange={e=>setSelectedIdentity(points[e.currentTarget.valueAsNumber]?.identity??null)}/></label>}
    <p className="small muted">Inspect only the loaded numeric observations. The table preserves the full retained records.</p>
   </section>}
-  <p id="v2-chart-summary" className="small muted">{stream==='traffic'?<>Exact recorded range {points.reduce((a,p)=>BigInt(p.exact)<BigInt(a)?p.exact:a,points[0].exact)} to {points.reduce((a,p)=>BigInt(p.exact)>BigInt(a)?p.exact:a,points[0].exact)} B; approximate linear plot, coincident marks may overlap.</>:<>Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}.{boundedPercent?' Percentage scale includes 0–100%.':''}</>} {points.length} numeric observations. {points.length===1?'Single observation; no continuity inferred. ':''}The retained observations table below provides the values and timestamps. Raw pages display only their retained observations.</p></>:<div><p>No numeric observations in this chart viewport. The loaded records remain unchanged.</p><Button onClick={()=>setViewport(fullViewport)}>Reset view to loaded range</Button></div>}</section>;
+  <p id="v2-chart-summary" className="small muted">{stream==='traffic'?<>Exact recorded range {points.reduce((a,p)=>BigInt(p.exact)<BigInt(a)?p.exact:a,points[0].exact)} to {points.reduce((a,p)=>BigInt(p.exact)>BigInt(a)?p.exact:a,points[0].exact)} B; approximate linear plot, coincident marks may overlap.</>:<>Plot range {fmt(actualMin)} to {fmt(actualMax)} {unit}.{boundedPercent?' Percentage scale includes 0–100%.':''}</>} {points.length} numeric observations. {points.length===1?'Single observation; no continuity inferred. ':''}The retained observations table below provides the values and timestamps. {tier==='raw'?'Raw points are isolated observations.':'Horizontal segments show full bucket boundaries clipped to this viewport, not continuous measurements.'}</p></>:<div><p>No numeric observations in this chart viewport. The loaded records remain unchanged.</p><Button onClick={()=>setViewport(fullViewport)}>Reset view to loaded range</Button></div>}</section>;
 }
 const severityNames=['Emergency','Alert','Critical','Error','Warning','Notice','Info','Debug'];
 function Value({r,stream}:{r:Row;stream:string}){
@@ -277,7 +290,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   </form>}
   {rangeError&&<p role="alert">{rangeError}</p>}
   {requested&&<p className="small muted">{choice==='auto'?'Automatically selected ':'Selected '}{labels[tier].toLowerCase()}. {range.from!==requested.from||range.to!==requested.to?'Rollup bounds expanded to complete UTC calendar buckets.':'Exact requested bounds.'} No overlapping tiers are combined.</p>}
-  {past&&<p className="small muted">Past range: automatic reads paused. Refresh this range to recheck retention and availability; displayed records may no longer be retained.</p>}
+  {past&&<p className="small muted">Past range snapshot: automatic reads paused. Refresh this range to recheck retention and availability; displayed records may no longer be retained.</p>}
   <div className="analytics-range"><span className="analytics-kicker">Loaded time window · {labels[tier]}</span>{requested&&<p className="small muted">Requested: {when(requested.from)} → {when(requested.to)} (end exclusive)</p>}<p>{when(range.from)} → {when(range.to)} (end exclusive)</p></div>
   <div className="analytics-history-actions">{onBookmark&&<div><Button onClick={()=>{
    const selected=requested??range,now=new Date(),to=new Date(Math.min(Date.parse(selected.to),+now)).toISOString();
