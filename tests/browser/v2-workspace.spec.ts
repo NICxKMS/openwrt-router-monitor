@@ -14,6 +14,8 @@ test.beforeEach(async({context,baseURL})=>{
 // Full-page evidence alone hides above-the-fold hierarchy and obscures fixed UI.
 async function captureState(page:Page,name:string){
  if(process.env.NICX_SCREENSHOTS){
+  // A capture filter changes evidence volume only, never executed assertions.
+  if(process.env.NICX_CAPTURE_FILTER&&!new RegExp(process.env.NICX_CAPTURE_FILTER,'i').test(name))return;
   const file=process.env.NICX_SCREENSHOTS+'/'+test.info().project.name+'-'+name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/-$/,'');
   await page.screenshot({path:file+'.png',fullPage:true});
   if(process.env.NICX_VIEWPORT_SCREENSHOTS==='1')await page.screenshot({path:file+'-viewport.png'});
@@ -1575,6 +1577,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('cpu');
  expect(paths.filter(p=>p.endsWith('/collector_latest')).length).toBe(beforeDirectHistoryDetails);
  await navigatePrimary(page,'Reporting');
+ await expect(collector('CPU')).toContainText(/\d+ (s|min|h) before snapshot/);
+ await expect(collector('CPU')).not.toContainText(/\d+ (s|min|h) ago/);
  await audit(page,'Product Reporting evidence');
  await expect(primary.getByRole('button',{name:'Reporting',exact:true,includeHidden:true})).toHaveAttribute('aria-current','page');
  await navigatePrimary(page,'Home');
