@@ -15,6 +15,9 @@ it('only plots confirmed distinct samples and opens retained history',()=>{
  rerender(<V2SessionTrends overview={b} current go={go}/>);
  expect(screen.getByRole('img',{name:/CPU observed session samples: 2 points/})).toBeTruthy();
  expect(container.querySelectorAll('circle')).toHaveLength(2);
+ expect(container.querySelectorAll('.analytics-session-value strong span')).toHaveLength(0);
+ expect(container.querySelector('.analytics-session-value strong')?.textContent).toBe('35 %');
+ expect(container.querySelector('.analytics-session-value > span')?.textContent).toBe('Latest sample');
  expect(container.querySelectorAll('polyline')).toHaveLength(0);
  fireEvent.click(screen.getByRole('button',{name:'Open retained cpu history'}));expect(go).toHaveBeenCalledWith({page:'Explore',stream:'cpu'});
  const c=fixture();c.live!.active_producer_key='2';
