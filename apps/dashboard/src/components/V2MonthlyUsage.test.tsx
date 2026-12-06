@@ -265,7 +265,7 @@ it('compares recorded periods without treating a missing period as zero or reque
  const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
  expect(comparison.textContent).toContain('Selected period0 B');
  expect(comparison.textContent).toContain('Previous periodNot reported');
- expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(1);
+ expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(2);
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
 
@@ -381,5 +381,17 @@ it('shows an unbounded exact quota ratio and overage without claiming ISP remain
  expect(screen.getByText(/not guaranteed remaining allowance/)).toBeTruthy();
  expect(screen.getByText('Recorded total').compareDocumentPosition(progress)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(progress.compareDocumentPosition(screen.getByRole('region',{name:'Reported usage comparison'}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('plots a known direction independently without fabricating a combined period total',async()=>{
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:{...usage,rx_bytes_exact:'1000000000',tx_bytes_exact:null}});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
+ const row=comparison.querySelector('.monitor-period-row')!;
+ expect(row.querySelector('strong')?.textContent).toBe('Not reported');
+ expect(row.querySelector('.analytics-period-partial [data-direction=rx]')).toBeTruthy();
+ expect(row.querySelector('.analytics-period-partial [data-direction=tx]')).toBeNull();
+ expect(row.querySelectorAll('[data-missing=true]')).toHaveLength(1);
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
