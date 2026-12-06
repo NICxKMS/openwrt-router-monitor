@@ -77,7 +77,7 @@ it('uses enrollment as primary only for an unbound first router and holds its in
  expect(document.activeElement).toBe(secret);
  expect(check()).toMatchObject({inFlight:false});
  expect(onLock).toHaveBeenLastCalledWith(true);
- fireEvent.click(screen.getByRole('button',{name:'Hide credential'}));
+ fireEvent.click(screen.getByRole('button',{name:'Clear displayed credential'}));
  expect(screen.queryByLabelText('Enrollment code')).toBeNull();
  expect(document.activeElement).toBe(name);
  expect(check()).toBeNull();
