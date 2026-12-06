@@ -290,9 +290,31 @@ export default function V2Workspace({session}:{session:Session}){
  const preferences=useRef<HTMLDetailsElement>(null),secondaryNav=useRef<HTMLDetailsElement>(null);
  useLayoutEffect(()=>{
   const media=window.matchMedia('(max-width:800px)');
-  const sync=()=>{const nav=secondaryNav.current;if(!nav)return;if(media.matches&&nav.open&&nav.contains(document.activeElement)&&document.activeElement!==nav.querySelector('summary'))nav.querySelector('summary')?.focus();nav.open=!media.matches;};
+  const nav=secondaryNav.current,summary=nav?.querySelector('summary');
+  if(!nav||!summary)return;
+  let summaryFocused=document.activeElement===summary;
+  const onFocus=(event:FocusEvent)=>{summaryFocused=event.target===summary;};
+  // Hiding the summary at the desktop breakpoint can blur it before the
+  // media-change listener runs. Preserve only that transitional focus loss.
+  const onSummaryBlur=(event:FocusEvent)=>{if(event.relatedTarget||media.matches)summaryFocused=false;};
+  const sync=()=>{
+   const active=document.activeElement;
+   if(media.matches){
+    if(nav.open&&nav.contains(active)&&active!==summary)summary.focus();
+    nav.open=false;
+   }else{
+    nav.open=true;
+    if(document.hasFocus()&&(active===summary||(summaryFocused&&active===document.body))){
+     const target=nav.querySelector<HTMLButtonElement>('button[aria-current="page"]:not(:disabled)')??nav.querySelector<HTMLButtonElement>('button:not(:disabled)');
+     (target??document.getElementById('v2-section-content'))?.focus();
+    }
+    summaryFocused=false;
+   }
+  };
+  document.addEventListener('focusin',onFocus);
+  summary.addEventListener('blur',onSummaryBlur);
   sync();media.addEventListener('change',sync);
-  return()=>media.removeEventListener('change',sync);
+  return()=>{media.removeEventListener('change',sync);document.removeEventListener('focusin',onFocus);summary.removeEventListener('blur',onSummaryBlur);};
  },[]);
  useLayoutEffect(()=>{
   if(window.matchMedia('(max-width:800px)').matches&&secondaryNav.current)secondaryNav.current.open=false;
