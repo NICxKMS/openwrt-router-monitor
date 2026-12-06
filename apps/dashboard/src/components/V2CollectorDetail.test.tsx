@@ -395,3 +395,20 @@ it('places reported association evidence and client controls before radio filter
  expect(evidence.compareDocumentPosition(clients)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(clients.compareDocumentPosition(radio)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+it('retains signed slab changes, exact PSI times and reported extended zram counters with absent fields distinct from zero',()=>{
+ const detail={source_uptime_s:20,memory_activity:{uptime_s:20,window_s:10,vm:[],slab:{total_kb:512,reclaimable_kb:200,unreclaimable_kb:312,reclaimable_delta_kb:-32,unreclaimable_delta_kb:0},swap:{total_kb:1024,free_kb:512},psi:[{resource:'memory',scope:'some',avg10:0,avg60:1.25,avg300:null,total_usec:123456,delta_usec:0,interval_pct:0},{resource:'memory',scope:'full',avg10:null,avg60:null,avg300:null,total_usec:789,delta_usec:null,interval_pct:null}],zram:[{name:'zram0',original_bytes:8192,compressed_bytes:4096,allocated_bytes:6144,limit_bytes:0,peak_bytes:8192,same_pages:5,pages_compacted:0,huge_pages:1,huge_pages_since:2,compression_ratio:2,effective_ratio:1.333,failed_reads:0,failed_writes:null,notify_free:7}]},softnet:{uptime_s:20,window_s:null,reason:'unavailable_or_timeout',cores:[]}};
+ render(<V2CollectorDetail stream="pressure" detail={detail}/>);
+ const slab=within(screen.getByRole('row',{name:/Reclaimable slab change/}));
+ expect(slab.getByText('-32',{exact:true})).toBeTruthy();
+ screen.getByText('Exact pressure stall counters').closest('details')!.open=true;
+ const psi=within(screen.getByRole('table',{name:'Pressure stall counters (microseconds)'}));
+ const rows=psi.getAllByRole('row');
+ expect(within(rows[1]).getAllByRole('cell').map(c=>c.textContent)).toEqual(['some','123,456','0']);
+ expect(within(rows[2]).getAllByRole('cell').map(c=>c.textContent)).toEqual(['full','789','Not reported']);
+ screen.getByText('Exact compressed swap measurements').closest('details')!.open=true;
+ const allocation=within(screen.getByRole('table',{name:'Compressed swap allocation and ratios'}));
+ expect(within(allocation.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['8,192','4,096','6,144','0','8,192','2','1.33']);
+ const io=within(screen.getByRole('table',{name:'Compressed swap page and I/O counters'}));
+ expect(within(io.getByRole('row',{name:/zram0/})).getAllByRole('cell').map(c=>c.textContent)).toEqual(['5','0','1','2','0','Not reported','Not reported','7']);
+});
