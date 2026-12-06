@@ -103,7 +103,7 @@ memory_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/pro
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${memory_sources[@]}" "${json_libs[@]}" -lm -o "$out/task-memory"
 "$out/task-memory" > "$out/task-memory.jsonl"
 node --import tsx "$tests/process-memory-validate.mts" < "$out/task-memory.jsonl"
-routing_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$tests/routing-test.c")
+routing_sources=("${pressure_sources[@]:0:${#pressure_sources[@]}-1}" "$src/wireguard.c" "$tests/routing-test.c")
 host_cc "${flags[@]}" "${san[@]}" "${json_flags[@]}" -- "${routing_sources[@]}" "${json_libs[@]}" -lm -o "$out/routing"
 "$out/routing" > "$out/routing.jsonl"
 node --import tsx "$tests/routing-validate.mts" < "$out/routing.jsonl"
