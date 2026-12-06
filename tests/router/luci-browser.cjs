@@ -334,6 +334,10 @@ for(const width of sizes)for(const dark of [false,true]){
  await shot('support');
  assert.match(await page.locator('.nicx-support').innerText(),/Saved local snapshot consent[\s\S]*Disabled in saved settings/);
  assert.match(await page.locator('.nicx-support').innerText(),/Saved dashboard-request opt-in[\s\S]*Disabled in saved settings/);
+ await page.getByRole('button',{name:'Open privacy & diagnostics settings'}).click();
+ assert.equal(await page.locator('[data-tab="privacy"][data-tab-active="true"]').count(),1);
+ assert.equal(await page.locator('[data-name=logs_enabled] input').isChecked(),false);
+
  assert.deepEqual(errors,[]);assert.deepEqual(rejected,[]);
  console.log(tag+' real LuCI form + Bootstrap theme PASS');
  await page.close();
