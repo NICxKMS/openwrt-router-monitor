@@ -47,7 +47,7 @@ function confirmedRegistrationStatus(value:unknown):RegistrationStatus|null{
  if(!required.every(k=>Object.hasOwn(v,k))||Object.keys(v).some(k=>!required.includes(k)&&!optional.includes(k)))return null;
  const validCount=(x:unknown,max:number)=>typeof x==='number'&&Number.isInteger(x)&&x>=0&&x<=max;
  if(!validCount(v.daily_used,64)||v.daily_limit!==64||!validCount(v.lifetime_used,32768)||v.lifetime_limit!==32768)return null;
- if(isoOffsetInstant(v.next_day_at)===null||!['available','unavailable','hard_limit'].includes(String(v.storage_status))||typeof v.revoked!=='boolean')return null;
+ if(isoOffsetInstant(v.next_day_at)===null||(typeof v.storage_status!=='string'||!['available','unavailable','hard_limit'].includes(v.storage_status))||typeof v.revoked!=='boolean')return null;
  const validId=(id:unknown)=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
  for(const key of ['predecessor_id','successor_id']){
   if(Object.hasOwn(v,key)&&v[key]!==null&&!validId(v[key]))return null;

@@ -172,6 +172,8 @@ it.each([
  ['wrong scalar daily counter',{daily_used:'0'}],
  ['inconsistent daily limit',{daily_limit:65}],
  ['wrong storage state',{storage_status:'unknown'}],
+ ['array-coerced storage state',{storage_status:['available']}],
+ ['object-coerced storage state',{storage_status:{value:'available'}}],
  ['missing time',{next_day_at:undefined}],
  ['bad civil date',{next_day_at:'2026-02-30T18:00:00Z'}],
  ['wrong revoked type',{revoked:'true'}],
