@@ -187,3 +187,7 @@
  .analytics-daily .monitor-daily-track[data-zero=true]:before,.analytics-period .monitor-period-track[data-zero=true]:before{border-color:CanvasText}
  .analytics-daily .monitor-daily-track[data-subpixel=true]:before{background:CanvasText}
 }
+.analytics-loss-table td{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
+.analytics-loss-table th{white-space:normal;min-width:8ch}
+.analytics-buffer-evidence{border-block-start:1px solid var(--border);padding-block-start:8px;display:grid;gap:4px}
+.analytics-buffer-evidence h4,.analytics-buffer-evidence p{margin:0}
