@@ -9,7 +9,7 @@ function fixture():Overview{
  cadence:{revision:7,streams:{cpu:{sample_ms:10000,publish_ms:60000,points:6},memory:{sample_ms:10000,publish_ms:60000,points:0},wifi:{sample_ms:60000,publish_ms:300000,points:0}}},
  maintenance:{last_run_at:at,gap_started_at:null,gap_detected_at:null,status:'current'}});
 }
-const obs=(status=1,age=0,producer='2',clock_quality=2)=>({revision:'1',producer_key:producer,source_ms:1000,effective_at:new Date(Date.parse(at)-age).toISOString(),status,clock_quality,values:{cpu_pct:0}});
+const obs=(status=1,age=0,producer='2',clock_quality=2)=>({revision:'1',producer_key:producer,source_ms:1000,effective_at:new Date(Date.parse(at)-age).toISOString(),status,clock_quality,policy_revision:7,values:{cpu_pct:0}});
 describe('live snapshot semantics',()=>{
  it('distinguishes absent, disabled, unsupported, unavailable, skipped and partial',()=>{
   const o=fixture();
@@ -104,6 +104,26 @@ describe('additive overview contract',()=>{
   // A different producer still cannot establish current measurement freshness.
   o.live!.summary.cpu.producer_key='1';
   expect(observationState(o,'cpu')).toMatchObject({prior:true,freshness:'prior producer observation'});
+ });
+ it('does not infer disabled, enabled, or current freshness for retained observations with null or missing policy revisions',()=>{
+  const o=fixture();
+  o.live!.summary.connectivity={...obs(2),policy_revision:null};
+  expect(observationState(o,'connectivity')).toMatchObject({
+   policy:'unknown',priorPolicy:true,
+   freshness:'observation policy revision not reported · freshness threshold unknown'
+  });
+  const {policy_revision: _unknown,...withoutRevision}=obs(1);
+  o.live!.summary.cpu=withoutRevision;
+  expect(observationState(o,'cpu')).toMatchObject({
+   policy:'unknown',priorPolicy:true,
+   freshness:'observation policy revision not reported · freshness threshold unknown'
+  });
+  // A missing current observation is not a conflicting observation:
+  // the native full-map cadence can still establish an unlisted stream.
+  delete o.live!.summary.connectivity;
+  expect(observationState(o,'connectivity')).toMatchObject({policy:'disabled',priorPolicy:false,quality:'Never observed'});
+  o.cadence=null;
+  expect(observationState(o,'cpu').policy).toBe('unknown');
  });
  it('uses measured monotonic interval and refuses absent or invalid durations',()=>{
   expect(measuredInterval({...obs(),source_ms:11000,interval_start_ms:1000})).toBe(10);

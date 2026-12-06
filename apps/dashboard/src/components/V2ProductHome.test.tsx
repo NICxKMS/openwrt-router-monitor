@@ -10,7 +10,7 @@ vi.mock('../lib/client',()=>{
 });
 afterEach(cleanup);
 const at='2026-12-04T00:00:00Z';
-function fixture(){return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:at,last_active_receipt_at:at,summary:{connectivity:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,selective:{ipv4_reachable:true,ipv4_latency_ms:0},values:null}}},cadence:{revision:1,streams:{connectivity:{sample_ms:30000,publish_ms:60000,points:0}}},maintenance:{status:'delayed',last_run_at:at,gap_started_at:null,gap_detected_at:null}});}
+function fixture(){return overviewSchema.parse({device_id:'10000000-0000-4000-8000-000000000001',observed_at:at,heartbeat_ms:60000,live:{structure_revision:'1',active_producer_key:'1',registered_at:at,last_active_receipt_at:at,summary:{connectivity:{revision:'1',producer_key:'1',source_ms:1000,effective_at:at,status:1,clock_quality:2,policy_revision:1,selective:{ipv4_reachable:true,ipv4_latency_ms:0},values:null}}},cadence:{revision:1,streams:{connectivity:{sample_ms:30000,publish_ms:60000,points:0}}},maintenance:{status:'delayed',last_run_at:at,gap_started_at:null,gap_detected_at:null}});}
 it('preserves independent compact health states, direct destinations, and detailed evidence',()=>{
  const go=vi.fn(),o=fixture();
  const {rerender}=render(<EvidenceStatus overview={o} current go={go} compact/>);
@@ -112,6 +112,11 @@ it('makes a known disabled internet probe explicit without suggesting the router
  expect(probe.textContent).not.toMatch(/disabled/i);
  expect(probe.querySelector('strong')?.getAttribute('data-tone')).toBe('neutral');
  expect(details.textContent).toMatch(/different policy revision/);
+ o.live!.summary.connectivity.policy_revision=null;
+ rerender(<EvidenceStatus overview={o} current go={vi.fn()} compact/>);
+ expect(probe.textContent).not.toMatch(/disabled/i);
+ expect(details.textContent).toMatch(/policy revision not reported/);
+ expect(details.textContent).toMatch(/freshness threshold unknown/);
  o.live!.summary.connectivity.policy_revision=2;
  rerender(<EvidenceStatus overview={o} current={false} go={vi.fn()} compact/>);
  expect(probe.textContent).toMatch(/Last reported policy.*disabled/i);
