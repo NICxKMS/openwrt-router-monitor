@@ -10,6 +10,19 @@ import {useDisplayTime} from '../lib/v2-timezone';
 import {exactCycleInstant,type QuotaInvestigation} from '../lib/v2-view-intent';
 import {Button,Card,QueryState} from './ui/primitives';
 
+// A transport-level HTTP 200 is not proof of a committed policy. Validate
+// the complete backend readback without adding a dashboard-only dependency.
+function confirmedBillingSave(value:unknown,scope:TrafficScope,day:number,zone:string,expectedRevision:string):boolean{
+ if(value===null||typeof value!=='object'||Array.isArray(value))return false;
+ const row=value as Record<string,unknown>,keys=Object.keys(row);
+ if(keys.length!==5||!['revision','scope','start_day','timezone','effective_at'].every(k=>Object.hasOwn(row,k)))return false;
+ if(typeof row.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(row.revision)||
+    typeof row.scope!=='string'||!trafficScopeSchema.safeParse(row.scope).success||
+    row.scope!==scope||row.start_day!==day||row.timezone!==zone)return false;
+ if(typeof row.effective_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(row.effective_at)||
+    !Number.isFinite(Date.parse(row.effective_at)))return false;
+ return BigInt(row.revision)>=BigInt(expectedRevision);
+}
 type Mode='calendar_month'|'billing_cycle';
 type Totals=UsageTotals;
 
@@ -171,7 +184,9 @@ export function V2MonthlyUsage({deviceId,refreshBucket,manualRefreshBucket=0,arc
   if(!edit||saving)return;
   setSaving(true);setError('');
   try{
-   await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,...(scope==='combined'?{}:{scope}),start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:edit.hadQuota?{quota_gb:null}:{})},'PUT');
+   const reply=await ownerApi('/api/v2/devices/'+deviceId+'/billing-policy',{expected_revision:edit.revision,...(scope==='combined'?{}:{scope}),start_day:edit.day,timezone:edit.zone,...(edit.quota?{quota_gb:Number(edit.quota)}:edit.hadQuota?{quota_gb:null}:{})},'PUT');
+   if(!confirmedBillingSave(reply,scope,edit.day,edit.zone,edit.revision))
+    throw new Error('Billing settings save was not confirmed. Refresh the reported policy before retrying.');
    setEdit(null);setReference(null);setRevision(null);setRefresh(v=>v+1);
   }catch(e){setError(actionError(e));const status=(e as {status?:number})?.status;if(status===undefined||status===409||status>=500)setRefresh(v=>v+1);}
   finally{setSaving(false);}

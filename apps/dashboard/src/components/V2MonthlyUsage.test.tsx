@@ -13,6 +13,9 @@ vi.mock('../lib/client',()=>({db:null,configured:false,ownerApi:vi.fn()}));
 function openContext(){const el=screen.getByText('Change period type or ledger');if(!(el.parentElement as HTMLDetailsElement).open)fireEvent.click(el);}
 const device='00000000-0000-4000-8000-000000000001';
 const usage={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:'10000000',tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null}};
+const acknowledged=(revision:string,scope='combined',day=15,zone='Asia/Kolkata')=>({
+ revision,scope,start_day:day,timezone:zone,effective_at:'2026-12-06T17:00:00+00:00',
+});
 const summary=(mode:string)=>({mode,start_date:mode==='calendar_month'?'2026-11-01':'2026-11-08',end_date:mode==='calendar_month'?'2026-12-01':'2026-12-08',start_at:mode==='calendar_month'?'2026-10-31T18:30:00Z':'2026-11-07T18:30:00Z',end_at:mode==='calendar_month'?'2026-11-30T18:30:00Z':'2026-12-07T18:30:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',current:usage,previous:usage});
 afterEach(()=>{cleanup();localStorage.clear();vi.resetAllMocks();});
 describe('V2 monthly usage card',()=>{
@@ -46,7 +49,7 @@ describe('V2 monthly usage card',()=>{
   expect(vi.mocked(ownerApi).mock.calls.every(c=>c[2]==='GET')).toBe(true);
  });
  it('saves a revisioned custom day and timezone separately',async()=>{
-  vi.mocked(ownerApi).mockImplementation(async(path)=>path.endsWith('/billing-policy')?{revision:'2'}:summary('calendar_month'));
+  vi.mocked(ownerApi).mockImplementation(async(path)=>path.endsWith('/billing-policy')?acknowledged('2'):summary('calendar_month'));
   render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
   fireEvent.click(await screen.findByRole('button',{name:'Edit billing settings'}));
   fireEvent.change(screen.getByLabelText('Billing start day'),{target:{value:'15'}});
@@ -152,7 +155,7 @@ it('refuses a mismatched mode rather than displaying or exporting another period
 
 it('edits only the selected uplink, clears old navigation on switching and shows its own quota',async()=>{
  vi.mocked(ownerApi).mockImplementation(async(path)=>{
-  if(path.endsWith('/billing-policy'))return {revision:'4'};
+  if(path.endsWith('/billing-policy'))return acknowledged('4','usbwan',26);
   const scope=new URLSearchParams(path.split('?')[1]).get('scope')??'combined';
   return {...summary('billing_cycle'),scope,policy_scope:scope,policy_revision:scope==='usbwan'?'3':'1',billing_start_day:scope==='usbwan'?25:8,quota_gb:scope==='usbwan'?75:250};
  });
@@ -459,4 +462,62 @@ it('preserves server computation, reference and policy provenance plus both exac
  expect(rows[0]).toMatchObject({start_at:'2026-10-31T18:30:00Z',end_at:'2026-11-30T18:30:00Z'});
  expect(rows[1]).toMatchObject({start_at:provenance.previous_start_at,end_at:'2026-10-31T18:30:00Z'});
  expect(format).toBe('json');expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+
+describe('billing settings mutation acknowledgment integrity',()=>{
+ const good=acknowledged('2');
+ const bad=[
+  ['missing object',null],
+  ['false success',{ok:false}],
+  ['incomplete positive receipt',{revision:'2'}],
+  ['wrong scope',{...good,scope:'wan'}],
+  ['wrong day',{...good,start_day:16}],
+  ['wrong timezone',{...good,timezone:'UTC'}],
+  ['missing effective time',{...good,effective_at:undefined}],
+  ['malformed effective time',{...good,effective_at:'not-a-time'}],
+  ['obsolete revision',{...good,revision:'0'}],
+  ['overlong revision',{...good,revision:'9'.repeat(20)}],
+  ['unexpected field',{...good,token:'must-not-be-accepted'}],
+ ] as const;
+ it.each(bad)('retains exact editable draft after malformed HTTP200 %s',async(_reason,reply)=>{
+  vi.mocked(ownerApi).mockImplementation(async(path)=>path.endsWith('/billing-policy')?reply:summary('calendar_month'));
+  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Edit billing settings'}));
+  fireEvent.change(screen.getByLabelText('Billing start day'),{target:{value:'15'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+  await screen.findByText(/Billing settings save was not confirmed/);
+  expect((screen.getByLabelText('Billing start day') as HTMLInputElement).value).toBe('15');
+  expect((screen.getByLabelText('Billing timezone') as HTMLInputElement).value).toBe('Asia/Kolkata');
+  expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[2]==='PUT')).toHaveLength(1);
+ });
+ it('keeps original compare-and-swap revision and does not resubmit automatically after lost reply',async()=>{
+  let attempt=0;
+  vi.mocked(ownerApi).mockImplementation(async(path)=>{
+   if(path.endsWith('/billing-policy')){attempt++;if(attempt===1)throw new Error('Connection lost after commit');return acknowledged('2');}
+   return summary('calendar_month');
+  });
+  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Edit billing settings'}));
+  fireEvent.change(screen.getByLabelText('Billing start day'),{target:{value:'15'}});
+  fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+  await screen.findByText(/Connection lost after commit/);
+  expect(attempt).toBe(1);
+  expect((screen.getByLabelText('Billing start day') as HTMLInputElement).value).toBe('15');
+  fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+  await waitFor(()=>expect(attempt).toBe(2));
+  expect(vi.mocked(ownerApi).mock.calls.filter(c=>c[2]==='PUT').map(c=>c[1])).toEqual([
+   {expected_revision:'1',start_day:15,timezone:'Asia/Kolkata'},
+   {expected_revision:'1',start_day:15,timezone:'Asia/Kolkata'},
+  ]);
+  await waitFor(()=>expect(screen.queryByLabelText('Billing start day')).toBeNull());
+ });
+ it('does not accept other ledger receipt even when it is newer',async()=>{
+  vi.mocked(ownerApi).mockImplementation(async(path)=>path.endsWith('/billing-policy')?acknowledged('9007199254740993','wan'):summary('calendar_month'));
+  render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Edit billing settings'}));
+  fireEvent.click(screen.getByRole('button',{name:'Save billing settings'}));
+  await screen.findByText(/Billing settings save was not confirmed/);
+  expect(screen.getByLabelText('Billing timezone')).toBeTruthy();
+ });
 });
