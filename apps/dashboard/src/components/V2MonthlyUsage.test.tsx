@@ -478,6 +478,9 @@ describe('billing settings mutation acknowledgment integrity',()=>{
   ['malformed effective time',{...good,effective_at:'not-a-time'}],
   ['obsolete revision',{...good,revision:'0'}],
   ['overlong revision',{...good,revision:'9'.repeat(20)}],
+  ['out-of-int64 revision',{...good,revision:'9223372036854775808'}],
+  ['nonexistent calendar day',{...good,effective_at:'2026-02-30T17:00:00Z'}],
+
   ['unexpected field',{...good,token:'must-not-be-accepted'}],
  ] as const;
  it.each(bad)('retains exact editable draft after malformed HTTP200 %s',async(_reason,reply)=>{

@@ -19,8 +19,12 @@ function confirmedBillingSave(value:unknown,scope:TrafficScope,day:number,zone:s
  if(typeof row.revision!=='string'||!/^[1-9][0-9]{0,18}$/.test(row.revision)||
     typeof row.scope!=='string'||!trafficScopeSchema.safeParse(row.scope).success||
     row.scope!==scope||row.start_day!==day||row.timezone!==zone)return false;
+ if(BigInt(row.revision)>9223372036854775807n)return false;
  if(typeof row.effective_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(row.effective_at)||
     !Number.isFinite(Date.parse(row.effective_at)))return false;
+ const [year,month,dateDay]=row.effective_at.slice(0,10).split('-').map(Number);
+ const date=new Date(0);date.setUTCFullYear(year,month-1,dateDay);
+ if(date.getUTCFullYear()!==year||date.getUTCMonth()+1!==month||date.getUTCDate()!==dateDay)return false;
  return BigInt(row.revision)>=BigInt(expectedRevision);
 }
 type Mode='calendar_month'|'billing_cycle';
