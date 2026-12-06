@@ -558,6 +558,30 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   expect(geometry.clientWidth).toBeLessThanOrEqual(geometry.parentWidth+1);
  }
  await audit(page,'Product Home');
+ const originalViewport=page.viewportSize();
+ if(originalViewport&&originalViewport.width<=800){
+  const nav=page.getByRole('navigation',{name:'V2 workspace sections'});
+  const more=nav.locator('.ops-secondary-nav > summary');
+  const activity=nav.getByRole('button',{name:'Activity',exact:true});
+  const beforeResize=paths.length,originalHash=await page.evaluate(()=>location.hash);
+  await more.focus();
+  await expect(more).toBeFocused();
+  await page.setViewportSize({width:1024,height:768});
+  await expect(activity).toBeFocused();
+  await page.setViewportSize(originalViewport);
+  await expect(more).toBeFocused();
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  await refresh.focus();
+  await page.setViewportSize({width:1024,height:768});
+  await expect(refresh).toBeFocused();
+  await page.setViewportSize(originalViewport);
+  await expect(refresh).toBeFocused();
+  expect(await page.evaluate(()=>location.hash)).toBe(originalHash);
+  await expect(page.getByRole('heading',{name:'Home',level:1,exact:true})).toBeVisible();
+  expect(paths.length).toBe(beforeResize);
+  console.log('Responsive focus geometry '+JSON.stringify({viewport:originalViewport.width,moreToActivity:true,activityToMore:true,unrelatedRefreshPreserved:true,readDelta:paths.length-beforeResize}));
+ }
+
  if((page.viewportSize()?.width??0)>800){
   const rails=await page.getByRole('navigation',{name:'V2 workspace sections'}).getByRole('button').evaluateAll(es=>es.map(e=>{const r=e.getBoundingClientRect();return {name:e.textContent,left:r.left,right:r.right,width:r.width};}).filter(r=>r.width>0));
   expect(rails).toHaveLength(8);
