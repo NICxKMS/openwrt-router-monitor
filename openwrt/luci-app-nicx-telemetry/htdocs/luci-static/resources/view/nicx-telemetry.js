@@ -672,11 +672,11 @@ return view.extend({
                 ['connectivity','wifi','sqm','cake_tins','conntrack','routing'].indexOf(row[0])>=0?'v2network':'v2system';
             var enabled=s.taboption(tab,form.Flag,key+'enabled',label+' — '+_('enabled'));
             enabled.default='1';enabled.rmempty=false;
-            var sample=s.taboption(tab,form.Value,key+'sample',label+' — '+_('sample seconds'),_('Allowed: %s–%s seconds. Blank uses compiled default %s. In count mode this value is retained.').format(row[3],row[4],row[1]));
+            var sample=s.taboption(tab,form.Value,key+'sample',label+' — '+_('sample seconds'),_('Range: %s–%s s; default: %s s.').format(row[3],row[4],row[1]));
             sample.datatype='range(%s,%s)'.format(row[3],row[4]);sample.placeholder=String(row[1]);sample.validate=function(section,value){return Number.isInteger(scheduleInteger(value,row[3],row[4],row[1]))?true:_('Enter a whole number without leading zeros.');};
-            var publish=s.taboption(tab,form.Value,key+'publish',label+' — '+_('publish seconds'),_('Planned window: 15–3600 seconds. Blank uses compiled default %s. Not a delivery guarantee.').format(row[2]));
+            var publish=s.taboption(tab,form.Value,key+'publish',label+' — '+_('publish seconds'),_('Range: 15–3600 s; default: %s s.').format(row[2]));
             publish.datatype='range(15,3600)';publish.placeholder=String(row[2]);publish.validate=function(section,value){return Number.isInteger(scheduleInteger(value,15,3600,row[2]))?true:_('Enter a whole number without leading zeros.');};
-            var points=s.taboption(tab,form.Value,key+'points',label+' — '+_('points per window (0 = interval)'),_('Allowed: 0–720. Blank or zero uses interval mode. A nonzero count and window must satisfy the stream interval range.'));
+            var points=s.taboption(tab,form.Value,key+'points',label+' — '+_('points per window (0 = interval)'),_('Range: 0–720; default: 0.'));
             points.datatype='range(0,720)';points.placeholder='0';
             function validPair(seconds,n){
                 if(!Number.isInteger(seconds)||seconds<15||seconds>3600||!Number.isInteger(n)||n<0||n>720)
@@ -1301,6 +1301,8 @@ return view.extend({
                     var name=row[0],prefix='v2_'+name+'_';
                     var first=node.querySelector('[data-name="'+prefix+'enabled"]');
                     if(!first||first.previousElementSibling&&first.previousElementSibling.classList.contains('nicx-stream-mode'))return;
+                    var pane=first.parentNode;
+                    if(!pane.querySelector('.nicx-schedule-guide'))pane.insertBefore(E('p',{'class':'nicx-schedule-guide'},_('Blank fields use compiled defaults. Zero points uses interval mode; a positive count and window must satisfy the stream interval range. The sample interval is retained in count mode. Planned windows do not guarantee delivery.')),first);
                     var names={cpu:_('CPU'),wifi:_('Wi-Fi'),sqm:_('SQM'),cake_tins:_('CAKE tins'),process_cpu:_('Process CPU')};
                     var caption=E('h4',{'class':'nicx-stream-heading'},names[name]||_(name.replace(/_/g,' ')));
                     first.parentNode.insertBefore(caption,first);

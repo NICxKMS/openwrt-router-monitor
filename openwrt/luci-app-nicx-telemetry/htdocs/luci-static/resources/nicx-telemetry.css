@@ -34,12 +34,15 @@
 .nicx-monitor .nicx-header p { margin: 0; }
 .nicx-monitor .nicx-nav { display: flex; flex-wrap: wrap; gap: .2rem; border-bottom: 1px solid var(--nicx-line); margin: 0 0 .75rem; }
 .nicx-monitor .nicx-nav button {
-    flex: 0 1 auto; min-height: 44px; min-width: 0; border: 0; border-bottom: 3px solid transparent; border-radius: 0;
-    background: transparent; color: inherit; box-shadow: none; padding: .6rem .75rem;
+    position: relative; flex: 0 1 auto; min-height: 44px; min-width: 0; border: 0; border-radius: 0;
+    background: transparent; color: inherit; box-shadow: none; padding: .6rem .75rem calc(.6rem + 3px);
     font-weight: 550; white-space: normal; word-break: normal; overflow-wrap: break-word;
 }
 .nicx-monitor .nicx-nav button:hover { background: var(--nicx-hover); }
-.nicx-monitor .nicx-nav [aria-current=page] { border-bottom: 3px solid var(--nicx-accent); background: var(--nicx-soft); box-shadow: none; font-weight: 700; }
+.nicx-monitor .nicx-nav [aria-current=page] { background: var(--nicx-soft); box-shadow: none; font-weight: 700; }
+/* The host gives hovered/focused native buttons an important border color.
+ * A separate current-page marker cannot be confused with that host border. */
+.nicx-monitor .nicx-nav [aria-current=page]::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 3px; background: var(--nicx-accent); pointer-events: none; }
 .nicx-monitor .nicx-view, .nicx-monitor .nicx-section { min-width: 0; }
 .nicx-monitor .nicx-section { border: 0; border-radius: 0; padding: 0; margin: 0 0 1.5rem; }
 .nicx-monitor .nicx-section + .nicx-section { padding-top: 1.25rem; border-top: 1px solid var(--nicx-line); }
@@ -139,6 +142,7 @@
 .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value > .cbi-value-title { flex: 0 0 auto; text-align: start; padding: 0; min-height: 0; overflow-wrap: anywhere; }
 .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value > .cbi-value-field { flex: 1 1 auto; margin: 0; min-width: 0; }
 .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value input:not([type=checkbox]):not([type=radio]) { width: 100%; max-width: 12rem; min-height: 44px; }
+.nicx-monitor .nicx-schedule-guide { grid-column: 1/-1; margin: .35rem 0; font-size: .9375rem; line-height: 1.45; }
 .nicx-monitor .nicx-stream-heading { grid-column: 1/-1; border-top: 1px solid var(--nicx-line); padding-top: .6rem; margin: .45rem 0 0; text-transform: capitalize; }
 .nicx-monitor .nicx-stream-mode { grid-column: 1/-1; font-size: .875rem; font-weight: 400; text-transform: none; margin: .2rem 0 0; }
 .nicx-monitor .nicx-draft-context { margin: .4rem 0 .75rem; font-size: .875rem; }
@@ -169,7 +173,7 @@
 
 }
 @media (forced-colors: active) {
-    .nicx-monitor .nicx-nav [aria-current=page] { outline: 2px solid Highlight; outline-offset: -2px; }
+    .nicx-monitor .nicx-nav [aria-current=page]::after { background: Highlight; forced-color-adjust: none; }
 }
 
 /* Identity values are long identifiers, not large gauges. */
