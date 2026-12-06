@@ -281,16 +281,18 @@ function makeStatusPanel(initial,config) {
     labels.pending=_('Pending records at capture');
     labels.oldest=_('Oldest pending record at capture');
     labels.queue=_('Allocated spool / limit');
+    labels.enabled=_('Saved monitoring setting');
+    labels.enrollment=_('Reported enrollment');
     labels.destination=_('Destination identity');
     labels.delivery=_('Reported upload condition');
     labels.emergency=_('Emergency protection');
     labels.adaptive=_('Adaptive collection reduction');
     labels.clockState=_('Reported clock state');
-    var evidence=grid(['last','delivery','destination','emergency','adaptive','clockState'],'nicx-independent-readouts');
+    var evidence=grid(['enabled','enrollment','last','delivery','destination','emergency','adaptive','clockState'],'nicx-independent-readouts');
     var allocation=grid(['queue'],'nicx-allocation-readout');
     var primary=grid(['pending','oldest'],'nicx-primary-readouts');
     var actions=E('div',{'class':'nicx-status-actions'},[]);
-    var cadence=E('p',{'class':'nicx-muted'},_('Sampling and upload intervals are independent per stream. Expand applied native schedules to inspect the running policy.'));
+    var cadence=E('p',{'class':'nicx-muted'},_('Sampling and upload intervals are independent per stream. Applied native schedules below report the running policy.'));
     var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('Allocated spool as share of limit')});
     var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
     var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
@@ -312,10 +314,12 @@ function makeStatusPanel(initial,config) {
         var pending=Number.isSafeInteger(s.queue_record_count)&&s.queue_record_count>=0&&s.queue_record_count<=128?s.queue_record_count:null;
         var oldest=pending!==null&&pending>0&&Number.isSafeInteger(s.queue_oldest_age_ms)&&s.queue_oldest_age_ms>=0&&stamp!==null&&s.queue_oldest_age_ms<=stamp*1000?s.queue_oldest_age_ms:null;
         function reportedFlag(value){return value===true?_('Reported active'):value===false?_('Reported inactive'):_('Unknown');}
+        values.enabled=config.enabled==='1'?_('Enabled'):config.enabled==='0'?_('Disabled'):_('Unknown');
+        values.enrollment=s.enrolled===true?_('Reported connected'):s.enrolled===false?_('Reported not connected'):_('Unknown');
         values.destination=destinationIdentityText(s);
         values.delivery=typeof s.last_error==='string'&&s.last_error?actionError(s.last_error):
             s.last_error===''?_('No error reported'):_('Unknown');
-        values.emergency=reportedFlag(s.emergency_protection);
+        values.emergency=s.emergency_protection===true?_('Reported active · configured schedules are not guaranteed'):reportedFlag(s.emergency_protection);
         values.adaptive=reportedFlag(s.adaptive_sampling);
         values.clockState=s.clock_synced===true?_('Synchronized'):s.clock_synced===false?_('Unverified'):_('Unknown');
         values.pending=pending===null?_('Unknown'):pending===0?_('No pending records'):_('%s records').format(pending);
@@ -338,7 +342,7 @@ function makeStatusPanel(initial,config) {
         }else set(barLabel,_('Spool allocation unavailable'));
     }
     update(initial);
-    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),cadence,advanced,nativePanel.node]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),advanced,cadence,nativePanel.node]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
 // Estimate planned work, not actual requests or bytes. Distinct deadlines
@@ -1162,11 +1166,22 @@ return view.extend({
         }
         var diagnostic=E('section',{'class':'cbi-section nicx-section'},[E('h3',{},_('Requested snapshots')),E('p',{'class':'nicx-muted'},_('Saved local prerequisites are not proof of an applied policy or dashboard permission.')),supportReadouts,E('p',{'class':'cbi-value-description'},_('For V2, enable Allow requested snapshots and Allow V2 dashboard diagnostic requests in Privacy & diagnostics, Save & Apply, restart telemetry, and request a snapshot from the dashboard Diagnostics page.')),E('p',{'class':'nicx-muted'},_('Snapshots are optional and limited to supported read-only data. Local consent does not itself request or upload a snapshot.'))]);
         return m.render().then(function(node){
-            dashboard=E('a',{'class':'cbi-button cbi-button-positive nicx-dashboard-link','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));
-            var refreshButton=E('button',{'class':'cbi-button','type':'button','click':function(){refreshButton.disabled=true;return refreshStatus().finally(function(){refreshButton.disabled=false;});}},_('Refresh status'));
+            dashboard=E('a',{'class':'cbi-button nicx-dashboard-link','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));
+            var refreshFeedback=E('p',{'class':'nicx-muted','role':'status'},'');
+            var refreshButton=E('button',{'class':'cbi-button','type':'button','click':function(){
+                refreshButton.disabled=true;
+                refreshButton.setAttribute('aria-busy','true');
+                refreshFeedback.textContent=_('Reading local status…');
+                return refreshStatus().finally(function(){
+                    refreshButton.disabled=false;
+                    refreshButton.removeAttribute('aria-busy');
+                    refreshFeedback.textContent=currentStatus&&!needsFreshStatus?_('Local status available. See the reported evidence.'):_('Current local status unavailable.');
+                });
+            }},_('Refresh status'));
             connectionDashboard=E('a',{'class':'cbi-button cbi-button-positive nicx-dashboard-link','target':'_blank','rel':'noopener noreferrer'},_('Open monitoring dashboard'));
             var settingsShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){select(2);buttons[2].focus();}},_('Open collection settings'));
-            health.actions.appendChild(E('section',{'class':'nicx-toolbar','aria-label':_('Monitoring actions')},[dashboard,refreshButton]));
+            health.actions.appendChild(E('section',{'class':'nicx-toolbar','aria-label':_('Monitoring actions')},[refreshButton,dashboard]));
+            health.actions.appendChild(refreshFeedback);
             var overview=E('div',{'class':'nicx-view'},[health.node]);
             // Keep one native form mounted across views: all unsaved tab values survive in-page navigation.
             var estimateShortcut=E('button',{'type':'button','class':'cbi-button','click':function(){
