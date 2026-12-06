@@ -96,6 +96,10 @@ int main(void){
     const char partial_total[]="MemTotal: 100 MB\nMemAvailable: 20 kB\nCached: 0 kB\n";
     assert(nv_memory_parse(partial_total,sizeof partial_total-1,&mem));meta.seq++;
     assert(nv_wire_memory(&meta,&mem,out,sizeof out,&len));emit(out,len);
+    const char partial_cpu[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\nctxt invalid\nintr 100 0 1\nintr 101 0 2\nprocs_running 0\nprocs_blocked 2\n";
+    assert(nv_cpu_parse(partial_cpu,sizeof partial_cpu-1,20000,&now));
+    assert(nv_cpu_measure(&old,&now,&m));meta.seq++;
+    assert(nv_wire_cpu(&meta,&now,&m,true,0.37,out,sizeof out,&len));emit(out,len);
     assert(!nv_wire_temperature(&meta,true,42,out,10,&len));
     return 0;
 }

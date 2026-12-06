@@ -47,6 +47,7 @@ bool nv_cpu_parse(const char *text,size_t len,uint64_t source_ms,struct nv_cpu_s
     if(!out||source_ms>NV_SOURCE_TIME_MAX||!input_ok(text,len,PROC_STAT_LIMIT))return false;
     static const char *const keys[]={"ctxt","intr","softirq","procs_running","procs_blocked","processes"};
     struct nv_cpu_snapshot snap={.source_ms=source_ms};
+    bool scheduler_seen[NV_CPU_SCHEDULER]={0};
     struct span input={text,len};
     while(input.n){
         struct span l=line(&input),key=token(&l);
@@ -66,8 +67,12 @@ bool nv_cpu_parse(const char *text,size_t len,uint64_t source_ms,struct nv_cpu_s
         }
         for(size_t i=0;i<NV_CPU_SCHEDULER;i++)if(equal(key,keys[i])){
             uint64_t v;
-            if(snap.scheduler_present[i]||!number(token(&l),&v))return false;
-            snap.scheduler[i]=v;snap.scheduler_present[i]=true;break;
+            // Scheduler counters are independent of CPU tick rows. A bad
+            // or repeated counter must not invalidate otherwise valid ticks.
+            if(scheduler_seen[i]||!number(token(&l),&v)){
+                snap.scheduler_present[i]=false;snap.scheduler[i]=0;
+            }else{snap.scheduler[i]=v;snap.scheduler_present[i]=true;}
+            scheduler_seen[i]=true;break;
         }
     }
     if(!cpu_find(&snap,-1))return false;

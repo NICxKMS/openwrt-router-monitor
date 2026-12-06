@@ -30,6 +30,13 @@ static void cpu(void){
     assert(!PARSE(nv_cpu_parse,bad,1,&now));
     const char dup[]="cpu 1 2 3 4 5 6 7 8 9 10\ncpu 1 2 3 4 5 6 7 8 9 10\n";
     assert(!PARSE(nv_cpu_parse,dup,1,&now));
+    const char partial[]="cpu 9007199254741003 4 110 220 55 6 8 1 24 1\ncpu0 9007199254741003 4 110 220 55 6 8 1 24 1\nctxt invalid\nintr 100 0 1\nintr 101 0 2\nintr 102 0 3\nsoftirq 18446744073709551616\nprocs_running 0\nprocs_blocked 2\n";
+    assert(PARSE(nv_cpu_parse,partial,20000,&now));
+    assert(!now.scheduler_present[0]&&!now.scheduler_present[1]&&!now.scheduler_present[2]);
+    assert(now.scheduler_present[3]&&now.scheduler[3]==0&&now.scheduler_present[4]&&now.scheduler[4]==2);
+    assert(nv_cpu_measure(&old,&now,&m)&&m.aggregate.valid&&m.cores[0].value.valid);
+    assert(fabs(m.aggregate.busy-50.0)<1e-10);
+
 }
 static void memory(void){
     const char good[]="MemTotal: 444272 kB\nMemAvailable: 144192 kB\nMemFree: 0 kB\nSlab: 46240 kB\nHugePages_Total: 0\n";
