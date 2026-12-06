@@ -66,6 +66,10 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  fireEvent.click(screen.getByRole('button',{name:'Reveal selected day'}));
  expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(30);
  expect(ownerApi).toHaveBeenCalledTimes(4);
+ fireEvent.click(screen.getByRole('button',{name:'Refresh daily range'}));
+ await waitFor(()=>expect(ownerApi).toHaveBeenCalledTimes(5));
+ await screen.findByRole('region',{name:'Selected daily usage'});
+ expect((screen.getByLabelText('Selected calendar day') as HTMLSelectElement).value).toBe(monthQuery.get('from'));
 });
 
 it('plots exact decimal strings proportionately without treating missing as zero',()=>{

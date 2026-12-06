@@ -14,8 +14,8 @@ type Range={from:string;to:string};
 function addDay(date:string,days:number){
  return new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
 }
-function initialRange(zone:string,days=7):Range{
- const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+function initialRange(zone:string,days=7,now=new Date()):Range{
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
  const field=(k:string)=>parts.find(x=>x.type===k)?.value;
  const day=field('year')+'-'+field('month')+'-'+field('day');
  return {from:addDay(day,1-days),to:addDay(day,1)};
@@ -56,7 +56,7 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
   const next={from:initialPeriod.from,to:initialPeriod.to<end?initialPeriod.to:end};
   return dailyUsageQuerySchema.safeParse({...next,scope,timezone:zone}).success?next:initialRange(zone);
  });
- const [draft,setDraft]=useState(range),[error,setError]=useState(''),[exportError,setExportError]=useState('');
+ const [draft,setDraft]=useState(range),[error,setError]=useState(''),[exportError,setExportError]=useState(''),[exportStatus,setExportStatus]=useState('');
  const [reload,setReload]=useState(0),[selectedDay,setSelectedDay]=useState('');
  const query=useQuery(async signal=>{
   const args={...range,timezone:zone,scope};
@@ -66,7 +66,9 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
   return {data,error:null};
  },[device,scope,zone,range.from,range.to,reload],[manualRefreshBucket]);
  const result=query.data;
- const today=initialRange(zone,1).from;
+ const now=new Date(),todayRange=initialRange(zone,1,now),weekRange=initialRange(zone,7,now),monthRange=initialRange(zone,30,now);
+ const today=todayRange.from;
+ const draftChanged=draft.from!==range.from||draft.to!==range.to;
  const inspected=result?.rows.find(row=>row.day===selectedDay)??result?.rows.at(-1);
  const todayTotals=result?.rows.find(row=>row.day===today)?.totals;
  const todayBytes=todayTotals?.rx_bytes_exact!=null&&todayTotals?.tx_bytes_exact!=null?String(BigInt(todayTotals.rx_bytes_exact)+BigInt(todayTotals.tx_bytes_exact)):null;
@@ -74,35 +76,37 @@ export default function V2DailyUsage({device,scope,zone,manualRefreshBucket=0,in
   if(!dailyUsageQuerySchema.safeParse({...next,scope,timezone:zone}).success){
    setError('Select 1–31 valid calendar days, with the end date exclusive.');return;
   }
-  setError('');setExportError('');setSelectedDay('');setDraft(next);setRange(next);setReload(v=>v+1);
+  setError('');setExportError('');setExportStatus('');
+  if(next.from!==range.from||next.to!==range.to)setSelectedDay('');
+  setDraft(next);setRange(next);setReload(v=>v+1);
  }
  return <section className="stack analytics-daily" aria-label="Daily usage history">
   <div className="analytics-heading"><h3>Daily usage history</h3><span className="analytics-count">{zone}</span></div>
   <p className="small muted">Independent calendar-day view · {zone} · selected {scope} ledger. End date exclusive. Exact attributed bytes only; gaps and ambiguous boundary intervals are not allocated to a day. Never add overlapping ledger totals or possible additional bytes. This snapshot is refreshed only on request.</p>
   {initialPeriod&&<p className="small muted">Selected billing dates: {initialPeriod.from} → {initialPeriod.to} (exclusive). {range.from===initialPeriod.from&&range.to===initialPeriod.to?'Showing this complete calendar range.':range.from===initialPeriod.from&&range.to<initialPeriod.to?'Showing dates through today only.':'Showing an independent bounded date range; it may differ from the selected billing dates.'}</p>}
   {!query.loading&&!query.error&&!query.refreshError&&result&&result.rows.some(row=>row.day===today)&&<section className="monitor-today" aria-label="Today recorded usage"><span>Today · {today}</span><strong>{displayUsage(todayBytes)}</strong><p className="small muted">Recorded download + upload only; day is in progress and may have gaps.</p></section>}
-  <div role="group" aria-label="Daily history presets" className="product-daily-presets"><Button aria-pressed={range.from===today&&range.to===initialRange(zone,1).to} onClick={()=>apply(initialRange(zone,1))}>Today</Button><Button aria-pressed={range.from===initialRange(zone).from&&range.to===initialRange(zone).to} onClick={()=>apply(initialRange(zone))}>Last seven calendar days</Button><Button aria-pressed={range.from===initialRange(zone,30).from&&range.to===initialRange(zone,30).to} onClick={()=>apply(initialRange(zone,30))}>Last 30 calendar days</Button></div>
+  <p className="small muted">Applied range: {range.from} → {range.to} (end exclusive), {zone}. Presets load immediately; custom dates below are a draft.</p><div role="group" aria-label="Daily history presets" className="product-daily-presets"><Button aria-pressed={range.from===today&&range.to===todayRange.to} onClick={()=>apply(todayRange)}>Today</Button><Button aria-pressed={range.from===weekRange.from&&range.to===weekRange.to} onClick={()=>apply(weekRange)}>Last seven calendar days</Button><Button aria-pressed={range.from===monthRange.from&&range.to===monthRange.to} onClick={()=>apply(monthRange)}>Last 30 calendar days</Button></div>
   <form className="monitor-form-row" onSubmit={e=>{e.preventDefault();apply(draft);}}>
-   <label>Daily history start <Input type="date" required value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
-   <label>Daily history end (exclusive) <Input type="date" required value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
-   <Button type="submit">Apply daily range</Button>
+   <label>Daily history start <Input type="date" required aria-invalid={!!error} aria-describedby={error?'daily-range-error':undefined} value={draft.from} onChange={e=>setDraft(v=>({...v,from:e.target.value}))}/></label>
+   <label>Daily history end (exclusive) <Input type="date" required aria-invalid={!!error} aria-describedby={error?'daily-range-error':undefined} value={draft.to} onChange={e=>setDraft(v=>({...v,to:e.target.value}))}/></label>
+   <Button type="submit">{draftChanged?'Apply daily range':'Refresh daily range'}</Button>{draftChanged&&<Button type="button" onClick={()=>{setDraft(range);setError('');}}>Revert daily draft</Button>}
 
   </form>
-  {error&&<p role="alert">{error}</p>}
+  {error&&<p role="alert" id="daily-range-error">{error}</p>}
   <QueryState {...query} error={query.error||query.refreshError} refreshError={undefined}>
    {result&&<>
     <p className="small muted">Loaded {result.from} to {result.to} · calculated {when(result.computed_at)}. Coverage is a lower bound, not verified uptime.</p>
 
     <DailyBars key={result.from+":"+result.to} rows={result.rows} selected={inspected?.day??''} onSelect={setSelectedDay}/>
-    {inspected&&<section className="product-day-inspector" aria-label="Selected daily usage"><div className="product-day-heading"><h4>Inspect a day</h4><label>Selected calendar day <select value={inspected.day} onChange={e=>setSelectedDay(e.target.value)}>{result.rows.map(row=><option key={row.day} value={row.day}>{row.day}</option>)}</select></label></div>{inspected.totals?<><div className="product-billing-split"><div><span>Download</span><strong>{readableBytes(inspected.totals.rx_bytes_exact)}</strong><span className="small muted analytics-exact">Exact: {inspected.totals.rx_bytes_exact===null?"not reported":inspected.totals.rx_bytes_exact+" B"}</span><span className="small muted">{dailyCoverage(inspected.totals.wall_coverage.rx_observed_wall_ms,inspected.totals.wall_coverage.elapsed_ms)} elapsed coverage</span></div><div><span>Upload</span><strong>{readableBytes(inspected.totals.tx_bytes_exact)}</strong><span className="small muted analytics-exact">Exact: {inspected.totals.tx_bytes_exact===null?"not reported":inspected.totals.tx_bytes_exact+" B"}</span><span className="small muted">{dailyCoverage(inspected.totals.wall_coverage.tx_observed_wall_ms,inspected.totals.wall_coverage.elapsed_ms)} elapsed coverage</span></div></div><p className="small muted">Full daily accounting and possible additional usage are in the horizontally scrollable table below.</p></>:<p>No elapsed local calendar day (timezone transition).</p>}</section>}
+    {inspected&&<section className="product-day-inspector" aria-label="Selected daily usage"><div className="product-day-heading"><div><h4>Inspect a day</h4><p className="small muted">{inspected.day} · {zone}{!selectedDay?' · last returned date':''}</p></div><label>Selected calendar day <select value={inspected.day} onChange={e=>setSelectedDay(e.target.value)}>{result.rows.map(row=><option key={row.day} value={row.day}>{row.day}</option>)}</select></label></div>{inspected.totals?<><div className="product-billing-split"><div><span>Download</span><strong>{readableBytes(inspected.totals.rx_bytes_exact)}</strong><span className="small muted analytics-exact">Exact: {inspected.totals.rx_bytes_exact===null?"not reported":inspected.totals.rx_bytes_exact+" B"}</span><span className="small muted">{dailyCoverage(inspected.totals.wall_coverage.rx_observed_wall_ms,inspected.totals.wall_coverage.elapsed_ms)} elapsed coverage (lower bound)</span></div><div><span>Upload</span><strong>{readableBytes(inspected.totals.tx_bytes_exact)}</strong><span className="small muted analytics-exact">Exact: {inspected.totals.tx_bytes_exact===null?"not reported":inspected.totals.tx_bytes_exact+" B"}</span><span className="small muted">{dailyCoverage(inspected.totals.wall_coverage.tx_observed_wall_ms,inspected.totals.wall_coverage.elapsed_ms)} elapsed coverage (lower bound)</span></div></div><p className="small muted">Full daily accounting and possible additional usage are in the horizontally scrollable table below.</p></>:<p>No elapsed local calendar day (timezone transition).</p>}</section>}
     <div className="table-wrap analytics-table product-daily-exact" role="region" aria-label="Daily usage table scroll area" tabIndex={0} style={{overflowX:'auto'}}>
-     <table><caption>Retained daily usage by local calendar date</caption><thead><tr><th scope="col">Date</th><th scope="col">Download</th><th scope="col">Upload</th><th scope="col">Possible additional Rx / Tx</th><th scope="col">Reported elapsed coverage (Rx / Tx)</th></tr></thead>
-      <tbody>{result.rows.map(r=><tr key={r.day}><th scope="row">{r.day}</th>{r.totals?<><td>{bytes(r.totals.rx_bytes_exact)}</td><td>{bytes(r.totals.tx_bytes_exact)}</td><td>{bytes(r.totals.rx_possible_additional)} / {bytes(r.totals.tx_possible_additional)}</td><td>{dailyCoverage(r.totals.wall_coverage.rx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)} / {dailyCoverage(r.totals.wall_coverage.tx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)}{r.totals.wall_coverage.retention_limited?' · retention limited':''}{r.totals.wall_coverage.rx_fragment_limit||r.totals.wall_coverage.tx_fragment_limit?' · fragmented coverage':''}</td></>:<td colSpan={4}>No elapsed local calendar day (timezone transition)</td>}</tr>)}</tbody></table>
+     <table><caption>Retained daily usage by local calendar date</caption><thead><tr><th scope="col">Date</th><th scope="col">Download</th><th scope="col">Upload</th><th scope="col">Possible additional Rx / Tx</th><th scope="col">Reported elapsed coverage (lower bound)</th></tr></thead>
+      <tbody>{result.rows.map(r=><tr key={r.day}><th scope="row">{r.day}</th>{r.totals?<><td>{bytes(r.totals.rx_bytes_exact)}</td><td>{bytes(r.totals.tx_bytes_exact)}</td><td><div>Download: {bytes(r.totals.rx_possible_additional)}</div><div>Upload: {bytes(r.totals.tx_possible_additional)}</div></td><td><div>Download: {dailyCoverage(r.totals.wall_coverage.rx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)}</div><div>Upload: {dailyCoverage(r.totals.wall_coverage.tx_observed_wall_ms,r.totals.wall_coverage.elapsed_ms)}</div><div className="small muted">Elapsed: {r.totals.wall_coverage.elapsed_ms} ms</div>{r.totals.wall_coverage.retention_limited?' · retention limited':''}{r.totals.wall_coverage.rx_fragment_limit||r.totals.wall_coverage.tx_fragment_limit?' · fragmented coverage':''}</td></>:<td colSpan={4}>No elapsed local calendar day (timezone transition)</td>}</tr>)}</tbody></table>
     </div>
-    <div role="group" aria-label="Daily usage export">{(['json','csv'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.refreshing||!!query.refreshError||!!query.error} onClick={()=>{try{
-     downloadV2Export({device,kind:'daily-usage-'+scope,timezone:'UTC',metadata:{calendar_timezone:zone,scope,from:result.from,to:result.to,computed_at:result.computed_at,semantics:'Exact attributed bytes per day; possible additional boundary bytes may overlap days; missing is not zero; unallocated retained totals excluded.'}},result.rows,format);setExportError('');
-    }catch(e){setExportError(actionError(e));}}}>Export daily {format.toUpperCase()}</Button>)}</div>
-    {exportError&&<p role="alert">{exportError}</p>}
+    <p className="small muted">Export all {result.rows.length} loaded dates, {result.from} → {result.to} (exclusive), {zone}, {scope}; not only the selected day or visible chart.</p><div role="group" aria-label="Daily usage export">{(['json','csv'] as const).map(format=><Button key={format} disabled={!query.isCurrent||query.refreshing||!!query.refreshError||!!query.error} onClick={()=>{try{
+     downloadV2Export({device,kind:'daily-usage-'+scope,timezone:'UTC',metadata:{calendar_timezone:zone,scope,from:result.from,to:result.to,computed_at:result.computed_at,semantics:'Exact attributed bytes per day; possible additional boundary bytes may overlap days; missing is not zero; unallocated retained totals excluded.'}},result.rows,format);setExportError('');setExportStatus(format.toUpperCase()+' download requested for the loaded daily range.');
+    }catch(e){setExportStatus('');setExportError(actionError(e));}}}>Export daily {format.toUpperCase()}</Button>)}</div>
+    {exportError&&<p role="alert">{exportError}</p>}{exportStatus&&<p role="status">{exportStatus}</p>}
    </>}
   </QueryState>
  </section>;
