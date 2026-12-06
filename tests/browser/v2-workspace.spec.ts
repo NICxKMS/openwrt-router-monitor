@@ -122,6 +122,20 @@ for(const theme of ['light','dark'] as const)test('Production bootstrap honors t
 });
 
 // Exercise retained V2 bookmarks as well as the new product navigation.
+async function navigatePrimary(page:Page,name:string){
+ const nav=page.getByRole('navigation',{name:'V2 workspace sections'});
+ const button=nav.getByRole('button',{name,exact:true});
+ if(!await button.isVisible()){
+  await nav.locator('.ops-secondary-nav > summary').click();
+  await expect(button).toBeVisible();
+ }
+ await button.click();
+}
+async function editDisplayTimezone(page:Page){
+ await setPreferences(page,true);
+ await page.getByRole('button',{name:'Edit display timezone',exact:true}).click();
+ await expect(page.getByLabel('Display timezone (IANA)')).toBeVisible();
+}
 async function openLegacyView(page:Page,section:string){
  await page.evaluate(value=>{location.hash='#v2/'+value;},section);
  await expect(page.getByRole('region',{name:section+' section',exact:true})).toBeVisible();
@@ -533,24 +547,27 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(/3 queued records \(including pinned\)/)).toBeVisible();
  await expect(page.getByText(/Oldest queued record at capture: 123 s/)).toBeVisible();
  await expect(collector('Memory')).toContainText('different policy revision');
- await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('Asia/Kolkata (reported router timezone)');
+ await expect(page.locator('.ops-zone-summary')).toContainText('Asia/Kolkata (reported router timezone)');
  expect(paths.some(p=>p.endsWith('/rpc/current_structure'))).toBe(false);
 
  // The timezone preference changes rendering only, without another read.
+ await editDisplayTimezone(page);
  const beforeZone=paths.length;
- await setPreferences(page,true);
- await page.locator('summary').filter({hasText:'Display timezone:'}).click();
  await page.getByLabel('Display timezone (IANA)').fill('invalid/zone');
  await page.getByRole('button',{name:'Apply display timezone'}).click();
  await expect(page.getByRole('alert')).toContainText('Enter a valid IANA timezone');
  await page.getByLabel('Display timezone (IANA)').fill('America/New_York');
  await page.getByRole('button',{name:'Apply display timezone'}).click();
- await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('America/New_York (browser preference)');
- await expect(collector('CPU')).toContainText(new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',timeZoneName:'shortOffset'}).formatToParts(new Date(now)).find(p=>p.type==='timeZoneName')!.value);
+ await expect(page.locator('.ops-zone-summary')).toContainText('America/New_York (browser preference)');
  expect(paths.length).toBe(beforeZone);
+ await openLegacyView(page,'Overview');
+ await page.getByRole('button',{name:'All collectors',exact:true}).click();
+ await expect(collector('CPU')).toContainText(new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',timeZoneName:'shortOffset'}).formatToParts(new Date(now)).find(p=>p.type==='timeZoneName')!.value);
+ await editDisplayTimezone(page);
  await page.getByRole('button',{name:'Use reported router timezone'}).click();
- await page.locator('summary').filter({hasText:'Display timezone:'}).click();
- await setPreferences(page,false);
+ await expect(page.locator('.ops-zone-summary')).toContainText('Asia/Kolkata (reported router timezone)');
+ await openLegacyView(page,'Overview');
+ await page.getByRole('button',{name:'All collectors',exact:true}).click();
  await page.getByRole('button',{name:/^View details:/}).first().click();
  await page.getByText('Raw retained detail',{exact:true}).click();
  await expect(page.getByText(/"cores"/)).toBeVisible();
@@ -566,7 +583,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  expect(paths.some(p=>p.endsWith('/rpc/current_structure'))).toBe(false);
  await page.getByRole('button',{name:'View router configuration and inventory'}).click();
  await expect(page.getByText('Router timezone: Asia/Kolkata. Billing calendar is independently configurable.')).toBeVisible();
- await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('Asia/Kolkata (reported router timezone)');
+ await expect(page.locator('.ops-zone-summary')).toContainText('Asia/Kolkata (reported router timezone)');
  await expect(page.getByText('1 reported running packages · 5 omitted.')).toBeVisible();
  await expect(page.getByRole('table',{name:'Reported running package dependencies'})).toBeVisible();
  await audit(page,'Overview with configuration');
@@ -588,14 +605,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  structureRevision++;stateRevision++;structureZone='UTC';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText('Router timezone: UTC. Billing calendar is independently configurable.')).toBeVisible();
- await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('UTC (reported router timezone)');
+ await expect(page.locator('.ops-zone-summary')).toContainText('UTC (reported router timezone)');
  expect(structureReadCount()).toBe(initialReads+1);
  // A retained structural record from an earlier producer is visible as history,
  // but cannot silently become the current router display zone.
  structureRevision++;structureProducer=producerA;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/not confirmed by active producer/).first()).toBeVisible();
- await expect(page.locator('summary').filter({hasText:'Display timezone:'})).toContainText('fallback; router timezone unavailable');
+ await expect(page.locator('.ops-zone-summary')).toContainText('fallback; router timezone unavailable');
  structureRevision++;stateRevision++;structureZone='';failStructure=true;
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByRole('alert').filter({hasText:'Fixture structure unavailable'})).toBeVisible();
@@ -1104,7 +1121,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await secondRule.getByRole('button',{name:'Confirm delete rule'}).click();
  await expect(page.getByText('2 of 64 rules')).toBeVisible();
  await audit(page,'Alerts');
- page.setDefaultTimeout(0);
+ page.setDefaultTimeout(10000);
  await openLegacyView(page,'Settings');
  await page.getByRole('button',{name:'Rename router',exact:true}).click();
  await page.getByLabel('Router name',{exact:true}).fill('Renamed fixture router');
@@ -1225,16 +1242,25 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  // Product navigation and data budgets are exercised separately from legacy bookmarks.
  productFixture=true;
  const primary=page.getByRole('navigation',{name:'V2 workspace sections'});
- await primary.getByRole('button',{name:'Home',exact:true}).click();
+ const more=primary.locator('.ops-secondary-nav > summary');
+ if(await more.isVisible()){
+  await more.focus();await page.keyboard.press('Enter');
+  await expect(primary.getByRole('button',{name:'Activity',exact:true})).toBeVisible();
+  await primary.getByRole('button',{name:'Activity',exact:true}).focus();
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(primary.getByRole('button',{name:'Activity',exact:true})).toHaveCount(0);
+ }
+ await navigatePrimary(page,'Home');
  await expect(page.getByRole('region',{name:'Current measurements',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'View Upload history',exact:true}).click();
  await expect(page.getByLabel('Metric',{exact:true})).toHaveValue('traffic');
  await expect(page.getByLabel('Chart metric')).toHaveValue('secondary');
  await expect(page).toHaveURL(/metric=secondary/);
- await primary.getByRole('button',{name:'Home',exact:true}).click();
+ await navigatePrimary(page,'Home');
  await expect(page.getByRole('region',{name:'Current measurements',exact:true})).toBeVisible();
  const sharedOverviewReads=paths.filter(p=>p.includes('/rpc/owner_overview')).length;
- await primary.getByRole('button',{name:'Network',exact:true}).click();
+ await navigatePrimary(page,'Network');
  await expect(page.getByRole('navigation',{name:'Network views'})).toBeVisible();
  await expect(page.getByRole('region',{name:'Connectivity evidence'})).toBeVisible();
  await expect(page.getByRole('table',{name:'Connectivity probes (not proof of internet availability)'})).toBeVisible();
@@ -1264,7 +1290,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'Product Network SQM');
  await page.getByRole('button',{name:'Interfaces & services',exact:true}).click();
  await audit(page,'Product Network interfaces');
- await primary.getByRole('button',{name:'System',exact:true}).click();
+ await navigatePrimary(page,'System');
  await expect(page.getByRole('region',{name:'Current measurements'})).toContainText('Available RAM');
  await audit(page,'Product System resources');
  await page.getByRole('button',{name:'Tasks & services',exact:true}).click();
@@ -1281,7 +1307,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Firmware & packages',exact:true}).click();
  await audit(page,'Product System firmware');
  expect(paths.filter(p=>p.includes('/rpc/owner_overview')).length).toBe(sharedOverviewReads);
- await primary.getByRole('button',{name:'Usage',exact:true}).click();
+ await navigatePrimary(page,'Usage');
  await expect(page.locator('.product-usage-leading .billing-total')).toBeVisible();
  await expect(page.getByText('Change period type or ledger',{exact:true})).toBeVisible();
  await expect(page.getByRole('region',{name:'Billing period and ledger controls'})).toBeHidden();
@@ -1303,7 +1329,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Imported archive',exact:true}).click();
  await expect(page.getByRole('region',{name:'Imported telemetry archive view'})).toBeVisible();
  await audit(page,'Product Usage archive');
- await primary.getByRole('button',{name:'Activity',exact:true}).click();
+ await navigatePrimary(page,'Activity');
  await expect(page.getByRole('heading',{name:'Incidents',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'Threshold rules',exact:true})).toHaveCount(0);
  await expect(page.getByLabel('Returned incident counts')).toBeVisible();
@@ -1315,19 +1341,19 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Diagnostics',exact:true}).click();
  await expect(page.getByRole('group',{name:'Diagnostic request filter'})).toBeVisible();
  await page.getByRole('group',{name:'Diagnostic request filter'}).getByRole('button',{name:'Active',exact:true}).click();
- await page.getByRole('group',{name:'Diagnostic request filter'}).getByRole('button',{name:'All requests',exact:true}).click();
+ await page.getByRole('group',{name:'Diagnostic request filter'}).getByRole('button',{name:'All returned',exact:true}).click();
  await audit(page,'Product Activity diagnostics');
- await primary.getByRole('button',{name:'Settings',exact:true}).click();
+ await navigatePrimary(page,'Settings');
  await audit(page,'Product Settings connection');
  await page.getByRole('button',{name:'Display & account',exact:true}).click();
  await expect(page.getByRole('group',{name:'Display theme'})).toBeVisible();
  await page.getByRole('group',{name:'Display theme'}).getByRole('button',{name:'Light',exact:true}).click();
  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
  await page.getByRole('group',{name:'Display theme'}).getByRole('button',{name:'Dark',exact:true}).click();
- await page.getByLabel('Preferred display timezone (IANA)').fill('UTC');
- await page.getByRole('button',{name:'Save display timezone'}).click();
- await expect(page.getByText('Current: UTC.',{exact:false})).toBeVisible();
- await page.getByRole('button',{name:'Follow router timezone'}).click();
+ await page.getByLabel('Display timezone (IANA)').fill('UTC');
+ await page.getByRole('button',{name:'Apply display timezone'}).click();
+ await expect(page.getByText('Current: UTC (browser preference)',{exact:false})).toBeVisible();
+ await page.getByRole('button',{name:'Use reported router timezone'}).click();
  await audit(page,'Product Settings display');
  await page.getByRole('button',{name:'Alert rules & notifications',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Threshold rules',exact:true})).toBeVisible();
@@ -1344,14 +1370,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('group',{name:'Collector state filters'}).getByRole('button',{name:/Needs inspection/})).toHaveAttribute('aria-pressed','true');
  await page.getByRole('button',{name:'All reported states',exact:true}).click();
  await audit(page,'Product Reporting evidence');
- await expect(primary.getByRole('button',{name:'Reporting',exact:true})).toHaveAttribute('aria-current','page');
- await primary.getByRole('button',{name:'Home',exact:true}).click();
- await primary.getByRole('button',{name:'Reporting',exact:true}).click();
+ await expect(primary.getByRole('button',{name:'Reporting',exact:true,includeHidden:true})).toHaveAttribute('aria-current','page');
+ await navigatePrimary(page,'Home');
+ await navigatePrimary(page,'Reporting');
  await expect(page.getByRole('region',{name:'Reporting status summary'})).toBeVisible();
- await expect(primary.getByRole('button',{name:'Reporting',exact:true})).toHaveAttribute('aria-current','page');
+ await expect(primary.getByRole('button',{name:'Reporting',exact:true,includeHidden:true})).toHaveAttribute('aria-current','page');
  await expect(primary.locator('[aria-current=page]')).toHaveCount(1);
 
- await primary.getByRole('button',{name:'Explore',exact:true}).click();
+ await navigatePrimary(page,'Explore');
  await page.getByRole('button',{name:'Slow internet',exact:true}).click();
  const beforeRangeChange=historyReads;
  await page.getByRole('group',{name:'Comparison time presets'}).getByRole('button',{name:'6 hours',exact:true}).click();
@@ -1380,7 +1406,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:'CPU sample mean comparison track'})).toBeVisible();
  await expect.poll(()=>historyReads).toBe(pairedReads+1);
  await audit(page,'Product Explore comparison');
- await primary.getByRole('button',{name:'Network',exact:true}).click();
+ await navigatePrimary(page,'Network');
  await page.getByRole('button',{name:'Traffic management',exact:true}).click();
  await page.getByRole('checkbox',{name:'wan · cake · 1: · root'}).check();
  const selectedBeforeReturn=selectedReads;
@@ -1634,7 +1660,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(page.getByText(/Recently connected/)).toBeVisible();
  await expect(page.getByText('Unexpected overview device')).toHaveCount(0);
- const zoneSummary=page.locator('summary').filter({hasText:'Display timezone:'});
+ const zoneSummary=page.locator('.ops-zone-summary');
  await expect(zoneSummary).toContainText('UTC (reported router timezone)');
  inventory='two';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
@@ -1669,15 +1695,13 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  expect(liveReads).toBe(seeded);
  // A browser preference applies regardless of selected router, and reset
  // seeds only the newly selected router if necessary.
- await setPreferences(page,true);
- await zoneSummary.click();
+ await editDisplayTimezone(page);
  await page.getByLabel('Display timezone (IANA)').fill('Asia/Tokyo');
  await page.getByRole('button',{name:'Apply display timezone'}).click();
  await page.getByRole('combobox',{name:/^Router/}).selectOption(id);
  await expect(zoneSummary).toContainText('Asia/Tokyo (browser preference)');
  expect(liveReads).toBe(seeded);
- await setPreferences(page,true);
- if(!await page.getByLabel('Display timezone (IANA)').isVisible())await zoneSummary.click();
+ if(!await page.getByLabel('Display timezone (IANA)').isVisible())await editDisplayTimezone(page);
  await page.getByRole('button',{name:'Use reported router timezone'}).click();
  await expect(zoneSummary).toContainText('UTC (reported router timezone)');
  expect(liveReads).toBe(seeded+1);
