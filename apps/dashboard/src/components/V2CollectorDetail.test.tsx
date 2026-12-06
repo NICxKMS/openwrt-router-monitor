@@ -468,3 +468,22 @@ it('keeps exact large numeric and string counters as unbroken table tokens',()=>
  expect(token.className).toContain('ops-exact-table-counter');
  expect(token.getAttribute('tabindex')).toBeNull();
 });
+
+it('distinguishes omitted controller evidence, no recent record, and inapplicable DNS metrics',()=>{
+ const base={source_uptime_s:10,services:{'cake-autorate':true,adguardhome:true},service_checks:{firewall:'nft_query_unknown','adblock-fast':'procd_status_unavailable'}};
+ const {rerender}=render(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_changes:{status:'no_recent_record'},adguard_stats:{status:'observed',queries:0,blocked_filtering:0,requested_window_s:3600,query_log_enabled:false}}}/>);
+ expect(screen.getByText('Controller configuration not reported; reason unknown.')).toBeTruthy();
+ expect(screen.getByText('Controller summary not reported; reason unknown.')).toBeTruthy();
+ expect(screen.getByText('No recent shaping attempt record.')).toBeTruthy();
+ expect(screen.getByText('Additional protection counts not reported; reason unknown.')).toBeTruthy();
+ expect(screen.getByText('Query-log sample unavailable because query logging is disabled.')).toBeTruthy();
+ const stats=within(screen.getByRole('table',{name:'Aggregate DNS statistics (requested one-hour window)'}));
+ expect(within(stats.getByRole('row',{name:'Queries 0'})).getByText('0')).toBeTruthy();
+ expect(stats.getAllByText('Not applicable (no queries)')).toHaveLength(2);
+ rerender(<V2CollectorDetail productMode stream="services" detail={{...base,cake_autorate_summary:{status:'no_recent_record'},adguard_stats:{status:'observed',queries:3,blocked_filtering:0,requested_window_s:3600,protection:{safe_browsing:0}}}}/>);
+ expect(screen.getByText('No recent controller summary.')).toBeTruthy();
+ expect(screen.getByText('Shaping attempt records not reported; reason unknown.')).toBeTruthy();
+ const protection=within(screen.getByRole('table',{name:'Additional protection counts (requested one-hour window)'}));
+ expect(within(protection.getByRole('row',{name:'Safe browsing replacements 0'})).getByText('0')).toBeTruthy();
+ expect(protection.getAllByText('Not reported')).toHaveLength(2);
+});
