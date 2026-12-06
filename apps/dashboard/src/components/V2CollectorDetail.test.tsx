@@ -7,7 +7,7 @@ it('distinguishes unavailable Wi-Fi and omitted clients from zero stations',()=>
  const {rerender}=render(<V2CollectorDetail stream="wifi" detail={{wifi:{available:false,radios:[]},wifi_uptime_s:10}}/>);
  expect(screen.getByText('Wi-Fi source unavailable.')).toBeTruthy();
  rerender(<V2CollectorDetail stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:2,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
- expect(screen.getByText('No client detail reported.')).toBeTruthy();
+ expect(screen.getByText(/No individual client rows reported\./)).toBeTruthy();
  expect(screen.getByRole('table',{name:'Wireless interfaces'})).toBeTruthy();
 });
 it('separates unreachable probes, absent sources and measured zero latency',()=>{
@@ -313,7 +313,7 @@ it('counts radio associations separately and preserves full IDs in exact details
  const id='d'.repeat(32),other='e'.repeat(32);
  const radio=(name:string,ids:string[])=>({name,stations_available:true,stations:ids.length,clients:ids.map(client_id=>({client_id})),survey:{}});
  render(<V2CollectorDetail stream="wifi" productMode clientNames={{[id]:'Phone'}} detail={{wifi:{available:true,radios:[radio('wlan0',[id,other]),radio('wlan1',[id])]},wifi_uptime_s:10}}/>);
- expect(screen.getByText(/3 reported radio associations · 2 distinct reported pseudonymous IDs/)).toBeTruthy();
+ expect(screen.getByText(/3 individually reported association rows · 2 distinct pseudonymous IDs/)).toBeTruthy();
  const detail=screen.getByText('Exact client counters and PHY details').closest('details')!;
  expect(detail.open).toBe(false); detail.open=true;
  const table=within(screen.getByRole('table',{name:'Exact reported client details'}));
@@ -396,7 +396,7 @@ it('keeps reported IRQ intervals in an explicit native locally scrollable matrix
 });
 it('places reported association evidence and client controls before radio filtering in the operational view',()=>{
  render(<V2CollectorDetail productMode stream="wifi" detail={{wifi:{available:true,radios:[{name:'wlan0',stations_available:true,stations:1,clients:[{client_id:'a'.repeat(32)}],survey:{}},{name:'wlan1',stations_available:true,stations:0,clients:[],survey:{}}]},wifi_uptime_s:10}}/>);
- const evidence=screen.getByText(/1 reported radio associations/),clients=screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}),radio=screen.getByLabelText('Search wireless interfaces');
+ const evidence=screen.getByText(/1 individually reported association rows/),clients=screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'}),radio=screen.getByLabelText('Search wireless interfaces');
  expect(evidence.compareDocumentPosition(clients)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
  expect(clients.compareDocumentPosition(radio)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
