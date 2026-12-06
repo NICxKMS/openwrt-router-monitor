@@ -662,6 +662,10 @@ it('rejects mismatched monthly billing scope, mode, revision, reference and inhe
   {...valid,scope:'combined'},{...valid,mode:'calendar_month'},
   {...valid,policy_revision:'2'},{...valid,reference:'2026-12-02T00:00:01Z'},
   {...valid,policy_effective_at:null},{...valid,quota_gb:100},
+  {...valid,start_date:'2026-02-30'},{...valid,end_date:'2026-11-31'},
+  {...valid,previous_start_date:'2026-09-31'},
+  {...valid,end_date:'2026-10-08'},{...valid,previous_start_date:'2026-12-08'},
+  {...valid,end_at:'2026-10-07T18:30:00Z'},{...valid,previous_start_at:'2026-11-07T18:30:01Z'},
   {...valid,current:{...billingTotals,rx_bytes_exact:9007199254740992}},
   {ok:true},
  ]){reply=bad;expect((await get()).status).toBe(503);}

@@ -30,15 +30,22 @@ export const usageTotalsSchema=z.object({
  unallocated_all_retained:z.object({rx_bytes:decimal,tx_bytes:decimal,rx_count:z.number().int().nonnegative().optional(),tx_count:z.number().int().nonnegative().optional(),rx_reported_interval_ms:duration.optional(),tx_reported_interval_ms:duration.optional()}),
 });
 export const monthlyUsageSchema=z.object({
- mode:z.enum(['calendar_month','billing_cycle']),scope:trafficScopeSchema.default('combined'),start_date:z.string(),end_date:z.string(),
+ mode:z.enum(['calendar_month','billing_cycle']),scope:trafficScopeSchema.default('combined'),start_date:z.iso.date(),end_date:z.iso.date(),
  start_at:z.iso.datetime({offset:true}),end_at:z.iso.datetime({offset:true}),
- previous_start_date:z.string(),timezone:z.string(),billing_start_day:z.number().int().min(1).max(31),
+ previous_start_date:z.iso.date(),timezone:z.string(),billing_start_day:z.number().int().min(1).max(31),
  // Preserve SQL-provided provenance when present. The gateway requires these
  // fields for its live response; optional here preserves local fixture parity.
  previous_start_at:z.iso.datetime({offset:true}).optional(),
  reference:z.iso.datetime({offset:true}).optional(),computed_at:z.iso.datetime({offset:true}).optional(),
  policy_effective_at:z.iso.datetime({offset:true}).nullable().optional(),start_day:z.number().int().min(1).max(31).optional(),
  quota_gb:z.number().int().positive().max(100000).nullable().optional(),policy_revision:z.string(),policy_scope:trafficScopeSchema.default('combined'),current:usageTotalsSchema,previous:usageTotalsSchema,
+}).superRefine((v,ctx)=>{
+ // SQL returns ordered civil calendar boundaries and offset-bearing instants.
+ // Never display/export an impossible date or reversed cycle as valid usage.
+ if(!(v.previous_start_date<v.start_date&&v.start_date<v.end_date)||
+    !(Date.parse(v.start_at)<Date.parse(v.end_at))||
+    v.previous_start_at!==undefined&&!(Date.parse(v.previous_start_at)<Date.parse(v.start_at)))
+  ctx.addIssue({code:'custom',message:'Invalid monthly billing calendar chronology'});
 }).refine(v=>v.policy_scope==='combined'||v.policy_scope===v.scope,{message:'Mismatched billing policy scope'});
 export type UsageTotals=z.infer<typeof usageTotalsSchema>;
 
