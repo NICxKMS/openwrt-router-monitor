@@ -145,3 +145,6 @@
  .ui04-delete-scope { grid-template-columns:minmax(0,1fr); gap:4px; padding-inline:8px 0; }
  .ui04-delete-scope dd+dt { margin-block-start:8px; }
 }
+
+.ui04-advanced-identity { display:grid; gap:8px; border-block-start:1px solid var(--border); padding-block-start:16px; margin-block-start:8px; min-width:0; }
+.ui04-advanced-identity h4,.ui04-credential-actions h4 { margin:0; }
