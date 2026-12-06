@@ -66,6 +66,6 @@ it('keeps cross-environment safety instructions visible without opening release 
  const caution=screen.getByText(/Keep telemetry disabled until the approved transfer/);
  expect(caution.closest('details')).toBeNull();
  expect(caution.textContent).toContain('never reuse the source credential or discard queued observations');
- const scope=screen.getByText('Release channels and migration scope').closest('details');
+ const scope=screen.getByText('What transfers between release channels?').closest('details');
  expect(scope?.open).toBe(false);
 });

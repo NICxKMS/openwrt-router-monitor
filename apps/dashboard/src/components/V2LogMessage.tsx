@@ -23,7 +23,7 @@ function RetainedMessage({message,context}:{message:string;context?:string}){
   catch{setState('failed');}
   finally{running.current=false;}
  }
- return <div className="ui04-log-message"><span style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{message}</span>
+ return <div className="ui04-log-message">{message.length>240?<details className="ui04-disclosure ui04-long-message"><summary>Inspect full retained message</summary><span className="ui04-exact-log-text">{message}</span></details>:<span className="ui04-exact-log-text">{message}</span>}
  <Button variant="ghost" className="ui04-copy-log" aria-label={context?`Copy message — ${context}`:undefined} disabled={state==='pending'} onClick={()=>void copy()}><Copy size={14} aria-hidden="true"/>Copy message</Button>
  {state==='pending'&&<span role="status">Copying message…</span>}
  {state==='copied'&&<span role="status">Message copied.</span>}
