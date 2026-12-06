@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {batchV2Schema,observationSchema} from '../../packages/shared/src/v2/wire';
 import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
+const packagesSeen:Array<{status:string,total_rows:number,rows:Array<{name:string,version:string}>}>=[];
 for(const line of readFileSync(0,'utf8').trim().split('\n')){
  if(line.startsWith('PASS ')){console.log(line);continue;}
  const raw=JSON.parse(line);
@@ -38,6 +39,20 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
    assert.equal(h.memory.sockets.FRAG.inuse,1);
    assert.equal(h.memory.sockets.FRAG.memory,4);
   }
+  if(raw.items&&item.detail.kind==='packages'){
+   const p=item.detail.snapshot;
+   packagesSeen.push(p);
+   if(p.status==='observed_partial'){
+    assert.equal(p.total_rows,3);
+    assert.deepEqual(p.rows.map((r:{name:string})=>r.name),['base-files','busybox']);
+    assert.equal(p.total_rows-p.rows.length,1);
+   }else if(p.status==='observed'&&p.total_rows===2){
+    assert.deepEqual(p.rows,[{name:'base-files',version:'2:1-r1'},{name:'busybox',version:'1-r1'}]);
+    assert(!p.rows.some((r:{name:string})=>r.name==='adguardhome'));
+   }else if(p.status==='observed'&&p.total_rows===0){
+    assert.deepEqual(p.rows,[]);
+   }else assert.fail('Unexpected native package inventory source state');
+  }
   if(raw.items&&item.detail.kind==='edma'&&item.detail.snapshot.status==='unavailable_or_oversize'){
    assert.deepEqual(item.detail.snapshot,{status:'unavailable_or_oversize'});
   }
@@ -50,4 +65,13 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
   }
  }
 }
+// Presence truth is source-bounded, not inferred from missing service names.
+assert.equal(packagesSeen.length,4);
+const present=(p:typeof packagesSeen[number],name:string)=>p.rows.some(r=>r.name===name)?'installed':p.status==='observed'?'not_installed':'unknown';
+assert.equal(present(packagesSeen[0],'private-version'),'unknown');
+assert.equal(present(packagesSeen[1],'adguardhome'),'unknown');
+assert.equal(present(packagesSeen[2],'busybox'),'installed');
+assert.equal(present(packagesSeen[2],'adguardhome'),'not_installed');
+assert.equal(present(packagesSeen[3],'adguardhome'),'not_installed');
+console.log('PASS actual native sealed package source: complete/empty/partial and installed vs verified absent vs unknown; sanitized child environment');
 console.log('PASS diagnostic snapshot schema and sanitizer');

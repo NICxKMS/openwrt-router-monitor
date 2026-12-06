@@ -15,6 +15,27 @@ static struct nv_diagnostic d;
 static struct uloop_timeout watchdog;
 static bool consent=true,ready=true,settled,busy;
 static unsigned completed;
+// Fixture-only sidecar belongs to the test executable's private temp dir.
+// The production child launcher deliberately scrubs its environment; never
+// forward arbitrary test variables or change production execve behavior.
+static char package_mode_path[512];
+static void package_mode(const char *exe,const char *mode){
+    int n=snprintf(package_mode_path,sizeof package_mode_path,"%s.package-mode",exe);
+    assert(n>0&&(size_t)n<sizeof package_mode_path);
+    int fd=open(package_mode_path,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600);
+    assert(fd>=0);
+    size_t len=strlen(mode);
+    assert(write(fd,mode,len)==(ssize_t)len&&!close(fd));
+}
+static const char *package_variant(void){
+    static char mode[16];
+    int fd=open(package_mode_path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return "";
+    ssize_t n=read(fd,mode,sizeof mode-1);
+    assert(n>=0&&n<(ssize_t)sizeof mode&&!close(fd));
+    mode[n]=0;return mode;
+}
+
 static bool auth(void *arg){(void)arg;return consent;}
 static bool available(void *arg){(void)arg;return ready;}
 static void lane(void *arg,bool b){(void)arg;busy=b;}
@@ -43,8 +64,22 @@ static void emit_and_receipt(unsigned num,bool unavailable,bool accept){
         assert(strstr(body,"\"kind\":\"edma\"")&&strstr(body,"9007199254740993")&&strstr(body,"tso_max_seg_exceed"));
     }
     if(job.kind==NV_DIAG_PACKAGES&&!unavailable){
-        assert(strstr(body,"\"kind\":\"packages\"")&&strstr(body,"\"total_rows\":3")&&
-            strstr(body,"observed_partial")&&strstr(body,"base-files")&&strstr(body,"busybox")&&!strstr(body,"fixture description")&&!strstr(body,"1.2.3.4"));
+        const char *variant=package_variant();
+        assert(strstr(body,"\"kind\":\"packages\"")&&!strstr(body,"fixture description"));
+        if(variant&&!strcmp(variant,"complete")){
+            // Only a completely observed installed DB can establish that
+            // some other package name was NOT in this bounded source.
+            assert(strstr(body,"\"total_rows\":2")&&
+                strstr(body,"\"status\":\"observed\"")&&
+                strstr(body,"base-files")&&strstr(body,"busybox")&&!strstr(body,"adguardhome"));
+        }else if(variant&&!strcmp(variant,"empty")){
+            assert(strstr(body,"\"total_rows\":0")&&
+                strstr(body,"\"status\":\"observed\"")&&
+                strstr(body,"\"rows\":[]")&&!strstr(body,"base-files"));
+        }else{
+            assert(strstr(body,"\"total_rows\":3")&&strstr(body,"observed_partial")&&
+                strstr(body,"base-files")&&strstr(body,"busybox")&&!strstr(body,"1.2.3.4"));
+        }
         char again[NV_BATCH_BYTES+1];size_t m;
         assert(nv_spool_seal(&q,batch,now+1,false,128)==NV_SPOOL_STORED&&
             nv_spool_read_pending(&q,again,sizeof again,&m)&&m==n&&!memcmp(again,body,n));
@@ -68,17 +103,27 @@ static int helper(enum nv_diag_kind kind,const char *root){
     struct nv_diag_reply reply;assert(nv_diag_capture(kind,fd,&reply));close(fd);
     assert(fwrite(&reply,1,sizeof reply,stdout)==sizeof reply);return 0;
 }
-static int package_helper(void){
+static int package_helper(const char *exe){
+    // Production's sanitized child environment must never receive an
+    // inherited test selector, token, or daemon secret.
+    assert(!getenv("NICX_TEST_PACKAGE_VARIANT"));
+    int n=snprintf(package_mode_path,sizeof package_mode_path,"%s.package-mode",exe);
+    assert(n>0&&(size_t)n<sizeof package_mode_path);
     char file[]="/tmp/nicx-package-diagnostic.XXXXXX";
     int fd=mkstemp(file);assert(fd>=0);
-    const char data[]="P:busybox\nV:1-r1\nT:fixture description\n\nP:base-files\nV:2:1-r1\n\nP:private-version\nV:1.2.3.4\n";
-    assert(write(fd,data,sizeof data-1)==(ssize_t)(sizeof data-1)&&!close(fd));
+    const char *variant=package_variant();
+    const char *data=variant&&!strcmp(variant,"complete")?
+        "P:busybox\nV:1-r1\n\nP:base-files\nV:2:1-r1\n":
+        variant&&!strcmp(variant,"empty")?"":
+        "P:busybox\nV:1-r1\nT:fixture description\n\nP:base-files\nV:2:1-r1\n\nP:private-version\nV:1.2.3.4\n";
+    size_t bytes=strlen(data);
+    assert(write(fd,data,bytes)==(ssize_t)bytes&&!close(fd));
     struct nv_diag_reply r;
     assert(nv_package_inventory_capture(file,&r)&&!unlink(file));
     assert(fwrite(&r,1,sizeof r,stdout)==sizeof r);return 0;
 }
 int main(int argc,char **argv){
-    if(argc==2&&!strcmp(argv[1],"packages"))return package_helper();
+    if(argc==2&&!strcmp(argv[1],"packages"))return package_helper(argv[0]);
     if(argc==4&&!strcmp(argv[1],"qualcomm"))return helper(nv_diag_kind(argv[2]),argv[3]);
     if(argc==5&&!strcmp(argv[1],"hardware")){
         // Fixture-only slow source: exercise the real diagnostic child
@@ -142,6 +187,7 @@ int main(int argc,char **argv){
     job.kind=NV_DIAG_SYSTEM;d.debug_root=debug;
     assert(nv_diagnostic_start(&d,&job,4)&&busy);wait_done();emit_and_receipt(3,false,true);
     job.kind=NV_DIAG_PACKAGES;
+    assert(!setenv("NICX_TEST_PACKAGE_VARIANT","complete",1));
     consent=false;assert(nv_diagnostic_start(&d,&job,5)&&q.state.reserved[3]==5&&!busy);
     consent=true;ready=false;assert(nv_diagnostic_start(&d,&job,5)&&q.state.reserved[3]==5&&!busy);
     ready=true;assert(nv_diagnostic_start(&d,&job,5)&&busy);wait_done();emit_and_receipt(3,false,true);
@@ -169,7 +215,18 @@ int main(int argc,char **argv){
     assert(!uloop_timeout_set(&d.deadline,10));
     wait_done();emit_and_receipt(4,true,true);
     d.proc=path;
-    assert(completed==10&&q.state.reserved[3]==10&&!q.poisoned&&nv_spool_audit(&q));
+    job.kind=NV_DIAG_PACKAGES;
+    // Three outcomes from the unchanged native installed-APK parser:
+    // observed_partial (earlier), observed complete, and observed empty.
+    // A missing package is knowably absent ONLY in the latter two sources.
+    package_mode(argv[1],"complete");
+    assert(nv_diagnostic_start(&d,&job,8)&&busy);
+    wait_done();emit_and_receipt(4,false,true);
+    package_mode(argv[1],"empty");
+    assert(nv_diagnostic_start(&d,&job,9)&&busy);
+    wait_done();emit_and_receipt(4,false,true);
+    assert(!unlink(package_mode_path)&&!unsetenv("NICX_TEST_PACKAGE_VARIANT"));
+    assert(completed==12&&q.state.reserved[3]==12&&!q.poisoned&&nv_spool_audit(&q));
     nv_spool_close(&q);uloop_done();assert(!unlinkat(dbg,"qm",0)&&!close(dbg)&&!unlinkat(fd,"debug",AT_REMOVEDIR));
     DIR *dir=fdopendir(sp);assert(dir);struct dirent *e;
     while((e=readdir(dir)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,".."))assert(!unlinkat(dirfd(dir),e->d_name,0));
