@@ -182,6 +182,7 @@ async function main(){
   await page.evaluate(()=>{window.fixture.status=null;});
   await page.getByRole('button',{name:'Refresh status'}).click();
   await page.getByRole('heading',{name:'Status refresh failed'}).waitFor();
+  await page.getByText('Current local status unavailable.',{exact:true}).waitFor();
   await capture('offline');
   await nav.getByRole('button',{name:'Support',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:/^Snapshot:/}).count(),0);
