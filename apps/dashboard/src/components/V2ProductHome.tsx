@@ -11,6 +11,7 @@ import {displayUsage} from './v2-analytics-format';
 import {formatMeasuredRate,quotaUsage} from '../lib/v2-display-rate';
 import {availableMemory,healthEvidence,billingEvidence} from '../lib/v2-evidence';
 import {coreValues,currentSelective,currentMeasuredInterval,observationState} from '../lib/v2-live';
+import {validOffsetInstant} from '../lib/v2-date-guard';
 import type {ViewIntent} from '../lib/v2-view-intent';
 import {Button,QueryState} from './ui/primitives';
 
@@ -107,9 +108,20 @@ function BillingPreview({id,manual,go}:{id:string;manual:number;go:NavigateProdu
  <p className="small muted">Missing or uncertain intervals can understate usage.</p></>}<p className="small muted">Read {when(q.refreshedAt)}</p></>}</QueryState><div className="product-actions">{expired&&<Button onClick={()=>{setClock(Date.now());setReload(v=>v+1);}}>Refresh usage</Button>}<Button onClick={()=>go({page:'Usage',section:'period',cycle:true})}>View billing cycle</Button></div></section>;
 }
 const incidentNames:Record<string,string>={cpu:'CPU utilization',memory:'Memory utilization',mem_available_kb:'Available memory',temperature:'Temperature',latency_ms:'Probe latency',loss_pct:'Probe packet loss',memory_psi_full_avg10:'Memory pressure',conntrack_pct:'Connection tracking utilization',offline:'Missing router receipt',cloud_gap:'Cloud maintenance delay',reboot:'Router reboot',oom:'Kernel OOM report',allocation_failure:'Kernel allocation failure',ath11k:'Wireless driver incident',billing_quota:'Billing quota reached',reachability_ipv4:'IPv4 probe failure',reachability_ipv6:'IPv6 probe failure',reachability_dns:'DNS probe failure'};
+// A device-scoped filter does not authenticate an ill-shaped HTTP200 owner
+// result. Never turn an impossible date, other-device row, or fake incident ID
+// into a clickable Open/Closed incident.
+const incidentIdPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function verifiedIncidentPreview(value:unknown,device:string):value is {device_id:string;id:string;metric:string;opened_at:string;resolved_at:string|null}{
+ if(!value||typeof value!=='object')return false;
+ const row=value as Record<string,unknown>;
+ return row.device_id===device&&typeof row.id==='string'&&incidentIdPattern.test(row.id)&&
+  alertMetricSchema.safeParse(row.metric).success&&validOffsetInstant(row.opened_at)&&
+  (row.resolved_at===null||(validOffsetInstant(row.resolved_at)&&Date.parse(row.resolved_at)>=Date.parse(row.opened_at)));
+}
 function RecentIncidents({id,go,manual,onInspectIncident}:{id:string;go:NavigateProduct;manual:number;onInspectIncident:(incident:string)=>void}){
- const when=useDisplayTime(),q=useV2Query(async signal=>{const r=await db!.schema('monitor_v2').from('alert_incidents').select('id,metric,opened_at,resolved_at').eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(5).abortSignal(signal);if(r.error)return {data:null,error:r.error};if(!Array.isArray(r.data)||r.data.length>5||r.data.some(a=>!alertMetricSchema.safeParse(a.metric).success))throw Error('Unexpected incident preview');return {data:r.data,error:null};},[id],[manual]);
- return <QueryState {...q}>{q.data&&<><p className="small muted">Up to five returned incidents, open first · Read {when(q.refreshedAt)}</p>{q.data.length?q.data.map(a=><div className="product-event" data-open={!a.resolved_at||undefined} key={a.id}><strong>{incidentNames[a.metric]??a.metric.replaceAll('_',' ')}</strong><span>{a.resolved_at?'Closed':'Open'} · Opened {when(a.opened_at)}</span>{a.metric==='billing_quota'&&<p className="small muted">Incident billing period and policy not supplied in this preview. The current ledger is independent recorded evidence.</p>}<Button variant="ghost" onClick={()=>onInspectIncident(a.id)}>Inspect incident</Button></div>):<p>No incidents returned. This does not prove nothing happened.</p>}</>}<Button onClick={()=>go({page:'Activity',section:'incidents'})}>Open incident activity</Button></QueryState>;
+ const when=useDisplayTime(),q=useV2Query(async signal=>{const r=await db!.schema('monitor_v2').from('alert_incidents').select('device_id,id,metric,opened_at,resolved_at').eq('device_id',id).order('resolved_at',{ascending:false,nullsFirst:true}).order('opened_at',{ascending:false}).order('id').limit(5).abortSignal(signal);if(r.error)return {data:null,error:r.error};if(!Array.isArray(r.data)||r.data.length>5||!r.data.every(a=>verifiedIncidentPreview(a,id))||new Set(r.data.map(a=>a.id)).size!==r.data.length)throw Error('Incident preview readback was not verified');return {data:r.data,error:null};},[id],[manual]);
+ return <QueryState {...q} subject="recent incidents">{q.data&&<><p className="small muted">Up to five returned incidents, open first · Read {when(q.refreshedAt)}</p>{q.data.length?q.data.map(a=><div className="product-event" data-open={!a.resolved_at||undefined} key={a.id}><strong>{incidentNames[a.metric]??a.metric.replaceAll('_',' ')}</strong><span>{a.resolved_at?'Closed':'Open'} · Opened {when(a.opened_at)}</span>{a.metric==='billing_quota'&&<p className="small muted">Incident billing period and policy not supplied in this preview. The current ledger is independent recorded evidence.</p>}<Button variant="ghost" onClick={()=>onInspectIncident(a.id)}>Inspect incident</Button></div>):<p>No incidents returned. This does not prove nothing happened.</p>}</>}<Button onClick={()=>go({page:'Activity',section:'incidents'})}>Open incident activity</Button></QueryState>;
 }
 export default function V2ProductHome({id,overview,current,manual,go,incidentsLoaded,onLoadIncidents,onInspectIncident}:{id:string;overview:Overview;current:boolean;manual:number;go:NavigateProduct;incidentsLoaded:boolean;onLoadIncidents:()=>void;onInspectIncident:(incident:string)=>void}){
  const activity=useRef<HTMLElement>(null);

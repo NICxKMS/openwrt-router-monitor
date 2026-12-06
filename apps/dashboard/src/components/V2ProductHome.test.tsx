@@ -42,7 +42,7 @@ it('describes a missing live snapshot without asserting that the router is unreg
 it('keeps incident load deliberate, restores a stable focus target, and opens the exact reported row',async()=>{
  mock.read.mockReset();
  const incident='11111111-1111-4111-8111-111111111111';
- mock.read.mockResolvedValue({data:[{id:incident,metric:'billing_quota',opened_at:at,resolved_at:null}],error:null});
+ mock.read.mockResolvedValue({data:[{device_id:'10000000-0000-4000-8000-000000000001',id:incident,metric:'billing_quota',opened_at:at,resolved_at:null}],error:null});
  const o=fixture(),onLoadIncidents=vi.fn(),onInspectIncident=vi.fn();
  const props={id:o.device_id,overview:o,current:true,manual:0,go:vi.fn(),onLoadIncidents,onInspectIncident};
  const {rerender}=render(<V2ProductHome {...props} incidentsLoaded={false}/>);
