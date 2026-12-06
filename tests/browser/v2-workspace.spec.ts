@@ -164,10 +164,11 @@ async function editDisplayTimezone(page:Page){
 // Wide reported matrices must remain native tables with a readable local
 // scroll area. The all-missing fixture distinguishes unavailable from zero.
 async function verifyInterruptMatrix(page:Page,context:string,exactCounter:string){
+ await expect(page.getByText('IRQ window: Not reported; 0 omitted and 0 invalid rows.',{exact:true})).toBeVisible();
  const disclosure=page.getByText('Exact interrupt interval rows',{exact:true});
- if(await disclosure.isVisible()){
-  if(!await disclosure.evaluate(e=>e.parentElement instanceof HTMLDetailsElement&&e.parentElement.open))await disclosure.click();
- }
+ await expect(disclosure).toBeVisible();
+ await expect(disclosure.locator('..')).toHaveJSProperty('open',false);
+ await disclosure.click();
  const interval=page.getByRole('table',{name:'Network interrupt interval counts',exact:true});
  await expect(interval).toBeVisible();
  await expect(interval.getByRole('row')).toHaveCount(25);
