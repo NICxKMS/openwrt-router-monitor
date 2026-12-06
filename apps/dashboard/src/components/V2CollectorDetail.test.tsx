@@ -333,3 +333,17 @@ it('preserves positive sub-Mbps link intervals, sorts without display rounding, 
  expect(rows[2].textContent).toContain('0 Mbps');
  expect(rows[3].textContent).toContain('Not reported');
 });
+
+it('summarizes unavailable IRQ intervals while retaining exact rows and independent frequency evidence',()=>{
+ const {rerender}=render(<V2CollectorDetail stream="hardware" productMode detail={{hardware:{irq_rows:[{irq:100,action:'DP_EXT_IRQ',counts:['18446744073709551615','0'],delta:[null,null]}],irq_omitted:0,irq_invalid:0,irq_cpu_count:2,irq_window_s:null,irq_cpu_ids:[0,3]},conntrack_events:null,hardware_uptime_s:10}}/>);
+ expect(screen.getByText(/No comparable interrupt interval counts reported/)).toBeTruthy();
+ expect(screen.getByText('CPU frequency policy measurements not reported.')).toBeTruthy();
+ const exact=screen.getByText('Exact interrupt interval rows').closest('details')!;
+ expect(exact.open).toBe(false);exact.open=true;
+ expect(within(exact).getAllByText('Not reported')).toHaveLength(2);
+ rerender(<V2CollectorDetail stream="hardware" productMode detail={{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,cpu_frequency:[{policy:'policy0',scaling_cur_freq:1800000,scaling_min_freq:600000,scaling_max_freq:2200000}]}}/>);
+ expect(screen.getByRole('table',{name:'Reported CPU frequency policies'})).toBeTruthy();
+ const frequency=screen.getByText('Exact CPU frequency policies (kHz)').closest('details')!;
+ frequency.open=true;
+ expect(within(frequency).getByRole('table').textContent).toContain((1800000).toLocaleString());
+});

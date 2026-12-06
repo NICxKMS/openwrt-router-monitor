@@ -23,14 +23,18 @@ export function useV2Query<T>(
 ) {
   const [result, setResult] = useState<{ data: T | null; scope: unknown[] } | null>(null);
   const [errorState, setErrorState] = useState<{ message: string; scope: unknown[]; background: boolean } | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const [readingScope,setReadingScope]=useState<unknown[]|null>(null);
   const [retryVersion,setRetryVersion]=useState(0);
-  const retry=useCallback(()=>{setErrorState(null);setRetryVersion(n=>n+1);},[]);
+  // A retry is not accepted evidence. Retain the previous scoped error until success.
+  const retry=useCallback(()=>setRetryVersion(n=>n+1),[]);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const isCurrent = result !== null && sameDeps(scopeDeps, result.scope);
   const matchingError = errorState && sameDeps(scopeDeps, errorState.scope) ? errorState : null;
   const blockingError = matchingError && !matchingError.background ? matchingError.message : '';
   const refreshError = matchingError && matchingError.background ? matchingError.message : '';
+  const reading=readingScope!==null&&sameDeps(readingScope,scopeDeps);
+  const refreshing=reading&&isCurrent;
+  const retrying=reading&&matchingError!==null;
   const scopeAtEffectRef = useRef(isCurrent);
   useEffect(() => { scopeAtEffectRef.current = isCurrent; });
   const allDeps = [...scopeDeps, ...refreshDeps,retryVersion];
@@ -50,15 +54,15 @@ export function useV2Query<T>(
       controller=null;
       interrupted=resume;
       previous.abort();
-      setRefreshing(false);
+      setReadingScope(null);
     }
     function run(){
       if(!active||controller)return;
       if(document.visibilityState!=='visible'){
-        interrupted=true;setRefreshing(false);return;
+        interrupted=true;setReadingScope(null);return;
       }
       interrupted=false;
-      setRefreshing(background);
+      setReadingScope(scopeSnapshot);
       const request=new AbortController();
       controller=request;
       const current=()=>active&&controller===request&&!request.signal.aborted;
@@ -83,7 +87,7 @@ export function useV2Query<T>(
           throw err;
         })
         .finally(() => {
-          if(current()){controller=null;setRefreshing(false);}
+          if(current()){controller=null;setReadingScope(null);}
           request.abort();
         });
       void work.catch(() => {});
@@ -120,6 +124,7 @@ export function useV2Query<T>(
     refreshError,
     loading: !isCurrent && !blockingError,
     refreshing,
+    retrying,
     refreshedAt: isCurrent ? refreshedAt : null,
     retry,
     isCurrent,

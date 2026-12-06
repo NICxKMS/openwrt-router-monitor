@@ -251,7 +251,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
   const r=collectorDetails.hardware.safeParse(detail);
   if(r.success){const {hardware:h,steering:s,memory:m,conntrack_events:c,cpu_frequency:f}=r.data;return <div className="stack">
    {'irq_cpu_ids' in h?<><p>IRQ window: {fmt(h.irq_window_s)} seconds; {h.irq_omitted} omitted and {h.irq_invalid} invalid rows.</p>
-    <Table caption="Network interrupt interval counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.delta])}/>
+    {productMode&&!h.irq_rows.some(x=>x.delta.some(v=>v!=null))?<><p>No comparable interrupt interval counts reported. Exact retained rows remain available.</p><details><summary>Exact interrupt interval rows</summary><Table caption="Network interrupt interval counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.delta])}/></details></>:<Table caption="Network interrupt interval counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.delta])}/>}
     <details><summary>Cumulative interrupt counters (exact)</summary><Table caption="Cumulative interrupt counts" columns={['IRQ','Action',...h.irq_cpu_ids.map(id=>'CPU '+id)]} rows={h.irq_rows.map(x=>[x.irq,x.action,...x.counts])}/></details></>:<p>IRQ source unavailable.</p>}
    {s&&!s.reason?<><p>{s.queue_files_reported} of {s.queue_files_seen} queue masks reported.</p>
     <Table caption="IRQ affinity (read-only)" columns={['IRQ','Configured CPUs','Effective CPUs']} rows={s.irqs.map(x=>[x.irq,x.smp_affinity_list,x.effective_affinity_list])}/>
@@ -272,7 +272,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
     </details>
     {m.slab?.length?<Table caption="Largest reported slab caches (bytes)" columns={['Cache','Allocated','Active objects']} rows={m.slab.map(x=>[x.name,x.allocated_bytes,x.active_object_bytes])}/>:null}
    </>}
-   {f?.length?<Table caption="CPU frequency policies (kHz)" columns={['Policy','Current','Minimum','Maximum']} rows={f.map(x=>[x.policy,x.scaling_cur_freq,x.scaling_min_freq,x.scaling_max_freq])}/>:null}
+   {f?.length?<><p>Reported CPU frequency policies. These values do not establish throttling.</p>{productMode&&<Table compact caption="Reported CPU frequency policies" columns={['Policy','Current (MHz)','Minimum (MHz)','Maximum (MHz)']} rows={f.map(x=>[x.policy,x.scaling_cur_freq==null?null:x.scaling_cur_freq/1000,x.scaling_min_freq==null?null:x.scaling_min_freq/1000,x.scaling_max_freq==null?null:x.scaling_max_freq/1000])}/>}<details open={!productMode||undefined}><summary>Exact CPU frequency policies (kHz)</summary><Table caption="CPU frequency policies (kHz)" columns={['Policy','Current','Minimum','Maximum']} rows={f.map(x=>[x.policy,x.scaling_cur_freq,x.scaling_min_freq,x.scaling_max_freq])}/></details></>:<p>CPU frequency policy measurements not reported.</p>}
    {c?.complete?<Table caption="Connection-tracking event counters (cumulative)" columns={['Counter','Value']} rows={Object.entries(c.counters)}/>:<p>Connection-tracking event counters not reported completely.</p>}
    {r.data.cpu_softirq&&<Table caption="Cumulative software interrupt counters" columns={['Type','Count']} rows={Object.entries(r.data.cpu_softirq)}/>} {r.data.kernel_detail_omitted&&<p>Kernel detail omitted by payload budget.</p>}<Raw detail={detail}/></div>;}
  }
