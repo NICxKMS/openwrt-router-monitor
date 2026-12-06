@@ -313,6 +313,18 @@ for(const width of sizes)for(const dark of [false,true]){
    assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);
    assert.equal(await page.locator('.nicx-stream-heading').count(),17);
    assert.equal(await cpu.inputValue(),'10');
+   const points=page.locator('[data-name=v2_cpu_points] input');
+   const summary=page.locator('[data-tab="v2core"] .nicx-stream-mode').first();
+   await points.fill('');
+   await page.waitForFunction(()=>document.querySelector('[data-tab="v2core"] .nicx-stream-mode').textContent.includes('Points: 0 (compiled default)'));
+   await points.fill('0');
+   assert.match(await summary.innerText(),/Points: 0 \(explicit\)/);
+   await points.fill('4');
+   assert.match(await summary.innerText(),/Draft count mode.*Points: 4 \(explicit\)/);
+   await points.fill('721');
+   assert.match(await summary.innerText(),/Invalid draft count.*Points: Invalid/);
+   await points.fill('0');
+   assert.match(await summary.innerText(),/Draft interval mode.*Points: 0 \(explicit\)/);
    await cpu.fill('99999');
    await cpu.blur();
    await page.waitForFunction(()=>!!document.querySelector('.cbi-tabmenu li[data-errors]'));

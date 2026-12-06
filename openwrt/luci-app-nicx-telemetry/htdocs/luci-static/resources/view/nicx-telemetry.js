@@ -1321,7 +1321,7 @@ return view.extend({
                         var enabled=value('enabled');
                         var text=(String(enabled)==='0'?_('Draft disabled')+' · ':'')+
                             (Number.isInteger(count)?count>0?_('Draft count mode'):_('Draft interval mode'):_('Invalid draft count'))+' · '+
-                            _('Sample s: %s').format(described(sample,row[3],row[4],row[1]))+' · '+_('Window s: %s').format(described(publish,15,3600,row[2]))+' · '+_('Points: %s').format(described(points,0));
+                            _('Sample s: %s').format(described(sample,row[3],row[4],row[1]))+' · '+_('Window s: %s').format(described(publish,15,3600,row[2]))+' · '+_('Points: %s').format(described(points,0,720,0));
                         if(mode.textContent!==text)mode.textContent=text;
                     }
                     // Read display state only; native widgets retain their own validation and save lifecycle.
