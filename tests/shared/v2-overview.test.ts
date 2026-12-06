@@ -18,6 +18,23 @@ describe('owner overview',()=>{
   o.live!.last_active_receipt_at=ago(181000);expect(receiptFreshness(o)).toBe('No recent active receipt');
   o.live!.last_active_receipt_at=ago(180000);expect(receiptFreshness(o)).toBe('Recently connected');
  });
+ it('does not interpret newer or prior-producer observations through an older applied cadence map',()=>{
+  const o=fixture(),active=o.live!.active_producer_key;
+  // Native emits all enabled streams at a revision, but SQL may publish a
+  // new collector observation before the corresponding structural update.
+  o.live!.summary.wifi={revision:'2',producer_key:active,policy_revision:2,source_ms:2000,
+   effective_at:ago(90000),status:2,clock_quality:2,values:null};
+  expect(collectorFreshness(o,'wifi',ago(90000))).toBe('1 min ago · different policy revision · applied cadence unknown');
+  expect(collectorFreshness(o,'wifi')).toBe('Not received · applied cadence unknown');
+  o.live!.summary.cpu.policy_revision=2;
+  expect(collectorFreshness(o,'cpu',ago(481000))).toBe('8 min ago · different policy revision · applied cadence unknown');
+  o.live!.summary.wifi.producer_key='9007199254740994';
+  expect(collectorFreshness(o,'wifi',ago(90000))).toBe('1 min ago · prior producer observation');
+  o.live!.summary.wifi.producer_key=active;o.live!.summary.wifi.policy_revision=1;
+  expect(collectorFreshness(o,'wifi',ago(90000))).toBe('Disabled by reported policy · prior observation retained');
+  delete o.live!.summary.wifi;
+  expect(collectorFreshness(o,'wifi')).toBe('Disabled by reported policy');
+ });
  it('preserves first receipt grace, unknown policy, prior producer and clock uncertainty',()=>{
   const o=fixture();o.live!.last_active_receipt_at=null;o.live!.registered_at=ago(120000);
   expect(receiptFreshness(o)).toBe('Awaiting first active upload');

@@ -44,12 +44,19 @@ export function receiptFreshness(o:Overview){
  return age>3*o.heartbeat_ms?'No recent active receipt':'Recently connected';
 }
 export function collectorFreshness(o:Overview,stream:string,at?:string){
+ const observation=o.live?.summary[stream];
+ const prior=!!observation&&observation.producer_key!==o.live?.active_producer_key;
+ const priorPolicy=!!observation&&o.cadence!==null&&observation.policy_revision!=null&&observation.policy_revision!==o.cadence.revision;
  const applied=o.cadence?.streams[stream as keyof NonNullable<Overview['cadence']>['streams']];
- if(o.cadence&&!applied)return 'Disabled by reported policy'+(at?' · prior observation retained':'');
- if(!at)return applied?'Awaiting first observation under reported policy':'Not received · applied cadence unknown';
+ // Native cadence is a full enabled-stream map, but an earlier revision
+ // cannot establish whether a newly reported observation was disabled.
+ if(!at)return o.cadence&&!applied&&!prior&&!priorPolicy?'Disabled by reported policy':
+  applied&&!prior&&!priorPolicy?'Awaiting first observation under reported policy':'Not received · applied cadence unknown';
  const age=Date.parse(o.observed_at)-Date.parse(at);
  if(!Number.isFinite(age)||age<0)return 'Observation clock uncertain';
- const prior=o.live?.summary[stream]?.producer_key!==o.live?.active_producer_key;
  const elapsed=age<60000?Math.floor(age/1000)+' s ago':Math.floor(age/60000)+' min ago';
- return elapsed+(prior?' · prior producer observation':!applied?' · applied cadence unknown':age>2*applied.publish_ms?' · older than two reported publication intervals':'');
+ if(prior)return elapsed+' · prior producer observation';
+ if(priorPolicy)return elapsed+' · different policy revision · applied cadence unknown';
+ if(o.cadence&&!applied)return 'Disabled by reported policy · prior observation retained';
+ return elapsed+(!applied?' · applied cadence unknown':age>2*applied.publish_ms?' · older than two reported publication intervals':'');
 }
