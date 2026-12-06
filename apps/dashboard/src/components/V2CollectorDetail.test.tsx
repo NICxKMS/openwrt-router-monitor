@@ -583,8 +583,8 @@ it('retains positive independent firewall/adblock checks inside an unavailable o
  const {rerender}=render(<V2CollectorDetail stream="services" detail={detail} productMode/>);
  expect(screen.getByText(/Service running-state flags were not reported/)).toBeTruthy();
  expect(screen.getByText(/Independent firewall and adblock checks remain available below/)).toBeTruthy();
- expect(screen.getByText(/Firewall: nft_table_present/)).toBeTruthy();
- expect(screen.getByText(/Adblock: procd_status_success/)).toBeTruthy();
+ expect(screen.getByText(/Firewall: Firewall table present/)).toBeTruthy();
+ expect(screen.getByText(/Adblock: Service reported success/)).toBeTruthy();
  expect(screen.queryByRole('table',{name:'Service checks'})).toBeNull();
  expect(screen.queryByText(/not installed/i)).toBeNull();
  // Explicit null flags remain unknown independently of a positive direct check.
@@ -594,8 +594,8 @@ it('retains positive independent firewall/adblock checks inside an unavailable o
  expect(screen.getByText(/Service running-state flags were not reported/)).toBeTruthy();
  expect(within(screen.getByRole('row',{name:/firewall/})).getByText('Not reported')).toBeTruthy();
  expect(within(screen.getByRole('row',{name:/adblock-fast/})).getByText('Not reported')).toBeTruthy();
- expect(screen.getByText(/Firewall: nft_table_present/)).toBeTruthy();
- expect(screen.getByText(/Adblock: procd_status_success/)).toBeTruthy();
+ expect(screen.getByText(/Firewall: Firewall table present/)).toBeTruthy();
+ expect(screen.getByText(/Adblock: Service reported success/)).toBeTruthy();
  // An independent known service flag no longer justifies "all flags missing".
  rerender(<V2CollectorDetail stream="services" detail={{...detail,services:{dnsmasq:true}}} productMode/>);
  expect(screen.queryByText(/Service running-state flags were not reported/)).toBeNull();
