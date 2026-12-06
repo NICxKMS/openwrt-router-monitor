@@ -1,6 +1,7 @@
 /* Analytics lane: a measured instrument panel. Only lane-owned surfaces. */
 .analytics-history,.analytics-billing,.analytics-daily,.analytics-instrument,.analytics-firmware,.analytics-session,.analytics-archive{min-width:0}
-.analytics-kicker,.analytics-count{font-size:.75rem;letter-spacing:.045em;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.analytics-kicker{font-size:.75rem;letter-spacing:.045em;font-weight:600;color:var(--muted)}
+.analytics-count{font-size:.875rem;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
 .analytics-kicker{text-transform:uppercase}
 .analytics-count{text-align:end;overflow-wrap:anywhere}
 .analytics-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;min-width:0}
@@ -60,11 +61,9 @@
 .analytics-coverage-row[data-direction=tx] progress{accent-color:var(--chart-secondary)}
 .analytics-firmware .analytics-boot-form{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:12px}
 .analytics-firmware .analytics-boot-form>p{grid-column:1/-1;margin:0}
-.analytics-session .product-session-item{border:0;border-inline-start:1px solid var(--border);border-radius:0;background:transparent;padding:10px}
-.analytics-session .product-session-item:first-child{border-inline-start:0}
+.analytics-session .product-session-item{border:0;border-radius:0;background:transparent;padding:10px}
 .analytics-session-value{display:grid;gap:2px}
 .analytics-session-value strong{font-size:1.25rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.analytics-session-value strong span{font-size:.8rem;color:var(--muted)}
 .analytics-archive .analytics-archive-export{border-top:1px solid var(--border);padding-top:14px}
 @media(max-width:600px){
  .analytics-instrument{padding:10px 8px;gap:10px}
@@ -72,35 +71,34 @@
  .analytics-heading{gap:4px 8px}
  .analytics-count{text-align:start}
  .analytics-firmware .analytics-boot-form{grid-template-columns:minmax(0,1fr)}
- .analytics-daily .monitor-daily-row{gap:6px;padding:8px 4px;grid-template-columns:42px minmax(0,1fr) minmax(65px,auto)}
- .analytics-daily .product-daily-values{max-width:12ch}
+ .analytics-daily .monitor-daily-row{padding:8px 4px;grid-template-columns:42px minmax(0,1fr);gap:5px 8px;min-height:44px}
  .analytics-session .product-session-item{padding:9px 6px}
- .analytics-period .monitor-period-row{grid-template-columns:minmax(0,1fr) auto}
  .analytics-period .monitor-period-track{grid-column:1/-1}
 }
 
 .analytics-daily .monitor-chart-legend .analytics-subpixel-key:before{width:2px;height:9px;background:var(--chart-primary)}
 .analytics-coverage-brief{display:grid;gap:4px;border-inline-start:2px solid var(--border);padding:8px 10px;background:var(--surface-2);min-width:0;font-variant-numeric:tabular-nums}
 .analytics-period .monitor-period-track{display:flex}
+.analytics-period .monitor-period-track>span{flex-shrink:0}
 .analytics-period .monitor-period-track>span[data-direction=rx]{background:var(--chart-primary)}
-.analytics-period .monitor-period-track>span[data-direction=tx]{background:var(--chart-secondary)}
 .analytics-period .analytics-period-detail,.analytics-period .analytics-coverage-brief{grid-column:1/-1}
 .analytics-period-detail{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--muted);font-size:.8rem}
 .analytics-direction-legend>span{display:inline-flex;gap:6px;align-items:center}
-.analytics-direction-legend>span:before{content:"";width:12px;height:9px;background:var(--chart-primary)}
-.analytics-direction-legend>span:nth-child(2):before{background:var(--chart-secondary)}
+.analytics-direction-legend>span:before{content:"";width:12px;height:9px;flex:0 0 12px;background:var(--chart-primary)}
 .analytics-direction-legend>span.analytics-missing-key:before{height:0;background:none;border-bottom:1px dashed var(--muted)}
 .analytics-period .analytics-coverage-compact{border:0;background:transparent;padding:2px 0 6px;gap:2px}
 .analytics-direction-legend>span.analytics-zero-key:before{background:transparent;border:1px solid var(--text);border-radius:50%;width:8px;height:8px}
-.analytics-period .monitor-period-track>span[data-direction=tx],.analytics-direction-legend>span:nth-child(2):before{background:repeating-linear-gradient(135deg,var(--chart-secondary) 0 4px,var(--surface) 4px 5px)}
+.analytics-period .monitor-period-track>span[data-direction=tx],.analytics-direction-legend>span[data-direction=tx]:before{background:var(--chart-secondary);background:repeating-linear-gradient(135deg,var(--chart-secondary) 0 4px,var(--surface) 4px 5px)}
 .analytics-daily .product-daily-exact table{min-width:720px}
-.analytics-daily .product-daily-exact td,.analytics-daily .product-daily-exact th{white-space:nowrap}
-.analytics-exact{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.analytics-daily .product-daily-exact th{white-space:normal}
+.analytics-daily .product-daily-exact td{white-space:normal;overflow-wrap:normal;word-break:normal}
+.analytics-daily .product-daily-exact td:nth-child(2),.analytics-daily .product-daily-exact td:nth-child(3){white-space:nowrap}
+.analytics-exact{font-variant-numeric:tabular-nums;overflow-wrap:normal;word-break:normal;max-width:100%;overflow-x:auto}
 .analytics-billing .product-quota progress{width:100%;height:10px;accent-color:var(--accent)}
 .analytics-billing .product-quota progress::-webkit-progress-bar{background:var(--surface);border:1px solid var(--border);border-radius:3px}
 .analytics-billing .product-quota progress::-webkit-progress-value{background:var(--accent);border-radius:2px}
-.analytics-billing-controls{display:grid;gap:8px;min-width:0;padding-block:4px 12px;border-bottom:1px solid var(--border)}
-.analytics-billing-controls .monitor-usage-controls{margin:0;grid-template-columns:auto minmax(180px,1fr);align-items:end;gap:8px 16px}
+.analytics-billing-controls{display:grid;gap:8px;min-width:0;padding-block:10px 0;border-top:1px solid var(--border)}
+.analytics-billing-controls .monitor-usage-controls{margin:0;grid-template-columns:minmax(0,auto) minmax(0,1fr);align-items:end;gap:8px 16px}
 .analytics-billing-controls .monitor-usage-controls>[role=group]{display:flex;gap:4px;flex-wrap:wrap}
 .analytics-ledger-actions{display:flex;align-items:start;gap:8px 16px;flex-wrap:wrap}
 .analytics-ledger-actions details{align-self:center;flex:1;min-width:180px}
@@ -109,40 +107,36 @@
 .analytics-period-context .analytics-range{margin:0;background:transparent;padding:3px 8px;display:block}
 .analytics-billing .product-usage-leading{border:0;background:transparent;padding:8px 0;border-bottom:1px solid var(--border);border-radius:0}
 .analytics-history-context{display:flex;align-items:end;flex-wrap:wrap;gap:8px 16px}
-.analytics-history-context>label{flex:1;min-width:180px}
+.analytics-history-context>label{flex:1 1 180px;min-width:0}
 .analytics-history-context .monitor-range-presets{margin:0}
 .analytics-history-actions{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:start}
 @media(max-width:600px){
  .analytics-billing-controls .monitor-usage-controls{grid-template-columns:minmax(0,1fr)}
  .analytics-period-context{align-items:start;flex-direction:column}
- .analytics-history-context>label{min-width:100%}
+ .analytics-history-context>label{flex-basis:100%}
 }
 
 /* Keep selected context and period navigation above the measurement;
    persistent ledger selection and discovery follow it. */
-.analytics-billing-controls{padding-block:0 8px}
-.analytics-ledger-secondary{display:grid;gap:8px;border-block-start:1px solid var(--border);padding-block:10px;margin-top:8px}
+.analytics-ledger-secondary{display:grid;gap:8px;padding-block:0 10px;margin-top:8px}
 .analytics-period-context .analytics-toolbar{gap:4px}
 .analytics-coverage-row[data-direction=rx] progress::-webkit-progress-value{background:var(--chart-primary)}
 .analytics-coverage-row[data-direction=rx] progress::-moz-progress-bar{background:var(--chart-primary)}
 .analytics-coverage-row[data-direction=tx] progress::-webkit-progress-value{background:var(--chart-secondary)}
 .analytics-coverage-row[data-direction=tx] progress::-moz-progress-bar{background:var(--chart-secondary)}
 @media(max-width:600px){
- .analytics-billing-controls .monitor-usage-controls>[role=group]{display:grid;grid-template-columns:1fr 1fr;width:100%}
+ .analytics-billing-controls .monitor-usage-controls>[role=group]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
  .analytics-billing-controls .monitor-usage-controls>[role=group] .button{min-height:44px}
  .analytics-period-context{margin:8px 0;gap:6px}
  .analytics-period-context .analytics-toolbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
  .analytics-period-context .analytics-toolbar .button{padding-inline:5px;min-height:44px}
- .analytics-daily .monitor-daily-row{grid-template-columns:42px minmax(0,1fr);gap:5px 8px;min-height:44px}
  .analytics-daily .product-daily-values{grid-column:2;max-width:none;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 10px;text-align:start}
- .analytics-daily .product-daily-values>span{white-space:nowrap;max-width:100%}
+ .analytics-daily .product-daily-values>span{white-space:normal;max-width:100%}
  .analytics-ledger-actions .button,.analytics-ledger-actions summary{min-height:44px}
 }
 
 .analytics-selected-ledger{margin:0;font-weight:600}
 .analytics-usage-leading,.analytics-billing .product-usage-leading{display:grid;gap:8px;padding-block:4px 12px}
-.analytics-billing-controls{border-top:1px solid var(--border);border-bottom:0;padding-block:10px 0}
-.analytics-ledger-secondary{border-top:0;padding-top:0}
 
 /* Billing context is a deliberate secondary editor. The accepted result
    retains its own visible scope; opening the editor does not read the catalog. */
@@ -157,7 +151,6 @@
 .analytics-billing .analytics-direction-split>div{padding:8px 10px}
 .analytics-billing .billing-total{margin:4px 0;gap:3px}
 .analytics-coverage-brief{border:0;background:none;padding:4px 0;gap:2px}
-.analytics-exact{overflow-wrap:normal;word-break:normal;max-width:100%;overflow-x:auto}
 .analytics-daily .monitor-daily-rows{gap:0}
 .analytics-daily .monitor-daily-row{padding-block:5px}
 .analytics-daily .monitor-daily-tracks[data-skipped=true]{opacity:.5}
