@@ -44,6 +44,17 @@ static void memory(void){
     assert(!PARSE(nv_memory_parse,bad,&m));
     const char dup[]="MemTotal: 100 kB\nMemTotal: 200 kB\n";
     assert(!PARSE(nv_memory_parse,dup,&m));
+    const char partial[]="MemTotal: 100 kB\nMemAvailable: 20 kB\nCached: 5 MB\nMemFree: 0 kB\nSlab: 8 kB\nSReclaimable: 1 kB\nSReclaimable: 2 kB\nSReclaimable: 3 kB\nSUnreclaim: 18446744073709551616 kB\n";
+    assert(PARSE(nv_memory_parse,partial,&m));
+    assert(m.present[NV_MEM_TOTAL]&&m.value[NV_MEM_TOTAL]==100);
+    assert(m.present[NV_MEM_AVAILABLE]&&m.value[NV_MEM_AVAILABLE]==20);
+    assert(m.present[NV_MEM_FREE]&&m.value[NV_MEM_FREE]==0);
+    assert(m.present[NV_MEM_SLAB]&&m.value[NV_MEM_SLAB]==8);
+    assert(!m.present[NV_MEM_CACHED]&&!m.present[NV_MEM_RECLAIMABLE]&&!m.present[NV_MEM_UNRECLAIMABLE]);
+    const char partial_total[]="MemTotal: 100 MB\nMemAvailable: 20 kB\nCached: 0 kB\n";
+    assert(PARSE(nv_memory_parse,partial_total,&m));
+    assert(!m.present[NV_MEM_TOTAL]&&!m.present[NV_MEM_AVAILABLE]);
+    assert(m.present[NV_MEM_CACHED]&&m.value[NV_MEM_CACHED]==0);
     double v;
     assert(PARSE(nv_temperature_parse,"-100000\n",&v)&&v==-100);
     assert(PARSE(nv_temperature_parse,"200000\n",&v)&&v==200);

@@ -128,14 +128,25 @@ bool nv_memory_parse(const char *text,size_t len,struct nv_memory *out){
     static const char *const keys[]={"MemTotal:","MemAvailable:","MemFree:","Cached:","Slab:","SReclaimable:","SUnreclaim:"};
     if(!out||!input_ok(text,len,MEMINFO_LIMIT))return false;
     struct nv_memory m={0};struct span input={text,len};
+    bool seen[NV_MEM_FIELDS]={0},invalid=false;
     while(input.n){
         struct span l=line(&input),key=token(&l);
         for(size_t i=0;i<NV_MEM_FIELDS;i++)if(equal(key,keys[i])){
             uint64_t v;
-            if(m.present[i]||!number(token(&l),&v)||v>NV_JSON_INT_MAX||
-               !equal(token(&l),"kB")||token(&l).n)return false;
-            m.present[i]=true;m.value[i]=v;break;
+            // A malformed or ambiguous row cannot establish this field, but
+            // independently measured siblings remain useful. Once seen, a
+            // duplicate cannot restore a field even if its value is valid.
+            if(seen[i]||!number(token(&l),&v)||v>NV_JSON_INT_MAX||
+               !equal(token(&l),"kB")||token(&l).n){
+                m.present[i]=false;m.value[i]=0;invalid=true;
+            }else{m.present[i]=true;m.value[i]=v;}
+            seen[i]=true;break;
         }
+    }
+    if(invalid){
+        bool any=false;
+        for(size_t i=0;i<NV_MEM_FIELDS;i++)any|=m.present[i];
+        if(!any)return false;
     }
     if(!m.present[NV_MEM_TOTAL]||!m.value[NV_MEM_TOTAL]){
         m.present[NV_MEM_TOTAL]=false;m.present[NV_MEM_AVAILABLE]=false;
