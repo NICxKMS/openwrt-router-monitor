@@ -17,7 +17,9 @@ endef
 
 define Package/nicx-telemetry/description
  Native V2 daemon, supervised collectors and verified HTTPS transport.
- Optional iw and ping6 expose additional capabilities when installed.
+ Native nl80211 netlink reads Wi-Fi; ICMP sockets probe IPv4/IPv6 connectivity.
+ No iw or ping6 command is required. Optional WireGuard peer statistics use
+ wg only for an explicitly configured WireGuard interface.
 endef
 
 define Package/nicx-telemetry/conffiles
