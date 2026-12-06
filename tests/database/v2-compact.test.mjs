@@ -1577,6 +1577,14 @@ test('owner overview reports bounded current-producer policy and cloud maintenan
  await db.exec("reset role;set role authenticated;set request.jwt.claim.sub='"+owner+"'");
  const next=await read();assert.equal(next.cadence,null);assert.equal(next.router_timezone,null);assert.equal(next.live.last_active_receipt_at,null);assert.equal(next.live.summary.agent_health.selective,null);
  assert.notEqual(next.live.active_producer_key,o.live.active_producer_key);
+ // A new producer does not erase the source-correct old CPU evidence. SQL
+ // retains its old producer identity and measured values, so current-vital
+ // consumers MUST fence these by next.live.active_producer_key rather than
+ // pretending the prior producer is actively reporting.
+ assert.equal(next.live.summary.cpu.producer_key,o.live.active_producer_key);
+ assert.notEqual(next.live.summary.cpu.producer_key,next.live.active_producer_key);
+ assert.equal(next.live.summary.cpu.status,o.live.summary.cpu.status);
+ assert.deepEqual(next.live.summary.cpu.values,o.live.summary.cpu.values);
 });
 
 test('cloud gap incidents retain measured gap, deduplicate and resolve without stale or revoked fanout',async()=>{
