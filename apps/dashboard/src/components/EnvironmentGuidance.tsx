@@ -35,7 +35,7 @@ export function useEnvironmentVerification(pageOrigin = window.location.origin) 
 
 export function EnvironmentGuidance({state}: {state: ReturnType<typeof useEnvironmentVerification>}) {
   const {channel, environment, origin, hosted, sameWorker, verification} = state;
-  if (!environment || !origin) return <p className="notice warn">Dashboard release channel is unspecified. Destination verification is unavailable.</p>;
+  if (!environment || !origin) return <p className="notice warn">Dashboard release channel is unspecified. Destination verification is unavailable. Verify the destination before creating or copying a router credential.</p>;
   const destination = environmentLabel(environment);
   return <section aria-label="Telemetry environment" className="ui04-environment">
     <div className="ui04-environment-head"><div><strong>{destination} environment</strong><p className="small muted">{channel} release channel</p></div><div><span className="small muted">Router destination</span><code>{origin}</code></div></div>

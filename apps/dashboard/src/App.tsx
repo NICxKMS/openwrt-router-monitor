@@ -7,7 +7,7 @@ import { ActionFeedback, ActionForm, ActionProvider, ActionSubmit } from './comp
 import { assertResult, withTimeout } from './lib/async';
 import { Brand } from './components/Brand';
 import { PageBoundary } from './components/PageBoundary';
-import { readPreference } from './lib/v2-preferences';
+import { applyTheme, readTheme } from './lib/v2-preferences';
 import './ui04-interactions.css';
 
 // Load the native workspace only after authentication.
@@ -17,7 +17,7 @@ export default function App() {
   // Apply the same V2 browser preference before the first auth/loading paint.
   // The mounted workspace owns later changes to the preference.
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = readPreference<string>('theme','dark') === 'light' ? 'light' : 'dark';
+    applyTheme(readTheme());
   }, []);
   return <SessionApp />;
 }
