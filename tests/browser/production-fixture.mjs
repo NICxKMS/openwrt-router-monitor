@@ -6,7 +6,7 @@ import {resolve,relative,extname,join} from 'node:path';
 
 const root=resolve(process.argv[2] ?? 'apps/dashboard/dist');
 const port=Number(process.argv[3] ?? 4187);
-if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid local fixture port');
+if(!Number.isInteger(port)||(port!==0&&port<1024)||port>65535)throw Error('Invalid local fixture port');
 const rules=[];
 for(const line of (await readFile(join(root,'_headers'),'utf8')).split(/\r?\n/)){
  if(!line.trim())continue;
@@ -43,4 +43,4 @@ const server=createServer(async(req,res)=>{
   res.end(req.method==='HEAD'?undefined:body);
  }catch{res.writeHead(500,headers);res.end();}
 });
-server.listen(port,'127.0.0.1',()=>console.log('Production fixture listening on loopback port '+port));
+server.listen(port,'127.0.0.1',()=>console.log('Production fixture listening on loopback port '+server.address().port));

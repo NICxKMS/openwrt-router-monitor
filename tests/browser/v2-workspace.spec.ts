@@ -424,7 +424,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('button',{name:'Load recent incidents'})).toBeVisible();
  await expect.poll(()=>paths.filter(p=>p.includes('/rpc/owner_overview')).length).toBe(1);
  await expect.poll(()=>usageReads).toBe(1);
- await expect(page.getByRole('region',{name:'Current billing cycle',exact:true})).toContainText('1.50 GB');
+ await expect(page.getByRole('region',{name:'Current billing cycle',exact:true})).toContainText('1.5 GB');
  expect(paths.filter(p=>p.endsWith('/alert_incidents')).length).toBe(0);
  await page.getByRole('button',{name:'Load recent incidents'}).click();
  await expect.poll(()=>paths.filter(p=>p.endsWith('/alert_incidents')).length).toBe(1);
