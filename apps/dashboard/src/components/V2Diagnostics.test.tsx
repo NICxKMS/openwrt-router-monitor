@@ -93,3 +93,19 @@ it('does not treat a different returned job identity as confirmation',async()=>{
  await screen.findByText(/Request identity was not confirmed/);
  expect(screen.getByRole('button',{name:'Retry same request'})).toBeTruthy();
 });
+
+it('groups exact counter rows by the validated source tuple without merging their values',async()=>{
+ const snapshot={started_uptime_s:10,finished_uptime_s:11,sources:{
+  rx_ring_stats:{status:'observed_partial',total_rows:2,rows:[{scope:'rxfill',index:0,counters:{alloc_failed:'18446744073709551615',page_alloc_failed:'0'}},{scope:'rxfill',index:1,counters:{alloc_failed:'2'}}]},
+  tx_ring_stats:{status:'unavailable',rows:[]},err_stats:{status:'unavailable',rows:[]}
+ }};
+ vi.mocked(ownerApi).mockImplementation(async url=>url===path?{requests:[{...completed,kind:'edma'}]}:{result:{kind:'edma',request_id:id,snapshot}});
+ const {container}=render(<V2Diagnostics deviceId={device} refreshBucket={0}/>);
+ fireEvent.click(await screen.findByRole('button',{name:'Inspect retained result'}));
+ const table=await screen.findByRole('table',{name:'rx_ring_stats reported counters'});
+ expect(table.querySelectorAll('tbody')).toHaveLength(2);
+ expect(table.querySelectorAll('tbody tr')).toHaveLength(3);
+ expect(table.textContent).toContain('18446744073709551615');
+ expect(table.querySelector('tbody')?.textContent).toContain('0');
+ expect(container.querySelectorAll('.ui04-counter-group')).toHaveLength(2);
+});

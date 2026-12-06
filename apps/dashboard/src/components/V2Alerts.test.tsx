@@ -93,3 +93,13 @@ it('keeps incident counts informational and uses one native status filter',async
  expect(screen.getByText(/0 matching of 1 returned incidents/)).toBeTruthy();
  expect(ownerApi).not.toHaveBeenCalled();
 });
+
+it('keeps exact seconds and shows their human duration without changing the draft',()=>{
+ render(<RuleEditor id={id} existing={rule} close={()=>{}} onSaved={()=>{}}/>);
+ const input=screen.getByLabelText('Sustained seconds');
+ fireEvent.change(input,{target:{value:'3661'}});
+ expect(input).toHaveValue(3661);
+ expect(screen.getByText('Equivalent duration: 1h 1m 1s')).toBeTruthy();
+ expect(screen.getByText(/3661 seconds \(1h 1m 1s\)/)).toBeTruthy();
+ expect(ownerApi).not.toHaveBeenCalled();
+});
