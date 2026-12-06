@@ -223,6 +223,29 @@ it.each([
  expect(ownerApi).toHaveBeenLastCalledWith('/api/v2/devices/'+id+'/registration-status',undefined,'GET');
 });
 
+it('rejects impossible simultaneous live successor and erased successor retirement markers',async()=>{
+ // SQL registration_status returns successor_id from device_successors but
+ // retired_without_successor is only set when the link was deleted.
+ ownerApi.mockResolvedValueOnce({daily_used:2,daily_limit:64,lifetime_used:7,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',revoked:true,successor_id:'10000000-0000-4000-8000-000000000002',permanently_retired:true});
+ mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ expect((await screen.findByRole('alert')).textContent).toContain('Registration capacity response was not verified');
+ expect(screen.queryByText(/This device is permanently retired/)).toBeNull();
+ expect(screen.queryByText('New registration capacity (snapshot)')).toBeNull();
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('accepts a verified permanently retired marker with no linked successor',async()=>{
+ ownerApi.mockResolvedValueOnce({daily_used:0,daily_limit:64,lifetime_used:7,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'unavailable',revoked:true,successor_id:null,permanently_retired:true});
+ mount();
+ fireEvent.click(screen.getByRole('button',{name:'Check registration capacity'}));
+ await screen.findByText('New registration capacity (snapshot)');
+ expect(screen.getByText(/Its former successor was erased/)).toBeTruthy();
+ expect(screen.queryByText(/Linked successor/)).toBeNull();
+ expect(screen.getByRole('button',{name:'Rotate device token'}).hasAttribute('disabled')).toBe(true);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
 it('retirement lock engages only after a fully validated owner registration response',async()=>{
  ownerApi.mockResolvedValueOnce({daily_used:2,daily_limit:64,lifetime_used:7,lifetime_limit:32768,next_day_at:new Date(Date.now()+86400000).toISOString(),storage_status:'available',revoked:false,successor_id:'10000000-0000-4000-8000-000000000002'});
  mount();

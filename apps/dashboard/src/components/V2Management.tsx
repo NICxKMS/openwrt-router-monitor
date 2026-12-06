@@ -52,7 +52,10 @@ function confirmedRegistrationStatus(value:unknown):RegistrationStatus|null{
  for(const key of ['predecessor_id','successor_id']){
   if(Object.hasOwn(v,key)&&v[key]!==null&&!validId(v[key]))return null;
  }
- if(Object.hasOwn(v,'permanently_retired')&&v.permanently_retired!==true)return null;
+ // The SQL retirement-without-successor marker is created only when the
+ // linked successor is erased and the device_successors row is deleted.
+ if(Object.hasOwn(v,'permanently_retired')&&
+    (v.permanently_retired!==true||v.successor_id!=null))return null;
  return v as RegistrationStatus;
 }
 type SuccessorAttempt={revision:string;id:string;token:string;hash:string};
