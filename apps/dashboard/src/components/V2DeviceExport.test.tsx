@@ -25,7 +25,13 @@ describe('retained export UI',()=>{
   expect(onLock.mock.calls).toEqual([[true],[false]]);
   expect(screen.getByText(/verify that your browser saved it/)).toBeTruthy();
   expect(screen.queryByRole('button',{name:'Download next export part'})).toBeNull();
-  expect(screen.getByRole('heading',{name:'Verify your files'})).toBeTruthy();
+  const checklist=screen.getByRole('heading',{name:'Verify your files'});
+  expect(checklist).toBeTruthy();
+  expect(screen.getByText('Check the exported part in your chosen destination.')).toBeTruthy();
+  expect(screen.getByText('Verify the export ID and that the final footer says complete.')).toBeTruthy();
+  const receipt=screen.getByText(/verify that your browser saved it/);
+  expect(receipt.compareDocumentPosition(checklist)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText('Section count is not a measure of total bytes or time remaining.')).toBeNull();
  });
  it('cancels a held read and releases the lock without downloading',async()=>{
   let signal:AbortSignal|undefined;

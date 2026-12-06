@@ -168,3 +168,6 @@
 .ui04-long-message[open] .ui04-exact-log-text { display:block; color:var(--text); }
 
 .ui04-counter-group + .ui04-counter-group tr:first-child > * { border-block-start:2px solid var(--border); }
+
+.ui04-export-checklist { margin:0; padding-inline-start:1.3em; display:grid; gap:4px; }
+.ui04-export-receipt { margin:0; overflow-wrap:anywhere; }
