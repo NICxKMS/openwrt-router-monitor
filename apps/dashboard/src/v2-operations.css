@@ -252,7 +252,7 @@
 .v2-workspace .ops-health-cell strong[data-tone=attention] {color:var(--amber)}
 .v2-workspace .ops-health-disclosure {border-block-start:1px solid var(--border);padding-inline:12px}
 .v2-workspace .ops-health-disclosure > summary {min-height:44px;padding-block:10px;cursor:pointer;font-size:.875rem}
-.v2-workspace .ops-health-evidence {display:grid;gap:8px;margin:0;padding-block:0 12px;font-size:.875rem;line-height:1.4}
+.v2-workspace .ops-health-evidence {display:grid;gap:8px;margin:0;padding-block:8px 12px;font-size:.875rem;line-height:1.4}
 .v2-workspace .ops-health-evidence dt {font-weight:600;color:var(--text)}
 .v2-workspace .ops-health-evidence dd {margin:2px 0 0;overflow-wrap:anywhere}
 .v2-workspace .ops-selected-client {display:grid;gap:8px;margin:0;padding:12px 0;border-block:1px solid var(--border)}
@@ -314,3 +314,8 @@
 .v2-workspace .ops-applied-report-filter p {flex:1 1 250px;margin:0;min-width:0}
 .v2-workspace .monitor-collector-row>.ops-domain-actions {flex:0 1 auto;min-width:0;max-width:100%}
 @media(max-width:800px){.v2-workspace .monitor-collector-row{align-items:stretch;flex-direction:column}.v2-workspace .monitor-collector-row>.ops-domain-actions{justify-content:flex-start}}
+
+.v2-workspace .ops-absent-probes {display:grid;gap:0;margin:0;border-block:1px solid var(--border)}
+.v2-workspace .ops-absent-probes>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:8px 0}
+.v2-workspace .ops-absent-probes>div+div {border-block-start:1px solid var(--border)}
+.v2-workspace .ops-absent-probes dd {margin:0;color:var(--muted)}

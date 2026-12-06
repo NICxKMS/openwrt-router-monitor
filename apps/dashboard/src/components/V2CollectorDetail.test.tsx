@@ -363,3 +363,17 @@ it('disambiguates member disclosures for duplicate reported group names and occu
  expect(within(screen.getByRole('table',{name:'worker · service · package-a · occurrence 2 member memory (KiB)'})).getByText('task-12')).toBeTruthy();
  expect(screen.queryByRole('table',{name:'worker · service · package-a · occurrence 1 member memory (KiB)',hidden:true})).toBeNull();
 });
+
+it('uses compact absent-path rows without conflating absent, unavailable and measured zero',()=>{
+ render(<V2CollectorDetail productMode stream="connectivity" detail={{connectivity:{ipv4:{available:true,reachable:true,latency_ms:0,observation_uptime_s:10},gateway:{available:false,reason:'probe_failed_or_incomplete',observation_uptime_s:10}},connectivity_uptime_s:10}}/>);
+ const outcomes=within(screen.getByRole('region',{name:'Reported probe outcomes'}));
+ const table=within(outcomes.getByRole('table'));
+ expect(table.getAllByRole('row')).toHaveLength(3);
+ expect(table.getByRole('rowheader',{name:'ipv4'})).toBeTruthy();
+ expect(table.getByText('0',{exact:true})).toBeTruthy();
+ expect(table.getByText('Test unavailable')).toBeTruthy();
+ expect(outcomes.getByText('ipv6')).toBeTruthy();
+ expect(outcomes.getByText('dns')).toBeTruthy();
+ expect(table.queryByRole('rowheader',{name:'dns'})).toBeNull();
+ expect(outcomes.getAllByText('Not reported').length).toBeGreaterThan(1);
+});
