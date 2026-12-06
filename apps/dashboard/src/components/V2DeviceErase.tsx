@@ -1,15 +1,16 @@
 import {useDisplayTime} from '../lib/v2-timezone';
+import {validOffsetInstant} from '../lib/v2-date-guard';
 import {useLayoutEffect,useRef,useState} from 'react';
 import {db,ownerApi} from '../lib/client';
 import {actionError} from '../lib/async';
 import {Button,Input} from './ui/primitives';
 
 type Intent={device_id:string;challenge:string;revision:string;expires_at:string};
-const validUuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const validUuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 function validIntent(v:unknown,id:string):v is Intent{
- if(!v||typeof v!=='object')return false;
+ if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==4)return false;
  const i=v as Intent;
- return i.device_id===id&&validUuid(i.challenge)&&typeof i.revision==='string'&&/^[1-9][0-9]{0,18}$/.test(i.revision)&&BigInt(i.revision)<=9223372036854775807n&&typeof i.expires_at==='string'&&Number.isFinite(Date.parse(i.expires_at));
+ return i.device_id===id&&validUuid(i.challenge)&&typeof i.revision==='string'&&/^[1-9][0-9]{0,18}$/.test(i.revision)&&BigInt(i.revision)<=9223372036854775807n&&validOffsetInstant(i.expires_at);
 }
 export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:string;name:string;onRemoved:(message:string)=>void;onLock:(v:boolean)=>void;disabled:boolean}){
  const when=useDisplayTime();
@@ -32,7 +33,7 @@ export default function V2DeviceErase({id,name,onRemoved,onLock,disabled}:{id:st
   setBusy(true);setError('');
   try{
    const v:unknown=await ownerApi('/api/v2/devices/'+id+'/erase',{challenge:intent.challenge,expected_revision:intent.revision,confirmation:confirm});
-   if(!v||typeof v!=='object'||Array.isArray(v)||!('ok' in v)||v.ok!==true||!('device_id' in v)||v.device_id!==id)throw new Error('The selected device erase was not confirmed.');
+   if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==2||!('ok' in v)||v.ok!==true||!('device_id' in v)||v.device_id!==id)throw new Error('The selected device erase was not confirmed.');
    onLock(false);onRemoved('The selected router and its retained V2 database history were deleted.');
   }catch(e){setError(actionError(e));setUncertain(true);}
   finally{setBusy(false);}

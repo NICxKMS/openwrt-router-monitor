@@ -51,6 +51,30 @@ describe('V2 owner erase controls',()=>{
   await waitFor(()=>expect(onRemoved).toHaveBeenCalledTimes(1));
   expect(vi.mocked(ownerApi).mock.calls[1]).toEqual(vi.mocked(ownerApi).mock.calls[2]);
  });
+ it.each([
+  ['invalid Gregorian day',{expires_at:'2099-02-30T07:00:00Z'}],
+  ['timestamp without UTC offset',{expires_at:'2099-03-02T07:00:00'}],
+  ['unverified extra private property',{unverified_erase_metadata:'unexpected'}],
+  ['invalid owner challenge UUID variant',{challenge:'10000000-0000-0000-0000-000000000003'}],
+ ])('will not allow destructive erase from malformed HTTP200 preparation %s',async(_label,change)=>{
+  vi.mocked(ownerApi).mockResolvedValueOnce({...intent(),...change}).mockResolvedValueOnce({ok:true,device_id:id});
+  const {onRemoved,onLock}=setup();
+  fireEvent.click(btn('Review router deletion'));
+  await screen.findByText(/Erase confirmation was not received/);
+  expect(screen.queryByRole('region',{name:'Confirm router deletion'})).toBeNull();
+  expect(ownerApi).toHaveBeenCalledTimes(1);
+  expect(onRemoved).not.toHaveBeenCalled();
+  expect(onLock).toHaveBeenLastCalledWith(false);
+ });
+
+ it('does not treat extra unverified device erase fields as confirmed deletion',async()=>{
+  vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockResolvedValueOnce({ok:true,device_id:id,private_owner_metadata:'unexpected'});
+  const {onRemoved}=setup();await review();typeId();fireEvent.click(btn('Permanently delete selected router'));
+  await screen.findByText('The selected device erase was not confirmed.');
+  expect(onRemoved).not.toHaveBeenCalled();
+  expect(btn('Check current router inventory').disabled).toBe(false);
+ });
+
  it('cancels without mutation and rejects a mismatched preparation',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockResolvedValueOnce({...intent(),device_id:challenge});
   const {onRemoved,onLock}=setup();await review();fireEvent.click(btn('Cancel deletion'));

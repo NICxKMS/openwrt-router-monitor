@@ -53,6 +53,32 @@ describe('V2 history-only erase',()=>{
   await act(async()=>{finish(intent());});
   expect(screen.queryByRole('region',{name:'Confirm history deletion'})).toBeNull();
  });
+ it.each([
+  ['invalid Gregorian day',{expires_at:'2099-02-30T07:00:00Z'}],
+  ['timestamp without UTC offset',{expires_at:'2099-03-02T07:00:00'}],
+  ['unverified extra private property',{extra_private_erase_data:'unexpected'}],
+  ['invalid owner challenge UUID variant',{challenge:'10000000-0000-0000-0000-000000000003'}],
+ ])('does not stage history erasure on malformed prepare HTTP200 %s',async(_label,change)=>{
+  vi.mocked(ownerApi).mockResolvedValueOnce({...intent(),...change}).mockResolvedValueOnce(reply);
+  const {onRefresh,onLock}=setup();
+  fireEvent.click(btn('Review history deletion'));
+  const warning=await within(screen.getByRole('region',{name:'Delete telemetry history only'})).findByRole('alert');
+  expect(warning.textContent).toContain('History deletion preparation failed.');
+  expect(screen.queryByRole('region',{name:'Confirm history deletion'})).toBeNull();
+  expect(ownerApi).toHaveBeenCalledTimes(1);
+  expect(onRefresh).not.toHaveBeenCalled();
+  expect(onLock).toHaveBeenLastCalledWith(false);
+ });
+
+ it('does not claim history deletion success from unverified extra confirmation properties',async()=>{
+  vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockResolvedValueOnce({...reply,unexpected_backend_property:'unexpected'});
+  const {onRefresh}=setup();await review();typeId();fireEvent.click(btn('Permanently delete telemetry history'));
+  const warning=await within(screen.getByRole('region',{name:'Delete telemetry history only'})).findByRole('alert');
+  expect(warning.textContent).toContain('History deletion was not confirmed.');
+  expect(onRefresh).not.toHaveBeenCalled();
+  expect(btn('Retry history deletion confirmation')).toBeTruthy();
+ });
+
  it('cancel never mutates and mismatched scope is refused',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockResolvedValueOnce({...intent(),scope:'device'});
   const {onRefresh,onLock}=setup();await review();fireEvent.click(btn('Cancel history deletion'));
