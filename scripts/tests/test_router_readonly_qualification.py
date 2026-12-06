@@ -1,0 +1,270 @@
+"""Strict no-router read-only firmware and package eligibility inspector tests."""
+import importlib.util
+import io
+import json
+from contextlib import redirect_stdout
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1] / "router-readonly-qualification.py"
+spec = importlib.util.spec_from_file_location("router_readonly_qualification", SRC)
+mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
+SHA = "a" * 40
+BUILD_ID = "b" * 32
+PUB = "f" * 64
+SOURCE_RESPONSE = "\n".join(f"{k}=readable" for k, _ in mod.SOURCE_FILES)
+BOARD_JSON = json.dumps({
+    "board_name": mod.EXPECTED_BOARD,
+    "hostname": "private-hostname-never-output",
+    "device_uuid": "secret-router-identifier-never-output",
+    "release": {"target": "qualcommbe/ipq95xx", "distribution": "OpenWrt"},
+})
+INSTALLED = json.dumps([
+    {"name": "kernel", "version": "6.18.65~ab123-r1", "arch": "aarch64_cortex-a53"},
+    {"name": "nicx-telemetry", "version": "2.0.0_alpha2-r1", "arch": "aarch64_cortex-a53"},
+    {"name": "luci-app-nicx-telemetry", "version": "2.0.0_alpha2-r1", "arch": "noarch"},
+    {"name": "adguardhome", "version": "1.0.1-r1", "arch": "aarch64_cortex-a53"},
+])
+
+
+class Fixture:
+    def __init__(self):
+        self.data = {
+            "cat /tmp/sysinfo/board_name": mod.EXPECTED_BOARD,
+            "ubus call system board": BOARD_JSON,
+            "cat /etc/apk/arch": mod.VALID_ARCH,
+            "uname -r": "6.18.65",
+            "apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *": INSTALLED,
+            "find /etc/apk/keys -maxdepth 1 -type f -exec sha256sum {} ;": PUB+"  /etc/apk/keys/public-key.pem",
+            "sh -c "+mod.ROM_CHECK: f"source_commit={SHA}\nbuild_id={BUILD_ID}",
+            "sh -c "+mod.PROBES: SOURCE_RESPONSE,
+        }
+        self.calls = []
+
+    def __call__(self, address, command, *, limit):
+        assert address == "192.168.1.1"
+        key = " ".join(command)
+        self.calls.append((address, command, limit))
+        if key not in self.data:
+            raise AssertionError("An unexpected SSH command was requested: "+key)
+        value = self.data[key]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+class QualificationTests(unittest.TestCase):
+    def test_explicit_lan_address_rfc1918_only(self):
+        for ip in ("192.168.1.1", "10.0.0.1", "172.16.0.1", "172.31.255.254"):
+            self.assertEqual(mod.parse_address(ip), ip)
+        for ip in ("127.0.0.1", "8.8.8.8", "169.254.1.1", "192.0.2.1",
+                   "::1", "fe80::1", "example.com", "-oProxyCommand=x", "0.0.0.0"):
+            with self.subTest(ip=ip), self.assertRaises(ValueError):
+                mod.parse_address(ip)
+
+    def test_complete_observed_package_absence_and_privacy(self):
+        fixture = Fixture()
+        result = mod.inspect("192.168.1.1", fixture)
+        self.assertEqual(result["release_gate"], "IDENTITY_OBSERVED_NOT_DEPLOYMENT_APPROVED")
+        self.assertEqual(result["board"], mod.EXPECTED_BOARD)
+        self.assertEqual(result["target"], "qualcommbe/ipq95xx")
+        self.assertEqual(result["rom_build"]["source_commit"], SHA)
+        self.assertEqual(result["installed_packages"]["status"], "observed_complete")
+        self.assertEqual(result["installed_packages"]["installed_count"], 4)
+        self.assertEqual(result["installed_packages"]["monitor_pair_status"], "matches")
+        self.assertEqual(result["installed_packages"]["selected"]["adguardhome"]["status"], "installed")
+        self.assertEqual(result["installed_packages"]["selected"]["luci-app-sqm"]["status"], "not_installed")
+        self.assertEqual(result["source_access_not_value"]["psi_cpu"]["status"], "readable_not_validated")
+        text = json.dumps(result)
+        self.assertNotIn("private-hostname-never-output", text)
+        self.assertNotIn("secret-router-identifier-never-output", text)
+        self.assertNotIn("192.168.1.1", text)
+        self.assertNotIn("/etc/apk/keys/public-key.pem", text)
+        self.assertEqual(len(fixture.calls), 8)
+
+    def test_malformed_inventory_never_proves_absence(self):
+        for inventory in ("[]", "{}", "invalid", INSTALLED[:-1], json.dumps([{"name": "kernel", "version": 123}]),
+                          json.dumps([{"name": "kernel", "version": "6.18.66~wrong-r1"}])):
+            with self.subTest(inventory=inventory[:33]):
+                fixture = Fixture()
+                fixture.data["apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"] = inventory
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertEqual(result["installed_packages"]["status"], "unavailable")
+                self.assertEqual(result["installed_packages"]["selected"]["luci-app-sqm"]["status"], "unknown")
+                self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
+
+    def test_duplicate_packages_not_complete(self):
+        entries = json.loads(INSTALLED)
+        entries.append(dict(entries[0]))
+        self.assertEqual(mod.package_snapshot(json.dumps(entries), "6.18.65")["status"], "unavailable")
+
+    def test_version_mismatch_between_installed_monitor_packages_blocks_release(self):
+        fixture = Fixture()
+        rows = json.loads(INSTALLED)
+        next(r for r in rows if r["name"] == "luci-app-nicx-telemetry")["version"] = "2.1.0_alpha1-r1"
+        fixture.data["apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"] = json.dumps(rows)
+        result = mod.inspect("192.168.1.1", fixture)
+        self.assertEqual(result["installed_packages"]["status"], "observed_complete")
+        self.assertEqual(result["installed_packages"]["monitor_pair_status"], "version_mismatch")
+        self.assertEqual(result["release_gate"], "BLOCKED_MONITOR_PACKAGE_PAIR_INCOHERENT")
+
+    def test_single_monitor_package_is_not_a_coherent_pair(self):
+        fixture = Fixture()
+        rows = [r for r in json.loads(INSTALLED) if r["name"] != "luci-app-nicx-telemetry"]
+        fixture.data["apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"] = json.dumps(rows)
+        result = mod.inspect("192.168.1.1", fixture)
+        self.assertEqual(result["installed_packages"]["status"], "observed_complete")
+        self.assertEqual(result["installed_packages"]["monitor_pair_status"], "partial_installed_pair")
+        self.assertEqual(result["installed_packages"]["selected"]["luci-app-nicx-telemetry"]["status"], "not_installed")
+        self.assertEqual(result["release_gate"], "BLOCKED_MONITOR_PACKAGE_PAIR_INCOHERENT")
+
+    def test_native_package_arch_and_luci_arch_inconsistency_is_unavailable(self):
+        for name, bad_arch in (("kernel", "arm_cortex-a9"),
+                               ("nicx-telemetry", "mips_24kc"),
+                               ("luci-app-nicx-telemetry", "aarch64_cortex-a53")):
+            with self.subTest(name=name):
+                fixture = Fixture()
+                rows = json.loads(INSTALLED)
+                next(r for r in rows if r["name"] == name)["arch"] = bad_arch
+                fixture.data["apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"] = json.dumps(rows)
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertEqual(result["installed_packages"]["status"], "unavailable")
+                self.assertEqual(result["installed_packages"]["selected"]["adguardhome"]["status"], "unknown")
+
+    def test_untrusted_secret_like_version_is_never_echoed(self):
+        for value in ("eyJabc.eyJabc.sign", "tokenXYZ", "private_secret_111", "a"*150):
+            with self.subTest(value=value[:16]):
+                fixture = Fixture()
+                rows = json.loads(INSTALLED)
+                next(r for r in rows if r["name"] == "adguardhome")["version"] = value
+                fixture.data["apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"] = json.dumps(rows)
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertEqual(result["installed_packages"]["status"], "unavailable")
+                self.assertNotIn(value, json.dumps(result))
+
+    def test_inventory_query_fails_source_unknown(self):
+        fixture = Fixture()
+        key = "apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"
+        fixture.data[key] = mod.EvidenceMissing("source_read_failed")
+        result = mod.inspect("192.168.1.1", fixture)
+        self.assertEqual(result["installed_packages"]["status"], "unavailable")
+        self.assertEqual(result["installed_packages"]["selected"]["nicx-telemetry"]["status"], "unknown")
+
+    def test_bad_source_probe_tokens_do_not_report_any_metrics(self):
+        for raw in ("meminfo=readable\nmeminfo=readable", "meminfo=readable\nunknown=readable",
+                    "meminfo=0", "meminfo=readable\nsecret_token=password"):
+            with self.subTest(raw=raw):
+                fixture = Fixture()
+                fixture.data["sh -c "+mod.PROBES] = raw
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertTrue(all(x["status"] == "unavailable" for x in result["source_access_not_value"].values()))
+                self.assertNotIn("password", json.dumps(result))
+
+    def test_wrong_rom_identity_is_unknown_without_fallback(self):
+        for raw in ("source_commit=abc", "source_commit="+SHA+"\nbuild_id=123",
+                    "source_commit="+SHA+"\nbuild_id="+BUILD_ID+"\nsecret=token"):
+            with self.subTest(raw=raw[:24]):
+                fixture = Fixture()
+                fixture.data["sh -c "+mod.ROM_CHECK] = raw
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertEqual(result["rom_build"]["status"], "unavailable")
+                self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
+
+    def test_ssh_oversized_or_binary_source_is_not_echoed(self):
+        for payload, expected in ((b"a"*(mod.MAX_REPLY+1), "source_read_failed"),
+                                  (b"good\xffinvalid", "invalid_utf8_source")):
+            with self.subTest(size=len(payload)):
+                response = subprocess.CompletedProcess([], 0, payload, b"Private SSH STDERR")
+                with patch.object(mod.subprocess, "run", return_value=response):
+                    with self.assertRaisesRegex(mod.EvidenceMissing, expected):
+                        mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name"))
+
+    def test_trust_source_duplicate_key_hashes_are_deduplicated(self):
+        fingerprint = "f"*64
+        raw = fingerprint+"  /etc/apk/keys/a.pem\n"+fingerprint+"  /etc/apk/keys/b.pem"
+        result = mod.trust_snapshot(raw)
+        self.assertEqual(result["status"], "observed")
+        self.assertEqual(result["sha256"], [fingerprint])
+        self.assertNotIn("/etc/apk/keys/a.pem", json.dumps(result))
+
+    def test_wrong_board_or_arch_hard_blocks_before_package_query(self):
+        for change, value, reason in (
+            ("cat /tmp/sysinfo/board_name", "some-other-router", "board_mismatch"),
+            ("cat /etc/apk/arch", "mips_24kc", "architecture_mismatch"),
+            ("ubus call system board", '{"board_name":"wrong","release":{"target":"qualcommbe/ipq95xx"}}', "unverified_ubus_board"),
+        ):
+            with self.subTest(change=change):
+                fixture = Fixture()
+                fixture.data[change] = value
+                with self.assertRaisesRegex(mod.EvidenceMissing, reason):
+                    mod.inspect("192.168.1.1", fixture)
+                self.assertFalse(any("query" in cmd for _, args, _ in fixture.calls for cmd in args))
+
+    def test_missing_rom_cannot_assert_canonical_source(self):
+        fixture = Fixture()
+        fixture.data["sh -c "+mod.ROM_CHECK] = mod.EvidenceMissing("not_found")
+        result = mod.inspect("192.168.1.1", fixture)
+        self.assertEqual(result["rom_build"]["status"], "unavailable")
+        self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
+
+    def test_missing_or_corrupt_trust_fails_gate(self):
+        for text in ("", "abc /etc/apk/keys/key", PUB+"  /etc/sensitive/path", PUB+"  /etc/apk/keys/key\nnot key"):
+            with self.subTest(text=text):
+                fixture = Fixture()
+                fixture.data["find /etc/apk/keys -maxdepth 1 -type f -exec sha256sum {} ;"] = text
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertEqual(result["apk_trust_public_key_hashes"]["status"], "unavailable")
+                self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
+
+    def test_probe_missing_is_not_zero_or_not_installed(self):
+        fixture = Fixture()
+        fixture.data["sh -c "+mod.PROBES] = "meminfo=readable\npsi_cpu=unavailable"
+        result = mod.inspect("192.168.1.1", fixture)
+        self.assertEqual(result["source_access_not_value"]["meminfo"]["status"], "unavailable")
+        self.assertEqual(result["source_access_not_value"]["softnet_stat"]["status"], "unavailable")
+        self.assertEqual(result["source_access_not_value"]["psi_cpu"]["reason"], "incomplete_source_probe")
+
+    def test_error_output_excludes_ip_and_credentials(self):
+        with patch.object(mod, "inspect", side_effect=mod.EvidenceMissing("ssh_unreachable_or_untrusted")):
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                status = mod.main(["--router", "192.168.1.1"])
+            self.assertEqual(status, 2)
+            text = buffer.getvalue()
+            self.assertNotIn("192.168.1.1", text)
+            self.assertNotIn("password", text.lower())
+            self.assertEqual(json.loads(text)["release_gate"], "BLOCKED")
+
+    def test_ssh_uses_pinned_host_keys_no_password_no_network_actions(self):
+        def fake_run(command, *, capture_output, timeout, check):
+            self.assertIn("StrictHostKeyChecking=yes", command)
+            self.assertIn("PasswordAuthentication=no", command)
+            self.assertIn("ClearAllForwardings=yes", command)
+            self.assertIn("BatchMode=yes", command)
+            self.assertIn("UpdateHostKeys=no", command)
+            self.assertIn("root@192.168.1.1", command)
+            self.assertNotIn("192.168.1.1", command[-1])
+            self.assertNotIn("apk add", command[-1])
+            self.assertNotIn("uci set", command[-1])
+            self.assertNotIn("rm -", command[-1])
+            self.assertNotIn("service restart", command[-1])
+            return subprocess.CompletedProcess(command, 0, b"safe\n", b"token-secret")
+        with patch.object(mod.subprocess, "run", fake_run):
+            self.assertEqual(mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name")), "safe")
+
+    def test_ssh_stderr_suppressed_and_timeout_fails_closed(self):
+        with patch.object(mod.subprocess, "run", return_value=subprocess.CompletedProcess([], 255, b"", b"PRIVATE SECRET")):
+            with self.assertRaisesRegex(mod.EvidenceMissing, "source_read_failed"):
+                mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name"))
+        with patch.object(mod.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 12)):
+            with self.assertRaisesRegex(mod.EvidenceMissing, "ssh_unreachable_or_untrusted"):
+                mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name"))
+
+
+if __name__ == "__main__":
+    unittest.main()
