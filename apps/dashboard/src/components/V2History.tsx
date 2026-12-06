@@ -290,7 +290,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
   </form>}
   {rangeError&&<p role="alert">{rangeError}</p>}
   {requested&&<p className="small muted">{choice==='auto'?'Automatically selected ':'Selected '}{labels[tier].toLowerCase()}. {range.from!==requested.from||range.to!==requested.to?'Rollup bounds expanded to complete UTC calendar buckets.':'Exact requested bounds.'} No overlapping tiers are combined.</p>}
-  {past&&<p className="small muted">Past range: automatic reads paused. Refresh this range to recheck retention and availability; displayed records may no longer be retained.</p>}
+  {past&&<p className="small muted">Past range snapshot: automatic reads paused. Refresh this range to recheck retention and availability; displayed records may no longer be retained.</p>}
   <div className="analytics-range"><span className="analytics-kicker">Loaded time window · {labels[tier]}</span>{requested&&<p className="small muted">Requested: {when(requested.from)} → {when(requested.to)} (end exclusive)</p>}<p>{when(range.from)} → {when(range.to)} (end exclusive)</p></div>
   <div className="analytics-history-actions">{onBookmark&&<div><Button onClick={()=>{
    const selected=requested??range,now=new Date(),to=new Date(Math.min(Date.parse(selected.to),+now)).toISOString();
