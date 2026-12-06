@@ -230,6 +230,16 @@ async function main(){
     await page.getByText('Agent state unconfirmed',{exact:true}).waitFor();
     assert.equal(await queue.innerText(),'1 record');
     await page.getByText('Last successful readings are retained below. They are not live.',{exact:true}).waitFor();
+    const ack=page.locator('.nicx-status-cell').filter({has:page.getByText('Last acknowledged upload',{exact:true})}).locator('dd');
+    const dest=page.locator('.nicx-status-cell').filter({has:page.getByText('Destination identity',{exact:true})}).locator('dd');
+    assert.match(await ack.innerText(),/at last successful read; current age unknown/);
+    assert.equal(await dest.innerText(),'Not currently verified; local status unavailable');
+    const retainedAck=await ack.innerText();
+    await page.waitForTimeout(1100);
+    assert.equal(await ack.innerText(),retainedAck);
+    await page.getByRole('button',{name:'Refresh status'}).click();
+    assert.equal(await ack.innerText(),retainedAck);
+
     await nav.getByRole('button',{name:'Connection',exact:true}).click();
     await page.getByText('No running native status',{exact:true}).waitFor();
     await nav.getByRole('button',{name:'Support',exact:true}).click();

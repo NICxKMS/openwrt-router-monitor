@@ -296,7 +296,9 @@ function makeNativeHealthPanel(){
         E('div',{'class':'nicx-native-table-scroll','role':'region','aria-label':_('Native collector schedule table'),'tabindex':'0'},[table])]);
     details.hidden=true;
     function set(node,value){if(node.textContent!==value)node.textContent=value;}
+    var retainedMarked=false;
     function update(s){
+        retainedMarked=false;
         details.hidden=!(s&&s.protocol_version===2&&s.native===true);
         if(details.hidden)return;
         var rev=finite(s.policy_revision),now=finite(s.router_uptime_s),stamp=finite(s.status_uptime_s);
@@ -313,7 +315,13 @@ function makeNativeHealthPanel(){
             countKnown?(count===0?_('No pending records'):recordCountText(count)):_('Unknown'),countKnown&&count===0?_('Not applicable'):ageKnown?_('%s ms').format(oldest):_('Unknown')));
         nativeHealthRows(s).forEach(function(row,i){keys.forEach(function(key,j){set(cells[i][j],row[key]);});});
     }
-    return {node:details,update:update,unavailable:function(){if(!details.hidden)set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live.'));}};
+    return {node:details,update:update,unavailable:function(){if(!details.hidden){
+        set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live. Relative attempt ages refer to the last successful read; current ages are unknown.'));
+        if(!retainedMarked){
+            cells.forEach(function(row){set(row[2],_('%s (at last successful read)').format(row[2].textContent));});
+            retainedMarked=true;
+        }
+    }}};
 }
 function makeStatusPanel(initial,config) {
     var title=E('h3',{},''), detail=E('p',{},''), freshness=E('p',{'class':'nicx-muted'},''), serviceState=E('p',{'class':'nicx-muted nicx-service-state'},'');
@@ -341,7 +349,9 @@ function makeStatusPanel(initial,config) {
     var bar=E('progress',{'class':'nicx-queue','max':100,'aria-label':_('Allocated spool as share of limit')});
     var barLabel=E('p',{'class':'nicx-muted'},''),nativePanel=makeNativeHealthPanel();
     var advanced=E('details',{'class':'nicx-details'},[E('summary',{},_('Runtime counters and agent resources')),grid(['stateBudget','skipped','rejected','drops','queueMaintenance','scopeDiscard','uploads','memory','cpu','serviceCpu','serviceMemory','serviceCoverage','serviceAge','clock','version','protection','retry']),E('p',{'class':'nicx-muted'},_('Attempts count completed uploads during the agent session. Drop counters are not a daily total. Parent CPU and RSS exclude curl and collectors. Verified native service counters include charged descendants; memory requires an active controller. Retry delay is not a countdown. Native state allocation reports allocated tmpfs plus reserved status/PID space, not total RAM, heap, stack or process-tree memory.'))]);
+    var retainedMarked=false;
     function update(s){
+        retainedMarked=false;
         var h=healthState(s,config), now=finite(s&&s.router_uptime_s),stamp=finite(s&&s.status_uptime_s);
         s=stoppedV2Status(s)?{running:false,protocol_version:2,enrolled:s.enrolled}:s&&s.protocol_version===2&&s.native===true?s:{};
         if(!s.running){now=null;stamp=null;}
@@ -387,7 +397,15 @@ function makeStatusPanel(initial,config) {
         }else set(barLabel,_('Spool allocation unavailable: %s').format(unavailable));
     }
     update(initial);
-    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),advanced,cadence,nativePanel.node,E('p',{'class':'nicx-muted'},_('Router CPU, RAM, interfaces, sensors and optional package measurements are not returned by this local status RPC. See the monitoring dashboard for collected observations and their availability. Local collector timing is not proof of a measurement or upload.'))]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
+    return {node:E('section',{'class':'cbi-section nicx-section'},[banner,actions,E('section',{'class':'nicx-evidence'},[E('h3',{'class':'nicx-section-heading'},_('Reported service and delivery evidence')),evidence]),E('div',{'class':'nicx-buffer'},[E('h3',{'class':'nicx-section-heading'},_('Upload and local buffer')),E('div',{'class':'nicx-allocation'},[allocation,bar,barLabel]),primary]),E('h3',{'class':'nicx-section-heading'},_('Collection and runtime')),advanced,cadence,nativePanel.node,E('p',{'class':'nicx-muted'},_('Router CPU, RAM, interfaces, sensors and optional package measurements are not returned by this local status RPC. See the monitoring dashboard for collected observations and their availability. Local collector timing is not proof of a measurement or upload.'))]),actions:actions,update:update,unavailable:function(message){nativePanel.unavailable();
+        if(!retainedMarked){
+            ['last','serviceAge'].forEach(function(key){
+                cells[key].textContent=_('%s (at last successful read; current age unknown)').format(cells[key].textContent);
+            });
+            cells.destination.textContent=_('Not currently verified; local status unavailable');
+            retainedMarked=true;
+        }
+        banner.dataset.state='unknown';serviceState.textContent=_('Agent state unconfirmed');title.textContent=message||_('Status refresh failed');detail.textContent=_('Last successful readings are retained below. They are not live.');freshness.textContent=_('Current status unavailable');}};
 }
 
 // Estimate planned work, not actual requests or bytes. Distinct deadlines
