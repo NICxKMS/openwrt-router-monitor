@@ -11,6 +11,20 @@ const rateSort=(bytes:unknown,seconds:unknown)=>{
  const exact=exactBytes(bytes);
  return exact===null||typeof seconds!=='number'||formatMeasuredRate(exact,seconds)==='—'?null:Number(exact)*8/seconds;
 };
+// Report the actual check outcome, never infer package presence or firewall health.
+const firewallCheckLabel={
+ nft_unavailable:'Firewall table check unavailable',
+ nft_table_present:'Firewall table present',
+ nft_query_unknown:'Firewall table status unknown',
+ nft_table_absent:'Firewall table not found'
+} satisfies Record<ReturnType<typeof collectorDetails.services.parse>['service_checks']['firewall'],string>;
+const adblockCheckLabel={
+ procd_status_unavailable:'Service status unavailable',
+ procd_status_success:'Service reported success',
+ procd_status_stopped:'Service reported stopped',
+ procd_status_failed:'Service reported failure',
+ procd_status_transition:'Service state transitioning'
+} satisfies Record<ReturnType<typeof collectorDetails.services.parse>['service_checks']['adblock-fast'],string>;
 const fmt=(v:unknown)=>v===null||v===undefined?'Not reported':typeof v==='number'?(!Number.isFinite(v)?'Not reported':v!==0&&Math.abs(v)<.01?(v<0?'>-0.01':'<0.01'):v.toLocaleString(undefined,{maximumFractionDigits:2})):typeof v==='boolean'?v?'Yes':'No':String(v);
 function binaryMemory(value:string|number){
  const n=BigInt(value),units=['B','KiB','MiB','GiB','TiB','PiB','EiB'];
@@ -231,7 +245,7 @@ export function V2CollectorDetail({stream,detail,labels={},device,clientNames={}
  if(stream==='services'){
   const r=collectorDetails.services.safeParse(detail);
   if(r.success){const a=r.data.adguard_stats,c=r.data.cake_autorate_config,l=r.data.cake_autorate_summary,ch=r.data.cake_autorate_changes;return <div className="stack"><Table caption="Service checks" columns={['Service','Reported active']} rows={Object.entries(r.data.services)}/>
-   <p>Firewall: {r.data.service_checks.firewall}. Adblock: {r.data.service_checks['adblock-fast']}.</p>
+   <p>Firewall: {firewallCheckLabel[r.data.service_checks.firewall]}. Adblock: {adblockCheckLabel[r.data.service_checks['adblock-fast']]}.</p>
    {c&&<><h4>Literal reported autorate settings</h4>{c.status==='observed'?<><Table compact={productMode} caption="Configured autorate rate limits (kbit/s)" columns={['Direction','Minimum','Base','Maximum']} rows={([['Download',c.download],['Upload',c.upload]] as const).map(([name,v])=>[name,v.min_kbps,v.base_kbps,v.max_kbps])}/><p className="small muted">Literal settings from the primary controller configuration file, not the effective running settings. Inspect kernel queue bandwidth for applied rates.</p></>:<p>{c.status==='unsupported'?'Controller configuration is not a supported literal format.':'Controller configuration unavailable.'}</p>}</>}
    {!c&&!l&&!ch&&<p>CAKE autorate: {r.data.services['cake-autorate']===false?'Service reported inactive; installation not established.':r.data.services['cake-autorate']===true?'Service reported active; controller data not reported.':'Service and controller data not established.'}</p>}
    {(c||l||ch)&&<section className="stack" aria-label="CAKE autorate optional logs"><h4>Optional controller log snapshot</h4>
