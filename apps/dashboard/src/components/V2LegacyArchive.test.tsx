@@ -28,3 +28,16 @@ it('inspects one exact original record outside the table without parsing it',()=
  expect(screen.queryByLabelText('Exact original telemetry record, row 1')).toBeNull();
  expect(container.querySelector('b')).toBeNull();
 });
+
+it('keeps wide original fields in the named keyboard-accessible archive scroll region',()=>{
+ const original='9007199254740993';
+ const fields={date:'2026-11-30',interface:'eth0',role:'wan',rx_bytes:original,tx_bytes:'12.35',method:null,boundary:'2026-12-10T00:00:00.123456+00:00',original_total:'9007199254741016',correction:'23.25'};
+ const page={page:{rows:[fields]}} as unknown as VerifiedPage;
+ render(<ArchiveRecords page={page}/>);
+ const region=screen.getByRole('region',{name:'Imported records scroll area'});
+ expect(region).toHaveAttribute('tabindex','0');
+ expect(region).toHaveClass('ui04-archive-table');
+ expect(screen.getAllByRole('columnheader')).toHaveLength(9);
+ expect(screen.getByText(original).textContent).toBe(original);
+ expect(screen.getByText(fields.boundary).textContent).toBe(fields.boundary);
+});

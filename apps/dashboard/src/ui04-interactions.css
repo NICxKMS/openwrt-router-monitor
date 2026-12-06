@@ -173,3 +173,9 @@
 .ui04-export-receipt { margin:0; overflow-wrap:anywhere; }
 
 @media (max-width:1000px) { .monitor-filter-grid.ui04-search-form { grid-template-columns:minmax(0,1fr); } }
+
+/* Exact historical columns must scroll locally, not shrink to individual letters. */
+.ui04-archive-table { width:100%; min-width:0; max-width:100%; box-sizing:border-box; overflow-x:auto; }
+.ui04-archive-table table { table-layout:auto; width:max-content; min-width:100%; }
+.ui04-archive-table :is(th,td) { min-width:12ch; max-width:32ch; overflow-wrap:anywhere; word-break:normal; }
+.ui04-archive-table th { overflow-wrap:normal; }
