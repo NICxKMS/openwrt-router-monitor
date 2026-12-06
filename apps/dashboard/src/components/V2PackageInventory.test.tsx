@@ -37,3 +37,5 @@ it('distinguishes partial unknown with no rows, coherent empty, and unavailable 
  expect(screen.getByText(/No package count is known/)).toBeTruthy();
  expect(screen.queryByRole('table')).toBeNull();
 });
+
+it('uses singular omission wording for one missing package',()=>{render(<V2PackageInventory snapshot={{...complete,status:'observed_partial',total_rows:3}}/>);expect(screen.getByText(/1 installed package was not reported/)).toBeTruthy();});

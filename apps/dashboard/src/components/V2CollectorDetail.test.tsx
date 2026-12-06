@@ -61,6 +61,10 @@ it('shows core memory gauges and exact interface strings without conflating gaug
  const {rerender}=render(<V2CollectorDetail stream="memory" detail={{mem_total_kb:1000,mem_available_kb:300,slab_kb:100}}/>);
  expect(screen.getByRole('table',{name:'Reported memory gauges (KiB)'})).toBeTruthy();
  expect(screen.getByText(/gauges overlap/)).toBeTruthy();
+ rerender(<V2CollectorDetail stream="memory" detail={{mem_total_kb:null,mem_available_kb:null,cached_kb:0}}/>);
+ expect(screen.getByText(/Primary memory gauges incomplete or unavailable/)).toBeTruthy();
+ expect(within(screen.getByRole('row',{name:'Cached 0'})).getByText('0')).toBeTruthy();
+ expect(screen.queryByRole('region',{name:'Memory usage estimate'})).toBeNull();
  rerender(<V2CollectorDetail stream="traffic" detail={{interfaces:[{name:'eth0',role:'wan',rx_bytes:'18446744073709551615',tx_bytes:'0',rx_delta:null,tx_delta:null,elapsed_s:null,reset:true}]}}/>);
  expect(screen.getByText('18446744073709551615')).toBeTruthy();
  expect(within(screen.getByRole('row',{name:/eth0/})).getAllByText('Not reported')).toHaveLength(3);
