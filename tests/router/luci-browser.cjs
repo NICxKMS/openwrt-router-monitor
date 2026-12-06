@@ -319,6 +319,22 @@ for(const width of sizes)for(const dark of [false,true]){
    await page.waitForFunction(()=>document.querySelectorAll('[data-tab="v2core"][data-tab-active="true"] .nicx-stream-heading').length===5&&document.querySelector('[data-name=v2_cpu_sample] input').value==='10');
    assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);
    assert.equal(await page.locator('.nicx-stream-heading').count(),17);
+   if(width===320){
+    const rootFont=await page.evaluate(()=>parseFloat(getComputedStyle(document.documentElement).fontSize));
+    const enlarge=await page.addStyleTag({content:'html{font-size:'+(rootFont*2)+'px !important}'});
+    try{
+     const text=await page.locator('.nicx-draft-context,[data-tab="v2core"][data-tab-active="true"] .nicx-stream-mode').evaluateAll(elements=>elements.map(el=>{
+      const box=el.getBoundingClientRect(),style=getComputedStyle(el),range=document.createRange();
+      range.selectNodeContents(el);
+      const rects=[...range.getClientRects()].filter(r=>r.width>1&&r.height>1);
+      return {font:parseFloat(style.fontSize),leading:parseFloat(style.lineHeight),clipped:rects.some(r=>r.left<box.left-2||r.right>box.right+2||r.top<box.top-2||r.bottom>box.bottom+2)};
+     }));
+     assert.equal(text.length,6);
+     assert.ok(text.every(r=>r.leading>=1.4*r.font&&!r.clipped),tag+' enlarged native draft and stream text must fit without overlap: '+JSON.stringify(text));
+     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+     console.log(tag+' enlarged draft/stream text '+JSON.stringify(text));
+    }finally{await enlarge.evaluate(e=>e.remove());}
+   }
    assert.equal(await page.locator('[data-tab="v2core"] .nicx-schedule-guide').count(),1);
    assert.match(await page.locator('[data-tab="v2core"] .nicx-schedule-guide').innerText(),/Blank fields use compiled defaults.*Planned windows do not guarantee delivery/);
    assert.match(await page.locator('[data-name=v2_cpu_sample] .cbi-value-description').innerText(),/Range: 5–300 s; default: 10 s/);

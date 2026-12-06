@@ -144,8 +144,8 @@
 .nicx-monitor .nicx-settings [data-tab^="v2"] > .cbi-value input:not([type=checkbox]):not([type=radio]) { width: 100%; max-width: 12rem; min-height: 44px; }
 .nicx-monitor .nicx-schedule-guide { grid-column: 1/-1; margin: .35rem 0; font-size: .9375rem; line-height: 1.45; }
 .nicx-monitor .nicx-stream-heading { grid-column: 1/-1; border-top: 1px solid var(--nicx-line); padding-top: .6rem; margin: .45rem 0 0; text-transform: capitalize; }
-.nicx-monitor .nicx-stream-mode { grid-column: 1/-1; font-size: .875rem; font-weight: 400; text-transform: none; margin: .2rem 0 0; }
-.nicx-monitor .nicx-draft-context { margin: .4rem 0 .75rem; font-size: .875rem; }
+.nicx-monitor .nicx-stream-mode { grid-column: 1/-1; font-size: .875rem; line-height: 1.45; font-weight: 400; text-transform: none; margin: .2rem 0 0; }
+.nicx-monitor .nicx-draft-context { margin: .4rem 0 .75rem; font-size: .875rem; line-height: 1.45; }
 @media (max-width: 650px) {
     .nicx-monitor .nicx-settings [data-tab^="v2"][data-tab-active="true"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
 
