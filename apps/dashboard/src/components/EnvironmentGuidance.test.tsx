@@ -10,7 +10,7 @@ it.each([['alpha','Beta','beta.router.nicx.me'],['beta','Beta','beta.router.nicx
   'shows %s build and %s target without claiming readiness', (channel,label,host) => {
     vi.stubEnv('VITE_MONITOR_CHANNEL',channel);
     render(<><Brand/><Fixture/></>);
-    expect(screen.getByText(label+' · '+channel+' dashboard')).toBeTruthy();
+    expect(screen.getByText(label+' · '+channel+' build')).toBeTruthy();
     expect(screen.getByText('https://'+host)).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('not verified');
     expect(screen.getByText(/only retained telemetry from the actual Alpha\/Beta usage interval/)).toBeTruthy();
