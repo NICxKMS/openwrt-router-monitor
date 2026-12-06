@@ -75,7 +75,7 @@ export function V2Diagnostics({deviceId,refreshBucket}:{deviceId:string;refreshB
  }
  return <Card className="ui04-diagnostics" title="Diagnostic requests" description="Read-only snapshots. Requires local diagnostics and V2 remote diagnostics opt-in. Requests expire after ten minutes.">
   {outstanding&&!pending&&<p className="notice">A request is already waiting or being captured. Review its status below before requesting another.</p>}
-  <form aria-label={pending?'Unconfirmed diagnostic request':'New diagnostic request'} aria-busy={busy} className="product-diagnostic-form" onSubmit={e=>{e.preventDefault();void submit();}}>
+  <form aria-label={pending?'Unconfirmed diagnostic request':'New diagnostic request'} aria-busy={busy} className="product-diagnostic-form ui04-diagnostic-request" onSubmit={e=>{e.preventDefault();void submit();}}>
    <h3>{pending?'Unconfirmed request':'New snapshot request'}</h3>
    <label>Snapshot type <select value={kind} disabled={busy||!!pending} onChange={e=>setKind(e.currentTarget.value as Kind)}>
     {Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
