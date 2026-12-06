@@ -321,3 +321,10 @@
 .v2-workspace .ops-absent-probes>div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:8px 0}
 .v2-workspace .ops-absent-probes>div+div {border-block-start:1px solid var(--border)}
 .v2-workspace .ops-absent-probes dd {margin:0;color:var(--muted)}
+
+/* Scalar values belong to the selected overview observation, independently of retained detail. */
+.v2-workspace .ops-core-values {display:grid;gap:0;margin:0;border-block:1px solid var(--border)}
+.v2-workspace .ops-core-values>div {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding:6px 0}
+.v2-workspace .ops-core-values>div+div {border-block-start:1px solid var(--border)}
+.v2-workspace .ops-core-values dd {margin:0;font-variant-numeric:tabular-nums;min-width:0}
+@media(max-width:480px){.v2-workspace .ops-core-values>div {grid-template-columns:minmax(0,1fr);gap:2px}}
