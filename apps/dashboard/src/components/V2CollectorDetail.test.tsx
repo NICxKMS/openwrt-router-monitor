@@ -351,3 +351,15 @@ it('summarizes unavailable IRQ intervals while retaining exact rows and independ
  frequency.open=true;
  expect(within(frequency).getByRole('table').textContent).toContain((1800000).toLocaleString());
 });
+
+it('disambiguates member disclosures for duplicate reported group names and occurrences',()=>{
+ const group=(pkg:string,pid:number)=>({name:'worker',kind:'service',package:pkg,count:1,pss_count:1,rss_kb:20,pss_kb:10,members:[{name:'task-'+pid,pid,ppid:1,rss_kb:20,pss_kb:10,uss_kb:10}]});
+ render(<V2CollectorDetail stream="process_memory" detail={{process_accounting:{observed:3,scanned:3,pss_measured:3,omitted:0,rss_kb:60,measured_pss_kb:30},process_groups:[group('package-a',10),group('package-b',11),group('package-a',12)],processes:[],processes_uptime_s:10}}/>);
+ const first=screen.getByText('worker · service · package-a · occurrence 1 reported members (1/1)').closest('details')!;
+ const second=screen.getByText('worker · service · package-b · occurrence 1 reported members (1/1)').closest('details')!;
+ const third=screen.getByText('worker · service · package-a · occurrence 2 reported members (1/1)').closest('details')!;
+ expect(first).not.toBe(second);expect(first).not.toBe(third);
+ third.open=true;fireEvent(third,new Event('toggle'));
+ expect(within(screen.getByRole('table',{name:'worker · service · package-a · occurrence 2 member memory (KiB)'})).getByText('task-12')).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'worker · service · package-a · occurrence 1 member memory (KiB)',hidden:true})).toBeNull();
+});
