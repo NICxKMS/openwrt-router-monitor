@@ -1,3 +1,4 @@
+import {useState} from 'react';
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
 import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
@@ -9,7 +10,10 @@ vi.mock('./EnvironmentGuidance',()=>({
  EnvironmentGuidance:()=>null,
  useEnvironmentVerification:()=>({credentialsBlocked:false}),
 }));
-vi.mock('./V2ClientNames',()=>({default:()=>null,V2RouterName:()=>null}));
+vi.mock('./V2ClientNames',()=>({default:()=>null,V2RouterName:({device}:{device:string})=>{
+ const [draft,setDraft]=useState('');
+ return <label>Router rename draft fixture ({device})<input aria-label="Selected router draft" value={draft} onChange={event=>setDraft(event.target.value)}/></label>;
+}}));
 
 const id='10000000-0000-4000-8000-000000000001';
 function mount(device=id){
@@ -145,4 +149,23 @@ it('notifies the workspace when successor creation settles before a revision is 
  expect(registrations.at(-1)).toMatchObject({inFlight:false});
  fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
  expect(check()).toBeNull();
+});
+
+it('discards an unsaved router rename draft when the selected device changes, preserving its own identity',()=>{
+ const other='10000000-0000-4000-8000-000000000002';
+ const props={deviceName:'Fixture router A',section:'connection' as const,
+  registerLeaveCheck:((fn:()=>LeaveState|null)=>()=>{void fn;}) as RegisterLeaveCheck,
+  onLock:vi.fn(),onRefresh:vi.fn(),onRemoved:vi.fn(),onRenamed:vi.fn()};
+ const view=render(<Credentials id={id} {...props}/>);
+ const field=screen.getByRole('textbox',{name:'Selected router draft'}) as HTMLInputElement;
+ fireEvent.change(field,{target:{value:'Unsaved A draft'}});
+ expect(field.value).toBe('Unsaved A draft');
+ expect(screen.getByText('Router rename draft fixture ('+id+')')).toBeTruthy();
+ view.rerender(<Credentials id={other} {...props} deviceName="Fixture router B"/>);
+ const switched=screen.getByRole('textbox',{name:'Selected router draft'}) as HTMLInputElement;
+ expect(switched.value).toBe('');
+ expect(screen.getByText('Router rename draft fixture ('+other+')')).toBeTruthy();
+ expect(ownerApi).not.toHaveBeenCalled();
+ view.rerender(<Credentials id={id} {...props}/>);
+ expect((screen.getByRole('textbox',{name:'Selected router draft'}) as HTMLInputElement).value).toBe('');
 });
