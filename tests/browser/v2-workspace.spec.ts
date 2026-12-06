@@ -161,6 +161,42 @@ async function editDisplayTimezone(page:Page){
  await page.getByRole('button',{name:'Edit display timezone',exact:true}).click();
  await expect(page.getByLabel('Display timezone (IANA)')).toBeVisible();
 }
+// Wide reported matrices must remain native tables with a readable local
+// scroll area. The all-missing fixture distinguishes unavailable from zero.
+async function verifyInterruptMatrix(page:Page,context:string,exactCounter:string){
+ const disclosure=page.getByText('Exact interrupt interval rows',{exact:true});
+ if(await disclosure.isVisible()){
+  if(!await disclosure.evaluate(e=>e.parentElement instanceof HTMLDetailsElement&&e.parentElement.open))await disclosure.click();
+ }
+ const interval=page.getByRole('table',{name:'Network interrupt interval counts',exact:true});
+ await expect(interval).toBeVisible();
+ await expect(interval.getByRole('row')).toHaveCount(25);
+ await expect(interval.getByRole('columnheader')).toHaveCount(10);
+ await expect(interval.getByRole('columnheader',{name:'CPU 7',exact:true})).toBeVisible();
+ await expect(interval.getByRole('cell',{name:'Not reported',exact:true})).toHaveCount(192);
+ const cumulative=page.getByText('Cumulative interrupt counters (exact)',{exact:true});
+ await cumulative.click();
+ const exact=page.getByRole('table',{name:'Cumulative interrupt counts',exact:true});
+ await expect(exact).toBeVisible();
+ await expect(exact.getByRole('row')).toHaveCount(25);
+ await expect(exact.getByRole('cell',{name:exactCounter,exact:true})).toHaveCount(192);
+ const results=[];
+ for(const [name,table] of [['interval',interval],['cumulative',exact]] as const){
+  const geometry=await table.evaluate(e=>{
+   const region=e.parentElement!;
+   const headers=[...e.querySelectorAll('thead th')].map(th=>({text:th.textContent,width:th.getBoundingClientRect().width}));
+   const cells=[...e.querySelectorAll('tbody td')].slice(0,9).map(cell=>{const range=document.createRange();range.selectNodeContents(cell);return {text:cell.textContent,rects:range.getClientRects().length}});
+   return {viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,clientWidth:region.clientWidth,scrollWidth:region.scrollWidth,headers,cells};
+  });
+  expect.soft(geometry.documentWidth,context+' '+name+' document overflow').toBeLessThanOrEqual(geometry.viewport+1);
+  expect.soft(Math.min(...geometry.headers.map(h=>h.width)),context+' '+name+' minimum column width').toBeGreaterThanOrEqual(64);
+  expect.soft(geometry.cells.slice(1).every(c=>c.rects<=2),context+' '+name+' readable values').toBe(true);
+  if(geometry.viewport<=390)expect.soft(geometry.scrollWidth,context+' '+name+' local scroll').toBeGreaterThan(geometry.clientWidth);
+  results.push({name,...geometry});
+ }
+ console.log('Interrupt matrix geometry '+JSON.stringify({context,results}));
+ await cumulative.click();
+}
 async function openLegacyView(page:Page,section:string){
  await page.evaluate(value=>{location.hash='#v2/'+value;},section);
  await expect(page.getByRole('region',{name:section+' section',exact:true})).toBeVisible();
@@ -788,9 +824,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await audit(page,'History with collector detail');
  await page.getByLabel('Metric',{exact:true}).selectOption('hardware');
  await page.getByRole('button',{name:/^View detail:/}).click();
- await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
- await expect(page.getByRole('columnheader',{name:'CPU 7',exact:true})).toBeVisible();
- await expect(page.getByRole('table',{name:'Network interrupt interval counts'}).getByRole('row')).toHaveCount(25);
+ await verifyInterruptMatrix(page,'Retained history',maxCounter);
  await page.getByText('Raw retained detail',{exact:true}).click();
  const raw=page.getByRole('region',{name:'Raw retained detail scroll area'});
  await expect(raw).toContainText(maxCounter);
@@ -1050,7 +1084,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByRole('region',{name:/^System diagnostic /}).filter({hasText:'Cancelled'})).toBeVisible();
  expect(loaded('V2Diagnostics')).toBe(true);
  await page.getByRole('region',{name:'System diagnostic '+diagComplete}).getByRole('button',{name:'Inspect retained result',exact:true}).click();
- await expect(page.getByRole('table',{name:'Network interrupt interval counts'})).toBeVisible();
+ await verifyInterruptMatrix(page,'Retained diagnostic',maxCounter);
  await page.getByText('Raw retained detail',{exact:true}).click();
  const diagnosticScroll=page.getByRole('region',{name:'Raw retained detail scroll area'});
  await expect(diagnosticScroll).toContainText(maxCounter);
