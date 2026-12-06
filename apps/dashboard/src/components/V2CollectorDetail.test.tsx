@@ -285,3 +285,38 @@ it('keeps a compact radio summary and complete survey evidence separate',()=>{
  expect(clients.getByRole('rowheader',{name:first})).toBeTruthy();
  expect(clients.getByRole('rowheader',{name:second})).toBeTruthy();
 });
+
+it('keeps unavailable band intent explicit and restores it visibly when reported again',()=>{
+ const a='a'.repeat(32),b='b'.repeat(32);
+ const radio=(name:string,frequency:number,client_id:string)=>({name,frequency,stations_available:true,stations:1,clients:[{client_id}],survey:{}});
+ const r0=radio('wlan0',2412,a),r1=radio('wlan1',5180,b);
+ const detail=(radios:typeof r0[])=>({wifi:{available:true,radios},wifi_uptime_s:10});
+ const {rerender}=render(<V2CollectorDetail stream="wifi" productMode detail={detail([r0,r1])}/>);
+ fireEvent.change(screen.getByLabelText('Client band'),{target:{value:'5 GHz'}});
+ rerender(<V2CollectorDetail stream="wifi" productMode detail={detail([r0])}/>);
+ expect(screen.getByText(/Requested band 5 GHz unavailable; showing all bands/)).toBeTruthy();
+ expect((screen.getByLabelText('Client band') as HTMLSelectElement).value).toBe('5 GHz');
+ rerender(<V2CollectorDetail stream="wifi" productMode detail={detail([r0,r1])}/>);
+ expect(screen.getByText(/Applied band: 5 GHz/)).toBeTruthy();
+ expect(within(screen.getByRole('table',{name:'Pseudonymous clients (reported subset)'})).getAllByRole('row')).toHaveLength(2);
+});
+it('counts radio associations separately and preserves full IDs in exact details',()=>{
+ const id='d'.repeat(32),other='e'.repeat(32);
+ const radio=(name:string,ids:string[])=>({name,stations_available:true,stations:ids.length,clients:ids.map(client_id=>({client_id})),survey:{}});
+ render(<V2CollectorDetail stream="wifi" productMode clientNames={{[id]:'Phone'}} detail={{wifi:{available:true,radios:[radio('wlan0',[id,other]),radio('wlan1',[id])]},wifi_uptime_s:10}}/>);
+ expect(screen.getByText(/3 reported radio associations · 2 distinct reported pseudonymous IDs/)).toBeTruthy();
+ const detail=screen.getByText('Exact client counters and PHY details').closest('details')!;
+ expect(detail.open).toBe(false); detail.open=true;
+ const table=within(screen.getByRole('table',{name:'Exact reported client details'}));
+ expect(table.getAllByRole('rowheader',{name:id})).toHaveLength(2);
+ expect(table.getByRole('rowheader',{name:other})).toBeTruthy();
+ expect(table.getAllByText('Phone',{exact:true})).toHaveLength(2);
+});
+it('places unrecognized retained payload behind deliberate raw inspection',()=>{
+ render(<V2CollectorDetail stream="wifi" productMode detail={{unexpected_fixture:true}}/>);
+ expect(screen.getByText(/Structured summary unavailable/)).toBeTruthy();
+ const details=screen.getByText('Raw retained detail').closest('details')!;
+ expect(details.open).toBe(false);
+ details.open=true;
+ expect(within(details).getByRole('region',{name:'Raw retained detail scroll area'}).textContent).toContain('unexpected_fixture');
+});
