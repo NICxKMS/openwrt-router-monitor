@@ -179,3 +179,9 @@
 .ui04-archive-table table { table-layout:auto; width:max-content; min-width:100%; }
 .ui04-archive-table :is(th,td) { min-width:12ch; max-width:32ch; overflow-wrap:anywhere; word-break:normal; }
 .ui04-archive-table th { overflow-wrap:normal; }
+
+/* One task surface: the outer diagnostic card owns the boundary. */
+.product-diagnostic-form.ui04-diagnostic-request { border:0; border-radius:0; padding:8px 0 0; min-width:0; }
+.ui04-diagnostic-request h3 { margin:0; }
+.ui04-diagnostic-request > label { min-width:0; }
+.ui04-diagnostic-request select { width:100%; min-width:0; }
