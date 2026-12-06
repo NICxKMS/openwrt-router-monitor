@@ -6,6 +6,7 @@ import {resolve,join,relative,isAbsolute} from 'node:path';
 import {mkdir,readFile,readdir,writeFile} from 'node:fs/promises';
 import {gzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 
 if(!process.argv[2]||!isAbsolute(process.argv[2]))throw Error('Specify an absolute, disposable evidence directory');
 const output=resolve(process.argv[2]);
@@ -16,7 +17,8 @@ process.chdir(dashboard);
 // Only known synthetic configuration; don't inherit any browser credentials.
 Object.assign(process.env,{VITE_SUPABASE_URL:'https://fixture.supabase.co',VITE_SUPABASE_ANON_KEY:'fixture-public-key',VITE_API_URL:'',VITE_MONITOR_CHANNEL:'stable'});
 await mkdir(output,{recursive:true});
-const results={inputs:{node:process.version,channel:'stable',fixture:true,lockfileSha256:createHash('sha256').update(await readFile('../../pnpm-lock.yaml')).digest('hex')},variants:{}};
+const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
+const results={inputs:{node:process.version,gitHead:git('rev-parse','HEAD'),gitTree:git('rev-parse','HEAD^{tree}'),dirty:!!git('status','--porcelain'),channel:'stable',fixture:true,lockfileSha256:createHash('sha256').update(await readFile('../../pnpm-lock.yaml')).digest('hex')},variants:{}};
 const fileSizes=async(root,files)=>{
  const sizes={files:files.size,raw_bytes:0,gzip_bytes:0,css_bytes:0,js_bytes:0};
  for(const file of [...files].sort()){
@@ -74,7 +76,9 @@ for(const variant of ['current','automatic']){
  }
  const summed={};
  for(const file of all)for(const [name,length] of Object.entries(moduleGroups[file]??{}))summed[name]=(summed[name]??0)+length;
- results.variants[variant]={assets:await fileSizes(root,all),entry:await fileSizes(root,initial),entryAndWorkspace:await fileSizes(root,home),deferred,moduleRenderedLengths:summed,chunkModuleRenderedLengths:moduleGroups,testModules};
+ const publicFiles=new Set((await readdir(root,{withFileTypes:true})).filter(e=>e.isFile()&&e.name!=='_headers').map(e=>e.name));
+ const publicRoot=await fileSizes(root,publicFiles);
+ results.variants[variant]={publicRoot,headerSha256:createHash('sha256').update(await readFile(join(root,'_headers'))).digest('hex'),assets:await fileSizes(root,all),entry:await fileSizes(root,initial),entryAndWorkspace:await fileSizes(root,home),deferred,moduleRenderedLengths:summed,chunkModuleRenderedLengths:moduleGroups,testModules};
  if(testModules.length)throw Error('Test-only modules included in built output');
 }
 await writeFile(join(output,'footprint.json'),JSON.stringify(results,null,2)+'\n');
