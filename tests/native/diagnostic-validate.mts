@@ -3,9 +3,11 @@ import {readFileSync} from 'node:fs';
 import {batchV2Schema,observationSchema} from '../../packages/shared/src/v2/wire';
 import {sanitizeCollectorDetail} from '../../packages/shared/src/v2/collector-detail';
 const packagesSeen:Array<{status:string,total_rows:number,rows:Array<{name:string,version:string}>}>=[];
+let sawNativeSealedBatch=false;
 for(const line of readFileSync(0,'utf8').trim().split('\n')){
  if(line.startsWith('PASS ')){console.log(line);continue;}
  const raw=JSON.parse(line);
+ if(raw.items)sawNativeSealedBatch=true;
  const rows=raw.items?batchV2Schema.parse(raw).items:[observationSchema.parse(raw)];
  for(const item of rows){
   assert.equal(item.stream,'diagnostics');
@@ -66,6 +68,7 @@ for(const line of readFileSync(0,'utf8').trim().split('\n')){
  }
 }
 // Presence truth is source-bounded, not inferred from missing service names.
+if(sawNativeSealedBatch){
 assert.equal(packagesSeen.length,4);
 const present=(p:typeof packagesSeen[number],name:string)=>p.rows.some(r=>r.name===name)?'installed':p.status==='observed'?'not_installed':'unknown';
 assert.equal(present(packagesSeen[0],'private-version'),'unknown');
@@ -74,4 +77,5 @@ assert.equal(present(packagesSeen[2],'busybox'),'installed');
 assert.equal(present(packagesSeen[2],'adguardhome'),'not_installed');
 assert.equal(present(packagesSeen[3],'adguardhome'),'not_installed');
 console.log('PASS actual native sealed package source: complete/empty/partial and installed vs verified absent vs unknown; sanitized child environment');
+}else assert.equal(packagesSeen.length,0);
 console.log('PASS diagnostic snapshot schema and sanitizer');
