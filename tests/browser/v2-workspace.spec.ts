@@ -138,7 +138,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const producerA='9007199254740993',producerB='9007199254740994';
  let erased=false,eraseAttempts:unknown[]=[];
  const otherDevice='10000000-0000-4000-8000-000000000099';let showOther=false;
- let exportReads=0;let routerName='V2 fixture router';const clientId='a'.repeat(32);let clientName:string|null='Fixture phone';
+ let exportReads=0;let routerName='V2 fixture router';const clientId='a'.repeat(32);let clientName:string|null='Fixture phone';let clientLabelWrites=0;
  const eraseChallenge='50000000-0000-4000-8000-000000000003';
  let compareReads=0,snapshotReads=0,inventoryReads=0,compareEpoch='7',expireComparison=false;
  const maxCounter='18446744073709551615';
@@ -374,7 +374,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    const body=r.postDataJSON();expect(r.method()).toBe('PATCH');expect(body.expected).toBe(routerName);routerName=body.name;
    data={device_id:device,name:routerName};
   }else if(path.endsWith('/client-names/'+clientId)){
-   const body=r.postDataJSON();expect(body.expected).toBe(clientName);clientName=body.name;data={device_id:device,client_id:clientId,name:clientName};
+   clientLabelWrites++;const body=r.postDataJSON();expect(body.expected).toBe(clientName);clientName=body.name;data={device_id:device,client_id:clientId,name:clientName};
   }else if(path.endsWith('/billing-policy'))settingsWrites++;
   else if(path.endsWith('/diagnostic-requests'))data={requests:[{id:diag,kind:'system',expires_at:now,created_at:now,status:cancelled?'cancelled':'claimed',completed_at:null,producer_key:'1',result_seq:null},{id:diagComplete,kind:'system',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:2},{id:diagPackages,kind:'packages',expires_at:now,created_at:now,status:'completed',completed_at:now,producer_key:'1',result_seq:3}]};
   else if(path.endsWith('/diagnostic-requests/'+diagPackages)){packageResultReads++;data={result:{kind:'packages',request_id:diagPackages,snapshot:packageSnapshot}};}
@@ -1102,6 +1102,12 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Save router name',exact:true}).click();
  await expect(page.getByRole('combobox',{name:'Router',exact:true})).toContainText('Renamed fixture router');
  await page.getByLabel('Client to label',{exact:true}).selectOption(clientId);
+ await expect(page.getByText('Full pseudonymous ID',{exact:true})).toBeVisible();
+ await page.getByLabel('Client label',{exact:true}).fill('   ');
+ await expect(page.getByRole('button',{name:'Save client label',exact:true})).toBeDisabled();
+ await page.getByLabel('Client label',{exact:true}).press('Enter');
+ expect(clientLabelWrites).toBe(0);
+ expect(clientName).toBe('Fixture phone');
  await page.getByLabel('Client label',{exact:true}).fill('Renamed fixture phone');
  await page.getByRole('button',{name:'Save client label',exact:true}).click();
  await expect(page.getByLabel('Client to label',{exact:true})).toContainText('Renamed fixture phone');
@@ -1110,6 +1116,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await page.getByRole('button',{name:'Remove client label',exact:true}).click();
  await expect(page.getByText('0 of 256 saved labels')).toBeVisible();
  expect(clientName).toBeNull();
+ expect(clientLabelWrites).toBe(2);
  await page.getByRole('button',{name:'Check registration capacity'}).click();
  await expect(page.getByText('Lifetime: 32768 / 32768.')).toBeVisible();
  await expect(page.getByText(/Rotating the token does not reset this limit/)).toBeVisible();
@@ -1602,7 +1609,7 @@ test('inventory and live polling recover without hidden-tab reads or stale selec
  await expect(page.getByText(/Cached view; refresh failed/)).toHaveCount(0);
  liveMode='unregistered';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
- await expect(page.getByText('Waiting for the router’s first registration.'.replace('’',"'"))).toBeVisible();
+ await expect(page.getByText(/No accepted live snapshot/)).toBeVisible();
  await expect(page.getByText(/Transport disconnected or delayed/)).toHaveCount(0);
  liveMode='awaiting';
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
