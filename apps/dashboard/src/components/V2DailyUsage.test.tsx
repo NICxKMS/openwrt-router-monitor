@@ -104,3 +104,36 @@ it('shows a positive one-byte day as nonzero in the daily summary',async()=>{
  expect(today.textContent).not.toContain('0.00 GB');
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+ {zone:'America/New_York',day:'2026-03-08',next:'2026-03-09',start:'2026-03-08T00:00:00-05:00',end:'2026-03-09T00:00:00-04:00',elapsed:'82800000',observed:'41400000'},
+ {zone:'America/New_York',day:'2026-11-01',next:'2026-11-02',start:'2026-11-01T00:00:00-04:00',end:'2026-11-02T00:00:00-05:00',elapsed:'90000000',observed:'45000000'},
+])('preserves authoritative civil-day boundaries and denominator across $day DST transition',async({zone,day,next,start,end,elapsed,observed})=>{
+ const rows=[{day,start_at:start,end_at:end,totals:{rx_bytes_exact:'18446744073709551615',tx_bytes_exact:'0',rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:elapsed,rx_observed_wall_ms:observed,tx_observed_wall_ms:'0',rx_unconfirmed_ms:observed,tx_unconfirmed_ms:elapsed,rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}}];
+ vi.mocked(ownerApi).mockResolvedValue({device_id:device,scope:'usbwan',timezone:zone,from:day,to:next,computed_at:'2026-12-05T00:00:00Z',rows});
+ render(<V2DailyUsage device={device} scope="usbwan" zone={zone} initialPeriod={{from:day,to:next}}/>);
+ const inspector=await screen.findByRole('region',{name:'Selected daily usage'});
+ expect(inspector.textContent).toContain('50.00% elapsed coverage');
+ expect(inspector.textContent).toContain('0.00% elapsed coverage');
+ expect(screen.getByText('Applied: 1 calendar date, last included '+day+'. Actual elapsed time can vary.')).toBeTruthy();
+ expect(screen.getByText('Elapsed: '+elapsed+' ms')).toBeTruthy();
+ fireEvent.click(screen.getByRole('button',{name:'Export daily JSON'}));
+ expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({device,metadata:expect.objectContaining({scope:'usbwan',calendar_timezone:zone,from:day,to:next})}),rows,'json');
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
+
+it('retains a skipped civil date as no elapsed day, never a measured zero or inferred 24 hours',async()=>{
+ const day='2011-12-30',next='2011-12-31',zone='Pacific/Apia';
+ const boundary='2011-12-31T00:00:00+14:00';
+ const rows=[{day,start_at:boundary,end_at:boundary,totals:null}];
+ vi.mocked(ownerApi).mockResolvedValue({device_id:device,scope:'combined',timezone:zone,from:day,to:next,computed_at:'2026-12-05T00:00:00Z',rows});
+ render(<V2DailyUsage device={device} scope="combined" zone={zone} initialPeriod={{from:day,to:next}}/>);
+ const inspector=await screen.findByRole('region',{name:'Selected daily usage'});
+ expect(inspector.textContent).toContain('No elapsed local calendar day');
+ expect(inspector.textContent).not.toContain('0 B');
+ expect(screen.getByText('No attributed daily traffic to plot.')).toBeTruthy();
+ expect(screen.queryByRole('figure')).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Export daily JSON'}));
+ expect(downloadV2Export).toHaveBeenCalledWith(expect.objectContaining({device,metadata:expect.objectContaining({calendar_timezone:zone,from:day,to:next})}),rows,'json');
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
