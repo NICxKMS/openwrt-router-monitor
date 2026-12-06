@@ -28,6 +28,9 @@ describe('product evidence states',()=>{
  });
  it('does not confuse valid zero RAM with unavailable or future reads',()=>{
   const o=fixture();expect(availableMemory(o)).toEqual({availableKiB:0,totalKiB:100});
+  o.live!.summary.memory.producer_key='2';
+  expect(availableMemory(o)).toBeNull(); // prior producer RAM is history, not current
+  o.live!.summary.memory.producer_key='1';
   o.live!.summary.memory.values!.mem_available_kb=101;expect(availableMemory(o)).toBeNull();
   expect(evidenceCurrent(at,false,false,Date.parse(at))).toBe(true);
   expect(evidenceCurrent(at,true,false,Date.parse(at))).toBe(false);

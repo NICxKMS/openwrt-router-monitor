@@ -19,7 +19,7 @@ import {formatMeasuredRate} from './lib/v2-display-rate';
 import V2ProductHome,{EvidenceStatus,VitalSummary,type NavigateProduct} from './components/V2ProductHome';
 import {V2CoreObservation} from './components/V2CoreObservation';
 import {evidenceCurrent} from './lib/v2-evidence';
-import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes,measuredInterval,currentSelective,reportedQueue,observationTimeLabel,type LiveObservation} from './lib/v2-live';
+import {observationState,ageLabel,cadenceLabel,coreValues,memoryUsed,exactBytes,currentMeasuredInterval,currentSelective,reportedQueue,observationTimeLabel,type LiveObservation} from './lib/v2-live';
 import {DisplayZoneContext,defaultDisplayZone,validDisplayZone,useDisplayTime} from './lib/v2-timezone';
 import {Credentials,type LeaveState,type RegisterLeaveCheck} from './components/V2Management';
 import {streamCode} from '@nicx/shared/v2/streams';
@@ -104,7 +104,7 @@ function LivePanel({id,refresh,paused,onRouterZone,initialDetail,onUsage,onHisto
  const cpu=overview?coreValues(overview,'cpu')?.cpu_pct:null, memory=overview?coreValues(overview,'memory'):null, temp=overview?coreValues(overview,'temperature')?.temp_c:null;
  const traffic=overview?coreValues(overview,'traffic'):null,rx=exactBytes(traffic?.rx_bytes_delta),tx=exactBytes(traffic?.tx_bytes_delta);
  const used=memoryUsed(memory);
- const interval=measuredInterval(l?.summary.traffic);
+ const interval=overview?currentMeasuredInterval(overview,'traffic'):null;
  const pressure=overview?currentSelective(overview,'pressure'):null,connectivity=overview?currentSelective(overview,'connectivity'):null,sqm=overview?currentSelective(overview,'sqm'):null;
  const health=overview?currentSelective(overview,'agent_health'):null,queue=overview?reportedQueue(overview):null;
  const zone=overview?overviewZone(overview).zone:null;

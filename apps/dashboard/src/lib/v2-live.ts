@@ -31,7 +31,9 @@ export function cadenceLabel(policy:AppliedCadence){
 }
 export function coreValues(o:Overview,stream:string){
  const c=o.live?.summary[stream];
- return c&&(c.status===1||c.status===2)?c.values:null;
+ // SQL retains latest rows from earlier producers after a same-device
+ // replacement. They remain valid history, NOT current router vitals.
+ return c&&c.producer_key===o.live?.active_producer_key&&(c.status===1||c.status===2)?c.values:null;
 }
 export function memoryUsed(values:ReturnType<typeof coreValues>){
  const t=values?.mem_total_kb,a=values?.mem_available_kb;
@@ -65,6 +67,12 @@ export function measuredInterval(observation:LiveObservation|undefined){
  if(!observation||observation.status>2||observation.interval_start_ms==null)return null;
  const elapsed=observation.source_ms-observation.interval_start_ms;
  return Number.isSafeInteger(elapsed)&&elapsed>0?elapsed/1000:null;
+}
+// Do not reuse an old producer's valid monotonic interval as the current
+// WAN rate denominator. Keep measuredInterval() usable for explicit history.
+export function currentMeasuredInterval(o:Overview,stream:string){
+ const observation=o.live?.summary[stream];
+ return observation&&observation.producer_key===o.live?.active_producer_key?measuredInterval(observation):null;
 }
 export function currentSelective(o:Overview,stream:string){
  const c=o.live?.summary[stream];

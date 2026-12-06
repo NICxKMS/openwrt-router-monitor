@@ -1,7 +1,7 @@
 import type {Overview} from '@nicx/shared/v2/overview';
 import {availableMemory} from './v2-evidence';
 import {formatMeasuredRate} from './v2-display-rate';
-import {coreValues,exactBytes,measuredInterval,observationState} from './v2-live';
+import {coreValues,exactBytes,currentMeasuredInterval,observationState} from './v2-live';
 
 export const trendMetrics=[
  {id:'download',label:'Download',stream:'traffic',unit:'Mbps'},
@@ -37,7 +37,7 @@ export function appendSessionTrend(previous:SessionTrend,o:Overview,current:bool
  const pruned=pruneSessionTrend(base,end);
  if(!current||!o.live||!o.cadence)return pruned;
  const series={...pruned.series};
- const memory=availableMemory(o),traffic=coreValues(o,'traffic'),duration=measuredInterval(o.live.summary.traffic);
+ const memory=availableMemory(o),traffic=coreValues(o,'traffic'),duration=currentMeasuredInterval(o,'traffic');
  const rate=(bytes:unknown)=>{const exact=exactBytes(bytes);return exact!==null&&duration!==null&&formatMeasuredRate(exact,duration)!=='—'?Number(exact)*8/duration/1000000:null;};
  const values:Record<Metric,unknown>={
   download:rate(traffic?.rx_bytes_delta),

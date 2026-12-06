@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {overviewSchema,receiptFreshness,type Overview} from '@nicx/shared/v2/overview';
-import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState,currentStructuralZone,measuredInterval,currentSelective,reportedQueue,observationTimeLabel} from './v2-live';
+import {ageLabel,cadenceLabel,coreValues,exactBytes,intervalMbps,memoryUsed,observationState,currentStructuralZone,measuredInterval,currentMeasuredInterval,currentSelective,reportedQueue,observationTimeLabel} from './v2-live';
 
 const at='2026-12-02T06:30:00Z';
 function fixture():Overview{
@@ -22,6 +22,26 @@ describe('live snapshot semantics',()=>{
   }
   o.cadence=null;
   expect(observationState(o,'cpu').policy).toBe('unknown');
+ });
+ it('does not present prior producer CPU, memory or traffic as current after an accepted replacement',()=>{
+  const o=fixture();
+  o.live!.summary.cpu=obs(1,0,'1');
+  o.live!.summary.memory={...obs(1,0,'1'),values:{mem_total_kb:512000,mem_available_kb:194000}};
+  o.live!.summary.traffic={...obs(1,0,'1'),source_ms:60000,interval_start_ms:10000,
+   values:{rx_bytes_delta:'125000',tx_bytes_delta:'0'}};
+  for(const stream of ['cpu','memory','traffic']){
+   expect(observationState(o,stream).prior).toBe(true);
+   expect(coreValues(o,stream)).toBeNull();
+  }
+  expect(measuredInterval(o.live!.summary.traffic)).toBe(50); // retained source interval valid for history
+  expect(currentMeasuredInterval(o,'traffic')).toBeNull(); // never use it for current vital
+  o.live!.summary.cpu.producer_key='2';
+  o.live!.summary.memory.producer_key='2';
+  o.live!.summary.traffic.producer_key='2';
+  expect(coreValues(o,'cpu')).toEqual({cpu_pct:0});
+  expect(coreValues(o,'memory')).toEqual({mem_total_kb:512000,mem_available_kb:194000});
+  expect(coreValues(o,'traffic')).toEqual({rx_bytes_delta:'125000',tx_bytes_delta:'0'});
+  expect(currentMeasuredInterval(o,'traffic')).toBe(50);
  });
  it('uses each publication policy, independent receipt freshness and exact stale boundary',()=>{
   const o=fixture();

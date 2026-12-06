@@ -10,7 +10,7 @@ import {useDisplayTime} from '../lib/v2-timezone';
 import {displayUsage} from './v2-analytics-format';
 import {formatMeasuredRate,quotaUsage} from '../lib/v2-display-rate';
 import {availableMemory,healthEvidence,billingEvidence} from '../lib/v2-evidence';
-import {coreValues,currentSelective,measuredInterval,observationState} from '../lib/v2-live';
+import {coreValues,currentSelective,currentMeasuredInterval,observationState} from '../lib/v2-live';
 import type {ViewIntent} from '../lib/v2-view-intent';
 import {Button,QueryState} from './ui/primitives';
 
@@ -54,7 +54,7 @@ export function EvidenceStatus({overview,current,go,compact=false}:{overview:Ove
  </section>;
 }
 export function VitalSummary({overview,area='all',current,go}:{overview:Overview;area?:'all'|'network'|'system';current:boolean;go:NavigateProduct}){
- const memory=availableMemory(overview),traffic=coreValues(overview,'traffic'),duration=measuredInterval(overview.live?.summary.traffic),cpu=coreValues(overview,'cpu')?.cpu_pct,temp=coreValues(overview,'temperature')?.temp_c,pressure=currentSelective(overview,'pressure');
+ const memory=availableMemory(overview),traffic=coreValues(overview,'traffic'),duration=currentMeasuredInterval(overview,'traffic'),cpu=coreValues(overview,'cpu')?.cpu_pct,temp=coreValues(overview,'temperature')?.temp_c,pressure=currentSelective(overview,'pressure');
  // A rounded pair must not visually equate unequal managed-memory values.
  const exactMemory=!!memory&&(memory.totalKiB<1024||(memory.availableKiB!==memory.totalKiB&&fmt(memory.availableKiB/1024,'MiB')===fmt(memory.totalKiB/1024,'MiB')));
  const memoryLabel=(kib:number)=>exactMemory?fmt(kib,'KiB'):fmt(kib/1024,'MiB');
