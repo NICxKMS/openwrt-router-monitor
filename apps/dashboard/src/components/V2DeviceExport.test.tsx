@@ -61,3 +61,25 @@ describe('retained export UI',()=>{
   expect(onLock.mock.calls).toEqual([[true],[false]]);
  });
 });
+
+it('keeps incomplete local continuation when the restart review is declined',async()=>{
+ vi.stubGlobal('URL',class extends URL{static createObjectURL=blob.mockReturnValue('blob:fixture');static revokeObjectURL=revoke;});
+ vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(click);
+ let page=0;
+ mocks.read.mockImplementation(async a=>response(a,{has_more:true,next:[String(++page)]}));
+ const confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
+ setup();
+ fireEvent.click(btn('Download first export part'));
+ await screen.findByText(/More retained data remains/);
+ const reads=mocks.rpc.mock.calls.length;
+ expect(btn('Download next export part').disabled).toBe(false);
+ fireEvent.click(btn('Start over with a new export'));
+ expect(confirm).toHaveBeenCalledTimes(1);
+ expect(btn('Download next export part').disabled).toBe(false);
+ expect(mocks.rpc).toHaveBeenCalledTimes(reads);
+ confirm.mockReturnValue(true);
+ fireEvent.click(btn('Start over with a new export'));
+ expect(btn('Download first export part').disabled).toBe(false);
+ expect(mocks.rpc).toHaveBeenCalledTimes(reads);
+ expect(click).toHaveBeenCalledTimes(1);
+});

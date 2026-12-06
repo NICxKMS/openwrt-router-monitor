@@ -93,3 +93,33 @@ it('keeps incident counts informational and uses one native status filter',async
  expect(screen.getByText(/0 matching of 1 returned incidents/)).toBeTruthy();
  expect(ownerApi).not.toHaveBeenCalled();
 });
+
+it('keeps exact seconds and shows their human duration without changing the draft',()=>{
+ render(<RuleEditor id={id} existing={rule} close={()=>{}} onSaved={()=>{}}/>);
+ const input=screen.getByLabelText('Sustained seconds');
+ fireEvent.change(input,{target:{value:'3661'}});
+ expect(input).toHaveValue(3661);
+ expect(screen.getByText('Equivalent duration: 1h 1m 1s')).toBeTruthy();
+ expect(screen.getByText(/3661 seconds \(1h 1m 1s\)/)).toBeTruthy();
+ expect(ownerApi).not.toHaveBeenCalled();
+});
+
+it('protects edited local drafts when changing metric or closing the editor',()=>{
+ const close=vi.fn(),confirm=vi.spyOn(window,'confirm').mockReturnValue(false);
+ try{
+  render(<RuleEditor id={id} close={close} onSaved={()=>{}}/>);
+  const metric=screen.getByLabelText('Metric'),threshold=screen.getByLabelText('Threshold (%)');
+  fireEvent.change(threshold,{target:{value:'73'}});
+  fireEvent.change(metric,{target:{value:'temperature'}});
+  expect(metric).toHaveValue('cpu');
+  expect(threshold).toHaveValue(73);
+  fireEvent.click(screen.getByRole('button',{name:'Discard draft'}));
+  expect(close).not.toHaveBeenCalled();
+  expect(ownerApi).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  fireEvent.change(metric,{target:{value:'temperature'}});
+  expect(screen.getByLabelText('Threshold (°C)')).toHaveValue(85);
+  fireEvent.click(screen.getByRole('button',{name:'Close editor'}));
+  expect(close).toHaveBeenCalledTimes(1);
+ }finally{confirm.mockRestore();}
+});

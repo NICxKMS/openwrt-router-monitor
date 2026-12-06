@@ -166,3 +166,5 @@
 .ui04-exact-log-text { white-space:pre-wrap; overflow-wrap:anywhere; }
 .ui04-long-message { max-width:100%; min-width:0; }
 .ui04-long-message[open] .ui04-exact-log-text { display:block; color:var(--text); }
+
+.ui04-counter-group + .ui04-counter-group tr:first-child > * { border-block-start:2px solid var(--border); }
