@@ -395,7 +395,7 @@ export function v2Routes(fetcher:Fetcher, notificationTransport?:NotificationTra
   const policy=backendReply(z.object({
    revision:credentialRevision,scope:trafficScopeSchema,start_day:z.number().int().min(1).max(31),
    timezone:z.string().min(1).max(128),effective_at:z.iso.datetime({offset:true}),
-  }).strict(),result);
+  }),result);
   if(policy.scope!==(body.scope??'combined')||policy.start_day!==body.start_day||
    policy.timezone!==body.timezone||BigInt(policy.revision)<BigInt(body.expected_revision))
    throw new ApiError(503,'invalid_backend_response');

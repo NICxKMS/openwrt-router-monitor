@@ -663,11 +663,15 @@ it('rejects substituted or stale billing policy replies while allowing exact ide
  }),env);
  const success=await put();
  expect(success.status).toBe(200);expect(await success.json()).toEqual(valid);
- // A backend response that adds unreviewed fields must not become a
- // successful mutation acknowledgment or disclose those fields to the owner.
+ // A SQL mutation can already have committed when extra backend metadata
+ // appears. Return only parsed fields (no leak), not a false failed write.
+ reply={...valid,private_unverified:'do-not-expose'};
+ const normalized=await put();
+ expect(normalized.status).toBe(200);
+ expect(await normalized.json()).toEqual(valid);
+ // Malformed or substituted source-of-truth fields must remain rejected.
  for(const bad of [{...valid,scope:'combined'},{...valid,revision:'2'},{...valid,start_day:24},
-  {...valid,timezone:'Asia/Kolkata'},{...valid,effective_at:null},{ok:true},
-  {...valid,private_unverified:'do-not-expose'}]){
+  {...valid,timezone:'Asia/Kolkata'},{...valid,effective_at:null},{ok:true}]){
   reply=bad;
   const res=await put();
   expect(res.status).toBe(503);
