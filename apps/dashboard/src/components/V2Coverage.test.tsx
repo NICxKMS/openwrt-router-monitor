@@ -33,7 +33,7 @@ it('distinguishes counted closed slots from unknown restart tails and lost healt
 
 it('keeps aggregate counters and per-stream omissions independent and preserves saturation',()=>{
  const {rerender}=render(<V2Coverage detail={{...detail,coverage:{version:1,streams:{}},local_loss_count:0,skipped_slots:0,server_rejected_count:0,reader_dropped_occurrences:5}}/>);
- expect(screen.getByText(/No nonzero per-stream loss counters/)).toBeTruthy();
+ expect(screen.getByText(/No per-stream loss counter rows reported/)).toBeTruthy();
  expect(screen.getByText('5')).toBeTruthy();
  rerender(<V2Coverage detail={{...detail,coverage:{version:1,streams:{traffic:[0,0,0,0,0,0],unknown:[999999999,1,0,0,2,3]}},local_loss_count:4,skipped_slots:999999999,server_rejected_count:2}}/>);
  const table=screen.getByRole('table');
@@ -84,7 +84,7 @@ it('distinguishes reported zero per-stream counters from no reported stream coun
  const {rerender}=render(<V2Coverage detail={{...base,coverage:{version:1,streams:{}}}}/>);
  expect(screen.getByText(/No per-stream loss counter rows reported in this snapshot/)).toBeTruthy();
  rerender(<V2Coverage detail={{...base,coverage:{version:1,streams:{cpu:[0,0,0,0,0,0],memory:[0,0,0,0,0,0]}}}}/>);
- expect(screen.getByText(/All reported per-stream loss counters were zero for 2 streams/)).toBeTruthy();
+ expect(screen.getByText(/All reported per-stream loss counters were zero for 2 reported coverage buckets/)).toBeTruthy();
  expect(screen.queryByText(/No per-stream loss counter rows reported/)).toBeNull();
  expect(screen.getByText('12',{exact:true})).toBeTruthy();
  expect(screen.queryByRole('table',{name:'Per-stream counters (reported only)'})).toBeNull();
