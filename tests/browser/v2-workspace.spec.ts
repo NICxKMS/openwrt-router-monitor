@@ -1075,7 +1075,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await editor.getByLabel('Sustained seconds').fill('86400');
  await editor.getByLabel('Maximum observation gap (s)').fill('10800');
  await editor.getByLabel('Cooldown seconds').fill('604800');
- await editor.getByLabel('Enabled',{exact:true}).check();
+ await editor.getByLabel('Enable this rule when saved',{exact:true}).check();
  await editor.getByRole('button',{name:'Save rule',exact:true}).click();
  await expect(editor.getByText(/Save not confirmed/)).toBeVisible();
  await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toBeDisabled();
