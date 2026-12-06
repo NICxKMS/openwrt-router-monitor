@@ -176,3 +176,26 @@ it('inspects each coincident series without additional reads or displacement',as
  expect(panel.textContent).toContain('Producer 9007199254740993 · record 1');
  expect(rpc).toHaveBeenCalledTimes(1);
 });
+
+
+it('keeps missing selected measurements unitless and measured zero explicit',()=>{
+ const servicePage=selectedHistorySchema.parse({...response,rows:[{...row,detail_source_uptime_s:null,selected:[{...zero,cpu_pct:null,core_equivalent_pct:null,window_s:null,memory_bytes:null,memory_state:'unavailable',memory_instances:0},zero]}]});
+ if(servicePage.reset_required)throw Error('unexpected reset');
+ const view=render(<SelectedHistoryRecords page={servicePage}/>);
+ const table=screen.getByRole('table',{name:'Selected retained observations in this page'});
+ expect(within(table).getByText('Source uptime Not reported · observation uptime 20 s')).toBeTruthy();
+ expect(within(table).getByText('CPU share: Not reported')).toBeTruthy();
+ expect(within(table).getByText('Core-equivalent: Not reported · window Not reported')).toBeTruthy();
+ expect(within(table).getByText('Charged memory: Not reported')).toBeTruthy();
+ expect(within(table).getByText('CPU share: 0 %')).toBeTruthy();
+ expect(within(table).getByText('Charged memory: 0 B')).toBeTruthy();
+ view.unmount();
+ const queuePage=selectedHistorySchema.parse({...queueResponse,rows:[{...row,selected:[{...queueValue,bandwidth_bps:null,rate_mode:'unknown',capacity_estimate_bps:null,max_tin_avg_delay_ms:0,max_tin_peak_delay_ms:null}]}]});
+ if(queuePage.reset_required)throw Error('unexpected reset');
+ render(<SelectedHistoryRecords page={queuePage}/>);
+ expect(screen.getByText('Cumulative bytes: 18446744073709551615 (exact)')).toBeTruthy();
+ expect(screen.getByText('Applied bandwidth: Not reported · unknown')).toBeTruthy();
+ expect(screen.getByText('Capacity estimate: Not reported')).toBeTruthy();
+ expect(screen.getByText('Tin delay average / peak: 0 ms / Not reported')).toBeTruthy();
+ expect(rpc).not.toHaveBeenCalled();
+});
