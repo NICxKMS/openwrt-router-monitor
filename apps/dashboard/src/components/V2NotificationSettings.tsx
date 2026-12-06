@@ -34,6 +34,9 @@ function parseStatus(value:unknown,id:string):Status {
       'retained_limit','retained','pending','leased','provider_accepted','failed_or_unconfirmed'
     ].includes(k))||v.device_id!==id||v.retained_limit!==256||
     typeof v.enabled!=='boolean'||typeof v.revoked!=='boolean'||typeof v.delivery_available!=='boolean'||
+    // The Worker derives transport availability as !revoked && matching
+    // owner transport. Revoked access can never report available delivery.
+    (v.revoked&&v.delivery_available)||
     typeof v.suppressed_count!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(v.suppressed_count)||
     BigInt(v.suppressed_count)>9223372036854775807n||
     !observedIsoOffset(v.observed_at)||

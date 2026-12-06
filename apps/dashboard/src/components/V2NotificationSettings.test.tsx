@@ -146,6 +146,43 @@ it('rejects extra owner notification fields rather than accepting unverified sha
  expect(api).toHaveBeenCalledTimes(1);
 });
 
+it('rejects impossible revoked owner with a positive delivery transport claim',async()=>{
+ api.mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:true}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification status was not confirmed.');
+ expect(screen.queryByText('Delivery transport available for this owner.')).toBeNull();
+ expect(screen.queryByText('Notification queue enabled')).toBeNull();
+ expect(screen.queryByRole('button',{name:'Disable notification queue'})).toBeNull();
+ expect(api).toHaveBeenCalledTimes(1);
+});
+
+it('does not confirm a queue mutation from an impossible revoked transport PUT reply',async()=>{
+ api.mockResolvedValueOnce(state())
+  .mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:true}))
+  .mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:false}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification queue disabled');
+ fireEvent.click(button('Enable notification queue'));
+ await screen.findByText(/Change was not confirmed/);
+ expect(screen.queryByText('Queue opt-in confirmed.')).toBeNull();
+ await screen.findByText('Notification queue enabled');
+ expect(screen.getByText(/Router credential is revoked/)).toBeTruthy();
+ expect(screen.getByText(/Delivery unavailable:/)).toBeTruthy();
+ expect(screen.queryByText('Delivery transport available for this owner.')).toBeNull();
+ expect(api.mock.calls.filter(c=>c[2]==='PUT')).toHaveLength(1);
+ expect(api).toHaveBeenCalledTimes(3);
+});
+
+it('allows reported revoked owner only with delivery explicitly unavailable',async()=>{
+ api.mockResolvedValueOnce(state({enabled:true,revoked:true,delivery_available:false}));
+ render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
+ await screen.findByText('Notification queue enabled');
+ expect(screen.getByText(/Router credential is revoked/)).toBeTruthy();
+ expect(screen.getByText(/Delivery unavailable:/)).toBeTruthy();
+ expect(screen.queryByText('Delivery transport available for this owner.')).toBeNull();
+ expect(api).toHaveBeenCalledTimes(1);
+});
+
 it('keeps the last preference receipt distinct from a failed status read',async()=>{
  api.mockResolvedValueOnce(state()).mockResolvedValueOnce(state({enabled:true})).mockRejectedValueOnce(new Error('fixture read failed'));
  render(<ActionProvider><V2NotificationSettings id={id}/></ActionProvider>);
