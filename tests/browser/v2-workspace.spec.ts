@@ -937,10 +937,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(page.getByText(maxCounter+' B',{exact:true})).toBeVisible();
  await expect(page.getByRole('table',{name:'Retained daily usage by local calendar date'}).getByRole('row')).toHaveCount(8);
  expect(dailyReads).toBe(1);
- await page.getByLabel('Daily history start',{exact:true}).fill('2026-11-01');
+ await page.getByLabel('Daily history start (inclusive)',{exact:true}).fill('2026-11-01');
  await page.getByLabel('Daily history end (exclusive)',{exact:true}).fill('2026-11-03');
  await page.getByRole('button',{name:'Apply daily range'}).click();
  await expect(page.getByRole('rowheader',{name:'2026-11-02',exact:true})).toBeVisible();
+ const inspectedDay=page.getByRole('table',{name:'Retained daily usage by local calendar date'}).locator('tr[aria-current="true"]');
+ await expect(inspectedDay).toHaveCount(1);
+ await expect(inspectedDay).toContainText('Inspected');
+ await expect(inspectedDay).toContainText('2026-11-02');
+ await expect(page.getByText('Applied: 2 calendar dates, last included 2026-11-02. Actual elapsed time can vary.',{exact:true})).toBeVisible();
  await expect(page.getByRole('table',{name:'Retained daily usage by local calendar date'}).getByRole('row')).toHaveCount(3);
  const beforeDaily=dailyReads;
  const dailyFile=page.waitForEvent('download');
@@ -987,6 +992,16 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await legacy.getByRole('button',{name:'Read first archive page'}).click();
  await expect(legacy.getByRole('table')).toContainText('-23');
  await expect(legacy.getByRole('table')).toContainText('100.00');
+ const archiveGeometry=await legacy.getByRole('region',{name:'Imported records scroll area'}).evaluate(e=>{
+  const table=e.querySelector('table')!;
+  const headers=[...table.querySelectorAll('thead th')].map(th=>({text:th.textContent,width:th.getBoundingClientRect().width,height:th.getBoundingClientRect().height}));
+  return {viewport:innerWidth,clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,documentWidth:document.documentElement.scrollWidth,headers};
+ });
+ expect(archiveGeometry.headers).toHaveLength(9);
+ expect(archiveGeometry.documentWidth).toBeLessThanOrEqual(archiveGeometry.viewport+1);
+ expect(Math.min(...archiveGeometry.headers.map(h=>h.width))).toBeGreaterThanOrEqual(64);
+ if(archiveGeometry.viewport<=390)expect(archiveGeometry.scrollWidth).toBeGreaterThan(archiveGeometry.clientWidth);
+ console.log('Archive geometry '+JSON.stringify(archiveGeometry));
  await audit(page,'Legacy archive exact original precision');
  await legacy.getByRole('combobox',{name:'Original archive section'}).selectOption('diagnostics');
  await legacy.getByRole('button',{name:'Read first archive page'}).click();
@@ -1061,6 +1076,15 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const packageExport=JSON.parse(await readFile((await (await packageDownload).path())!,'utf8'));
  expect(packageExport.records[0].snapshot).toEqual(packageSnapshot);
  expect(packageResultReads).toBe(1);
+ const requestGeometry=await page.getByRole('form',{name:'New diagnostic request'}).evaluate(e=>{
+  const r=e.getBoundingClientRect(),style=getComputedStyle(e),select=e.querySelector('select');
+  return {viewport:innerWidth,width:r.width,height:r.height,borderWidth:style.borderLeftWidth,paddingLeft:style.paddingLeft,paddingRight:style.paddingRight,selectWidth:select?.getBoundingClientRect().width??0};
+ });
+ expect(requestGeometry.borderWidth).toBe('0px');
+ expect(requestGeometry.paddingLeft).toBe('0px');
+ expect(requestGeometry.paddingRight).toBe('0px');
+ expect(requestGeometry.selectWidth).toBeGreaterThan(0);
+ console.log('Diagnostic request geometry '+JSON.stringify(requestGeometry));
  await audit(page,'Diagnostics with installed-package inventory');
  await openLegacyView(page,'Alerts');
  await expect(page.getByRole('heading',{name:'Threshold rules'})).toBeVisible();
