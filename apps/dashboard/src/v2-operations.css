@@ -127,7 +127,7 @@
 .v2-workspace .product-vitals {padding:14px 16px;gap:10px;border-radius:6px}
 .v2-workspace .product-vital-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:0}
 .v2-workspace .product-vital {background:transparent;border:0;border-radius:0;border-block-start:1px solid var(--border);padding:10px 12px;gap:5px;min-width:0}
-.v2-workspace .product-vital:nth-child(even) {border-inline-start:1px solid var(--border)}
+.v2-workspace .ops-traffic-grid .product-vital + .product-vital {border-inline-start:1px solid var(--border)}
 .v2-workspace .product-vital strong {font-size:clamp(20px,2vw,28px);font-weight:650;line-height:1.2;letter-spacing:-.035em;overflow-wrap:anywhere}
 .v2-workspace .ops-health-heading {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
 .v2-workspace .ops-health-heading h3 {flex:1 1 auto}
@@ -188,10 +188,10 @@
 @media(max-width:1000px) {
  .v2-workspace .ops-history-billing {grid-template-columns:1fr}
  .v2-workspace .ops-system-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
- .v2-workspace .ops-system-grid .product-vital:nth-child(3) {border-inline-start:0}
+ .v2-workspace .ops-system-grid .product-vital:nth-child(2n+1) {border-inline-start:0}
  .v2-workspace .ops-counter-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
- .v2-workspace .ops-counter-grid > div:nth-child(3) {border-inline-start:0}
- .v2-workspace .ops-counter-grid > div:nth-child(n+3) {border-top:1px solid var(--border)}
+ .v2-workspace .ops-counter-grid:not(.ops-service-counts) > div:nth-child(2n+1) {border-inline-start:0}
+ .v2-workspace .ops-counter-grid:not(.ops-service-counts) > div:nth-child(n+3) {border-block-start:1px solid var(--border)}
 }
 @media(max-width:800px) {
  .v2-workspace .product-status-row .button,.v2-workspace .product-vital-head .product-icon-link {min-height:44px;min-width:44px}
@@ -215,7 +215,7 @@
  .v2-workspace .product-status-row {grid-template-columns:1fr}
 
 }
-.v2-workspace .ops-client-evidence:not(:empty) {border-inline-start:3px solid var(--amber);background:var(--surface);padding:8px 12px;display:grid;gap:6px}
+.v2-workspace .ops-client-evidence:not(:empty) {padding-block:8px;display:grid;gap:6px}
 .v2-workspace .ops-client-evidence p {margin:0}
 .v2-workspace .ops-service-counts {grid-template-columns:repeat(3,minmax(0,1fr))}
 @media(max-width:480px) {
@@ -279,7 +279,6 @@
 
 .v2-workspace .product-vital[data-direction=rx] strong {color:var(--chart-primary)}
 .v2-workspace .product-vital[data-direction=tx] strong {color:var(--chart-secondary)}
-.v2-workspace .ops-client-evidence:not(:empty) {border-inline-start:0;padding-inline:0;background:transparent}
 @media(max-width:800px){
  .v2-workspace .ops-health-action .ops-health-label svg:last-child:not(:first-child){margin-inline-start:0}
  .v2-workspace .ops-health-cell strong{font-size:.9375rem}
