@@ -17,8 +17,13 @@ it('loads only request metadata initially and fetches result on demand',async()=
  const view=await screen.findByRole('button',{name:'Inspect retained result'});
  expect(vi.mocked(ownerApi).mock.calls.every(c=>c[0]===path)).toBe(true);
  fireEvent.click(view);
- await screen.findByText(/"hardware_uptime_s": 42/);
+ const summary=await screen.findByText('Raw retained detail',{exact:true});
+ expect(screen.queryByText(/"hardware_uptime_s": 42/)).toBeNull();
  expect(vi.mocked(ownerApi).mock.calls.some(c=>c[0]===path+'/'+id)).toBe(true);
+ const beforeDisclosure=vi.mocked(ownerApi).mock.calls.length;
+ fireEvent.click(summary);
+ await screen.findByText(/"hardware_uptime_s": 42/);
+ expect(vi.mocked(ownerApi).mock.calls).toHaveLength(beforeDisclosure);
 });
 it('retries the same request identity after an ambiguous failure',async()=>{
  const sent:unknown[]=[];
