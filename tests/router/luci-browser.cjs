@@ -312,6 +312,16 @@ for(const width of sizes)for(const dark of [false,true]){
    assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),true);
    assert.equal(await page.locator('.nicx-stream-heading').count(),17);
    assert.equal(await cpu.inputValue(),'10');
+   await cpu.fill('99999');
+   await cpu.blur();
+   await page.waitForFunction(()=>!!document.querySelector('.cbi-tabmenu li[data-errors]'));
+   await nav.getByRole('button',{name:'Status',exact:true}).click();
+   await page.getByText(/Native form reports invalid fields in: Core schedules/).waitFor();
+   await page.getByRole('button',{name:'Open section with invalid fields'}).click();
+   assert.equal(await page.locator('[data-tab="v2core"][data-tab-active="true"]').count(),1);
+   assert.equal(await cpu.inputValue(),'99999');
+   await cpu.fill('10');await cpu.blur();
+   await page.getByRole('button',{name:'Open section with invalid fields'}).waitFor({state:'hidden'});
   }
   if(label==='Privacy & diagnostics'){assert.equal(await page.locator('#nicx-schedule-estimate').isVisible(),false);assert.equal(await page.locator('#nicx-uplink-mapping').isVisible(),false);const log=page.locator('[data-name=logs_enabled] input');assert.equal(await log.isEnabled(),true);assert.equal(await log.isChecked(),false);assert.equal(await page.locator('[data-name=log_severity]').isVisible(),false);await log.check();assert.equal(await page.locator('[data-name=log_severity]').isVisible(),true);await log.uncheck();}
  }

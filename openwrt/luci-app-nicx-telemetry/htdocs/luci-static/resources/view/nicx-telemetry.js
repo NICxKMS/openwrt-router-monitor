@@ -1214,8 +1214,24 @@ return view.extend({
             updateConnection();
             var diagnostics=E('div',{'class':'nicx-view nicx-support'},[diagnostic,E('section',{'class':'nicx-section'},[E('h3',{},_('Service recovery')),E('p',{'class':'nicx-muted'},_('Restart only telemetry using saved settings; networking is not restarted.')),restartAction.row])]);
             var draftNote=E('p',{'class':'nicx-draft-context','role':'status'},'');
+            var validationNote=E('p',{'role':'status','class':'nicx-validation-note'},'');
+            var validationJump=E('button',{'type':'button','class':'cbi-button','hidden':'hidden','click':function(){
+                var tab=node.querySelector('.cbi-tabmenu li[data-errors]');
+                if(!tab)return;
+                var link=tab.querySelector('a,button');
+                select(2);
+                if(link){link.click();link.focus();}
+            }},_('Open section with invalid fields'));
+            function showNativeValidation(){
+                var invalid=Array.from(node.querySelectorAll('.cbi-tabmenu li[data-errors]')).filter(function(tab){
+                    return Number(tab.getAttribute('data-errors'))>0;
+                });
+                var text=invalid.length?_('Native form reports invalid fields in: %s.').format(invalid.map(function(tab){return tab.textContent.trim();}).join(', ')):'';
+                if(validationNote.textContent!==text)validationNote.textContent=text;
+                validationJump.hidden=!invalid.length;
+            }
             function showDraftContext(){
-                showTemplateSummary();showEstimateState();
+                showTemplateSummary();showEstimateState();showNativeValidation();
                 node.querySelectorAll('.nicx-stream-heading').forEach(function(heading){heading._nicxDescribeDraft();});
                 var text=configurationUnverified?_('Saved configuration is unverified. Reload before continuing.'):
                     unsaved()?_('Pending local edits. Save & Apply or Reset using the native footer.'):_('No unsaved local form edits. Saved changes may still await Apply.');
@@ -1292,11 +1308,14 @@ return view.extend({
             if(typeof MutationObserver!=='undefined'&&node.nodeType===1){
                 var mapPresentation=new MutationObserver(decorateNativeMap);
                 mapPresentation.observe(node,{childList:true});
+                // Read existing native tab error indicators only; do not invoke validation or save.
+                var nativeValidation=new MutationObserver(showNativeValidation);
+                nativeValidation.observe(node,{subtree:true,attributes:true,attributeFilter:['data-errors']});
             }
             select(0);
             return E('div', {'class':'nicx-monitor'}, [
                 E('link', {'rel':'stylesheet','href':L.resource('nicx-telemetry.css')}),
-                E('div',{'class':'nicx-header'},[E('h2',{},_('Nicx Router Monitor')),E('p',{'class':'nicx-muted'},_('Local service and settings. Historical analytics are in the dashboard.'))]),nav,draftNote
+                E('div',{'class':'nicx-header'},[E('h2',{},_('Nicx Router Monitor')),E('p',{'class':'nicx-muted'},_('Local service and settings. Historical analytics are in the dashboard.'))]),nav,draftNote,validationNote,validationJump
             ].concat(writable?[]:[E('p',{'class':'nicx-save-note','role':'status'},_('Read-only session: configuration and diagnostic actions are unavailable.'))],panels));
         });
     }
