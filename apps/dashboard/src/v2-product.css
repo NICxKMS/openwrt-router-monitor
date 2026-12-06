@@ -414,3 +414,6 @@
  .selected-history-table th:first-child {width:9rem;min-width:9rem;max-width:9rem;white-space:normal;overflow-wrap:anywhere}
  .selected-history-table td {min-width:12rem;max-width:18rem;white-space:normal;overflow-wrap:anywhere}
 }
+
+/* Filesystem mount labels are short identifiers, not words to fragment. */
+@media (max-width:600px){.ops-filesystem-table .product-compact-table tbody th{overflow-wrap:normal;word-break:normal;white-space:nowrap}}

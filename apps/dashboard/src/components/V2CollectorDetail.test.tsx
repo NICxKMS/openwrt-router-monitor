@@ -15,6 +15,8 @@ it('separates unreachable probes, absent sources and measured zero latency',()=>
  const probes=within(screen.getByRole('table',{name:'Connectivity probes (not proof of internet availability)'}));
  expect(within(probes.getByRole('row',{name:/ipv4/})).getByText('Unreachable')).toBeTruthy();
  expect(within(probes.getByRole('row',{name:/dns/})).getByText('0')).toBeTruthy();
+ expect(within(probes.getByRole('row',{name:/dns/})).getAllByText('Not applicable')).toHaveLength(2);
+ expect(within(within(screen.getByRole('table',{name:'Probe sample quality'})).getByRole('row',{name:/dns/})).getAllByText('Not applicable')).toHaveLength(2);
  expect(within(probes.getByRole('row',{name:/ipv6/})).getAllByText('Not reported')).toHaveLength(4);
 });
 it('renders task and storage tables with explicit missing data',()=>{
@@ -22,6 +24,7 @@ it('renders task and storage tables with explicit missing data',()=>{
  expect(screen.getByRole('row',{name:/dnsmasq/})).toBeTruthy();
  rerender(<V2CollectorDetail stream="filesystem" detail={{storage:{tmp:{total_kb:100,used_kb:10,available_kb:90}},source_uptime_s:10}}/>);
  expect(within(screen.getByRole('row',{name:/overlay/})).getAllByText('Not reported')).toHaveLength(3);
+ expect(screen.getByText('overlay: volume measurements not reported; reason unknown.')).toBeTruthy();
 });
 it('shows a failed attempt without fabricating numeric values',()=>{
  render(<V2CollectorDetail stream="agent_health" detail={{collection_failure:true}}/>);
@@ -90,6 +93,7 @@ it('distinguishes comparable zero task CPU deltas from baseline absence',()=>{
  expect(screen.getByText(/No positive CPU deltas among comparable tasks/)).toBeTruthy();
  rerender(<V2CollectorDetail stream="process_cpu" detail={{...detail,process_cpu_coverage:{...detail.process_cpu_coverage,status:'baseline_unavailable',matched:0}}}/>);
  expect(screen.getByText(/Task CPU baseline unavailable/)).toBeTruthy();
+ expect(screen.getByText(/These counts do not establish how many tasks were active/)).toBeTruthy();
 });
 
 it('shows measured zero and missing values in compact charts without fabricating them',()=>{
@@ -515,4 +519,25 @@ it('retains explicit hardware steering failure and distinguishes absent softirq 
  expect(screen.queryByRole('table',{name:'Cumulative software interrupt counters'})).toBeNull();
  rerender(<V2CollectorDetail stream="hardware" detail={{...base,cpu_softirq:{NET_RX:'0'}}}/>);
  expect(within(screen.getByRole('table',{name:'Cumulative software interrupt counters'})).getByText('0')).toBeTruthy();
+});
+
+it('retains distinct reservation identities and unknown flags without inventing false',()=>{
+ const memory={accounting_kb:{},kernel_kb:{},zones:[],free_blocks:[],swap:{},zram:[],sockets:{},reservations:[
+ {id:'reservation-eec06d8d8fecf8f4',name:'wifi',bytes:16777216,reusable:true},
+ {id:'reservation-763845f08fc200c3',name:'wifi',bytes:16777216,no_map:true}
+ ]};
+ render(<V2CollectorDetail stream="hardware" detail={{hardware:{irq_rows:[]},conntrack_events:null,hardware_uptime_s:10,memory}}/>);
+ const rows=within(screen.getByRole('table',{name:'Device-tree reservations (bytes)'})).getAllByRole('row');
+ expect(rows).toHaveLength(3);
+ expect(rows[1].textContent).toContain('reservation-eec06d8d8fecf8f4');
+ expect(rows[1].textContent).toContain('Unknown');
+ expect(rows[1].textContent).not.toContain('No');
+ expect(rows[2].textContent).toContain('reservation-763845f08fc200c3');
+ expect(rows[2].textContent).toContain('Yes');
+});
+it('preserves source-query-failed link error status independently of WireGuard peers',()=>{
+ render(<V2CollectorDetail stream="routing" detail={{routing_status:{status:'observed',total_interfaces:1,rows:[{interface:'vpn',protocol:'wireguard',up:true,device:'wg0',handshake_status:'observed',peers:3,peers_ever_handshaken:2,peers_never_handshaken:1,peers_recent_handshake:2,youngest_handshake_age_s:1}]},routing_status_uptime_s:1,link_errors:{status:'query_failed'},link_errors_uptime_s:1}}/>);
+ expect(screen.getByText('Link error query failed; counters unavailable.')).toBeTruthy();
+ const row=screen.getByRole('table',{name:'Uplink and tunnel state'}).querySelector('tbody tr')!;
+ expect(row.textContent).toContain('vpn');expect(row.textContent).toContain('3');expect(row.textContent).toContain('1');
 });
