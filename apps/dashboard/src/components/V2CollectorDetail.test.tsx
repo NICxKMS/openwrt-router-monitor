@@ -601,3 +601,43 @@ it('retains positive independent firewall/adblock checks inside an unavailable o
  expect(screen.queryByText(/Service running-state flags were not reported/)).toBeNull();
  expect(screen.getByRole('rowheader',{name:'dnsmasq'})).toBeTruthy();
 });
+
+it('does not turn invalid softnet source rows into zero network activity under unavailable envelope',()=>{
+ const base={source_uptime_s:1,memory_activity:{uptime_s:1,window_s:null,reason:'unavailable_or_timeout' as const},softnet:{uptime_s:1,window_s:null,invalid_rows:3,omitted_rows:0,cores:[],softirq:[]}};
+ expect(validateCollectorDetail('pressure','unavailable',base)).toBe(true);
+ const {rerender}=render(<V2CollectorDetail stream="pressure" detail={base} productMode/>);
+ expect(screen.getByText('Memory activity source unavailable.')).toBeTruthy();
+ expect(screen.getByText(/No valid per-CPU network rows retained; 3 invalid source rows rejected/)).toBeTruthy();
+ expect(screen.getByText(/Missing per-CPU measurements do not establish zero network activity/)).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Per-CPU network processing'})).toBeNull();
+ expect(screen.getByText('Network softirq interval counts not reported.')).toBeTruthy();
+ rerender(<V2CollectorDetail stream="pressure" detail={{...base,softnet:{...base.softnet,invalid_rows:0,omitted_rows:4}}} productMode/>);
+ expect(screen.getByText(/No per-CPU network rows retained; some were omitted from this capture/)).toBeTruthy();
+ rerender(<V2CollectorDetail stream="pressure" detail={{...base,softnet:{...base.softnet,invalid_rows:0,omitted_rows:0}}} productMode/>);
+ expect(screen.getByText(/No per-CPU network rows reported; reason unknown/)).toBeTruthy();
+ const valid={...base,softnet:{uptime_s:1,window_s:10,invalid_rows:3,omitted_rows:1,cores:[{cpu:0,processed_delta:0,dropped_delta:0,time_squeeze_delta:null,received_rps_delta:null,flow_limit_delta:null,backlog:0,input_queue:0,process_queue:0}],softirq:[]}};
+ expect(validateCollectorDetail('pressure','partial',valid)).toBe(true);
+ rerender(<V2CollectorDetail stream="pressure" detail={valid} productMode/>);
+ const table=screen.getByRole('table',{name:'Per-CPU network processing'});
+ expect(table.textContent).toContain('0');
+ expect(screen.queryByText(/No valid per-CPU network rows retained/)).toBeNull();
+ expect(screen.getByText(/3 invalid and 1 omitted rows/)).toBeTruthy();
+});
+
+it('preserves invalid source counts and distinguishes no measured memory gauges from zero under unavailable pressure envelope',()=>{
+ // From native core-wire compiled fixture: readable /proc/net/softnet_stat
+ // with malformed-only rows (1 invalid, 0 measured), and memory gauges null.
+ const detail={source_uptime_s:20,memory_activity:{uptime_s:20,window_s:null,vm:[],psi:[],zram:[],slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:null,free_kb:null}},softnet:{uptime_s:20,window_s:null,cores:[],invalid_rows:1,omitted_rows:0,softirq:[]}};
+ expect(validateCollectorDetail('pressure','unavailable',detail)).toBe(true);
+ const {rerender}=render(<V2CollectorDetail stream="pressure" detail={detail} productMode/>);
+ expect(screen.getByText(/No valid per-CPU network rows retained; 1 invalid source row rejected/)).toBeTruthy();
+ expect(screen.getByText(/Memory pressure and swap gauges not reported; reason unknown/)).toBeTruthy();
+ expect(screen.queryByRole('table',{name:'Per-CPU network processing'})).toBeNull();
+ expect(screen.queryByRole('table',{name:'Memory pressure and swap (KiB)'})).toBeNull();
+ const knownZero={...detail,memory_activity:{...detail.memory_activity,slab:{...detail.memory_activity.slab,total_kb:0},swap:{...detail.memory_activity.swap,total_kb:0}}};
+ expect(validateCollectorDetail('pressure','partial',knownZero)).toBe(true);
+ rerender(<V2CollectorDetail stream="pressure" detail={knownZero} productMode/>);
+ const table=screen.getByRole('table',{name:'Memory pressure and swap (KiB)'});
+ expect(table.textContent).toContain('0');
+ expect(screen.queryByText(/Memory pressure and swap gauges not reported/)).toBeNull();
+});
