@@ -57,6 +57,19 @@ static void cpu(void){
     assert(!PARSE(nv_cpu_parse,bad_aggregate,20000,&now));
     const char orphan[]="cpu0 1 2 3 4 5 6 7 8 9 10\n";
     assert(!PARSE(nv_cpu_parse,orphan,20000,&now));
+    // After a corrupted sample, a single later complete source still lacks
+    // a trustworthy total interval; the following complete interval recovers.
+    const char damaged[]="cpu 20 0 0 20 0 0 0 0 0 0\ncpu0 10 0 0 10 0 0 0 0 0 0\ncpu1 broken 0 0 10 0 0 0 0 0 0\n";
+    const char repaired[]="cpu 40 0 0 40 0 0 0 0 0 0\ncpu0 20 0 0 20 0 0 0 0 0 0\ncpu1 20 0 0 20 0 0 0 0 0 0\n";
+    const char recovered[]="cpu 50 0 0 50 0 0 0 0 0 0\ncpu0 25 0 0 25 0 0 0 0 0 0\ncpu1 25 0 0 25 0 0 0 0 0 0\n";
+    struct nv_cpu_snapshot first,second,third;
+    assert(PARSE(nv_cpu_parse,damaged,20000,&first)&&first.incomplete);
+    assert(PARSE(nv_cpu_parse,repaired,30000,&second)&&!second.incomplete);
+    assert(PARSE(nv_cpu_parse,recovered,40000,&third)&&!third.incomplete);
+    assert(nv_cpu_measure(&first,&second,&m)&&m.interval_valid&&!m.aggregate.valid);
+    assert(m.reported_cores==2&&m.cores[0].value.valid&&!m.cores[1].value.valid);
+    assert(nv_cpu_measure(&second,&third,&m)&&m.aggregate.valid&&fabs(m.aggregate.busy-50.0)<1e-10);
+
 }
 static void memory(void){
     const char good[]="MemTotal: 444272 kB\nMemAvailable: 144192 kB\nMemFree: 0 kB\nSlab: 46240 kB\nHugePages_Total: 0\n";
