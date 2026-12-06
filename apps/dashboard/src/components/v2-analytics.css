@@ -204,3 +204,18 @@
 .analytics-period-partial>div{display:grid;grid-template-columns:minmax(70px,auto) minmax(0,1fr);gap:8px;align-items:center}
 .analytics-period-partial .monitor-period-track{grid-column:auto}
 .analytics-axis-measure{position:absolute;visibility:hidden;pointer-events:none;overflow:hidden}
+
+/* History has two heterogeneous fields, not a large numeric matrix.
+   On phones keep every row's time and value visible without lateral panning.
+   Explicit table/row/cell roles accompany the responsive display change. */
+@media(max-width:600px){
+ .analytics-history-records table{min-width:0;width:100%;display:block}
+ .analytics-history-records caption{display:block;text-align:start;white-space:normal}
+ .analytics-history-records thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .analytics-history-records tbody{display:block}
+ .analytics-history-records tbody tr{display:grid;grid-template-columns:minmax(0,1fr);border-block-start:1px solid var(--border);padding:8px 10px;gap:4px}
+ .analytics-history-records tbody td{display:block;min-width:0;padding:0;border:0;overflow-wrap:normal}
+ .analytics-history-records tbody td:first-child{min-width:0;font-size:.875rem;color:var(--muted)}
+ .analytics-history-records .analytics-exact-token{display:inline-block;max-width:100%;overflow-x:auto;vertical-align:bottom}
+ .analytics-history-actions .analytics-toolbar{gap:6px}
+}
