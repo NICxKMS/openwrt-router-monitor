@@ -295,7 +295,7 @@
 .product-count-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-block:8px}
 .product-count{display:grid;gap:5px;justify-items:start;text-align:start;border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg);color:var(--text);font:inherit;min-width:0;cursor:pointer}
 .product-count[aria-pressed=true]{border-color:var(--accent);background:var(--accent-bg)}
-.product-count span{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.product-count span{font-size:.875rem;color:var(--muted);overflow-wrap:anywhere}
 .product-count strong{font-size:24px;font-variant-numeric:tabular-nums;line-height:1.2}
 .product-incident,.product-diagnostic-record{gap:10px;margin-top:8px;padding:14px;border:1px solid var(--border);border-radius:8px}
 .product-incident[data-state=open]{border-inline-start:3px solid var(--amber)}
@@ -314,7 +314,7 @@
 @media(max-width:600px){
  .product-count{padding:9px 7px}
  .product-count strong{font-size:22px}
- .product-count span{font-size:11px}
+
  .product-incident,.product-diagnostic-record{padding:12px}
  .product-incident-actions .button{min-height:44px}
 }
@@ -328,8 +328,7 @@
 .product-notification-grid dd{text-align:right;font-weight:650;font-variant-numeric:tabular-nums}
 @media(max-width:600px){.product-daily-row{min-height:44px}.product-daily-values{max-width:100px}.product-quota .product-incident-head{flex-wrap:wrap}}
 .product-report-overview{display:grid;gap:10px}
-.product-report-counts{grid-template-columns:repeat(4,minmax(0,1fr))}
-.product-report-counts .product-count{cursor:default}
+.product-report-counts{grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr))}
 .product-device-identity{display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:8px}
 .product-device-identity>div{display:grid;gap:5px;min-width:0}
 .product-device-identity code{overflow-wrap:anywhere}
@@ -342,7 +341,7 @@
 .product-log-meta [data-severity="4"]{color:var(--amber)}
 .product-log-entry .button{align-self:start;justify-self:start}
 @media(max-width:600px){
- .product-report-counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+
  .product-device-identity{align-items:flex-start;flex-direction:column}
  .product-log-table table{width:100%;min-width:0}
  .product-log-table th:first-child,.product-log-table td:first-child{width:32%;white-space:normal}
@@ -353,9 +352,6 @@
 .product-usage-leading{display:grid;gap:9px;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:9px}
 .product-usage-leading .billing-total{margin:0}
 .product-usage-leading .billing-total>strong{line-height:1.1}
-.product-usage-filters{display:grid;gap:8px;border-block-start:1px solid var(--border);padding-top:10px}
-.product-usage-filters .monitor-filter-grid{margin:0}
-.product-usage-filters>.button{justify-self:start}
 .product-scope-help summary{min-height:32px}
 .product-day-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .product-day-heading label{min-width:min(100%,170px);flex:0 1 220px}
@@ -363,7 +359,6 @@
 .product-daily-exact{max-height:26rem;overflow:auto!important;border:1px solid var(--border);border-radius:6px}
 .product-daily-exact thead th{position:sticky;top:0;background:var(--surface-2);z-index:1}
 @media(max-width:800px){
- .monitor-shell[data-product="true"] .product-usage-filters .monitor-filter-grid{grid-template-columns:minmax(0,1fr)}
  .product-usage-leading{padding:10px}
  .product-usage-leading .billing-total strong{font-size:32px}
  .product-billing-card>.card-heading{margin-bottom:0}
@@ -395,10 +390,4 @@
  .product-log-search-table td{min-width:0;white-space:normal;overflow-wrap:anywhere;padding:6px;border:0}
  .product-log-search-table .product-log-time,.product-log-search-table .product-log-message{grid-column:1/-1}
  .product-log-search-table .product-log-time{font-size:12px;color:var(--muted)}
-}
-.product-vital:nth-child(odd) {
-  border-inline-end: 1px solid var(--border);
-}
-.product-vital:nth-last-child(-n+2) {
-  border-block-end: 0;
 }
