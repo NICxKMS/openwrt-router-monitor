@@ -199,3 +199,7 @@
 .analytics-record-inspector{min-width:0;max-width:100%}
 .analytics-record-inspector>.analytics-heading{align-items:center}
 .analytics-record-inspector>.analytics-heading h3:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.analytics-period-partial{grid-column:1/-1;display:grid;gap:6px}
+.analytics-period-partial>p{margin:0}
+.analytics-period-partial>div{display:grid;grid-template-columns:minmax(70px,auto) minmax(0,1fr);gap:8px;align-items:center}
+.analytics-period-partial .monitor-period-track{grid-column:auto}

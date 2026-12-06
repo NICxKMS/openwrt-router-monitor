@@ -29,7 +29,7 @@ it('only selects up to two valid reported identities',()=>{
  expect(screen.getByRole('button',{name:'Open selected history'})).toHaveProperty('disabled',true);
  fireEvent.click(screen.getByLabelText('dnsmasq'));fireEvent.click(screen.getByLabelText('network'));
  expect(screen.getByLabelText('firewall')).toHaveProperty('disabled',true);
- fireEvent.click(screen.getByRole('button',{name:'Open selected history'}));
+ fireEvent.click(screen.getByRole('button',{name:/Inspect selected history|Compare selected history/}));
  expect(open).toHaveBeenCalledExactlyOnceWith(selection);
  expect(rpc).not.toHaveBeenCalled();
 });

@@ -89,18 +89,19 @@ function CoverageBrief({value,compact=false}:{value:Totals;compact?:boolean}){
 }
 function PeriodComparison({current,previous,currentDates,previousDates}:{current:Totals;previous:Totals;currentDates:string;previousDates:string}){
  const values=[{name:'Selected period',dates:currentDates,usage:current,total:combined(current.rx_bytes_exact,current.tx_bytes_exact)},{name:'Previous period',dates:previousDates,usage:previous,total:combined(previous.rx_bytes_exact,previous.tx_bytes_exact)}];
- const max=values.reduce((m,v)=>v.total!==null&&BigInt(v.total)>m?BigInt(v.total):m,0n);
+ const max=values.reduce((m,v)=>{const amounts=v.total!==null?[v.total]:[v.usage.rx_bytes_exact,v.usage.tx_bytes_exact];return amounts.reduce<bigint>((largest,n)=>n!==null&&BigInt(n)>largest?BigInt(n):largest,m);},0n);
  return <section className="monitor-period-comparison analytics-period" aria-label="Reported usage comparison">
   <div className="analytics-heading"><h3>Compare periods</h3><span className="analytics-count">Recorded bytes only · common maximum {max>0n?displayUsage(String(max)):'0 B'}</span></div>
   <div className="analytics-legend analytics-direction-legend"><span data-direction="rx">Download</span><span data-direction="tx">Upload</span><span className="analytics-zero-key">Zero total</span><span className="analytics-missing-key">Unknown total</span></div>
   {values.map(v=>{
    const widths=periodWidths(v.usage.rx_bytes_exact,v.usage.tx_bytes_exact,max);
-   const belowScale=widths?.some((width,i)=>width===0&&BigInt((i===0?v.usage.rx_bytes_exact:v.usage.tx_bytes_exact)!)>0n);
-   return <div key={v.name} className="monitor-period-row"><span>{v.name}</span><strong>{displayUsage(v.total)}</strong><span className="small muted analytics-period-detail">{v.dates} (end exclusive)</span><div aria-hidden="true" className="monitor-period-track" data-missing={v.total===null||undefined} data-zero={v.total==='0'||undefined}>{widths?.map((width,i)=><span key={i} data-direction={i===0?'rx':'tx'} style={{width:width+'%'}}/>)}</div>
+   const directionValues=[v.usage.rx_bytes_exact,v.usage.tx_bytes_exact];
+   const belowScale=directionValues.some(value=>value!==null&&BigInt(value)>0n&&max>0n&&BigInt(value)*10000n/max===0n);
+   return <div key={v.name} className="monitor-period-row"><span>{v.name}</span><strong>{displayUsage(v.total)}</strong><span className="small muted analytics-period-detail">{v.dates} (end exclusive)</span>{v.total===null?<div className="analytics-period-partial"><p className="small muted">Combined total not reported; independent known directions on the same byte scale.</p>{directionValues.map((value,i)=><div key={i}><span>{i===0?'Download':'Upload'}</span><div aria-hidden="true" className="monitor-period-track" data-missing={value===null||undefined} data-zero={value==='0'||undefined}>{value!==null&&<span data-direction={i===0?'rx':'tx'} style={{width:(max>0n?Number(BigInt(value)*10000n/max)/100:0)+'%'}}/>}</div></div>)}</div>:<div aria-hidden="true" className="monitor-period-track" data-zero={v.total==='0'||undefined}>{widths?.map((width,i)=><span key={i} data-direction={i===0?'rx':'tx'} style={{width:width+'%'}}/>)}</div>}
    <div className="analytics-period-detail"><span>Download {displayUsage(v.usage.rx_bytes_exact)}</span><span>Upload {displayUsage(v.usage.tx_bytes_exact)}</span>{belowScale&&<span>Nonzero direction below bar scale</span>}</div>
    <CoverageBrief value={v.usage} compact/></div>;
   })}
-  <p className="small muted">Common byte scale, with direction shown only when both directions are known. Periods may have different elapsed times and missing coverage; this is not a like-for-like growth estimate.</p>
+  <p className="small muted">Common absolute byte scale. Stacked bars require both directions; otherwise known directions are shown separately. Periods may have different elapsed times and missing coverage; this is not a like-for-like growth estimate.</p>
  </section>;
 }
 function initialMode(device:string):Mode{
