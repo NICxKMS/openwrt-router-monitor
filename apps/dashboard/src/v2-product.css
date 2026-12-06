@@ -353,9 +353,6 @@
 .product-usage-leading{display:grid;gap:9px;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:9px}
 .product-usage-leading .billing-total{margin:0}
 .product-usage-leading .billing-total>strong{line-height:1.1}
-.product-usage-filters{display:grid;gap:8px;border-block-start:1px solid var(--border);padding-top:10px}
-.product-usage-filters .monitor-filter-grid{margin:0}
-.product-usage-filters>.button{justify-self:start}
 .product-scope-help summary{min-height:32px}
 .product-day-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .product-day-heading label{min-width:min(100%,170px);flex:0 1 220px}
@@ -363,7 +360,6 @@
 .product-daily-exact{max-height:26rem;overflow:auto!important;border:1px solid var(--border);border-radius:6px}
 .product-daily-exact thead th{position:sticky;top:0;background:var(--surface-2);z-index:1}
 @media(max-width:800px){
- .monitor-shell[data-product="true"] .product-usage-filters .monitor-filter-grid{grid-template-columns:minmax(0,1fr)}
  .product-usage-leading{padding:10px}
  .product-usage-leading .billing-total strong{font-size:32px}
  .product-billing-card>.card-heading{margin-bottom:0}
