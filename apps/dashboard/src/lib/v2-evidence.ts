@@ -13,7 +13,7 @@ export function healthEvidence(o:Overview,current:boolean){
  // An inferred/estimated effective time does not establish confirmed current
  // timing even when the reported probe result and its measured zero are valid.
  const fresh=current&&state.quality==='Valid'&&state.freshness==='within reported publication window'&&state.policy==='enabled'&&state.observation?.clock_quality===2;
- const estimated=state.observation?.clock_quality===1&&state.quality==='Valid'&&state.policy==='enabled';
+ const estimated=current&&state.freshness==='within reported publication window'&&state.observation?.clock_quality===1&&state.quality==='Valid'&&state.policy==='enabled';
  const receipt=receiptFreshness(o);
  const maintenance=o.maintenance.status;
  return {

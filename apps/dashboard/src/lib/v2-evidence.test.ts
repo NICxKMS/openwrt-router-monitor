@@ -32,6 +32,12 @@ describe('product evidence states',()=>{
   probe.clock_quality=1;
   expect(healthEvidence(o,true).internet).toMatchObject({tone:'neutral',fresh:false,latency:0,text:'IPv4 probe reached target'});
   expect(healthEvidence(o,true).internet.reason).toMatch(/estimated observation time.*current timing unconfirmed/i);
+  probe.effective_at='2026-12-03T23:55:00Z';
+  const stale=healthEvidence(o,true).internet;
+  expect(stale).toMatchObject({tone:'neutral',fresh:false});
+  expect(stale.reason).toContain('stale');
+  expect(stale.reason).not.toContain('estimated observation time');
+  probe.effective_at=at;
   probe.clock_quality=0;
   expect(healthEvidence(o,true).internet).toMatchObject({tone:'neutral',fresh:false});
   probe.clock_quality=2;
