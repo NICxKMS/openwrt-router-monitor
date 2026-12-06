@@ -230,3 +230,9 @@
 @media(max-width:600px){.analytics-track-records>summary{min-height:44px}}
 
 .analytics-period-stepper .analytics-return-current{font-size:.85rem;justify-self:start;grid-column:1/-1;width:auto}
+
+/* Show the inspected date/bucket in the exact table without scrolling it
+   automatically or changing the local selection or query scope. */
+.analytics-daily .product-daily-exact tr[data-inspected=true],
+.analytics-track-records tr[data-inspected=true]{outline:2px solid var(--accent);outline-offset:-2px}
+.analytics-inspected-label{display:block;font-size:.75rem;font-weight:600;color:var(--text);margin-top:2px}

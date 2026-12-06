@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {axisTicks,plotScale,measureTicks} from './V2PlotFrame';
+import {axisTicks,plotScale,measureTicks,plotUnitLabel} from './V2PlotFrame';
 it('keeps distinct labels at large narrow ranges and at small fractional values',()=>{
  for(const [lo,hi] of [[999999,1000001],[0,.000001],[1e18,1e18+1024],[-52.02,-52]]){
   const ticks=axisTicks(lo,hi);
@@ -35,4 +35,11 @@ it('uses readable continuous reference ticks and preserves signed domains',()=>{
  expect(ticks.every(t=>t.value>=-71&&t.value<=-49)).toBe(true);
  expect(ticks.map(t=>t.value)).toEqual([-70,-60,-50]);
  expect(measureTicks(0,100).ticks.map(t=>t.value)).toEqual([0,25,50,75,100]);
+});
+
+it('labels adaptive byte axes with a single unit and retains the measured direction',()=>{
+ expect(plotUnitLabel(true,'MB','B')).toBe('MB');
+ expect(plotUnitLabel(true,'EB','upload bytes')).toBe('Upload (EB)');
+ expect(plotUnitLabel(true,'B','download bytes')).toBe('Download (B)');
+ expect(plotUnitLabel(false,'','ms')).toBe('ms');
 });

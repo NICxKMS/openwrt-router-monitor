@@ -55,6 +55,13 @@ export function plotScale(xMin:number,xMax:number,yMin:number,yMax:number,width=
 type Scale=ReturnType<typeof plotScale>;
 /** Responsive geometry is measured in CSS pixels, keeping labels legible and
  * marks aligned at every width. Caller supplies observations, never interpolation. */
+export function plotUnitLabel(byteAxis:boolean,scaledUnit:string,unit:string){
+ if(!byteAxis)return unit;
+ if(unit==='B')return scaledUnit;
+ if(unit==='download bytes')return 'Download ('+scaledUnit+')';
+ if(unit==='upload bytes')return 'Upload ('+scaledUnit+')';
+ return scaledUnit+' · '+unit;
+}
 export default function V2PlotFrame({label,summaryId,xMin,xMax,yMin,yMax,xLabel,yUnit,compact=false,aligned=false,integer=false,byteAxis=false,hideTimeAxis=false,rulerOnly=false,children}:{label:string;summaryId?:string;xMin:number;xMax:number;yMin:number;yMax:number;xLabel:(v:number)=>string;yUnit:string;compact?:boolean;aligned?:boolean;integer?:boolean;byteAxis?:boolean;hideTimeAxis?:boolean;rulerOnly?:boolean;children:(scale:Scale)=>ReactNode}){
  const frame=useRef<HTMLDivElement>(null),probe=useRef<SVGSVGElement>(null),[width,setWidth]=useState(plotWidth),[measuredLabels,setMeasuredLabels]=useState<Record<string,number>>({});
  useLayoutEffect(()=>{
@@ -73,7 +80,7 @@ export default function V2PlotFrame({label,summaryId,xMin,xMax,yMin,yMax,xLabel,
  let xLabels=xTicks.map(xLabel);
  if(new Set(xLabels).size!==xLabels.length&&xMax>100000000000)xLabels=xTicks.map(v=>new Date(v).toISOString().slice(11,23)+'Z');
  if(new Set(xLabels).size!==xLabels.length)xLabels=xTicks.map(v=>xMax>100000000000?new Date(v).toISOString().replace('T',' '):String(v));
- const unitLabel=byteAxis?axis.unit+" · "+yUnit:yUnit;
+ const unitLabel=plotUnitLabel(byteAxis,axis.unit,yUnit);
  const candidates=[...new Set([...yTicks.map(t=>t.label),...xLabels,unitLabel])];
  const measureKey=JSON.stringify(candidates);
  useLayoutEffect(()=>{
