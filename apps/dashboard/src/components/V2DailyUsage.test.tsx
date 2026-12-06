@@ -54,6 +54,8 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  expect(ownerApi).toHaveBeenCalledTimes(4);
  expect(screen.getByRole('region',{name:'Today recorded usage'}).textContent).toContain('Not reported');
  const chart=screen.getByRole('figure');
+ expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(30);
+ fireEvent.click(screen.getByRole('button',{name:'Show last seven days'}));
  expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(7);
  fireEvent.click(screen.getByRole('button',{name:'Show all 30 days'}));
  expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(30);
@@ -61,6 +63,8 @@ it('shows exact daily counts, explicit gaps, coverage and bounded export without
  expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(7);
  fireEvent.change(screen.getByLabelText('Selected calendar day'),{target:{value:monthQuery.get('from')}});
  expect(screen.getByRole('region',{name:'Selected daily usage'}).textContent).toContain('≈18.45 EB');
+ fireEvent.click(screen.getByRole('button',{name:'Reveal selected day'}));
+ expect(chart.querySelectorAll('.product-daily-row')).toHaveLength(30);
  expect(ownerApi).toHaveBeenCalledTimes(4);
 });
 
