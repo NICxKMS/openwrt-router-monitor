@@ -90,9 +90,10 @@ function CoverageBrief({value,compact=false}:{value:Totals;compact?:boolean}){
 }
 function PeriodComparison({current,previous,currentDates,previousDates}:{current:Totals;previous:Totals;currentDates:string;previousDates:string}){
  const values=[{name:'Selected period',dates:currentDates,usage:current,total:combined(current.rx_bytes_exact,current.tx_bytes_exact)},{name:'Previous period',dates:previousDates,usage:previous,total:combined(previous.rx_bytes_exact,previous.tx_bytes_exact)}];
+ const hasReported=values.some(v=>v.usage.rx_bytes_exact!==null||v.usage.tx_bytes_exact!==null);
  const max=values.reduce((m,v)=>{const amounts=v.total!==null?[v.total]:[v.usage.rx_bytes_exact,v.usage.tx_bytes_exact];return amounts.reduce<bigint>((largest,n)=>n!==null&&BigInt(n)>largest?BigInt(n):largest,m);},0n);
  return <section className="monitor-period-comparison analytics-period" aria-label="Reported usage comparison">
-  <div className="analytics-heading"><h3>Compare periods</h3><span className="analytics-count">Recorded bytes only · common maximum {max>0n?displayUsage(String(max)):'0 B'}</span></div>
+  <div className="analytics-heading"><h3>Compare periods</h3><span className="analytics-count">{hasReported?'Recorded bytes only · common maximum '+displayUsage(String(max)):'No attributed measurements in either period'}</span></div>
   <div className="analytics-legend analytics-direction-legend"><span data-direction="rx">Download</span><span data-direction="tx">Upload</span><span className="analytics-zero-key">Zero total</span><span className="analytics-missing-key">Unknown total</span></div>
   {values.map(v=>{
    const widths=periodWidths(v.usage.rx_bytes_exact,v.usage.tx_bytes_exact,max);

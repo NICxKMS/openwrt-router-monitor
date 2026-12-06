@@ -429,3 +429,15 @@ it('explains the parent calendar reset before changing a daily-first period',asy
  expect(last.get('to')).toBe('2026-11-01');
  expect(last.get('scope')).toBe('combined');
 });
+
+it('does not label an all-missing period comparison with a measured zero maximum',async()=>{
+ const empty={...usage,rx_bytes_exact:null,tx_bytes_exact:null,rx_possible_additional:null};
+ vi.mocked(ownerApi).mockResolvedValue({...summary('calendar_month'),current:empty,previous:empty});
+ render(<V2MonthlyUsage deviceId={device} refreshBucket={0}/>);
+ const comparison=await screen.findByRole('region',{name:'Reported usage comparison'});
+ expect(within(comparison).getByText('No attributed measurements in either period')).toBeTruthy();
+ expect(comparison.textContent).not.toContain('common maximum 0 B');
+ expect(comparison.querySelectorAll('[data-missing=true]')).toHaveLength(4);
+ expect(comparison.querySelectorAll('[data-zero=true]')).toHaveLength(0);
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});

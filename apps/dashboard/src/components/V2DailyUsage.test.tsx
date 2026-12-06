@@ -156,3 +156,20 @@ it.each([
  expect(today.textContent).toContain(missing+' not reported; combined total unavailable.');
  expect(ownerApi).toHaveBeenCalledTimes(1);
 });
+
+it('explains that neither direction has attributed measurements on an unobserved today',async()=>{
+ vi.mocked(ownerApi).mockImplementation(async(path)=>{
+  const p=new URLSearchParams(path.split('?')[1]),from=p.get('from')!,to=p.get('to')!;
+  const rows=Array.from({length:(Date.parse(to)-Date.parse(from))/86400000},(_,i)=>{
+   const start=new Date(Date.parse(from)+i*86400000).toISOString(),end=new Date(Date.parse(start)+86400000).toISOString();
+   return {day:start.slice(0,10),start_at:start,end_at:end,totals:{rx_bytes_exact:null,tx_bytes_exact:null,rx_possible_additional:null,tx_possible_additional:null,wall_coverage:{elapsed_ms:'86400000',rx_observed_wall_ms:'0',tx_observed_wall_ms:'0',rx_unconfirmed_ms:'86400000',tx_unconfirmed_ms:'86400000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}}};
+  });
+  return {device_id:device,scope:'combined',timezone:'UTC',from,to,computed_at:new Date().toISOString(),rows};
+ });
+ render(<V2DailyUsage device={device} scope="combined" zone="UTC"/>);
+ const today=await screen.findByRole('region',{name:'Today recorded usage'});
+ expect(today.querySelector('strong')?.textContent).toBe('Not reported');
+ expect(today.textContent).toContain('Neither direction has exactly attributed bytes. Combined total unavailable.');
+ expect(today.textContent).not.toContain('Recorded download + upload only');
+ expect(ownerApi).toHaveBeenCalledTimes(1);
+});
