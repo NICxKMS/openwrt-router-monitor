@@ -239,7 +239,7 @@
       },
       "label": "memory source partial native-C source",
       "replay_equal": true,
-      "source_sha256": "source-ledger-see-ui03/memory-partial/witness.json"
+      "source_sha256": "f1c144e2a06f7158cb1de966bbe53f2f0a659030ab352f9856c916bdd6698c87"
     },
     "ui03/positive-optional/positive-optional-witness.json#0": {
       "item": {
@@ -1019,5 +1019,11 @@
       "source_sha256": "11356cf1cd8f695299618caefbf1abcd7b96f8cf233b7c1727327caf0fba0dbe"
     }
   },
-  "scope": "Privacy-reduced exact field-value and status projections from original native-C TEST witness fixtures, not actual physical user router or hosted source"
+  "scope": "Privacy-reduced exact field-value and status projections from original native-C TEST witness fixtures, not actual physical user router or hosted source",
+  "source_provenance_notes": {
+    "source_kind": "local native C wire to actual local Worker/PGlite owner originally captured fixtures; NOT installed physical router or hosted Beta",
+    "source_sha256": "Individual-case SHA256 for independent witnesses; memory-partial uses aggregate two-source batch SHA256",
+    "wifi_client_id": "For wifi/wifi-witness.json#8 the 24 pseudonymous source client_id tokens are replaced by distinct test-only local tokens. All 24 source numeric/availability/state leaves remain source exact; identity mapping intentionally NOT preserved.",
+    "schema": "Original statuses, widths, units, nulls and positive 0 values are unchanged."
+  }
 }

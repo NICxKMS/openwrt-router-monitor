@@ -7,7 +7,7 @@ import {V2CollectorDetail} from './V2CollectorDetail';
 // Deterministic privacy-reduced projections of original test-native C→SQL wire witness rows.
 // SHA256s and source labels are embedded per case; no personal router or live client payload is used.
 const fixtures=sourceCases.collector as unknown as Record<string,{label:string;source_sha256:string;replay_equal:boolean;item:{stream:string;status:string;detail:unknown}}>;
-function original(rel:string,index:number){const c=fixtures[rel+'#'+index];expect(c).toBeDefined();expect(c.replay_equal).toBe(true);return {...c,sha:c.source_sha256};}
+function original(rel:string,index:number){const c=fixtures[rel+'#'+index];expect(c).toBeDefined();expect(c.replay_equal).toBe(true);expect(c.source_sha256).toMatch(/^[a-f0-9]{64}$/);return {...c,sha:c.source_sha256};}
 afterEach(cleanup);
 
 it('connectivity: retains native-source measured DNS 3ms, IPv6 loss 100%, and received 0 (not missing)',()=>{
