@@ -236,3 +236,10 @@
 .analytics-daily .product-daily-exact tr[data-inspected=true],
 .analytics-track-records tr[data-inspected=true]{outline:2px solid var(--accent);outline-offset:-2px}
 .analytics-inspected-label{display:block;font-size:.75rem;font-weight:600;color:var(--text);margin-top:2px}
+
+/* Native select values can ellipsize at narrow widths. Preserve the full
+   selected measure as wrapped text even before a numeric plot is available. */
+.analytics-selected-measure{display:none}
+@media(max-width:600px){
+ .analytics-selected-measure{display:block;margin:0;overflow-wrap:break-word}
+}

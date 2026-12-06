@@ -294,6 +294,7 @@ export default function V2History({id,events=false,refreshBucket=0,manualRefresh
     {stream==='cpu'&&tier!=='raw'&&<option value="weighted">Interval-weighted CPU</option>}
    </select></label>}
   </div>
+  {!events&&tier!=='raw'&&richMetrics[stream]&&<p className="small muted analytics-selected-measure">Selected measure: {richMetrics[stream][chartMetric==='secondary'?'secondary':'primary'].label} ({richMetrics[stream][chartMetric==='secondary'?'secondary':'primary'].unit})</p>}
   {!events&&richMetrics[stream]&&<p className="small muted">{richMetrics[stream].description} Raw details remain available on demand. Summaries begin when aggregation was enabled. Counts describe accepted observations, not scheduled slots.</p>}
   {!events&&!chartStreams.has(stream)&&<p className="small muted">This collector retains full observations only; older summaries are not yet available for this family.</p>}
   <div className="analytics-history-context"><label>History period <select aria-label="History period" value={rangeMode} onChange={e=>chooseRange(e.target.value)}>

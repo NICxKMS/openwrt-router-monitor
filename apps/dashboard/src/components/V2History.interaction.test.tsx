@@ -91,9 +91,16 @@ it('plots reported zero channel occupancy without negative ticks and does not in
  const ticks=[...plot.querySelectorAll('g > text.monitor-axis-label')].map(e=>Number(e.textContent));
  expect(ticks).toContain(0);expect(ticks.every(v=>v>=0)).toBe(true);
  expect(within(screen.getByRole('region',{name:'Selected chart observation'})).getByText('0 %')).toBeTruthy();
+ expect(screen.getByText('Selected measure: Highest reported channel busy interval (%)')).toBeTruthy();
+ fireEvent.change(screen.getByLabelText('Chart metric'),{target:{value:'primary'}});
+ expect(screen.getByText('Selected measure: Weakest reported radio mean signal (dBm)')).toBeTruthy();
+ expect(screen.getByRole('img',{name:/Historical Weakest reported radio mean signal/})).toBeTruthy();
+ expect(rpc).toHaveBeenCalledTimes(1);
+
  view.unmount();
  rpc.mockImplementation(()=>({abortSignal:()=>Promise.resolve({data:{...base,rows:[{...at,mean:-70,secondary_mean:null}]},error:null})}));
  render(<V2History id="fixture-device" initial={request}/>);
  await screen.findByText(/no numeric observations for this measure/);
+ expect(screen.getByText('Selected measure: Highest reported channel busy interval (%)')).toBeTruthy();
  expect(screen.queryByRole('img',{name:/Historical Highest reported channel busy interval/})).toBeNull();
 });
