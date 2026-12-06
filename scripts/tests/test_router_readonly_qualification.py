@@ -4,6 +4,8 @@ import io
 import json
 from contextlib import redirect_stdout
 from pathlib import Path
+import tempfile
+import time
 import subprocess
 import sys
 import unittest
@@ -181,13 +183,43 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
 
     def test_ssh_oversized_or_binary_source_is_not_echoed(self):
-        for payload, expected in ((b"a"*(mod.MAX_REPLY+1), "source_read_failed"),
-                                  (b"good\xffinvalid", "invalid_utf8_source")):
-            with self.subTest(size=len(payload)):
-                response = subprocess.CompletedProcess([], 0, payload, b"Private SSH STDERR")
-                with patch.object(mod.subprocess, "run", return_value=response):
-                    with self.assertRaisesRegex(mod.EvidenceMissing, expected):
-                        mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name"))
+        code="import sys;sys.stdout.buffer.write(b'X'*1000000);sys.stdout.flush()"
+        start=time.monotonic()
+        with self.assertRaisesRegex(mod.EvidenceMissing,"source_too_large"):
+            mod.bounded_exec([sys.executable,"-c",code],limit=32,timeout=3)
+        self.assertLess(time.monotonic()-start,3)
+        with patch.object(mod,"bounded_exec",return_value=b"good\xffinvalid"):
+            with self.assertRaisesRegex(mod.EvidenceMissing,"invalid_utf8_source"):
+                mod.read("192.168.1.1",("cat","/tmp/sysinfo/board_name"))
+
+    def test_readonly_ssh_config_no_proxy_inheritance(self):
+        # The -G mode prints effective configuration and NEVER connects.
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"config"
+            path.write_text("Host 192.168.1.1\n  ProxyJump bastion.example.invalid\n"
+                            "  LocalCommand printf SHOULD_NEVER_RUN\n")
+            inherited=subprocess.run(["ssh","-G","-F",str(path),"root@192.168.1.1"],
+                                     capture_output=True,text=True,timeout=4,check=True)
+            self.assertIn("proxyjump bastion.example.invalid",inherited.stdout.lower())
+            isolated=subprocess.run(["ssh","-G","-F","/dev/null", "-o","ProxyJump=none",
+                                     "-o","ProxyCommand=none", "-o","PermitLocalCommand=no",
+                                     "root@192.168.1.1"],capture_output=True,text=True,
+                                     timeout=4,check=True)
+            self.assertNotIn("bastion.example.invalid",isolated.stdout)
+            self.assertFalse(any(line.startswith(("proxyjump ","proxycommand "))
+                                 for line in isolated.stdout.lower().splitlines()))
+            self.assertIn("permitlocalcommand no",isolated.stdout.lower())
+
+    def test_bounded_ssh_local_process_stderr_hidden_and_timeout(self):
+        clean=mod.bounded_exec([sys.executable,"-c",
+            "import sys;sys.stderr.write('PRIVATE SECRET\\n');print('safe')"], limit=32, timeout=2)
+        self.assertEqual(clean,b"safe\n")
+        with self.assertRaisesRegex(mod.EvidenceMissing,"source_read_failed"):
+            mod.bounded_exec([sys.executable,"-c","raise SystemExit(7)"],limit=8,timeout=2)
+        start=time.monotonic()
+        with self.assertRaisesRegex(mod.EvidenceMissing,"ssh_timeout"):
+            mod.bounded_exec([sys.executable,"-c","import time;time.sleep(5)"],limit=8,timeout=0.05)
+        self.assertLess(time.monotonic()-start,2)
 
     def test_trust_source_duplicate_key_hashes_are_deduplicated(self):
         fingerprint = "f"*64
@@ -290,29 +322,20 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(json.loads(text)["release_gate"], "BLOCKED")
 
     def test_ssh_uses_pinned_host_keys_no_password_no_network_actions(self):
-        def fake_run(command, *, capture_output, timeout, check):
-            self.assertIn("StrictHostKeyChecking=yes", command)
-            self.assertIn("PasswordAuthentication=no", command)
-            self.assertIn("ClearAllForwardings=yes", command)
-            self.assertIn("BatchMode=yes", command)
-            self.assertIn("UpdateHostKeys=no", command)
-            self.assertIn("root@192.168.1.1", command)
-            self.assertNotIn("192.168.1.1", command[-1])
-            self.assertNotIn("apk add", command[-1])
-            self.assertNotIn("uci set", command[-1])
-            self.assertNotIn("rm -", command[-1])
-            self.assertNotIn("service restart", command[-1])
-            return subprocess.CompletedProcess(command, 0, b"safe\n", b"token-secret")
-        with patch.object(mod.subprocess, "run", fake_run):
+        def fake_exec(command, *, limit):
+            self.assertEqual(command[0:3],["ssh","-F","/dev/null"])
+            for item in ("StrictHostKeyChecking=yes", "PasswordAuthentication=no",
+                         "ClearAllForwardings=yes","BatchMode=yes","UpdateHostKeys=no",
+                         "ProxyJump=none","ProxyCommand=none", "PermitLocalCommand=no",
+                         "GSSAPIAuthentication=no","root@192.168.1.1"):
+                self.assertIn(item,command)
+            self.assertNotIn("192.168.1.1",command[-1])
+            self.assertEqual(limit,mod.MAX_REPLY)
+            for forbidden in ("apk add","uci set","rm -","service restart"):
+                self.assertNotIn(forbidden,command[-1])
+            return b"safe\n"
+        with patch.object(mod,"bounded_exec",fake_exec):
             self.assertEqual(mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name")), "safe")
-
-    def test_ssh_stderr_suppressed_and_timeout_fails_closed(self):
-        with patch.object(mod.subprocess, "run", return_value=subprocess.CompletedProcess([], 255, b"", b"PRIVATE SECRET")):
-            with self.assertRaisesRegex(mod.EvidenceMissing, "source_read_failed"):
-                mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name"))
-        with patch.object(mod.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 12)):
-            with self.assertRaisesRegex(mod.EvidenceMissing, "ssh_unreachable_or_untrusted"):
-                mod.read("192.168.1.1", ("cat", "/tmp/sysinfo/board_name"))
 
 
 if __name__ == "__main__":

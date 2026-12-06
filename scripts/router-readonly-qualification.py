@@ -14,10 +14,13 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 import re
+import selectors
 import shlex
 import subprocess
 import sys
+import time
 from typing import Any
 
 EXPECTED_BOARD = "jiorouter,ax6000-jidu6111"
@@ -76,25 +79,71 @@ def parse_address(raw: str) -> str:
     return str(address)
 
 
+def bounded_exec(argv: list[str], *, limit: int, timeout: float = 12) -> bytes:
+    """Stream, hard-cap and discard private stderr. Kill on overflow/timeout."""
+    try:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        raise EvidenceMissing("ssh_unreachable_or_untrusted") from exc
+    selector = selectors.DefaultSelector()
+    deadline = time.monotonic() + timeout
+    try:
+        assert child.stdout is not None
+        fd = child.stdout.fileno()
+        os.set_blocking(fd, False)
+        selector.register(child.stdout, selectors.EVENT_READ)
+        data = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise EvidenceMissing("ssh_timeout")
+            try:
+                chunk = os.read(fd, min(65536, limit - len(data) + 1))
+            except BlockingIOError:
+                continue
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data) > limit:
+                raise EvidenceMissing("source_too_large")
+        try:
+            result = child.wait(timeout=max(0.001, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise EvidenceMissing("ssh_timeout") from exc
+        if result != 0:
+            raise EvidenceMissing("source_read_failed")
+        return bytes(data)
+    except OSError as exc:
+        raise EvidenceMissing("source_stream_failed") from exc
+    finally:
+        selector.close()
+        try:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if child.stdout is not None:
+            child.stdout.close()
+
+
 def read(ssh_address: str, command: tuple[str, ...], *, limit: int = MAX_REPLY) -> str:
-    """Strict known-host, passwordless, read-only SSH; no discovery or forwarding."""
+    """Strict known-host, passwordless, direct SSH; no config proxy or writes."""
     ssh = [
-        "ssh", "-T",
+        "ssh", "-F", "/dev/null", "-T",
         "-o", "BatchMode=yes", "-o", "PasswordAuthentication=no",
         "-o", "KbdInteractiveAuthentication=no", "-o", "StrictHostKeyChecking=yes",
         "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes",
+        "-o", "ProxyJump=none", "-o", "ProxyCommand=none",
+        "-o", "PermitLocalCommand=no", "-o", "GSSAPIAuthentication=no",
         "-o", "ControlMaster=no", "-o", "ConnectTimeout=6",
         "-o", "ConnectionAttempts=1", "-o", "LogLevel=ERROR",
         "--", f"root@{ssh_address}", shlex.join(command),
     ]
+    payload = bounded_exec(ssh, limit=limit)
     try:
-        result = subprocess.run(ssh, capture_output=True, timeout=12, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise EvidenceMissing("ssh_unreachable_or_untrusted") from exc
-    if result.returncode or len(result.stdout) > limit:
-        raise EvidenceMissing("source_read_failed")
-    try:
-        return result.stdout.decode("utf-8", "strict").strip()
+        return payload.decode("utf-8", "strict").strip()
     except UnicodeError as exc:
         raise EvidenceMissing("invalid_utf8_source") from exc
 
