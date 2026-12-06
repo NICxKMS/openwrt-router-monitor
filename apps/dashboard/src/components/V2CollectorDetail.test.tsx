@@ -182,6 +182,7 @@ it('uses RSS ranking for incomplete PSS, supports local group/package search and
  const data=()=>within(screen.getByRole('table',{name:'Reported process and service groups (KiB)'})).getAllByRole('row').slice(1);
  expect(data()[0].textContent).toContain('hostapd');
  expect(screen.queryByRole('option',{name:'PSS (largest first)'})).toBeNull();
+ expect(screen.getByRole('region',{name:'Reported group RSS (displayed subset)'})).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Search process groups'),{target:{value:'dnsmasq'}});
  expect(data()).toHaveLength(1);expect(data()[0].textContent).toContain('dnsmasq');
  expect(screen.getByText(/PSS coverage is incomplete/)).toBeTruthy();
@@ -198,6 +199,7 @@ it('offers PSS ranking when group coverage is comparable and mounts member table
  expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Sort process groups'),{target:{value:'rss'}});
  expect(rows()[0].textContent).toContain('dnsmasq');
+ expect(screen.getByRole('region',{name:'Reported group RSS (displayed subset)'})).toBeTruthy();
  expect(screen.getByRole('table',{name:'hostapd member memory (KiB)'})).toBeTruthy();
  fireEvent.change(screen.getByLabelText('Search process groups'),{target:{value:'dnsmasq'}});
  expect(screen.queryByRole('table',{name:'hostapd member memory (KiB)'})).toBeNull();
@@ -317,7 +319,9 @@ it('places unrecognized retained payload behind deliberate raw inspection',()=>{
  expect(screen.getByText(/Structured summary unavailable/)).toBeTruthy();
  const details=screen.getByText('Raw retained detail').closest('details')!;
  expect(details.open).toBe(false);
- details.open=true;
+ expect(within(details).queryByRole('region',{name:'Raw retained detail scroll area',hidden:true})).toBeNull();
+ details.open=true;fireEvent(details,new Event('toggle'));
+ expect(within(details).getByText(/Decoded retained payload/)).toBeTruthy();
  expect(within(details).getByRole('region',{name:'Raw retained detail scroll area'}).textContent).toContain('unexpected_fixture');
 });
 
