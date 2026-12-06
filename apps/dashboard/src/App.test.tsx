@@ -67,3 +67,16 @@ it('keeps sign-in fields explicitly associated and does not autofocus before use
  expect(document.querySelector('label[for="'+password.id+'"]')?.textContent).toBe('Password');
  expect(auth.signInWithPassword).not.toHaveBeenCalled();
 });
+
+it('replaces earlier session feedback with the current deliberate sign-in attempt',async()=>{
+ auth.getSession.mockResolvedValue({data:{session:null},error:{message:'fixture session failure'}});
+ render(<App/>);
+ const email=await screen.findByLabelText('Email address');
+ expect(screen.getByRole('alert').textContent).toContain('previous session check');
+ expect(screen.queryByText('fixture session failure')).toBeNull();
+ fireEvent.change(email,{target:{value:'fixture@example.test'}});
+ fireEvent.change(screen.getByLabelText('Password'),{target:{value:'fixture-password'}});
+ fireEvent.click(screen.getByRole('button',{name:'Sign in securely'}));
+ await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Invalid login credentials'));
+ expect(screen.queryByText(/previous session check/)).toBeNull();
+});

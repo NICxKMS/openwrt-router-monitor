@@ -82,7 +82,7 @@ function SessionApp() {
 function Setup() {
   return (
     <AuthFrame>
-        <p className="eyebrow">Configuration required</p>
+        <p className="eyebrow">Installation</p>
         <h1>Workspace configuration required</h1>
         <p className="muted">This dashboard is not configured for sign-in. Ask the installation administrator to complete setup.</p>
         <details className="ui04-disclosure"><summary>Administrator setup details</summary><ol className="setup-list">
@@ -104,6 +104,7 @@ function Login({ initialError }: { initialError: string }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [attemptStarted, setAttemptStarted] = useState(false);
   const dismissLogin = useRef<(() => void) | null>(null);
   useEffect(() => () => dismissLogin.current?.(), []);
 
@@ -119,8 +120,9 @@ function Login({ initialError }: { initialError: string }) {
           feedback="inline"
           onDismissRef={dismissLogin}
           pending="Signing in securely…"
-          success="Signed in. Your router workspace is ready."
+          success="Sign-in request confirmed."
           onSubmit={async () => {
+            setAttemptStarted(true);
             try {
               assertResult(await db!.auth.signInWithPassword({ email, password }));
             } finally {
@@ -144,9 +146,9 @@ function Login({ initialError }: { initialError: string }) {
               minLength={8}
             /><button type="button" className="password-toggle" aria-label={showPassword?'Hide password':'Show password'} aria-pressed={showPassword} onClick={()=>setShowPassword(v=>!v)}>{showPassword?<EyeOff size={18} aria-hidden="true"/>:<Eye size={18} aria-hidden="true"/>}</button></span>
           </div>
-          {initialError && (
+          {initialError && !attemptStarted && (
             <p role="alert" className="notice danger">
-              {initialError}
+              The previous session check or sign-in could not be completed. Try signing in again.
             </p>
           )}
           <ActionFeedback />
