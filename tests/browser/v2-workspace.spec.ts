@@ -458,13 +458,14 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
    const mode=url.searchParams.get('mode'),billing=mode==='billing_cycle';
    if(path.includes(otherDevice)){expect(url.searchParams.get('scope')).toBe('combined');expect(url.searchParams.get('reference')).toBeNull();expect(url.searchParams.get('revision')).toBeNull();}
    const totals={rx_bytes_exact:'1000000000',tx_bytes_exact:'500000000',rx_possible_additional:null,tx_possible_additional:null,unallocated_all_retained:{rx_bytes:null,tx_bytes:null},rx_reported_interval_ms:'7200000',tx_reported_interval_ms:'3600000',rx_count:120,tx_count:60,wall_coverage:{elapsed_ms:'14400000',rx_observed_wall_ms:'7200000',tx_observed_wall_ms:'3600000',rx_unconfirmed_ms:'7200000',tx_unconfirmed_ms:'10800000',rx_fragment_limit:false,tx_fragment_limit:false,retention_limited:false}};
-   data={mode,scope:url.searchParams.get('scope')??'combined',start_date:billing?'2026-11-08':'2026-11-01',end_date:billing?'2026-12-08':'2026-12-01',start_at:'2026-11-01T00:00:00Z',end_at:'2026-12-01T00:00:00Z',previous_start_date:'2026-10-01',timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
+   const periodDates=(day:string,offset:string)=>({start_date:'2026-11-'+day,end_date:'2026-12-'+day,previous_start_date:'2026-10-'+day,start_at:'2026-11-'+day+'T00:00:00'+offset,end_at:'2026-12-'+day+'T00:00:00'+offset});
+   data={mode,scope:url.searchParams.get('scope')??'combined',...periodDates(billing?'08':'01','+05:30'),timezone:'Asia/Kolkata',billing_start_day:8,policy_revision:'1',quota_gb:1000,current:totals,previous:totals};
    if((usageReads===1||realisticHome)&&billing){
     const local=new Date(Date.parse(now)+19800000),y=local.getUTCFullYear(),m=local.getUTCMonth()-(local.getUTCDate()<8?1:0);
     const day=(offset:number)=>new Date(Date.UTC(y,m+offset,8)).toISOString().slice(0,10);
     data={...data as object,start_date:day(0),end_date:day(1),start_at:day(0)+'T00:00:00+05:30',end_at:day(1)+'T00:00:00+05:30',previous_start_date:day(-1)};
    }
-   if(url.searchParams.get('scope')===retainedScope)data={...data as object,policy_scope:retainedScope,policy_revision:'3',timezone:'UTC',billing_start_day:25,quota_gb:75,current:{...totals,rx_bytes_exact:maxCounter,tx_bytes_exact:'0'}};
+   if(url.searchParams.get('scope')===retainedScope)data={...data as object,...periodDates(billing?'25':'01','Z'),policy_scope:retainedScope,policy_revision:'3',timezone:'UTC',billing_start_day:25,quota_gb:75,current:{...totals,rx_bytes_exact:maxCounter,tx_bytes_exact:'0'}};
   }else if(path.endsWith('/daily-usage')){
    dailyReads++;
    const from=url.searchParams.get('from')!,to=url.searchParams.get('to')!,scope=url.searchParams.get('scope')!,timezone=url.searchParams.get('timezone')!;
@@ -1088,7 +1089,13 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  await expect(legacy.getByText(/Effective timezone with as-of historical import accounting/)).toBeVisible();
  expect(archiveReads).toBe(1); // root only, no prefetch
  const cutover=page.getByRole('region',{name:'V1 to V2 cutover context'});
+ await expect(cutover).toContainText('Selected period crosses the V1 frozen boundary.');
+ const calendarButton=page.getByRole('button',{name:'Calendar month',exact:true});
+ if(!await calendarButton.isVisible())await page.getByText('Change period type or ledger',{exact:true}).click();
+ await calendarButton.click();
  await expect(cutover).toContainText('Selected period ends at or before the V1 frozen boundary.');
+ await page.getByRole('button',{name:'Billing cycle',exact:true}).click();
+ await expect(cutover).toContainText('Selected period crosses the V1 frozen boundary.');
  await expect(cutover).toContainText('first trusted V2 interval and any gap at cutover are not reported');
 
  await expect(legacy.getByText(/2026-12-02T08:23:28.797313/)).toBeVisible();
