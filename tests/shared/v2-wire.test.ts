@@ -449,6 +449,34 @@ it('distinguishes empty hardware placeholders from observed zero counters',()=>{
 });
 
 
+it('retains independent partial PSI averages without fabricating cumulative totals or intervals',()=>{
+ const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'pressure'};
+ const mem={uptime_s:10,window_s:null,vm:[],
+  slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},
+  swap:{total_kb:null,free_kb:null},zram:[]};
+ const avg={resource:'memory',scope:'some',avg10:1.23,avg60:0.5,avg300:0.12,
+  total_usec:null,delta_usec:null,interval_pct:null};
+ const softnet={uptime_s:10,window_s:null,cores:[],softirq:[],invalid_rows:0,omitted_rows:0};
+ const make=(source:unknown,status='partial')=>({...base,status,detail:{source_uptime_s:10,memory_activity:source,softnet}});
+ const partial={...mem,psi:[avg]};
+ expect(observationSchema.safeParse(make(partial)).success).toBe(true);
+ expect(observationSchema.safeParse(make({...partial,window_s:10})).success).toBe(true);
+ expect(observationSchema.safeParse(make(partial,'unavailable')).success).toBe(false);
+ const impossible=[
+  {...avg,avg10:null,avg60:null,avg300:null},
+  {...avg,delta_usec:0},
+  {...avg,interval_pct:0},
+  {...avg,delta_usec:3,interval_pct:2},
+  {...avg,resource:'cpu',scope:'full'},
+  {...avg,total_usec:-1},
+ ];
+ for(const p of impossible)expect(observationSchema.safeParse(make({...mem,psi:[p]})).success).toBe(false);
+ // A genuinely known cumulative zero remains different from a missing one.
+ expect(observationSchema.safeParse(make({...mem,psi:[{...avg,total_usec:0}]})).success).toBe(true);
+ // Missing averages and missing total together cannot establish a sample.
+ expect(observationSchema.safeParse(make({...mem,psi:[]})).success).toBe(false);
+});
+
 it('does not count pressure timestamps or invalid rows as measured data',()=>{
  const base={seq:1,policy_revision:1,source_ms:10000,interval_start_ms:null,observed_at:null,stream:'pressure'};
  const missing={memory_activity:{uptime_s:10,window_s:null,vm:[],psi:[],zram:[],slab:{total_kb:null,reclaimable_kb:null,unreclaimable_kb:null,reclaimable_delta_kb:null,unreclaimable_delta_kb:null},swap:{total_kb:null,free_kb:null}},softnet:{uptime_s:10,window_s:null,cores:[],softirq:[],invalid_rows:1,omitted_rows:0},source_uptime_s:10};

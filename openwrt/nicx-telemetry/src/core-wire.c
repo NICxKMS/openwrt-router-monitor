@@ -340,9 +340,14 @@ static void gauge_diff(struct builder *b,J *o,const char *key,const struct nv_va
     bool have=comparable&&old&&old->present&&v.present&&old->value<=NV_JSON_INT_MAX&&v.value<=NV_JSON_INT_MAX;
     field(b,o,key,have?json_object_new_int64((int64_t)v.value-(int64_t)old->value):NULL,have);
 }
+static bool pressure_psi_visible(const struct nv_pressure *p,unsigned i){
+    if(p->psi[i].total.present)return true;
+    for(unsigned j=0;j<3;j++)if(p->psi[i].avg_present[j])return true;
+    return false;
+}
 static bool pressure_observed(const struct nv_pressure *p,bool small,bool omit_softnet){
     for(unsigned i=0;i<NV_PRESSURE_GAUGES;i++)if(p->gauge[i].present)return true;
-    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present)return true;
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(pressure_psi_visible(p,i))return true;
     if(!small){
         for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present)return true;
         if(p->zram_count)return true;
@@ -355,7 +360,7 @@ static bool pressure_memory_available(const struct nv_pressure *p){
     // misclassify source values omitted only to fit the wire byte budget.
     for(unsigned i=0;i<NV_PRESSURE_GAUGES;i++)if(p->gauge[i].present)return true;
     for(unsigned i=0;i<NV_VM_COUNT;i++)if(p->vm[i].present)return true;
-    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present)return true;
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(pressure_psi_visible(p,i))return true;
     return p->zram_count!=0;
 }
 static J *pressure_memory(struct builder *b,const struct nv_pressure *p,const struct nv_pressure *old,bool compare,double dt,bool small){
@@ -385,7 +390,10 @@ static J *pressure_memory(struct builder *b,const struct nv_pressure *p,const st
     gauge_diff(b,slab,"reclaimable_delta_kb",old?&old->gauge[1]:NULL,p->gauge[1],compare);
     gauge_diff(b,slab,"unreclaimable_delta_kb",old?&old->gauge[2]:NULL,p->gauge[2],compare);
     nullable_value(b,swap,"total_kb",p->gauge[3]);nullable_value(b,swap,"free_kb",p->gauge[4]);
-    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(p->psi[i].total.present){
+    // PSI avg10/60/300 are independently meaningful source percentages.
+    // Linux and malformed/partial proc rows can have valid averages without
+    // a usable cumulative `total`; preserve them with null total/delta/rate.
+    for(unsigned i=0;i<NV_PSI_COUNT;i++)if(pressure_psi_visible(p,i)){
         J *r=object(b);str(b,r,"resource",nv_psi_resource[i]);str(b,r,"scope",nv_psi_scope[i]);
         const char *const keys[]={"avg10","avg60","avg300"};
         for(unsigned j=0;j<3;j++)num(b,r,keys[j],p->psi[i].avg_present[j],p->psi[i].avg[j]);

@@ -81,5 +81,40 @@ int main(void){
     struct nv_pressure vm_only={.source_ms=20000};
     vm_only.vm[1]=(struct nv_value){true,0};
     emit(&vm_only,NULL,8193);
+    // Valid interval-averaged PSI can exist without a cumulative `total`.
+    // Keep measured avg10/60/300 with total/delta/interval explicitly null.
+    struct nv_pressure avg_only={.source_ms=20000};
+    const char averages_only[]="some avg10=1.23 avg60=0.50 avg300=0.12\nfull avg10=0.04 avg60=0.03 avg300=0.02\n";
+    assert(nv_pressure_psi(1,averages_only,sizeof averages_only-1,&avg_only));
+    assert(!avg_only.psi[1].total.present&&avg_only.psi[1].avg_present[0]&&
+           !avg_only.psi[2].total.present&&avg_only.psi[2].avg_present[0]);
+    emit(&avg_only,NULL,8193);
+    // Independently valid network CPU source cannot hide the PSI rows.
+    struct nv_pressure avg_with_softnet=avg_only;
+    assert(nv_pressure_softnet(mixed,sizeof mixed-1,&avg_with_softnet));
+    emit(&avg_with_softnet,NULL,8193);
+    // A malformed cumulative value must not erase valid average percentages.
+    struct nv_pressure avg_bad_total={.source_ms=20000};
+    const char invalid_total[]="some avg10=8.50 avg60=1.00 avg300=0.00 total=invalid\n";
+    assert(nv_pressure_psi(2,invalid_total,sizeof invalid_total-1,&avg_bad_total));
+    assert(!avg_bad_total.psi[3].total.present&&avg_bad_total.psi[3].avg_present[0]);
+    emit(&avg_bad_total,NULL,8193);
+    // A truly invalid source has neither a total nor valid averages.
+    struct nv_pressure all_bad_psi={.source_ms=20000};
+    const char no_measurement[]="some avg10=invalid avg60=invalid avg300=invalid total=invalid\n";
+    assert(nv_pressure_psi(1,no_measurement,sizeof no_measurement-1,&all_bad_psi));
+    emit(&all_bad_psi,NULL,8193);
+    // A prior known cumulative total cannot produce a delta when the current
+    // source publishes valid averages but omits its new total.
+    struct nv_pressure previous_total={.source_ms=10000};
+    previous_total.psi[1].total=(struct nv_value){true,500};
+    emit(&avg_only,&previous_total,8193);
+    // Conversely, a current known total does not provide a valid delta
+    // when the previous source contained independent averages only.
+    struct nv_pressure current_total={.source_ms=20000},previous_avg=avg_only;
+    previous_avg.source_ms=10000;
+    const char new_total[]="some avg10=1.23 avg60=0.50 avg300=0.12 total=1100\n";
+    assert(nv_pressure_psi(1,new_total,sizeof new_total-1,&current_total));
+    emit(&current_total,&previous_avg,8193);
     return 0;
 }
