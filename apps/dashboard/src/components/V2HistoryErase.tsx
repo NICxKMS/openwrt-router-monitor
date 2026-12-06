@@ -44,14 +44,15 @@ export default function V2HistoryErase({id,name,disabled,onLock,onRefresh}:{id:s
   else {setError('History deletion was not confirmed.');setUncertain(true);}
  }
  return <section className="stack ui04-danger-operation" aria-label="Delete telemetry history only">
-  <h3>Delete telemetry history only</h3><dl className="ui04-delete-scope"><dt>Removes</dt><dd>Retained measurements, logs, diagnostics, structural snapshots, live collector details and rollups</dd><dt>Keeps</dt><dd>Router, credentials, exact billing totals, alert records, notification settings and replay protection</dd></dl>
+  <h3>Delete telemetry history only</h3><dl className="ui04-delete-scope"><dt className="ui04-removes">Removes</dt><dd>Retained measurements, logs, diagnostics, structural snapshots, live collector details and rollups</dd><dt>Keeps</dt><dd>Router, credentials, exact billing totals, alert records, notification settings and replay protection</dd></dl>
   <p className="small muted">Irreversible. Export first and stop the router agent to avoid new uploads. Previously unaccepted queued data may still arrive later. This is not secure physical disk wiping.</p>
-  {!intent&&<button ref={opener} type="button" className="button destructive" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing history deletion…':'Review history deletion'}</button>}
+  {!intent&&<button ref={opener} type="button" className="button" disabled={disabled||busy} onClick={()=>void prepare()}>{busy?'Preparing history deletion…':'Review history deletion'}</button>}
   {intent&&<section ref={panel} tabIndex={-1} aria-label="Confirm history deletion" className="notice warn ui04-confirmation">
-   <p>Delete telemetry history for <strong>{name}</strong> (<code>{id}</code>)? This cannot be undone. Billing and device access will remain.</p>
-   <p className="small ui04-expiration">Confirmation expires {when(intent.expires_at)}.</p>
+   <p>Delete telemetry history for <strong>{name}</strong>? This cannot be undone. Billing and device access will remain.</p>
+   <div className="ui04-confirmation-target"><span className="small">Selected device ID</span><code>{id}</code></div><p className="small ui04-expiration">Confirmation expires <time dateTime={intent.expires_at}>{when(intent.expires_at)}</time>.</p>
    <form className="stack" onSubmit={e=>{e.preventDefault();void erase();}}>
     <label>Type the full device ID to confirm history deletion <Input value={confirmation} maxLength={36} autoComplete="off" spellCheck={false} disabled={busy||uncertain} onChange={e=>setConfirmation(e.target.value)}/></label>
+    {!uncertain&&<p className="small" role="status">{busy?'Working…':confirmation===id?'The entered device ID matches. Review the scope before confirming.':'Enter the full selected device ID exactly to enable confirmation.'}</p>}
     <Button type="submit" variant="destructive" disabled={busy||uncertain||confirmation!==id}>Permanently delete telemetry history</Button>
    </form>
    {uncertain&&<><p role="status">Deletion is not confirmed. Retry the exact same confirmation to recover a committed result without deleting newer uploads again.</p><Button disabled={busy} onClick={()=>void erase()}>Retry history deletion confirmation</Button></>}

@@ -28,7 +28,7 @@ describe('V2 history-only erase',()=>{
  });
  it('formats the expiry in the configured workspace timezone',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce({...intent(),expires_at:'2027-01-01T00:00:00Z'});
-  setup();await review();expect(screen.getByText(/Confirmation expires.*05:30:00.*GMT\+5:30/)).toBeTruthy();
+  setup();await review();expect(screen.getByText(/Confirmation expires/).textContent).toMatch(/Confirmation expires.*05:30:00.*GMT\+5:30/);
  });
  it('does not report success on lost response; retries identical request',async()=>{
   vi.mocked(ownerApi).mockResolvedValueOnce(intent()).mockRejectedValueOnce(new Error('Lost response')).mockResolvedValueOnce(reply);
