@@ -30,7 +30,7 @@
   grid-area:nav;display:flex;flex-direction:column;gap:16px;min-width:0;
   border-inline-end:1px solid var(--border);padding-inline-end:12px;
 }
-.v2-workspace .monitor-nav-group {display:flex;flex-direction:column;gap:4px;min-width:0}
+.v2-workspace .monitor-nav-group {display:flex;flex-direction:column;align-items:stretch;gap:4px;min-width:0}
 .v2-workspace .monitor-nav-label {font-size:.8125rem;color:var(--muted);font-weight:600;padding:3px 10px}
 .v2-workspace .monitor-nav .button {
   display:flex;justify-content:flex-start;align-items:center;gap:10px;min-height:44px;min-width:0;
@@ -45,7 +45,7 @@
 }
 .v2-workspace .monitor-nav .button:disabled {background:var(--surface-2);border-color:var(--border)}
 .v2-workspace .monitor-nav .button svg {flex:none}
-.v2-workspace .ops-secondary-nav {min-width:0}
+.v2-workspace .ops-secondary-nav {min-width:0;width:100%}
 .v2-workspace .ops-secondary-nav>summary {display:none}
 .v2-workspace .monitor-main {grid-area:content;display:flex;flex-direction:column;gap:16px;min-width:0}
 .v2-workspace .monitor-page-title {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-block-end:8px;border-block-end:1px solid var(--border)}
@@ -72,6 +72,9 @@
 }
 .v2-workspace .ops-preferences-panel>.button {justify-content:flex-start;min-height:44px;width:100%;white-space:normal}
 .v2-workspace .ops-zone-summary {margin:0;padding:4px;font-size:.875rem;overflow-wrap:anywhere}
+@media(min-width:801px){
+  .v2-workspace .monitor-nav .button {width:100%;align-self:stretch;text-align:start}
+}
 @media(max-width:800px){
   .v2-workspace.monitor-shell {grid-template-columns:minmax(0,1fr);grid-template-areas:"header" "context" "nav" "content";grid-template-rows:auto;gap:0;padding:0 12px 16px}
   .v2-workspace .monitor-header {display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding-block:4px;margin-block-end:4px}
@@ -261,6 +264,7 @@
  .v2-workspace .ops-health-cell {grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:3px 10px;padding:6px 10px;align-items:center;min-height:44px}
  .v2-workspace .ops-health-cell + .ops-health-cell {border-inline-start:0;border-block-start:1px solid var(--border)}
  .v2-workspace .ops-health-label {align-self:start}
+ .v2-workspace .ops-health-label svg:first-child {display:none}
  .v2-workspace .product-vitals[data-area=all] {padding:8px 12px;gap:4px}
  .v2-workspace .product-vitals[data-area=all] .ops-metric-band > header {padding-block:0;gap:4px}
  .v2-workspace .product-vitals[data-area=all] .ops-traffic-grid .product-vital {padding-block:0 8px;gap:3px}
@@ -274,8 +278,8 @@
 /* The exact 390px fixture missed the initial-value hierarchy gate by 15px.
    Reduce redundant inter-section whitespace, not text or touch targets. */
 @media(max-width:800px){
- .v2-workspace[data-page="Home"] .stack:has(>.product-home) {gap:8px}
- .v2-workspace[data-page="Home"] .product-home {gap:8px}
+ .v2-workspace[data-page="Home"] .stack:has(>.product-home) {gap:4px}
+ .v2-workspace[data-page="Home"] .product-home {gap:4px}
 }
 
 
