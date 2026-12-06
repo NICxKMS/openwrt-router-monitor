@@ -84,6 +84,31 @@ async function main(){
   assert.equal(tabs.diagnostics_enabled,'privacy');
   const nav=page.getByRole('navigation',{name:'Monitoring sections'});
   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+  // The clock can age a displayed response while a new RPC is outstanding.
+  await page.evaluate(async()=>{
+    window.fixture.status={...window.fixture.status,device_id:window.fixture.saved.device_id,cloud_diagnostics_enabled:true};
+    await window.fixture.render();
+  });
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  await page.getByText(/Matches saved ID/).waitFor();
+  await nav.getByRole('button',{name:'Support',exact:true}).click();
+  await page.getByText('Reported enabled',{exact:true}).waitFor();
+  await page.evaluate(()=>{
+    const original=performance.now.bind(performance);
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>original()+40000});
+    window.fixture.holdStatus=true;
+    window.fixture.poll();
+  });
+  await page.getByText('Current applied permission unavailable',{exact:true}).waitFor();
+  await nav.getByRole('button',{name:'Connection',exact:true}).click();
+  await page.getByText(/retained; not currently verified/).waitFor();
+  await page.evaluate(async()=>{
+    delete performance.now;
+    window.fixture.holdStatus=false;
+    if(window.fixture.releaseStatus)window.fixture.releaseStatus(window.fixture.status);
+    await window.fixture.render();
+  });
+
   assert.equal(await page.evaluate(()=>Boolean(document.querySelector('.nicx-status-actions').compareDocumentPosition(document.querySelector('.nicx-section-heading'))&Node.DOCUMENT_POSITION_FOLLOWING)),true);
   assert.equal(await page.getByRole('button',{name:'Test connection',exact:true}).isVisible(),false);
   await nav.getByRole('button',{name:'Connection',exact:true}).click();

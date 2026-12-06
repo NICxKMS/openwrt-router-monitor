@@ -118,6 +118,9 @@ async function run(){
   await page.evaluate(()=>window.panel.update(window.statusFixture));
 
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.equal(await table.locator('tbody th').evaluateAll(rows=>rows.every(row=>getComputedStyle(row).whiteSpace==='nowrap'&&row.scrollWidth<=row.clientWidth)),true);
+  await page.getByText('Scroll the table sideways to see all timing and outcome columns.',{exact:true}).waitFor();
+
   await page.getByRole('region',{name:'Native collector schedule table'}).focus();
   assert.equal(await page.getByRole('region',{name:'Native collector schedule table'}).evaluate(el=>el===document.activeElement),true);
   const axe=await new AxeBuilder({page}).include('main').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
@@ -154,7 +157,7 @@ async function run(){
    const returned=JSON.parse(fs.readFileSync(process.env.NICX_LUCI_RPC_FIXTURE,'utf8'));
    await page.evaluate(s=>window.panel.update(s),returned);
    await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
-   assert.equal(await pending.locator('dd').innerText(),'1 records');
+   assert.equal(await pending.locator('dd').innerText(),'1 record');
    assert.equal(await oldest.locator('dd').innerText(),'2 s');
    assert.equal(await page.locator('.nicx-allocation-readout dd').innerText(),'4096 B / 1572864 B');
    assert.match(await cell('Last acknowledged upload').innerText(),/^\d+ s ago$/);

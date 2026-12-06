@@ -197,6 +197,7 @@ function healthState(s,config) {
     if(queue!==null&&capacity>0&&queue/capacity>=0.8)return {tone:'warn',title:_('Upload buffer under pressure'),detail:_('Allocated spool is at least 80% of its limit. Allocation is not a pending-record count.'),age:age};
     if(s.adaptive_sampling===true)return {tone:'warn',title:_('Collection reduced'),detail:_('Adaptive protection is active: %s').format(s.pressure_reason||_('system pressure')),age:age};
     if(!fresh)return {tone:'unknown',title:_('Agent running · freshness unverified'),detail:_('This agent does not provide a current status timestamp. Test the saved connection to check authentication.'),age:age};
+    if(validDeviceId(config.device_id)&&validDeviceId(s.device_id)&&config.device_id!==s.device_id)return {tone:'warn',title:_('Reported device does not match saved ID'),detail:_('The receipt belongs to the reported device, not necessarily the saved connection. Check Connection before relying on upload health.'),age:age};
     if(s.clock_synced===false)return {tone:'warn',title:_('Router clock unverified'),detail:_('Upload timestamps may be unavailable until the router synchronizes its clock.'),age:age};
     if(age!==null)return {tone:'good',title:_('Recent acknowledged upload'),detail:_('The monitoring server acknowledged a recent upload.'),age:age};
     if(finite(s.last_ack_uptime_ms)>0)return {tone:'unknown',title:_('Acknowledgment time unverified'),detail:_('The reported receipt time does not match this status capture. Current delivery is unconfirmed.')};
@@ -204,6 +205,9 @@ function healthState(s,config) {
     return {tone:'unknown',title:_('Waiting for first acknowledgment'),detail:_('The agent is running; a successful upload has not yet been confirmed.'),age:age};
 }
 // Reasons are based on this RPC, never on the saved form or package guesses.
+function recordCountText(count) {
+    return count===1?_('1 record'):_('%s records').format(count);
+}
 function localUnavailable(s) {
     if(s.running===false)return _('Agent stopped');
     if(s.running!==true)return _('Local status unavailable');
@@ -288,6 +292,7 @@ function makeNativeHealthPanel(){
     ]);
     var details=E('details',{'class':'nicx-details'},[E('summary',{},_('Applied native schedules and collector timing')),summary,freshness,queue,
         E('p',{'class':'nicx-muted'},_('Applied policy is reported by the agent, not inferred from saved form settings. Attempts are measured at the last local status update; publication means the collector published locally, not a server receipt. Uncertainty is not a count of lost records.')),
+        E('p',{'class':'nicx-muted'},_('Scroll the table sideways to see all timing and outcome columns.')),
         E('div',{'class':'nicx-native-table-scroll','role':'region','aria-label':_('Native collector schedule table'),'tabindex':'0'},[table])]);
     details.hidden=true;
     function set(node,value){if(node.textContent!==value)node.textContent=value;}
@@ -305,7 +310,7 @@ function makeNativeHealthPanel(){
         var countKnown=Number.isSafeInteger(count)&&count>=0&&count<=128;
         var ageKnown=countKnown&&count>0&&Number.isSafeInteger(oldest)&&oldest>=0&&stamp!==null&&oldest<=stamp*1000;
         set(queue,_('Last captured queue: %s · Oldest record at capture: %s. Count includes pinned records; not inferred from allocation.').format(
-            countKnown?(count===0?_('No pending records'):_('%s records').format(count)):_('Unknown'),countKnown&&count===0?_('Not applicable'):ageKnown?_('%s ms').format(oldest):_('Unknown')));
+            countKnown?(count===0?_('No pending records'):recordCountText(count)):_('Unknown'),countKnown&&count===0?_('Not applicable'):ageKnown?_('%s ms').format(oldest):_('Unknown')));
         nativeHealthRows(s).forEach(function(row,i){keys.forEach(function(key,j){set(cells[i][j],row[key]);});});
     }
     return {node:details,update:update,unavailable:function(){if(!details.hidden)set(freshness,_('Local status unavailable. Last successful readings are retained; they are not live.'));}};
@@ -362,7 +367,7 @@ function makeStatusPanel(initial,config) {
         values.emergency=s.emergency_protection===true?_('Reported active · configured schedules are not guaranteed'):reportedFlag(s.emergency_protection);
         values.adaptive=reportedFlag(s.adaptive_sampling);
         values.clockState=s.clock_synced===true?_('Synchronized'):s.clock_synced===false?_('Unverified'):_('Unknown');
-        values.pending=pending===null?unavailable:pending===0?_('No pending records'):_('%s records').format(pending);
+        values.pending=pending===null?unavailable:pending===0?_('No pending records'):recordCountText(pending);
         values.oldest=pending===0?_('Not applicable'):oldest===null?unavailable:oldest<1000?_('%s ms').format(oldest):_('%s s').format(Math.floor(oldest/1000));
         nativePanel.update(s);
         Object.keys(cells).forEach(function(key){set(cells[key],values[key]);});
@@ -860,7 +865,7 @@ return view.extend({
             E('p',{'class':'nicx-muted'},_('Presets do not change retention: raw 3 days, hourly 30 days, daily 180 days, weekly 2 years, monthly 5 years, yearly 10 years, billing 400 days, events 7 days; existing caps and replay horizons remain.'))
         ]);
 
-        var config={enabled:uci.get('nicx-telemetry','main','enabled')};
+        var config={enabled:uci.get('nicx-telemetry','main','enabled'),device_id:uci.get('nicx-telemetry','main','device_id')};
         var currentStatus=data[1], observedAt=performance.now(), needsFreshStatus=false;
         function displayedStatus(){return agedStatus(currentStatus,observedAt,performance.now());}
         var dashboard,connectionDashboard,originText,identityText,observedIdentityText,channelText,targetText,destinationIdentity,connectionHint,recovery,setup;
@@ -1140,16 +1145,23 @@ return view.extend({
                 if(generation!==statusGeneration)return;
                 if(!result||typeof result.running!=='boolean')throw Error('status unavailable');
                 config.enabled=uci.get('nicx-telemetry','main','enabled');
+                config.device_id=uci.get('nicx-telemetry','main','device_id');
                 currentStatus=result;observedAt=performance.now();needsFreshStatus=false;health.update(result);updateConnection();updateSupport();syncActions();
             }).catch(function(){if(generation===statusGeneration){currentStatus=null;health.unavailable();updateConnection();updateSupport();syncActions();}}).finally(function(){refreshPending=null;});
             return refreshPending;
         }
         function refreshDisplay(){
-            if(currentStatus&&!needsFreshStatus){health.update(displayedStatus());if(destinationIdentity)destinationIdentity.textContent=destinationIdentityText(displayedStatus());}
+            if(currentStatus&&!needsFreshStatus){
+                var shown=displayedStatus();
+                health.update(shown);
+                if(destinationIdentity)destinationIdentity.textContent=destinationIdentityText(shown);
+                if(observedIdentityText)observedIdentityText.textContent=observedDeviceText(shown,uci.get('nicx-telemetry','main','device_id'));
+                updateSupport();
+            }
         }
         function onVisibility(){
             if(document.hidden){
-                needsFreshStatus=true;statusGeneration++;updateConnection();syncActions();
+                needsFreshStatus=true;statusGeneration++;updateConnection();updateSupport();syncActions();
             }else{
                 health.unavailable(_('Refreshing status after returning to this page.'));
                 // Any read initiated before hiding is invalidated; wait for it before fetching.

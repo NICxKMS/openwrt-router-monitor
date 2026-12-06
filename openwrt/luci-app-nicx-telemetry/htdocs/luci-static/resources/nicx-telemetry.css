@@ -123,7 +123,7 @@
 .nicx-monitor .nicx-native-table th, .nicx-monitor .nicx-native-table td { text-align: start; vertical-align: top; padding: .65rem .6rem; border-bottom: 1px solid var(--nicx-line); }
 .nicx-monitor .nicx-native-table thead { background: var(--nicx-soft); }
 .nicx-monitor .nicx-native-table tbody tr:hover { background: var(--nicx-soft); }
-.nicx-monitor .nicx-native-table th[scope=row] { white-space: normal; overflow-wrap: anywhere; }
+.nicx-monitor .nicx-native-table th[scope=row] { white-space: nowrap; overflow-wrap: normal; }
 .nicx-monitor .nicx-native-table .nicx-numeric { text-align: end; }
 .nicx-monitor .nicx-schedule-preview { padding: .75rem 0; border-block-start: 1px solid var(--nicx-line); }
 .nicx-monitor .nicx-preset-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }

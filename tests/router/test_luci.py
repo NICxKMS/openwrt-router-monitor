@@ -300,6 +300,9 @@ function check(status,tone,title,config={}){
  if(result.tone!==tone||result.title!==title)throw Error(JSON.stringify(result));
 }
 check(good,'good','Recent acknowledged upload');
+check({...good,device_id:'11111111-1111-4111-8111-111111111111'},'warn','Reported device does not match saved ID',{device_id:'22222222-2222-4222-8222-222222222222'});
+check({...good,device_id:'11111111-1111-4111-8111-111111111111'},'good','Recent acknowledged upload',{device_id:'11111111-1111-4111-8111-111111111111'});
+
 check(agedStatus(good,1000,121000),'warn','Agent status is stale');
 if(good.router_uptime_s!=='1000.5')throw Error('mutated original status');
 check({...good,status_uptime_s:'900'},'warn','Agent status is stale');
