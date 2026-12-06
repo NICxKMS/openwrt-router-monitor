@@ -57,5 +57,13 @@ int main(void){
     emit(&unavailable,NULL,8193);
     // Stale softnet baseline: memory still has its own time window.
     a.source_ms=0;b.source_ms=1800001;emit(&b,&a,8193);
+    // A readable softnet_stat may contain only unusable CPU rows. This is
+    // NOT zero network traffic and does not mean the kernel source vanished:
+    // independent invalid-row coverage survives an unavailable envelope.
+    struct nv_pressure all_bad={.source_ms=20000};
+    const char malformed[]="bad cpu source row\n";
+    assert(nv_pressure_softnet(malformed,sizeof malformed-1,&all_bad));
+    assert(all_bad.softnet_read&&all_bad.core_count==0&&all_bad.invalid_rows==1&&all_bad.omitted_rows==0);
+    emit(&all_bad,NULL,8193);
     return 0;
 }
