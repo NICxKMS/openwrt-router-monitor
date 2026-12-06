@@ -1001,7 +1001,7 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
   const headers=[...table.querySelectorAll('thead th')].map(th=>({text:th.textContent,width:th.getBoundingClientRect().width,height:th.getBoundingClientRect().height}));
   return {viewport:innerWidth,clientWidth:e.clientWidth,scrollWidth:e.scrollWidth,documentWidth:document.documentElement.scrollWidth,headers};
  });
- expect(archiveGeometry.headers).toHaveLength(9);
+ expect(archiveGeometry.headers).toHaveLength(11);
  expect(archiveGeometry.documentWidth).toBeLessThanOrEqual(archiveGeometry.viewport+1);
  expect(Math.min(...archiveGeometry.headers.map(h=>h.width))).toBeGreaterThanOrEqual(64);
  if(archiveGeometry.viewport<=390)expect(archiveGeometry.scrollWidth).toBeGreaterThan(archiveGeometry.clientWidth);
