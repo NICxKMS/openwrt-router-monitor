@@ -1090,7 +1090,8 @@ test('V2 owner workspace keeps data and controls separate from V1',async({page})
  const secondRule=page.getByRole('region',{name:'Rule '+ruleTwo,exact:true});
  await secondRule.getByRole('button',{name:'Edit rule',exact:true}).click();
  editor=page.getByRole('form',{name:'Edit threshold rule'});
- await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toBeDisabled();
+ await expect(editor.getByRole('combobox',{name:'Metric',exact:true})).toHaveCount(0);
+ await expect(editor.getByText('Metric: Available memory (KiB)',{exact:true})).toBeVisible();
  await editor.getByLabel('Threshold (KiB)',{exact:true}).fill('15000');
  await editor.getByRole('button',{name:'Save rule',exact:true}).click();
  await expect(editor).toHaveCount(0);
