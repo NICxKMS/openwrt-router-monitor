@@ -209,6 +209,49 @@ async function main(){
   await page.getByRole('heading',{name:'Status refresh failed'}).waitFor();
   await page.getByText('Current local status unavailable.',{exact:true}).waitFor();
   await capture('offline');
+  // A native RPC error object is not evidence that the agent stopped.
+  if(process.env.NICX_RPC_RECOVERY_FIXTURE){
+   const witness=JSON.parse(fs.readFileSync(process.env.NICX_RPC_RECOVERY_FIXTURE,'utf8'));
+   const saved=await page.evaluate(status=>{
+    const saved={...window.fixture.saved};
+    window.fixture.saved.device_id=status.device_id;
+    window.fixture.saved.endpoint=status.expected_origin;
+    window.fixture.status=status;
+    return saved;
+   },witness.recovered);
+   await page.getByRole('button',{name:'Refresh status'}).click();
+   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+   const queue=page.locator('.nicx-status-cell').filter({has:page.getByText('Pending records at capture',{exact:true})}).locator('dd');
+   assert.equal(await queue.innerText(),'1 record');
+   for(const kind of ['missing','corrupt']){
+    await page.evaluate(status=>window.fixture.status=status,witness[kind]);
+    await page.getByRole('button',{name:'Refresh status'}).click();
+    await page.getByRole('heading',{name:'Status refresh failed'}).waitFor();
+    await page.getByText('Agent state unconfirmed',{exact:true}).waitFor();
+    assert.equal(await queue.innerText(),'1 record');
+    await page.getByText('Last successful readings are retained below. They are not live.',{exact:true}).waitFor();
+    await nav.getByRole('button',{name:'Connection',exact:true}).click();
+    await page.getByText('No running native status',{exact:true}).waitFor();
+    await nav.getByRole('button',{name:'Support',exact:true}).click();
+    await page.getByText('Current applied permission unavailable',{exact:true}).waitFor();
+    await nav.getByRole('button',{name:'Status',exact:true}).click();
+    await capture('rpc-'+kind);
+   }
+   await page.evaluate(status=>window.fixture.status=status,witness.recovered);
+   await page.getByRole('button',{name:'Refresh status'}).click();
+   await page.getByRole('heading',{name:'Recent acknowledged upload'}).waitFor();
+   await page.getByText('Agent running',{exact:true}).waitFor();
+   await capture('rpc-recovered');
+   await page.evaluate(status=>window.fixture.status=status,witness.stopped);
+   await page.getByRole('button',{name:'Refresh status'}).click();
+   await page.locator('.nicx-service-state').filter({hasText:'Agent stopped'}).waitFor();
+   assert.equal(await queue.innerText(),'Agent stopped');
+   await capture('rpc-stopped');
+   await page.evaluate(saved=>{Object.assign(window.fixture.saved,saved);window.fixture.status=null;},saved);
+   await page.getByRole('button',{name:'Refresh status'}).click();
+   await page.getByRole('heading',{name:'Status refresh failed'}).waitFor();
+  }
+
   await nav.getByRole('button',{name:'Support',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:/^Snapshot:/}).count(),0);
   // Consent remains two independent local controls plus dashboard permission.
