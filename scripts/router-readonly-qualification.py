@@ -21,6 +21,7 @@ import sys
 from typing import Any
 
 EXPECTED_BOARD = "jiorouter,ax6000-jidu6111"
+EXPECTED_TARGET = "qualcommbe/ipq95xx"
 VALID_ARCH = "aarch64_cortex-a53"
 MAX_REPLY = 512 * 1024
 PACKAGES = (
@@ -51,6 +52,10 @@ KERNEL = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-._+~][A-Za-z0-9._+~-]+)?$")
 COMMIT = re.compile(r"^source_commit=([0-9a-f]{40})\nbuild_id=([0-9a-f]{32})$")
 PROBES = r"""for pair in meminfo:/proc/meminfo softnet_stat:/proc/net/softnet_stat psi_cpu:/proc/pressure/cpu psi_memory:/proc/pressure/memory psi_io:/proc/pressure/io conntrack:/proc/net/nf_conntrack nicx_status:/tmp/nicx-telemetry/status.json apk_db:/lib/apk/db/installed; do key=${pair%%:*}; file=${pair#*:}; if [ -r "$file" ]; then printf '%s=readable\n' "$key"; else printf '%s=unavailable\n' "$key"; fi; done"""
 ROM_CHECK = r"""if test -d /rom/etc && test -r /rom/etc && test -x /rom/etc; then p=/rom/etc/jidu6111-build; if test -f "$p" && test ! -L "$p"; then cat "$p"; else exit 3; fi; else exit 3; fi"""
+# Independent package-manager inventory attestation. This reads only the
+# installed APK DB count and digest; never emits package names or raw DB.
+# Two identical before/after proofs fence package DB replacement during query.
+DB_PROOF = r"""f=/lib/apk/db/installed; if test -f "$f" && test -r "$f" && test ! -L "$f"; then n=$(awk 'substr($0,1,2)=="P:"{n++}END{print n+0}' "$f") || exit 2; h=$(sha256sum "$f") || exit 2; printf '%s %s\n' "$n" "${h%% *}"; else exit 2; fi"""
 
 class EvidenceMissing(Exception):
     """A source may not be treated as observed or absent."""
@@ -103,19 +108,29 @@ def require_board(board: str, observed: str) -> str:
             raise ValueError("wrong board")
         release = payload.get("release")
         target = release.get("target") if isinstance(release, dict) else None
-        if not isinstance(target, str) or not re.fullmatch(r"[a-z0-9_-]{1,40}/[a-z0-9_-]{1,40}", target):
-            raise ValueError("invalid target")
+        if target != EXPECTED_TARGET:
+            raise ValueError("unexpected firmware target")
         return target
     except (ValueError, TypeError) as exc:
         raise EvidenceMissing("unverified_ubus_board") from exc
 
 
-def package_snapshot(raw: str, uname: str) -> dict[str, Any]:
-    """Only successful, complete installed enumeration can prove absence."""
+def db_proof(raw: str | None) -> tuple[int, str] | None:
+    if raw is None:
+        return None
+    match = re.fullmatch(r"([1-9][0-9]{0,4}) ([0-9a-f]{64})", raw)
+    if match and int(match.group(1)) <= 8192:
+        return int(match.group(1)), match.group(2)
+    return None
+
+
+def package_snapshot(raw: str, uname: str, proof: tuple[int, str] | None = None) -> dict[str, Any]:
+    """A complete APK query plus independent stable raw DB count proves absence."""
     try:
         entries = json.loads(raw)
-        if not isinstance(entries, list) or not entries or len(entries) > 8192:
-            raise ValueError("invalid inventory cardinality")
+        if (not isinstance(entries, list) or not entries or len(entries) > 8192 or
+                proof is None or len(entries) != proof[0]):
+            raise ValueError("unverified or mismatched installed DB count")
         discovered: dict[str, str] = {}
         for row in entries:
             if not isinstance(row, dict):
@@ -213,12 +228,18 @@ def inspect(address: str, reader: Any = read) -> dict[str, Any]:
     if not KERNEL.fullmatch(uname):
         raise EvidenceMissing("invalid_kernel_identity")
 
+    # Refuse a syntactically complete but filtered/partial JSON subset: APK's
+    # own query count must equal the direct installed DB record count, and the
+    # DB content digest must remain exactly stable across the independent query.
+    before = db_proof(optional_source(reader, address, ("sh", "-c", DB_PROOF), size=128))
     installed_raw = optional_source(reader, address, (
         "apk", "--no-cache", "--network=no", "--repositories-file", "/dev/null",
         "query", "--from", "installed", "--fields", "name,version,arch",
         "--format", "json", "*",
     ))
-    installed = package_snapshot(installed_raw, uname) if installed_raw is not None else {
+    after = db_proof(optional_source(reader, address, ("sh", "-c", DB_PROOF), size=128))
+    proof = before if before is not None and before == after else None
+    installed = package_snapshot(installed_raw, uname, proof) if installed_raw is not None else {
         "status": "unavailable", "reason": "installed_inventory_query_failed",
         "selected": {name: {"status": "unknown", "reason": "installed_inventory_unavailable"}
                      for name in PACKAGES},

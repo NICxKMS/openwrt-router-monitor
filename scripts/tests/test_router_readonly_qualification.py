@@ -39,6 +39,7 @@ class Fixture:
             "ubus call system board": BOARD_JSON,
             "cat /etc/apk/arch": mod.VALID_ARCH,
             "uname -r": "6.18.65",
+            "sh -c "+mod.DB_PROOF: "4 "+"d"*64,
             "apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *": INSTALLED,
             "find /etc/apk/keys -maxdepth 1 -type f -exec sha256sum {} ;": PUB+"  /etc/apk/keys/public-key.pem",
             "sh -c "+mod.ROM_CHECK: f"source_commit={SHA}\nbuild_id={BUILD_ID}",
@@ -53,6 +54,8 @@ class Fixture:
         if key not in self.data:
             raise AssertionError("An unexpected SSH command was requested: "+key)
         value = self.data[key]
+        if isinstance(value, list):
+            value = value.pop(0)
         if isinstance(value, Exception):
             raise value
         return value
@@ -85,7 +88,8 @@ class QualificationTests(unittest.TestCase):
         self.assertNotIn("secret-router-identifier-never-output", text)
         self.assertNotIn("192.168.1.1", text)
         self.assertNotIn("/etc/apk/keys/public-key.pem", text)
-        self.assertEqual(len(fixture.calls), 8)
+        self.assertEqual(len(fixture.calls), 10)
+        self.assertNotIn("d"*64, text)  # raw installed DB digest never escapes
 
     def test_malformed_inventory_never_proves_absence(self):
         for inventory in ("[]", "{}", "invalid", INSTALLED[:-1], json.dumps([{"name": "kernel", "version": 123}]),
@@ -116,6 +120,7 @@ class QualificationTests(unittest.TestCase):
     def test_single_monitor_package_is_not_a_coherent_pair(self):
         fixture = Fixture()
         rows = [r for r in json.loads(INSTALLED) if r["name"] != "luci-app-nicx-telemetry"]
+        fixture.data["sh -c "+mod.DB_PROOF] = "3 "+"d"*64  # full three-row database, not a filtered four-row query
         fixture.data["apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"] = json.dumps(rows)
         result = mod.inspect("192.168.1.1", fixture)
         self.assertEqual(result["installed_packages"]["status"], "observed_complete")
@@ -204,6 +209,50 @@ class QualificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(mod.EvidenceMissing, reason):
                     mod.inspect("192.168.1.1", fixture)
                 self.assertFalse(any("query" in cmd for _, args, _ in fixture.calls for cmd in args))
+
+    def test_raw_db_count_disagrees_with_filtered_but_valid_json(self):
+        fixture = Fixture()
+        rows = [row for row in json.loads(INSTALLED) if row["name"] == "kernel"]
+        fixture.data["apk --no-cache --network=no --repositories-file /dev/null query --from installed --fields name,version,arch --format json *"] = json.dumps(rows)
+        result = mod.inspect("192.168.1.1", fixture)
+        self.assertEqual(result["installed_packages"]["status"], "unavailable")
+        self.assertEqual(result["installed_packages"]["selected"]["adguardhome"]["status"], "unknown")
+        self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
+
+    def test_installed_db_changes_between_proofs_never_proves_absence(self):
+        for before, after in (("4 "+"a"*64, "4 "+"b"*64),
+                              ("4 "+"a"*64, "3 "+"a"*64),
+                              ("4 "+"a"*64, "invalid"),
+                              ("4 "+"a"*64, mod.EvidenceMissing("source_read_failed"))):
+            with self.subTest(after=str(after)[:12]):
+                fixture = Fixture()
+                fixture.data["sh -c "+mod.DB_PROOF] = [before, after]
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertEqual(result["installed_packages"]["status"], "unavailable")
+                self.assertEqual(result["installed_packages"]["selected"]["luci-app-sqm"]["status"], "unknown")
+
+    def test_unsupported_ubus_target_hard_blocks_even_with_exact_board(self):
+        for wrong in ("ramips/mt7621", "ath79/generic", "qualcommbe/ipq60xx", "qualcommbe/ipq95xx_extra"):
+            with self.subTest(wrong=wrong):
+                fixture = Fixture()
+                payload = json.loads(BOARD_JSON)
+                payload["release"]["target"] = wrong
+                fixture.data["ubus call system board"] = json.dumps(payload)
+                with self.assertRaisesRegex(mod.EvidenceMissing, "unverified_ubus_board"):
+                    mod.inspect("192.168.1.1", fixture)
+                self.assertFalse(any("apk" in token for _, args, _ in fixture.calls for token in args))
+
+    def test_invalid_raw_db_proof_never_leaks_source_hashes(self):
+        for proof in ("", "0 "+"a"*64, "9000 "+"a"*64,
+                      "4 "+"z"*64, "4 "+"a"*64+" sensitive", "4", "4 "+"a"*63):
+            with self.subTest(proof=proof[:16]):
+                fixture = Fixture()
+                fixture.data["sh -c "+mod.DB_PROOF] = proof
+                result = mod.inspect("192.168.1.1", fixture)
+                self.assertEqual(result["installed_packages"]["status"], "unavailable")
+                self.assertEqual(result["release_gate"], "IDENTITY_ONLY_INCOMPLETE")
+                if len(proof) >= 32:
+                    self.assertNotIn(proof, json.dumps(result))
 
     def test_missing_rom_cannot_assert_canonical_source(self):
         fixture = Fixture()
